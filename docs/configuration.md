@@ -2253,7 +2253,10 @@ The server keeps one connection while its URL and headers are unchanged. A chang
 header value opens a new connection and closes the old one; a connection whose
 transport closed is rebuilt on the next call. A server that answers 401 or 403
 reports that it requires authorization and names `mcp.servers.<name>.headers`.
-Redirects are not followed, so a header is never sent to another host.
+Redirects are not followed, so a header is never sent to another host. Headers
+travel as the URL's scheme carries them: over an `http://` URL they cross the
+network in cleartext, so use an `https://` URL for a server that receives a
+credential header.
 
 A workspace `mcp.json` may set `headers` for a new HTTP server it defines. Those
 values are plaintext in that file, as the workspace author wrote them, and are not
