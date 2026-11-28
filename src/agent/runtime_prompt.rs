@@ -31,10 +31,12 @@ pub(crate) fn build_delegated_system_prompt(
 }
 
 /// Who a named agent's root turn runs as: its name (which selects its
-/// sub-agent section) and its composed identity text.
+/// sub-agent section), its composed identity text and its skills selection
+/// (`agents.<name>.skills`; `None` advertises every skill the surface does).
 pub(crate) struct NamedAgentRole<'a> {
     pub name: &'a str,
     pub identity: &'a str,
+    pub skills: Option<&'a [String]>,
 }
 
 /// The system prompt of a named agent: the standard sections at the agent's
@@ -53,7 +55,8 @@ pub(crate) fn build_named_agent_system_prompt(
         config,
         role.name,
     );
-    build_prompt_at_level(builder, config, autonomy, model_name, skills, native_tools)
+    let skills = crate::skills::agent_selection::advertised(skills, role.skills);
+    build_prompt_at_level(builder, config, autonomy, model_name, &skills, native_tools)
 }
 
 /// The system prompt of an interactive chat session. In a build whose chat

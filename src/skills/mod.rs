@@ -10,6 +10,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
+pub(crate) mod agent_selection;
 mod community_sync;
 pub mod discovery;
 mod catalog_stamp;

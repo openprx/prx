@@ -96,6 +96,7 @@ impl NamedJob {
             &crate::agent::runtime_prompt::NamedAgentRole {
                 name: self.name.as_str(),
                 identity: &identity,
+                skills: agent.skills.as_deref(),
             },
         ))
     }
