@@ -246,7 +246,7 @@ pub(super) fn payload(conn: &Connection, h: &Header) -> anyhow::Result<Value> {
             }
             // `scope` and `auto` only when the decision record holds them.
             if let Some(object) = value.as_object_mut() {
-                for key in ["scope", "auto"] {
+                for key in ["scope", "auto", "allowance_approval_id"] {
                     if let Some(field) = raw.get(key).filter(|v| v.is_string()) {
                         object.insert(key.into(), field.clone());
                     }

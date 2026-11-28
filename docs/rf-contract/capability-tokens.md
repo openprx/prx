@@ -1108,13 +1108,14 @@ working:
   allowance (a `"scope":"session"` answer to another approval of the same tool
   releases it), so a client must accept `approval.decided` for a prompt it is
   showing and close that prompt.
-- `approval.decided{...,scope?,auto?}`. `scope` (`"once"` or `"session"`)
-  appears on an approved decision a client gave, `auto:"session"` on a
-  decision an allowance gave; both are absent on denied, expired and
-  cancelled decisions and on decisions recorded before these fields. The
-  durable decision record of an allowance's decision also names the
-  approval whose `"scope":"session"` answer created the allowance
-  (`allowance_approval_id`, optional; absent on older records).
+- `approval.decided{...,scope?,auto?,allowance_approval_id?}`. `scope`
+  (`"once"` or `"session"`) appears on an approved decision a client gave,
+  `auto:"session"` on a decision an allowance gave; both are absent on
+  denied, expired and cancelled decisions and on decisions recorded before
+  these fields. `allowance_approval_id` accompanies `auto:"session"` and
+  names the approval whose `"scope":"session"` answer created the
+  allowance; it is absent on every other decision and on decisions recorded
+  before the field.
 
 A call approved by an allowance still goes through the exact-call ledger: PRX
 records its pending row, commits the approved decision and claims the same
