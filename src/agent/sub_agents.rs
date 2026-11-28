@@ -13,8 +13,13 @@ const SECTION_NAME: &str = "sub_agents";
 /// The most bytes of an agent's description the section renders.
 const DESCRIPTION_MAX_BYTES: usize = 512;
 
+/// The tool the section tells the model to call.
+const SPAWN_TOOL: &str = "sessions_spawn";
+
 struct SubAgentsSection {
     text: String,
+    tool_tiering: crate::config::ToolTieringConfig,
+    evaluation_sandbox: bool,
 }
 
 impl PromptSection for SubAgentsSection {
@@ -22,8 +27,16 @@ impl PromptSection for SubAgentsSection {
         SECTION_NAME
     }
 
-    fn build(&self, _ctx: &PromptContext<'_>) -> anyhow::Result<String> {
-        Ok(self.text.clone())
+    /// Empty (so the section is left out) when `sessions_spawn` is not
+    /// available to the turn, decided as the skills section decides for
+    /// `skill_read`: from the turn's autonomy and the tool tiering.
+    fn build(&self, ctx: &PromptContext<'_>) -> anyhow::Result<String> {
+        let tiering = self.tool_tiering.at_level(ctx.autonomy, self.evaluation_sandbox);
+        if crate::tools::capability::policy::core_dependency_is_available(SPAWN_TOOL, &tiering) {
+            Ok(self.text.clone())
+        } else {
+            Ok(String::new())
+        }
     }
 }
 
@@ -33,7 +46,11 @@ impl PromptSection for SubAgentsSection {
 /// section manifest stay exactly as they were.
 pub(crate) fn with_sub_agents(builder: SystemPromptBuilder, config: &Config, parent: &str) -> SystemPromptBuilder {
     match section_text(config, parent) {
-        Some(text) => builder.add_section(Box::new(SubAgentsSection { text })),
+        Some(text) => builder.add_section(Box::new(SubAgentsSection {
+            text,
+            tool_tiering: config.tool_tiering.clone(),
+            evaluation_sandbox: config.autonomy.evaluation_sandbox,
+        })),
         None => builder,
     }
 }
