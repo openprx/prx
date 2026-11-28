@@ -464,8 +464,11 @@ impl ToolExecutionService {
         // the preset then has nothing to answer.
         let preset_approved = preset_approved && decision == ToolExecutionDecision::Allow;
         let prx_operator_ask = decision == ToolExecutionDecision::Ask || preset_approved;
-        let channel_policy_ask =
-            channel_gate.as_ref().is_some_and(|gate| gate.force_ask) && decision == ToolExecutionDecision::Allow;
+        // A preset is the operator's standing answer: it skips the bridge's
+        // forced prompt. Without one the bridge forces its prompt as before.
+        let channel_policy_ask = channel_gate.as_ref().is_some_and(|gate| gate.force_ask)
+            && decision == ToolExecutionDecision::Allow
+            && !preset_approved;
         // The call's effective level decides, not Main's configured level.
         let decision = if channel_policy_ask && !full {
             ToolExecutionDecision::Ask
