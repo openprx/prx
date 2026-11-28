@@ -84,11 +84,13 @@ static BARE_BEARER: LazyLock<Option<Regex>> =
 /// [`AUTHORIZATION_HEADER`] and [`BARE_BEARER`] with the credential after a
 /// plain opening quote (`Bearer 'abc'`): capture 1 is the quoted credential
 /// alone, so its quotes stay visible (`Bearer '[REDACTED]'`). An extra pass,
-/// so every span of the unquoted patterns is kept as it is.
+/// so every span of the unquoted patterns is kept as it is. The credential
+/// does not start with whitespace, `,`, `;`, `}` or `]`: in
+/// `{"prefix":"Bearer "}` the quote closes an empty value and opens nothing.
 static QUOTED_CREDENTIALS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
-        r#"(?i)(?:proxy-)?authorization["']?\s*[:=]\s*["']?[A-Za-z][A-Za-z0-9_-]*[ \t]+["']([^\r\n"']+)"#,
-        r#"(?i)(?:^|[^a-z0-9])bearer\s+["']([^\s"',;]+)"#,
+        r#"(?i)(?:proxy-)?authorization["']?\s*[:=]\s*["']?[A-Za-z][A-Za-z0-9_-]*[ \t]+["']([^\s"',;}\]][^\r\n"']*)"#,
+        r#"(?i)(?:^|[^a-z0-9])bearer\s+["']([^\s"',;}\]][^\s"',;]*)"#,
     ]
     .iter()
     .filter_map(|pattern| Regex::new(pattern).ok())
