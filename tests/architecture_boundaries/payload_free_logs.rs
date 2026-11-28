@@ -1312,7 +1312,7 @@ fn method_receiver(value: &str) -> Option<&str> {
 /// reason. A new entry is an architecture review event.
 const REVIEWED_LOG_SITES: &[(&str, &str)] = &[
     (
-        "src/chat/dispatcher.rs::emit_trace `msg`",
+        "src/chat/dispatcher/effects.rs::emit_trace `msg`",
         "the reducer's LogTrace sink: every `Effect::LogTrace` message is a `format!` this scanner checks at its construction",
     ),
     (
