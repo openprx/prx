@@ -65,7 +65,7 @@ pub(super) fn every_loop_engine_call_receives_an_opened_turn() {
                 );
             }
         }
-        if relative == "src/chat/dispatcher.rs" {
+        if relative == "src/chat/dispatcher/stream.rs" {
             assert!(
                 compact_rust_tokens(&production).contains("letSome(routing)=binding.decision_routing()else{"),
                 "Chat dispatcher must unwrap its admitted binding before the engine handoff"

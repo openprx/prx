@@ -212,8 +212,8 @@ fn production_tool_loop_memory_is_wired_to_request_context_events() {
         );
     }
 
-    let dispatcher_source =
-        fs::read_to_string(repository_root().join("src/chat/dispatcher.rs")).expect("read src/chat/dispatcher.rs");
+    let dispatcher_source = fs::read_to_string(repository_root().join("src/chat/dispatcher/stream.rs"))
+        .expect("read src/chat/dispatcher/stream.rs");
     let dispatcher = strip_cfg_test_items(&blank_comments_and_literals(&dispatcher_source));
     let redux_memory_chain = dispatcher
         .find("ToolLoopMemory::none()")
@@ -247,7 +247,7 @@ pub(super) const REVIEWED_DECISION_HANDOFFS: &[(&str, usize, &str)] = &[
         "crate::agent::turn_request::TurnDecision{service:decision_service,context:decision_context,runtime:decision_context.runtime(),proof:decision_proof,}",
     ),
     ("src/channels/turn.rs", 1, "decision_turn.routing()"),
-    ("src/chat/dispatcher.rs", 1, "routing"),
+    ("src/chat/dispatcher/stream.rs", 1, "routing"),
     (
         "src/chat/run.rs",
         1,
