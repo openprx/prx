@@ -316,6 +316,16 @@ was never created. An id outside that grammar (a Console `console-…` id, for
 example) that does not exist keeps the Console's uncoded
 `404 {"error":"Session not found"}`.
 
+**Child history.** `GET /api/sessions/spawn:<run_id>/messages` (the child
+session key `spawn:<first-run-id>`, as `sessions_spawn` reports it) answers a
+spawned child of the caller's own owner with its stored turns, in the Console
+messages page shape (`[{"role","content","timestamp","message_id"}]`, `limit`
+and `offset` as for a Console session). It serves running, finished, failed and
+cancelled children alike, with the turns the `sessions_spawn` transcript
+history shows (content redacted). A child of another owner and an id that
+names no child answer the same uncoded
+`404 {"error":"Session not found"}`.
+
 | Route | Request | 2xx |
 |---|---|---|
 | `POST /api/sessions` | `{"session_key"}` | `201 {"session_id","created":true}` when created; `200 {"session_id","created":false}` when this owner already holds it |
@@ -864,6 +874,13 @@ the snapshot row of a child carry the same mode. A child that was killed, died,
 or lost its owner (gateway exit or restart) ends `cancelled` for a requested
 stop and `failed` otherwise, and its unfinished turns get one `turn.cancelled`
 or `turn.failed` each. A root session never appears as a `child_session` row.
+The `sessions_spawn`, `sessions_list`, `subagents`, `sessions_history` and
+`session_status` tools report a child that was stopped on request as
+`cancelled` (status value `"cancelled"`, reason `killed by user`), while the
+gateway runs and after a restart alike, the same terminal the sync stream gives
+it; a child that failed, timed out or lost its owner stays `failed`. The
+`status` filter of `sessions_list` and `subagents` accepts `cancelled`;
+`failed` still lists cancelled children too.
 A focused child's approval resolves only that child's pending call; a process
 child's approval is relayed to the root surface (see the approvals section).
 
