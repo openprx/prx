@@ -57,5 +57,11 @@ fn parse_alias_name_default_prefix() {
 #[test]
 fn alias_name_format() {
     let table = alias::alias_table([("server1", "mcp", vec!["search"])]);
-    assert_eq!(table["server1"]["search"], "mcp__server1__search");
+    assert_eq!(
+        table
+            .get("server1")
+            .and_then(|tools| tools.get("search"))
+            .map(String::as_str),
+        Some("mcp__server1__search")
+    );
 }

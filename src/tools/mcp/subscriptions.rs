@@ -283,18 +283,24 @@ impl Hub {
                     "updates": subscriber.updates,
                     "last_update_at": subscriber.last_update_at.map(rfc3339),
                 });
-                if let Some(last_error) = last_error {
-                    entry["last_error"] = json!(last_error);
-                }
-                if let Some(outage) = subscriber.last_outage {
-                    entry["last_outage_secs"] = json!(outage.as_secs());
-                }
-                if let Some(missed) = &subscriber.undelivered {
-                    entry["undelivered"] = json!({
-                        "count": missed.count,
-                        "reason": missed.reason,
-                        "last_at": rfc3339(missed.last_at),
-                    });
+                // `entry` is the object literal above, so `as_object_mut` always yields it.
+                if let Some(object) = entry.as_object_mut() {
+                    if let Some(last_error) = last_error {
+                        object.insert("last_error".to_owned(), json!(last_error));
+                    }
+                    if let Some(outage) = subscriber.last_outage {
+                        object.insert("last_outage_secs".to_owned(), json!(outage.as_secs()));
+                    }
+                    if let Some(missed) = &subscriber.undelivered {
+                        object.insert(
+                            "undelivered".to_owned(),
+                            json!({
+                                "count": missed.count,
+                                "reason": missed.reason,
+                                "last_at": rfc3339(missed.last_at),
+                            }),
+                        );
+                    }
                 }
                 Some(entry)
             })

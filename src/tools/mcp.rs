@@ -1544,8 +1544,8 @@ impl Tool for McpTool {
                 "config_error": self.config_error(),
                 "servers": self.server_runtime_info(),
             });
-            if let Some(subscriptions) = self.subscriptions_view() {
-                output["subscriptions"] = subscriptions;
+            if let (Some(subscriptions), Some(object)) = (self.subscriptions_view(), output.as_object_mut()) {
+                object.insert("subscriptions".to_owned(), subscriptions);
             }
             return Ok(ToolResult {
                 success: true,
