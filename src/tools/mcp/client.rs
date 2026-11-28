@@ -95,7 +95,8 @@ impl McpTool {
         lifecycle::start(transport, era, Duration::from_millis(startup_timeout_ms)).await
     }
 
-    /// `connect_http` with at most one retry, as decided by [`lifecycle::retry_era`].
+    /// `connect_http` with at most three attempts, as decided by
+    /// [`lifecycle::next_attempt_era`].
     pub(super) async fn connect_http_retrying(
         server_name: &str,
         url: &str,
@@ -104,14 +105,19 @@ impl McpTool {
         full: bool,
         era: Option<McpEra>,
     ) -> anyhow::Result<(McpClient, McpEra)> {
-        match Self::connect_http(url, headers.clone(), startup_timeout_ms, full, era).await {
-            Ok(connected) => Ok(connected),
-            Err(error) => {
-                let Some(next) = lifecycle::retry_era(era, &error) else {
-                    return Err(error);
-                };
-                lifecycle::note_retry(server_name, next);
-                Self::connect_http(url, headers, startup_timeout_ms, full, next).await
+        let mut era = era;
+        let mut attempt: u8 = 0;
+        loop {
+            match Self::connect_http(url, headers.clone(), startup_timeout_ms, full, era).await {
+                Ok(connected) => return Ok(connected),
+                Err(error) => {
+                    let Some(next) = lifecycle::next_attempt_era(attempt, era, &error) else {
+                        return Err(error);
+                    };
+                    lifecycle::note_retry(server_name, next);
+                    attempt = attempt.saturating_add(1);
+                    era = next;
+                }
             }
         }
     }
@@ -152,7 +158,7 @@ impl McpTool {
     }
 
     /// A call uses the server's persistent session. A connect that fails
-    /// (after its one retry) drops the kept era, so the next call probes the
+    /// (after its retries) drops the kept era, so the next call probes the
     /// server again; the caller writes `era` back. A transport failure or a
     /// timeout drops the session, so the next call connects anew; the timed
     /// out call is not replayed.

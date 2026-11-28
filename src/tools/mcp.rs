@@ -924,7 +924,7 @@ impl McpTool {
         let working_dir = Self::prepare_launch_directory(launch_root, server_name, server).await?;
         let startup_timeout = Duration::from_millis(server.startup_timeout_ms);
         let mut era = era;
-        let mut retried = false;
+        let mut attempt: u8 = 0;
         let (client, learnt, _registration) = loop {
             let cmd = Self::stdio_command(server, command, &working_dir);
 
@@ -936,16 +936,15 @@ impl McpTool {
             let registration = register_mcp_child(server_name, &transport);
             match lifecycle::start(transport, era, startup_timeout).await {
                 Ok((client, learnt)) => break (client, learnt, registration),
-                // At most one retry, in a freshly spawned process.
-                Err(error) if !retried => {
-                    let Some(next) = lifecycle::retry_era(era, &error) else {
+                // At most three attempts, each in a freshly spawned process.
+                Err(error) => {
+                    let Some(next) = lifecycle::next_attempt_era(attempt, era, &error) else {
                         return Err(error);
                     };
                     lifecycle::note_retry(server_name, next);
-                    retried = true;
+                    attempt = attempt.saturating_add(1);
                     era = next;
                 }
-                Err(error) => return Err(error),
             }
         };
 
@@ -1055,7 +1054,7 @@ impl McpTool {
         if session.is_none() {
             let working_dir = Self::prepare_launch_directory(self.launch_root.as_deref(), server_name, server).await?;
             let mut era = self.state.read().server_eras.get(server_name).copied();
-            let mut retried = false;
+            let mut attempt: u8 = 0;
             let (client, learnt, registration) = loop {
                 let cmd = Self::stdio_command(server, command, &working_dir);
 
@@ -1065,17 +1064,16 @@ impl McpTool {
                 let registration = register_mcp_child(server_name, &transport);
                 match lifecycle::start(transport, era, startup_timeout).await {
                     Ok((client, learnt)) => break (client, learnt, registration),
-                    // At most one retry, in a freshly spawned process.
-                    Err(error) if !retried => {
-                        let Some(next) = lifecycle::retry_era(era, &error) else {
+                    // At most three attempts, each in a freshly spawned process.
+                    Err(error) => {
+                        let Some(next) = lifecycle::next_attempt_era(attempt, era, &error) else {
                             return Err(error);
                         };
                         lifecycle::note_retry(server_name, next);
-                        retried = true;
+                        attempt = attempt.saturating_add(1);
                         era = next;
                         self.record_server_era(server_name, None);
                     }
-                    Err(error) => return Err(error),
                 }
             };
             self.record_server_era(server_name, Some(learnt));

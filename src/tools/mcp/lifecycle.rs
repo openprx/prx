@@ -58,7 +58,23 @@ pub(super) fn retry_era(first: Option<McpEra>, error: &anyhow::Error) -> Option<
     }
 }
 
-/// Log a second attempt. Only the server name is logged, never the reply or URL.
+/// The era for the next attempt after attempt `attempt` (0 is the first)
+/// failed with `error` while trying `era`, or `None` when the failure is final.
+///
+/// A start makes at most three attempts: a kept era, then a fresh probe
+/// ([`retry_era`]), then, when that probe failed with one of the typed
+/// handshake errors, the legacy handshake ([`retry_era`] consulted once more
+/// for the probe). A server that changed to the legacy revision since its era
+/// was kept therefore still connects. Any other failure of a second attempt is
+/// final, so the chain never loops.
+pub(super) fn next_attempt_era(attempt: u8, era: Option<McpEra>, error: &anyhow::Error) -> Option<Option<McpEra>> {
+    match (attempt, era) {
+        (0, _) | (1, None) => retry_era(era, error),
+        _ => None,
+    }
+}
+
+/// Log a further attempt. Only the server name is logged, never the reply or URL.
 pub(super) fn note_retry(server_name: &str, next: Option<McpEra>) {
     match next {
         Some(McpEra::Legacy) => tracing::info!(
