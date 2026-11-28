@@ -532,7 +532,7 @@ provider = "duckduckgo"              # duckduckgo | brave
         .into(),
 
         Spec::Full => r#"# Tools configuration (full)
-# Browser automation, HTTP requests, web search, media, skills, and skill RAG
+# Browser automation, HTTP requests, web search, media, and skills
 
 [browser]
 # allowed_domains = []   # domains the web_fetch tool is allowed to fetch
