@@ -1084,9 +1084,15 @@ still the same decision: `200` with the scope of the first answer. The other
 codes are those of the route above.
 
 An allowance lives in memory. It ends when PRX restarts (outstanding
-approvals are cancelled on restart as well) or when the agent gets a new
-incarnation, and one session holds allowances for at most 256 tools; a tool
-past that bound is asked per call. A call that needs its own decision bound to
+approvals are cancelled on restart as well), when the agent gets a new
+incarnation, when the session's history is erased
+(`DELETE /api/sessions/{id}/agents/{name}/history`: the owner's allowances in
+that session end) and when the agent is purged
+(`POST /api/agents/{name}/purge`: the owner's allowances of that agent end in
+every session; other agents and other owners keep theirs). Only allowances
+end there; approvals still pending keep their own lifecycle. One session
+holds allowances for at most 256 tools; a tool past that bound is asked per
+call. A call that needs its own decision bound to
 one target (the `skills_manage` lifecycle actions that take a target-bound
 grant) is never covered: its prompt carries `session_allowable:false`, and the
 client hides "allow for this session" for it.
@@ -1105,7 +1111,10 @@ working:
 - `approval.decided{...,scope?,auto?}`. `scope` (`"once"` or `"session"`)
   appears on an approved decision a client gave, `auto:"session"` on a
   decision an allowance gave; both are absent on denied, expired and
-  cancelled decisions and on decisions recorded before these fields.
+  cancelled decisions and on decisions recorded before these fields. The
+  durable decision record of an allowance's decision also names the
+  approval whose `"scope":"session"` answer created the allowance
+  (`allowance_approval_id`, optional; absent on older records).
 
 A call approved by an allowance still goes through the exact-call ledger: PRX
 records its pending row, commits the approved decision and claims the same
@@ -1118,11 +1127,21 @@ every tool not listed) or `"allow"`. A preset acts where a Supervised call
 would ask; the call then runs as an approved call, without a prompt and with no
 approval recorded. An MCP call carries the same exact grant an answered
 approval gives it: the operation pinned for that server and tool, at High.
-Routes and checks that never prompt answer as before, with one known
-interaction: when a process child relays an approval request, the parent's
-check of whether the call still asks sees the preset's decision. A relayed
-call always runs under its child scope, and at Supervised that scope turns
-the decision for any tool that is not read-only back into an ask. Keys are a tool's public name, the name
+A preset also answers a channel bridge that forces approval: a preset tool
+runs there without the bridge's prompt; a tool without one is asked as
+before. Children use presets: a child started for a named agent
+(`agent=<name>`, task, delegate or process mode) decides with that agent's
+map, an unnamed child with its parent's (Main's children with Main's), and a
+preset allow in a child runs as an approved call with the same exact grant.
+A named agent's scheduled job decides with that agent's map; a scheduled
+job that does not run in the local operator's context reads Supervised as
+`read_only` (nobody can answer a prompt there), so a preset has nothing to
+answer in it. A process worker reads the
+map from its own configuration. A process child applies its preset itself,
+so a request it relays to its parent is one the preset did not allow: every
+relayed call runs under its child scope, and the parent's check of whether
+it still asks treats any tool that is not read-only as asking at
+Supervised, so the relayed request is asked, never refused. Keys are a tool's public name, the name
 `approval.pending.tool` shows, skill tools included. A named agent's map
 replaces Main's for that agent (no merge). A key that names no tool has no
 effect. `skills_manage` stays `ask` whatever the map says, because its
