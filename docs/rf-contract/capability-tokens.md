@@ -723,6 +723,8 @@ before the one-time defaults reset (a config directory with no
 | `run_approvals_v1` | Pending tool approvals can be approved and continued, including child-run approvals keyed by the root session, with `cancelled` and `cause` | advertised (SQLite, B2) |
 | `history_erase_v1` | An agent's history can be erased through the erase route, which returns a receipt | advertised (RF-UNIT-A) |
 | `agent_memory_purge_v1` | A deleted named agent's memory is purged | advertised (RF-UNIT-A) |
+| `agent_hierarchy_v1` | Named agents with `parent`, `profile`, `skills`, `skills_unavailable` and the `credential_ref` tri-state, the management routes that carry them, and the sub-agent runtime behaviour (see Agent hierarchy fields under Routes: agents) | advertised (AG-4) |
+| `tool_approval_scope_v1` | An approval answer takes a `scope` (`once` or `session`), approval events carry `session_allowable`, `auto` and `scope`, and an agent or the default agent can carry a per-tool `tool_approvals` preset (see Approval scope and per-tool presets) | advertised (AG-4) |
 | `host_bootstrap_v1` | A host can install and start PRX non-interactively (`token issue --out`, `runtime.json`) | advertised |
 | `release_manifest_v1` | Releases carry a signed manifest that rf can verify | not yet |
 
