@@ -132,9 +132,9 @@ rf contract guard and the shared API rate limit. Errors, in the coded shape:
 `agent_crud_v1` covers `GET /api/agents`, `GET`/`PUT`/`DELETE
 /api/agents/{name}`, `GET`/`PUT /api/gateway/targeted-agents` and
 `POST /api/config/reload`; `agent_main_readback_v1` covers
-`GET /api/agents/main`. These routes are authorised by the owner bearer
-alone: no autonomy level, Main's included, is consulted, whether or not
-pairing is on (a write never answers `403 read_only` or `403 policy_denied`).
+`GET /api/agents/main`. These routes are open to any caller the route
+admits: no autonomy level, Main's included, is consulted (a write never
+answers `403 read_only` or `403 policy_denied`).
 They share the shared API rate limit. No body carries a credential value: an
 agent's inline `api_key` is kept across a `PUT` and never returned, its
 `credential_ref` is a reference id (a name, never the key), and provider text
