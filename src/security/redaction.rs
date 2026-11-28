@@ -101,11 +101,13 @@ static QUOTED_CREDENTIALS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 /// opening quote (`Bearer \"abc\"`, a header inside a serialized string):
 /// capture 1 takes escaped characters (`\/`, `\c`) with it and stops before
 /// the backslash of the closing quote, so the result stays a valid escaped
-/// string (`Bearer \"[REDACTED]\"`).
+/// string (`Bearer \"[REDACTED]\"`). Only an odd run of backslashes escapes
+/// the quote (`Bearer \\"` ends a string), and the credential does not start
+/// with whitespace, `,`, `;`, `}` or `]`.
 static ESCAPED_QUOTE_CREDENTIALS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
-        r#"(?i)(?:proxy-)?authorization["']?\s*[:=]\s*["']?[A-Za-z][A-Za-z0-9_-]*[ \t]+\\+["']((?:[^\r\n"'\\]|\\[^\r\n"'\\])+)"#,
-        r#"(?i)(?:^|[^a-z0-9])bearer\s+\\+["']((?:[^\s"',;\\]|\\[^\s"',;\\])+)"#,
+        r#"(?i)(?:proxy-)?authorization["']?\s*[:=]\s*["']?[A-Za-z][A-Za-z0-9_-]*[ \t]+(?:\\\\)*\\["']((?:[^\s"',;}\]\\]|\\[^\r\n"'\\])(?:[^\r\n"'\\]|\\[^\r\n"'\\])*)"#,
+        r#"(?i)(?:^|[^a-z0-9])bearer\s+(?:\\\\)*\\["']((?:[^\s"',;}\]\\]|\\[^\s"',;\\])(?:[^\s"',;\\]|\\[^\s"',;\\])*)"#,
     ]
     .iter()
     .filter_map(|pattern| Regex::new(pattern).ok())
