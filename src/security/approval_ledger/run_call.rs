@@ -55,6 +55,10 @@ pub(crate) struct PendingCall {
     expires_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) rf: Option<RfPending>,
+    /// The tool public name, recorded when the call is admitted through the
+    /// capability catalog (absent on older rows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -103,7 +107,7 @@ impl PendingCall {
         super::view::DecisionApprovalView {
             decision_id: String::new(),
             call_id: Some(self.authority.call_id()),
-            tool: None,
+            tool: self.tool.clone().or_else(|| self.rf.as_ref().map(|rf| rf.tool.clone())),
             arguments: None,
             arguments_redacted: true,
             original_call_available: false,
@@ -553,6 +557,7 @@ impl ApprovalLedgerPort<'_> {
             expires_at: Utc::now()
                 + chrono::Duration::seconds(rf.as_ref().map_or(240, |rf| i64::try_from(rf.wait_secs).unwrap_or(600))),
             rf,
+            tool: entry.map(|entry| entry.public_name.clone()),
         };
         let signed = self.sign(b"call.pending", pending)?;
         if let Some(on_pending) = on_pending {
