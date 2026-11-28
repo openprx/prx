@@ -93,6 +93,19 @@ impl MemoryPool {
         }
     }
 
+    /// The same pool with no erasure origin. Its `write` clears the shared
+    /// origin slot under the writer lock, so the erase-index trigger of an
+    /// UPDATE (`WHEN ramflux_origin(0) IS NOT NULL`) never fires for its
+    /// statements: a write through it never moves a row's erase ownership.
+    pub fn without_origin(&self) -> Self {
+        Self {
+            raw: Arc::clone(&self.raw),
+            active: Arc::clone(&self.active),
+            origin: None,
+        }
+    }
+
+    #[track_caller]
     pub fn write(&self) -> WriteGuard<'_> {
         let guard = self.raw.write();
         *self.active.lock() = self.origin.clone();
@@ -102,6 +115,7 @@ impl MemoryPool {
         }
     }
 
+    #[track_caller]
     pub fn write_until(&self, deadline: Instant) -> anyhow::Result<WriteGuard<'_>> {
         let guard = self.raw.write_until(deadline)?;
         *self.active.lock() = self.origin.clone();
