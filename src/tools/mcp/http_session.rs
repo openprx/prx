@@ -185,11 +185,19 @@ pub(super) async fn acquire(
         McpTool::connect_http_retrying(server_name, url, headers, server.startup_timeout_ms, full, era)
             .await
             .map_err(|error| with_authorization_hint(server_name, error))?;
-    let listed = match client.peer().list_all_tools_with_cache_hint().await {
-        Ok(list) => (list.items, list.ttl_ms),
-        Err(error) => {
+    // Bounded by the request timeout: discovery holds the lifecycle write lock
+    // here. A timeout closes the new connection like a failed listing does,
+    // and the slot stays empty.
+    let request_timeout = std::time::Duration::from_millis(server.request_timeout_ms);
+    let listed = match tokio::time::timeout(request_timeout, client.peer().list_all_tools_with_cache_hint()).await {
+        Ok(Ok(list)) => (list.items, list.ttl_ms),
+        Ok(Err(error)) => {
             let _ = client.cancel().await;
             return Err(with_authorization_hint(server_name, error.into()));
+        }
+        Err(_) => {
+            let _ = client.cancel().await;
+            anyhow::bail!("MCP tool listing timed out after {} ms", server.request_timeout_ms);
         }
     };
     let tools_listener = listen::spawn_tools_listener(server_name, client.peer().clone(), learnt, stale);

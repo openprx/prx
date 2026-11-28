@@ -949,7 +949,14 @@ impl McpTool {
             }
         };
 
-        let list = client.peer().list_all_tools_with_cache_hint().await?;
+        // The listing runs under the lifecycle write lock, so a server that
+        // never answers is bounded by its request timeout. On expiry the client
+        // is dropped like on a failed listing: its service task closes the
+        // child's stdin and kills the child if it does not exit.
+        let request_timeout = Duration::from_millis(server.request_timeout_ms);
+        let list = tokio::time::timeout(request_timeout, client.peer().list_all_tools_with_cache_hint())
+            .await
+            .map_err(|_| anyhow::anyhow!("MCP tool listing timed out after {} ms", server.request_timeout_ms))??;
         let _ = client.cancel().await;
 
         let tools = list
