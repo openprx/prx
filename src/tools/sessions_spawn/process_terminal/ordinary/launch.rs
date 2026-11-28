@@ -155,6 +155,10 @@ impl VerifiedLaunch {
     pub(super) fn process_absent(&self) -> anyhow::Result<bool> {
         worker_absent(&self.fields, &self.key)
     }
+    /// The run key the verified launch was sealed with.
+    pub(super) fn key(&self) -> &crate::security::runtime_key::DecisionKey {
+        &self.key
+    }
 
     pub(super) async fn partial_usage(&self, fabric: &MemoryFabric) -> anyhow::Result<RecoveredWorkerUsage> {
         anyhow::ensure!(

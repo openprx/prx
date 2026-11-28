@@ -1,5 +1,10 @@
 //! The run's own stored result row, read first when recovery finds no signed
 //! completion journal.
+//!
+//! The row is trusted only when its `result_seal` verifies under the run key of
+//! the verified launch. That protects against writers of the shared store that
+//! cannot read the transport secret; any process of the same OS user that can
+//! read the secret can derive the run key and seal a row itself.
 use crate::memory::MemoryFabric;
 use anyhow::Context;
 
@@ -14,9 +19,16 @@ pub(in crate::tools::sessions_spawn) struct StoredWorkerResult {
     pub(in crate::tools::sessions_spawn) finished_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Read `worker:<run>:result`. `None` when no row exists, or when the row is
-/// an owner-loss terminal, which records that no result was written.
-pub(super) async fn read(fabric: &MemoryFabric, owner: &str, run: &str) -> anyhow::Result<Option<StoredWorkerResult>> {
+/// Read `worker:<run>:result`. `None` when no row exists, when the row is an
+/// owner-loss terminal of an older binary, which records that no result was
+/// written, or when its seal is missing, malformed or does not verify under
+/// `seal_key`.
+pub(super) async fn read(
+    fabric: &MemoryFabric,
+    owner: &str,
+    run: &str,
+    seal_key: &crate::security::runtime_key::DecisionKey,
+) -> anyhow::Result<Option<StoredWorkerResult>> {
     let key = crate::session_worker::protocol::worker_result_key(run);
     let Some(event) = fabric
         .memory()
@@ -42,6 +54,16 @@ pub(super) async fn read(fabric: &MemoryFabric, owner: &str, run: &str) -> anyho
             .context("stored worker result payload missing")?,
     )?;
     if payload.get("unconfirmed").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Ok(None);
+    }
+    // An unsealed row (written before the seal existed, or by a writer without
+    // the run key) reads as unconfirmed, as if no row existed. Not a warning:
+    // the restart sweep repeats.
+    if !crate::session_worker::protocol::worker_result_payload_sealed(seal_key, owner, run, &event.content, &payload) {
+        tracing::debug!(
+            run_id = %crate::agent::diagnostics::text_class(run),
+            "stored worker result is not sealed for its run"
+        );
         return Ok(None);
     }
     let success = payload

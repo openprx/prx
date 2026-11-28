@@ -343,6 +343,33 @@ pub(crate) fn seal_worker_result_payload(
     Ok(())
 }
 
+/// Whether `payload.result_seal` verifies for this row, in constant time.
+/// Missing or malformed -> false.
+pub(crate) fn worker_result_payload_sealed(
+    key: &crate::security::runtime_key::DecisionKey,
+    owner: &str,
+    run: &str,
+    content: &str,
+    payload: &serde_json::Value,
+) -> bool {
+    let Some(seal) = payload
+        .get(WORKER_RESULT_SEAL_FIELD)
+        .and_then(serde_json::Value::as_str)
+    else {
+        return false;
+    };
+    let mut tag = [0_u8; 32];
+    if !seal.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        || hex::decode_to_slice(seal, &mut tag).is_err()
+    {
+        return false;
+    }
+    with_worker_result_parts(owner, run, content, payload, |parts| {
+        key.verify_hmac(crate::security::runtime_key::KeyDomain::StateFingerprint, parts, &tag)
+    })
+    .unwrap_or(false)
+}
+
 /// Compute a stable generation for the complete on-disk configuration source.
 ///
 /// Both the parent and worker call this exact implementation. File names and

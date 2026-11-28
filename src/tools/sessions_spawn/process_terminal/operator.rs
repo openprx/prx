@@ -532,7 +532,7 @@ pub(super) async fn recover_restart_event(
         Some(completion) => RecoveredProcessOutcome::OperatorComplete(completion),
         None => {
             let usage = launch.partial_usage(fabric).await?;
-            match super::stored_result::read(fabric, owner, run).await? {
+            match super::stored_result::read(fabric, owner, run, launch.key()).await? {
                 Some(stored) => RecoveredProcessOutcome::StoredResult(stored, usage),
                 None => RecoveredProcessOutcome::OperatorUnconfirmed(usage),
             }
