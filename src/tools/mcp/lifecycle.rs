@@ -40,6 +40,10 @@ pub(super) enum McpEra {
 ///   has been sent on the same pipe).
 ///
 /// Transport, timeout and authentication failures are never retried here.
+#[expect(
+    clippy::option_option,
+    reason = "outer `None` means the failure is final, `Some(None)` means retry without a kept era; callers match both layers"
+)]
 pub(super) fn retry_era(first: Option<McpEra>, error: &anyhow::Error) -> Option<Option<McpEra>> {
     match first {
         Some(_) => Some(None),
@@ -67,6 +71,10 @@ pub(super) fn retry_era(first: Option<McpEra>, error: &anyhow::Error) -> Option<
 /// for the probe). A server that changed to the legacy revision since its era
 /// was kept therefore still connects. Any other failure of a second attempt is
 /// final, so the chain never loops.
+#[expect(
+    clippy::option_option,
+    reason = "same contract as `retry_era`: outer `None` is final, `Some(None)` retries without a kept era"
+)]
 pub(super) fn next_attempt_era(attempt: u8, era: Option<McpEra>, error: &anyhow::Error) -> Option<Option<McpEra>> {
     match (attempt, era) {
         (0, _) | (1, None) => retry_era(era, error),
