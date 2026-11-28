@@ -377,7 +377,9 @@ pub fn find_secrets(text: &str) -> Vec<Range<usize>> {
         for credential in pattern.captures_iter(text).filter_map(|captures| captures.get(1)) {
             #[cfg(test)]
             record_redaction_work(credential.len());
-            let trimmed = credential.as_str().trim_end();
+            // A trailing backslash may escape a later quote of the same
+            // string, so it stays visible and the string stays valid.
+            let trimmed = credential.as_str().trim_end().trim_end_matches('\\');
             // Only a credential that is masked may let its opening quote's
             // escape go visible below.
             if !trimmed.is_empty() {
