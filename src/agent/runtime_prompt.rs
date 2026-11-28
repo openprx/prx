@@ -19,15 +19,20 @@ pub(crate) fn build_runtime_system_prompt(
 /// sections as chat, followed by its role and tool-evidence requirements.
 /// The caller supplies the child's workspace and sealed autonomy in `config`;
 /// the runtime safety section renders the Full sentence exactly once.
+/// `skills_selection` is the named agent's `skills` list (`None` for a child
+/// of no named agent, or one without a list): it narrows only the skills the
+/// prompt advertises.
 pub(crate) fn build_delegated_system_prompt(
     config: &Config,
     model_name: &str,
     skills: &[crate::skills::Skill],
     native_tools: bool,
     delegated_prompt: &str,
+    skills_selection: Option<&[String]>,
 ) -> String {
     let builder = crate::agent::prompt::SystemPromptBuilder::with_defaults().with_delegated_role(delegated_prompt);
-    build_runtime_system_prompt_with(builder, config, model_name, skills, native_tools)
+    let skills = crate::skills::agent_selection::advertised(skills, skills_selection);
+    build_runtime_system_prompt_with(builder, config, model_name, &skills, native_tools)
 }
 
 /// Who a named agent's root turn runs as: its name (which selects its

@@ -194,7 +194,15 @@ impl ChildSegmentTurn {
         self.service.agent_prompt_skills(self.proof.as_ref(), &self.decision)
     }
 
-    pub(crate) fn system_prompt(&self, config: &crate::config::Config, delegated: &str) -> anyhow::Result<String> {
+    /// The child's system prompt: `delegated` is its composed role text and
+    /// `skills_selection` the named agent's `skills` list (`None` advertises
+    /// every skill the child's surface does).
+    pub(crate) fn system_prompt(
+        &self,
+        config: &crate::config::Config,
+        delegated: &str,
+        skills_selection: Option<&[String]>,
+    ) -> anyhow::Result<String> {
         let skills = self.prompt_skills()?;
         let model = self.service.resolve_agent_model(self.proof.as_ref())?;
         let mut child_config = config.clone();
@@ -209,6 +217,7 @@ impl ChildSegmentTurn {
             &skills,
             self.service.model_can_call_tools(self.proof.as_ref()),
             delegated,
+            skills_selection,
         ))
     }
 

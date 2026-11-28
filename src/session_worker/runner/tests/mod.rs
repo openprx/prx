@@ -48,6 +48,7 @@ pub(crate) fn base_manifest(workspace: &Path, capability: &str) -> WorkerManifes
         channel_excluded_tools: Vec::new(),
         direct_tools: None,
         system_prompt: None,
+        skills_selection: None,
         identity_dir: Some("identity/worker".to_string()),
         scope_sender: None,
         scope_channel: None,

@@ -213,6 +213,13 @@ pub struct WorkerManifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_tools: Option<Vec<String>>,
     pub system_prompt: Option<String>,
+    /// The named agent's skills selection (`agents.<name>.skills`): the skills
+    /// the worker's prompt advertises. Absent means every skill, as before the
+    /// field existed; it narrows advertising only. Covered by the manifest
+    /// seal, and serialized only when set, so a manifest of an agent without
+    /// a list is byte-identical to one written before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills_selection: Option<Vec<String>>,
     pub identity_dir: Option<String>,
     pub scope_sender: Option<String>,
     pub scope_channel: Option<String>,
@@ -481,6 +488,7 @@ mod tests {
             channel_excluded_tools: Vec::new(),
             direct_tools: None,
             system_prompt: None,
+            skills_selection: None,
             identity_dir: Some("identity/worker".into()),
             scope_sender: Some("openprx_user".into()),
             scope_channel: Some("telegram".into()),
@@ -666,6 +674,7 @@ mod tests {
             channel_excluded_tools: Vec::new(),
             direct_tools: None,
             system_prompt: None,
+            skills_selection: None,
             identity_dir: None,
             scope_sender: None,
             scope_channel: None,

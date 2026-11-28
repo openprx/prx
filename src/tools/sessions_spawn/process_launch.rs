@@ -218,6 +218,9 @@ impl SessionsSpawnTool {
                 .filter(|value| !value.is_empty())
                 .map(str::to_string)
         });
+        // The named agent's skills selection, sealed into the manifest: the
+        // worker's prompt advertises only these skills (advertising only).
+        let process_skills_selection = selected_agent.as_ref().and_then(|(_, cfg)| cfg.skills.clone());
         let task_owned = task.to_string();
         let rid = run_id.clone();
         let process_scope = spawn_scope.clone();
@@ -385,6 +388,7 @@ impl SessionsSpawnTool {
                             &worker_workspace_root,
                             identity_dir.as_deref(),
                             process_system_prompt.as_deref(),
+                            process_skills_selection.as_deref(),
                             &allowed_tools,
                             keep_workspace,
                             process_scope.as_ref(),

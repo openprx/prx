@@ -41,5 +41,6 @@ pub(super) fn build_worker_system_prompt_with_skills(
         skills,
         native_tools,
         &resolve_system_prompt(manifest),
+        manifest.skills_selection.as_deref(),
     )
 }

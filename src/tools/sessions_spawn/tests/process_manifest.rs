@@ -182,6 +182,7 @@ fn process_mode_task_arg_is_not_json_encoded() {
         channel_excluded_tools: Vec::new(),
         direct_tools: None,
         system_prompt: None,
+        skills_selection: None,
         identity_dir: None,
         scope_sender: None,
         scope_channel: None,

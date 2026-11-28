@@ -383,6 +383,7 @@ async fn restore_operator_process(
         channel_excluded_tools: Vec::new(),
         direct_tools: None,
         system_prompt: None,
+        skills_selection: None,
         identity_dir: None,
         scope_sender: scope.sender.clone(),
         scope_channel: scope.channel.clone(),

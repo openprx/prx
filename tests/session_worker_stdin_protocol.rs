@@ -95,6 +95,7 @@ fn manifest_for(config_dir: &Path, workspace_dir: &Path) -> WorkerManifest {
         channel_excluded_tools: Vec::new(),
         direct_tools: None,
         system_prompt: None,
+        skills_selection: None,
         identity_dir: None,
         scope_sender: None,
         scope_channel: None,

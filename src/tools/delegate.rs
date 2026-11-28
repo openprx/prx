@@ -1425,7 +1425,7 @@ impl DelegateLoopResources {
             crate::identity::delegated::compose(identity_path.as_deref(), agent_config.system_prompt.as_deref());
         let mut history = {
             let turn = &mut child_turn;
-            let prompt = turn.system_prompt(&child_config, &role_prompt)?;
+            let prompt = turn.system_prompt(&child_config, &role_prompt, agent_config.skills.as_deref())?;
             let history = turn.open_first_input(Vec::new(), prompt, Some(hooks.as_ref())).await?;
             turn.project_history(history.len() + 1);
             history

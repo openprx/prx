@@ -185,6 +185,9 @@ impl SessionsSpawnTool {
             &session_scope_key,
             agent_label_for_registry.as_deref(),
         );
+        // The named agent's skills selection, moved into the driver task below
+        // (it narrows only what the child's prompt advertises).
+        let skills_selection = selected_agent.as_ref().and_then(|(_, cfg)| cfg.skills.clone());
         let (system_prompt, filtered_tools) = if let Some((agent, cfg)) = selected_agent {
             let identity_path = cfg
                 .identity_dir
@@ -411,6 +414,7 @@ impl SessionsSpawnTool {
                         temperature,
                         filtered_tools,
                         &system_prompt,
+                        skills_selection.as_deref(),
                         security,
                         steer_rx,
                         history_arc,

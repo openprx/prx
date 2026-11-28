@@ -103,6 +103,8 @@ pub(super) async fn run_sub_agent_task(
     temperature: f64,
     tools: Option<Arc<Vec<Box<dyn Tool>>>>,
     system_prompt: &str,
+    // The named agent's `skills` list; `None` advertises every skill.
+    skills_selection: Option<&[String]>,
     security: Arc<SecurityPolicy>,
     mut steer_rx: tokio::sync::mpsc::Receiver<String>,
     history_out: Arc<RwLock<Vec<HistoryEntry>>>,
@@ -278,6 +280,7 @@ pub(super) async fn run_sub_agent_task(
         let initial_task = history.is_empty().then(|| task.to_owned());
         let open_seed = first_open.take();
         let system_prompt_owned = system_prompt.to_owned();
+        let skills_selection_owned = skills_selection.map(<[String]>::to_vec);
         let mut task_history = history;
         let provider_instance = provider.clone();
         let mut child_source_owned = child_source.clone().context("task segment source missing")?;
@@ -394,13 +397,21 @@ pub(super) async fn run_sub_agent_task(
                     let _ = segment_admitted.send(());
 
                     if let Some(seed) = open_seed {
-                        let system = child_turn.system_prompt(&child_config_owned, &system_prompt_owned)?;
+                        let system = child_turn.system_prompt(
+                            &child_config_owned,
+                            &system_prompt_owned,
+                            skills_selection_owned.as_deref(),
+                        )?;
                         task_history = child_turn
                             .open_first_input(seed, system, Some(hooks.as_ref()))
                             .await?;
                     } else {
                         if let Some(system) = initial_system {
-                            let system = child_turn.system_prompt(&child_config_owned, &system)?;
+                            let system = child_turn.system_prompt(
+                                &child_config_owned,
+                                &system,
+                                skills_selection_owned.as_deref(),
+                            )?;
                             if let Some(previous) =
                                 task_history.first_mut().filter(|message| message.role == "system")
                             {
