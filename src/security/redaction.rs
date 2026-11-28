@@ -372,8 +372,13 @@ pub fn find_secrets(text: &str) -> Vec<Range<usize>> {
         for credential in pattern.captures_iter(text).filter_map(|captures| captures.get(1)) {
             #[cfg(test)]
             record_redaction_work(credential.len());
-            escaped_starts.push(credential.start());
-            spans.push(credential.start()..credential.start() + credential.as_str().trim_end().len());
+            let trimmed = credential.as_str().trim_end();
+            // Only a credential that is masked may let its opening quote's
+            // escape go visible below.
+            if !trimmed.is_empty() {
+                escaped_starts.push(credential.start());
+                spans.push(credential.start()..credential.start() + trimmed.len());
+            }
         }
     }
     escaped_starts.sort_unstable();
