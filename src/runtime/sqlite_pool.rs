@@ -602,6 +602,7 @@ impl SqliteConnectionPool {
     ///
     /// Infallible by construction: the writer connection is opened once during
     /// startup, so acquiring it can only ever mean waiting for the mutex.
+    #[track_caller]
     pub fn write(&self) -> SqliteWriteGuard<'_> {
         if let Some(guard) = self.writer.try_lock() {
             self.metrics.write_acquisitions.fetch_add(1, Ordering::Relaxed);
@@ -632,6 +633,7 @@ impl SqliteConnectionPool {
 
     /// Acquire the writer within a caller-owned deadline. Ordinary writers
     /// retain the unbounded `write` contract.
+    #[track_caller]
     pub fn write_until(&self, deadline: Instant) -> anyhow::Result<SqliteWriteGuard<'_>> {
         anyhow::ensure!(
             crate::runtime::logical_clock::deadline_now(deadline) < deadline,
@@ -672,13 +674,18 @@ impl SqliteConnectionPool {
         Ok(self.hold_writer(guard))
     }
 
-    #[allow(clippy::missing_const_for_fn)] // test builds bind a thread-local path here
+    #[track_caller]
     fn hold_writer<'a>(&'a self, guard: MutexGuard<'a, Connection>) -> SqliteWriteGuard<'a> {
         #[cfg(test)]
         WRITE_DB_PATH.with(|cell| {
             *cell.borrow_mut() = Some(Arc::clone(&self.db_path));
         });
-        SqliteWriteGuard { pool: self, guard }
+        SqliteWriteGuard {
+            pool: self,
+            guard,
+            acquired: Instant::now(),
+            site: std::panic::Location::caller(),
+        }
     }
 
     /// Snapshot the pool counters.
@@ -861,6 +868,9 @@ impl Drop for SqliteReadGuard<'_> {
     }
 }
 
+/// A writer held longer than this is reported once when it is released.
+const WRITER_HOLD_WARN: Duration = Duration::from_millis(250);
+
 /// Exclusive access to a pool's single writer.
 ///
 /// Derefs to the connection, and to `&mut Connection` so multi-statement work
@@ -868,6 +878,10 @@ impl Drop for SqliteReadGuard<'_> {
 pub struct SqliteWriteGuard<'pool> {
     pool: &'pool SqliteConnectionPool,
     guard: MutexGuard<'pool, Connection>,
+    /// When the writer was handed out, for the long-hold observation.
+    acquired: Instant,
+    /// The call site that took the writer, reported only by the long-hold warning.
+    site: &'static std::panic::Location<'static>,
 }
 
 impl std::ops::Deref for SqliteWriteGuard<'_> {
@@ -893,6 +907,15 @@ impl Drop for SqliteWriteGuard<'_> {
             if let Err(error) = self.guard.execute_batch("ROLLBACK") {
                 tracing::warn!(%error, "failed to roll back leftover SQLite write transaction");
             }
+        }
+        let held = self.acquired.elapsed();
+        if held > WRITER_HOLD_WARN {
+            // Observation only: duration and code location, never SQL or ids.
+            tracing::warn!(
+                held_ms = held.as_millis(),
+                site = %format_args!("{}:{}", self.site.file(), self.site.line()),
+                "SQLite writer held long"
+            );
         }
         #[cfg(test)]
         WRITE_DB_PATH.with(|cell| {
