@@ -85,6 +85,7 @@ const ALLOWED_BRAIN_DB_OPENS_OUTSIDE_SQLITE_REPOSITORY: &[&str] = &[
     "src/memory/hygiene.rs::keeps_old_daily_rows_with_high_useful_count::let conn = Connection::open(&db_path).unwrap();",
     "src/memory/hygiene.rs::prune_conversation_rows::let conn = Connection::open(db_path)?;",
     "src/memory/hygiene.rs::prune_daily_rows::let conn = Connection::open(db_path)?;",
+    "src/memory/hygiene.rs::prune_saved_sessions::let conn = Connection::open(db_path)?;",
     "src/memory/hygiene.rs::prunes_old_conversation_rows_in_sqlite_backend::let conn = Connection::open(&db_path).unwrap();",
     "src/memory/hygiene.rs::prunes_old_daily_rows_in_sqlite_backend::let conn = Connection::open(&db_path).unwrap();",
     "src/memory/mod.rs::hygiene_and_snapshot_run_after_the_schema_exists_on_a_fresh_workspace::Connection::open(memory_dir.join(\"brain.db\"))",
