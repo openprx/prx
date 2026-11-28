@@ -132,6 +132,38 @@ pub(crate) fn grant_op_for_call(tool_name: &str, args: &serde_json::Value) -> Op
         "skills_manage" => {
             skills_manage_lifecycle_operation(args).map(|(operation, risk)| GrantOp::ResourceExact(operation, risk))
         }
+        // Mirrors `PushoverTool::execute`: one operation, High.
+        "pushover" => Some(GrantOp::ResourceExact(
+            super::op_id::op_id("pushover", "notify", &[]),
+            RiskLevel::High,
+        )),
+        "composio" => composio_operation(args).map(|operation| GrantOp::ResourceExact(operation, RiskLevel::High)),
+        // `HooksManageTool::authorize`: the trimmed action names the
+        // operation, its one change classification gives the risk.
+        "hooks_manage" => {
+            let action = string_arg("action")?.trim();
+            crate::hooks::HookChange::of_manage_action(action).map(|change| {
+                GrantOp::ResourceExact(
+                    format!("hooks_manage:{action}"),
+                    super::policy::resource_risk_to_acl(change.risk()),
+                )
+            })
+        }
+        // `PluginManageTool::authorize`. Install and update are checked on the
+        // trust operation of the exact build instead, which only the tool can
+        // compute from the source it reads; they get no grant here.
+        "wasm_plugins_manage" => {
+            let action = string_arg("action")?.trim();
+            if matches!(action, "install" | "update") {
+                return None;
+            }
+            plugin_manage_action_risk(action).map(|risk| {
+                GrantOp::ResourceExact(
+                    format!("wasm_plugins_manage:{action}"),
+                    super::policy::resource_risk_to_acl(risk),
+                )
+            })
+        }
         // A root call names its server and tool in its arguments; an
         // incomplete call gets no grant (the gate refuses it anyway).
         "mcp_call" => mcp_call_operation(None, args)
@@ -174,6 +206,45 @@ pub(crate) fn grant_op_for_call(tool_name: &str, args: &serde_json::Value) -> Op
         )),
         // Unknown / unmodelled tools get no grant; the tightened gate denies
         // their supervised medium/high calls rather than wildcard-approving.
+        _ => None,
+    }
+}
+
+/// The operation `ComposioTool::execute` checks for `execute` and `connect`,
+/// read from the same arguments in the same order; `None` for the actions it
+/// does not gate.
+fn composio_operation(args: &serde_json::Value) -> Option<String> {
+    match args.get("action").and_then(serde_json::Value::as_str)? {
+        "execute" => {
+            let action_name = args
+                .get("tool_slug")
+                .or_else(|| args.get("action_name"))
+                .and_then(serde_json::Value::as_str)?;
+            Some(super::op_id::op_id("composio", "execute", &[action_name]))
+        }
+        "connect" => {
+            let app = args.get("app").and_then(serde_json::Value::as_str);
+            let auth_config_id = args.get("auth_config_id").and_then(serde_json::Value::as_str);
+            if app.is_none() && auth_config_id.is_none() {
+                return None;
+            }
+            let target = app.or(auth_config_id).unwrap_or("");
+            Some(super::op_id::op_id("composio", "connect", &[target]))
+        }
+        _ => None,
+    }
+}
+
+/// The risk `wasm_plugins_manage` checks a plugin management action at, or
+/// `None` for the actions it does not gate. The one table behind
+/// `PluginManageTool::authorize` and the approved-call grant.
+pub(crate) fn plugin_manage_action_risk(action: &str) -> Option<super::policy::ResourceRiskLevel> {
+    use super::policy::ResourceRiskLevel;
+    match action {
+        "refresh" | "enable" | "disable" => Some(ResourceRiskLevel::Low),
+        "cron_run" | "storage_store" => Some(ResourceRiskLevel::Medium),
+        // Install, update and remove change which code the operator trusts.
+        "install" | "update" | "remove" | "storage_forget" => Some(ResourceRiskLevel::High),
         _ => None,
     }
 }

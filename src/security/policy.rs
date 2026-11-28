@@ -623,7 +623,7 @@ const fn command_risk_to_acl(risk: CommandRiskLevel) -> crate::acl::approval_gra
     }
 }
 
-const fn resource_risk_to_acl(risk: ResourceRiskLevel) -> crate::acl::approval_grant::RiskLevel {
+pub(crate) const fn resource_risk_to_acl(risk: ResourceRiskLevel) -> crate::acl::approval_grant::RiskLevel {
     match risk {
         ResourceRiskLevel::Low => crate::acl::approval_grant::RiskLevel::Low,
         ResourceRiskLevel::Medium => crate::acl::approval_grant::RiskLevel::Medium,

@@ -867,14 +867,8 @@ impl PluginManageTool {
     }
 
     fn authorize(&self, action: &str, args: &serde_json::Value) -> Result<(), ToolResult> {
-        let risk = match action {
-            "status" | "get" | "middleware_test" | "provider_chat" | "storage_health" | "storage_recall"
-            | "storage_count" => return Ok(()),
-            "refresh" | "enable" | "disable" => ResourceRiskLevel::Low,
-            "cron_run" | "storage_store" => ResourceRiskLevel::Medium,
-            // Install, update and remove change which code the operator trusts.
-            "install" | "update" | "remove" | "storage_forget" => ResourceRiskLevel::High,
-            _ => return Ok(()),
+        let Some(risk) = crate::security::approval_operation::plugin_manage_action_risk(action) else {
+            return Ok(());
         };
         self.authorize_operation(&format!("wasm_plugins_manage:{action}"), risk, args)
     }
