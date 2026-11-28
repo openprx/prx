@@ -34,43 +34,6 @@ const TOOL_RESULT_EVENT_TYPE: &str = "tool.result.recorded";
 const TOOL_CALL_EVENT_TYPE: &str = "tool.call.recorded";
 const TOOL_TERMINAL_EVENT_TYPE: &str = "tool.execution.finalized";
 
-/// Source lists of an attachment payload that stay readable beside the seal.
-const ATTACHMENT_SOURCE_LISTS: [&str; 4] = ["memories", "events", "documents", "results"];
-
-/// Store an attachment row as `{"encrypted_child_payload": sealed, "sources": ...}`
-/// so the store's provenance triggers can find the rows that quote a deleted
-/// memory, document or event. Only the ids (string elements) are copied, never
-/// text. A payload that is not a JSON object is stored as sealed. When `sealed`
-/// is already a child payload wrapper (`encrypted_child_payload` key), the
-/// `sources` key is added to that object instead of wrapping it again.
-fn attachment_wrapper(payload: &str, sealed: String) -> String {
-    let Some(value) = serde_json::from_str::<serde_json::Value>(payload)
-        .ok()
-        .filter(serde_json::Value::is_object)
-    else {
-        return sealed;
-    };
-    let mut sources = serde_json::Map::new();
-    for list in ATTACHMENT_SOURCE_LISTS {
-        let ids: Vec<serde_json::Value> = match value.pointer(&format!("/sources/{list}")) {
-            Some(serde_json::Value::Array(items)) => items.iter().filter(|item| item.is_string()).cloned().collect(),
-            Some(item @ serde_json::Value::String(_)) => vec![item.clone()],
-            _ => Vec::new(),
-        };
-        sources.insert(list.to_owned(), serde_json::Value::Array(ids));
-    }
-    let mut wrapper = match serde_json::from_str::<serde_json::Value>(&sealed) {
-        Ok(serde_json::Value::Object(existing)) if existing.contains_key("encrypted_child_payload") => existing,
-        _ => {
-            let mut fresh = serde_json::Map::new();
-            fresh.insert("encrypted_child_payload".to_owned(), serde_json::Value::String(sealed));
-            fresh
-        }
-    };
-    wrapper.insert("sources".to_owned(), serde_json::Value::Object(sources));
-    serde_json::Value::Object(wrapper).to_string()
-}
-
 /// Encrypting view of `inner` for one `agent_account_id/conversation_id` scope.
 pub struct EncryptedScope {
     inner: Arc<dyn Memory>,
@@ -147,7 +110,7 @@ impl EncryptedScope {
             let keyed = input.idempotency_key.is_some();
             let sealed = self.seal_payload(&input.source, keyed, key, &payload)?;
             input.raw_payload_json = Some(if input.event_type == ATTACHMENT_EVENT_TYPE {
-                attachment_wrapper(&payload, sealed)
+                tool_copies::attachment_wrapper(&payload, sealed)
             } else if let Some(fields) = self
                 .memory_copy_fields(&input.event_type, keyed, key, &payload, content)
                 .await?
