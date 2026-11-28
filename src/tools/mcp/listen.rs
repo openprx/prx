@@ -224,7 +224,7 @@ impl McpTool {
             return;
         }
         // A successful relist is a refresh: `mcp_status` shows its time.
-        state.last_refresh_attempt = Some(SystemTime::now());
+        state.last_relist_at = Some(SystemTime::now());
         if let Some(era) = era {
             state.server_eras.insert(server.to_string(), era);
         }

@@ -167,6 +167,9 @@ struct RuntimeState {
     discovery_errors: HashMap<String, String>,
     config_error: Option<String>,
     last_refresh_attempt: Option<SystemTime>,
+    /// Time of the last successful freshness relist of one server. Kept apart
+    /// from `last_refresh_attempt`, which drives the discovery retry backoff.
+    last_relist_at: Option<SystemTime>,
     catalog_snapshot: super::SharedToolCatalogSnapshot,
     capability_specs: Vec<McpCapabilitySpec>,
     /// The registry's held level is Full: per-server allow/deny lists are
@@ -337,6 +340,7 @@ impl McpTool {
             discovery_errors: HashMap::new(),
             config_error: None,
             last_refresh_attempt: None,
+            last_relist_at: None,
             catalog_snapshot: super::SharedToolCatalogSnapshot::default(),
             capability_specs: Vec::new(),
             full_level: security.autonomy == crate::security::AutonomyLevel::Full,
@@ -617,6 +621,7 @@ impl McpTool {
         let state = self.state.read();
         let last_refresh_at = state
             .last_refresh_attempt
+            .max(state.last_relist_at)
             .map(|time| chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339());
         let mut servers = state
             .effective_config
