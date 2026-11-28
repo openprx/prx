@@ -12,6 +12,7 @@
 use super::EncryptedScope;
 use crate::security::ramflux_aead::{CryptoError, id_hash};
 use base64::Engine;
+use std::sync::atomic::Ordering;
 
 /// The record id sealed rows without an idempotency key carried before the
 /// event id was part of it. Readers try it once, after the current id, for
@@ -100,7 +101,7 @@ pub(super) enum EventPart {
 }
 
 impl EventPart {
-    const fn suffix(self) -> &'static str {
+    pub(super) const fn suffix(self) -> &'static str {
         match self {
             Self::Content => "",
             Self::Payload => ":payload",
@@ -119,6 +120,21 @@ enum Decoded {
     Rejected,
 }
 
+/// What the reseal transform finds in one sealed part of a message row.
+pub(super) enum PartFormat {
+    /// Format 2 of the part's kind and record id: kept byte for byte.
+    Current,
+    /// Format 1 under the part's record id, or (row without a key) under the
+    /// legacy id: the body to seal again.
+    Legacy(String),
+    /// Not a record of this part (another scope, damaged, refused, not
+    /// sealed): kept as it is.
+    Foreign,
+}
+
+/// The account key is not in memory, so a part could not be judged.
+pub(super) struct KeyLocked;
+
 /// The result of opening one value for one kind and record id.
 enum Opened {
     /// A format-2 record of that kind and id.
@@ -133,10 +149,13 @@ enum Opened {
 }
 
 impl EncryptedScope {
-    /// Whether this scope's reseal pass has finished, after which message
-    /// parts are read in format 2 only. No pass runs yet, so it never has.
-    pub(super) const fn reseal_done(&self) -> bool {
-        false
+    /// Whether this scope's reseal pass has finished on this database in this
+    /// process, after which message parts are read in format 2 only. A scope
+    /// whose backend has no reseal store never finishes one.
+    pub(super) fn reseal_done(&self) -> bool {
+        self.reseal
+            .as_ref()
+            .is_some_and(|state| state.done.load(Ordering::Acquire))
     }
 
     pub(super) fn seal(&self, kind: SealKind, record_id: &str, content: &str) -> Result<String, CryptoError> {
@@ -191,12 +210,18 @@ impl EncryptedScope {
         })
     }
 
-    /// Open `stored` as a record of `kind` sealed under `record_id`.
+    /// Open `stored` as a record of `kind` sealed under `record_id`. A locked
+    /// key reads as not opened, as for every reader.
     fn open_as(&self, kind: SealKind, record_id: &str, stored: &str) -> Opened {
-        let Some(plain) = self.open_aad(&id_hash(record_id), stored) else {
-            return Opened::Unopened;
+        self.open_checked(kind, record_id, stored).unwrap_or(Opened::Unopened)
+    }
+
+    /// [`Self::open_as`] that reports a locked key instead of hiding it.
+    fn open_checked(&self, kind: SealKind, record_id: &str, stored: &str) -> Result<Opened, KeyLocked> {
+        let Some(plain) = self.open_aad_checked(&id_hash(record_id), stored)? else {
+            return Ok(Opened::Unopened);
         };
-        match self.decode(&plain) {
+        Ok(match self.decode(&plain) {
             Some(Decoded::V2 {
                 kind: sealed_kind,
                 id,
@@ -205,7 +230,7 @@ impl EncryptedScope {
             Some(Decoded::V2 { .. } | Decoded::Rejected) => Opened::Refused,
             Some(Decoded::V1 { id, body }) if id == record_id => Opened::V1(body),
             Some(Decoded::V1 { .. }) | None => Opened::Unopened,
-        }
+        })
     }
 
     /// Open a record of `kind` sealed under `record_id`: format 2 of that
@@ -250,6 +275,35 @@ impl EncryptedScope {
         }
     }
 
+    /// Judge one sealed part of a message row for the reseal pass, the way
+    /// [`Self::open_event_part`] opens it before the pass has finished (both
+    /// formats, and the legacy id for a row without a key), whatever the
+    /// scope's state. A locked key is reported, never taken for a part that
+    /// does not open.
+    pub(super) fn judge_event_part(
+        &self,
+        idempotency_key: Option<&str>,
+        event_id: &str,
+        part: EventPart,
+        stored: &str,
+    ) -> Result<PartFormat, KeyLocked> {
+        let kind = SealKind::message(idempotency_key.is_some(), part);
+        let current = format!("{}{}", record_id_of(idempotency_key, event_id), part.suffix());
+        Ok(match self.open_checked(kind, &current, stored)? {
+            Opened::V2(_) => PartFormat::Current,
+            Opened::V1(body) => PartFormat::Legacy(body),
+            Opened::Refused => PartFormat::Foreign,
+            Opened::Unopened if idempotency_key.is_none() => {
+                let legacy = format!("{LEGACY_EVENT_RECORD_ID}{}", part.suffix());
+                match self.open_checked(kind, &legacy, stored)? {
+                    Opened::V1(body) => PartFormat::Legacy(body),
+                    Opened::V2(_) | Opened::Refused | Opened::Unopened => PartFormat::Foreign,
+                }
+            }
+            Opened::Unopened => PartFormat::Foreign,
+        })
+    }
+
     /// Open a memory or the content of a draft by its stored key (the record
     /// id hash is the stored key's last segment): format 2 of kind `memory`,
     /// or format 1. Returns the record id and the body.
@@ -266,21 +320,29 @@ impl EncryptedScope {
         }
     }
 
+    /// Open `stored` under the record id hash `record_hash`. A locked key
+    /// reads as not opened (readers drop such a row).
     pub(super) fn open_aad(&self, record_hash: &str, stored: &str) -> Option<String> {
+        self.open_aad_checked(record_hash, stored).ok().flatten()
+    }
+
+    /// [`Self::open_aad`] that reports a locked key: `Ok(None)` when the value
+    /// is not a sealed record that opens under `record_hash`.
+    fn open_aad_checked(&self, record_hash: &str, stored: &str) -> Result<Option<String>, KeyLocked> {
         if !self.crypto.encryption_enabled() {
-            return Some(stored.to_string());
+            return Ok(Some(stored.to_string()));
         }
-        let blob = base64::engine::general_purpose::STANDARD
-            .decode(stored.as_bytes())
-            .ok()?;
+        let Ok(blob) = base64::engine::general_purpose::STANDARD.decode(stored.as_bytes()) else {
+            return Ok(None);
+        };
         if !blob.starts_with(b"RF1") {
-            return None;
+            return Ok(None);
         }
-        let plain = self
-            .crypto
-            .open(&self.account_id, &self.scope, record_hash, &blob)
-            .ok()?;
-        String::from_utf8(plain).ok()
+        match self.crypto.open(&self.account_id, &self.scope, record_hash, &blob) {
+            Ok(plain) => Ok(String::from_utf8(plain).ok()),
+            Err(CryptoError::Locked) => Err(KeyLocked),
+            Err(CryptoError::AadMismatch | CryptoError::Truncated | CryptoError::Store(_)) => Ok(None),
+        }
     }
 
     /// Whether `stored` is a scope record as `seal` writes it in either mode:

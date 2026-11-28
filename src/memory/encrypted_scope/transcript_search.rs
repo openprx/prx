@@ -22,12 +22,13 @@ const REGION_SIDE_CHARS: usize = 4_096;
 
 impl EncryptedScope {
     /// A handle on the same store, keys and scope that a blocking task can own.
-    fn opener(&self) -> Self {
+    pub(super) fn opener(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
             crypto: Arc::clone(&self.crypto),
             account_id: self.account_id.clone(),
             scope: self.scope.clone(),
+            reseal: self.reseal.clone(),
         }
     }
 

@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod reseal;
 mod seal_format;
 mod tool_copies;
 mod transcript_search;
@@ -40,6 +41,10 @@ pub struct EncryptedScope {
     crypto: Arc<AccountCrypto>,
     account_id: String,
     scope: String,
+    /// The shared state of this scope's reseal pass on the inner database
+    /// (`None` when the backend has no reseal store). Held for the view's
+    /// lifetime: the store keeps only a weak reference.
+    reseal: Option<Arc<crate::memory::sealed_rows::ResealState>>,
 }
 
 impl EncryptedScope {
@@ -50,11 +55,15 @@ impl EncryptedScope {
         account_id: impl Into<String>,
         scope: impl Into<String>,
     ) -> Self {
+        let account_id = account_id.into();
+        let scope = scope.into();
+        let reseal = reseal::state_of(inner.as_ref(), &account_id, &scope);
         Self {
             inner,
             crypto,
-            account_id: account_id.into(),
-            scope: scope.into(),
+            account_id,
+            scope,
+            reseal,
         }
     }
 
@@ -307,12 +316,14 @@ impl Memory for EncryptedScope {
         true
     }
     fn with_erasure_origin(&self, origin: crate::memory::erasure::ErasureOrigin) -> anyhow::Result<Arc<dyn Memory>> {
-        Ok(Arc::new(Self::new(
+        let view = Self::new(
             self.inner.with_erasure_origin(origin)?,
             Arc::clone(&self.crypto),
             self.account_id.clone(),
             self.scope.clone(),
-        )))
+        );
+        view.kick();
+        Ok(Arc::new(view))
     }
     fn erasure_store(&self) -> anyhow::Result<crate::memory::erasure::SharedErasureStore> {
         self.inner.erasure_store()
@@ -321,12 +332,14 @@ impl Memory for EncryptedScope {
         &self,
         provenance: crate::memory::write_provenance::WriteProvenance,
     ) -> anyhow::Result<Arc<dyn Memory>> {
-        Ok(Arc::new(Self::new(
+        let view = Self::new(
             self.inner.with_write_provenance(provenance)?,
             Arc::clone(&self.crypto),
             self.account_id.clone(),
             self.scope.clone(),
-        )))
+        );
+        view.kick();
+        Ok(Arc::new(view))
     }
 
     fn recovery_repository(&self) -> Option<&dyn crate::memory::recovery_authority::RecoveryRepository> {
@@ -1261,6 +1274,7 @@ impl Memory for EncryptedScope {
             crypto: Arc::clone(&self.crypto),
             account_id: self.account_id.clone(),
             scope: self.scope.clone(),
+            reseal: self.reseal.clone(),
         };
         let outcome = crate::memory::sqlite::map_after_prefix(
             move |hook| {
@@ -1596,7 +1610,8 @@ impl Memory for EncryptedScope {
     }
 }
 
-/// Factory used for one ramflux account and conversation scope.
+/// Factory used for one ramflux account and conversation scope. Kicks the
+/// scope's one-time reseal pass.
 #[must_use]
 pub fn create_ramflux_scoped_memory(
     inner: Arc<dyn Memory>,
@@ -1604,7 +1619,9 @@ pub fn create_ramflux_scoped_memory(
     account_id: impl Into<String>,
     scope: impl Into<String>,
 ) -> Arc<dyn Memory> {
-    Arc::new(EncryptedScope::new(inner, crypto, account_id, scope))
+    let view = EncryptedScope::new(inner, crypto, account_id, scope);
+    view.kick();
+    Arc::new(view)
 }
 
 #[cfg(test)]
