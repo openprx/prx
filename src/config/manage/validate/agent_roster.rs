@@ -84,6 +84,19 @@ pub(crate) fn check(current: Option<&Config>, candidate: &Config) -> Result<(), 
     })
 }
 
+/// The configured agents that name `name` as their `parent`, sorted: the
+/// referrers that keep a purge of `name` from removing it.
+pub(crate) fn sub_agents_of(config: &Config, name: &str) -> Vec<String> {
+    let mut referrers = config
+        .agents
+        .iter()
+        .filter(|(_, agent)| agent.parent.as_deref() == Some(name))
+        .map(|(referrer, _)| referrer.clone())
+        .collect::<Vec<_>>();
+    referrers.sort();
+    referrers
+}
+
 /// Every roster rule `config` breaks, in a stable order: named agents by
 /// name, then Main.
 fn refusals(config: &Config) -> Vec<RosterRefusal> {

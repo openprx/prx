@@ -130,12 +130,15 @@ pub enum ManagedChange {
         model: String,
     },
     /// Create a named agent, or replace every field `spec` carries; the
-    /// fields it does not carry (credential, temperature, identity, depth,
-    /// memory scope, spawn flag) are kept.
+    /// fields it does not carry (temperature, identity, depth, memory scope,
+    /// spawn flag) are kept, and the credential reference follows
+    /// [`AgentSpec::credential`].
     PutAgent { agent: String, spec: AgentSpec },
     /// Retire a named agent: it stays configured, disabled, until its purge.
     RetireAgent { agent: String },
-    /// Remove a retired agent configuration after its stores are verified erased.
+    /// Remove a retired agent configuration after its stores are verified
+    /// erased; refused with [`ManageError::Referenced`] while configured
+    /// agents name it as their `parent`.
     PurgeAgent { agent: String },
     /// Set `gateway.targeted_agents` (takes effect at the next restart).
     SetTargetedAgents { enabled: bool },
@@ -155,6 +158,28 @@ pub struct AgentSpec {
     /// means no tools.
     pub tools: Vec<String>,
     pub enabled: bool,
+    /// `None` makes the agent top-level.
+    pub parent: Option<String>,
+    /// `None` clears the profile; a value replaces it whole.
+    pub profile: Option<crate::config::schema::AgentProfile>,
+    /// `None` advertises every installed skill.
+    pub skills: Option<Vec<String>>,
+    /// Replaced whole; empty clears it.
+    pub tool_approvals: crate::config::schema::ToolApprovals,
+    pub credential: CredentialChange,
+}
+
+/// What a `PutAgent` does with the agent's `credential_ref`. The reference
+/// is an id, never a key value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CredentialChange {
+    /// The stored reference stays (a body without the field).
+    Keep,
+    /// The reference is removed.
+    Clear,
+    /// The reference becomes this id, and a legacy inline `api_key` is
+    /// removed in the same commit.
+    Set(String),
 }
 
 /// Why a management operation was refused. No variant carries a credential
@@ -1736,8 +1761,15 @@ fn candidate(current: &Config, change: &ManagedChange) -> Result<Config, ManageE
             entry.provider = provider;
             entry.model = model;
         }
-        ManagedChange::PutAgent { agent, spec } => agent_put::put_agent(&mut next, agent, spec)?,
+        ManagedChange::PutAgent { agent, spec } => agent_put::put_agent(current, &mut next, agent, spec)?,
         ManagedChange::PurgeAgent { agent } => {
+            let referrers = validate::agent_roster::sub_agents_of(current, agent);
+            if !referrers.is_empty() {
+                return Err(ManageError::Referenced {
+                    object: format!("agent `{agent}`"),
+                    referrers,
+                });
+            }
             next.agents
                 .remove(agent)
                 .ok_or_else(|| ManageError::NotFound(format!("agent `{agent}`")))?;

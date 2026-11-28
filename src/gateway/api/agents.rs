@@ -10,22 +10,32 @@
 //! - Writes go through the one management commit
 //!   ([`super::manage::commit_as_owner`]): the whole-config revision named in
 //!   `If-Match`, history, activation and the high-risk confirmation.
-//! - No body carries a credential: the agent's `api_key` and
-//!   `credential_ref` are kept across a `PUT` and never returned, and provider
-//!   text is redacted as on every model listing. Log lines carry no payload.
+//! - No body carries a credential value. A `PUT` keeps the agent's
+//!   `credential_ref` when the field is absent, clears it on `null` and sets
+//!   it to a reference id (`cred-<name>`, never a key) otherwise; a legacy
+//!   inline `api_key` is never returned, only flagged as
+//!   `credential_legacy_inline`. Provider text is redacted as on every model
+//!   listing. Log lines carry no payload.
+//! - The roster fields (`parent`, `profile`, `skills`, `tool_approvals`) are
+//!   shape-validated data, never a permission (PRX-120).
 //! - The incarnation comes from the agent registry's own mint
 //!   (`AgentRegistry::resolve_incarnation`, as a targeted turn mints it), at
 //!   the first `PUT` or the first read, whatever the switch or `enabled` say.
 
-use super::capabilities::{catalog_tool_names, coded_error_with, confirms_high_risk, method_not_allowed_allowing};
+use super::capabilities::{
+    catalog_tool_names, coded_error_value, coded_error_with, confirms_high_risk, method_not_allowed_allowing,
+};
 use super::manage::{self, Write, WriteQuery, looks_secret};
 use super::{ApiPrincipal, AppState};
 use crate::config::agent_name::AgentName;
-use crate::config::manage::credentials::CredentialReferenceError;
+use crate::config::manage::credentials::{CredentialReferenceError, CredentialReferences};
 use crate::config::manage::service::redact_provider_text;
+use crate::config::manage::validate::agent_roster::{RosterRefusal, sub_agents_of};
 use crate::config::manage::{
-    AgentSpec, ConfigTransactionError, ConfigTransactions, ManageError, ManagedChange, NotAppliedOutcome,
+    AgentSpec, ConfigTransactionError, ConfigTransactions, CredentialChange, ManageError, ManagedChange,
+    NotAppliedOutcome,
 };
+use crate::config::schema::{AgentProfile, ToolApprovals};
 use crate::config::{Config, DelegateAgentConfig};
 use crate::gateway::agent_lifecycle::{agent_key, config_revision};
 use crate::memory::agent_registry::{AgentRefusal, AgentRegistry, MAIN_AGENT_KEY, MAIN_REVISION_PREIMAGE};
@@ -45,8 +55,9 @@ use std::sync::Arc;
 /// The longest `prompt`, in bytes (the config schema sets none).
 const PROMPT_MAX_BYTES: usize = 32_768;
 
-const BODY_SHAPE: &str = "the body must be a JSON object with exactly provider, model, autonomy, tools, enabled and an \
-                          optional prompt and limits; nothing was written";
+const BODY_SHAPE: &str = "the body must be a JSON object with exactly provider, model, autonomy, tools, enabled and the \
+                          optional prompt, limits, approval_wait_secs, parent, profile, skills, credential_ref and \
+                          tool_approvals; nothing was written";
 
 /// A refused request: its status, closed code and message, and the one
 /// extra field its code carries.
@@ -126,6 +137,12 @@ fn refusal_of(error: ManageError) -> Refusal {
             if error.is::<crate::providers::catalog::admission::ModelCapabilitiesUnknown>() =>
         {
             Refusal::new(StatusCode::BAD_REQUEST, "model_capabilities_unknown", message)
+        }
+        ManageError::Transaction(ConfigTransactionError::Invalid(error)) if error.is::<RosterRefusal>() => {
+            let code = error
+                .downcast_ref::<RosterRefusal>()
+                .map_or("field_invalid", |refusal| refusal.code.as_str());
+            Refusal::new(StatusCode::BAD_REQUEST, code, message)
         }
         ManageError::NotFound(_) => Refusal::unknown(),
         ManageError::Credential(CredentialReferenceError::Store(_)) => {
@@ -287,6 +304,22 @@ struct AgentConfigBody {
     tools: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<AgentProfile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skills: Option<Vec<String>>,
+    /// The names in `skills` the installed skill catalog lacks now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skills_unavailable: Option<Vec<String>>,
+    /// The reference id, never a key value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_ref: Option<String>,
+    /// The agent still has an inline `api_key`, which is never returned.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    credential_legacy_inline: bool,
+    tool_approvals: ToolApprovals,
 }
 
 /// One agent's readback. Main's has no `config.enabled`, no `prompt` and no
@@ -301,10 +334,26 @@ struct Readback {
     status: Option<&'static str>,
 }
 
+/// The names of the installed skill catalog, read only when one of
+/// `agents` lists skills.
+fn installed_skills<'a>(
+    snapshot: &Snapshot,
+    mut agents: impl Iterator<Item = &'a DelegateAgentConfig>,
+) -> BTreeSet<String> {
+    if !agents.any(|agent| agent.skills.is_some()) {
+        return BTreeSet::new();
+    }
+    crate::skills::load_skills_with_config(&snapshot.config.workspace_dir, &snapshot.config)
+        .into_iter()
+        .map(|skill| skill.name)
+        .collect()
+}
+
 fn named_readback(
     name: &AgentName,
     agent: &DelegateAgentConfig,
     snapshot: &Snapshot,
+    installed: &BTreeSet<String>,
     (incarnation, retired): (String, bool),
 ) -> Readback {
     let tools = if agent.agentic {
@@ -324,6 +373,17 @@ fn named_readback(
     } else {
         "disabled"
     };
+    let skills_unavailable = agent
+        .skills
+        .as_deref()
+        .map(|skills| {
+            skills
+                .iter()
+                .filter(|skill| !installed.contains(skill.as_str()))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .filter(|unavailable| !unavailable.is_empty());
     Readback {
         name: name.as_str().to_owned(),
         config: AgentConfigBody {
@@ -336,6 +396,13 @@ fn named_readback(
             autonomy: crate::security::agent_level::agent_level(agent.autonomy, snapshot.config.autonomy.level),
             tools,
             enabled: Some(agent.enabled),
+            parent: agent.parent.clone(),
+            profile: agent.profile.clone(),
+            skills: agent.skills.clone(),
+            skills_unavailable,
+            credential_ref: agent.credential_ref.clone(),
+            credential_legacy_inline: agent.api_key.as_deref().is_some_and(|key| !key.trim().is_empty()),
+            tool_approvals: agent.tool_approvals.clone(),
         },
         revision: snapshot.revision.clone(),
         incarnation,
@@ -349,12 +416,26 @@ fn read_named(
     state: &AppState,
     registry: &Registry<'_>,
     snapshot: &Snapshot,
+    installed: &BTreeSet<String>,
     name: &AgentName,
 ) -> Outcome<Option<Readback>> {
     let Some(agent) = snapshot.config.agents.get(name.as_str()) else {
         return Ok(None);
     };
-    Ok(named_incarnation(state, registry, name, agent)?.map(|live| named_readback(name, agent, snapshot, live)))
+    Ok(named_incarnation(state, registry, name, agent)?
+        .map(|live| named_readback(name, agent, snapshot, installed, live)))
+}
+
+/// [`read_named`] of one agent, reading the skill catalog only when that
+/// agent lists skills.
+fn read_one_named(
+    state: &AppState,
+    registry: &Registry<'_>,
+    snapshot: &Snapshot,
+    name: &AgentName,
+) -> Outcome<Option<Readback>> {
+    let installed = installed_skills(snapshot, snapshot.config.agents.get(name.as_str()).into_iter());
+    read_named(state, registry, snapshot, &installed, name)
 }
 
 fn read_main(registry: &Registry<'_>, snapshot: &Snapshot) -> Outcome<Readback> {
@@ -374,6 +455,13 @@ fn read_main(registry: &Registry<'_>, snapshot: &Snapshot) -> Outcome<Readback> 
             autonomy: config.autonomy.level,
             tools: vec!["*".to_owned()],
             enabled: None,
+            parent: None,
+            profile: config.agent.profile.clone(),
+            skills: None,
+            skills_unavailable: None,
+            credential_ref: None,
+            credential_legacy_inline: false,
+            tool_approvals: config.agent.tool_approvals.clone(),
         },
         revision: snapshot.revision.clone(),
         incarnation,
@@ -436,11 +524,36 @@ struct PutBody {
     enabled: bool,
     #[serde(default)]
     prompt: Option<String>,
+    #[serde(default)]
+    parent: Option<String>,
+    #[serde(default)]
+    profile: Option<AgentProfile>,
+    #[serde(default)]
+    skills: Option<Vec<String>>,
+    #[serde(default)]
+    tool_approvals: Option<ToolApprovals>,
+}
+
+/// `credential_ref` of a `PUT` body: absent keeps the stored reference,
+/// `null` clears it, a reference id sets it. The refusal never repeats the
+/// value, which may be a key pasted into the wrong field.
+fn credential_change(raw: Option<serde_json::Value>) -> Outcome<CredentialChange> {
+    match raw {
+        None => Ok(CredentialChange::Keep),
+        Some(serde_json::Value::Null) => Ok(CredentialChange::Clear),
+        Some(serde_json::Value::String(id)) if CredentialReferences::reference(&id).is_ok() => {
+            Ok(CredentialChange::Set(id))
+        }
+        Some(_) => Err(Refusal::field(
+            "credential_ref must be a credential reference id (`cred-<name>`, issued by PUT \
+             /api/providers/{provider}/credential) or null; nothing was written",
+        )),
+    }
 }
 
 fn parse_spec(body: &[u8]) -> Outcome<AgentSpec> {
-    let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| Refusal::field(BODY_SHAPE))?;
-    let Some(object) = value.as_object() else {
+    let mut value: serde_json::Value = serde_json::from_slice(body).map_err(|_| Refusal::field(BODY_SHAPE))?;
+    let Some(object) = value.as_object_mut() else {
         return Err(Refusal::field(BODY_SHAPE));
     };
     if object.get("prompt").is_some_and(serde_json::Value::is_null) {
@@ -448,6 +561,7 @@ fn parse_spec(body: &[u8]) -> Outcome<AgentSpec> {
             "prompt must be a string, or absent for PRX's own composition; nothing was written",
         ));
     }
+    let credential = credential_change(object.remove("credential_ref"))?;
     let body: PutBody = serde_json::from_value(value).map_err(|_| Refusal::field(BODY_SHAPE))?;
     let autonomy = match body.autonomy.as_str() {
         "readonly" => AutonomyLevel::ReadOnly,
@@ -480,7 +594,35 @@ fn parse_spec(body: &[u8]) -> Outcome<AgentSpec> {
         autonomy,
         tools: body.tools,
         enabled: body.enabled,
+        parent: body.parent,
+        profile: body.profile,
+        skills: body.skills,
+        tool_approvals: body.tool_approvals.unwrap_or_default(),
+        credential,
     })
+}
+
+/// Every `tool_approvals` key is one of the catalog's `tools`; `*` is not a
+/// tool name here.
+async fn check_tool_approvals(state: &AppState, approvals: &ToolApprovals) -> Outcome<()> {
+    if approvals.is_empty() {
+        return Ok(());
+    }
+    if approvals.contains_key("*") {
+        return Err(Refusal::tools(
+            "tool_approvals takes tool names, not `*`; nothing was written",
+        ));
+    }
+    let catalog = catalog_tool_names(state)
+        .await
+        .ok_or_else(|| Refusal::storage("the tool catalog could not be published"))?;
+    if approvals.keys().all(|tool| catalog.binary_search(tool).is_ok()) {
+        Ok(())
+    } else {
+        Err(Refusal::tools(
+            "every tool_approvals key must be one of the tools of GET /api/agents/catalog; nothing was written",
+        ))
+    }
 }
 
 /// `["*"]`, `[]`, or distinct names from the catalog's `tools`.
@@ -531,6 +673,7 @@ pub(super) async fn get_agents(
 fn list(state: &AppState, principal: &ApiPrincipal) -> Outcome<ListBody> {
     let snapshot = snapshot(state)?;
     let registry = registry(state, principal)?;
+    let installed = installed_skills(&snapshot, snapshot.config.agents.values());
     let mut names = snapshot
         .config
         .agents
@@ -541,7 +684,7 @@ fn list(state: &AppState, principal: &ApiPrincipal) -> Outcome<ListBody> {
     names.sort();
     let mut agents = Vec::with_capacity(names.len());
     for name in &names {
-        if let Some(readback) = read_named(state, &registry, &snapshot, name)? {
+        if let Some(readback) = read_named(state, &registry, &snapshot, &installed, name)? {
             agents.push(readback);
         }
     }
@@ -566,7 +709,7 @@ fn read_one(state: &AppState, principal: &ApiPrincipal, raw: &str) -> Outcome<Re
     let registry = registry(state, principal)?;
     match target {
         Target::Main => read_main(&registry, &snapshot),
-        Target::Named(name) => read_named(state, &registry, &snapshot, &name)?.ok_or_else(Refusal::unknown),
+        Target::Named(name) => read_one_named(state, &registry, &snapshot, &name)?.ok_or_else(Refusal::unknown),
     }
 }
 
@@ -595,12 +738,34 @@ async fn put(
     let write = write_of(uri, headers)?;
     let spec = parse_spec(body)?;
     check_tools(state, &spec.tools).await?;
+    check_tool_approvals(state, &spec.tool_approvals).await?;
     let registry = registry(state, principal)?;
     if registry
         .live(&agent_key(name.as_str()))?
         .is_some_and(|(_, retired)| retired)
     {
         return Err(Refusal::retired());
+    }
+    // A retired parent stays only where it already is (design 2.3); the
+    // rest of the parent's shape is checked by the management commit.
+    if let Some(parent) = spec.parent.as_deref()
+        && AgentName::parse(parent).is_ok_and(|parent| !parent.is_reserved())
+        && state
+            .config
+            .desired()
+            .config
+            .agents
+            .get(name.as_str())
+            .and_then(|agent| agent.parent.as_deref())
+            != Some(parent)
+        && registry.live(&agent_key(parent))?.is_some_and(|(_, retired)| retired)
+    {
+        return Err(Refusal::new(
+            StatusCode::BAD_REQUEST,
+            "agent_parent_invalid",
+            "parent names a retired agent; an agent keeps a retired parent it already has but cannot take one; \
+             nothing was written",
+        ));
     }
     let created = !state.config.desired().config.agents.contains_key(name.as_str());
     let change = ManagedChange::PutAgent {
@@ -611,7 +776,7 @@ async fn put(
         .await
         .map_err(owner_refusal_of)?;
     let snapshot = snapshot(state)?;
-    let readback = read_named(state, &registry, &snapshot, &name)?
+    let readback = read_one_named(state, &registry, &snapshot, &name)?
         .ok_or_else(|| Refusal::storage("the agent left the configuration right after it was written"))?;
     let status = if created { StatusCode::CREATED } else { StatusCode::OK };
     Ok((status, readback))
@@ -761,6 +926,25 @@ pub(super) async fn switch_method_not_allowed() -> Response {
     method_not_allowed_allowing("GET,HEAD,PUT")
 }
 
+/// `409 agent_referenced` with the sorted names of the agents that name the
+/// purged agent as their `parent`.
+fn referenced(referrers: Vec<String>) -> Response {
+    coded_error_value(
+        StatusCode::CONFLICT,
+        "agent_referenced",
+        "configured agents name this agent as their parent; give them another parent or none first; nothing was \
+         erased or written",
+        Some(("referrers", serde_json::json!(referrers))),
+    )
+}
+
+/// The purge refusal checked before anything is erased: `409
+/// agent_referenced` while configured agents name `name` as their parent.
+pub(super) fn purge_referenced(state: &AppState, name: &str) -> Option<Response> {
+    let referrers = sub_agents_of(&state.config.desired().config, name);
+    (!referrers.is_empty()).then(|| referenced(referrers))
+}
+
 /// Purge is an explicit owner destructive action. Remove only the named
 /// configuration through the same CAS/activation engine as agent management.
 pub(super) async fn purge_config(state: &AppState, name: &str, headers: &HeaderMap) -> Result<(), Box<Response>> {
@@ -771,6 +955,11 @@ pub(super) async fn purge_config(state: &AppState, name: &str, headers: &HeaderM
     let change = ManagedChange::PurgeAgent { agent: name.to_owned() };
     manage::commit_as_owner(state, &change, &write, true)
         .await
-        .map_err(|error| Box::new(owner_refusal_of(error).into_response()))?;
+        .map_err(|error| {
+            Box::new(match error {
+                manage::OwnerCommitError::Manage(ManageError::Referenced { referrers, .. }) => referenced(referrers),
+                error => owner_refusal_of(error).into_response(),
+            })
+        })?;
     Ok(())
 }

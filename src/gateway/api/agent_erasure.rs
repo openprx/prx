@@ -378,6 +378,9 @@ pub(super) async fn post_purge(
             );
         }
     };
+    if let Some(refused) = super::agents::purge_referenced(&state, &agent) {
+        return refused;
+    }
     let desired = state.config.desired();
     let Some(current) = crate::config::manage::ConfigTransactions::base_revision(&desired) else {
         return coded_error(
