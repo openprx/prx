@@ -22,6 +22,9 @@ tokens it does not know.
    for a model without declared capabilities) or a new cause value is not a
    change of meaning and gets no new token. A client treats an unknown code by
    its HTTP status and an unknown cause by its phase.
+6. Clients ignore fields they do not know in responses and sync frames; PRX
+   adds fields without a new token when the meaning of existing fields does
+   not change.
 
 ## General errors
 
@@ -130,10 +133,21 @@ rf contract guard and the shared API rate limit. Errors, in the coded shape:
 /api/agents/{name}`, `GET`/`PUT /api/gateway/targeted-agents` and
 `POST /api/config/reload`; `agent_main_readback_v1` covers
 `GET /api/agents/main`. These routes are authorised by the owner bearer
-alone: no autonomy level, Main's included, is consulted. They share the
-shared API rate limit. No body carries a credential: an agent's `api_key` and
-`credential_ref` are kept across a `PUT` and never returned, and provider
-text is redacted as in the catalog.
+alone: no autonomy level, Main's included, is consulted, whether or not
+pairing is on (a write never answers `403 read_only` or `403 policy_denied`).
+They share the shared API rate limit. No body carries a credential value: an
+agent's inline `api_key` is kept across a `PUT` and never returned, its
+`credential_ref` is a reference id (a name, never the key), and provider text
+is redacted as in the catalog.
+
+**Agent hierarchy fields** (token `agent_hierarchy_v1`, advertised once the
+runtime part has landed; PRX already accepts and returns the fields, and a
+client that does not use them sends none): `parent`, `profile`, `skills`,
+`skills_unavailable`, `credential_ref` and `credential_legacy_inline`.
+`tool_approvals` belongs to `tool_approval_scope_v1`, advertised the same way.
+Every field is optional on `PUT`, and a body without them keeps working as
+before, except that a `PUT` without `parent`, `profile`, `skills` or
+`tool_approvals` sets that field to its default (full replacement, below).
 
 **Revision.** `revision` on these routes is the **config revision**: the
 lowercase hex SHA-256 over the PRX configuration files. Any configuration
@@ -144,7 +158,7 @@ a missing `If-Match` or `*` is `400 field_invalid`, any other value is
 `409 revision_conflict` with `current_revision`.
 
 **Readback** (`GET /api/agents/{name}`, the answer of `PUT`):
-`{"name","config":{"provider","model","prompt"?,"autonomy","tools","enabled","limits"},"revision","incarnation","status"}`.
+`{"name","config":{"approval_wait_secs","limits","provider","model","prompt"?,"autonomy","tools","enabled","parent"?,"profile"?,"skills"?,"skills_unavailable"?,"credential_ref"?,"credential_legacy_inline"?,"tool_approvals"},"revision","incarnation","status"}`.
 `autonomy` is `readonly`, `supervised` or `full`; `tools` is `["*"]` (Main's
 tools), `[]` (none) or tool names; `config.enabled` is exactly what was put;
 `incarnation` is a UUID that never changes across `PUT`s; `status` is
@@ -152,16 +166,28 @@ tools), `[]` (none) or tool names; `config.enabled` is exactly what was put;
 purge pending). `prompt` is absent when PRX composes the prompt, and is
 returned byte for byte as put otherwise (`""` included). A hand-written agent
 without a level reads back Main's level, the one it runs at.
+`parent` is absent for a top-level agent; `profile` is absent when none is
+stored and otherwise holds only the profile fields that are set; `skills` is
+absent when every installed skill is advertised; `skills_unavailable` lists
+the names in `skills` that are not in the installed skill catalog now, in
+`skills` order, and is absent when there are none; `credential_ref` is the
+reference id or absent; `credential_legacy_inline` is `true` when the agent
+still has an inline `api_key` (never returned) and absent otherwise;
+`tool_approvals` is always present, `{}` when empty. The list stays sorted by
+name; a client builds the tree from `parent`.
 
 **Main** (`GET /api/agents/main`):
-`{"name":"main","config":{"provider","model","autonomy","tools":["*"]},"revision","incarnation"}`
-(no `enabled`, `prompt` or `status`).
+`{"name":"main","config":{"approval_wait_secs","provider","model","autonomy","tools":["*"],"profile"?,"tool_approvals"},"revision","incarnation"}`
+(no `enabled`, `prompt`, `limits` or `status`). `profile` and
+`tool_approvals` come from `[agent]`; they are written through the config
+routes (`POST /api/config`, keys `agent.profile` and `agent.tool_approvals`),
+and `PUT /api/agents/main` stays refused.
 
 | Route | Request | 2xx |
 |---|---|---|
 | `GET /api/agents` | | `200 {"revision","agents":[readback…]}`: every configured named agent, retired ones included, sorted by name; Main and names outside the grammar are not listed |
 | `GET /api/agents/{name}` | | `200` readback; `main` gives Main's |
-| `PUT /api/agents/{name}` | `If-Match`; body `{"provider","model","autonomy","tools","enabled","prompt"?,"limits"?}`, a full replacement; `?confirm_high_risk` is accepted and ignored (no `428`) | `201` readback when created, `200` when replaced. The incarnation is created at the first `PUT`, whatever the switch or `enabled` say |
+| `PUT /api/agents/{name}` | `If-Match`; body `{"provider","model","autonomy","tools","enabled","prompt"?,"limits"?,"approval_wait_secs"?,"parent"?,"profile"?,"skills"?,"credential_ref"?,"tool_approvals"?}`, a full replacement (see the replacement table); `?confirm_high_risk` is accepted and ignored (no `428`) | `201` readback when created, `200` when replaced. The incarnation is created at the first `PUT`, whatever the switch or `enabled` say |
 | `DELETE /api/agents/{name}` | `If-Match` | `200 {"name","status":"retired","revision"}`. The agent stays configured, disabled, and takes no turn; a repeated `DELETE` gives the same body with the current revision. The purge is `agent_memory_purge_v1` |
 | `GET /api/gateway/targeted-agents` | | `200 {"revision","configured","effective","restart_required"}` |
 | `PUT /api/gateway/targeted-agents` | `If-Match`; `{"enabled":bool}` | `200`, same shape; the switch takes effect at the next daemon restart, so `restart_required` is `true` until then |
@@ -184,15 +210,57 @@ without a level reads back Main's level, the one it runs at.
   `max_concurrent_turns` (integer 1 to 1024) and `max_cost_per_day_cents`
   (integer 1 to 1,000,000,000). Absence or `null` clears both limits.
   Readback includes `config.limits` with both fields, including nulls.
+- `approval_wait_secs`: optional integer 1 to 86400, the rf
+  approve-and-continue wait; absent means 600 (`field_invalid`).
+- `parent`: optional string or `null`: `"main"` or the name of a configured
+  top-level agent (one without `parent`), not the agent itself; an agent that
+  other agents name as their parent takes none; a retired parent is accepted
+  only when it is the agent's stored parent already
+  (`agent_parent_invalid`). This mirrors child depth one and grants nothing:
+  any agent may still start any sub-agent.
+- `profile`: optional object or `null` with optional `display_name` (at most
+  128 bytes, no control characters), `avatar` (opaque, at most 2048 bytes, no
+  control characters, nothing credential-shaped; PRX never fetches it) and
+  `description` (at most 512 bytes); any other key or a bound broken is
+  `field_invalid`.
+- `skills`: optional array or `null`: at most 256 distinct skill names (1 to
+  128 bytes, no `/`, `\`, control characters, `.` or `..`); `[]` advertises
+  none. Names that are not installed are accepted and stored, and read back
+  in `skills_unavailable` (`agent_skills_invalid`). The list chooses which
+  installed skills the agent's prompt advertises; it never blocks a skill tool.
+- `credential_ref`: optional; absent keeps the stored reference, `null`
+  clears it, a string sets it. The string is a reference id `cred-<name>`
+  issued by `PUT /api/providers/{provider}/credential` for this agent's
+  `provider` (the key itself goes only there); setting it also removes a
+  legacy inline `api_key`. A malformed id, a missing reference or one owned
+  by another provider (also when `provider` changes and the stored reference
+  is kept) is `field_invalid`; an unreadable credential store is
+  `500 storage_unavailable`. The error never repeats the value.
+- `tool_approvals`: optional object or `null` mapping a tool name from the
+  catalog's `tools` (no `*`) to `"ask"` or `"allow"`
+  (`agent_tools_invalid` for an unknown name, `field_invalid` for another
+  value). It is stored at every level and only consulted where the policy
+  would ask (never at `full`).
 - any other field is `field_invalid`.
+
+**Replacement** on `PUT`:
+
+| Field | absent | `null` | value |
+|---|---|---|---|
+| `parent` | top-level | top-level | set |
+| `profile` | cleared | cleared | replaced whole |
+| `skills` | every installed skill | every installed skill | exactly these (`[]` = none) |
+| `tool_approvals` | cleared | cleared | replaced whole |
+| `credential_ref` | kept | cleared | set (and a legacy inline `api_key` removed) |
 
 **Errors** (coded shape):
 
 - `400 agent_invalid`: a name outside the grammar or reserved; `PUT` or
   `DELETE` on `main` or `catalog`. Checked first, before `If-Match` and the
   body; nothing is planned.
-- `400 agent_tools_invalid`, `400 field_invalid`: as above; also a query
-  parameter other than `confirm_high_risk=true|false` on `PUT`/`DELETE`.
+- `400 agent_tools_invalid`, `400 field_invalid`, `400 agent_parent_invalid`,
+  `400 agent_skills_invalid`: as above; also a query parameter other than
+  `confirm_high_risk=true|false` on `PUT`/`DELETE` (`field_invalid`).
 - `400 model_capabilities_unknown`: the selected model is neither in the
   release catalog nor declared in `[[providers.models]]`. Declare it through
   model management before creating or replacing the agent; nothing is written.
@@ -708,7 +776,12 @@ successful receipt.
 `POST /api/agents/{name}/purge` requires the paired owner bearer,
 `If-Match: <config revision>` and `Idempotency-Key` as above. It accepts no
 body fields or query parameters. A first purge of an active agent returns
-`409 agent_not_retired`; call `DELETE /api/agents/{name}` first.
+`409 agent_not_retired`; call `DELETE /api/agents/{name}` first. While
+configured agents name the agent as their `parent`, purge answers
+`409 agent_referenced` `{"error":{"code","message","referrers":[names]}}`
+(sorted) before anything is erased; give those agents another parent or
+none first. Retiring a parent (`DELETE`) is accepted and leaves its
+sub-agents configured and usable.
 
 Purge removes the named partition's stores across all sessions and
 incarnations and removes its retired configuration through the management
