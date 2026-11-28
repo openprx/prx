@@ -542,7 +542,14 @@ before returning its stdout result. After confirmed process termination or exit 
 this journal by owner and run, validates its scope and a dedicated journal MAC
 domain, and reuses the logical/segment replay verifier. A valid committed result
 takes precedence over a late termination or lost stdout; absent journals fall
-back to partial usage recovery. Ordinary stdout signatures cannot authorize a
+back to partial usage recovery. Without a journal, restart recovery trusts the
+run's `worker:<run>:result` row only when its `result_seal` (an HMAC with the
+run key, written by the worker and by the parent monitor) verifies; an unsealed
+row, including one written before the seal existed, reads as unconfirmed, and
+the seal guards against store writers that cannot read the transport secret,
+not against processes of the same OS user. The owner-loss marker uses its own
+key, `worker:<run>:owner-loss`, and is written only when no result row exists,
+so a late worker result still lands. Ordinary stdout signatures cannot authorize a
 cleanup journal. Daemon restart discovery and unconfirmed-state repair remain
 part of the unfinished migration.
 The external observer retains the logical recovery context and an in-memory
