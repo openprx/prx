@@ -236,7 +236,17 @@ impl PublicationRules<'_, '_> {
         if reference.fingerprint != entry.fingerprint {
             return blocked(5, "schema_changed");
         }
-        if approval_required || policy_asks {
+        // A tool the agent's `tool_approvals` preset allows runs as an
+        // approved call where a Supervised call would ask, so it is not
+        // published as approval-required to that agent's turns. Never at Full.
+        let turn_level = self
+            .facts
+            .child_scope()
+            .map_or(self.facts.policy.autonomy, |(manifest, _)| manifest.authority.level);
+        let preset_allowed = !full
+            && turn_level == AutonomyLevel::Supervised
+            && self.facts.policy.tool_approvals.allows(&entry.public_name);
+        if (approval_required || policy_asks) && !preset_allowed {
             PublicationAdmission::ApprovalRequired
         } else {
             PublicationAdmission::Passed
