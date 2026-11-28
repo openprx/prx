@@ -43,7 +43,12 @@ pub(super) fn put_agent(current: &Config, next: &mut Config, agent: &str, spec: 
     entry.limits = spec.limits.clone();
     entry.enabled = spec.enabled;
     entry.parent.clone_from(&spec.parent);
-    entry.profile.clone_from(&spec.profile);
+    // An empty profile (`{}`) is stored as unset, so it does not change the
+    // agent's revision.
+    entry.profile = spec
+        .profile
+        .clone()
+        .filter(|profile| *profile != crate::config::schema::AgentProfile::default());
     entry.skills.clone_from(&spec.skills);
     entry.tool_approvals.clone_from(&spec.tool_approvals);
     match &spec.credential {
