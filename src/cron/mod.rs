@@ -83,8 +83,30 @@ pub fn handle_command(command: crate::CronCommands, config: &Config) -> Result<(
             expression,
             tz,
             command,
+            agent,
         } => {
             let schedule = Schedule::Cron { expr: expression, tz };
+            if agent {
+                if command.trim().is_empty() {
+                    anyhow::bail!("Missing prompt for agent job");
+                }
+                let job = add_agent_job_with_lineage(
+                    config,
+                    None,
+                    schedule,
+                    &command,
+                    SessionTarget::Isolated,
+                    None,
+                    None,
+                    false,
+                    cli_lineage(),
+                )?;
+                println!("✅ Added agent cron job {}", job.id);
+                println!("  Expr  : {}", job.expression);
+                println!("  Next  : {}", job.next_run.to_rfc3339());
+                println!("  Prompt: {command}");
+                return Ok(());
+            }
             let job =
                 add_shell_job_with_lineage_and_approval_grant(config, None, schedule, &command, None, cli_lineage())?;
             println!("✅ Added cron job {}", job.id);
@@ -767,6 +789,7 @@ mod tests {
                 expression: "*/5 * * * *".into(),
                 tz: None,
                 command: "echo cli".into(),
+                agent: false,
             },
             &config,
         )

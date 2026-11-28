@@ -517,8 +517,11 @@ pub enum CronCommands {
         /// Optional IANA timezone (e.g. America/Los_Angeles)
         #[arg(long)]
         tz: Option<String>,
-        /// Command to run
+        /// Command to run, or the prompt of the agent job with --agent
         command: String,
+        /// Create an agent job; the positional text is its prompt
+        #[arg(long)]
+        agent: bool,
     },
     /// Add a one-shot scheduled task at an RFC3339 timestamp
     AddAt {
