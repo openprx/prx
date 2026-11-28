@@ -279,6 +279,8 @@ const ALLOWED_PROCESS_COMMANDS: &[&str] = &[
     "src/media/mod.rs::run_command_bounded::let mut child = tokio::process::Command::new(command)",
     "src/memory/lucid.rs::run_lucid_command_raw::let mut cmd = Command::new(lucid_cmd);",
     "src/nodes/server.rs::execute_shell_command::let mut cmd = Command::new(&parsed_command.program);",
+    // Non-Linux Unix process table: one read-only `ps -ax -o pid=,ppid=,pgid=` to find a shell command's descendants.
+    "src/runtime/descendant_groups.rs::process_table::let Ok(output) = std::process::Command::new(\"ps\")",
     "src/runtime/docker.rs::build_command::let mut process = tokio::process::Command::new(\"docker\");",
     "src/runtime/native.rs::build_shell_command::let mut process = tokio::process::Command::new(\"sh\");",
     // Runtime-owned, bounded ls/rm of UUID-labelled containers. The cleanup

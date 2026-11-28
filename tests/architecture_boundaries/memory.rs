@@ -203,6 +203,30 @@ const SQLITE_SEPARATE_MODULES: &[&str] = &[
     "sealed_reseal.rs",
     "sync_journal.rs",
     "sync_projection.rs",
+    // One-time scrub of the memory access audit log; SQL on the backend's pool, opens nothing.
+    "audit_scrub.rs",
+    // One-time scrub of saved chat records; SQL on the backend's pool, opens nothing.
+    "chat_record_scrub.rs",
+    // Effective tool output of an idempotency ledger row; SQL on connections the backend passes in, opens nothing.
+    "ledger_effective.rs",
+    // Definition of a mailbox continuation input; SQL on connections the backend passes in, opens nothing.
+    "mailbox_continuation.rs",
+    // Later attachments that quote deleted content; SQL on connections the backend passes in, opens nothing.
+    "rf_attachments.rs",
+    // SQL of the session event id membership query; opens nothing.
+    "session_event_ids.rs",
+    // SQL of the newest session events of one type; opens nothing.
+    "session_event_type.rs",
+    // Retention notices of the rf sync stream; SQL on connections the backend passes in, opens nothing.
+    "sync_retained.rs",
+    // Startup cancellation of approvals left open by a woken run; SQL on the backend's pool, opens nothing.
+    "sync_woken.rs",
+    // Removal of a stored tool-output document; SQL on connections the backend passes in, opens nothing.
+    "tool_document.rs",
+    // SQL of the session transcript read; opens nothing.
+    "transcript_rows.rs",
+    // SQL of the turn.finalized rows query; opens nothing.
+    "turn_final_rows.rs",
     "sync_snapshot.rs",
     "sync_lifecycle.rs",
     "router_history.rs",
