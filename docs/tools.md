@@ -1746,9 +1746,8 @@ and `PRX_HOOK_PAYLOAD_FILE`, the payload of a WASM hook and the payload of the
 `PRX_HOOK_EVENT` and, when known, `PRX_HOOK_SESSION`, `PRX_HOOK_RUN` and
 `PRX_HOOK_ORIGIN`. Before the envelope, the payload was the `data` object
 itself; a script or plugin that read fields at the top level reads them from
-`data` now. The `ZERO_HOOK_*` names (`ZERO_HOOK_EVENT`, `ZERO_HOOK_PAYLOAD`,
-`ZERO_HOOK_PAYLOAD_TRUNCATED`, `ZERO_HOOK_PAYLOAD_FILE`) are still set with the
-same values for compatibility.
+`data` now. Only the `PRX_HOOK_*` names are set; the former `ZERO_HOOK_*`
+names are gone.
 
 ### Configuration
 
