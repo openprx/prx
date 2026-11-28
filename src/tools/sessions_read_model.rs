@@ -11,8 +11,9 @@ pub(crate) enum RecoveredTaskStatus {
     Running,
     Completed,
     Failed,
-    /// Stopped on request: a `task.cancelled` event, or a result row with the
-    /// cancelled flag. Rows written without the flag keep reading as failed.
+    /// Stopped on request: a `task.cancelled` or `task.killed` event, or a
+    /// result row with the cancelled flag. Rows written without the flag keep
+    /// reading as failed.
     Cancelled,
 }
 
@@ -684,10 +685,11 @@ fn is_task_lifecycle_event(event_type: &str) -> bool {
 fn status_from_event_type(event_type: &str) -> RecoveredTaskStatus {
     if event_type == "task.completed" || event_type.ends_with(".task.completed") {
         RecoveredTaskStatus::Completed
-    } else if event_type == "task.cancelled" {
+    } else if event_type == "task.cancelled" || event_type == "task.killed" {
+        // `task.killed` is written only by the user's own kill (`subagents`
+        // and `sessions_spawn` kill), so it reads as the cancellation it is.
         RecoveredTaskStatus::Cancelled
     } else if event_type == "task.failed"
-        || event_type == "task.killed"
         || event_type.ends_with(".task.failed")
         || event_type.ends_with(".task.timeout")
     {

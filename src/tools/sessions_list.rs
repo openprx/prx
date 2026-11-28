@@ -67,9 +67,9 @@ impl Tool for SessionsListTool {
             "properties": {
                 "status": {
                     "type": "string",
-                    "enum": ["all", "running", "completed", "failed"],
+                    "enum": ["all", "running", "completed", "failed", "cancelled"],
                     "default": "all",
-                    "description": "Filter by session status. Defaults to 'all'."
+                    "description": "Filter by session status. Defaults to 'all'. 'failed' also lists cancelled runs; 'cancelled' lists only runs stopped on request."
                 },
                 "limit": {
                     "type": "integer",
@@ -99,6 +99,7 @@ impl Tool for SessionsListTool {
                 "running" => matches!(r.status, SubAgentStatus::Running),
                 "completed" => matches!(r.status, SubAgentStatus::Completed(_)),
                 "failed" => matches!(r.status, SubAgentStatus::Failed(_) | SubAgentStatus::Cancelled(_)),
+                "cancelled" => matches!(r.status, SubAgentStatus::Cancelled(_)),
                 _ => true,
             })
             .take(limit)
@@ -285,6 +286,7 @@ fn recovered_matches_filter(run: &RecoveredTaskRun, status_filter: &str) -> bool
         "running" => matches!(run.status, RecoveredTaskStatus::Running),
         "completed" => matches!(run.status, RecoveredTaskStatus::Completed),
         "failed" => matches!(run.status, RecoveredTaskStatus::Failed | RecoveredTaskStatus::Cancelled),
+        "cancelled" => matches!(run.status, RecoveredTaskStatus::Cancelled),
         _ => true,
     }
 }

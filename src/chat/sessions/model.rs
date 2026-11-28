@@ -6,9 +6,9 @@
 //! channel, abort handle stay in the registry); it only carries display fields.
 //!
 //! Status mapping rules (v1a):
-//! - A live `kill` records `Failed("killed by user")` in the registry, which
-//!   this projection maps to [`ManagedStatus::Cancelled`]; a recovered stopped
-//!   run is [`SubAgentStatus::Cancelled`] and maps there too.
+//! - A `kill` records [`SubAgentStatus::Cancelled`], live and after recovery,
+//!   which this projection maps to [`ManagedStatus::Cancelled`]; an older
+//!   `Failed("killed by user")` row maps there too.
 //! - [`ManagedStatus::NeedsInput`] is reserved for the v1.1 event bridge and is
 //!   **never** produced here (there is no underlying signal for it yet).
 

@@ -72,6 +72,11 @@ impl CommittedTaskTerminal {
                 TurnTerminalStatus::Completed | TurnTerminalStatus::Silent => {
                     super::SubAgentStatus::Completed(self.summary)
                 }
+                // Only the user's own stop is a cancellation; another
+                // cancelled terminal (owner loss, cleanup) stays a failure.
+                TurnTerminalStatus::Cancelled if self.summary == super::KILLED_BY_USER_REASON => {
+                    super::SubAgentStatus::Cancelled(self.summary)
+                }
                 _ => super::SubAgentStatus::Failed(self.summary),
             };
         }

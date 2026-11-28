@@ -515,8 +515,16 @@ impl SessionsSpawnTool {
                             }
                             Ok(ProcessWorkerOutcome::Terminated { reason, usage }) => {
                                 let msg = format!("Sub-agent process terminated: {reason}");
+                                // A stop the user asked for is a cancellation, as
+                                // recovery reads its stored row; another
+                                // termination reason stays a failure.
+                                let status = if reason == super::KILLED_BY_USER_REASON {
+                                    SubAgentStatus::Cancelled(reason)
+                                } else {
+                                    SubAgentStatus::Failed(reason)
+                                };
                                 (
-                                    SubAgentStatus::Failed(reason),
+                                    status,
                                     msg,
                                     usage,
                                     ProcessFinalization::Terminated,

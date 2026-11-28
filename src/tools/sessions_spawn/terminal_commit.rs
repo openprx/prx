@@ -208,7 +208,13 @@ pub(super) async fn commit_run_termination_if_unfinished(
         return false;
     }
     run.finished_at = Some(Utc::now());
-    run.status = SubAgentStatus::Failed(reason.to_string());
+    // A stop the user asked for is a cancellation; every other termination
+    // (idle kill, vanished monitor, cleanup) stays a failure.
+    run.status = if reason == KILLED_BY_USER_REASON {
+        SubAgentStatus::Cancelled(reason.to_owned())
+    } else {
+        SubAgentStatus::Failed(reason.to_owned())
+    };
     run.steer_tx = None;
     true
 }
