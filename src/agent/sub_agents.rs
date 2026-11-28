@@ -35,6 +35,17 @@ pub(crate) fn with_sub_agents(builder: SystemPromptBuilder, config: &Config, par
     }
 }
 
+/// `text` on one line: control characters other than whitespace removed and
+/// every run of whitespace collapsed to one space.
+fn one_line(text: &str) -> String {
+    text.chars()
+        .filter(|ch| !ch.is_control() || ch.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The section text, or `None` when `parent` has no enabled sub-agent.
 fn section_text(config: &Config, parent: &str) -> Option<String> {
     let mut entries = config
@@ -48,8 +59,9 @@ fn section_text(config: &Config, parent: &str) -> Option<String> {
                 .and_then(|profile| profile.description.as_deref())
                 .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
                 .filter(|text| !text.is_empty());
-            (name.as_str(), description)
+            (name.as_str(), one_line(name), description)
         })
+        .filter(|(_, shown, _)| !shown.is_empty())
         .collect::<Vec<_>>();
     if entries.is_empty() {
         return None;
@@ -59,9 +71,9 @@ fn section_text(config: &Config, parent: &str) -> Option<String> {
         "## Sub-agents\n\nThese named agents are your sub-agents. Start one with `sessions_spawn` \
          (`\"action\": \"spawn\"`, `\"agent\": \"<name>\"`, `\"task\": \"...\"`) when its work fits the task.\n",
     );
-    for (name, description) in entries {
+    for (_, name, description) in entries {
         text.push_str("\n- ");
-        text.push_str(name);
+        text.push_str(&name);
         if let Some(description) = description {
             text.push_str(": ");
             text.push_str(&description);
