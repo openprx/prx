@@ -221,9 +221,19 @@ pub(super) fn payload(conn: &Connection, h: &Header) -> anyhow::Result<Value> {
                     .cloned()
                     .ok_or(crate::memory::sync::SyncError::InvalidSource)?,
             )?;
-            Ok(
-                json!({"approval_id":authority.call_id(),"tool":record.pointer("/rf/tool"),"summary":record.pointer("/rf/summary"),"expires_at":record.get("expires_at")}),
-            )
+            // `session_allowable` is always present (false on older rows); `auto` only when set.
+            let session_allowable = record
+                .pointer("/rf/session_allowable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut value = json!({"approval_id":authority.call_id(),"tool":record.pointer("/rf/tool"),"summary":record.pointer("/rf/summary"),"expires_at":record.get("expires_at"),"session_allowable":session_allowable});
+            if let (Some(object), Some(auto)) = (
+                value.as_object_mut(),
+                record.pointer("/rf/auto").filter(|v| v.is_string()),
+            ) {
+                object.insert("auto".into(), auto.clone());
+            }
+            Ok(value)
         }
         "approval.decided" => {
             let mut value = json!({"approval_id":raw.get("approval_id"),"decision":raw.get("decision")});
@@ -231,6 +241,14 @@ pub(super) fn payload(conn: &Connection, h: &Header) -> anyhow::Result<Value> {
                 if let Some(cause) = raw.get("cause").filter(|v| !v.is_null()) {
                     if let Some(object) = value.as_object_mut() {
                         object.insert("cause".into(), cause.clone());
+                    }
+                }
+            }
+            // `scope` and `auto` only when the decision record holds them.
+            if let Some(object) = value.as_object_mut() {
+                for key in ["scope", "auto"] {
+                    if let Some(field) = raw.get(key).filter(|v| v.is_string()) {
+                        object.insert(key.into(), field.clone());
                     }
                 }
             }
