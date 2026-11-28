@@ -463,6 +463,15 @@ impl ToolExecutionService {
         // The H2 exact-grant upgrade above turns the decision back into an ask;
         // the preset then has nothing to answer.
         let preset_approved = preset_approved && decision == ToolExecutionDecision::Allow;
+        // A preset call of an unattended scheduled run (Supervised read as
+        // `read_only`, see `tool_approvals::unattended_preset_approves`) runs
+        // at Supervised with its grant. No other call can be preset-approved
+        // at `read_only`, so every other call keeps its level.
+        let effective_level = if preset_approved && effective_level == crate::security::AutonomyLevel::ReadOnly {
+            crate::security::AutonomyLevel::Supervised
+        } else {
+            effective_level
+        };
         let prx_operator_ask = decision == ToolExecutionDecision::Ask || preset_approved;
         // A preset is the operator's standing answer: it skips the bridge's
         // forced prompt. Without one the bridge forces its prompt as before.

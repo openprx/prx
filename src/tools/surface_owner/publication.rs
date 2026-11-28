@@ -219,7 +219,19 @@ impl PublicationRules<'_, '_> {
             &self.facts.policy_channel,
             &self.facts.chat_type,
         );
-        if decision == ToolExecutionDecision::Deny {
+        // An unattended scheduled run reads Supervised as `read_only`; a tool
+        // its agent's preset allows still runs there, as an approved call.
+        let unattended_preset = decision == ToolExecutionDecision::Deny
+            && !full
+            && crate::security::tool_approvals::unattended_preset_approves(
+                &self.facts.policy,
+                entry.policy_tool_name(),
+                &entry.public_name,
+                &self.facts.sender,
+                &self.facts.policy_channel,
+                &self.facts.chat_type,
+            );
+        if decision == ToolExecutionDecision::Deny && !unattended_preset {
             return blocked(4, "policy_deny");
         }
         let policy_asks = decision == ToolExecutionDecision::Ask;
@@ -243,9 +255,10 @@ impl PublicationRules<'_, '_> {
             .facts
             .child_scope()
             .map_or(self.facts.policy.autonomy, |(manifest, _)| manifest.authority.level);
-        let preset_allowed = !full
-            && turn_level == AutonomyLevel::Supervised
-            && self.facts.policy.tool_approvals.allows(&entry.public_name);
+        let preset_allowed = unattended_preset
+            || (!full
+                && turn_level == AutonomyLevel::Supervised
+                && self.facts.policy.tool_approvals.allows(&entry.public_name));
         if (approval_required || policy_asks) && !preset_allowed {
             PublicationAdmission::ApprovalRequired
         } else {

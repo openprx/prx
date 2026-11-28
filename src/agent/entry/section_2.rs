@@ -277,6 +277,17 @@ pub(crate) async fn run_with_runtime_envelope(
         envelope.agent_partition = Some(job.partition(envelope));
         if let Some(scope) = scheduled_tool_scope.as_mut() {
             scope.context.envelope.agent_partition = envelope.agent_partition.clone();
+            // The job decides with its agent's approval preset. Read as
+            // `read_only` at Supervised, only a call the preset allows changes:
+            // it runs as an approved call at Supervised.
+            if let Some(presets) =
+                crate::security::tool_approvals::named_agent_tool_approvals(config, Some(job.name.as_str()))
+            {
+                scope.policy = std::sync::Arc::new(crate::security::tool_approvals::with_unattended_tool_approvals(
+                    scope.policy.as_ref().clone(),
+                    presets,
+                ));
+            }
         }
     }
     let scheduled_card = super::scheduled_source::current_card();

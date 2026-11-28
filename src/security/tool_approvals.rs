@@ -29,6 +29,10 @@ const MAX_SESSION_ALLOWANCES: usize = 256;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolApprovalPreset {
     allowed: Arc<BTreeSet<String>>,
+    /// Set only on the policy of an unattended scheduled run whose
+    /// Supervised level is read as `read_only` (see
+    /// [`with_unattended_tool_approvals`]).
+    unattended: bool,
 }
 
 impl ToolApprovalPreset {
@@ -58,8 +62,48 @@ pub(crate) fn with_tool_approvals(mut policy: SecurityPolicy, approvals: &ToolAp
         .collect();
     policy.tool_approvals = ToolApprovalPreset {
         allowed: Arc::new(allowed),
+        unattended: false,
     };
     policy
+}
+
+/// [`with_tool_approvals`] for the policy of a named agent's scheduled run
+/// whose Supervised level is read as `read_only` because nobody can answer a
+/// prompt there. A call the preset allows, which a Supervised call would ask
+/// for, runs as an approved call at Supervised (see
+/// [`unattended_preset_approves`]); every other call is decided as before. A
+/// policy at any other level gets the plain preset.
+#[must_use]
+pub(crate) fn with_unattended_tool_approvals(policy: SecurityPolicy, approvals: &ToolApprovals) -> SecurityPolicy {
+    let read_only = policy.autonomy == AutonomyLevel::ReadOnly;
+    let mut policy = with_tool_approvals(policy, approvals);
+    policy.tool_approvals.unattended = read_only;
+    policy
+}
+
+/// True when `policy` is an unattended scheduled run's `read_only` reading of
+/// Supervised, its preset allows `public_name`, and the same call at
+/// Supervised would ask. The call then runs as an approved call at
+/// Supervised; nothing else changes (a scope-ACL refusal and a read-only tool
+/// decide as before).
+#[must_use]
+pub(crate) fn unattended_preset_approves(
+    policy: &SecurityPolicy,
+    policy_name: &str,
+    public_name: &str,
+    sender: &str,
+    channel: &str,
+    chat_type: &str,
+) -> bool {
+    policy.autonomy == AutonomyLevel::ReadOnly
+        && policy.tool_approvals.unattended
+        && policy.tool_approvals.allows(public_name)
+        && SecurityPolicy {
+            autonomy: AutonomyLevel::Supervised,
+            ..policy.clone()
+        }
+        .decide(policy_name, sender, channel, chat_type)
+            == ToolDecision::Ask
 }
 
 /// The `tool_approvals` map of the named agent `agent`, when `config` holds

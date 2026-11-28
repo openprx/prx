@@ -1317,7 +1317,17 @@ impl SecurityEffectPolicy {
             let decision = policy.decide(policy_name, context.sender(), context.channel(), &context.chat_type);
             // Presets are keyed by the public name the operator writes (the
             // name an approval prompt shows), skill tools included.
-            if crate::security::tool_approvals::preset_approves(policy, decision, &descriptor.public_name) {
+            if crate::security::tool_approvals::preset_approves(policy, decision, &descriptor.public_name)
+                || (decision == ToolDecision::Deny
+                    && crate::security::tool_approvals::unattended_preset_approves(
+                        policy,
+                        policy_name,
+                        &descriptor.public_name,
+                        context.sender(),
+                        context.channel(),
+                        &context.chat_type,
+                    ))
+            {
                 (ToolExecutionDecision::Allow, true)
             } else {
                 (decision.into(), false)

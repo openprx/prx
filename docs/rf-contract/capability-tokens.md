@@ -1133,10 +1133,12 @@ before. Children use presets: a child started for a named agent
 (`agent=<name>`, task, delegate or process mode) decides with that agent's
 map, an unnamed child with its parent's (Main's children with Main's), and a
 preset allow in a child runs as an approved call with the same exact grant.
-A named agent's scheduled job decides with that agent's map; a scheduled
+A named agent's scheduled job decides with that agent's map. A scheduled
 job that does not run in the local operator's context reads Supervised as
-`read_only` (nobody can answer a prompt there), so a preset has nothing to
-answer in it. A process worker reads the
+`read_only` (nobody can answer a prompt there): a call its agent's preset
+allows, which a Supervised call would ask for, still runs there as an
+approved call at Supervised with the same exact grant; every other call of
+the job is decided as before (what is refused stays refused, nothing asks). A process worker reads the
 map from its own configuration. A process child applies its preset itself,
 so a request it relays to its parent is one the preset did not allow: every
 relayed call runs under its child scope, and the parent's check of whether
