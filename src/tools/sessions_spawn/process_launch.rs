@@ -340,6 +340,33 @@ impl SessionsSpawnTool {
         } else {
             None
         };
+        // The run key the worker seals its result row with, so the monitor's row
+        // verifies at restart recovery too. Without it the monitor's row is
+        // written unsealed and reads as unconfirmed after a restart.
+        let process_result_seal_key = if is_ordinary_process || is_operator_process {
+            match crate::session_worker::transport_key::TransportSecret::existing()
+                .map_err(anyhow::Error::from)
+                .and_then(|secret| {
+                    crate::security::runtime_key::DecisionKey::from_worker_channel(
+                        &secret.hmac_key(),
+                        memory_fabric.workspace_id(),
+                        &run_id,
+                        &process_config_generation,
+                    )
+                }) {
+                Ok(key) => Some(key),
+                Err(error) => {
+                    tracing::warn!(
+                        run_id = %run_id,
+                        error = %crate::agent::diagnostics::error_class(&error),
+                        "process result rows of this run stay unsealed"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let process_worker_mailbox = if let Some(factory) = &self.worker_mailbox {
             Some(factory.clone())
         } else if let Some(config) = self
@@ -634,6 +661,7 @@ impl SessionsSpawnTool {
                                     &process_lineage,
                                     worker_cancelled.then_some("task.cancelled"),
                                     Some(crate::session_worker::protocol::worker_result_key(&rid)),
+                                    process_result_seal_key.as_deref(),
                                 )
                                 .await;
                             }
@@ -675,6 +703,7 @@ impl SessionsSpawnTool {
                             (finalization == ProcessFinalization::Terminated || worker_cancelled)
                                 .then_some("task.cancelled"),
                             Some(crate::session_worker::protocol::worker_result_key(&rid)),
+                            process_result_seal_key.as_deref(),
                         )
                         .await;
 

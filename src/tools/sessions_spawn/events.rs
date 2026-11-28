@@ -237,12 +237,24 @@ pub(super) async fn record_spawn_result_event(
     lineage: &SpawnLineage,
     terminal_event_type: Option<&str>,
 ) {
-    record_spawn_result_event_keyed(fabric, scope, result_text, status, lineage, terminal_event_type, None).await;
+    record_spawn_result_event_keyed(
+        fabric,
+        scope,
+        result_text,
+        status,
+        lineage,
+        terminal_event_type,
+        None,
+        None,
+    )
+    .await;
 }
 
 /// [`record_spawn_result_event`] with the result row under `result_key`. A
 /// process-mode monitor passes its run's single result key, so its row and
-/// the worker's own row collapse into one (the first writer wins).
+/// the worker's own row collapse into one (the first writer wins), and the
+/// run key as `seal_key`, so its row verifies at restart recovery like the
+/// worker's own.
 pub(super) async fn record_spawn_result_event_keyed(
     fabric: Option<&MemoryFabric>,
     scope: MessageEventScope,
@@ -251,6 +263,7 @@ pub(super) async fn record_spawn_result_event_keyed(
     lineage: &SpawnLineage,
     terminal_event_type: Option<&str>,
     result_key: Option<String>,
+    seal_key: Option<&crate::security::runtime_key::DecisionKey>,
 ) {
     let Some(fabric) = fabric else {
         return;
@@ -288,7 +301,19 @@ pub(super) async fn record_spawn_result_event_keyed(
             object.insert("cancelled".to_owned(), json!(true));
         }
     }
-    let payload = Some(crate::agent::terminal::redact_persisted_json(result_payload).to_string());
+    let mut result_payload = crate::agent::terminal::redact_persisted_json(result_payload);
+    // Sealed after the cancelled flag and the redaction, over the stored content.
+    if let (Some(key), Some(owner), Some(run)) = (seal_key, scope.owner_id.as_deref(), scope.run_id.as_deref()) {
+        if let Err(error) =
+            crate::session_worker::protocol::seal_worker_result_payload(key, owner, run, &content, &mut result_payload)
+        {
+            tracing::warn!(
+                error = %crate::agent::diagnostics::error_class(&error),
+                "sessions_spawn result row stays unsealed"
+            );
+        }
+    }
+    let payload = Some(result_payload.to_string());
     let recorded = match result_key {
         Some(key) => {
             fabric
