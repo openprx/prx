@@ -415,9 +415,18 @@ impl RuntimeBootstrap {
                 Ok::<_, anyhow::Error>(Arc::clone(&scheduled.policy))
             })
             .transpose()?;
-        let targeted = crate::agent::automation::select(config, envelope)?
-            .map(|job| job.surface(config))
-            .transpose()?;
+        let named = crate::agent::automation::select(config, envelope)?;
+        let targeted = named.as_ref().map(|job| job.surface(config)).transpose()?;
+        // A named agent's job that keeps the operator's context decides with
+        // that agent's approval preset (consulted only below Full).
+        let policy = policy.or_else(|| {
+            let job = named.as_ref()?;
+            let presets = crate::security::tool_approvals::named_agent_tool_approvals(config, Some(job.name.as_str()))?;
+            Some(Arc::new(crate::security::tool_approvals::with_tool_approvals(
+                build_security_policy(config).as_ref().clone(),
+                presets,
+            )))
+        });
         Self::build_inner(config_source, BootstrapProfile::AgentLoop, surface, policy, targeted).await
     }
 

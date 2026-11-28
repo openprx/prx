@@ -401,15 +401,21 @@ impl OrdinaryChildPublication {
     /// Derive an in-process worker from the actual parent publication. It
     /// borrows the parent's complete catalog and keeps its exact selected
     /// scope; it never creates a durable grant or loads a workspace key.
+    ///
+    /// `agent` is the named agent the child runs as: its direct tools are
+    /// offered up front and its `tool_approvals` preset decides the child's
+    /// calls. `None` keeps the parent's preset and offers no direct tools.
     pub(crate) fn child_service(
         &self,
         caller: &crate::tools::ToolExecutionContext,
         allowed_tools: Option<BTreeSet<String>>,
         registry: Option<Arc<Vec<Box<dyn Tool>>>>,
-        direct_tools: &[String],
+        agent: Option<&crate::config::DelegateAgentConfig>,
     ) -> anyhow::Result<Arc<TurnRuntimeService>> {
         self.verify_caller(caller)?;
-        self.derive_child_service(allowed_tools, None, registry, &[], direct_tools)
+        let direct_tools = agent.map_or(&[][..], |agent| agent.allowed_tools.as_slice());
+        let presets = agent.map(|agent| &agent.tool_approvals);
+        self.derive_child_service(allowed_tools, None, registry, &[], direct_tools, presets)
     }
 
     pub(crate) fn task_service(
@@ -421,7 +427,13 @@ impl OrdinaryChildPublication {
     ) -> anyhow::Result<Arc<TurnRuntimeService>> {
         anyhow::ensure!(self == task.publication(), "ordinary task publication differs");
         task.verify()?;
-        self.derive_child_service(allowed_tools, Some(task), Some(registry), excluded_tools, &[])
+        // A child started for a named agent decides with that agent's preset;
+        // an unnamed child keeps its parent's.
+        let presets = crate::security::tool_approvals::named_agent_tool_approvals(
+            &self.generation().effective,
+            task.logical_scope().agent_id.as_deref(),
+        );
+        self.derive_child_service(allowed_tools, Some(task), Some(registry), excluded_tools, &[], presets)
     }
 
     fn derive_child_service(
@@ -431,15 +443,36 @@ impl OrdinaryChildPublication {
         task_registry: Option<Arc<Vec<Box<dyn Tool>>>>,
         excluded_tools: &[String],
         direct_tools: &[String],
+        presets: Option<&crate::config::schema::ToolApprovals>,
     ) -> anyhow::Result<Arc<TurnRuntimeService>> {
         let runtime = self.loop_runtime()?.clone();
         let parent = &self.inner.service;
-        let security = Arc::new(crate::security::SecurityPolicy {
+        let with_presets = |policy: crate::security::SecurityPolicy| match presets {
+            Some(presets) => crate::security::tool_approvals::with_tool_approvals(policy, presets),
+            None => policy,
+        };
+        let security = Arc::new(with_presets(crate::security::SecurityPolicy {
             autonomy: self.level(),
             ..parent.security.as_ref().clone()
-        });
+        }));
         let (registry, execution) = task_registry.map_or_else(
-            || (Arc::clone(&parent.registry), Arc::clone(&parent.execution)),
+            || {
+                // The exact parent executor; a named agent's preset replaces
+                // only the effect policy's preset (its level stays the parent's).
+                let execution = presets.map_or_else(
+                    || Arc::clone(&parent.execution),
+                    |_| {
+                        Arc::new(
+                            parent
+                                .execution
+                                .with_policy(Arc::new(crate::tools::SecurityEffectPolicy::new(Arc::new(
+                                    with_presets(parent.security.as_ref().clone()),
+                                )))),
+                        )
+                    },
+                );
+                (Arc::clone(&parent.registry), execution)
+            },
             |registry| {
                 // The task executor keeps the parent's durable idempotency
                 // ledger, as every published executor does: a side-effecting

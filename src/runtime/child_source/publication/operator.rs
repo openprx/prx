@@ -189,13 +189,25 @@ impl IndependentChildPublication {
         } else {
             registry
         };
-        let security = if level == parent.security.autonomy {
-            Arc::clone(&parent.security)
-        } else {
-            Arc::new(SecurityPolicy {
+        // A named child decides with its agent's approval preset; an unnamed
+        // one keeps the operator's.
+        let presets = crate::security::tool_approvals::named_agent_tool_approvals(
+            &parent.generation.effective,
+            task.logical_scope().agent_id.as_deref(),
+        );
+        let security = match presets {
+            None if level == parent.security.autonomy => Arc::clone(&parent.security),
+            None => Arc::new(SecurityPolicy {
                 autonomy: level,
                 ..parent.security.as_ref().clone()
-            })
+            }),
+            Some(presets) => Arc::new(crate::security::tool_approvals::with_tool_approvals(
+                SecurityPolicy {
+                    autonomy: level,
+                    ..parent.security.as_ref().clone()
+                },
+                presets,
+            )),
         };
         let runtime = parent
             .loop_runtime

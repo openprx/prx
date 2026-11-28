@@ -216,6 +216,17 @@ impl ToolExecutionService {
         service
     }
 
+    /// The same service under another effect policy. Backends, catalog,
+    /// approval, preparation, audit and idempotency ledger are shared, so a
+    /// delegate child keeps the exact parent executor (alias parity) while its
+    /// calls are decided with its named agent's approval preset.
+    #[must_use]
+    pub(crate) fn with_policy(&self, policy: Arc<dyn EffectPolicy>) -> Self {
+        let mut service = self.clone();
+        service.policy = policy;
+        service
+    }
+
     #[must_use]
     pub fn new(
         tools: Vec<Arc<dyn Tool>>,

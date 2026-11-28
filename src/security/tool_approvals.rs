@@ -8,6 +8,7 @@
 //! so they are untouched.
 use super::SecurityPolicy;
 use super::policy::{AutonomyLevel, ToolDecision};
+use crate::config::Config;
 use crate::config::schema::{ToolApprovalMode, ToolApprovals};
 use parking_lot::Mutex;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -59,6 +60,35 @@ pub(crate) fn with_tool_approvals(mut policy: SecurityPolicy, approvals: &ToolAp
         allowed: Arc::new(allowed),
     };
     policy
+}
+
+/// The `tool_approvals` map of the named agent `agent`, when `config` holds
+/// that agent. `None` (no name, or a name the config does not hold) leaves the
+/// caller's own preset in place: an unnamed child keeps its parent's preset.
+#[must_use]
+pub(crate) fn named_agent_tool_approvals<'a>(config: &'a Config, agent: Option<&str>) -> Option<&'a ToolApprovals> {
+    agent
+        .and_then(|name| config.agents.get(name))
+        .map(|agent| &agent.tool_approvals)
+}
+
+/// The `tool_approvals` map a process worker's calls are decided with: the
+/// worker's named agent's, else the agent of the partition the worker's parent
+/// writes to (an unnamed child keeps its parent agent's preset), else Main's.
+/// Read from the worker's own loaded configuration.
+#[must_use]
+pub(crate) fn worker_tool_approvals<'a>(
+    config: &'a Config,
+    agent: Option<&str>,
+    parent_partition: Option<&crate::memory::AgentPartition>,
+) -> &'a ToolApprovals {
+    let parent_agent = parent_partition.and_then(|partition| match &partition.key {
+        crate::memory::PartitionKey::Named { name, .. } => Some(name.as_str()),
+        crate::memory::PartitionKey::Main => None,
+    });
+    named_agent_tool_approvals(config, agent)
+        .or_else(|| named_agent_tool_approvals(config, parent_agent))
+        .unwrap_or(&config.agent.tool_approvals)
 }
 
 /// True when `decision` is the prompt of a Supervised call to a tool that the

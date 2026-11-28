@@ -353,12 +353,21 @@ impl ToolExecutionService {
             |call| call.authority.level,
         );
         let full = effective_level == crate::security::AutonomyLevel::Full;
-        let decision = admission::child_autonomy(
-            &context,
-            &descriptor,
-            self.policy.decide_at(&descriptor, &context, effective_level),
-            effective_level,
-        );
+        let policy_decision = self.policy.decide_at(&descriptor, &context, effective_level);
+        // A preset `allow` acts where a Supervised call would ask: the call runs
+        // as an approved call (below), so PRX counts it as an operator ask.
+        // Never consulted at Full.
+        let preset_approved = policy_decision == ToolExecutionDecision::Allow
+            && !full
+            && self.policy.preset_approved_at(&descriptor, &context, effective_level);
+        let decision = admission::child_autonomy(&context, &descriptor, policy_decision, effective_level);
+        // The child scope's Supervised ask is the ask the preset answers; a
+        // child scope's refusal stays a refusal.
+        let decision = if preset_approved && decision == ToolExecutionDecision::Ask {
+            ToolExecutionDecision::Allow
+        } else {
+            decision
+        };
         // Ordinary calls honor the execution policy, including Full's Allow.
         // Only the verified controlled H2 ingress retains its durable exact
         // grant protocol, and only below Full: Full has no permission limits
@@ -451,11 +460,9 @@ impl ToolExecutionService {
         let approval_channel = context.envelope.channel.clone().unwrap_or_default();
         let channel_gate =
             crate::agent::channel_approval::lookup_for_call(&approval_run, context.envelope.parent_run_id.as_deref());
-        // A preset `allow` acts where a Supervised call would ask: the call runs
-        // as an approved call (below), so PRX counts it as an operator ask.
-        let preset_approved = decision == ToolExecutionDecision::Allow
-            && !full
-            && self.policy.preset_approved_at(&descriptor, &context, effective_level);
+        // The H2 exact-grant upgrade above turns the decision back into an ask;
+        // the preset then has nothing to answer.
+        let preset_approved = preset_approved && decision == ToolExecutionDecision::Allow;
         let prx_operator_ask = decision == ToolExecutionDecision::Ask || preset_approved;
         let channel_policy_ask =
             channel_gate.as_ref().is_some_and(|gate| gate.force_ask) && decision == ToolExecutionDecision::Allow;

@@ -479,11 +479,23 @@ async fn run_owned_manifest(
     )?;
     config.autonomy.level = level;
     // FIX-P1-31: honour the configured `security.audit` block on the gate audit path.
-    let security = Arc::new(SecurityPolicy {
-        autonomy: level,
-        ..SecurityPolicy::from_config(&config.autonomy, &parent_workspace)
-            .with_audit_config(config.security.audit.clone())
-    });
+    // The worker's calls are decided with its agent's approval preset, read
+    // from its own loaded configuration (consulted only below Full).
+    let presets = crate::security::tool_approvals::worker_tool_approvals(
+        &config,
+        manifest.agent_id.as_deref(),
+        ordinary_snapshots
+            .as_ref()
+            .and_then(|parent| parent.parent.memory_scope().agent_partition.as_ref()),
+    );
+    let security = Arc::new(crate::security::tool_approvals::with_tool_approvals(
+        SecurityPolicy {
+            autonomy: level,
+            ..SecurityPolicy::from_config(&config.autonomy, &parent_workspace)
+                .with_audit_config(config.security.audit.clone())
+        },
+        presets,
+    ));
 
     // Config view for workspace-rooted tools. `config.runtime.workdir` itself
     // stays as sealed (the seal check compares it); only this copy changes.
