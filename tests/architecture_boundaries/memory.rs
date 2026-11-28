@@ -5,7 +5,7 @@ use super::helpers::{
 use std::fs;
 const ALLOWED_BRAIN_DB_OPENS_OUTSIDE_SQLITE_REPOSITORY: &[&str] = &[
     // Test-only read-only probe of the sealed row: channel and owner/session MAC columns that no Memory API exposes.
-    "src/memory/encrypted_scope.rs::a_session_snapshot_through_the_scope_is_sealed_in_real_sqlite_and_reads_back_byte_identical::let db = rusqlite::Connection::open_with_flags(",
+    "src/memory/encrypted_scope/tests.rs::a_session_snapshot_through_the_scope_is_sealed_in_real_sqlite_and_reads_back_byte_identical::let db = rusqlite::Connection::open_with_flags(",
     // Architecture review Q73B/Q74: exact test-owned read-only ACL and generation-scoped Retrieve witnesses.
     "src/channels/tests/factory_reload_fixture.rs::run::let connection = rusqlite::Connection::open_with_flags(",
     // Fresh-process fixture: bounded, read-only enumeration before owned repository readback.
@@ -19,9 +19,6 @@ const ALLOWED_BRAIN_DB_OPENS_OUTSIDE_SQLITE_REPOSITORY: &[&str] = &[
     "src/agent/terminal/tests/restart.rs::tamper_receipt::let connection = rusqlite::Connection::open(workspace.join(\"memory/brain.db\")).expect(\"test: db\");",
     "src/agent/tests.rs::turn_returns_text_when_no_tools_called::let conn = rusqlite::Connection::open_with_flags(",
     "src/agent/turn_tests/context_recall.rs::build_agent_context_includes_document_evidence_with_source_ids::let conn = rusqlite::Connection::open(tmp.path().join(\"memory\").join(\"brain.db\")).unwrap();",
-    "src/agent/turn_tests/compaction.rs::configurable_compaction_records_run_and_summary_memory::let conn = rusqlite::Connection::open(tmp.path().join(\"memory\").join(\"brain.db\")).unwrap();",
-    "src/agent/turn_tests/compaction.rs::named_compaction_stamps_the_summary_memory::let conn = rusqlite::Connection::open(tmp.path().join(\"memory\").join(\"brain.db\")).unwrap();",
-    "src/agent/turn_tests/compaction.rs::named_compaction_stamps_the_summary_memory::let conn = rusqlite::Connection::open(tmp.path().join(\"memory\").join(\"brain.db\")).unwrap();",
     // Test-only: tamper the durable v3 capsule authentication to simulate an unverifiable capsule (AUTH-02-1a).
     "src/chat/tests/persist_recovery_tests.rs::chat_inbound_on_an_agent_store_survives_an_unverifiable_capsule::rusqlite::Connection::open(dir.path().join(\"memory\").join(\"brain.db\")).expect(\"agent store database\");",
     // Test-only (PR #207 r1): install a refusing trigger so the real database fails session-row writes,
@@ -46,7 +43,6 @@ const ALLOWED_BRAIN_DB_OPENS_OUTSIDE_SQLITE_REPOSITORY: &[&str] = &[
     // deadline requires a second, non-pooled connection to hold the write lock.
     "src/cron/store/tests.rs::cron_write_waits_past_the_old_five_second_deadline_and_warns::let conn = Connection::open(&db_path).expect(\"test: holder connection\");",
     "src/cron/store/tests.rs::legacy_cron_schema_migrates_lineage_columns_and_events_table::let conn = Connection::open(&db_path).unwrap();",
-    "src/cron/store/connection.rs::with_connection::Connection::open(&db_path).with_context(|| format!(\"Failed to open cron DB: {}\", db_path.display()))?;",
     // Read-only doctor probes must not initialize the memory repository merely
     // to count legacy rows in an existing database.
     "src/doctor/mod.rs::read_only_sqlite_key_prefix_count::let connection = rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;",
@@ -54,8 +50,6 @@ const ALLOWED_BRAIN_DB_OPENS_OUTSIDE_SQLITE_REPOSITORY: &[&str] = &[
     // read-only inspection of unsettled ingress rows; it must not initialize the schema.
     "src/memory/sqlite/ingress_recovery.rs::inspect_unsettled_ingress::let connection = Connection::open_with_flags(&canonical, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;",
     // D-107 amendment: the doctor reads the cron and Xin stores read-only.
-    "src/doctor/mod.rs::read_only_unowned_rows::let connection = rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;",
-    "src/doctor/tests.rs::doctor_names_shell_jobs_without_a_recorded_creator::rusqlite::Connection::open(&db_path)",
     "src/doctor/mod.rs::read_only_sqlite_session_count::let conn = rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;",
     // Test-only legacy rows intentionally bypass the new public write guard so
     // the migration and doctor can prove they repair pre-guard data.
@@ -137,7 +131,6 @@ const ALLOWED_BRAIN_DB_OPENS_OUTSIDE_SQLITE_REPOSITORY: &[&str] = &[
     "src/xin/store/tests.rs::event_outbox_recovers_cross_database_delivery_idempotently::let brain = Connection::open(memory_path.join(\"brain.db\")).unwrap();",
     "src/xin/store/tests.rs::legacy_xin_tasks_schema_migrates_lineage_columns_and_events_table::let conn = Connection::open(&db_path).unwrap();",
     "src/xin/store/tests.rs::open_xin_test_connection::let mut conn = Connection::open(&db_path).unwrap();",
-    "src/xin/store/connection.rs::with_connection::Connection::open(&db_path).with_context(|| format!(\"Failed to open xin DB: {}\", db_path.display()))?;",
 ];
 
 /// The `.rs` files directly under `src/memory/sqlite/` that make up the split
