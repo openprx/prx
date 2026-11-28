@@ -11,7 +11,7 @@ use super::policy::{AutonomyLevel, ToolDecision};
 use crate::config::Config;
 use crate::config::schema::{ToolApprovalMode, ToolApprovals};
 use parking_lot::Mutex;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// Tools whose calls can require their own grant bound to one target
@@ -114,20 +114,34 @@ pub(crate) struct AllowanceScope {
 /// "Allow for this session" answers, in memory: a restart ends them (pending
 /// approvals are cancelled on restart as well), and a new incarnation of the
 /// same session and agent replaces the old incarnation's allowances.
+///
+/// Each allowance remembers the approval whose `"scope":"session"` answer
+/// created it, so a decision the allowance gives can name that approval.
 #[derive(Default)]
 pub(crate) struct SessionAllowances {
-    scopes: Mutex<HashMap<AllowanceScope, HashSet<String>>>,
+    scopes: Mutex<HashMap<AllowanceScope, HashMap<String, String>>>,
 }
 
 impl SessionAllowances {
     /// True when `scope` holds an allowance for `tool`.
     pub(crate) fn allows(&self, scope: &AllowanceScope, tool: &str) -> bool {
-        self.scopes.lock().get(scope).is_some_and(|tools| tools.contains(tool))
+        self.scopes
+            .lock()
+            .get(scope)
+            .is_some_and(|tools| tools.contains_key(tool))
     }
 
-    /// Records an allowance for `tool` in `scope`. Past the per-session bound
-    /// the allowance is not stored and the tool is asked as before.
-    pub(crate) fn grant(&self, scope: &AllowanceScope, tool: &str) {
+    /// The approval whose session answer created the allowance `scope` holds
+    /// for `tool`, if it holds one.
+    pub(crate) fn origin(&self, scope: &AllowanceScope, tool: &str) -> Option<String> {
+        self.scopes.lock().get(scope).and_then(|tools| tools.get(tool).cloned())
+    }
+
+    /// Records an allowance for `tool` in `scope`, created by the session
+    /// answer to approval `origin`. An allowance already held keeps its first
+    /// origin. Past the per-session bound the allowance is not stored and the
+    /// tool is asked as before.
+    pub(crate) fn grant(&self, scope: &AllowanceScope, tool: &str, origin: &str) {
         let mut scopes = self.scopes.lock();
         scopes.retain(|held, _| {
             held.owner != scope.owner
@@ -136,7 +150,7 @@ impl SessionAllowances {
                 || held.incarnation == scope.incarnation
         });
         let tools = scopes.entry(scope.clone()).or_default();
-        if tools.contains(tool) {
+        if tools.contains_key(tool) {
             return;
         }
         if tools.len() >= MAX_SESSION_ALLOWANCES {
@@ -146,7 +160,7 @@ impl SessionAllowances {
             );
             return;
         }
-        tools.insert(tool.to_owned());
+        tools.insert(tool.to_owned(), origin.to_owned());
     }
 
     /// Removes every allowance `owner` holds in root session `session`, for

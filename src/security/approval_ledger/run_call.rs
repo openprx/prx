@@ -346,13 +346,16 @@ impl ApprovalLedgerPort<'_> {
 
     /// Writes the single decision record of an rf approval. `scope` is the
     /// scope a client gave with an approval, `auto` marks a decision a session
-    /// allowance gave; both are left out of the record when absent.
+    /// allowance gave and `allowance_approval_id` names the approval whose
+    /// session answer created that allowance; each is left out of the record
+    /// when absent.
     pub(crate) async fn record_rf_decision(
         &self,
         pending: &PendingCall,
         decision: &str,
         scope: Option<&str>,
         auto: Option<RfAuto>,
+        allowance_approval_id: Option<&str>,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(pending.rf.is_some(), "not an rf approval");
         let source = self
@@ -378,6 +381,9 @@ impl ApprovalLedgerPort<'_> {
             }
             if let Some(auto) = auto {
                 object.insert("auto".into(), serde_json::to_value(auto)?);
+            }
+            if let Some(origin) = allowance_approval_id {
+                object.insert("allowance_approval_id".into(), origin.into());
             }
         }
         let stored = self

@@ -172,7 +172,10 @@ impl Entry {
     /// The commit runs in its own task, spawned in the same poll as the
     /// claim, so dropping the caller (a disconnected answer handler) cannot
     /// leave the entry claimed without an outcome.
-    async fn finish(self: &Arc<Self>, outcome: Outcome) -> anyhow::Result<Outcome> {
+    ///
+    /// `origin` names the approval whose session answer created the
+    /// allowance that gives an `auto` outcome; it is recorded with it.
+    async fn finish(self: &Arc<Self>, outcome: Outcome, origin: Option<String>) -> anyhow::Result<Outcome> {
         if self
             .claimed
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -187,8 +190,9 @@ impl Entry {
                 rx.changed().await.context("approval waiter closed")?;
             }
         }
-        // Owns one `Arc<Entry>` and the `Copy` outcome; no task-local state.
-        let commit = tokio::spawn(CommitGuard(Arc::clone(self)).commit(outcome));
+        // Owns one `Arc<Entry>`, the `Copy` outcome and the owned origin id;
+        // no task-local state.
+        let commit = tokio::spawn(CommitGuard(Arc::clone(self)).commit(outcome, origin));
         match commit.await {
             Ok(result) => result,
             Err(_) => {
@@ -218,7 +222,7 @@ impl Drop for CommitGuard {
 impl CommitGuard {
     /// Writes the decision records of a claimed entry and publishes the
     /// outcome; on a failed write it publishes `cancelled`.
-    async fn commit(self, outcome: Outcome) -> anyhow::Result<Outcome> {
+    async fn commit(self, outcome: Outcome, origin: Option<String>) -> anyhow::Result<Outcome> {
         let entry = &self.0;
         let result = async {
             let port = entry.port()?;
@@ -241,6 +245,7 @@ impl CommitGuard {
                 outcome.decision.as_str(),
                 outcome.scope.map(Scope::as_str),
                 outcome.auto.then_some(RfAuto::Session),
+                origin.as_deref().filter(|_| outcome.auto),
             )
             .await?;
             Ok::<_, anyhow::Error>(outcome)
@@ -250,7 +255,9 @@ impl CommitGuard {
             Ok(value) => {
                 if value.scope == Some(Scope::Session) && entry.session_allowable() {
                     if let Some((scope, tool)) = allowance_of(&entry.pending) {
-                        entry.allowances.grant(&scope, tool);
+                        entry
+                            .allowances
+                            .grant(&scope, tool, &entry.pending.authority().call_id());
                     }
                 }
                 entry.outcome.send_replace(Some(value));
@@ -459,12 +466,12 @@ impl RunApprovalResolver {
                 .context("approval waiter missing")?;
             // An allowance of this root session answers the call by itself,
             // through the same ledger records as an answer.
+            let origin =
+                allowance_of(&pending).and_then(|(scope, tool)| self.approvals.allowances.origin(&scope, tool));
             let allowed = entry.session_allowable()
-                && (pending.rf.as_ref().is_some_and(|rf| rf.auto.is_some())
-                    || allowance_of(&pending)
-                        .is_some_and(|(scope, tool)| self.approvals.allowances.allows(&scope, tool)));
+                && (pending.rf.as_ref().is_some_and(|rf| rf.auto.is_some()) || origin.is_some());
             if allowed {
-                let decided = entry.finish(Outcome::auto()).await.unwrap_or_else(|_| {
+                let decided = entry.finish(Outcome::auto(), origin).await.unwrap_or_else(|_| {
                     tracing::warn!("rf approval allowance decision write failed");
                     Outcome::plain(Decision::Cancelled)
                 });
@@ -498,7 +505,7 @@ impl RunApprovalResolver {
                         _=rx.changed()=>None,
                     };
                     if let Some(decision) = selected {
-                        if waiter.finish(Outcome::plain(decision)).await.is_err() {
+                        if waiter.finish(Outcome::plain(decision), None).await.is_err() {
                             tracing::warn!("rf approval terminal write failed");
                         }
                     }
@@ -612,7 +619,7 @@ pub(crate) async fn decide(
     let hub = Arc::clone(&state.rf_approvals);
     let answered = Arc::clone(&entry);
     let committed = tokio::spawn(async move {
-        let result = answered.finish(selected).await;
+        let result = answered.finish(selected, None).await;
         if let Ok(actual) = &result {
             if actual.decision == decision && actual.scope == Some(Scope::Session) {
                 release_waiting(&hub, &answered).await;
@@ -682,8 +689,9 @@ async fn release_waiting(hub: &ApprovalHub, decided: &Arc<Entry>) {
         })
         .cloned()
         .collect();
+    let origin = decided.pending.authority().call_id();
     for entry in waiting {
-        if entry.finish(Outcome::auto()).await.is_err() {
+        if entry.finish(Outcome::auto(), Some(origin.clone())).await.is_err() {
             tracing::warn!("rf approval allowance decision write failed");
         }
     }
