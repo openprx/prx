@@ -15,7 +15,9 @@ struct McpJsonRoot {
     mcp_servers: HashMap<String, McpJsonServer>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// One `mcpServers` entry. Its `Debug` output is written by hand: `env` and
+/// `headers` may hold secrets in plaintext, so only their key names are shown.
+#[derive(Clone, Deserialize)]
 pub(super) struct McpJsonServer {
     #[serde(default)]
     pub(super) transport: Option<String>,
@@ -44,6 +46,21 @@ pub(super) struct McpJsonServer {
     /// workspace to leave one out).
     #[serde(default)]
     pub(super) disabled: bool,
+}
+
+impl std::fmt::Debug for McpJsonServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut env_keys = self.env.keys().collect::<Vec<_>>();
+        env_keys.sort();
+        f.debug_struct("McpJsonServer")
+            .field("transport", &self.transport)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("url", &self.url)
+            .field("env_keys", &env_keys)
+            .field("header_names", &self.headers.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
 }
 
 impl McpTool {
