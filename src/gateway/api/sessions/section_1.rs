@@ -826,7 +826,7 @@ async fn run_console_runtime_turn(
             &crate::agent::runtime_prompt::NamedAgentRole {
                 name: target.name.as_str(),
                 identity: &target.system_prompt,
-                skills: None,
+                skills: target.skills.as_deref(),
             },
         )
     } else {

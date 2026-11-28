@@ -239,6 +239,9 @@ pub(super) struct TargetedTurn {
     pub(super) name: AgentName,
     pub(super) system_prompt: String,
     pub(super) autonomy: AutonomyLevel,
+    /// The agent's skills selection (`agents.<name>.skills`), applied to the
+    /// skills the turn's prompt advertises; `None` advertises all of them.
+    pub(super) skills: Option<Vec<String>>,
 }
 
 /// The runtime a message turn runs on, and the target it serves when it is
@@ -321,6 +324,9 @@ pub(super) fn prepare_target(
     ));
     let mut own_level = (**config).clone();
     own_level.autonomy.level = plan.autonomy;
+    // The agent's per-tool approval preset replaces Main's for its turn (no
+    // merge). It is consulted only where the policy would ask, never at Full.
+    own_level.agent.tool_approvals.clone_from(&plan.agent.tool_approvals);
     let security = crate::runtime::bootstrap::build_security_policy(&own_level);
     let runtime = TurnRuntimeGeneration {
         provider_binding: Some(binding),
@@ -336,6 +342,7 @@ pub(super) fn prepare_target(
         name: plan.name.clone(),
         system_prompt: target_system_prompt(config, &plan.agent),
         autonomy: plan.autonomy,
+        skills: plan.agent.skills.clone(),
     };
     Ok((Arc::new(runtime), turn))
 }
