@@ -40,6 +40,7 @@
 //! the declarations in the candidate and the model cache under its
 //! workspace. Nothing is sent anywhere and no credential is read.
 
+pub(crate) mod agent_roster;
 mod causal;
 
 pub(crate) use causal::{
@@ -497,6 +498,10 @@ pub(crate) fn check_affected_selections(
         Ok(Some(warning)) => warnings.push(warning),
         Ok(None) => {}
         Err(refusal) => refusals.push(refusal),
+    }
+    // The agent roster's shape (PRX-120): only what the change breaks.
+    if let Err(refusal) = agent_roster::check(current, candidate) {
+        refusals.push(refusal.message);
     }
     if refusals.is_empty() {
         Ok(warnings)
