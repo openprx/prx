@@ -3,9 +3,10 @@
 //! The encrypted scope owns the pass (which rows are its own, how a part is
 //! opened and sealed again); a backend that can run it exposes a
 //! [`SealedRowStore`] through `Memory::sealed_row_store`. The store owns the
-//! write transaction of each chunk: it re-reads the rows, sets aside rows with
-//! unsettled recovery work, calls the scope's transform, keeps recovery
-//! receipts verifiable, and moves the persisted cursor, all in one transaction.
+//! write transaction of each chunk: it re-reads the rows, calls the scope's
+//! transform, keeps every recovery receipt that binds a rewritten row
+//! verifiable, pending or settled, and moves the persisted cursor, all in one
+//! transaction.
 //! Every store write runs with no erasure origin, so a reseal never changes
 //! which message owns a row.
 
@@ -39,7 +40,7 @@ pub enum ResealStop {
 pub struct ChunkOutcome {
     pub changed: usize,
     pub receipts_rebound: usize,
-    /// Smallest id in the chunk left alone because recovery work is unsettled.
+    /// Smallest id in the chunk the store left alone; the SQLite store reports none.
     pub first_blocked: Option<i64>,
 }
 
@@ -64,7 +65,7 @@ pub trait SealedRowStore: Send + Sync {
     fn reseal_cursor(&self, scope_tag: &str) -> anyhow::Result<i64>;
     /// Candidate rows with `id > after_id`, ascending, at most `limit` (reader connection).
     fn sealed_candidates(&self, after_id: i64, limit: usize) -> anyhow::Result<Vec<SealedRow>>;
-    /// One write transaction: re-read `ids`, set blocked rows aside, apply `transform`, verify bound
+    /// One write transaction: re-read `ids`, apply `transform`, verify bound
     /// receipts, update changed rows (content, content_hash, raw_payload_json), rebind, upsert the cursor to
     /// `min(max(ids), cursor_cap)`. A `ResealStop` rolls everything back and is returned inside `anyhow::Error`.
     fn reseal_rows(

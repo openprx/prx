@@ -9,21 +9,24 @@
 //! One chunk is one `BEGIN IMMEDIATE` transaction on that writer:
 //!
 //! 1. each id is re-read (rows of a fenced scope and deleted rows are skipped);
-//! 2. a row with unsettled recovery work is set aside as blocked and never
-//!    handed to the transform: it is referenced by an `ingress_recovery` row
-//!    that is not `reconciled`, or bound by a `pending` recovery receipt;
-//! 3. the scope's transform judges every other row; a stop rolls back;
-//! 4. every receipt that binds a rewritten row is verified against the bytes
-//!    before the update; a receipt whose key or authority cannot be loaded rolls
-//!    the chunk back ([`ResealStop::RecoveryKeyUnavailable`]); a receipt that
+//! 2. no row is set aside for its recovery state: rows of `ingress_recovery`
+//!    entries in any state and rows bound by `pending` receipts are handled
+//!    like every other row, since recovery reads them through the scope's
+//!    opener, by identity columns and by clear payload keys, which a reseal
+//!    keeps, and through their receipts, which are rebound below;
+//! 3. the scope's transform judges every row; a stop rolls back;
+//! 4. every receipt that binds a rewritten row, `pending` or `settled`, is
+//!    verified against the bytes before the update; a receipt whose key or
+//!    authority cannot be loaded rolls the chunk back
+//!    ([`ResealStop::RecoveryKeyUnavailable`]); a receipt that
 //!    does not verify although its key loads was already unusable and is left
 //!    exactly as it is;
 //! 5. the rewritten rows are updated (`content`, `content_hash`,
 //!    `raw_payload_json`; `updated_at` is kept);
 //! 6. the verified receipts are rebound to the new bytes with their own keys
 //!    and verified again;
-//! 7. the cursor moves to the chunk's largest id, but never to or past a
-//!    blocked row (the caller's cap, and a row blocked in this chunk);
+//! 7. the cursor moves to the chunk's largest id, but never past the
+//!    caller's cap; this store reports no blocked row;
 //! 8. commit.
 //!
 //! Nothing is logged here; the pass reports counts.
@@ -57,10 +60,12 @@ const CURSOR_TABLE: &str = "sealed_reseal_cursor";
 const CURSOR_READ_SQL: &str = "SELECT format, after_id FROM sealed_reseal_cursor WHERE scope_tag = ?1";
 
 /// Moves the cursor forward only (two passes of one scope can interleave); a
-/// cursor of an older format is replaced.
+/// cursor of an older format is replaced, and one of a newer format is kept as
+/// it is.
 const CURSOR_UPSERT_SQL: &str = "INSERT INTO sealed_reseal_cursor(scope_tag, format, after_id) VALUES (?1, ?2, ?3)
     ON CONFLICT(scope_tag) DO UPDATE SET
-        after_id = CASE WHEN format < excluded.format THEN excluded.after_id
+        after_id = CASE WHEN format > excluded.format THEN after_id
+                        WHEN format < excluded.format THEN excluded.after_id
                         ELSE max(after_id, excluded.after_id) END,
         format = max(format, excluded.format)";
 
@@ -75,12 +80,6 @@ const CANDIDATES_SQL: &str = "SELECT id, event_id, idempotency_key, content, raw
 const ROW_SQL: &str = "SELECT id, event_id, idempotency_key, content, raw_payload_json FROM message_events
     WHERE id = ?1
       AND NOT EXISTS (SELECT 1 FROM agent_erase_fences f WHERE f.scope_id = message_events.ma_scope_id)";
-
-const PENDING_RECEIPT_SQL: &str =
-    "SELECT 1 FROM recovery_attestations WHERE state = 'pending' AND (input_event_id = ?1 OR terminal_event_id = ?1)";
-
-const UNRECONCILED_INGRESS_SQL: &str =
-    "SELECT 1 FROM ingress_recovery WHERE state <> 'reconciled' AND (input_event_id = ?1 OR evidence_event_id = ?1)";
 
 const UPDATE_SQL: &str =
     "UPDATE message_events SET content = ?2, content_hash = ?3, raw_payload_json = ?4 WHERE id = ?1";
@@ -132,24 +131,6 @@ fn has_table(conn: &Connection, name: &str) -> anyhow::Result<bool> {
         [name],
         |row| row.get(0),
     )?)
-}
-
-/// Whether `event_id` has unsettled recovery work. The two tables are created
-/// lazily; a missing one holds nothing.
-fn blocked(conn: &Connection, event_id: &str, receipts: bool, ingress: bool) -> anyhow::Result<bool> {
-    if receipts
-        && conn
-            .query_row(PENDING_RECEIPT_SQL, [event_id], |_| Ok(()))
-            .optional()?
-            .is_some()
-    {
-        return Ok(true);
-    }
-    Ok(ingress
-        && conn
-            .query_row(UNRECONCILED_INGRESS_SQL, [event_id], |_| Ok(()))
-            .optional()?
-            .is_some())
 }
 
 impl SealedRowStore for SqliteSealedRows {
@@ -219,23 +200,18 @@ impl SealedRowStore for SqliteSealedRows {
         };
         let guard = self.pool.write();
         let tx = begin_immediate(&guard)?;
-        let receipts = has_table(&tx, "recovery_attestations")?;
-        let ingress = has_table(&tx, "ingress_recovery")?;
-        let mut first_blocked: Option<i64> = None;
         let mut rewrites = Vec::with_capacity(ids.len());
         for &id in ids {
             let Some(row) = tx.query_row(ROW_SQL, [id], read_row).optional()? else {
                 continue;
             };
-            if blocked(&tx, &row.event_id, receipts, ingress)? {
-                first_blocked = Some(first_blocked.map_or(id, |first| first.min(id)));
-                continue;
-            }
             match transform(&row) {
                 Ok(Some(parts)) => rewrites.push((row, parts)),
                 Ok(None) => {}
                 Err(stop) => {
-                    tx.rollback()?;
+                    // The stop is the answer; a failed rollback is dropped, and
+                    // dropping the transaction rolls it back in any case.
+                    drop(tx.rollback());
                     return Err(stop.into());
                 }
             }
@@ -244,7 +220,8 @@ impl SealedRowStore for SqliteSealedRows {
         // Receipts are verified against the bytes before the update.
         let binding = verify_main_binding(&tx, &event_ids)?;
         if !binding.key_unusable.is_empty() {
-            tx.rollback()?;
+            // As above: the stop is returned whatever the rollback reports.
+            drop(tx.rollback());
             return Err(ResealStop::RecoveryKeyUnavailable.into());
         }
         let mut changed: usize = 0;
@@ -260,18 +237,14 @@ impl SealedRowStore for SqliteSealedRows {
             )?);
         }
         rebind_main_binding(&tx, &binding.verified)?;
-        let cap = [cursor_cap, first_blocked.map(|first| first.saturating_sub(1))]
-            .into_iter()
-            .flatten()
-            .min();
-        let after_id = cap.map_or(largest, |cap| cap.min(largest));
+        let after_id = cursor_cap.map_or(largest, |cap| cap.min(largest));
         self.upsert_cursor(&tx, scope_tag, after_id)?;
         tx.commit()?;
         self.cursor_table.store(true, Ordering::Release);
         Ok(ChunkOutcome {
             changed,
             receipts_rebound: binding.verified.len(),
-            first_blocked,
+            first_blocked: None,
         })
     }
 
