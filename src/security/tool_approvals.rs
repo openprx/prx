@@ -148,4 +148,21 @@ impl SessionAllowances {
         }
         tools.insert(tool.to_owned());
     }
+
+    /// Removes every allowance `owner` holds in root session `session`, for
+    /// every agent and incarnation. Idempotent; pending approvals are not
+    /// touched (they keep their own lifecycle).
+    pub(crate) fn end_session(&self, owner: &str, session: &str) {
+        self.scopes
+            .lock()
+            .retain(|held, _| held.owner != owner || held.session != session);
+    }
+
+    /// Removes every allowance `owner` holds for `agent`, in every session.
+    /// Idempotent; other agents and other owners keep theirs.
+    pub(crate) fn end_agent(&self, owner: &str, agent: &str) {
+        self.scopes
+            .lock()
+            .retain(|held, _| held.owner != owner || held.agent != agent);
+    }
 }

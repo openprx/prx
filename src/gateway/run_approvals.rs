@@ -130,6 +130,19 @@ impl ApprovalHub {
         view.tool = Some(root.tool.clone());
         Some(view)
     }
+
+    /// Ends the session allowances `owner` holds in root session `session`
+    /// (history erase). Only allowances: pending approvals keep their own
+    /// lifecycle. Idempotent and infallible, so it never fails the erase.
+    pub(crate) fn end_session_allowances(&self, owner: &str, session: &str) {
+        self.allowances.end_session(owner, session);
+    }
+
+    /// Ends every session allowance `owner` holds for `agent` (agent purge);
+    /// other agents' and other owners' allowances stay.
+    pub(crate) fn end_agent_allowances(&self, owner: &str, agent: &str) {
+        self.allowances.end_agent(owner, agent);
+    }
 }
 
 struct Entry {

@@ -237,6 +237,7 @@ async fn history(
         }
     };
     let config = state.config.load_full();
+    let owner = principal.owner_id.clone();
     let request = HistoryErase {
         workspace: config.workspace_dir.to_string_lossy().into_owned(),
         owner: principal.owner_id,
@@ -255,12 +256,19 @@ async fn history(
             .context(ErasureStep::PrepareHistory)
     })
     .await;
+    // An accepted erase ends the session's "allow for this session" answers:
+    // the next call of such a tool asks again. In memory, idempotent, and it
+    // cannot fail the erase.
     let work = match prepared {
-        Ok(Ok(ErasePrepared::Replay(receipt))) => return Json(receipt).into_response(),
+        Ok(Ok(ErasePrepared::Replay(receipt))) => {
+            state.rf_approvals.end_session_allowances(&owner, &session);
+            return Json(receipt).into_response();
+        }
         Ok(Ok(ErasePrepared::Work(work))) => work,
         Ok(Err(error)) => return failure(&error, false),
         Err(error) => return failure(&error.into(), false),
     };
+    state.rf_approvals.end_session_allowances(&owner, &session);
     if let Err(error) = drain(&work).await.context(ErasureStep::DrainJobs) {
         return failure(&error, false);
     }
@@ -389,6 +397,7 @@ pub(super) async fn post_purge(
             "no config revision is available",
         );
     };
+    let owner = principal.owner_id.clone();
     let request = crate::memory::agent_erasure::AgentPurge {
         workspace: desired.config.workspace_dir.to_string_lossy().into_owned(),
         owner: principal.owner_id,
@@ -406,12 +415,18 @@ pub(super) async fn post_purge(
             .context(ErasureStep::PreparePurge)
     })
     .await;
+    // An accepted purge ends the agent's session allowances of this owner;
+    // other agents and other owners keep theirs.
     let work = match prepared {
-        Ok(Ok(ErasePrepared::Replay(receipt))) => return Json(receipt).into_response(),
+        Ok(Ok(ErasePrepared::Replay(receipt))) => {
+            state.rf_approvals.end_agent_allowances(&owner, &agent);
+            return Json(receipt).into_response();
+        }
         Ok(Ok(ErasePrepared::Work(work))) => work,
         Ok(Err(error)) => return failure(&error, true),
         Err(error) => return failure(&error.into(), true),
     };
+    state.rf_approvals.end_agent_allowances(&owner, &agent);
     if let Err(error) = drain(&work).await.context(ErasureStep::DrainJobs) {
         return failure(&error, true);
     }
