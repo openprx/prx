@@ -1172,6 +1172,19 @@ impl SqliteMemory {
                  ON message_events(workspace_id, run_id) WHERE run_id IS NOT NULL;
              CREATE INDEX IF NOT EXISTS idx_message_events_retention_parent
                  ON message_events(workspace_id, parent_run_id) WHERE parent_run_id IS NOT NULL;
+             -- The cause index repeats `message_retention::INDEXES` on purpose in
+             -- the same way; keep both texts identical.
+             CREATE INDEX IF NOT EXISTS idx_message_events_retention_cause
+                 ON message_events(causation_event_id) WHERE causation_event_id IS NOT NULL;
+             -- The rf delete selection's `user_event_id` lookup. The expression and
+             -- the type list are repeated character for character in
+             -- `rf_delete::select_family`, or SQLite does not use the index; the
+             -- `json_valid` guard makes a malformed payload NULL instead of an error.
+             CREATE INDEX IF NOT EXISTS idx_message_events_user_event
+                 ON message_events(workspace_id, (CASE WHEN json_valid(raw_payload_json)
+                     THEN json_extract(raw_payload_json, '$.user_event_id') END))
+                 WHERE event_type IN ('message.attachment.recorded', 'tool.call.recorded',
+                                      'tool.result.recorded', 'turn.decision.claimed');
              CREATE INDEX IF NOT EXISTS idx_sessions_owner
                  ON sessions(owner_id);
              CREATE INDEX IF NOT EXISTS idx_conversation_turns_owner_session
@@ -1227,6 +1240,14 @@ impl SqliteMemory {
         super::erasure_pool::init_schema(conn)?;
         super::agent_registry::init_schema(conn)?;
         super::agent_registry::add_schema_scope_columns(conn)?;
+        // Agent-scope lookups of the history erase. After the scope columns
+        // exist: a store from before agents lacks `ma_scope_id` until the line above.
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_message_events_scope
+                 ON message_events(ma_scope_id) WHERE ma_scope_id IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS idx_memory_events_scope
+                 ON memory_events(ma_scope_id) WHERE ma_scope_id IS NOT NULL;",
+        )?;
         super::remote_tree::init_schema(conn)?;
         super::child_sessions::init_schema(conn)?;
         super::mailbox_schema::init_schema(conn)?;
