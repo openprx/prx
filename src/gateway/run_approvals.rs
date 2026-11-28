@@ -155,7 +155,11 @@ impl Entry {
     /// Commits `outcome` unless another outcome won first; every caller gets
     /// the one outcome that was committed. A session answer records its
     /// allowance before the outcome wakes any waiter.
-    async fn finish(&self, outcome: Outcome) -> anyhow::Result<Outcome> {
+    ///
+    /// The commit runs in its own task, spawned in the same poll as the
+    /// claim, so dropping the caller (a disconnected answer handler) cannot
+    /// leave the entry claimed without an outcome.
+    async fn finish(self: &Arc<Self>, outcome: Outcome) -> anyhow::Result<Outcome> {
         if self
             .claimed
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -170,23 +174,57 @@ impl Entry {
                 rx.changed().await.context("approval waiter closed")?;
             }
         }
+        // Owns one `Arc<Entry>` and the `Copy` outcome; no task-local state.
+        let commit = tokio::spawn(CommitGuard(Arc::clone(self)).commit(outcome));
+        match commit.await {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::warn!("rf approval commit task ended without a result");
+                // The guard has published `cancelled` already.
+                Err(anyhow::anyhow!("approval commit task ended without a result"))
+            }
+        }
+    }
+}
+
+/// The claimed entry of one commit. Whatever ends the commit, a panic or the
+/// runtime dropping the task included, the entry ends with an outcome: on drop
+/// it publishes `cancelled` unless an outcome was published.
+struct CommitGuard(Arc<Entry>);
+impl Drop for CommitGuard {
+    fn drop(&mut self) {
+        self.0.outcome.send_if_modified(|value| {
+            if value.is_some() {
+                return false;
+            }
+            *value = Some(Outcome::plain(Decision::Cancelled));
+            true
+        });
+    }
+}
+impl CommitGuard {
+    /// Writes the decision records of a claimed entry and publishes the
+    /// outcome; on a failed write it publishes `cancelled`.
+    async fn commit(self, outcome: Outcome) -> anyhow::Result<Outcome> {
+        let entry = &self.0;
         let result = async {
-            let port = self.port()?;
+            let port = entry.port()?;
             if outcome.decision == Decision::Approved {
                 port.review(
-                    &self.pending.subject().owner_id,
-                    self.pending
+                    &entry.pending.subject().owner_id,
+                    entry
+                        .pending
                         .subject()
                         .session_key
                         .as_deref()
                         .context("approval session missing")?,
-                    self.pending.authority(),
+                    entry.pending.authority(),
                     true,
                 )
                 .await?;
             }
             port.record_rf_decision(
-                &self.pending,
+                &entry.pending,
                 outcome.decision.as_str(),
                 outcome.scope.map(Scope::as_str),
                 outcome.auto.then_some(RfAuto::Session),
@@ -197,16 +235,16 @@ impl Entry {
         .await;
         match result {
             Ok(value) => {
-                if value.scope == Some(Scope::Session) && self.session_allowable() {
-                    if let Some((scope, tool)) = allowance_of(&self.pending) {
-                        self.allowances.grant(&scope, tool);
+                if value.scope == Some(Scope::Session) && entry.session_allowable() {
+                    if let Some((scope, tool)) = allowance_of(&entry.pending) {
+                        entry.allowances.grant(&scope, tool);
                     }
                 }
-                self.outcome.send_replace(Some(value));
+                entry.outcome.send_replace(Some(value));
                 Ok(value)
             }
             Err(error) => {
-                self.outcome.send_replace(Some(Outcome::plain(Decision::Cancelled)));
+                entry.outcome.send_replace(Some(Outcome::plain(Decision::Cancelled)));
                 // Fail closed and wake every waiter if the source cannot be committed.
                 // The run can now reach its terminal, which closes the pending source transactionally.
                 Err(error)
@@ -555,14 +593,27 @@ pub(crate) async fn decide(
     } else {
         Outcome::plain(decision)
     };
-    match entry.finish(selected).await {
+    // The answer commits, and a session answer releases the other waiting
+    // approvals, in a task of its own: a dropped handler cannot cut it short.
+    // It owns the hub and the entry (`Arc`s); no task-local state.
+    let hub = Arc::clone(&state.rf_approvals);
+    let answered = Arc::clone(&entry);
+    let committed = tokio::spawn(async move {
+        let result = answered.finish(selected).await;
+        if let Ok(actual) = &result {
+            if actual.decision == decision && actual.scope == Some(Scope::Session) {
+                release_waiting(&hub, &answered).await;
+            }
+        }
+        result
+    })
+    .await
+    .unwrap_or_else(|_| Err(anyhow::anyhow!("approval answer task ended without a result")));
+    match committed {
         Ok(actual) if actual.decision == Decision::Expired => {
             error(StatusCode::GONE, "approval_expired", "approval expired")
         }
         Ok(actual) if actual.decision == decision => {
-            if actual.scope == Some(Scope::Session) {
-                release_waiting(&state.rf_approvals, &entry).await;
-            }
             axum::Json(actual.answer(id, &entry.pending.authority().run_id)).into_response()
         }
         Ok(_) => error(StatusCode::CONFLICT, "approval_decided", "approval already decided"),
