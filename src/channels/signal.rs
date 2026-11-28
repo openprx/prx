@@ -7,7 +7,6 @@ use base64::Engine as _;
 use futures_util::StreamExt;
 use parking_lot::Mutex;
 use reqwest::Client;
-use serde::Deserialize;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -16,21 +15,13 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 mod documents;
+mod helpers;
 mod storm_guard;
+mod wire;
 use documents::{attachment_max_bytes, extract_document_text};
+use helpers::{GROUP_TARGET_PREFIX, RecipientTarget, SIGNAL_DM_DEDUPE_WINDOW_SECS, SIGNAL_LIVENESS_GRACE_SECS};
 use storm_guard::{SignalStormGuard, UserEventGuardDecision};
-
-const GROUP_TARGET_PREFIX: &str = "group:";
-const SIGNAL_DM_DEDUPE_WINDOW_SECS: u64 = 5;
-/// Slack added to the worst-case REST poll spacing before a missing round-trip
-/// is reported (not acted upon) as a stall.
-const SIGNAL_LIVENESS_GRACE_SECS: u64 = 15;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RecipientTarget {
-    Direct(String),
-    Group(String),
-}
+use wire::{DataMessage, Envelope, GroupInfo, SseEnvelope};
 
 /// Signal channel using signal-cli daemon's native JSON-RPC + SSE API.
 ///
@@ -56,107 +47,6 @@ pub struct SignalChannel {
     data_dir: Option<String>,
     /// In-memory storm protection state for Signal ingress.
     storm_guard: Arc<Mutex<SignalStormGuard>>,
-}
-
-// ── signal-cli SSE event JSON shapes ────────────────────────────
-
-#[derive(Debug, Deserialize)]
-struct SseEnvelope {
-    #[serde(default)]
-    envelope: Option<Envelope>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct Envelope {
-    #[serde(default)]
-    source: Option<String>,
-    #[serde(rename = "sourceNumber", default)]
-    source_number: Option<String>,
-    #[serde(rename = "dataMessage", default)]
-    data_message: Option<DataMessage>,
-    #[serde(rename = "editMessage", default)]
-    edit_message: Option<serde_json::Value>,
-    #[serde(rename = "typingMessage", default)]
-    typing_message: Option<serde_json::Value>,
-    #[serde(rename = "receiptMessage", default)]
-    receipt_message: Option<serde_json::Value>,
-    #[serde(rename = "syncMessage", default)]
-    sync_message: Option<serde_json::Value>,
-    #[serde(rename = "storyMessage", default)]
-    story_message: Option<serde_json::Value>,
-    #[serde(default)]
-    timestamp: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct DataMessage {
-    #[serde(default)]
-    message: Option<String>,
-    #[serde(default)]
-    timestamp: Option<u64>,
-    #[serde(rename = "groupInfo", default)]
-    group_info: Option<GroupInfo>,
-    #[serde(default)]
-    attachments: Option<Vec<serde_json::Value>>,
-    #[serde(default)]
-    mentions: Option<Vec<SignalMention>>,
-    #[serde(default)]
-    contacts: Option<serde_json::Value>,
-    #[serde(rename = "contactMessage", alias = "contact", default)]
-    contact_message: Option<serde_json::Value>,
-    #[serde(default)]
-    quote: Option<serde_json::Value>,
-    #[serde(default)]
-    reaction: Option<serde_json::Value>,
-    #[serde(rename = "remoteDelete", default)]
-    remote_delete: Option<serde_json::Value>,
-    #[serde(default)]
-    sticker: Option<serde_json::Value>,
-    #[serde(rename = "expiresInSeconds", default)]
-    expires_in_seconds: Option<u64>,
-    #[serde(rename = "isExpirationUpdate", default)]
-    is_expiration_update: Option<bool>,
-    #[serde(rename = "storyReply", alias = "storyReplyMessage", alias = "story_reply", default)]
-    story_reply: Option<serde_json::Value>,
-    #[serde(
-        rename = "storyContext",
-        alias = "storyReplyContext",
-        alias = "story_context",
-        default
-    )]
-    story_context: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Deserialize, Clone)]
-struct SignalMention {
-    #[serde(default)]
-    uuid: Option<String>,
-    #[serde(default)]
-    number: Option<String>,
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    start: Option<u64>,
-    #[serde(default)]
-    length: Option<u64>,
-}
-
-#[derive(Debug, Deserialize, Default)]
-struct GroupInfo {
-    #[serde(rename = "groupId", default)]
-    group_id: Option<String>,
-    #[serde(rename = "groupName", alias = "name", default)]
-    group_name: Option<String>,
-    #[serde(default)]
-    r#type: Option<String>,
-    #[serde(default)]
-    members: Option<Vec<serde_json::Value>>,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(rename = "membersAdded", default)]
-    members_added: Option<Vec<serde_json::Value>>,
-    #[serde(rename = "membersRemoved", default)]
-    members_removed: Option<Vec<serde_json::Value>>,
 }
 
 impl SignalChannel {

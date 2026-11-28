@@ -1,3 +1,4 @@
+use super::wire::SignalMention;
 use super::*;
 
 /// Signal used to derive the stored extension from `mime_to_extension`, a
