@@ -204,6 +204,18 @@ pub(crate) fn grant_op_for_call(tool_name: &str, args: &serde_json::Value) -> Op
             "memory_forget:delete:*".to_string(),
             RiskLevel::High,
         )),
+        // `DocumentIngestTool` / `DocumentSyncTool` bind the operation to the
+        // owner of the service-authored `_zc_principal`, which the loop cannot
+        // read: scoped to `{tool}:ingest:*` at the gate's Medium, as
+        // `memory_store` is.
+        "document_ingest" => Some(GrantOp::ResourceGlob(
+            "document_ingest:ingest:*".to_string(),
+            RiskLevel::Medium,
+        )),
+        "document_sync" => Some(GrantOp::ResourceGlob(
+            "document_sync:ingest:*".to_string(),
+            RiskLevel::Medium,
+        )),
         // Unknown / unmodelled tools get no grant; the tightened gate denies
         // their supervised medium/high calls rather than wildcard-approving.
         _ => None,
