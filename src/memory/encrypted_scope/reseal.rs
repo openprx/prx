@@ -372,10 +372,11 @@ impl EncryptedScope {
 
     /// The new payload of `row`, or `None` when it is kept. The shapes are
     /// those `reveal` opens, in its order: a wrapper with a sealed
-    /// `encrypted_child_payload` (and the sealed `removed_content` /
-    /// `removed_payload` beside it), the whole payload sealed, an ingress
-    /// wrapper with a sealed `original_payload_json`. Every other key of a
-    /// wrapper is kept.
+    /// `encrypted_child_payload` (and the sealed `removed_content`,
+    /// `removed_payload` and `original_payload_json` beside it, which `reveal`
+    /// opens when the child payload does not), the whole payload sealed, an
+    /// ingress wrapper with a sealed `original_payload_json`. Every other key
+    /// of a wrapper is kept.
     fn reseal_payload(&self, row: &SealedRow, payload: &str) -> Result<Option<String>, ResealStop> {
         let parsed = serde_json::from_str::<serde_json::Value>(payload).ok();
         if let Some(serde_json::Value::Object(wrapper)) = &parsed
@@ -389,6 +390,7 @@ impl EncryptedScope {
                 ("encrypted_child_payload", EventPart::Payload),
                 ("removed_content", EventPart::Content),
                 ("removed_payload", EventPart::Payload),
+                ("original_payload_json", EventPart::Payload),
             ] {
                 let Some(stored) = wrapper.get(field).and_then(serde_json::Value::as_str) else {
                     continue;
