@@ -128,8 +128,27 @@ struct Pass {
     tag: String,
 }
 
+/// Frees the scope when its pass task ends. A pass dropped before one of its
+/// normal exits (runtime shutdown, a panic under unwind) counts as ended
+/// Pending, so a later kick in the process starts the scope again.
+struct RunGuard {
+    state: Arc<ResealState>,
+    ended: bool,
+}
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        if !self.ended {
+            *self.state.last_failure.lock() = Some(Instant::now());
+        }
+        self.state.running.store(false, Ordering::Release);
+    }
+}
+
 impl Pass {
-    async fn run(self, delay: bool) {
+    /// The pass task. `guard` is an argument, so it is part of the task from
+    /// the spawn on and is dropped with a task that never ran.
+    async fn run(self, mut guard: RunGuard, delay: bool) {
         if delay {
             tokio::time::sleep(START_DELAY).await;
         }
@@ -151,7 +170,8 @@ impl Pass {
                 ended.warn();
             }
         }
-        self.state.running.store(false, Ordering::Release);
+        // Dropping the guard clears `running`, as every normal exit did.
+        guard.ended = true;
     }
 
     /// Run `work` on the blocking pool with the store and the scope.
@@ -287,6 +307,10 @@ impl EncryptedScope {
         {
             return;
         }
+        let guard = RunGuard {
+            state: Arc::clone(state),
+            ended: false,
+        };
         let delay = !state.started_once.swap(true, Ordering::AcqRel);
         let pass = Pass {
             scope: Arc::new(self.opener()),
@@ -294,7 +318,7 @@ impl EncryptedScope {
             state: Arc::clone(state),
             tag,
         };
-        runtime.spawn(pass.run(delay));
+        runtime.spawn(pass.run(guard, delay));
     }
 
     /// The reseal transform (design 2.4): a pure function of the row and the
