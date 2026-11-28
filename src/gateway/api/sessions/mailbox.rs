@@ -73,7 +73,7 @@ pub(in crate::gateway) async fn recover_startup(state: &AppState) {
             &summary.sender,
         )
         .with_owner_id(owner.clone());
-        let isolated = startup_owner_isolated(state, &owner, &partition);
+        let isolated = current_owner_isolated(state, &owner, &partition);
         tracing::debug!(isolated, "session mailbox startup wake isolation decided");
         let envelope = if isolated {
             envelope.with_owner_isolation()
@@ -92,14 +92,16 @@ pub(in crate::gateway) async fn recover_startup(state: &AppState) {
 }
 
 /// The isolation the owner's next submission to this session would get,
-/// from the current pairing and config. It evaluates the submission's own
-/// rule ([`console_owner_isolated`]) with the same inputs: an
+/// from the current pairing and config. The startup wake and every woken
+/// `run` call it, so a woken turn never keeps an authority the pairing no
+/// longer grants and never gets more than a restart would. It evaluates the
+/// submission's own rule ([`console_owner_isolated`]) with the same inputs: an
 /// owner-authenticated flag that is true only when pairing is required, a
 /// paired token remains and the owner is the install owner, the target's
 /// level and the controlled flag. An unauthenticated owner is isolated unless
 /// the target runs at `Full`, exactly as on submission. Any failure (target
 /// unresolved, runtime not admitted) yields isolation.
-fn startup_owner_isolated(state: &AppState, owner: &str, partition: &crate::memory::AgentPartition) -> bool {
+fn current_owner_isolated(state: &AppState, owner: &str, partition: &crate::memory::AgentPartition) -> bool {
     let owner_authenticated = state.pairing.require_pairing()
         && state.pairing.is_paired()
         && state
@@ -227,6 +229,18 @@ async fn run(
     anyhow::ensure!(
         input.message.to.owner == principal.owner_id && input.message.to.session == envelope.session_key,
         "mailbox receiver differs from registered Console owner"
+    );
+    // Authentication is re-derived from the current pairing on every woken
+    // turn, by the restart rule; the registration-time flag is not kept. The
+    // envelope is this turn's own copy. A registration without a partition
+    // takes the rule's failure value (isolated).
+    envelope.owner_isolated = envelope
+        .agent_partition
+        .as_ref()
+        .is_none_or(|partition| current_owner_isolated(&state, &principal.owner_id, partition));
+    tracing::debug!(
+        isolated = envelope.owner_isolated,
+        "session mailbox woken turn isolation decided"
     );
     let target = TurnTarget::from_field(AgentField::Text(input.message.to.agent.clone()))
         .map_err(|_| anyhow::anyhow!("receiver agent unavailable"))?;
