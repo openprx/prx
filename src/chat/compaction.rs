@@ -437,11 +437,12 @@ pub(super) async fn apply_chat_compaction_patch_and_sync(
         Err(error) => {
             let range_start_index: usize = patch.range_start();
             let range_end_index: usize = patch.range_end();
+            let source_len: usize = source_history.len();
             tracing::warn!(
                 guard_history_len = patch.guard.history_len,
                 range_start_index,
                 range_end_index,
-                source_len = source_history.len(),
+                source_len,
                 "chat compaction patch does not describe its source; nothing was changed"
             );
             return ManualCompactOutcome::Refused {
@@ -864,19 +865,22 @@ impl InlineCompactionSink {
         let mut replayed = source_history;
         if let Err(error) = replayed.apply_patch(&patch) {
             let (error_len, error_sha256) = crate::agent::diagnostics::error_log_digest(&error);
+            let source_len: usize = replayed.len();
             tracing::warn!(
                 error_len,
                 error_sha256,
                 guard_history_len = patch.guard.history_len,
-                source_len = replayed.len(),
+                source_len,
                 "inline compaction patch does not match its source; reducer patch not sent"
             );
             return Ok(());
         }
         if replayed != compacted {
+            let replayed_len: usize = replayed.len();
+            let compacted_len: usize = compacted.len();
             tracing::warn!(
-                replayed_len = replayed.len(),
-                compacted_len = compacted.len(),
+                replayed_len,
+                compacted_len,
                 "inline compaction patch does not replay to its compacted history; reducer patch not sent"
             );
             return Ok(());
@@ -908,8 +912,9 @@ impl InlineCompactionSink {
         match ack {
             crate::chat::acked_session::Ack::Published(_) => *self.reducer_history.lock() = target,
             crate::chat::acked_session::Ack::Unchanged(_) | crate::chat::acked_session::Ack::Rejected(_) => {
+                let replacement_len: usize = crate::agent::turn_history::CanonicalHistory::len(&target);
                 tracing::warn!(
-                    replacement_len = crate::agent::turn_history::CanonicalHistory::len(&target),
+                    replacement_len,
                     "inline compaction was not adopted by the session; the provider view follows the acknowledged session after the turn"
                 );
             }

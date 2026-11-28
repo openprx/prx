@@ -123,7 +123,9 @@ pub(super) async fn attach_stored_replays(
             .map(|run| run.map(str::to_owned))
             .collect()
     };
-    let (mut sent_from_log, mut replays_by_run, mut replays_by_text) = (0_usize, 0_usize, 0_usize);
+    let mut sent_from_log: usize = 0;
+    let mut replays_by_run: usize = 0;
+    let mut replays_by_text: usize = 0;
     let mut reply_ordinal = 0_usize;
     for (index, turn) in session.turns.iter_mut().enumerate() {
         let event_id = turn_event_ids.get(index).and_then(Option::as_deref);

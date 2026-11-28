@@ -616,8 +616,7 @@ async fn run_turn_unguarded(
                 .any(|tool| tool.supports_name(crate::tools::TRANSCRIPT_HISTORY_LOOKUP_TOOL_NAME))
         {
             tracing::warn!(
-                tool = crate::tools::TRANSCRIPT_HISTORY_LOOKUP_TOOL_NAME,
-                "context switch recovery tool is not registered; continuing without it"
+                "context switch recovery tool (transcript_history_lookup) is not registered; continuing without it"
             );
         }
     }

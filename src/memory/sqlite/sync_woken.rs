@@ -68,8 +68,9 @@ pub(super) fn sweep(conn: &Connection) -> anyhow::Result<usize> {
         header.event_id = format!("interrupt:{run}");
         append(&tx, &header)?;
         super::sync_lifecycle::cancel_approvals(&tx, &header, &workspace, &run, true)?;
+        let open_approvals: usize = open;
         tracing::info!(
-            open_approvals = open,
+            open_approvals,
             "startup sweep cancelled a leftover approval of an interrupted message-woken turn"
         );
         swept += 1;

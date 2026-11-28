@@ -225,12 +225,13 @@ pub(super) async fn apply_redux_context_rollover(
         Ok(refresh_notes) => refresh_notes,
         Err(error) => {
             let (error_len, error_sha256) = crate::agent::diagnostics::error_log_digest(&error);
+            let source_len: usize = compaction_guard_history.len();
             tracing::warn!(
                 error_len,
                 error_sha256,
                 trigger,
                 guard_history_len = patch.guard.history_len,
-                source_len = compaction_guard_history.len(),
+                source_len,
                 provider_view_len = history.len(),
                 "context switch patch does not describe its source; nothing was changed"
             );

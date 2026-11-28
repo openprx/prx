@@ -138,6 +138,7 @@ pub(super) fn spawn_stdin_control_reader(
                         &decision.input_sha256,
                         decision.outcome,
                     ) {
+                        let rejected: crate::session_worker::approval::waiters::Rejected = rejected;
                         tracing::warn!(?rejected, "session-worker dropped an approval decision");
                     }
                 }

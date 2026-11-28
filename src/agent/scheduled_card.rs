@@ -110,7 +110,7 @@ pub(crate) fn for_xin_task(task: &XinTask) -> String {
 /// when they cannot be read the card still names the goal and this step.
 pub(crate) fn for_xin_step(config: &Config, step: &XinStep, goal: &XinGoal) -> String {
     let steps = crate::xin::store::list_steps(config, &goal.id).unwrap_or_else(|error| {
-        tracing::warn!(target: "xin", goal_id = %goal.id, "goal steps unavailable for the task card: {error}");
+        tracing::warn!(target: "xin", goal_id = %crate::agent::diagnostics::text_class(&goal.id), error = %crate::agent::diagnostics::error_class(&error), "goal steps unavailable for the task card");
         Vec::new()
     });
     let total = steps.len().max(usize::try_from(goal.steps_total).unwrap_or(0)).max(1);
@@ -164,7 +164,7 @@ pub(crate) fn for_xin_step(config: &Config, step: &XinStep, goal: &XinGoal) -> S
 pub(crate) fn for_cron_job(config: &Config, job: &CronJob) -> String {
     let keep = usize::try_from(config.cron.max_run_history.max(1)).unwrap_or(usize::MAX);
     let runs = crate::cron::list_runs(config, &job.id, keep).unwrap_or_else(|error| {
-        tracing::warn!(target: "cron", job_id = %job.id, "run history unavailable for the task card: {error}");
+        tracing::warn!(target: "cron", job_id = %crate::agent::diagnostics::text_class(&job.id), error = %crate::agent::diagnostics::error_class(&error), "run history unavailable for the task card");
         Vec::new()
     });
     let run_number = if runs.len() >= keep {

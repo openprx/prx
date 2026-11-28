@@ -368,12 +368,8 @@ pub(super) async fn build_index(pool: Arc<MemoryPool>) -> anyhow::Result<()> {
                 batches = batches.saturating_add(1);
             }
             FillStep::Finished => {
-                tracing::info!(
-                    rows,
-                    batches,
-                    elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                    "transcript index fill complete"
-                );
+                let elapsed_ms: u64 = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                tracing::info!(rows, batches, elapsed_ms, "transcript index fill complete");
                 return Ok(());
             }
             FillStep::AlreadyComplete => return Ok(()),
@@ -639,10 +635,11 @@ pub(super) fn drain_fts_purge(pool: &MemoryPool) -> anyhow::Result<u64> {
         std::thread::sleep(duration.clamp(MIN_DRAIN_PAUSE, MAX_DRAIN_PAUSE));
     }
     if removed > 0 {
+        let elapsed_ms: u64 = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         tracing::info!(
             rows = removed,
             chunks,
-            elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            elapsed_ms,
             "transcript index purge queue drained"
         );
     }

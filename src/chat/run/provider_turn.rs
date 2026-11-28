@@ -463,7 +463,7 @@
         tool_surface_reserve.seed_unmeasured(admitted_binding.tool_surface_tokens());
         // Earlier turns' tool results give way to one-line stubs, oldest first,
         // before the request is over budget; the compaction below runs as before.
-        let stubbed_results = super::turn_replay::stub_replayed_results(
+        let stubbed_results: usize = super::turn_replay::stub_replayed_results(
             &mut history,
             &admitted_session.session,
             &history_user_message,

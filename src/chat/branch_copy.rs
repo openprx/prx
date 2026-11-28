@@ -101,10 +101,7 @@ pub(super) async fn copy_branch_transcript(
                 Ok(())
             }
             Err(error) if missing_source_row(&error).is_some() => {
-                warn_missing_row(
-                    &error,
-                    "a retained row is missing from the source session; the branch starts without transcript copies",
-                );
+                warn_missing_row(&error, MissingRowNotice::RetainedWithoutCopies);
                 Ok(())
             }
             Err(error) => Err(error),
@@ -123,10 +120,7 @@ pub(super) async fn copy_branch_transcript(
     plan.handoff_batches = match handoff_chain_batches(mem, &source, &plan, newest_note).await {
         Ok(batches) => batches,
         Err(error) if missing_source_row(&error).is_some() => {
-            warn_missing_row(
-                &error,
-                "a handoff row is missing from the source session; the branch is created from its visible turns without a copied handoff chain",
-            );
+            warn_missing_row(&error, MissingRowNotice::HandoffWithoutChain);
             return Ok(());
         }
         Err(error) => return Err(error),
@@ -161,24 +155,15 @@ pub(super) async fn copy_branch_transcript(
                 .get(1..)
                 .is_some_and(|retained| retained.contains(&missing));
             if !retained_missing {
-                warn_missing_row(
-                    &error,
-                    "a handoff row is missing from the source session; the branch is created from its visible turns without a copied handoff chain",
-                );
+                warn_missing_row(&error, MissingRowNotice::HandoffWithoutChain);
                 return Ok(());
             }
-            warn_missing_row(
-                &error,
-                "a retained row is missing from the source session; the branch keeps its handoff chain without retained-turn copies",
-            );
+            warn_missing_row(&error, MissingRowNotice::RetainedKeepsChain);
             plan.final_batch.original_event_ids.truncate(1);
             match mem.copy_events_for_branch(plan).await {
                 Ok(result) => result,
                 Err(error) if missing_source_row(&error).is_some() => {
-                    warn_missing_row(
-                        &error,
-                        "a handoff row is missing from the source session; the branch is created from its visible turns without a copied handoff chain",
-                    );
+                    warn_missing_row(&error, MissingRowNotice::HandoffWithoutChain);
                     return Ok(());
                 }
                 Err(error) => return Err(error),
@@ -205,10 +190,34 @@ fn missing_source_row(error: &anyhow::Error) -> Option<String> {
     }
 }
 
+/// What a missing source row costs the branch; each variant has one fixed message.
+#[derive(Clone, Copy)]
+enum MissingRowNotice {
+    RetainedWithoutCopies,
+    HandoffWithoutChain,
+    RetainedKeepsChain,
+}
+
 /// One payload-free warning for a row the source session does not hold.
-fn warn_missing_row(error: &anyhow::Error, message: &str) {
+fn warn_missing_row(error: &anyhow::Error, notice: MissingRowNotice) {
     let (error_len, error_sha256) = crate::agent::diagnostics::tool_parse_log_digest(&error.to_string());
-    tracing::warn!(error_len, error_sha256, "{message}");
+    match notice {
+        MissingRowNotice::RetainedWithoutCopies => tracing::warn!(
+            error_len,
+            error_sha256,
+            "a retained row is missing from the source session; the branch starts without transcript copies"
+        ),
+        MissingRowNotice::HandoffWithoutChain => tracing::warn!(
+            error_len,
+            error_sha256,
+            "a handoff row is missing from the source session; the branch is created from its visible turns without a copied handoff chain"
+        ),
+        MissingRowNotice::RetainedKeepsChain => tracing::warn!(
+            error_len,
+            error_sha256,
+            "a retained row is missing from the source session; the branch keeps its handoff chain without retained-turn copies"
+        ),
+    }
 }
 
 fn is_handoff_turn(turn: &session::ChatTurn) -> bool {

@@ -71,7 +71,10 @@ pub(in crate::memory::sqlite) fn erase_pending_from_runs(
     runs_json: &str,
     now: i64,
 ) -> anyhow::Result<PendingEraseCounts> {
-    let (mut receipts, mut outboxes, mut full, mut unreadable) = (0usize, 0usize, 0usize, 0usize);
+    let mut receipts: usize = 0;
+    let mut outboxes: usize = 0;
+    let mut full: usize = 0;
+    let mut unreadable: usize = 0;
     let mut skipped: Vec<(i64, Vec<u8>)> = Vec::new();
     let mut bad_outboxes = std::collections::HashSet::new();
     let ids = {
@@ -191,10 +194,8 @@ pub(in crate::memory::sqlite) fn erase_pending_from_runs(
         );
     }
     if full > 0 {
-        tracing::warn!(
-            skipped_full = full,
-            "pending mailbox messages kept: stream hole table full"
-        );
+        let skipped_full: usize = full;
+        tracing::warn!(skipped_full, "pending mailbox messages kept: stream hole table full");
     }
     Ok(PendingEraseCounts {
         receipts,

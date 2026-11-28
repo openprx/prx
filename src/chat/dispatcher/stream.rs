@@ -131,19 +131,22 @@ impl crate::agent::turn_contracts::ToolLoopEventSink for ReduxToolLoopEventSink 
                     // No mutation and no reducer patch: the reducer keeps its
                     // acknowledged history and the worker's own view proceeds.
                     let (error_len, error_sha256) = crate::agent::diagnostics::error_log_digest(&error);
+                    let source_len: usize = crate::agent::turn_history::CanonicalHistory::len(&replayed);
                     tracing::warn!(
                         error_len,
                         error_sha256,
                         guard_history_len = patch.guard.history_len,
-                        source_len = crate::agent::turn_history::CanonicalHistory::len(&replayed),
+                        source_len,
                         "worker compaction patch does not match its source; reducer patch not sent"
                     );
                     return Ok(());
                 }
                 if replayed != *compacted_history {
+                    let replayed_len: usize = crate::agent::turn_history::CanonicalHistory::len(&replayed);
+                    let compacted_len: usize = crate::agent::turn_history::CanonicalHistory::len(&compacted_history);
                     tracing::warn!(
-                        replayed_len = crate::agent::turn_history::CanonicalHistory::len(&replayed),
-                        compacted_len = crate::agent::turn_history::CanonicalHistory::len(&compacted_history),
+                        replayed_len,
+                        compacted_len,
                         "worker compaction patch does not replay to its compacted history; reducer patch not sent"
                     );
                     return Ok(());

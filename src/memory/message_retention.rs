@@ -126,8 +126,9 @@ fn log_pass(cutoff: DateTime<Utc>, trim: &MessageTrim) {
         + trim.compactions
         + trim.notices;
     if deleted > 0 {
+        let cutoff_unix_secs: i64 = cutoff.timestamp();
         tracing::info!(
-            cutoff = %cutoff.to_rfc3339(),
+            cutoff_unix_secs,
             events = trim.events,
             runs = trim.runs,
             turns = trim.turns,
