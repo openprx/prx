@@ -767,7 +767,10 @@ pub(super) async fn run_channel_turn(
     };
     let bot_identity = target_channel.as_ref().and_then(|channel| channel.bot_identity());
     let mut system_prompt = build_system_prompt_with_builder(
-        channel_prompt_builder(&msg, chat_profile.as_ref(), bot_identity.as_deref()),
+        crate::agent::runtime_prompt::main_builder(
+            channel_prompt_builder(&msg, chat_profile.as_ref(), bot_identity.as_deref()),
+            &config_generation.effective,
+        ),
         &ctx.workspace_dir,
         &route.model,
         &selected_skills,

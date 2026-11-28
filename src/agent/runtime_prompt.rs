@@ -7,7 +7,7 @@ pub(crate) fn build_runtime_system_prompt(
     native_tools: bool,
 ) -> String {
     build_runtime_system_prompt_with(
-        crate::agent::prompt::SystemPromptBuilder::with_defaults(),
+        main_builder(crate::agent::prompt::SystemPromptBuilder::with_defaults(), config),
         config,
         model_name,
         skills,
@@ -30,18 +30,29 @@ pub(crate) fn build_delegated_system_prompt(
     build_runtime_system_prompt_with(builder, config, model_name, skills, native_tools)
 }
 
+/// Who a named agent's root turn runs as: its name (which selects its
+/// sub-agent section) and its composed identity text.
+pub(crate) struct NamedAgentRole<'a> {
+    pub name: &'a str,
+    pub identity: &'a str,
+}
+
 /// The system prompt of a named agent: the standard sections at the agent's
 /// own effective `autonomy`, with the agent's composed identity text in the
-/// identity slot in place of the main persona.
+/// identity slot in place of the main persona, and the agent's sub-agents.
 pub(crate) fn build_named_agent_system_prompt(
     config: &Config,
     autonomy: crate::security::AutonomyLevel,
     model_name: &str,
     skills: &[crate::skills::Skill],
     native_tools: bool,
-    identity: &str,
+    role: &NamedAgentRole<'_>,
 ) -> String {
-    let builder = crate::agent::prompt::SystemPromptBuilder::with_defaults().with_role_identity(identity);
+    let builder = crate::agent::sub_agents::with_sub_agents(
+        crate::agent::prompt::SystemPromptBuilder::with_defaults().with_role_identity(role.identity),
+        config,
+        role.name,
+    );
     build_prompt_at_level(builder, config, autonomy, model_name, skills, native_tools)
 }
 
@@ -66,7 +77,17 @@ pub(crate) fn build_chat_system_prompt(
     let builder = crate::agent::prompt::SystemPromptBuilder::with_defaults().with_tool_evidence_rule();
     #[cfg(not(feature = "terminal-tui"))]
     let builder = crate::agent::prompt::SystemPromptBuilder::with_defaults();
-    build_runtime_system_prompt_with(builder, config, model_name, skills, native_tools)
+    build_runtime_system_prompt_with(main_builder(builder, config), config, model_name, skills, native_tools)
+}
+
+/// Main's builder: `builder` plus the section listing Main's sub-agents (the
+/// enabled named agents with `parent = "main"`), when there are any. Every
+/// surface that builds Main's prompt goes through here or calls it directly.
+pub(crate) fn main_builder(
+    builder: crate::agent::prompt::SystemPromptBuilder,
+    config: &Config,
+) -> crate::agent::prompt::SystemPromptBuilder {
+    crate::agent::sub_agents::with_sub_agents(builder, config, crate::config::agent_name::MAIN_AGENT_NAME)
 }
 
 fn build_runtime_system_prompt_with(

@@ -1,0 +1,71 @@
+//! The sub-agent section of a parent's system prompt (PRX-120). A parent is
+//! Main or a top-level named agent; its sub-agents are the enabled named
+//! agents whose `parent` names it. The section is a pure function of the
+//! config, sorted by name, so it is stable across the turns of a session and
+//! keeps the provider's cacheable prefix. It only informs the model: it grants
+//! nothing and narrows nothing (any agent may start any named agent).
+use crate::agent::prompt::{PromptContext, PromptSection, SystemPromptBuilder};
+use crate::config::Config;
+
+/// The name recorded in the prompt provenance.
+const SECTION_NAME: &str = "sub_agents";
+
+struct SubAgentsSection {
+    text: String,
+}
+
+impl PromptSection for SubAgentsSection {
+    fn name(&self) -> &str {
+        SECTION_NAME
+    }
+
+    fn build(&self, _ctx: &PromptContext<'_>) -> anyhow::Result<String> {
+        Ok(self.text.clone())
+    }
+}
+
+/// `builder` with the sub-agent section of `parent` (`"main"` for Main, or a
+/// named agent's name) when that parent has at least one enabled sub-agent.
+/// Without one the builder is returned unchanged, so the prompt and its
+/// section manifest stay exactly as they were.
+pub(crate) fn with_sub_agents(builder: SystemPromptBuilder, config: &Config, parent: &str) -> SystemPromptBuilder {
+    match section_text(config, parent) {
+        Some(text) => builder.add_section(Box::new(SubAgentsSection { text })),
+        None => builder,
+    }
+}
+
+/// The section text, or `None` when `parent` has no enabled sub-agent.
+fn section_text(config: &Config, parent: &str) -> Option<String> {
+    let mut entries = config
+        .agents
+        .iter()
+        .filter(|(_, agent)| agent.enabled && agent.parent.as_deref() == Some(parent))
+        .map(|(name, agent)| {
+            let description = agent
+                .profile
+                .as_ref()
+                .and_then(|profile| profile.description.as_deref())
+                .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|text| !text.is_empty());
+            (name.as_str(), description)
+        })
+        .collect::<Vec<_>>();
+    if entries.is_empty() {
+        return None;
+    }
+    entries.sort_unstable_by(|left, right| left.0.cmp(right.0));
+    let mut text = String::from(
+        "## Sub-agents\n\nThese named agents are your sub-agents. Start one with `sessions_spawn` \
+         (`\"action\": \"spawn\"`, `\"agent\": \"<name>\"`, `\"task\": \"...\"`) when its work fits the task.\n",
+    );
+    for (name, description) in entries {
+        text.push_str("\n- ");
+        text.push_str(name);
+        if let Some(description) = description {
+            text.push_str(": ");
+            text.push_str(&description);
+        }
+    }
+    Some(text)
+}

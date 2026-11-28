@@ -93,7 +93,10 @@ impl NamedJob {
             model_name,
             skills,
             native_tools,
-            &identity,
+            &crate::agent::runtime_prompt::NamedAgentRole {
+                name: self.name.as_str(),
+                identity: &identity,
+            },
         ))
     }
 

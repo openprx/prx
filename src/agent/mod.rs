@@ -32,6 +32,7 @@ pub(crate) mod scheduled_result;
 pub(crate) mod scheduled_source;
 pub(crate) mod send_admission;
 pub mod stream_buffer;
+pub(crate) mod sub_agents;
 pub mod terminal;
 pub(crate) mod tool_call_parser;
 pub(crate) mod tool_evidence;

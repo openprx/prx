@@ -823,7 +823,10 @@ async fn run_console_runtime_turn(
             &turn_runtime.model,
             &selected_skills,
             native_tools,
-            &target.system_prompt,
+            &crate::agent::runtime_prompt::NamedAgentRole {
+                name: target.name.as_str(),
+                identity: &target.system_prompt,
+            },
         )
     } else {
         build_runtime_system_prompt(&config_snapshot, &turn_runtime.model, &selected_skills, native_tools)
