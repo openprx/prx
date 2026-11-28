@@ -1736,33 +1736,7 @@ fn candidate(current: &Config, change: &ManagedChange) -> Result<Config, ManageE
             entry.provider = provider;
             entry.model = model;
         }
-        ManagedChange::PutAgent { agent, spec } => {
-            let (provider, _) = provider_arg(&spec.provider)?;
-            let model = non_empty(&spec.model, "the model")?;
-            crate::providers::catalog::admission::check_declared(&next, &provider, &model)
-                .map_err(|error| ConfigTransactionError::Invalid(error.into()))?;
-            let entry = next
-                .agents
-                .entry(agent.clone())
-                .or_insert_with(|| crate::config::DelegateAgentConfig::on(provider.clone(), model.clone()));
-            entry.provider = provider;
-            entry.model = model;
-            entry.system_prompt.clone_from(&spec.prompt);
-            entry.autonomy = Some(spec.autonomy);
-            entry.agentic = !spec.tools.is_empty();
-            entry.allowed_tools.clone_from(&spec.tools);
-            spec.limits
-                .validate()
-                .map_err(|message| ManageError::Invalid(message.to_owned()))?;
-            if !(1..=86400).contains(&spec.approval_wait_secs) {
-                return Err(ManageError::Invalid(
-                    "approval_wait_secs must be within 1..=86400".into(),
-                ));
-            }
-            entry.approval_wait_secs = spec.approval_wait_secs;
-            entry.limits = spec.limits.clone();
-            entry.enabled = spec.enabled;
-        }
+        ManagedChange::PutAgent { agent, spec } => agent_put::put_agent(&mut next, agent, spec)?,
         ManagedChange::PurgeAgent { agent } => {
             next.agents
                 .remove(agent)
@@ -1832,6 +1806,8 @@ fn merge_declaration(entry: &mut ProviderModelConfig, update: ProviderModelConfi
         entry.context_window = context_window;
     }
 }
+
+mod agent_put;
 
 #[cfg(test)]
 mod tests;
