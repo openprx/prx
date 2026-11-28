@@ -994,8 +994,8 @@ tool names at most 64 bytes; overflow fails completion explicitly. It carries no
 model text or arguments.
 
 For an rf-keyed root session, `POST /api/sessions/{id}/approvals/{approval_id}`
-accepts exactly `{"decision":"approved"}` or `{"decision":"denied"}` under a
-paired bearer. Child approvals, of task and process children alike, use the root
+accepts `{"decision":"approved"}` or `{"decision":"denied"}` under a paired
+bearer, with the optional `scope` of the next section. Child approvals, of task and process children alike, use the root
 session id. Success is
 `200 {approval_id,run_id,decision}`; the same decision is idempotent, another
 is `409 approval_decided`. Unknown ids return `404 approval_unknown`, mismatched
@@ -1025,6 +1025,75 @@ while the existing session-busy rule rejects a competing turn. The job remains
 live throughout approval and continuation. Console approvals keep their
 existing body, four-minute expiry, and review behavior; terminal chat, channel
 and cron entry points do not opt into these rf semantics.
+
+### Approval scope and per-tool presets (`tool_approval_scope_v1`)
+
+The token is advertised once the runtime part has landed; PRX already accepts
+the fields below, and a client that sends none keeps the behaviour above. At
+`full` (the default) PRX asks nothing, so neither the scope nor a preset ever
+has an effect there; both only remove prompts where an operator configured a
+lower level.
+
+**Decision scope.** The decision body for an rf-keyed root session is
+`{"decision":"approved"|"denied","scope"?:"once"|"session"}`:
+
+- `"scope":"once"`, or no `scope`, approves this call only. The next call of
+  the same tool asks again (the behaviour above).
+- `"scope":"session"` approves this call and every later call of the same tool
+  in the same root session (owner, root session, agent and agent incarnation)
+  without a prompt. Task and process children answer through the root session,
+  so the allowance covers them; a message-woken turn in session `T` uses `T`.
+  Approvals of the same tool in that session that are still waiting when the
+  allowance is granted are approved by it at once.
+- `scope` with `denied`, a `scope` that is not `"once"` or `"session"`
+  (including `null`), and any key other than `decision` and `scope` are
+  `400 field_invalid`; nothing is decided.
+- `"scope":"session"` on an approval whose `approval.pending` carried
+  `session_allowable:false` is `400 field_invalid`; nothing is decided.
+
+Success is `200 {approval_id,run_id,decision,scope?,auto?}`. `scope` is present
+on an approved decision a client gave; `auto:"session"` is present when an
+allowance decided the call. The same decision sent again with another scope is
+still the same decision: `200` with the scope of the first answer. The other
+codes are those of the route above.
+
+An allowance lives in memory. It ends when PRX restarts (outstanding
+approvals are cancelled on restart as well) or when the agent gets a new
+incarnation, and one session holds allowances for at most 256 tools; a tool
+past that bound is asked per call. A call that needs its own decision bound to
+one target (the `skills_manage` lifecycle actions that take a target-bound
+grant) is never covered: its prompt carries `session_allowable:false`, and the
+client hides "allow for this session" for it.
+
+**Events.** Both events gain fields; a client that ignores unknown fields keeps
+working:
+
+- `approval.pending{...,session_allowable,auto?}`. `session_allowable` is a
+  boolean, always present (`false` on approvals recorded before this field).
+  `auto:"session"` marks a call an allowance approved: the client must not
+  prompt, and the matching `approval.decided` follows at once.
+- `approval.decided{...,scope?,auto?}`. `scope` (`"once"` or `"session"`)
+  appears on an approved decision a client gave, `auto:"session"` on a
+  decision an allowance gave; both are absent on denied, expired and
+  cancelled decisions and on decisions recorded before these fields.
+
+A call approved by an allowance still goes through the exact-call ledger: PRX
+records its pending row, commits the approved decision and claims the same
+verified one-shot grant. Every pending approval has exactly one decision,
+whichever of an answer, an allowance, expiry or cancellation comes first.
+
+**Per-tool presets.** `agent.tool_approvals` (Main) and
+`agents.<name>.tool_approvals` map a tool name to `"ask"` (the default for
+every tool not listed) or `"allow"`. Where the level would ask, an `allow`
+tool runs without a prompt and no approval is recorded, as if the operator had
+approved it for good; its risk checks accept the call as approved. A named
+agent's map replaces Main's for that agent (no merge). A key that names no tool
+has no effect. `skills_manage` stays `ask` whatever the map says, because its
+target-bound lifecycle actions need their own decision. Scope rules and
+`read_only` refusals are not approvals and are not affected.
+
+The Console approval body and expiry and the terminal "always" answer are
+unchanged.
 
 ### Agent-owned automation and host bootstrap (C)
 
