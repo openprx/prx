@@ -125,6 +125,10 @@ impl Tool for SessionStatusTool {
             .iter()
             .filter(|r| matches!(r.status, SubAgentStatus::Failed(_)))
             .count();
+        let cancelled_count = runs
+            .iter()
+            .filter(|r| matches!(r.status, SubAgentStatus::Cancelled(_)))
+            .count();
         let runtime_count = runs.len();
         let delegation = runs
             .iter()
@@ -162,6 +166,16 @@ impl Tool for SessionStatusTool {
             .iter()
             .filter(|run| matches!(run.status, RecoveredTaskStatus::Failed))
             .count();
+        let recovered_cancelled = recovered
+            .iter()
+            .filter(|run| matches!(run.status, RecoveredTaskStatus::Cancelled))
+            .count();
+        // Shown only when a run was cancelled, so the line keeps its previous
+        // shape otherwise.
+        let cancelled = match cancelled_count + recovered_cancelled {
+            0 => String::new(),
+            count => format!(", {count} cancelled"),
+        };
         let total_count = runtime_count + recovered.len();
 
         let channels_str = if self.channels.is_empty() {
@@ -178,7 +192,7 @@ impl Tool for SessionStatusTool {
              Channels:  {}\n\
              Uptime:    {}\n\
              \n\
-             Sub-agents/tasks: {} total ({} running, {} completed, {} failed; {} memory-backed recovered)",
+             Sub-agents/tasks: {} total ({} running, {} completed, {} failed{}; {} memory-backed recovered)",
             self.model,
             self.provider_name,
             channels_str,
@@ -187,6 +201,7 @@ impl Tool for SessionStatusTool {
             running_count + recovered_running,
             completed_count + recovered_completed,
             failed_count + recovered_failed,
+            cancelled,
             recovered.len(),
         );
         if !delegation.is_empty() {

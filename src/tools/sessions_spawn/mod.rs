@@ -197,6 +197,10 @@ pub enum SubAgentStatus {
     },
     Completed(String),
     Failed(String),
+    /// The run was stopped on request (an operator kill) before it finished.
+    /// The text is the stop reason, `killed by user` for an operator kill.
+    /// Recovery yields it for a stored result carrying the cancelled flag.
+    Cancelled(String),
 }
 
 /// A single entry in the sub-agent's conversation history.
@@ -342,6 +346,7 @@ const fn status_label(status: &SubAgentStatus) -> &'static str {
         SubAgentStatus::AwaitingInput { .. } => "awaiting-input",
         SubAgentStatus::Completed(_) => "completed",
         SubAgentStatus::Failed(_) => "failed",
+        SubAgentStatus::Cancelled(_) => "cancelled",
     }
 }
 

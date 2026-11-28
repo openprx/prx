@@ -296,6 +296,15 @@ impl Tool for SessionsSendTool {
                         error: Some(format!("Session `{run_id}` already failed ({e}); cannot send message.")),
                     });
                 }
+                SubAgentStatus::Cancelled(e) => {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(format!(
+                            "Session `{run_id}` already cancelled ({e}); cannot send message."
+                        )),
+                    });
+                }
             }
         };
 

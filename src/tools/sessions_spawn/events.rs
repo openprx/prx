@@ -264,8 +264,12 @@ pub(super) async fn record_spawn_result_event_keyed(
         SubAgentStatus::Completed(_) => (true, None),
         SubAgentStatus::Running => (false, Some("still running".to_string())),
         SubAgentStatus::AwaitingInput { prompt } => (false, Some(format!("awaiting approval: {prompt}"))),
-        SubAgentStatus::Failed(error) => (false, Some(error.clone())),
+        SubAgentStatus::Failed(error) | SubAgentStatus::Cancelled(error) => (false, Some(error.clone())),
     };
+    // A cancelled status records as the cancellation it is when the caller
+    // names no terminal event type.
+    let terminal_event_type =
+        terminal_event_type.or_else(|| matches!(status, SubAgentStatus::Cancelled(_)).then_some("task.cancelled"));
     // The result and task records carry the sub-agent's reply or error text:
     // redacted like the terminal commit (D-053).
     let content = crate::agent::terminal::redact_persisted_text(result_text);

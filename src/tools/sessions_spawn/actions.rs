@@ -87,6 +87,7 @@ impl SessionsSpawnTool {
                         format!("✅ completed: {preview}{ellipsis}")
                     }
                     SubAgentStatus::Failed(e) => format!("❌ failed: {}", super::failure::llm_visible_error(e)),
+                    SubAgentStatus::Cancelled(e) => format!("⏹ cancelled: {e}"),
                 };
                 let age = (Utc::now() - r.started_at).num_seconds();
                 let parent = r.parent_run_id.as_deref().unwrap_or("root");
@@ -166,7 +167,7 @@ impl SessionsSpawnTool {
                                 error: Some(format!("Run `{run_id}` already completed.")),
                             });
                         }
-                        SubAgentStatus::Failed(e) => {
+                        SubAgentStatus::Failed(e) | SubAgentStatus::Cancelled(e) => {
                             if run
                                 .task_control
                                 .as_ref()
@@ -184,7 +185,7 @@ impl SessionsSpawnTool {
                             return Ok(ToolResult {
                                 success: false,
                                 output: String::new(),
-                                error: Some(format!("Run `{run_id}` already failed: {e}")),
+                                error: Some(format!("Run `{run_id}` already {}: {e}", status_label(&run.status))),
                             });
                         }
                     }
@@ -342,6 +343,7 @@ impl SessionsSpawnTool {
                 SubAgentStatus::AwaitingInput { .. } => "awaiting approval, no history captured yet",
                 SubAgentStatus::Completed(_) => "completed but history is empty",
                 SubAgentStatus::Failed(_) => "failed, history may be incomplete",
+                SubAgentStatus::Cancelled(_) => "cancelled, history may be incomplete",
             };
             return Ok(ToolResult {
                 success: true,
@@ -592,11 +594,14 @@ impl SessionsSpawnTool {
                         error: Some(format!("Run `{run_id}` already completed; cannot steer.")),
                     });
                 }
-                SubAgentStatus::Failed(e) => {
+                SubAgentStatus::Failed(e) | SubAgentStatus::Cancelled(e) => {
                     return Ok(ToolResult {
                         success: false,
                         output: String::new(),
-                        error: Some(format!("Run `{run_id}` already failed ({e}); cannot steer.")),
+                        error: Some(format!(
+                            "Run `{run_id}` already {} ({e}); cannot steer.",
+                            status_label(&run.status)
+                        )),
                     });
                 }
             }

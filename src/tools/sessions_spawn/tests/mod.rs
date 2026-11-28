@@ -1095,7 +1095,7 @@ async fn await_terminal_reason(active_runs: &Arc<RwLock<Vec<SubAgentRun>>>, run_
             let runs = active_runs.read().await;
             if let Some(run) = runs.iter().find(|run| run.id == run_id) {
                 match &run.status {
-                    SubAgentStatus::Failed(reason) => return reason.clone(),
+                    SubAgentStatus::Failed(reason) | SubAgentStatus::Cancelled(reason) => return reason.clone(),
                     SubAgentStatus::Completed(output) => return output.clone(),
                     SubAgentStatus::Running | SubAgentStatus::AwaitingInput { .. } => {}
                 }

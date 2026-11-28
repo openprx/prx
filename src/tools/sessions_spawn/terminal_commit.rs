@@ -44,7 +44,8 @@ pub(super) async fn commit_process_terminal_state(
     if let Some(previous) = prior_finalization.filter(|_| !repairing) {
         let same_status = match (&run.status, &status) {
             (SubAgentStatus::Completed(left), SubAgentStatus::Completed(right))
-            | (SubAgentStatus::Failed(left), SubAgentStatus::Failed(right)) => left == right,
+            | (SubAgentStatus::Failed(left), SubAgentStatus::Failed(right))
+            | (SubAgentStatus::Cancelled(left), SubAgentStatus::Cancelled(right)) => left == right,
             _ => false,
         };
         anyhow::ensure!(
@@ -200,7 +201,10 @@ pub(super) async fn commit_run_termination_if_unfinished(
     let Some(run) = runs.iter_mut().find(|run| run.id == run_id) else {
         return false;
     };
-    if matches!(run.status, SubAgentStatus::Completed(_) | SubAgentStatus::Failed(_)) {
+    if matches!(
+        run.status,
+        SubAgentStatus::Completed(_) | SubAgentStatus::Failed(_) | SubAgentStatus::Cancelled(_)
+    ) {
         return false;
     }
     run.finished_at = Some(Utc::now());

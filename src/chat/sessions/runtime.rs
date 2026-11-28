@@ -429,7 +429,9 @@ impl ChatSessionsHandle {
             let seq = self.seq_for(&SessionId::from_run_id(&run.id));
             let view = project_run(run, seq);
             let summary_text = match &run.status {
-                SubAgentStatus::Completed(text) | SubAgentStatus::Failed(text) => compact_reaped_summary(text),
+                SubAgentStatus::Completed(text) | SubAgentStatus::Failed(text) | SubAgentStatus::Cancelled(text) => {
+                    compact_reaped_summary(text)
+                }
                 SubAgentStatus::Running | SubAgentStatus::AwaitingInput { .. } => String::new(),
             };
             candidates.push(ReapCandidate {
@@ -838,7 +840,7 @@ impl ChatSessionsHandle {
             reported.insert(run.id.clone());
             let seq = self.seq_for(&SessionId::from_run_id(&run.id));
             let summary = match &run.status {
-                SubAgentStatus::Completed(s) | SubAgentStatus::Failed(s) => s.clone(),
+                SubAgentStatus::Completed(s) | SubAgentStatus::Failed(s) | SubAgentStatus::Cancelled(s) => s.clone(),
                 // Non-terminal states are filtered out above; reached only
                 // defensively, so they carry no completion summary.
                 SubAgentStatus::Running | SubAgentStatus::AwaitingInput { .. } => String::new(),

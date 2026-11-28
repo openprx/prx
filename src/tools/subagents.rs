@@ -118,7 +118,7 @@ impl SubagentsTool {
             .filter(|r| match status_filter {
                 "running" => matches!(r.status, SubAgentStatus::Running),
                 "completed" => matches!(r.status, SubAgentStatus::Completed(_)),
-                "failed" => matches!(r.status, SubAgentStatus::Failed(_)),
+                "failed" => matches!(r.status, SubAgentStatus::Failed(_) | SubAgentStatus::Cancelled(_)),
                 _ => true,
             })
             .take(limit)
@@ -146,6 +146,7 @@ impl SubagentsTool {
                         format!("completed: {preview}{ellipsis}")
                     }
                     SubAgentStatus::Failed(e) => format!("failed: {e}"),
+                    SubAgentStatus::Cancelled(e) => format!("cancelled: {e}"),
                 };
                 let age = (Utc::now() - r.started_at).num_seconds();
                 format!("• `{}` [{age}s ago] {status}\n  task: {}", r.id, r.task)
@@ -302,7 +303,7 @@ impl SubagentsTool {
                 output: String::new(),
                 error: Some(format!("Subagent `{run_id}` already completed.")),
             }),
-            SubAgentStatus::Failed(e) => {
+            SubAgentStatus::Failed(e) | SubAgentStatus::Cancelled(e) => {
                 let was_terminated = run
                     .process_control
                     .as_ref()
@@ -318,7 +319,8 @@ impl SubagentsTool {
                     } else {
                         String::new()
                     },
-                    error: (!was_terminated).then(|| format!("Subagent `{run_id}` already failed: {e}")),
+                    error: (!was_terminated)
+                        .then(|| format!("Subagent `{run_id}` already {}: {e}", status_label(&run.status))),
                 })
             }
         }
@@ -383,11 +385,14 @@ impl SubagentsTool {
                         error: Some(format!("Subagent `{run_id}` already completed; cannot steer.")),
                     });
                 }
-                SubAgentStatus::Failed(e) => {
+                SubAgentStatus::Failed(e) | SubAgentStatus::Cancelled(e) => {
                     return Ok(ToolResult {
                         success: false,
                         output: String::new(),
-                        error: Some(format!("Subagent `{run_id}` already failed ({e}); cannot steer.")),
+                        error: Some(format!(
+                            "Subagent `{run_id}` already {} ({e}); cannot steer.",
+                            status_label(&run.status)
+                        )),
                     });
                 }
             }
@@ -423,6 +428,7 @@ const fn status_label(status: &SubAgentStatus) -> &'static str {
         SubAgentStatus::AwaitingInput { .. } => "awaiting-input",
         SubAgentStatus::Completed(_) => "completed",
         SubAgentStatus::Failed(_) => "failed",
+        SubAgentStatus::Cancelled(_) => "cancelled",
     }
 }
 

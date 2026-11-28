@@ -217,6 +217,7 @@ pub(super) fn format_announce_message(rid: &str, status: &SubAgentStatus, result
     match status {
         SubAgentStatus::Completed(_) if summary.is_empty() => format!("🤖 Sub-agent `{rid}` completed"),
         SubAgentStatus::Completed(_) => format!("🤖 Sub-agent `{rid}` completed: {summary}"),
+        SubAgentStatus::Cancelled(reason) => format!("🤖 Sub-agent `{rid}` cancelled: {reason}"),
         _ if summary.is_empty() => format!("🤖 Sub-agent `{rid}` FAILED with an error"),
         _ => format!("🤖 Sub-agent `{rid}` FAILED with error: {summary}"),
     }

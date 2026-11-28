@@ -11,6 +11,9 @@ pub(crate) enum RecoveredTaskStatus {
     Running,
     Completed,
     Failed,
+    /// Stopped on request: a `task.cancelled` event, or a result row with the
+    /// cancelled flag. Rows written without the flag keep reading as failed.
+    Cancelled,
 }
 
 #[derive(Debug, Clone)]
@@ -681,9 +684,10 @@ fn is_task_lifecycle_event(event_type: &str) -> bool {
 fn status_from_event_type(event_type: &str) -> RecoveredTaskStatus {
     if event_type == "task.completed" || event_type.ends_with(".task.completed") {
         RecoveredTaskStatus::Completed
+    } else if event_type == "task.cancelled" {
+        RecoveredTaskStatus::Cancelled
     } else if event_type == "task.failed"
         || event_type == "task.killed"
-        || event_type == "task.cancelled"
         || event_type.ends_with(".task.failed")
         || event_type.ends_with(".task.timeout")
     {
@@ -718,8 +722,14 @@ fn status_from_message_event(event: &MessageEvent, payload: Option<&Value>) -> R
         .and_then(|payload| payload.get("success"))
         .and_then(Value::as_bool)
     {
+        let cancelled = payload
+            .and_then(|payload| payload.get("cancelled"))
+            .and_then(Value::as_bool)
+            == Some(true);
         return if success {
             RecoveredTaskStatus::Completed
+        } else if cancelled {
+            RecoveredTaskStatus::Cancelled
         } else {
             RecoveredTaskStatus::Failed
         };

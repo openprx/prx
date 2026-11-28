@@ -131,7 +131,12 @@ impl Tool for SessionsHistoryTool {
 
         // A process-mode run keeps no in-process transcript: once it has ended,
         // its durable rows (read inside the caller's partition) are its history.
-        if entries.is_empty() && matches!(run.status, SubAgentStatus::Completed(_) | SubAgentStatus::Failed(_)) {
+        if entries.is_empty()
+            && matches!(
+                run.status,
+                SubAgentStatus::Completed(_) | SubAgentStatus::Failed(_) | SubAgentStatus::Cancelled(_)
+            )
+        {
             drop(entries);
             drop(runs);
             if let Some(history) = sessions_read_model::recover_run_history(
@@ -162,6 +167,7 @@ impl Tool for SessionsHistoryTool {
                 SubAgentStatus::AwaitingInput { .. } => "awaiting approval, no history captured yet",
                 SubAgentStatus::Completed(_) => "completed but history is empty",
                 SubAgentStatus::Failed(_) => "failed, history may be incomplete",
+                SubAgentStatus::Cancelled(_) => "cancelled, history may be incomplete",
             };
             return Ok(ToolResult {
                 success: true,
@@ -233,6 +239,7 @@ fn format_recovered_history(run_id: &str, history: &RecoveredRunHistory, limit: 
         RecoveredTaskStatus::Running => "running",
         RecoveredTaskStatus::Completed => "completed",
         RecoveredTaskStatus::Failed => "failed",
+        RecoveredTaskStatus::Cancelled => "cancelled",
     };
     let task = history.run.task.as_deref().unwrap_or("(task unavailable)");
     let detail = history

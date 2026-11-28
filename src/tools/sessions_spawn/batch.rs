@@ -146,6 +146,8 @@ pub(super) fn settled_verdict(status: &SubAgentStatus) -> Option<JoinedVerdict> 
             TerminationCause::NoConclusion => JoinedVerdict::NoResult(reason.clone()),
             TerminationCause::SelfReported => JoinedVerdict::Failed(reason.clone()),
         }),
+        // A requested stop is an operator kill, whatever its reason text.
+        SubAgentStatus::Cancelled(reason) => Some(JoinedVerdict::Killed(reason.clone())),
     }
 }
 

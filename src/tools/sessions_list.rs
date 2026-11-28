@@ -98,7 +98,7 @@ impl Tool for SessionsListTool {
             .filter(|r| match status_filter {
                 "running" => matches!(r.status, SubAgentStatus::Running),
                 "completed" => matches!(r.status, SubAgentStatus::Completed(_)),
-                "failed" => matches!(r.status, SubAgentStatus::Failed(_)),
+                "failed" => matches!(r.status, SubAgentStatus::Failed(_) | SubAgentStatus::Cancelled(_)),
                 _ => true,
             })
             .take(limit)
@@ -141,6 +141,7 @@ impl Tool for SessionsListTool {
                         format!("✅ completed: {preview}{ellipsis}")
                     }
                     SubAgentStatus::Failed(e) => format!("❌ failed: {e}"),
+                    SubAgentStatus::Cancelled(e) => format!("⏹ cancelled: {e}"),
                 };
                 let age = (Utc::now() - r.started_at).num_seconds();
                 let origin = if r.parent_run_id.is_some() { "model" } else { "user" };
@@ -234,16 +235,25 @@ fn group_lines_by_batch(runs: &[&SubAgentRun], rendered: &[String]) -> Vec<Strin
 
 /// One-line tally of a batch, so its header answers "is it done?" on its own.
 fn summarize_batch<'a>(members: impl Iterator<Item = &'a SubAgentRun>) -> String {
-    let (mut running, mut completed, mut failed, mut total) = (0_usize, 0_usize, 0_usize, 0_usize);
+    let (mut running, mut completed, mut failed, mut cancelled, mut total) =
+        (0_usize, 0_usize, 0_usize, 0_usize, 0_usize);
     for member in members {
         total = total.saturating_add(1);
         match member.status {
             SubAgentStatus::Running | SubAgentStatus::AwaitingInput { .. } => running = running.saturating_add(1),
             SubAgentStatus::Completed(_) => completed = completed.saturating_add(1),
             SubAgentStatus::Failed(_) => failed = failed.saturating_add(1),
+            SubAgentStatus::Cancelled(_) => cancelled = cancelled.saturating_add(1),
         }
     }
-    format!("{total} run(s): {running} running, {completed} completed, {failed} failed")
+    // The cancelled count appears only when a member was cancelled, so the
+    // line of a batch without one keeps its previous shape.
+    let cancelled = if cancelled > 0 {
+        format!(", {cancelled} cancelled")
+    } else {
+        String::new()
+    };
+    format!("{total} run(s): {running} running, {completed} completed, {failed} failed{cancelled}")
 }
 
 /// Liveness of a run that has not reported a terminal status yet.
@@ -257,7 +267,10 @@ fn summarize_batch<'a>(members: impl Iterator<Item = &'a SubAgentRun>) -> String
 ///
 /// Empty for terminal runs, where silence is expected and meaningless.
 fn format_run_liveness(run: &SubAgentRun) -> String {
-    if matches!(run.status, SubAgentStatus::Completed(_) | SubAgentStatus::Failed(_)) {
+    if matches!(
+        run.status,
+        SubAgentStatus::Completed(_) | SubAgentStatus::Failed(_) | SubAgentStatus::Cancelled(_)
+    ) {
         return String::new();
     }
     format!(
@@ -271,7 +284,7 @@ fn recovered_matches_filter(run: &RecoveredTaskRun, status_filter: &str) -> bool
     match status_filter {
         "running" => matches!(run.status, RecoveredTaskStatus::Running),
         "completed" => matches!(run.status, RecoveredTaskStatus::Completed),
-        "failed" => matches!(run.status, RecoveredTaskStatus::Failed),
+        "failed" => matches!(run.status, RecoveredTaskStatus::Failed | RecoveredTaskStatus::Cancelled),
         _ => true,
     }
 }
@@ -288,6 +301,10 @@ fn format_recovered_run(run: &RecoveredTaskRun) -> String {
         RecoveredTaskStatus::Failed => {
             let detail = run.status_detail.as_deref().unwrap_or(run.last_event_type.as_str());
             format!("❌ failed (memory): {detail}")
+        }
+        RecoveredTaskStatus::Cancelled => {
+            let detail = run.status_detail.as_deref().unwrap_or(run.last_event_type.as_str());
+            format!("⏹ cancelled (memory): {detail}")
         }
     };
     let task = run.task.as_deref().unwrap_or("(task unavailable)");

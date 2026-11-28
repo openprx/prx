@@ -63,7 +63,7 @@ impl CommittedTaskTerminal {
                 super::SubAgentStatus::Completed(_),
                 TurnTerminalStatus::Completed | TurnTerminalStatus::Silent
             ) | (
-                super::SubAgentStatus::Failed(_),
+                super::SubAgentStatus::Failed(_) | super::SubAgentStatus::Cancelled(_),
                 TurnTerminalStatus::Failed | TurnTerminalStatus::Cancelled
             )
         );
