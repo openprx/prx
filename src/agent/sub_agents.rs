@@ -10,6 +10,9 @@ use crate::config::Config;
 /// The name recorded in the prompt provenance.
 const SECTION_NAME: &str = "sub_agents";
 
+/// The most bytes of an agent's description the section renders.
+const DESCRIPTION_MAX_BYTES: usize = 512;
+
 struct SubAgentsSection {
     text: String,
 }
@@ -46,6 +49,20 @@ fn one_line(text: &str) -> String {
         .join(" ")
 }
 
+/// `text` cut to at most `max` bytes on a char boundary (no ellipsis).
+fn cut_at(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let end = text
+            .char_indices()
+            .map(|(index, _)| index)
+            .take_while(|index| *index <= max)
+            .last()
+            .unwrap_or(0);
+        text.truncate(end);
+    }
+    text
+}
+
 /// The section text, or `None` when `parent` has no enabled sub-agent.
 fn section_text(config: &Config, parent: &str) -> Option<String> {
     let mut entries = config
@@ -57,7 +74,8 @@ fn section_text(config: &Config, parent: &str) -> Option<String> {
                 .profile
                 .as_ref()
                 .and_then(|profile| profile.description.as_deref())
-                .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+                .map(one_line)
+                .map(|text| cut_at(text, DESCRIPTION_MAX_BYTES))
                 .filter(|text| !text.is_empty());
             (name.as_str(), one_line(name), description)
         })
