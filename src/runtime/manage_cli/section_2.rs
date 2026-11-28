@@ -389,8 +389,25 @@ mod tests {
             .expect("test: load")
     }
 
+    /// The stack `prx` parses its command line on: the main thread's 8 MiB.
+    const MAIN_THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
+
     fn manage_command(args: &[&str]) -> ManageCommand {
-        let cli = Cli::try_parse_from(std::iter::once("prx").chain(args.iter().copied()))
+        // Building the whole derived CLI takes about 1.1 MB of stack in an
+        // unoptimized build (clap's generated `augment_subcommands` frames for
+        // every command tree, bounded by the CLI's fixed shape). `prx` parses
+        // on its 8 MiB main thread; a 2 MiB test thread that is already deep in
+        // a test future overflows, so the parse gets the main thread's stack.
+        let owned: Vec<String> = std::iter::once("prx")
+            .chain(args.iter().copied())
+            .map(str::to_owned)
+            .collect();
+        let cli = std::thread::Builder::new()
+            .stack_size(MAIN_THREAD_STACK_BYTES)
+            .spawn(move || Cli::try_parse_from(owned))
+            .expect("test: spawn the parse thread")
+            .join()
+            .expect("test: the parse thread finished")
             .unwrap_or_else(|error| panic!("test: parse {args:?}: {error}"));
         match cli.command {
             Commands::Providers { providers_command } => ManageCommand::Providers(providers_command),
