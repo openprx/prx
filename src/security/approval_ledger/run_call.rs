@@ -71,6 +71,18 @@ pub(crate) struct RfPending {
     /// needs its own decision bound to one target, and on older rows).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub session_allowable: bool,
+    /// Set when a session allowance approved the call by itself; the client
+    /// does not prompt for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto: Option<RfAuto>,
+}
+
+/// What decided an rf approval without a client answer.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RfAuto {
+    /// The session allowance of the call's root session.
+    Session,
 }
 
 impl PendingCall {
@@ -328,7 +340,16 @@ impl ApprovalLedgerPort<'_> {
         .await
     }
 
-    pub(crate) async fn record_rf_decision(&self, pending: &PendingCall, decision: &str) -> anyhow::Result<()> {
+    /// Writes the single decision record of an rf approval. `scope` is the
+    /// scope a client gave with an approval, `auto` marks a decision a session
+    /// allowance gave; both are left out of the record when absent.
+    pub(crate) async fn record_rf_decision(
+        &self,
+        pending: &PendingCall,
+        decision: &str,
+        scope: Option<&str>,
+        auto: Option<RfAuto>,
+    ) -> anyhow::Result<()> {
         anyhow::ensure!(pending.rf.is_some(), "not an rf approval");
         let source = self
             .source(
@@ -346,7 +367,15 @@ impl ApprovalLedgerPort<'_> {
             "expired" => Some(rf_denial_cause(crate::tools::ApprovalDenialCause::NoAnswer)),
             _ => None,
         };
-        let value = serde_json::json!({"approval_id":pending.authority.call_id(),"run_id":pending.authority.run_id,"decision":decision,"cause":cause});
+        let mut value = serde_json::json!({"approval_id":pending.authority.call_id(),"run_id":pending.authority.run_id,"decision":decision,"cause":cause});
+        if let Some(object) = value.as_object_mut() {
+            if let Some(scope) = scope {
+                object.insert("scope".into(), scope.into());
+            }
+            if let Some(auto) = auto {
+                object.insert("auto".into(), serde_json::to_value(auto)?);
+            }
+        }
         let stored = self
             .write(
                 &source,

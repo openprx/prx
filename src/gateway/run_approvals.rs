@@ -3,7 +3,7 @@ use crate::agent::live_frames::{LiveFrameSink, LiveTurn};
 use crate::runtime::envelope::RuntimeEnvelope;
 use crate::security::approval_ledger::{
     keys::{ApprovalAuthority, RunCallAuthority},
-    run_call::{ApprovalLedgerPort, PendingCall, RfPending},
+    run_call::{ApprovalLedgerPort, PendingCall, RfAuto, RfPending},
     strategy::ExecutionApprovalLedger,
 };
 use crate::security::tool_approvals::{AllowanceScope, SessionAllowances};
@@ -185,8 +185,13 @@ impl Entry {
                 )
                 .await?;
             }
-            port.record_rf_decision(&self.pending, outcome.decision.as_str())
-                .await?;
+            port.record_rf_decision(
+                &self.pending,
+                outcome.decision.as_str(),
+                outcome.scope.map(Scope::as_str),
+                outcome.auto.then_some(RfAuto::Session),
+            )
+            .await?;
             Ok::<_, anyhow::Error>(outcome)
         }
         .await;
@@ -322,6 +327,18 @@ impl RunApprovalResolver {
                 .map(str::to_owned)
                 .context("approval root scope missing")
         };
+        let allowance = AllowanceScope {
+            owner: request.context.envelope.resolved_owner_id(),
+            session: text("session")?,
+            agent: text("agent")?,
+            incarnation: text("incarnation")?,
+        };
+        let auto = (session_allowable
+            && self
+                .approvals
+                .allowances
+                .allows(&allowance, &request.descriptor.public_name))
+        .then_some(RfAuto::Session);
         // Provision the waiter before the source commit can wake the WS consumer.
         let registered = Mutex::new(None::<String>);
         let register_pending = |pending: &PendingCall| {
@@ -348,12 +365,13 @@ impl RunApprovalResolver {
                 RfPending {
                     tool: request.descriptor.public_name.clone(),
                     summary,
-                    root_session: text("session")?,
+                    root_session: allowance.session.clone(),
                     root_run_id: text("run_id")?,
-                    agent: text("agent")?,
-                    incarnation: text("incarnation")?,
+                    agent: allowance.agent.clone(),
+                    incarnation: allowance.incarnation.clone(),
                     wait_secs: self.wait_secs,
                     session_allowable,
+                    auto,
                 },
                 &register_pending,
             )
@@ -391,7 +409,9 @@ impl RunApprovalResolver {
             // An allowance of this root session answers the call by itself,
             // through the same ledger records as an answer.
             let allowed = entry.session_allowable()
-                && allowance_of(&pending).is_some_and(|(scope, tool)| self.approvals.allowances.allows(&scope, tool));
+                && (pending.rf.as_ref().is_some_and(|rf| rf.auto.is_some())
+                    || allowance_of(&pending)
+                        .is_some_and(|(scope, tool)| self.approvals.allowances.allows(&scope, tool)));
             if allowed {
                 let decided = entry.finish(Outcome::auto()).await.unwrap_or_else(|_| {
                     tracing::warn!("rf approval allowance decision write failed");
@@ -508,7 +528,7 @@ pub(crate) async fn decide(
     };
     let entry = state.rf_approvals.entries.lock().get(id).cloned();
     let Some(entry) = entry else {
-        return recorded(state, owner, session, id, decision).await;
+        return recorded(state, owner, session, id, decision, scope).await;
     };
     let Some(rf) = entry.pending.rf.as_ref() else {
         return error(StatusCode::NOT_FOUND, "approval_unknown", "approval unknown");
@@ -639,6 +659,7 @@ async fn recorded(
     session: &str,
     id: &str,
     decision: Decision,
+    scope: Option<Scope>,
 ) -> axum::response::Response {
     use axum::{http::StatusCode, response::IntoResponse};
     let error = |status, code, message| super::api::capabilities::coded_error(status, code, message);
@@ -679,6 +700,15 @@ async fn recorded(
     {
         return error(StatusCode::CONFLICT, "approval_run_mismatch", "approval scope differs");
     }
+    if scope == Some(Scope::Session)
+        && raw.pointer("/record/rf/session_allowable").and_then(Value::as_bool) != Some(true)
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "field_invalid",
+            "scope session is not offered for this approval",
+        );
+    }
     let value: Value = resolved
         .and_then(|e| e.raw_payload_json)
         .and_then(|v| serde_json::from_str(&v).ok())
@@ -686,7 +716,16 @@ async fn recorded(
     match value.get("decision").and_then(Value::as_str) {
         Some("expired") => error(StatusCode::GONE, "approval_expired", "approval expired"),
         Some(actual) if actual == decision.as_str() => {
-            axum::Json(json!({"approval_id":id,"run_id":authority.run_id,"decision":actual})).into_response()
+            // The first answer's scope stands; a repeat with another scope is the same decision.
+            let mut answer = json!({"approval_id":id,"run_id":authority.run_id,"decision":actual});
+            if let Some(object) = answer.as_object_mut() {
+                for key in ["scope", "auto"] {
+                    if let Some(field) = value.get(key).filter(|field| field.is_string()) {
+                        object.insert(key.into(), field.clone());
+                    }
+                }
+            }
+            axum::Json(answer).into_response()
         }
         Some(_) => error(StatusCode::CONFLICT, "approval_decided", "approval already decided"),
         None => error(
