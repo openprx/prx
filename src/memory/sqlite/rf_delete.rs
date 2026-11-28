@@ -744,6 +744,9 @@ fn select_family(tx: &Connection, target: &Target<'_>, side: Side, attempt: &Att
     // cause and correlation branches, the type index from being chosen (each
     // walks every row of the owner or of the types); it changes no match. The
     // `user_event_id` expression and its type list are the exact text of that index.
+    // The spawned-runs branch is a join driven by the run list, so each run is
+    // one `(workspace_id, run_id)` search; as `run_id IN (...)` the bundled
+    // SQLite planned it as a walk over the whole workspace.
     let sql = match side {
         Side::Message => {
             "SELECT id, event_id, role, content, run_id, session_key, ma_scope_id,
@@ -755,9 +758,9 @@ fn select_family(tx: &Connection, target: &Target<'_>, side: Side, attempt: &Att
                  UNION SELECT id FROM message_events
                   WHERE workspace_id = ?1 AND +owner_id = ?2 AND run_id = ?4
                     AND event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted')
-                 UNION SELECT id FROM message_events
-                  WHERE workspace_id = ?1 AND +owner_id = ?2 AND run_id IN (SELECT value FROM json_each(?5))
-                    AND event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted')
+                 UNION SELECT m.id FROM json_each(?5) j CROSS JOIN message_events m ON m.workspace_id = ?1 AND m.run_id = j.value
+                  WHERE +m.owner_id = ?2
+                    AND m.event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted')
                  UNION SELECT id FROM message_events
                   WHERE workspace_id = ?1 AND +owner_id = ?2 AND causation_event_id = ?3
                     AND +event_type IN ('message.attachment.recorded', 'tool.call.recorded',
@@ -780,10 +783,9 @@ fn select_family(tx: &Connection, target: &Target<'_>, side: Side, attempt: &Att
             "SELECT id, event_id, role, content, run_id, session_key, ma_scope_id,
                     event_type = 'schedule.result.recorded' FROM message_events
              WHERE id IN (
-                 SELECT id FROM message_events
-                  WHERE workspace_id = ?1 AND +owner_id = ?2 AND event_id <> ?3
-                    AND run_id IN (SELECT value FROM json_each(?5))
-                    AND event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted')
+                 SELECT m.id FROM json_each(?5) j CROSS JOIN message_events m ON m.workspace_id = ?1 AND m.run_id = j.value
+                  WHERE +m.owner_id = ?2 AND m.event_id <> ?3
+                    AND m.event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted')
                  UNION SELECT id FROM message_events
                   WHERE workspace_id = ?1 AND +owner_id = ?2 AND event_id <> ?3
                     AND run_id = ?4 AND event_type NOT LIKE 'turn.ingress.%'
