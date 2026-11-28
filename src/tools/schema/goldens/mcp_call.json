@@ -15,17 +15,92 @@
           "tool"
         ]
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "resources"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "server"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "read"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "server",
+          "uri"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "subscribe"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "server",
+          "uri"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "unsubscribe"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "server",
+          "uri"
+        ]
+      }
     }
   ],
   "properties": {
     "action": {
       "default": "call",
-      "description": "'call' invokes a remote tool; 'list' and 'status' inspect discovery state and errors; 'refresh' forces rediscovery Defaults to 'call' when omitted.",
+      "description": "'call' invokes a remote tool; 'list' and 'status' inspect discovery state and errors; 'refresh' forces rediscovery; 'resources' lists a server's resources and templates; 'read' returns one resource by uri; 'subscribe' and 'unsubscribe' change this session's update subscription to a resource Defaults to 'call' when omitted.",
       "enum": [
         "call",
         "list",
         "status",
-        "refresh"
+        "refresh",
+        "resources",
+        "read",
+        "subscribe",
+        "unsubscribe"
       ],
       "type": "string"
     },
@@ -35,12 +110,17 @@
       "type": "object"
     },
     "server": {
-      "description": "Configured MCP server name; required for 'call'",
+      "description": "Configured MCP server name; required for 'call', 'resources', 'read', 'subscribe' and 'unsubscribe'",
       "minLength": 1,
       "type": "string"
     },
     "tool": {
       "description": "Remote MCP tool name to invoke; required for 'call'",
+      "minLength": 1,
+      "type": "string"
+    },
+    "uri": {
+      "description": "Resource URI for 'read', 'subscribe' and 'unsubscribe'",
       "minLength": 1,
       "type": "string"
     }

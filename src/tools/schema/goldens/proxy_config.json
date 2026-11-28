@@ -40,16 +40,25 @@
       "type": "string"
     },
     "all_proxy": {
-      "description": "Fallback proxy URL for all protocols",
-      "type": "string"
+      "description": "Fallback proxy URL for all protocols. Empty string or null clears it",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "http_proxy": {
-      "description": "HTTP proxy URL",
-      "type": "string"
+      "description": "HTTP proxy URL. Empty string or null clears it",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "https_proxy": {
-      "description": "HTTPS proxy URL",
-      "type": "string"
+      "description": "HTTPS proxy URL. Empty string or null clears it",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "no_proxy": {
       "description": "Comma-separated string or array of NO_PROXY entries",

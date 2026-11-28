@@ -28,7 +28,21 @@
         "tool_call_start",
         "tool_call",
         "turn_complete",
-        "error"
+        "error",
+        "session_opened",
+        "session_ended",
+        "turn_opened",
+        "approval_requested",
+        "approval_decided",
+        "child_started",
+        "child_finished",
+        "child_failed",
+        "reduction_finished",
+        "reduction_started",
+        "schedule_run_started",
+        "schedule_run_finished",
+        "budget_warning",
+        "hook_failed"
       ],
       "minLength": 1,
       "type": "string"

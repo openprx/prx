@@ -34,3 +34,23 @@ they never regenerate expected output through `publish_flat_schema`. All 20
 tools and the lifecycle-enabled variant are pinned, including descriptions,
 aliases, types and unconditional requirements. The execution goldens stay the
 comparison target, including the explained `wasm_plugins_manage` update above.
+
+On 2026-11-29 seven execution goldens and their `published/` documents were
+updated to contract changes that landed on purpose; each `published/` document
+is again the execution golden without its root `allOf`, `anyOf` and `oneOf`:
+
+- `hooks_manage`: the `event` enum names the envelope events added by
+  `13f5a8eed` (session, turn, approval, child, reduction, schedule, budget and
+  hook-failure events).
+- `cron`: optional `context` (`task`, `fresh`) and `deliver` (`note`,
+  `message`, `none`), and the `patch` description that names them
+  (`7ae8c46c7`).
+- `xin`: the same `context` and `deliver` properties, which also satisfy the
+  `update` requirement (`7ae8c46c7`).
+- `mcp_call`: actions `resources`, `read`, `subscribe` and `unsubscribe`, the
+  `uri` property and the conditional requirements for them (`646cfca81`).
+- `proxy_config`: `http_proxy`, `https_proxy` and `all_proxy` accept `null`,
+  which clears the value like an empty string (`bb95895d5`).
+- `sessions_spawn`: optional `brief` and `references` for `spawn` and
+  `continue` (`31a54044d`), and `transcript` for `history` (`145664dcb`).
+- `subagents`: the `status` filter gains `cancelled` (`e61aaa7e1`).

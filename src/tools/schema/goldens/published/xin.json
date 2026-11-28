@@ -29,6 +29,25 @@
       ],
       "type": "string"
     },
+    "context": {
+      "description": "'task' (default) replays the earlier runs of this task's session; 'fresh' starts every run without them. Accepted by 'add' and 'update'; goal steps always use their goal's shared session.",
+      "enum": [
+        "task",
+        "fresh"
+      ],
+      "minLength": 1,
+      "type": "string"
+    },
+    "deliver": {
+      "description": "How the owner hears about a finished run: note at the next turn (default), message into the creating session, or none. A one-off agent task created from a session defaults to message. Accepted by 'add' and 'update'.",
+      "enum": [
+        "note",
+        "message",
+        "none"
+      ],
+      "minLength": 1,
+      "type": "string"
+    },
     "description": {
       "description": "Free-text description for 'add' and 'step_add'; also one of the fields 'update' may change.",
       "minLength": 1,

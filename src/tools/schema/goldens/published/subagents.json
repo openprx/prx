@@ -29,12 +29,13 @@
     },
     "status": {
       "default": "all",
-      "description": "Optional status filter for 'list'.",
+      "description": "Optional status filter for 'list'. 'failed' also lists cancelled runs; 'cancelled' lists only runs stopped on request.",
       "enum": [
         "all",
         "running",
         "completed",
-        "failed"
+        "failed",
+        "cancelled"
       ],
       "type": "string"
     }

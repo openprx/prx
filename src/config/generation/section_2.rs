@@ -32,7 +32,7 @@ mod tests {
             b"]",
         ]
         .concat();
-        const FOR_CHILD_FINGERPRINT: &str = "98a73219ec8529e6afad412ada3e3009e10e6145d4d4f27b74db71ea0d367e18";
+        const FOR_CHILD_FINGERPRINT: &str = "fc8e6c5ce77f9fb1c5d1319a79968999a081ae745bea626db4e6a2dba6577f68";
         assert_eq!(format!("{:x}", sha2::Sha256::digest(&preimage)), FOR_CHILD_FINGERPRINT);
         assert_eq!(generation.source_revision.fingerprint_sha256, FOR_CHILD_FINGERPRINT);
         assert_eq!(generation.id.0, 0);
@@ -298,8 +298,8 @@ mod tests {
 
     /// The pairing adoption is exactly the token list: another `gateway`
     /// change in the same reload stays deferred, and a token list changed by
-    /// any other writer (a hand edit picked up by the watcher) still needs a
-    /// restart, because the running pairing guard never loaded it.
+    /// any other writer (a hand edit picked up by the watcher) is adopted the
+    /// same way, because the pairing guard reads the active generation.
     #[test]
     #[serial]
     fn only_pairing_adopts_only_the_token_list() {
@@ -323,15 +323,20 @@ mod tests {
         let mut hand_edit = desired;
         hand_edit.gateway.port = original_port;
         hand_edit.gateway.paired_tokens.push("operator-added-token".to_string());
+        let hand_edit_tokens = hand_edit.gateway.paired_tokens.clone();
         let report = manager
             .apply_runtime_config(hand_edit, ConfigReloadTrigger::FileWatcher)
             .expect("test: watcher reload");
-        assert_eq!(
-            report.restart_required,
-            vec!["gateway"],
-            "a token the pairing guard never loaded is not live until restart"
+        assert!(
+            report.restart_required.is_empty(),
+            "a hand-edited token list is adopted at once, not deferred: {:?}",
+            report.restart_required
         );
-        assert_eq!(manager.load_full().gateway.paired_tokens.len(), 1);
+        assert_eq!(
+            manager.load_full().gateway.paired_tokens,
+            hand_edit_tokens,
+            "the watcher reload adopts exactly the edited token list"
+        );
     }
 
     #[test]

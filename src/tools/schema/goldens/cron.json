@@ -365,6 +365,14 @@
       "minLength": 1,
       "type": "string"
     },
+    "context": {
+      "description": "Agent jobs on 'add'/'schedule': 'task' (default) replays the earlier runs of this job's session; 'fresh' starts every run without them. Also accepted inside 'patch' for 'update'.",
+      "enum": [
+        "task",
+        "fresh"
+      ],
+      "type": "string"
+    },
     "delay": {
       "description": "One-shot delay for 'once' (e.g. `30m`, `2h`); alternative to 'run_at'.",
       "minLength": 1,
@@ -373,6 +381,15 @@
     "delete_after_run": {
       "description": "Auto-delete one-shot jobs after success (default true for 'at').",
       "type": "boolean"
+    },
+    "deliver": {
+      "description": "How the owner hears about a finished run: note at the next turn (default), message into the creating session, or none. A one-shot agent job ('at') an agent creates from a session defaults to message. Also accepted inside 'patch' for 'update'.",
+      "enum": [
+        "note",
+        "message",
+        "none"
+      ],
+      "type": "string"
     },
     "delivery": {
       "description": "Agent-job result delivery: {mode:'announce',channel,to} or {mode:'none'}.",
@@ -436,7 +453,7 @@
       "type": "string"
     },
     "patch": {
-      "description": "Fields to update for 'update'/'patch'.",
+      "description": "Fields to update for 'update'/'patch': name, command, prompt, enabled, model, delivery, delete_after_run, schedule, context ('task' or 'fresh'), or deliver ('note', 'message' or 'none').",
       "type": "object"
     },
     "payload": {

@@ -173,6 +173,28 @@
       "minLength": 1,
       "type": "string"
     },
+    "brief": {
+      "additionalProperties": false,
+      "description": "For 'spawn' and 'continue': structured brief rendered after the task. Each field is at most 4000 characters; blank fields are omitted.",
+      "properties": {
+        "boundaries": {
+          "description": "What the child must stay within or must not do.",
+          "maxLength": 4000,
+          "type": "string"
+        },
+        "expected_output": {
+          "description": "The form the child's result must take.",
+          "maxLength": 4000,
+          "type": "string"
+        },
+        "objective": {
+          "description": "What the child must achieve.",
+          "maxLength": 4000,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "disposition": {
       "default": "queue",
       "description": "For 'chat_assign': how to handle a turn that session is already running. 'queue' (default) waits, 'steer' feeds the task to the running turn, 'interrupt' stops it first. Prefer 'queue'.",
@@ -220,6 +242,46 @@
     "recipient": {
       "description": "For 'spawn': recipient (phone number, group ID, …) of the result announcement and any kill notice; defaults to the current sender. Under 'spawn_batch' it routes only the kill notice. 'chat_assign' always replies into the assigning conversation.",
       "type": "string"
+    },
+    "references": {
+      "description": "For 'spawn' and 'continue': documents and files the child should read, by reference, rendered one line each after the brief. PRX does not check that a reference exists or is readable; the child's own tools report that.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "For kind 'document': the document id.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "'document' needs 'id'; 'file' needs 'path'; 'transcript' needs 'session_key'.",
+            "enum": [
+              "document",
+              "file",
+              "transcript"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "description": "Optional note shown after the reference.",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "path": {
+            "description": "For kind 'file': the file path.",
+            "type": "string"
+          },
+          "session_key": {
+            "description": "For kind 'transcript': the session key to search.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "maxItems": 32,
+      "type": "array"
     },
     "run_id": {
       "description": "Sub-agent run id returned by 'spawn' and listed by 'list'. Required by 'kill', 'history' and 'steer'; alternative to session_key for 'continue'. Not a chat session id.",
@@ -289,6 +351,10 @@
       },
       "minItems": 1,
       "type": "array"
+    },
+    "transcript": {
+      "description": "For 'history': true returns the child's stored turns (available after a restart and for finished runs) instead of the live run history.",
+      "type": "boolean"
     }
   },
   "required": [],
