@@ -6,6 +6,7 @@ use crate::security::approval_ledger::{
     run_call::{ApprovalLedgerPort, PendingCall, RfPending},
     strategy::ExecutionApprovalLedger,
 };
+use crate::security::tool_approvals::{AllowanceScope, SessionAllowances};
 use crate::tools::{ToolApprovalDecision, ToolApprovalRequest};
 use anyhow::Context;
 use parking_lot::Mutex;
@@ -39,9 +40,78 @@ impl Decision {
         }
     }
 }
+/// The scope a client gave with an approved decision.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Once,
+    Session,
+}
+impl Scope {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Once => "once",
+            Self::Session => "session",
+        }
+    }
+}
+
+/// The single outcome of one pending approval: the decision and, for an
+/// approved one, how it was given (a client's answer, or a session allowance).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Outcome {
+    decision: Decision,
+    scope: Option<Scope>,
+    auto: bool,
+}
+impl Outcome {
+    const fn plain(decision: Decision) -> Self {
+        Self {
+            decision,
+            scope: None,
+            auto: false,
+        }
+    }
+    /// Approved by the session allowance of the call's root session.
+    const fn auto() -> Self {
+        Self {
+            decision: Decision::Approved,
+            scope: None,
+            auto: true,
+        }
+    }
+    fn answer(self, id: &str, run_id: &str) -> Value {
+        let mut value = json!({"approval_id":id,"run_id":run_id,"decision":self.decision.as_str()});
+        if let Some(object) = value.as_object_mut() {
+            if let Some(scope) = self.scope {
+                object.insert("scope".into(), scope.as_str().into());
+            }
+            if self.auto {
+                object.insert("auto".into(), "session".into());
+            }
+        }
+        value
+    }
+}
+
+/// The allowance scope and tool of an rf pending call, from its server-side
+/// root only.
+fn allowance_of(pending: &PendingCall) -> Option<(AllowanceScope, &str)> {
+    let rf = pending.rf.as_ref()?;
+    Some((
+        AllowanceScope {
+            owner: pending.subject().owner_id.clone(),
+            session: rf.root_session.clone(),
+            agent: rf.agent.clone(),
+            incarnation: rf.incarnation.clone(),
+        },
+        rf.tool.as_str(),
+    ))
+}
+
 #[derive(Default)]
 pub struct ApprovalHub {
     entries: Mutex<HashMap<String, Arc<Entry>>>,
+    allowances: Arc<SessionAllowances>,
 }
 impl ApprovalHub {
     pub(crate) fn root_view(
@@ -66,8 +136,9 @@ struct Entry {
     ledger: ExecutionApprovalLedger,
     pending: PendingCall,
     claimed: AtomicBool,
-    outcome: watch::Sender<Option<Decision>>,
+    outcome: watch::Sender<Option<Outcome>>,
     cancel: CancellationToken,
+    allowances: Arc<SessionAllowances>,
 }
 impl Entry {
     fn port(&self) -> anyhow::Result<ApprovalLedgerPort<'_>> {
@@ -78,7 +149,13 @@ impl Entry {
             keyring: crate::acl::approval_grant::WitnessKeyring::global()?,
         })
     }
-    async fn finish(&self, decision: Decision) -> anyhow::Result<Decision> {
+    fn session_allowable(&self) -> bool {
+        self.pending.rf.as_ref().is_some_and(|rf| rf.session_allowable)
+    }
+    /// Commits `outcome` unless another outcome won first; every caller gets
+    /// the one outcome that was committed. A session answer records its
+    /// allowance before the outcome wakes any waiter.
+    async fn finish(&self, outcome: Outcome) -> anyhow::Result<Outcome> {
         if self
             .claimed
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -95,7 +172,7 @@ impl Entry {
         }
         let result = async {
             let port = self.port()?;
-            if decision == Decision::Approved {
+            if outcome.decision == Decision::Approved {
                 port.review(
                     &self.pending.subject().owner_id,
                     self.pending
@@ -108,17 +185,23 @@ impl Entry {
                 )
                 .await?;
             }
-            port.record_rf_decision(&self.pending, decision.as_str()).await?;
-            Ok::<_, anyhow::Error>(decision)
+            port.record_rf_decision(&self.pending, outcome.decision.as_str())
+                .await?;
+            Ok::<_, anyhow::Error>(outcome)
         }
         .await;
         match result {
             Ok(value) => {
+                if value.scope == Some(Scope::Session) && self.session_allowable() {
+                    if let Some((scope, tool)) = allowance_of(&self.pending) {
+                        self.allowances.grant(&scope, tool);
+                    }
+                }
                 self.outcome.send_replace(Some(value));
                 Ok(value)
             }
             Err(error) => {
-                self.outcome.send_replace(Some(Decision::Cancelled));
+                self.outcome.send_replace(Some(Outcome::plain(Decision::Cancelled)));
                 // Fail closed and wake every waiter if the source cannot be committed.
                 // The run can now reach its terminal, which closes the pending source transactionally.
                 Err(error)
@@ -212,6 +295,12 @@ impl RunApprovalResolver {
             "approval backend changed"
         );
         anyhow::ensure!((1..=86400).contains(&self.wait_secs), "invalid approval wait");
+        // A call bound to one target always gets its own decision, as with the
+        // terminal "always" answer.
+        let session_allowable = !crate::security::approval_operation::requires_explicit_grant(
+            &request.descriptor.public_name,
+            &request.command.arguments,
+        );
         let mut arguments = request.command.arguments.clone();
         crate::security::redaction::redact_json_value(&mut arguments);
         let preview = arguments
@@ -246,6 +335,7 @@ impl RunApprovalResolver {
                     claimed: AtomicBool::new(false),
                     outcome,
                     cancel: self.cancellation.child_token(),
+                    allowances: Arc::clone(&self.approvals.allowances),
                 }));
                 *registered.lock() = Some(id);
             }
@@ -263,6 +353,7 @@ impl RunApprovalResolver {
                     agent: text("agent")?,
                     incarnation: text("incarnation")?,
                     wait_secs: self.wait_secs,
+                    session_allowable,
                 },
                 &register_pending,
             )
@@ -297,6 +388,18 @@ impl RunApprovalResolver {
                 .get(&id)
                 .cloned()
                 .context("approval waiter missing")?;
+            // An allowance of this root session answers the call by itself,
+            // through the same ledger records as an answer.
+            let allowed = entry.session_allowable()
+                && allowance_of(&pending).is_some_and(|(scope, tool)| self.approvals.allowances.allows(&scope, tool));
+            if allowed {
+                let decided = entry.finish(Outcome::auto()).await.unwrap_or_else(|_| {
+                    tracing::warn!("rf approval allowance decision write failed");
+                    Outcome::plain(Decision::Cancelled)
+                });
+                self.approvals.entries.lock().remove(&id);
+                return self.conclude(&request, &port, &pending, decided.decision).await;
+            }
             self.frames(&request.context.envelope, &HashSet::new())
                 .awaiting_approval(&request.descriptor.public_name);
             if self.woken {
@@ -324,7 +427,7 @@ impl RunApprovalResolver {
                         _=rx.changed()=>None,
                     };
                     if let Some(decision) = selected {
-                        if waiter.finish(decision).await.is_err() {
+                        if waiter.finish(Outcome::plain(decision)).await.is_err() {
                             tracing::warn!("rf approval terminal write failed");
                         }
                     }
@@ -335,13 +438,25 @@ impl RunApprovalResolver {
             let decided = loop {
                 let observed = *rx.borrow_and_update();
                 if let Some(value) = observed {
-                    break value;
+                    break value.decision;
                 }
                 rx.changed().await.context("approval wait closed")?;
             };
             self.approvals.entries.lock().remove(&id);
             decided
         };
+        self.conclude(&request, &port, &pending, decision).await
+    }
+
+    /// The tool decision for a committed approval outcome; an approved call
+    /// claims its one-shot grant.
+    async fn conclude(
+        &self,
+        request: &ToolApprovalRequest,
+        port: &ApprovalLedgerPort<'_>,
+        pending: &PendingCall,
+        decision: Decision,
+    ) -> anyhow::Result<ToolApprovalDecision> {
         if decision == Decision::Cancelled {
             return Ok(ToolApprovalDecision::Cancelled {
                 reason: "approval cancelled".to_owned(),
@@ -387,21 +502,9 @@ pub(crate) async fn decide(
 ) -> axum::response::Response {
     use axum::{http::StatusCode, response::IntoResponse};
     let error = |status, code, message| super::api::capabilities::coded_error(status, code, message);
-    let decision = match body
-        .as_object()
-        .filter(|o| o.len() == 1)
-        .and_then(|o| o.get("decision"))
-        .and_then(Value::as_str)
-    {
-        Some("approved") => Decision::Approved,
-        Some("denied") => Decision::Denied,
-        _ => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "field_invalid",
-                "decision must be approved or denied",
-            );
-        }
+    let (decision, scope) = match parse_answer(&body) {
+        Ok(answer) => answer,
+        Err(message) => return error(StatusCode::BAD_REQUEST, "field_invalid", message),
     };
     let entry = state.rf_approvals.entries.lock().get(id).cloned();
     let Some(entry) = entry else {
@@ -413,18 +516,34 @@ pub(crate) async fn decide(
     if entry.pending.subject().owner_id != owner || rf.root_session != session {
         return error(StatusCode::CONFLICT, "approval_run_mismatch", "approval scope differs");
     }
+    if scope == Some(Scope::Session) && !entry.session_allowable() {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "field_invalid",
+            "scope session is not offered for this approval",
+        );
+    }
     let selected = if entry.cancel.is_cancelled() {
-        Decision::Cancelled
+        Outcome::plain(Decision::Cancelled)
     } else if entry.pending.expires_at() <= chrono::Utc::now() {
-        Decision::Expired
+        Outcome::plain(Decision::Expired)
+    } else if decision == Decision::Approved {
+        Outcome {
+            scope: Some(scope.unwrap_or(Scope::Once)),
+            ..Outcome::plain(decision)
+        }
     } else {
-        decision
+        Outcome::plain(decision)
     };
     match entry.finish(selected).await {
-        Ok(Decision::Expired) => error(StatusCode::GONE, "approval_expired", "approval expired"),
-        Ok(actual) if actual == decision => {
-            axum::Json(json!({"approval_id":id,"run_id":entry.pending.authority().run_id,"decision":actual.as_str()}))
-                .into_response()
+        Ok(actual) if actual.decision == Decision::Expired => {
+            error(StatusCode::GONE, "approval_expired", "approval expired")
+        }
+        Ok(actual) if actual.decision == decision => {
+            if actual.scope == Some(Scope::Session) {
+                release_waiting(&state.rf_approvals, &entry).await;
+            }
+            axum::Json(actual.answer(id, &entry.pending.authority().run_id)).into_response()
         }
         Ok(_) => error(StatusCode::CONFLICT, "approval_decided", "approval already decided"),
         Err(_) => error(
@@ -434,6 +553,58 @@ pub(crate) async fn decide(
         ),
     }
 }
+/// Parses `{"decision","scope"?}`. Every other key, an unknown value, and a
+/// scope on a denial are refused, so a client field can never widen a decision.
+fn parse_answer(body: &Value) -> Result<(Decision, Option<Scope>), &'static str> {
+    let object = body.as_object().ok_or("body must be an object")?;
+    if object.keys().any(|key| key != "decision" && key != "scope") {
+        return Err("only decision and scope are accepted");
+    }
+    let decision = match object.get("decision").and_then(Value::as_str) {
+        Some("approved") => Decision::Approved,
+        Some("denied") => Decision::Denied,
+        _ => return Err("decision must be approved or denied"),
+    };
+    let scope = match object.get("scope").map(Value::as_str) {
+        None => None,
+        Some(Some("once")) => Some(Scope::Once),
+        Some(Some("session")) => Some(Scope::Session),
+        Some(_) => return Err("scope must be once or session"),
+    };
+    if decision == Decision::Denied && scope.is_some() {
+        return Err("scope applies only to an approved decision");
+    }
+    Ok((decision, scope))
+}
+
+/// After a session answer, approves the other approvals of the same tool in
+/// the same root session that are still waiting. Each one keeps its single
+/// outcome: one that an answer, expiry or cancellation decided first stays so.
+async fn release_waiting(hub: &ApprovalHub, decided: &Arc<Entry>) {
+    let Some((scope, tool)) = allowance_of(&decided.pending) else {
+        return;
+    };
+    let now = chrono::Utc::now();
+    let waiting: Vec<Arc<Entry>> = hub
+        .entries
+        .lock()
+        .values()
+        .filter(|entry| {
+            !Arc::ptr_eq(entry, decided)
+                && entry.session_allowable()
+                && !entry.cancel.is_cancelled()
+                && entry.pending.expires_at() > now
+                && allowance_of(&entry.pending).is_some_and(|(other, name)| other == scope && name == tool)
+        })
+        .cloned()
+        .collect();
+    for entry in waiting {
+        if entry.finish(Outcome::auto()).await.is_err() {
+            tracing::warn!("rf approval allowance decision write failed");
+        }
+    }
+}
+
 /// True when `id` names a durable pending call that carries no rf run scope.
 ///
 /// A turn woken by a session-to-session message has no rf root, so its approval

@@ -7,7 +7,8 @@
 //! call, and ReadOnly refusals are not approvals, so they are untouched.
 use super::SecurityPolicy;
 use crate::config::schema::{ToolApprovalMode, ToolApprovals};
-use std::collections::BTreeSet;
+use parking_lot::Mutex;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 /// Tools whose calls can require their own grant bound to one target
@@ -15,6 +16,10 @@ use std::sync::Arc;
 /// refuses a call that arrives without that grant, so a preset `allow` on it
 /// would turn today's prompt into a refusal; the preset leaves it asking.
 const GRANT_BOUND_TOOLS: [&str; 1] = ["skills_manage"];
+
+/// The most tools one session may hold an allowance for (resource bound of
+/// the in-memory table). A tool past the bound is asked as before.
+const MAX_SESSION_ALLOWANCES: usize = 256;
 
 /// The tools an agent's `tool_approvals` preset allows without a prompt where
 /// the policy would ask. Empty (the default) changes nothing.
@@ -51,4 +56,53 @@ pub(crate) fn with_tool_approvals(mut policy: SecurityPolicy, approvals: &ToolAp
         allowed: Arc::new(allowed),
     };
     policy
+}
+
+/// The root session an allowance is bound to. Every field comes from the
+/// server-side approval root, never from a client body.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct AllowanceScope {
+    pub(crate) owner: String,
+    pub(crate) session: String,
+    pub(crate) agent: String,
+    pub(crate) incarnation: String,
+}
+
+/// "Allow for this session" answers, in memory: a restart ends them (pending
+/// approvals are cancelled on restart as well), and a new incarnation of the
+/// same session and agent replaces the old incarnation's allowances.
+#[derive(Default)]
+pub(crate) struct SessionAllowances {
+    scopes: Mutex<HashMap<AllowanceScope, HashSet<String>>>,
+}
+
+impl SessionAllowances {
+    /// True when `scope` holds an allowance for `tool`.
+    pub(crate) fn allows(&self, scope: &AllowanceScope, tool: &str) -> bool {
+        self.scopes.lock().get(scope).is_some_and(|tools| tools.contains(tool))
+    }
+
+    /// Records an allowance for `tool` in `scope`. Past the per-session bound
+    /// the allowance is not stored and the tool is asked as before.
+    pub(crate) fn grant(&self, scope: &AllowanceScope, tool: &str) {
+        let mut scopes = self.scopes.lock();
+        scopes.retain(|held, _| {
+            held.owner != scope.owner
+                || held.session != scope.session
+                || held.agent != scope.agent
+                || held.incarnation == scope.incarnation
+        });
+        let tools = scopes.entry(scope.clone()).or_default();
+        if tools.contains(tool) {
+            return;
+        }
+        if tools.len() >= MAX_SESSION_ALLOWANCES {
+            tracing::warn!(
+                limit = MAX_SESSION_ALLOWANCES,
+                "session approval allowance table is full; the tool is asked per call"
+            );
+            return;
+        }
+        tools.insert(tool.to_owned());
+    }
 }

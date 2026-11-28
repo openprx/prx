@@ -67,6 +67,10 @@ pub(crate) struct RfPending {
     pub agent: String,
     pub incarnation: String,
     pub wait_secs: u64,
+    /// The client may answer "allow for this session" (false for a call that
+    /// needs its own decision bound to one target, and on older rows).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub session_allowable: bool,
 }
 
 impl PendingCall {
