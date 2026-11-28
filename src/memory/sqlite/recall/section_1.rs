@@ -414,6 +414,8 @@ impl SqliteMemory {
                     let insert_workspace = metadata.workspace_id.clone().or_else(|| ctx.workspace_id.clone());
                     // Both the owner and workspace the row holds now and the ones it is written
                     // under lose their prefix rows: an owner change moves the memory out of one index.
+                    // A write that makes a key core when it was not (a new key, or a row moving to
+                    // core) drops the writer's rows too, so the memory index shows it on the next turn.
                     dropped = dropped.saturating_add(crate::memory::sqlite::rf_forget::drop_prefix_rows_of(
                         &tx,
                         "SELECT DISTINCT workspace_id, owner_id FROM memories
@@ -424,7 +426,10 @@ impl SqliteMemory {
                          SELECT ?6, ?5 FROM memories
                          WHERE key = ?1 AND category = 'core'
                            AND (content IS NOT ?2 OR sensitivity IS NOT ?3 OR ?4 <> 'core'
-                                OR owner_id IS NOT ?5 OR workspace_id IS NOT ?6)",
+                                OR owner_id IS NOT ?5 OR workspace_id IS NOT ?6)
+                         UNION
+                         SELECT ?6, ?5 WHERE ?4 = 'core'
+                           AND NOT EXISTS (SELECT 1 FROM memories WHERE key = ?1 AND category = 'core')",
                         params![
                             &key,
                             &content,
