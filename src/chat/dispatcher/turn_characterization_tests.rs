@@ -9,7 +9,7 @@ use crate::providers::traits::{
     ToolCall, ToolCallChunk,
 };
 use crate::security::SecurityPolicy;
-use crate::tools::{Tool, ToolResult};
+use crate::tools::{Tool, ToolExecutionService, ToolResult};
 use async_trait::async_trait;
 use futures::stream::{self, BoxStream, StreamExt};
 use parking_lot::Mutex;
