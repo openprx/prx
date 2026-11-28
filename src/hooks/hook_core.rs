@@ -335,19 +335,37 @@ impl HookCore {
             self.state.write().read_reported = false;
         }
         let Some(raw) = raw else {
-            let mut state = self.state.write();
-            if state.hooks_json_digest.is_some() || state.rejected_digest.is_some() || state.rejection_reported {
-                *state = RuntimeState::default();
+            // The common case (no file, nothing recorded) stays under the read lock.
+            let needs_reset = {
+                let state = self.state.read();
+                state.hooks_json_digest.is_some() || state.rejected_digest.is_some() || state.rejection_reported
+            };
+            if needs_reset {
+                let mut state = self.state.write();
+                if state.hooks_json_digest.is_some() || state.rejected_digest.is_some() || state.rejection_reported {
+                    *state = RuntimeState::default();
+                }
             }
             return Ok(());
         };
 
         let digest: [u8; 32] = Sha256::digest(&raw).into();
-        if self.state.read().hooks_json_digest == Some(digest) {
+        let unchanged_needs_reset = {
+            let state = self.state.read();
+            if state.hooks_json_digest == Some(digest) {
+                Some(state.rejected_digest.is_some() || state.rejection_reported)
+            } else {
+                None
+            }
+        };
+        if let Some(needs_reset) = unchanged_needs_reset {
             // Back at the active content: a later invalid content is new, so its warning is due again.
-            let mut state = self.state.write();
-            state.rejected_digest = None;
-            state.rejection_reported = false;
+            // The write lock is taken only when a field would change.
+            if needs_reset {
+                let mut state = self.state.write();
+                state.rejected_digest = None;
+                state.rejection_reported = false;
+            }
             return Ok(());
         }
 
