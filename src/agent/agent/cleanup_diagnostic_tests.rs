@@ -139,6 +139,10 @@ async fn genuine_depth_denial_retains_parent_cleanup_ack_evidence() -> anyhow::R
                 spawn_enabled: None,
                 enabled: true,
                 autonomy: None,
+                parent: None,
+                profile: None,
+                skills: None,
+                tool_approvals: std::collections::BTreeMap::new(),
             };
             config.agents.insert("deep-agent".to_owned(), depth_config);
             super::native_decision_fixture::configure(&mut config, &endpoint).unwrap();

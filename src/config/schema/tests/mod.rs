@@ -58,6 +58,10 @@ fn agentic_delegate_config(allowed_tools: Vec<String>) -> DelegateAgentConfig {
         spawn_enabled: None,
         enabled: true,
         autonomy: None,
+        parent: None,
+        profile: None,
+        skills: None,
+        tool_approvals: std::collections::BTreeMap::new(),
     }
 }
 

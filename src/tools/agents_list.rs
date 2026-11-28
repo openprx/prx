@@ -123,6 +123,10 @@ mod tests {
             spawn_enabled: None,
             enabled: true,
             autonomy: None,
+            parent: None,
+            profile: None,
+            skills: None,
+            tool_approvals: std::collections::BTreeMap::new(),
         }
     }
 

@@ -597,6 +597,10 @@ fn agent_and_route_keys_are_bound_to_their_entries_provider() {
             spawn_enabled: None,
             enabled: true,
             autonomy: None,
+            parent: None,
+            profile: None,
+            skills: None,
+            tool_approvals: std::collections::BTreeMap::new(),
         },
     );
     for hint in ["fast", "dup", "dup"] {

@@ -379,6 +379,10 @@ async fn config_split_and_reload_roundtrip_matches_original() {
             spawn_enabled: Some(true),
             enabled: true,
             autonomy: None,
+            parent: None,
+            profile: None,
+            skills: None,
+            tool_approvals: std::collections::BTreeMap::new(),
         },
     );
 
@@ -470,6 +474,10 @@ async fn config_save_encrypts_nested_credentials() {
             spawn_enabled: None,
             enabled: true,
             autonomy: None,
+            parent: None,
+            profile: None,
+            skills: None,
+            tool_approvals: std::collections::BTreeMap::new(),
         },
     );
 

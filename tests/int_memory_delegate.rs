@@ -226,6 +226,10 @@ async fn int_das_01_delegate_inherits_parent_security_policy() {
             spawn_enabled: None,
             enabled: true,
             autonomy: None,
+            parent: None,
+            profile: None,
+            skills: None,
+            tool_approvals: std::collections::BTreeMap::new(),
         },
     );
 
@@ -423,6 +427,10 @@ async fn int_das_02_delegate_respects_max_depth() {
             spawn_enabled: None,
             enabled: true,
             autonomy: None,
+            parent: None,
+            profile: None,
+            skills: None,
+            tool_approvals: std::collections::BTreeMap::new(),
         },
     );
 
@@ -696,6 +704,10 @@ async fn admitted_delegate_under_depth_reports_unsupported_provider() -> anyhow:
             spawn_enabled: None,
             enabled: true,
             autonomy: None,
+            parent: None,
+            profile: None,
+            skills: None,
+            tool_approvals: std::collections::BTreeMap::new(),
         },
     );
     let delegate = DelegateTool::with_depth(agents.clone(), security, 1);

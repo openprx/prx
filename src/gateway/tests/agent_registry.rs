@@ -29,6 +29,10 @@ fn agent(temperature: f64, enabled: bool) -> DelegateAgentConfig {
         spawn_enabled: None,
         enabled,
         autonomy: None,
+        parent: None,
+        profile: None,
+        skills: None,
+        tool_approvals: std::collections::BTreeMap::new(),
     }
 }
 

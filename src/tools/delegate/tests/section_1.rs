@@ -51,6 +51,10 @@
                 spawn_enabled: None,
                 enabled: true,
                 autonomy: None,
+                parent: None,
+                profile: None,
+                skills: None,
+                tool_approvals: std::collections::BTreeMap::new(),
             },
         );
         agents.insert(
@@ -73,6 +77,10 @@
                 spawn_enabled: None,
                 enabled: true,
                 autonomy: None,
+                parent: None,
+                profile: None,
+                skills: None,
+                tool_approvals: std::collections::BTreeMap::new(),
             },
         );
         agents
@@ -239,6 +247,10 @@
             max_depth: 3,
             agentic: true,
             allowed_tools,
+            parent: None,
+            profile: None,
+            skills: None,
+            tool_approvals: std::collections::BTreeMap::new(),
         }
     }
 
@@ -366,6 +378,10 @@
                 spawn_enabled: None,
                 enabled: true,
                 autonomy: None,
+                parent: None,
+                profile: None,
+                skills: None,
+                tool_approvals: std::collections::BTreeMap::new(),
             },
         );
         let tool = DelegateTool::new(agents, test_security());
@@ -477,6 +493,10 @@
                 spawn_enabled: None,
                 enabled: true,
                 autonomy: None,
+                parent: None,
+                profile: None,
+                skills: None,
+                tool_approvals: std::collections::BTreeMap::new(),
             },
         );
         let mut config = crate::config::Config::default();

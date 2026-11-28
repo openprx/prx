@@ -588,6 +588,10 @@ async fn default_causal_embedded_turn_runs_delegate_child_and_confirms_cleanup()
             spawn_enabled: None,
             enabled: true,
             autonomy: None,
+            parent: None,
+            profile: None,
+            skills: None,
+            tool_approvals: std::collections::BTreeMap::new(),
         },
     )]);
     config.agents = agents.clone();

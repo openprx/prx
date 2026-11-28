@@ -26,6 +26,10 @@ fn containment_agent(provider: &str, api_key: Option<&str>) -> DelegateAgentConf
         spawn_enabled: None,
         enabled: true,
         autonomy: None,
+        parent: None,
+        profile: None,
+        skills: None,
+        tool_approvals: std::collections::BTreeMap::new(),
     }
 }
 

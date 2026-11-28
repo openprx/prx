@@ -1226,6 +1226,10 @@ mod tests {
                 spawn_enabled: None,
                 enabled: true,
                 autonomy: None,
+                parent: None,
+                profile: None,
+                skills: None,
+                tool_approvals: std::collections::BTreeMap::new(),
             },
         )]);
         let tools = all_tools(
@@ -1350,6 +1354,10 @@ mod tests {
                 spawn_enabled: None,
                 enabled: true,
                 autonomy: None,
+                parent: None,
+                profile: None,
+                skills: None,
+                tool_approvals: std::collections::BTreeMap::new(),
             },
         );
 
@@ -1435,6 +1443,10 @@ mod tests {
                 spawn_enabled: None,
                 enabled: true,
                 autonomy: None,
+                parent: None,
+                profile: None,
+                skills: None,
+                tool_approvals: std::collections::BTreeMap::new(),
             },
         )]);
         root.agents = agents.clone();
