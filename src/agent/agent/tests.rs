@@ -757,8 +757,7 @@ async fn embedded_turn_uses_shared_execution_across_two_source_bound_turns() {
             .collect();
         assert_eq!(terminals.len(), index + 1);
         let terminal = terminals.iter().max_by_key(|event| event.id).unwrap();
-        let payload: serde_json::Value =
-            serde_json::from_str(terminal.raw_payload_json.as_deref().unwrap()).unwrap();
+        let payload: serde_json::Value = serde_json::from_str(terminal.raw_payload_json.as_deref().unwrap()).unwrap();
         assert_eq!(
             payload["history"]["history_commit_len"].as_u64(),
             Some(agent.history().len() as u64)
@@ -1795,8 +1794,7 @@ async fn bounded_native_fixture_preserves_supervised_and_readonly_denials() {
 
 #[tokio::test]
 async fn bounded_native_fixture_preserves_raw_schema_minimum() {
-    let (_, executions, calls, history) =
-        run_bounded_native_fixture(crate::security::AutonomyLevel::Full, false).await;
+    let (_, executions, calls, history) = run_bounded_native_fixture(crate::security::AutonomyLevel::Full, false).await;
     assert_eq!(executions, 0, "raw schema must still reject limit 0");
     assert!(
         !calls.is_empty(),
@@ -1805,11 +1803,9 @@ async fn bounded_native_fixture_preserves_raw_schema_minimum() {
     assert!(calls.iter().all(|(model, _)| model == "prx-local-model"));
     assert!(
         history.iter().any(|message| match message {
-            ConversationMessage::ToolResults(results) =>
-                results
-                    .iter()
-                    .any(|result| result.tool_call_id == "tc1"
-                        && result.content.contains("$.limit must be at least 1")),
+            ConversationMessage::ToolResults(results) => results
+                .iter()
+                .any(|result| result.tool_call_id == "tc1" && result.content.contains("$.limit must be at least 1")),
             _ => false,
         }),
         "raw schema denial must be observed, not inferred from an unentered provider"

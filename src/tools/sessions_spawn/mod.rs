@@ -28,21 +28,21 @@ mod continuation;
 mod events;
 mod failure;
 mod live_usage;
-mod memory_scope;
 mod mailbox_announce;
+mod memory_scope;
 mod message_lifetime;
 mod monitor;
 mod owned_process;
 mod process_control;
+mod process_launch;
 mod process_mode;
 mod provider;
 mod requested_stop;
-mod unrequested_exit;
 mod scope;
-mod process_launch;
 mod spawn;
 mod task_launch;
 mod task_mode;
+mod unrequested_exit;
 #[cfg(test)]
 pub(crate) use task_mode::configure_operator_child_approval;
 mod terminal_commit;
@@ -132,10 +132,10 @@ pub(crate) use self::test_worker::{TestWorkerProtocolCase, TestWorkerProtocolCon
 use self::tool_proxy::AllowedToolProxy;
 pub(crate) use self::tool_proxy::{refresh_tools_for_explicit_allowlist, resolve_tools_for_agent};
 pub(crate) use self::worker_capability::{SESSION_WORKER_CAP_ENV, SESSION_WORKER_CAP_EXPIRY_ENV};
-use self::worker_log::WorkerLog;
 use self::worker_capability::{
     SESSION_WORKER_CAP_TTL_SECS, capability_now_unix, compute_worker_capability_with_key, manifest_signing_payload,
 };
+use self::worker_log::WorkerLog;
 pub(crate) use self::worker_manifest::resolve_worker_workspace_root;
 use self::worker_manifest::{
     build_session_worker_cli_args, build_session_worker_manifest, copy_dir_recursive,

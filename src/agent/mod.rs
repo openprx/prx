@@ -1,10 +1,10 @@
 #[allow(clippy::module_inception)]
 pub mod agent;
 pub(crate) mod automation;
+pub(crate) mod budget_inputs;
 pub(crate) mod channel_approval;
 pub mod classifier;
 pub(crate) mod compaction;
-pub(crate) mod budget_inputs;
 pub(crate) mod context_budget;
 pub(crate) mod context_preflight;
 pub(crate) mod context_recall;

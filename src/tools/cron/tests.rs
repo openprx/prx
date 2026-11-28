@@ -348,15 +348,10 @@ async fn read_surfaces_expose_claim_and_attempt_identity() {
     let cfg_snap = cfg.load_full();
     let job = cron::add_job(&cfg_snap, "*/5 * * * *", "echo claimed").unwrap();
     let now = Utc::now();
-    let claim = cron::claim_job_if_current_for_manual_run(
-        &cfg_snap,
-        &job,
-        "worker-visible",
-        now,
-        ChronoDuration::seconds(90),
-    )
-    .unwrap()
-    .unwrap();
+    let claim =
+        cron::claim_job_if_current_for_manual_run(&cfg_snap, &job, "worker-visible", now, ChronoDuration::seconds(90))
+            .unwrap()
+            .unwrap();
     let tool = CronTool::new(Arc::clone(&cfg), test_security(&cfg_snap));
 
     let list = tool.execute(json!({"action": "list"})).await.unwrap();
@@ -1149,15 +1144,9 @@ async fn terminal_rerun_claim_conflict_does_not_execute_side_effect() {
     )
     .unwrap();
     let terminal = cron::get_job(&cfg_snap, &job.id).unwrap();
-    cron::claim_terminal_job_for_manual_rerun(
-        &cfg_snap,
-        &terminal,
-        "blocking-rerun",
-        now,
-        ChronoDuration::seconds(90),
-    )
-    .unwrap()
-    .unwrap();
+    cron::claim_terminal_job_for_manual_rerun(&cfg_snap, &terminal, "blocking-rerun", now, ChronoDuration::seconds(90))
+        .unwrap()
+        .unwrap();
     let tool = CronTool::new(Arc::clone(&cfg), test_security(&cfg_snap));
 
     let run = tool.execute(json!({"action": "run", "job_id": job.id})).await.unwrap();
@@ -1641,8 +1630,7 @@ async fn a_caller_reads_only_its_own_jobs_and_the_operator_reads_all() {
         .id
         .clone();
 
-    let as_webhook =
-        |args: serde_json::Value| execute_as(tool(), surface_context(&cfg_snap, Surface::Webhook), args);
+    let as_webhook = |args: serde_json::Value| execute_as(tool(), surface_context(&cfg_snap, Surface::Webhook), args);
     let listed = as_webhook(json!({"action": "list"})).await;
     assert!(listed.success, "{listed:?}");
     assert!(listed.output.contains(&own_job), "{}", listed.output);

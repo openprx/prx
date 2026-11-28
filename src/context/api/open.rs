@@ -255,7 +255,10 @@ pub(crate) async fn open_turn(input: OpenInput<'_>) -> TurnOpening {
     });
     let stubbed = replayed.fit(&system_message, &request_message, &effective_compaction.config);
     if stubbed > 0 {
-        tracing::info!(stubbed, "oldest replayed tool results were replaced by stubs to fit the request");
+        tracing::info!(
+            stubbed,
+            "oldest replayed tool results were replaced by stubs to fit the request"
+        );
     }
     let history_event_ids: Vec<Option<String>> = std::iter::once(None)
         .chain(replayed.event_ids)

@@ -1,11 +1,11 @@
 use super::{
     HistoryEntry, OwnedProcessGroup, OwnedProcessPhase, PROCESS_MEMORY_STRATEGY_HYBRID,
     PROCESS_MEMORY_STRATEGY_ISOLATED, PROCESS_MEMORY_STRATEGY_SHARED, ProcessRunControl, ProcessWorkerOutcome,
-    SESSION_WORKER_CAP_ENV, SESSION_WORKER_CAP_EXPIRY_ENV, SpawnLineage, SpawnScope, WorkerSteerPipe,
+    SESSION_WORKER_CAP_ENV, SESSION_WORKER_CAP_EXPIRY_ENV, SpawnLineage, SpawnScope, WorkerLog, WorkerSteerPipe,
     build_session_worker_cli_args, build_session_worker_manifest, cleanup_owned_child_after_panic,
     cleanup_process_worker_workspace, copy_dir_recursive, describe_worker_exit, normalize_process_memory_strategy,
     private_worker_memory_db_path, process_terminal, recover_operator_interruption, recover_ordinary_interruption,
-    run_spawned_child_lifecycle, shared_worker_memory_db_path, start_kill_and_reap_direct_child, WorkerLog,
+    run_spawned_child_lifecycle, shared_worker_memory_db_path, start_kill_and_reap_direct_child,
 };
 #[cfg(test)]
 use super::{TestWorkerExecutable, test_worker_cleanup_error_class, test_worker_process_identity};
@@ -293,8 +293,7 @@ pub(super) async fn run_sub_agent_process(
 
     // Sealed before the manifest HMAC below: the switch is on only for an
     // authenticated pipe, below Full, with a relay built from the caller.
-    let approval_relay =
-        approval_relay.and_then(|relay| relay.arm(mailbox_binding.as_ref(), &mut manifest));
+    let approval_relay = approval_relay.and_then(|relay| relay.arm(mailbox_binding.as_ref(), &mut manifest));
     // The stored turns keep their event ids, so the worker can open them
     // through `open_turn`; without them the display copy is the seed.
     manifest.seed_history = if replay_seed.is_empty() {
@@ -524,9 +523,12 @@ pub(super) async fn run_sub_agent_process(
         .await;
         if let Err(error) = launch_recorded {
             if let Some(log) = worker_log.as_mut() {
-                let reason = crate::session_worker::refusal::reason_of(&error)
-                    .map_or("launch_record_failed", crate::session_worker::refusal::WorkerRefusalReason::code);
-                log.note(&format!("launch refused before the worker started: reason={reason}")).await;
+                let reason = crate::session_worker::refusal::reason_of(&error).map_or(
+                    "launch_record_failed",
+                    crate::session_worker::refusal::WorkerRefusalReason::code,
+                );
+                log.note(&format!("launch refused before the worker started: reason={reason}"))
+                    .await;
             }
             return Err(error);
         }
@@ -588,9 +590,7 @@ pub(super) async fn run_sub_agent_process(
         match relay {
             Some(relay) => {
                 // A cancel or kill request ends every approval wait at once.
-                let phase = relay
-                    .guard(process_control.termination_requested(), lifecycle)
-                    .await;
+                let phase = relay.guard(process_control.termination_requested(), lifecycle).await;
                 relay.cancel_all();
                 phase
             }

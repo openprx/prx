@@ -1,9 +1,9 @@
 use crate::agent::document_ingest::drop_untrusted_external_results;
 use crate::agent::response_guard::strip_quoted_fabricated_tool_markers;
 use crate::memory;
+use crate::memory::MemoryEntry;
 use crate::memory::branch_copy::{CONTEXT_SWITCH_EVENT_TYPE, is_branch_copy};
 use crate::memory::principal::{MemoryWriteContext, OwnerPrincipal, Role};
-use crate::memory::MemoryEntry;
 use crate::memory::traits::MemoryEntryOrigin;
 use crate::memory::{
     ConversationTurn, DocumentSearchResult, Memory, MemoryPrincipal, MessageEvent, MessageEventSource,
@@ -382,7 +382,9 @@ fn rank_with_recency(entries: &mut [MemoryEntry]) {
         let age_days = chrono::DateTime::parse_from_rfc3339(&entry.timestamp)
             .map(|created| now.signed_duration_since(created).num_seconds().max(0) as f64 / 86_400.0)
             .ok();
-        let boost = age_days.map_or(0.0, |age| RECENCY_MAX_BOOST * 0.5_f64.powf(age / RECENCY_HALF_LIFE_DAYS));
+        let boost = age_days.map_or(0.0, |age| {
+            RECENCY_MAX_BOOST * 0.5_f64.powf(age / RECENCY_HALF_LIFE_DAYS)
+        });
         entry.score.unwrap_or(0.0) * (1.0 + boost)
     };
     entries.sort_by(|a, b| adjusted(b).total_cmp(&adjusted(a)));
@@ -473,7 +475,10 @@ async fn build_semantic_context(
         .filter(|entry| excluded_event.is_none() || entry.source_event_id.as_deref() != excluded_event)
         .filter(|entry| !unscoped_remote_hit(entry.origin, entry.source_event_id.as_deref()))
         .collect::<Vec<_>>();
-    drop_own_session_sources(mem, own_session, &mut candidates, |entry| entry.source_event_id.as_deref()).await;
+    drop_own_session_sources(mem, own_session, &mut candidates, |entry| {
+        entry.source_event_id.as_deref()
+    })
+    .await;
     rank_with_recency(&mut candidates);
     candidates.truncate(RECALL_LIMIT);
     let scored_entries = candidates

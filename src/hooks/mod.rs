@@ -17,18 +17,19 @@ mod webhook;
 #[cfg(test)]
 mod tests;
 
-pub use config::{
-    HookChange, HookDiagnostics, WORKSPACE_HOOKS_OPT_IN, blocked_hooks_note, workspace_hook_counts,
-};
-pub use event::{HookEvent, payload_error};
-pub use identity::{HookIdentity, current as current_identity, notify, scope as identity_scope, scope_optional as identity_scope_optional, set_round};
-pub use identity::current_manager;
 pub use child::ChildRun;
-pub use manager::HookManager;
-pub use webhook::display_url as webhook_display_url;
-pub use schedule::ScheduleRun;
+pub use config::{HookChange, HookDiagnostics, WORKSPACE_HOOKS_OPT_IN, blocked_hooks_note, workspace_hook_counts};
+pub use event::{HookEvent, payload_error};
+pub use identity::current_manager;
+pub use identity::{
+    HookIdentity, current as current_identity, notify, scope as identity_scope,
+    scope_optional as identity_scope_optional, set_round,
+};
 #[cfg(test)]
 use launch::truncate_for_log;
+pub use manager::HookManager;
+pub use schedule::ScheduleRun;
+pub use webhook::display_url as webhook_display_url;
 
 const HOOKS_JSON_FILE: &str = "hooks.json";
 const DEFAULT_TIMEOUT_MS: u64 = 5_000;

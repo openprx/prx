@@ -203,10 +203,9 @@ async fn receiver_root(
 ) -> anyhow::Result<serde_json::Value> {
     let address = input.message.to.clone();
     let store = Arc::clone(runtime);
-    let scope = crate::runtime::blocking::spawn_blocking(move || {
-        store.store.session_scope(&store.workspace, &address, false)
-    })
-    .await??;
+    let scope =
+        crate::runtime::blocking::spawn_blocking(move || store.store.session_scope(&store.workspace, &address, false))
+            .await??;
     Ok(serde_json::json!({
         "session": input.message.to.session,
         "agent": input.message.to.agent,
@@ -291,7 +290,10 @@ async fn run(
     loaded
         .turns
         .retain(|turn| turn.message_event_id.as_deref() != Some(adopted.as_str()));
-    anyhow::ensure!(loaded.turns.len() < before, "mailbox adoption row is missing from history");
+    anyhow::ensure!(
+        loaded.turns.len() < before,
+        "mailbox adoption row is missing from history"
+    );
     let turns = transcript.model_turns_from(&input.message.to.session, loaded).await;
     let cancellation = tokio_util::sync::CancellationToken::new();
     let stop = cancellation.clone();

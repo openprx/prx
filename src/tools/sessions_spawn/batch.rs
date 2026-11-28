@@ -668,7 +668,8 @@ impl SessionsSpawnTool {
             RunBatchLookup::InBatch(known) => batch.clone_from(known),
             RunBatchLookup::NoBatch { owner } => {
                 trace.run_scan = true;
-                let resolved = Self::scan_batch_of_run(source_fabric.as_ref(), owner.clone(), batch_id, owner_scope).await?;
+                let resolved =
+                    Self::scan_batch_of_run(source_fabric.as_ref(), owner.clone(), batch_id, owner_scope).await?;
                 match resolved {
                     Some(found) => batch = found,
                     None => {
@@ -691,9 +692,7 @@ impl SessionsSpawnTool {
         // batch known here or in the journal never reaches the journal scan.
         if members.is_empty() && matches!(run_lookup, RunBatchLookup::NotARun) {
             trace.run_scan = true;
-            if let Some(found) =
-                Self::scan_batch_of_run(source_fabric.as_ref(), None, batch_id, owner_scope).await?
-            {
+            if let Some(found) = Self::scan_batch_of_run(source_fabric.as_ref(), None, batch_id, owner_scope).await? {
                 batch = found;
                 (members, launcher_session) = self
                     .journal_or_registry_members(source_fabric.as_ref(), &batch, owner_scope, &mut trace)
@@ -717,11 +716,16 @@ impl SessionsSpawnTool {
         // results live only in the registry of the process that ran them. A
         // session other than the launcher that cannot find a member's row
         // would be handed a summary of `no_result` entries; refuse instead.
-        let caller_session = caller.as_ref().map(|caller| caller.context().envelope.session_key.as_str());
+        let caller_session = caller
+            .as_ref()
+            .map(|caller| caller.context().envelope.session_key.as_str());
         if let (Some(launcher), Some(current)) = (launcher_session.as_deref(), caller_session) {
             if launcher != current {
                 let runs = self.active_runs.read().await;
-                if members.iter().any(|member| !runs.iter().any(|run| run.id == member.run_id)) {
+                if members
+                    .iter()
+                    .any(|member| !runs.iter().any(|run| run.id == member.run_id))
+                {
                     return Ok(ToolResult {
                         success: false,
                         output: String::new(),
@@ -772,9 +776,8 @@ impl SessionsSpawnTool {
         owner_scope: &sessions_read_model::RunOwnerScope,
     ) -> anyhow::Result<Option<String>> {
         let owner = row_owner.or_else(|| match owner_scope {
-            sessions_read_model::RunOwnerScope::Owner(Some(owner)) | sessions_read_model::RunOwnerScope::Isolated(Some(owner)) => {
-                Some(owner.clone())
-            }
+            sessions_read_model::RunOwnerScope::Owner(Some(owner))
+            | sessions_read_model::RunOwnerScope::Isolated(Some(owner)) => Some(owner.clone()),
             _ => None,
         });
         match (fabric, owner) {

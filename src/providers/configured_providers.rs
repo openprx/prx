@@ -55,14 +55,26 @@ pub fn configured_provider_names(config: &Config) -> Vec<String> {
     agent_names.sort();
     for agent in agent_names {
         if let Some(agent) = config.agents.get(agent) {
-            push(&agent.provider, agent.api_key.as_deref(), agent.credential_ref.as_deref());
+            push(
+                &agent.provider,
+                agent.api_key.as_deref(),
+                agent.credential_ref.as_deref(),
+            );
         }
     }
     for route in &config.model_routes {
-        push(&route.provider, route.api_key.as_deref(), route.credential_ref.as_deref());
+        push(
+            &route.provider,
+            route.api_key.as_deref(),
+            route.credential_ref.as_deref(),
+        );
     }
     for route in &config.embedding_routes {
-        push(&route.provider, route.api_key.as_deref(), route.credential_ref.as_deref());
+        push(
+            &route.provider,
+            route.api_key.as_deref(),
+            route.credential_ref.as_deref(),
+        );
     }
 
     let store = AuthProfilesStore::new(&auth_state_dir(config), config.secrets.encrypt);
@@ -95,7 +107,12 @@ fn nonblank(value: Option<&str>) -> bool {
 
 /// Whether `name` has a usable credential of the operator's, or needs none.
 /// Environment variables are not consulted.
-fn has_credential_or_needs_none(config: &Config, name: &str, inline_key: Option<&str>, reference: Option<&str>) -> bool {
+fn has_credential_or_needs_none(
+    config: &Config,
+    name: &str,
+    inline_key: Option<&str>,
+    reference: Option<&str>,
+) -> bool {
     if nonblank(inline_key) || nonblank(reference) {
         return true;
     }

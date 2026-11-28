@@ -3,9 +3,7 @@
 //! Nothing from the worker is trusted except `tool`, `tool_call_id` and
 //! `arguments`. Everything else comes from what the parent sealed at launch:
 //! the child execution context, the approval strategy and the surfaces.
-use super::{
-    ApprovalDecisionPayload, ApprovalRequestPayload, MAX_OUTSTANDING, WorkerApprovalOutcome,
-};
+use super::{ApprovalDecisionPayload, ApprovalRequestPayload, MAX_OUTSTANDING, WorkerApprovalOutcome};
 use crate::agent::live_frames::LiveTurnRef;
 use crate::session_worker::protocol::WorkerControlFrame;
 use crate::tools::{
@@ -122,7 +120,10 @@ impl ProcessApprovalRelay {
         // The worker's own check is not evidence: only a call the parent's
         // policy still holds for approval is relayed.
         if !service.relayed_call_asks(&descriptor, &self.parts.execution) {
-            return Admission::Refused(ApprovalDenialCause::LedgerRefused, "ledger_refused: no approval required");
+            return Admission::Refused(
+                ApprovalDenialCause::LedgerRefused,
+                "ledger_refused: no approval required",
+            );
         }
         let cancel = self.parts.cancel.child_token();
         state.outstanding.insert(
@@ -146,9 +147,7 @@ impl ProcessApprovalRelay {
             Admission::Refused(cause, why) => {
                 let relay = Arc::clone(self);
                 self.spawn(async move {
-                    relay
-                        .send(request_id, input_sha256, refusal(cause, why))
-                        .await;
+                    relay.send(request_id, input_sha256, refusal(cause, why)).await;
                 });
             }
             Admission::Accepted(descriptor, cancel) => {
@@ -158,7 +157,12 @@ impl ProcessApprovalRelay {
         }
     }
 
-    async fn run(self: Arc<Self>, payload: ApprovalRequestPayload, descriptor: ToolDescriptor, cancel: CancellationToken) {
+    async fn run(
+        self: Arc<Self>,
+        payload: ApprovalRequestPayload,
+        descriptor: ToolDescriptor,
+        cancel: CancellationToken,
+    ) {
         let ApprovalRequestPayload {
             request_id,
             tool_call_id,

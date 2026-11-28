@@ -8,8 +8,8 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::config::HookAction;
-use super::hook_core::HookPolicy;
 use super::event::{HookEvent, normalize_event_name, payload_error, redacted_hook_payload};
+use super::hook_core::HookPolicy;
 use super::manager::HookManager;
 use super::tools::HooksManageTool;
 use super::{DEFAULT_TIMEOUT_MS, HOOKS_JSON_FILE, MAX_HOOKS_FILE_BYTES, WORKSPACE_HOOKS_OPT_IN, truncate_for_log};
@@ -312,7 +312,9 @@ async fn run_action_empty_command_fails() {
         headers: Default::default(),
         signing_secret: None,
     };
-    let result = manager.run_action(HookEvent::ToolCall, &json!({}), 1000, &action, false).await;
+    let result = manager
+        .run_action(HookEvent::ToolCall, &json!({}), 1000, &action, false)
+        .await;
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("empty"));
 }
@@ -359,7 +361,9 @@ async fn run_action_failure_exit_code() {
         headers: Default::default(),
         signing_secret: None,
     };
-    let result = manager.run_action(HookEvent::Error, &json!({}), 2000, &action, false).await;
+    let result = manager
+        .run_action(HookEvent::Error, &json!({}), 2000, &action, false)
+        .await;
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("exited with status"));
 }
@@ -382,7 +386,9 @@ async fn run_action_timeout() {
         headers: Default::default(),
         signing_secret: None,
     };
-    let result = manager.run_action(HookEvent::ToolCall, &json!({}), 100, &action, false).await;
+    let result = manager
+        .run_action(HookEvent::ToolCall, &json!({}), 100, &action, false)
+        .await;
     assert!(result.is_err());
     assert!(result.unwrap_err().to_string().contains("timed out"));
 }
@@ -414,7 +420,9 @@ async fn run_action_timeout_kills_reaps_and_removes_payload_file() {
         signing_secret: None,
     };
 
-    let result = manager.run_action(HookEvent::ToolCall, &json!({}), 250, &action, false).await;
+    let result = manager
+        .run_action(HookEvent::ToolCall, &json!({}), 250, &action, false)
+        .await;
     assert!(result.unwrap_err().to_string().contains("timed out"));
 
     let pid = std::fs::read_to_string(temp.path().join("hook.pid"))
@@ -539,7 +547,10 @@ async fn a_hook_starts_in_a_cleared_environment_and_its_dedicated_directory() {
         "`{parent_only}` reached the hook: {names:?}"
     );
     for passed in ["LD_PRELOAD", "npm_config_registry"] {
-        assert!(names.iter().any(|name| name == passed), "`{passed}` was dropped: {names:?}");
+        assert!(
+            names.iter().any(|name| name == passed),
+            "`{passed}` was dropped: {names:?}"
+        );
     }
     let cwd = std::fs::read_to_string(format!("{}.cwd", out.display())).unwrap();
     let expected =
@@ -840,8 +851,7 @@ async fn a_full_queue_drops_and_counts_instead_of_blocking() {
     let workspace = temp.path().join("workspace");
     let (gate, log) = (temp.path().join("gate"), temp.path().join("log"));
     write_gated_logging_hook(&workspace, &gate, &log);
-    let manager =
-        HookManager::with_queue_capacity(workspace, 2).allowing_workspace_hooks(temp.path().join("hooks"));
+    let manager = HookManager::with_queue_capacity(workspace, 2).allowing_workspace_hooks(temp.path().join("hooks"));
 
     for seq in 1..=10u64 {
         manager.emit(HookEvent::TurnComplete, json!({"seq": seq})).await;

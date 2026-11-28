@@ -13,8 +13,8 @@ use reqwest013::header::{HeaderName, HeaderValue};
 use rmcp::model::{CallToolRequestParams, Tool};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use std::collections::HashMap;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// The discovered metadata of one tool: description, input schema and the
@@ -55,10 +55,7 @@ pub struct McpToolDetail {
 
 /// The per-tool details of one server, sorted by tool name.
 pub(super) fn detail_list(tools: &HashMap<String, DiscoveredToolMeta>) -> Vec<McpToolDetail> {
-    let mut details = tools
-        .iter()
-        .map(|(tool, meta)| meta.detail(tool))
-        .collect::<Vec<_>>();
+    let mut details = tools.iter().map(|(tool, meta)| meta.detail(tool)).collect::<Vec<_>>();
     details.sort_by(|left, right| left.name.cmp(&right.name));
     details
 }

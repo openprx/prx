@@ -76,16 +76,8 @@ fn render_block(block: &ContentBlock) -> String {
             None => format!("[resource link] {} {}", link.name, link.uri),
         },
         ContentBlock::Resource(embedded) => render_resource_contents(&embedded.resource),
-        ContentBlock::Image(image) => format!(
-            "[image: {}, {} bytes base64]",
-            image.mime_type,
-            image.data.len()
-        ),
-        ContentBlock::Audio(audio) => format!(
-            "[audio: {}, {} bytes base64]",
-            audio.mime_type,
-            audio.data.len()
-        ),
+        ContentBlock::Image(image) => format!("[image: {}, {} bytes base64]", image.mime_type, image.data.len()),
+        ContentBlock::Audio(audio) => format!("[audio: {}, {} bytes base64]", audio.mime_type, audio.data.len()),
         _ => "[unsupported content block]".to_string(),
     }
 }
@@ -95,7 +87,9 @@ fn render_block(block: &ContentBlock) -> String {
 pub(super) fn render_resource_contents(contents: &ResourceContents) -> String {
     match contents {
         ResourceContents::TextResourceContents { uri, text, .. } => format!("[resource {uri}]\n{text}"),
-        ResourceContents::BlobResourceContents { uri, mime_type, blob, .. } => format!(
+        ResourceContents::BlobResourceContents {
+            uri, mime_type, blob, ..
+        } => format!(
             "[resource {uri}: {}, {} bytes base64]",
             mime_type.as_deref().unwrap_or("unknown"),
             blob.len()

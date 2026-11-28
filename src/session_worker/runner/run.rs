@@ -418,11 +418,7 @@ async fn run_owned_manifest(
     let parent_workspace = call.workspace_root.clone();
     let tool_working_root = call.working_dir.clone();
     anyhow::ensure!(
-        binding
-            .working_root
-            .as_deref()
-            .unwrap_or(&parent_workspace)
-            == tool_working_root,
+        binding.working_root.as_deref().unwrap_or(&parent_workspace) == tool_working_root,
         "session-worker call context working directory differs from its sealed configuration binding"
     );
     let working_root_sealed: bool = binding.working_root.is_some();
@@ -1039,7 +1035,11 @@ async fn run_owned_manifest(
                             Err(error) => return (segment_history, Err(error)),
                         }
                     } else if segment_history.first().is_none_or(|message| message.role != "system") {
-                        Some(build_worker_system_prompt(manifest_ref, prompt_config_ref, native_tools))
+                        Some(build_worker_system_prompt(
+                            manifest_ref,
+                            prompt_config_ref,
+                            native_tools,
+                        ))
                     } else {
                         None
                     };
@@ -1108,7 +1108,9 @@ async fn run_owned_manifest(
                         // surface; the worker keeps no ledger and never issues a
                         // grant. Without it, approval stays denied (`no_resolver`).
                         let mut adapter = if approval_relay {
-                            turn.adapter_with_approval(Arc::new(crate::session_worker::approval::client::WorkerApprovalClient))
+                            turn.adapter_with_approval(Arc::new(
+                                crate::session_worker::approval::client::WorkerApprovalClient,
+                            ))
                         } else {
                             turn.adapter()
                         };
@@ -1205,10 +1207,12 @@ async fn run_owned_manifest(
                     if let (Some(turn), Some(segments)) = (child_turn.as_ref(), child_segments.as_ref()) {
                         let settlement = match &loop_result {
                             Ok((outcome, trace)) => segments.completion.complete(turn, outcome, trace).await,
-                            Err(error) => segments
-                                .completion
-                                .fail(turn, error, loop_cancelled(error, &cancel))
-                                .await,
+                            Err(error) => {
+                                segments
+                                    .completion
+                                    .fail(turn, error, loop_cancelled(error, &cancel))
+                                    .await
+                            }
                         };
                         if let Err(error) = settlement {
                             return (segment_history, Err(error));

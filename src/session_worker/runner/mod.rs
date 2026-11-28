@@ -187,7 +187,8 @@ pub async fn run_from_stdin(
     let manifest: WorkerManifest = match parse_worker_manifest_line(raw.trim()) {
         Ok(value) => value,
         Err(error) => {
-            let reason: WorkerRefusalReason = refusal::reason_of(&error).unwrap_or(WorkerRefusalReason::ManifestInvalid);
+            let reason: WorkerRefusalReason =
+                refusal::reason_of(&error).unwrap_or(WorkerRefusalReason::ManifestInvalid);
             tracing::error!(
                 reason = %reason,
                 error = %crate::agent::diagnostics::error_class(&error),

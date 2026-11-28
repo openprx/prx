@@ -83,7 +83,9 @@ pub(crate) fn tool_call_ids(message: &ChatMessage) -> Option<Vec<Option<String>>
     if message.role != "assistant" || !message.content.starts_with('{') || !message.content.contains("\"tool_calls\"") {
         return None;
     }
-    let calls = serde_json::from_str::<EnvelopeCalls>(&message.content).ok()?.tool_calls?;
+    let calls = serde_json::from_str::<EnvelopeCalls>(&message.content)
+        .ok()?
+        .tool_calls?;
     if calls.is_empty() {
         return None;
     }
@@ -325,7 +327,11 @@ pub(crate) fn repair_messages(messages: &mut Vec<ChatMessage>, trigger: &'static
 /// Repair the provider view `view` of a turn. The view is only read when it
 /// is valid; a repair is a projection of this request and the canonical
 /// history keeps every message.
-pub(crate) fn repair_view(turn_history: &mut TurnHistory, view: &mut Vec<ChatMessage>, trigger: &'static str) -> Repair {
+pub(crate) fn repair_view(
+    turn_history: &mut TurnHistory,
+    view: &mut Vec<ChatMessage>,
+    trigger: &'static str,
+) -> Repair {
     let (remove, repair) = plan(view);
     if repair.is_empty() {
         return repair;

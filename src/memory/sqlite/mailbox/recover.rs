@@ -31,7 +31,9 @@ impl SqliteMailbox {
             )
             .map_err(storage_error)?;
         query
-            .query_map(params![workspace, MAX_RECOVERED], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .query_map(params![workspace, MAX_RECOVERED], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
             .map_err(storage_error)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(storage_error)
@@ -60,9 +62,10 @@ impl SqliteMailbox {
                 )
                 .map_err(storage_error)?;
             query
-                .query_map(params![scope.scope_id.to_string(), encode(address)?, MAX_RECOVERED], |r| {
-                    r.get::<_, i64>(0)
-                })
+                .query_map(
+                    params![scope.scope_id.to_string(), encode(address)?, MAX_RECOVERED],
+                    |r| r.get::<_, i64>(0),
+                )
                 .map_err(storage_error)?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(storage_error)?

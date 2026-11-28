@@ -671,8 +671,7 @@ fn two_channel_tool(
 /// that channel object — and to no other.
 #[tokio::test]
 async fn explicit_channel_delivers_to_the_named_channel() {
-    let (tool, current_sent, other_sent, other_recipients) =
-        two_channel_tool(scoped_security(&["telegram:*"], &[]));
+    let (tool, current_sent, other_sent, other_recipients) = two_channel_tool(scoped_security(&["telegram:*"], &[]));
 
     let result = tool
         .execute(json!({
@@ -697,8 +696,7 @@ async fn explicit_channel_delivers_to_the_named_channel() {
 #[tokio::test]
 async fn unauthorized_cross_channel_send_never_falls_back_to_the_current_channel() {
     // No scope rules at all: same-channel stays allowed, cross-channel denied.
-    let (tool, current_sent, other_sent, other_recipients) =
-        two_channel_tool(test_security(AutonomyLevel::Supervised));
+    let (tool, current_sent, other_sent, other_recipients) = two_channel_tool(test_security(AutonomyLevel::Supervised));
 
     let result = tool
         .execute(json!({
@@ -989,8 +987,7 @@ async fn explicit_channel_is_measured_against_the_task_local_turn_channel() {
 
     // The turn is anchored to "dummy" even though the tool was built on
     // "telegram"; asking for "dummy" must therefore stay same-channel.
-    let context =
-        MessageSendExecutionContext::new(Some("12345".to_string()), Arc::clone(&current) as Arc<dyn Channel>);
+    let context = MessageSendExecutionContext::new(Some("12345".to_string()), Arc::clone(&current) as Arc<dyn Channel>);
     let result = MESSAGE_SEND_EXECUTION_CONTEXT
         .scope(context, async {
             tool.execute(json!({"action": "send", "channel": "dummy", "message": "in-turn"}))

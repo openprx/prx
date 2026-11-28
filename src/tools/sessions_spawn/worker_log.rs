@@ -181,7 +181,9 @@ impl WorkerLog {
             self.closed = true;
             return;
         }
-        self.written = self.written.saturating_add(u64::try_from(out.len()).unwrap_or(u64::MAX));
+        self.written = self
+            .written
+            .saturating_add(u64::try_from(out.len()).unwrap_or(u64::MAX));
     }
 
     async fn flush(&mut self) {

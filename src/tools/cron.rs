@@ -469,7 +469,10 @@ enum CallerScope {
     /// the jobs the local operator created through the CLI, which carry no
     /// owner (the Console holder is the operator of this instance).
     Console(Option<String>),
-    Named { owner: Option<String>, creator: String },
+    Named {
+        owner: Option<String>,
+        creator: String,
+    },
 }
 
 impl CallerScope {

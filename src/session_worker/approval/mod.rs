@@ -45,12 +45,16 @@ pub(crate) enum ApprovalFrameError {
 pub enum WorkerApprovalOutcome {
     /// The grant is the parent's verified runtime grant, when the surface
     /// issues one. The worker still verifies it at the policy gate.
-    Approved { grant: Option<Value> },
+    Approved {
+        grant: Option<Value>,
+    },
     Denied {
         cause: ApprovalDenialCause,
         reason: String,
     },
-    Cancelled { reason: String },
+    Cancelled {
+        reason: String,
+    },
 }
 
 /// Worker-to-parent request. Only `tool`, `tool_call_id` and `arguments` are

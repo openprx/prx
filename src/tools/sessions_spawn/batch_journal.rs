@@ -350,11 +350,14 @@ pub(super) async fn batch_of_run(
                 .as_deref()
                 .and_then(|payload| serde_json::from_str::<serde_json::Value>(payload).ok())
                 .and_then(|payload| {
-                    payload.pointer("/fields/members").and_then(serde_json::Value::as_array).map(|members| {
-                        members
-                            .iter()
-                            .any(|member| member.get("run_id").and_then(serde_json::Value::as_str) == Some(run))
-                    })
+                    payload
+                        .pointer("/fields/members")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|members| {
+                            members
+                                .iter()
+                                .any(|member| member.get("run_id").and_then(serde_json::Value::as_str) == Some(run))
+                        })
                 })
                 .unwrap_or(false);
             if !names_run {

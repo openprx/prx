@@ -5,7 +5,10 @@ use std::io::Read;
 use std::path::Path;
 
 use super::event::{HookEvent, normalize_event_name};
-use super::{DEFAULT_TIMEOUT_MS, HOOKS_JSON_FILE, MAX_ACTIONS, MAX_ARGS_PER_ACTION, MAX_ENV_PER_ACTION, MAX_HOOKS_FILE_BYTES, MAX_TIMEOUT_MS};
+use super::{
+    DEFAULT_TIMEOUT_MS, HOOKS_JSON_FILE, MAX_ACTIONS, MAX_ARGS_PER_ACTION, MAX_ENV_PER_ACTION, MAX_HOOKS_FILE_BYTES,
+    MAX_TIMEOUT_MS,
+};
 
 /// How a command action runs: `notify` (the default) on the queued path,
 /// or `context` when a caller awaits its contribution (see `context.rs`).
@@ -166,7 +169,10 @@ pub fn workspace_hook_counts(workspace_dir: &Path) -> anyhow::Result<Option<(usi
         return Ok(None);
     };
     let config = parse_hook_config(&raw)?;
-    Ok(Some((config.hooks.values().map(Vec::len).sum(), webhook_urls(&config.hooks))))
+    Ok(Some((
+        config.hooks.values().map(Vec::len).sum(),
+        webhook_urls(&config.hooks),
+    )))
 }
 
 /// How many of the actions are context actions (`mode: "context"`).
@@ -267,7 +273,9 @@ fn validate_hooks_file(file: &HooksFile) -> anyhow::Result<()> {
             match (&action.command, &action.url) {
                 (Some(_), Some(_)) => anyhow::bail!("a hook action has either `command` or `url`, not both"),
                 (None, None) => anyhow::bail!("a hook action needs `command` or `url`"),
-                (None, Some(url)) => super::webhook::validate_action(url, &action.headers, action.signing_secret.as_deref())?,
+                (None, Some(url)) => {
+                    super::webhook::validate_action(url, &action.headers, action.signing_secret.as_deref())?
+                }
                 (Some(_), None) => {}
             }
             if action.mode == HookMode::Context {

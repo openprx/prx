@@ -993,9 +993,7 @@ fn omit_default_empty_arrays(value: &mut toml::Value, defaults: &toml::Value) {
     };
     table.retain(|key, entry| {
         let default_entry = default_table.get(key);
-        let empty_by_default = default_entry
-            .and_then(toml::Value::as_array)
-            .is_some_and(Vec::is_empty);
+        let empty_by_default = default_entry.and_then(toml::Value::as_array).is_some_and(Vec::is_empty);
         if empty_by_default && entry.as_array().is_some_and(Vec::is_empty) {
             return false;
         }

@@ -344,141 +344,137 @@ pub(super) async fn run_sub_agent_task(
         // through the scope wrappers below; each wrapper would otherwise hold
         // another copy of this very large state machine on the poll stack.
         let child_loop = Box::pin(async move {
-                // Carry the segment proof across the spawn boundary explicitly.
-                let child_source = child_source_owned;
-                let child_service = child_service_owned;
-                let (observer, hooks): (Arc<dyn crate::observability::Observer>, Arc<HookManager>) =
-                    match ordinary_runtime_owned {
-                        Some(runtime) => (runtime.observer, runtime.hooks),
-                        None => (
-                            Arc::new(NoopObserver),
-                            crate::tools::child_hooks::child_hooks(parent_hooks_owned, &workspace_dir_owned),
-                        ),
-                    };
-                let context = &child_source.1;
-                let envelope = &context.envelope;
-                let scope_ctx = ScopeContext::from_execution_context(
-                    &security,
-                    context,
-                    envelope.recipient.as_deref().unwrap_or_default(),
-                );
-                let memory_owned = child_fabric_owned.memory();
-                // Only build an `ApprovalManager` when a resolver is attached. Under
-                // permission-model Phase 1 the unified `SecurityPolicy::decide`
-                // (supervised: act-tools → Ask) is what routes a call into the
-                // resolver suspend path; the manager is just the UI/grant layer. Built
-                // from the live policy's autonomy level so `Full` / `ReadOnly` never
-                // suspend.
-                let approval_manager = approval_resolver_iter
-                    .as_ref()
-                    .map(|_| Arc::new(crate::approval::ApprovalManager::new()));
-                // G5b ruling 1: the child's dispatch approval is the run's
-                // production strategy, as at the root; without a resolver it
-                // refuses exactly as the root does.
-                let run_approval = crate::agent::execution_policy::run_approval_strategy(
-                    approval_manager.clone(),
-                    approval_resolver_iter.clone(),
-                    "sessions_spawn",
-                    Arc::clone(&security),
-                    Some(cancel_token_owned.clone()),
-                );
-                let result = async {
-                    let child_turn = crate::runtime::child_turn::ChildSegmentTurn::admit(
-                        child_service,
-                        child_source.clone(),
-                        child_fabric_owned.clone(),
-                        Arc::clone(&child_config_owned),
-                        cleanup_parent.as_ref().context("child segment cleanup owner missing")?,
-                        &cancel_token_owned,
-                        child_usage_owned,
-                    )
-                    .await?
-                    .with_child_cleanup(cleanup_confirmed);
-                    let _ = segment_admitted.send(());
+            // Carry the segment proof across the spawn boundary explicitly.
+            let child_source = child_source_owned;
+            let child_service = child_service_owned;
+            let (observer, hooks): (Arc<dyn crate::observability::Observer>, Arc<HookManager>) =
+                match ordinary_runtime_owned {
+                    Some(runtime) => (runtime.observer, runtime.hooks),
+                    None => (
+                        Arc::new(NoopObserver),
+                        crate::tools::child_hooks::child_hooks(parent_hooks_owned, &workspace_dir_owned),
+                    ),
+                };
+            let context = &child_source.1;
+            let envelope = &context.envelope;
+            let scope_ctx = ScopeContext::from_execution_context(
+                &security,
+                context,
+                envelope.recipient.as_deref().unwrap_or_default(),
+            );
+            let memory_owned = child_fabric_owned.memory();
+            // Only build an `ApprovalManager` when a resolver is attached. Under
+            // permission-model Phase 1 the unified `SecurityPolicy::decide`
+            // (supervised: act-tools → Ask) is what routes a call into the
+            // resolver suspend path; the manager is just the UI/grant layer. Built
+            // from the live policy's autonomy level so `Full` / `ReadOnly` never
+            // suspend.
+            let approval_manager = approval_resolver_iter
+                .as_ref()
+                .map(|_| Arc::new(crate::approval::ApprovalManager::new()));
+            // G5b ruling 1: the child's dispatch approval is the run's
+            // production strategy, as at the root; without a resolver it
+            // refuses exactly as the root does.
+            let run_approval = crate::agent::execution_policy::run_approval_strategy(
+                approval_manager.clone(),
+                approval_resolver_iter.clone(),
+                "sessions_spawn",
+                Arc::clone(&security),
+                Some(cancel_token_owned.clone()),
+            );
+            let result = async {
+                let child_turn = crate::runtime::child_turn::ChildSegmentTurn::admit(
+                    child_service,
+                    child_source.clone(),
+                    child_fabric_owned.clone(),
+                    Arc::clone(&child_config_owned),
+                    cleanup_parent.as_ref().context("child segment cleanup owner missing")?,
+                    &cancel_token_owned,
+                    child_usage_owned,
+                )
+                .await?
+                .with_child_cleanup(cleanup_confirmed);
+                let _ = segment_admitted.send(());
 
-                    if let Some(seed) = open_seed {
+                if let Some(seed) = open_seed {
+                    let system = child_turn.system_prompt(
+                        &child_config_owned,
+                        &system_prompt_owned,
+                        skills_selection_owned.as_deref(),
+                    )?;
+                    task_history = child_turn.open_first_input(seed, system, Some(hooks.as_ref())).await?;
+                } else {
+                    if let Some(system) = initial_system {
                         let system = child_turn.system_prompt(
                             &child_config_owned,
-                            &system_prompt_owned,
+                            &system,
                             skills_selection_owned.as_deref(),
                         )?;
-                        task_history = child_turn
-                            .open_first_input(seed, system, Some(hooks.as_ref()))
-                            .await?;
-                    } else {
-                        if let Some(system) = initial_system {
-                            let system = child_turn.system_prompt(
-                                &child_config_owned,
-                                &system,
-                                skills_selection_owned.as_deref(),
-                            )?;
-                            if let Some(previous) =
-                                task_history.first_mut().filter(|message| message.role == "system")
-                            {
-                                *previous = ChatMessage::system(system);
-                            } else {
-                                task_history.insert(0, ChatMessage::system(system));
-                            }
+                        if let Some(previous) = task_history.first_mut().filter(|message| message.role == "system") {
+                            *previous = ChatMessage::system(system);
+                        } else {
+                            task_history.insert(0, ChatMessage::system(system));
                         }
-                        if let Some(task) = initial_task {
-                            task_history.push(crate::agent::turn_contracts::inbound_user_message(&task));
-                        }
-                        child_turn.enrich_input(&mut task_history).await?;
                     }
-                    // R9/R26: an enabled engine analyses the child task turn on
-                    // its own runtime context and accounting scope.
-                    let advice = {
-                        let routing = child_turn.routing();
-                        routing
-                            .service
-                            .advisory()
-                            .analyze_turn(routing.runtime, &cancel_token_owned)
-                            .await
-                    };
-                    let child_events = crate::hooks::ChildRun::started(
-                        &envelope.session_key,
-                        envelope.run_id.as_deref(),
-                        "sessions_spawn",
-                        envelope.agent_id.as_deref(),
-                        task_history.last().map_or(0, |message| message.content.chars().count()),
-                    );
-                    let loop_outcome = loop_cleanup
-                        .run(Box::pin(crate::agent::turn_engine::run_turn(
-                            &mut task_history,
-                            crate::agent::turn_request::TurnRequest {
-                                advice,
-                                channel_name: "sessions_spawn",
-                                // chat event bridge: incremental loop output (v1.1a)
-                                scope: Some(&scope_ctx),
-                                mode: crate::agent::turn_contracts::ChatMode::default(),
-                                silent: true,
-                                expose_stay_silent: false,
-                                multimodal: &multimodal_config_owned,
-                                schedule: crate::agent::turn_request::TurnSchedule {
-                                    read_only_tool_concurrency_window: 2,
-                                    priority_scheduling_enabled: false,
-                                    low_priority_tool_names: vec![
-                                        "sessions_spawn".to_string(),
-                                        "delegate".to_string(),
-                                        "cron".to_string(),
-                                    ],
-                                },
-                                compaction: Some(child_turn.compaction()),
-                                decision: child_turn.routing(),
+                    if let Some(task) = initial_task {
+                        task_history.push(crate::agent::turn_contracts::inbound_user_message(&task));
+                    }
+                    child_turn.enrich_input(&mut task_history).await?;
+                }
+                // R9/R26: an enabled engine analyses the child task turn on
+                // its own runtime context and accounting scope.
+                let advice = {
+                    let routing = child_turn.routing();
+                    routing
+                        .service
+                        .advisory()
+                        .analyze_turn(routing.runtime, &cancel_token_owned)
+                        .await
+                };
+                let child_events = crate::hooks::ChildRun::started(
+                    &envelope.session_key,
+                    envelope.run_id.as_deref(),
+                    "sessions_spawn",
+                    envelope.agent_id.as_deref(),
+                    task_history.last().map_or(0, |message| message.content.chars().count()),
+                );
+                let loop_outcome = loop_cleanup
+                    .run(Box::pin(crate::agent::turn_engine::run_turn(
+                        &mut task_history,
+                        crate::agent::turn_request::TurnRequest {
+                            advice,
+                            channel_name: "sessions_spawn",
+                            // chat event bridge: incremental loop output (v1.1a)
+                            scope: Some(&scope_ctx),
+                            mode: crate::agent::turn_contracts::ChatMode::default(),
+                            silent: true,
+                            expose_stay_silent: false,
+                            multimodal: &multimodal_config_owned,
+                            schedule: crate::agent::turn_request::TurnSchedule {
+                                read_only_tool_concurrency_window: 2,
+                                priority_scheduling_enabled: false,
+                                low_priority_tool_names: vec![
+                                    "sessions_spawn".to_string(),
+                                    "delegate".to_string(),
+                                    "cron".to_string(),
+                                ],
                             },
-                            crate::agent::turn_request::TurnServices {
-                                provider: provider_instance.as_ref(),
-                                provider_name: &provider_name_owned,
-                                model: &model_name,
-                                temperature: temperature_value,
-                                tools_registry: tools_registry_owned,
-                                observer: observer.as_ref(),
-                                hooks: hooks.as_ref(),
-                                // silent — never print to the chat terminal (see note above)
-                                approval: approval_manager,
-                                approval_resolver: approval_resolver_iter,
-                                runtime_adapter: Some(child_turn.adapter_with_approval(run_approval)),
-                                memory: crate::agent::turn_request::ToolLoopMemory::new(
+                            compaction: Some(child_turn.compaction()),
+                            decision: child_turn.routing(),
+                        },
+                        crate::agent::turn_request::TurnServices {
+                            provider: provider_instance.as_ref(),
+                            provider_name: &provider_name_owned,
+                            model: &model_name,
+                            temperature: temperature_value,
+                            tools_registry: tools_registry_owned,
+                            observer: observer.as_ref(),
+                            hooks: hooks.as_ref(),
+                            // silent — never print to the chat terminal (see note above)
+                            approval: approval_manager,
+                            approval_resolver: approval_resolver_iter,
+                            runtime_adapter: Some(child_turn.adapter_with_approval(run_approval)),
+                            memory: crate::agent::turn_request::ToolLoopMemory::new(
                                     &memory_owned,
                                     &workspace_dir_owned,
                                     Some(
@@ -496,57 +492,57 @@ pub(super) async fn run_sub_agent_task(
                                         &envelope.session_key,
                                     ),
                                 ),
-                            },
-                            crate::agent::turn_request::TurnDelivery {
-                                cancellation: Some(cancel_token_owned.clone()),
-                                on_delta: on_delta_iter,
-                                on_tool_call: on_tool_call_iter,
-                            },
-                        )))
-                        .await;
-                    match &loop_outcome {
-                        Ok((outcome, _)) => child_events.finished(match outcome {
-                            crate::agent::turn_contracts::ToolLoopOutcome::Text(text) => text.chars().count(),
-                            crate::agent::turn_contracts::ToolLoopOutcome::AwaitingApproval { reply } => {
-                                reply.chars().count()
-                            }
-                            crate::agent::turn_contracts::ToolLoopOutcome::Silent { .. } => 0,
-                        }),
-                        Err(error) => child_events.failed(
-                            cancel_token_owned.is_cancelled()
-                                || crate::agent::turn_contracts::is_tool_loop_cancelled(error),
-                            &error.to_string(),
-                        ),
-                    }
-                    let (outcome, trace) = match loop_outcome {
-                        Ok(result) => result,
-                        Err(error) => {
-                            child_turn
-                                .fail(
-                                    &error,
-                                    cancel_token_owned.is_cancelled()
-                                        || crate::agent::turn_contracts::is_tool_loop_cancelled(&error),
-                                )
-                                .await?;
-                            return Err(error);
+                        },
+                        crate::agent::turn_request::TurnDelivery {
+                            cancellation: Some(cancel_token_owned.clone()),
+                            on_delta: on_delta_iter,
+                            on_tool_call: on_tool_call_iter,
+                        },
+                    )))
+                    .await;
+                match &loop_outcome {
+                    Ok((outcome, _)) => child_events.finished(match outcome {
+                        crate::agent::turn_contracts::ToolLoopOutcome::Text(text) => text.chars().count(),
+                        crate::agent::turn_contracts::ToolLoopOutcome::AwaitingApproval { reply } => {
+                            reply.chars().count()
                         }
-                    };
-                    // The registry keeps the usage tagged with the class of the
-                    // terminal's verified cost settlement (CF-R8).
-                    let segment_usage = child_turn
-                        .complete(&outcome, &trace)
-                        .await?
-                        .into_session_usage()
-                        .into_iter()
-                        .collect();
-                    Ok(SubAgentTaskResult {
-                        segment_usage,
-                        output: outcome.into_text(),
-                        history_commit_len: task_history.len(),
-                    })
+                        crate::agent::turn_contracts::ToolLoopOutcome::Silent { .. } => 0,
+                    }),
+                    Err(error) => child_events.failed(
+                        cancel_token_owned.is_cancelled()
+                            || crate::agent::turn_contracts::is_tool_loop_cancelled(error),
+                        &error.to_string(),
+                    ),
                 }
-                .await;
-                (task_history, result)
+                let (outcome, trace) = match loop_outcome {
+                    Ok(result) => result,
+                    Err(error) => {
+                        child_turn
+                            .fail(
+                                &error,
+                                cancel_token_owned.is_cancelled()
+                                    || crate::agent::turn_contracts::is_tool_loop_cancelled(&error),
+                            )
+                            .await?;
+                        return Err(error);
+                    }
+                };
+                // The registry keeps the usage tagged with the class of the
+                // terminal's verified cost settlement (CF-R8).
+                let segment_usage = child_turn
+                    .complete(&outcome, &trace)
+                    .await?
+                    .into_session_usage()
+                    .into_iter()
+                    .collect();
+                Ok(SubAgentTaskResult {
+                    segment_usage,
+                    output: outcome.into_text(),
+                    history_commit_len: task_history.len(),
+                })
+            }
+            .await;
+            (task_history, result)
         });
         let mut loop_handle = spawn_scoped(crate::agent::idle::scope_beat(
             Some(run_beat),

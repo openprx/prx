@@ -271,7 +271,12 @@ async fn configured_workdir_is_shared_by_shell_files_and_git() {
         write.success && workdir.path().join("relative.txt").exists(),
         "test: native root: {write:?}"
     );
-    let status = direct(find("shell"), AutonomyLevel::Full, json!({"command":"git status --short"})).await;
+    let status = direct(
+        find("shell"),
+        AutonomyLevel::Full,
+        json!({"command":"git status --short"}),
+    )
+    .await;
     assert!(
         status.success && status.output.contains("relative.txt"),
         "test: shell git root: {status:?}"

@@ -294,7 +294,8 @@ pub(crate) fn capability_search_spec(
     // The index is added after the definition was verified, and every reader
     // of this spec (request, execution binding) gets it from this function.
     if port.facts().fit_defers {
-        spec.description.push_str(&super::deferred_index::deferred_index(port, &discovered));
+        spec.description
+            .push_str(&super::deferred_index::deferred_index(port, &discovered));
     }
     Ok(Some(spec))
 }

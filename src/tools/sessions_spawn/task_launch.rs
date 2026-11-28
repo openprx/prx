@@ -1,14 +1,14 @@
 //! Task-mode launch of one sub-agent run: in-process driver construction, registry row, and the driver
 //! task that runs the child loop to its terminal state.
 
+use super::spawn::{SpawnLaunch, SpawnOutcome, policy_at_level};
 use super::{
-    SessionsSpawnTool, AllowedToolProxy, AnnounceOrigin, HistoryEntry, MemoryScope, OutboundNotice, SPAWN_EXECUTION_CONTEXT,
-    STEER_CHANNEL_CAPACITY, SpawnExecutionContext, SubAgentRun, SubAgentStatus, TaskRunControl, TerminationCause,
-    boxed_spawn_field, deliver_or_withhold_notice, format_announce_message, parse_memory_scope,
+    AllowedToolProxy, AnnounceOrigin, HistoryEntry, MemoryScope, OutboundNotice, SPAWN_EXECUTION_CONTEXT,
+    STEER_CHANNEL_CAPACITY, SessionsSpawnTool, SpawnExecutionContext, SubAgentRun, SubAgentStatus, TaskRunControl,
+    TerminationCause, boxed_spawn_field, deliver_or_withhold_notice, format_announce_message, parse_memory_scope,
     record_spawn_result_event, resolve_tools_for_agent, run_sub_agent_task, spawn_started_text, task_failure_reason,
     task_terminal, termination_cause, watch_task_mode_monitor,
 };
-use super::spawn::{SpawnLaunch, SpawnOutcome, policy_at_level};
 use crate::tools::traits::Tool;
 use anyhow::Context as _;
 use chrono::Utc;

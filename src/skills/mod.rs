@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 pub(crate) mod agent_selection;
+mod catalog_stamp;
 mod community_sync;
 pub mod discovery;
-mod catalog_stamp;
 mod publication;
 pub use community_sync::sync_community_skill_repositories;
 pub(crate) use publication::publish_staged_skill_inactive;
@@ -281,15 +281,20 @@ pub fn load_skills_with_config(workspace_dir: &Path, config: &crate::config::Con
     // The snapshot is reused only while the directories it was read from are
     // unchanged, so a skill installed or removed by another process shows up.
     let open_root = resolve_open_skills_dir(config.skills.open_skills_dir.as_deref());
-    let openclaw_root = resolve_openclaw_skills_dir(config.skills.openclaw_skills_dir.as_deref())
-        .map(|root| root.join("skills"));
+    let openclaw_root =
+        resolve_openclaw_skills_dir(config.skills.openclaw_skills_dir.as_deref()).map(|root| root.join("skills"));
     let workspace_root = workspace_dir.join("skills");
     let disabled_root = workspace_root.join(DISABLED_SKILL_MARKER);
-    let roots: Vec<&Path> = [Some(&workspace_root), Some(&disabled_root), open_root.as_ref(), openclaw_root.as_ref()]
-        .into_iter()
-        .flatten()
-        .map(PathBuf::as_path)
-        .collect();
+    let roots: Vec<&Path> = [
+        Some(&workspace_root),
+        Some(&disabled_root),
+        open_root.as_ref(),
+        openclaw_root.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(PathBuf::as_path)
+    .collect();
     let stamp = catalog_stamp::stamp_of(&roots);
     let mut catalogs = SKILL_CATALOGS.lock();
     if let Some((cached_stamp, skills)) = catalogs.get(&key)

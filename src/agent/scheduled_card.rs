@@ -80,7 +80,10 @@ pub(crate) fn for_xin_task(task: &XinTask) -> String {
         "once (not recurring)".to_owned()
     };
     let mut lines = vec![
-        ("Run type", if heartbeat { "heartbeat item" } else { "Xin task" }.to_owned()),
+        (
+            "Run type",
+            if heartbeat { "heartbeat item" } else { "Xin task" }.to_owned(),
+        ),
         ("Task id", task.id.clone()),
         ("Name", task.name.clone()),
     ];
@@ -119,7 +122,10 @@ pub(crate) fn for_xin_step(config: &Config, step: &XinStep, goal: &XinGoal) -> S
     if let Some(description) = goal.description.as_deref().filter(|d| !d.trim().is_empty()) {
         lines.push(("Goal description", head(description, DESCRIPTION_BYTES)));
     }
-    lines.push(("Step", format!("{} of {total}: {} (id {})", step.sequence, step.name, step.id)));
+    lines.push((
+        "Step",
+        format!("{} of {total}: {} (id {})", step.sequence, step.name, step.id),
+    ));
     lines.push(("Attempt", step.retry_count.saturating_add(1).to_string()));
     let mut sections = Vec::new();
     if !steps.is_empty() {

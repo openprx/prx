@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::config::{
-    HookDiagnostics, HookMode, RuntimeState, blocked_hooks_note, context_action_count, parse_hook_config, read_bounded_file,
-    webhook_urls,
+    HookDiagnostics, HookMode, RuntimeState, blocked_hooks_note, context_action_count, parse_hook_config,
+    read_bounded_file, webhook_urls,
 };
 use super::event::HookEvent;
 #[cfg(feature = "wasm-plugins")]

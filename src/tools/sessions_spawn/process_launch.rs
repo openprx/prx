@@ -1,15 +1,16 @@
 //! Process-mode launch of one sub-agent run: worker setup, registry row, and the monitor task that
 //! owns the OS child until it ends.
 
-use super::{
-    SessionsSpawnTool, AnnounceOrigin, HistoryEntry, OutboundNotice, OwnerLossReason, ProcessFinalization, ProcessModeRunSeed,
-    ProcessRunControl, ProcessWorkerOutcome, SPAWN_EXECUTION_CONTEXT, STEER_CHANNEL_CAPACITY, SpawnExecutionContext,
-    SubAgentStatus, commit_process_terminal_state, deliver_or_withhold_notice, exited_without_result_reason,
-    format_announce_message, new_process_mode_run, process_terminal, record_owner_loss_terminal,
-    record_spawn_result_event_keyed, register_killable_process_run, resolve_worker_workspace_root,
-    run_sub_agent_process, spawn_started_text, sub_agent_reported_failure, watch_process_mode_monitor,
-};
 use super::spawn::{SpawnLaunch, SpawnOutcome, policy_at_level};
+use super::{
+    AnnounceOrigin, HistoryEntry, OutboundNotice, OwnerLossReason, ProcessFinalization, ProcessModeRunSeed,
+    ProcessRunControl, ProcessWorkerOutcome, SPAWN_EXECUTION_CONTEXT, STEER_CHANNEL_CAPACITY, SessionsSpawnTool,
+    SpawnExecutionContext, SubAgentStatus, commit_process_terminal_state, deliver_or_withhold_notice,
+    exited_without_result_reason, format_announce_message, new_process_mode_run, process_terminal,
+    record_owner_loss_terminal, record_spawn_result_event_keyed, register_killable_process_run,
+    resolve_worker_workspace_root, run_sub_agent_process, spawn_started_text, sub_agent_reported_failure,
+    watch_process_mode_monitor,
+};
 use anyhow::Context as _;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -129,8 +130,7 @@ impl SessionsSpawnTool {
         }
         .seed()?;
         let temperature = resolved_temperature;
-        let history_arc: Arc<RwLock<Vec<HistoryEntry>>> =
-            Arc::new(RwLock::new(super::continuation::seed_history()));
+        let history_arc: Arc<RwLock<Vec<HistoryEntry>>> = Arc::new(RwLock::new(super::continuation::seed_history()));
         // Taken on the spawning task: task-locals do not cross `tokio::spawn`.
         let replay_seed = super::continuation::seed_turns();
         let process_control = ProcessRunControl::new();

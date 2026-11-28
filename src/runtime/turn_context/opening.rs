@@ -328,9 +328,7 @@ impl TurnRuntimeService {
         can_call_tools: bool,
         catalog_generation: crate::tools::capability::contract::CatalogGeneration,
     ) -> crate::context::call::TurnCallContext {
-        use crate::context::call::{
-            CallAuthority, CallIdentity, CallModel, CallPlace, LevelReason, TurnCallContext,
-        };
+        use crate::context::call::{CallAuthority, CallIdentity, CallModel, CallPlace, LevelReason, TurnCallContext};
         let memory_partition = proof
             .memory_scope()
             .agent_partition

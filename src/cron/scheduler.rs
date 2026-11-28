@@ -530,7 +530,9 @@ async fn run_claimed_job(
                     }
                 }
             }
-            schedule_run.finish(if success { "success" } else { "failed" }, &output).await;
+            schedule_run
+                .finish(if success { "success" } else { "failed" }, &output)
+                .await;
             (success, output)
         }
         LeaseDriveResult::Lost {

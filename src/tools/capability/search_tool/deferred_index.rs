@@ -23,7 +23,10 @@ fn blurb(description: &str) -> String {
     let first = description.split(['.', '\n']).next().unwrap_or_default();
     let mut text = String::new();
     for word in first.split_whitespace().take(MAX_BLURB_WORDS) {
-        let word: String = word.chars().filter(|c| !c.is_control() && !matches!(c, '(' | ')' | ';')).collect();
+        let word: String = word
+            .chars()
+            .filter(|c| !c.is_control() && !matches!(c, '(' | ')' | ';'))
+            .collect();
         if word.is_empty() {
             continue;
         }

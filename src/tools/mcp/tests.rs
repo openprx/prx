@@ -103,7 +103,14 @@ async fn the_mcp_http_transport_does_not_follow_a_redirect() {
         let _ = axum::serve(origin, origin_app).await;
     });
 
-    let connected = McpTool::connect_http(&format!("http://127.0.0.1:{origin_port}/mcp"), HashMap::new(), 3_000, false, None).await;
+    let connected = McpTool::connect_http(
+        &format!("http://127.0.0.1:{origin_port}/mcp"),
+        HashMap::new(),
+        3_000,
+        false,
+        None,
+    )
+    .await;
     assert!(connected.is_err(), "a redirect is not a session");
     assert!(
         origin_hits.load(Ordering::SeqCst) >= 1,
@@ -751,8 +758,8 @@ for line in sys.stdin:
         .expect("test: discovery runs")
         .0;
     let cwd = reported(&tools);
-    let expected = crate::config::mcp_launch::launch_directory(launch.path(), "cwd probe", None)
-        .expect("test: launch directory");
+    let expected =
+        crate::config::mcp_launch::launch_directory(launch.path(), "cwd probe", None).expect("test: launch directory");
     assert_eq!(cwd, canonical(&expected));
     assert_ne!(cwd, canonical(&std::env::current_dir().expect("test: cwd")));
 
@@ -1008,8 +1015,7 @@ for line in sys.stdin:
     }
 
     let concurrent =
-        futures::future::join_all((0..100).map(|_| tool.call_stdio("stateful_a", &server, "increment", None)))
-            .await;
+        futures::future::join_all((0..100).map(|_| tool.call_stdio("stateful_a", &server, "increment", None))).await;
     let mut concurrent_values = concurrent
         .into_iter()
         .map(|result| {

@@ -1,11 +1,11 @@
-use std::time::Duration;
 use parking_lot::RwLock;
 use std::path::PathBuf;
+use std::time::Duration;
 
-use super::config::RuntimeState;
-use super::hook_core::{HOOK_EVENT_DELIVERY_BOUND, HookCore, HookPolicy};
-use super::event::{HookEvent, redacted_hook_payload};
 use super::HOOKS_JSON_FILE;
+use super::config::RuntimeState;
+use super::event::{HookEvent, redacted_hook_payload};
+use super::hook_core::{HOOK_EVENT_DELIVERY_BOUND, HookCore, HookPolicy};
 
 /// Hook events the queue holds before further events are dropped and counted.
 pub const HOOK_QUEUE_CAPACITY: usize = 1024;

@@ -162,11 +162,9 @@ impl WorkerMailboxParent {
             WorkerOutputFrame::BrokerCall { .. }
             | WorkerOutputFrame::BrokerCancel { .. }
             | WorkerOutputFrame::ApprovalRequest(_)
-            | WorkerOutputFrame::ApprovalWithdraw { .. } => {
-                Err(crate::messaging::mailbox::unauthorized(
-                    crate::messaging::mailbox::UnauthorizedReason::WorkerSenderMismatch,
-                ))
-            }
+            | WorkerOutputFrame::ApprovalWithdraw { .. } => Err(crate::messaging::mailbox::unauthorized(
+                crate::messaging::mailbox::UnauthorizedReason::WorkerSenderMismatch,
+            )),
         }
     }
 }

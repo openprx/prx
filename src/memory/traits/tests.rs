@@ -216,12 +216,7 @@ impl Memory for DeletableUnscopedBackend {
         Ok(())
     }
 
-    async fn recall(
-        &self,
-        query: &str,
-        limit: usize,
-        _session_id: Option<&str>,
-    ) -> anyhow::Result<Vec<MemoryEntry>> {
+    async fn recall(&self, query: &str, limit: usize, _session_id: Option<&str>) -> anyhow::Result<Vec<MemoryEntry>> {
         Ok(self
             .rows
             .lock()
@@ -398,8 +393,7 @@ fn memory_write_target_rejects_fitness_even_for_self_system() {
 
     assert!(error.to_string().contains("use FitnessStore"));
     assert!(
-        validate_memory_write_target("self/decisions/item", Some(crate::self_system::SELF_SYSTEM_SESSION_ID))
-            .is_ok()
+        validate_memory_write_target("self/decisions/item", Some(crate::self_system::SELF_SYSTEM_SESSION_ID)).is_ok()
     );
 }
 

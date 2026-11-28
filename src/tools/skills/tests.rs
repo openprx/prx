@@ -621,9 +621,7 @@ fn lifecycle_tool_with(
     mode: crate::skills::lifecycle::LifecycleMode,
     security: Arc<SecurityPolicy>,
 ) -> SkillsManageTool {
-    use crate::skills::lifecycle::{
-        OwnerScope, SkillLifecycleStore, SkillsLifecycleService, SkillsLifecycleSettings,
-    };
+    use crate::skills::lifecycle::{OwnerScope, SkillLifecycleStore, SkillsLifecycleService, SkillsLifecycleSettings};
     let store = SkillLifecycleStore::open(workspace, OwnerScope::new("owner:ws:cli:alice").unwrap()).unwrap();
     let settings = SkillsLifecycleSettings {
         enabled: true,
@@ -631,8 +629,7 @@ fn lifecycle_tool_with(
         ..SkillsLifecycleSettings::default()
     };
     let service = SkillsLifecycleService::new(Arc::new(store), settings).unwrap();
-    SkillsManageTool::new(workspace.to_path_buf(), test_config(workspace), security)
-        .with_lifecycle(Arc::new(service))
+    SkillsManageTool::new(workspace.to_path_buf(), test_config(workspace), security).with_lifecycle(Arc::new(service))
 }
 
 fn offered_actions(tool: &SkillsManageTool) -> Vec<String> {

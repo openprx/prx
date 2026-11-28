@@ -21,8 +21,8 @@ mod gc;
 pub use deliver::{MailboxDelivery, MailboxExecution};
 pub use erase::MailboxErasure;
 pub(super) use erase::erase_adopted_bodies;
-pub(super) use pending_erase::erase_pending_from_runs;
 pub use gc::MailboxGc;
+pub(super) use pending_erase::erase_pending_from_runs;
 pub(super) mod runtime;
 
 use std::sync::Arc;

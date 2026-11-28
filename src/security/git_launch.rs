@@ -1896,5 +1896,4 @@ mod tests {
             .expect_err("a parent working tree was accepted");
         assert!(error.to_string().contains("does not hold the repository"), "{error}");
     }
-
 }

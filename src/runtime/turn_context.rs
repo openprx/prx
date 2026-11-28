@@ -440,9 +440,9 @@ mod execution_binding;
 mod opened_turn;
 mod opening;
 mod owner_filesystem;
-mod tool_fit;
 pub(crate) mod publication_scope;
 pub(crate) mod surface_binding;
+mod tool_fit;
 
 pub(crate) use opened_turn::OpenedTurn;
 pub(crate) use publication_scope::LiveRegistry;

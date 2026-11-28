@@ -34,7 +34,9 @@ impl WorkerDenial {
         match self.cause {
             WorkerDenialCause::Approval(cause) => cause.into(),
             WorkerDenialCause::Refusal(cause) => cause.into(),
-            WorkerDenialCause::Cancelled(CancelledCause::Cancelled) => crate::security::approval_ledger::run_call::RfDenialCause::Cancelled,
+            WorkerDenialCause::Cancelled(CancelledCause::Cancelled) => {
+                crate::security::approval_ledger::run_call::RfDenialCause::Cancelled
+            }
         }
     }
 }
@@ -77,7 +79,9 @@ impl LiveFrameSink for DenialSink {
         {
             let cause = match outcome {
                 ToolCallOutcome::Denied { cause: Some(cause) } => Some((*cause).into()),
-                ToolCallOutcome::Cancelled => Some(crate::security::approval_ledger::run_call::RfDenialCause::Cancelled),
+                ToolCallOutcome::Cancelled => {
+                    Some(crate::security::approval_ledger::run_call::RfDenialCause::Cancelled)
+                }
                 ToolCallOutcome::Refused => Some(refusal_cause.unwrap_or(ToolCallRefusalReason::PolicyDenied).into()),
                 ToolCallOutcome::PlanOnly => Some(ToolCallRefusalReason::PlanOnly.into()),
                 ToolCallOutcome::Error => Some(refusal_cause.unwrap_or(ToolCallRefusalReason::Failed).into()),

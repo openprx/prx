@@ -447,9 +447,7 @@ fn gate_denies_single_use_v2_grant_on_replay() {
 
 #[test]
 fn v2_glob_grant_matches_resolved_op_through_gate() {
-    use crate::acl::approval_grant::{
-        ApprovalGrantV2, IssuerAuthority, OpIdMatch, RiskLevel, Subject, WitnessKeyring,
-    };
+    use crate::acl::approval_grant::{ApprovalGrantV2, IssuerAuthority, OpIdMatch, RiskLevel, Subject, WitnessKeyring};
 
     let _guard = global_keyring_guard();
     let keyring = WitnessKeyring::global().unwrap();
@@ -693,8 +691,7 @@ fn v2_grant_expired_and_revoked_rejected_through_gate() {
 
     // Revoked: valid window and signature, but revoked_at is set.
     let mut revoked =
-        ApprovalGrantV2::issue_one_shot(keyring, subject, IssuerAuthority::HumanReview, op, RiskLevel::Medium)
-            .unwrap();
+        ApprovalGrantV2::issue_one_shot(keyring, subject, IssuerAuthority::HumanReview, op, RiskLevel::Medium).unwrap();
     revoked.revoke("operator", Utc::now());
     sign_grant(keyring, &mut revoked).unwrap();
     let revoked_grant = ApprovalGrant::from_verified_v2("file_write", "test", revoked)
@@ -2639,8 +2636,8 @@ fn checklist_all_system_dirs_blocked() {
         ..SecurityPolicy::default()
     };
     for dir in [
-        "/etc", "/root", "/home", "/usr", "/bin", "/sbin", "/lib", "/opt", "/boot", "/dev", "/proc", "/sys",
-        "/var", "/tmp",
+        "/etc", "/root", "/home", "/usr", "/bin", "/sbin", "/lib", "/opt", "/boot", "/dev", "/proc", "/sys", "/var",
+        "/tmp",
     ] {
         assert!(!p.is_path_allowed(dir), "System dir should be blocked: {dir}");
         assert!(

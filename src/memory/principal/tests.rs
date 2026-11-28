@@ -534,8 +534,8 @@ AND tp.user_id = ?\
     assert_eq!(
         texts(&params),
         vec![
-            "telegram", "chat-1", TEST_OWNER, "u1", TEST_OWNER, "telegram", "chat-1", TEST_OWNER, "proj-a",
-            "proj-b", "u1", TEST_OWNER,
+            "telegram", "chat-1", TEST_OWNER, "u1", TEST_OWNER, "telegram", "chat-1", TEST_OWNER, "proj-a", "proj-b",
+            "u1", TEST_OWNER,
         ]
     );
 }

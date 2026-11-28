@@ -365,7 +365,10 @@ impl ChatState {
             && let Some(turn) = self.session.turns.iter_mut().rev().find(|turn| {
                 turn.role == "user"
                     && turn.content == user_text
-                    && turn.tool_evidence.as_ref().is_none_or(|evidence| evidence.sent.is_none())
+                    && turn
+                        .tool_evidence
+                        .as_ref()
+                        .is_none_or(|evidence| evidence.sent.is_none())
             })
         {
             turn.tool_evidence.get_or_insert_with(Default::default).sent = Some(sent);

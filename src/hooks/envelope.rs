@@ -38,7 +38,10 @@ pub(super) fn build(event: HookEvent, workspace: &Path, identity: Option<&HookId
             );
         }
         if let Some(schedule) = &identity.schedule {
-            object.insert("schedule".to_string(), json!({"kind": schedule.kind, "id": schedule.id}));
+            object.insert(
+                "schedule".to_string(),
+                json!({"kind": schedule.kind, "id": schedule.id}),
+            );
         }
     }
     if let Some(object) = envelope.as_object_mut() {

@@ -459,8 +459,7 @@ async fn cron_entry_uses_runtime_adapter_builder() {
         called: Arc::clone(&called),
     }));
 
-    let (success, output) =
-        run_job_command_with_adapter(&config, &job, Some(Duration::from_secs(5)), &process).await;
+    let (success, output) = run_job_command_with_adapter(&config, &job, Some(Duration::from_secs(5)), &process).await;
 
     assert!(success, "{output}");
     assert!(output.contains("cron-runtime-spy"));
@@ -478,8 +477,7 @@ async fn cron_entry_executes_without_sandbox() {
     let job = test_job("touch cron-sandbox-marker");
     let process = ShellProcessAdapter::new(Arc::new(NativeRuntime::new()));
 
-    let (success, output) =
-        run_job_command_with_adapter(&config, &job, Some(Duration::from_secs(5)), &process).await;
+    let (success, output) = run_job_command_with_adapter(&config, &job, Some(Duration::from_secs(5)), &process).await;
 
     assert!(success, "{output}");
     assert!(config.workspace_dir.join("cron-sandbox-marker").exists());
@@ -1143,8 +1141,7 @@ async fn an_endless_job_is_listed_killable_and_leaves_its_peers_alone() {
     let config = test_config(&tmp).await;
     let security = Arc::new(SecurityPolicy::from_config(&config.autonomy, &config.workspace_dir));
 
-    let blocker =
-        cron::add_shell_job(&config, Some("blocker".into()), due_almost_immediately(), "sleep 300").unwrap();
+    let blocker = cron::add_shell_job(&config, Some("blocker".into()), due_almost_immediately(), "sleep 300").unwrap();
     let quick: Vec<CronJob> = (0..5)
         .map(|index| {
             cron::add_shell_job(
@@ -1227,8 +1224,7 @@ async fn the_poll_loop_starts_later_jobs_while_an_endless_job_runs() {
     let tmp = TempDir::new().unwrap();
     let config = test_config(&tmp).await;
 
-    let blocker =
-        cron::add_shell_job(&config, Some("endless".into()), due_almost_immediately(), "sleep 300").unwrap();
+    let blocker = cron::add_shell_job(&config, Some("endless".into()), due_almost_immediately(), "sleep 300").unwrap();
     tokio::time::sleep(Duration::from_millis(120)).await;
 
     let scheduler = tokio::spawn(run(config.clone()));
@@ -1366,8 +1362,7 @@ async fn postgres_concurrent_cycles_run_each_job_once_from_env() {
         let runs = cron::list_runs(&config, &job.id, 10).expect("test: run history");
         assert_eq!(runs.len(), 1, "test: job {} ran {} times", job.id, runs.len());
         assert_eq!(runs[0].status, "ok");
-        let owners: std::collections::HashSet<Option<String>> =
-            runs.iter().map(|run| run.worker_id.clone()).collect();
+        let owners: std::collections::HashSet<Option<String>> = runs.iter().map(|run| run.worker_id.clone()).collect();
         assert_eq!(owners.len(), 1, "test: two workers recorded the same job");
     }
     for job in &jobs {
@@ -1470,8 +1465,7 @@ async fn a_preempted_run_announces_nothing_and_the_winner_announces_once() {
     .expect("test: the expired lease is claimable");
     assert_ne!(stale.attempt_id, winner.attempt_id);
 
-    let (stale_success, _) =
-        run_claimed_job(&config, &security, &job, stale, ClaimedRunMode::PreserveSchedule).await;
+    let (stale_success, _) = run_claimed_job(&config, &security, &job, stale, ClaimedRunMode::PreserveSchedule).await;
     assert!(!stale_success, "a run that lost the fence must not report success");
     assert_eq!(
         hits.load(Ordering::SeqCst),
@@ -1479,8 +1473,7 @@ async fn a_preempted_run_announces_nothing_and_the_winner_announces_once() {
         "a run that lost the fence must not announce anything"
     );
 
-    let (winner_success, _) =
-        run_claimed_job(&config, &security, &job, winner, ClaimedRunMode::PreserveSchedule).await;
+    let (winner_success, _) = run_claimed_job(&config, &security, &job, winner, ClaimedRunMode::PreserveSchedule).await;
     assert!(winner_success, "the fence winner must commit its run");
     assert_eq!(
         hits.load(Ordering::SeqCst),
@@ -1517,8 +1510,7 @@ async fn delivery_happens_after_the_run_is_committed() {
     job.delivery_principal = mattermost_creator();
     let claim = test_claim(&config, &job, Utc::now());
 
-    let (success, output) =
-        run_claimed_job(&config, &security, &job, claim, ClaimedRunMode::PreserveSchedule).await;
+    let (success, output) = run_claimed_job(&config, &security, &job, claim, ClaimedRunMode::PreserveSchedule).await;
 
     assert!(success, "{output}");
     assert_eq!(hits.load(Ordering::SeqCst), 1);

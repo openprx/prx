@@ -293,7 +293,9 @@ fn segments_json(entry: &RegisteredPrompt) -> Value {
 fn is_stub(message: &ChatMessage) -> bool {
     let bytes = message.content.as_bytes();
     let window = bytes.get(..STUB_WINDOW).unwrap_or(bytes);
-    window.windows(STUB_MARKER.len()).any(|chunk| chunk == STUB_MARKER.as_bytes())
+    window
+        .windows(STUB_MARKER.len())
+        .any(|chunk| chunk == STUB_MARKER.as_bytes())
 }
 
 /// The `provenance` object of the compiled-request event.
@@ -348,21 +350,23 @@ pub(crate) fn request_provenance(facts: &RequestFacts<'_>) -> Value {
     }
 
     let (reducer_notes, note) = take_notes(facts.run_id);
-    let live = live_at.and_then(|index| facts.messages.get(index)).map_or(Value::Null, |message| {
-        let chars = message.content.chars().count();
-        let attachment = note.as_ref().filter(|note| note.request_chars == chars);
-        json!({
-            "chars": chars,
-            "bytes": message.content.len(),
-            "attachment": attachment.map(|note| json!({
-                "prefix_chars": note.prefix_chars,
-                "tail_chars": note.tail_chars,
-                "events": note.events,
-                "memories": note.memories,
-                "documents": note.documents,
-            })),
-        })
-    });
+    let live = live_at
+        .and_then(|index| facts.messages.get(index))
+        .map_or(Value::Null, |message| {
+            let chars = message.content.chars().count();
+            let attachment = note.as_ref().filter(|note| note.request_chars == chars);
+            json!({
+                "chars": chars,
+                "bytes": message.content.len(),
+                "attachment": attachment.map(|note| json!({
+                    "prefix_chars": note.prefix_chars,
+                    "tail_chars": note.tail_chars,
+                    "events": note.events,
+                    "memories": note.memories,
+                    "documents": note.documents,
+                })),
+            })
+        });
 
     json!({
         "version": 1,

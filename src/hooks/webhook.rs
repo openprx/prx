@@ -13,10 +13,10 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
 use sha2::Sha256;
 
+use super::MAX_PAYLOAD_BYTES;
 use super::config::{HookAction, bounded_timeout};
 use super::event::{HookEvent, redacted_hook_payload};
 use super::hook_core::HookCore;
-use super::MAX_PAYLOAD_BYTES;
 
 /// The service key of the runtime proxy settings for webhook hooks.
 const PROXY_SERVICE_KEY: &str = "hook.webhook";

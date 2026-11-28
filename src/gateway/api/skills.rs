@@ -145,12 +145,7 @@ pub async fn discover_skills(
         .map(str::trim)
         .filter(|token| !token.is_empty())
         .map(str::to_string);
-    discover_with(
-        params,
-        token,
-        crate::skills::discovery::GITHUB_API_BASE,
-    )
-    .await
+    discover_with(params, token, crate::skills::discovery::GITHUB_API_BASE).await
 }
 
 pub(super) async fn discover_with(

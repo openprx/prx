@@ -41,9 +41,7 @@ pub(super) fn sweep(conn: &Connection) -> anyhow::Result<usize> {
     let mut runs: Vec<((String, String, String), String, usize)> = Vec::new();
     let mut seen = BTreeSet::new();
     for (event, workspace, owner, root, authority) in candidates {
-        let Some(authority) = authority
-            .and_then(|raw| serde_json::from_str::<RunCallAuthority>(&raw).ok())
-        else {
+        let Some(authority) = authority.and_then(|raw| serde_json::from_str::<RunCallAuthority>(&raw).ok()) else {
             continue;
         };
         let decided: bool = tx.query_row(

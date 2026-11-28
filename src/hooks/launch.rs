@@ -7,8 +7,8 @@ use tokio::process::Command;
 use super::config::{HookAction, bounded_timeout};
 use super::context::MAX_CONTEXT_STDOUT_BYTES;
 use super::envelope::identity_variables;
-use super::hook_core::HookCore;
 use super::event::{HookEvent, redacted_hook_payload};
+use super::hook_core::HookCore;
 use super::{MAX_PAYLOAD_BYTES, MAX_STDERR_BYTES, MAX_STDERR_CHARS};
 
 /// A hook run that failed, with the class the context path reports

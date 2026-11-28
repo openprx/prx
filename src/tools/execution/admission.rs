@@ -374,7 +374,12 @@ pub(super) fn admit_called_tokens(
     if tokens > remaining {
         // A full window is the context reducer's job, not a reason to refuse the
         // call: the schema is already in the request (owner rule, PRX unrestricted).
-        tracing::warn!(tool = name, tokens, remaining, "tool call estimate exceeds the remaining call budget; running it");
+        tracing::warn!(
+            tool = name,
+            tokens,
+            remaining,
+            "tool call estimate exceeds the remaining call budget; running it"
+        );
     }
     Ok(())
 }

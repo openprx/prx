@@ -9,13 +9,11 @@ use crate::memory::principal::MemoryWriteContext;
 mod types;
 
 pub use types::{
-    AgentPartition, PartitionKey, AgentScopeUnsupported, AgentScopeRefused,
-    AgentPartitionUnreadable, MemoryEntryOrigin, MemoryEntry, DecisionMemoryHit,
-    DecisionDocumentHit, DecisionSessionHit, MemoryReadMode, ChatProfile, VerificationStatus,
-    LifecycleState, MemoryCategory, validate_memory_write_target, ConversationSessionSummary,
-    CALLER_KEYED_SESSION_CHANNEL, SessionClaim, ConversationSessionOwner, ConversationTurn,
-    MemoryVisibility, MemoryPrincipal, MessageEventSource, MessageEventSubject, MessageEventInput,
-    MessageEvent, TranscriptHit
+    AgentPartition, AgentPartitionUnreadable, AgentScopeRefused, AgentScopeUnsupported, CALLER_KEYED_SESSION_CHANNEL,
+    ChatProfile, ConversationSessionOwner, ConversationSessionSummary, ConversationTurn, DecisionDocumentHit,
+    DecisionMemoryHit, DecisionSessionHit, LifecycleState, MemoryCategory, MemoryEntry, MemoryEntryOrigin,
+    MemoryPrincipal, MemoryReadMode, MemoryVisibility, MessageEvent, MessageEventInput, MessageEventSource,
+    MessageEventSubject, PartitionKey, SessionClaim, TranscriptHit, VerificationStatus, validate_memory_write_target,
 };
 
 /// Run id and status of each `turn.finalized` row, from the key
@@ -43,11 +41,10 @@ mod message_event_contract_tests;
 mod records;
 
 pub use records::{
-    SharedContextQuery, SessionPageIncomplete, SessionContextQuery, MemoryEventInput, MemoryEvent,
-    MemoryStoreMetadata, MemoryDraftInput, MemoryDraft, DocumentIngestInput, DocumentRecord,
-    DocumentChunkRecord, DocumentSearchResult, RetrievedContextItem, MemoryLinkInput, MemoryLink,
-    RetrievalTraceInput, RetrievalTrace, CompactionSourceEventRange, CompactionRunInput,
-    CompactionRun
+    CompactionRun, CompactionRunInput, CompactionSourceEventRange, DocumentChunkRecord, DocumentIngestInput,
+    DocumentRecord, DocumentSearchResult, MemoryDraft, MemoryDraftInput, MemoryEvent, MemoryEventInput, MemoryLink,
+    MemoryLinkInput, MemoryStoreMetadata, RetrievalTrace, RetrievalTraceInput, RetrievedContextItem,
+    SessionContextQuery, SessionPageIncomplete, SharedContextQuery,
 };
 
 /// Whether a backend's *default*, unscoped read must answer nothing
@@ -1788,7 +1785,9 @@ mod tests;
 
 mod router_learning;
 
-pub use router_learning::{RouterLearningCommit, RouterLearningEvidence, RouterLearningMetrics, RouterLearningRead, RouterLearningSnapshot};
+pub use router_learning::{
+    RouterLearningCommit, RouterLearningEvidence, RouterLearningMetrics, RouterLearningRead, RouterLearningSnapshot,
+};
 
 #[cfg(test)]
 mod router_served_auxiliary_tests;

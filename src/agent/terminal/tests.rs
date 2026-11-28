@@ -139,8 +139,7 @@ pub(crate) async fn bind_terminal_fixture_mode(
     recording: bool,
     ingress_memory: Option<Arc<dyn Memory>>,
 ) -> Arc<crate::runtime::turn_publication::TurnRuntimeService> {
-    bind_terminal_fixture_with_capture(workspace, memory, draft, cost_config, recording, ingress_memory, false)
-        .await
+    bind_terminal_fixture_with_capture(workspace, memory, draft, cost_config, recording, ingress_memory, false).await
 }
 
 pub(crate) async fn bind_terminal_parameter_fixture(
@@ -473,8 +472,7 @@ async fn skill_awaiting_approval_reads_ledger_state() {
         SqliteMemory::new(temp.path()).expect("test: skill_awaiting_approval_reads_ledger_state fixture operation"),
     );
     let mut draft = completed_commit("prx_awaiting_ledger");
-    let _service =
-        bind_terminal_fixture(temp.path(), Arc::clone(&memory), &mut draft, &CostConfig::default()).await;
+    let _service = bind_terminal_fixture(temp.path(), Arc::clone(&memory), &mut draft, &CostConfig::default()).await;
     let binding = draft.binding.expect("test: fixture binding");
     assert!(
         !skill_awaiting_approval(binding.runtime()),
@@ -505,11 +503,12 @@ async fn inconsistent_silent_status_is_rejected_before_writes_in_recorded_and_di
             let memory: Arc<dyn Memory> = Arc::new(SqliteMemory::new(temp.path()).unwrap());
             // Disabled mode is user-message recording off (OV-13): the
             // terminal fabric and the proof both see it.
-            let fabric = MemoryFabric::new(Arc::clone(&memory), temp.path().to_string_lossy())
-                .with_event_recording(crate::memory::MemoryEventRecording {
+            let fabric = MemoryFabric::new(Arc::clone(&memory), temp.path().to_string_lossy()).with_event_recording(
+                crate::memory::MemoryEventRecording {
                     record_user_messages: enabled,
                     ..crate::memory::MemoryEventRecording::default()
-                });
+                },
+            );
             let mut draft = completed_commit("prx_silent_consistency");
             if issued_silent {
                 draft.status = TurnTerminalStatus::Silent;
@@ -681,8 +680,7 @@ async fn lost_runtime_authority_fails_before_terminal_or_cost_projection() {
     let memory: Arc<dyn Memory> = Arc::new(SqliteMemory::new(temp.path()).unwrap());
     let fabric = MemoryFabric::new(memory.clone(), temp.path().to_string_lossy());
     let mut commit = completed_commit("lost-authority-run");
-    let service =
-        bind_terminal_fixture(temp.path(), Arc::clone(&memory), &mut commit, &CostConfig::default()).await;
+    let service = bind_terminal_fixture(temp.path(), Arc::clone(&memory), &mut commit, &CostConfig::default()).await;
     let principal = terminal_fixture_principal(temp.path(), &commit.scope);
     let before = memory.list_message_events_since(&principal, 0, 32).await.unwrap();
     assert!(
@@ -728,8 +726,7 @@ async fn authority_lost_during_projection_never_writes_stale_terminal_or_assista
     let fabric = MemoryFabric::new(memory.clone(), temp.path().to_string_lossy());
     let validations = Arc::new(AtomicUsize::new(0));
     let mut commit = completed_commit("mid-finalize-authority-loss");
-    let service =
-        bind_terminal_fixture(temp.path(), Arc::clone(&memory), &mut commit, &CostConfig::default()).await;
+    let service = bind_terminal_fixture(temp.path(), Arc::clone(&memory), &mut commit, &CostConfig::default()).await;
     let principal = terminal_fixture_principal(temp.path(), &commit.scope);
     commit.scope.authority_guard = Some(crate::memory::RuntimeAuthorityGuard::new(
         "authority-lost-before-terminal-commit",
@@ -1037,8 +1034,7 @@ async fn repeated_finalize_writes_one_terminal_one_assistant_and_one_usage_settl
         delivery_intent: TurnDeliveryIntent::ReturnToCaller,
     };
 
-    let service =
-        bind_terminal_fixture(temp.path(), Arc::clone(&memory), &mut commit, &CostConfig::default()).await;
+    let service = bind_terminal_fixture(temp.path(), Arc::clone(&memory), &mut commit, &CostConfig::default()).await;
     let principal = terminal_fixture_principal(temp.path(), &commit.scope);
 
     let first = finalize_turn(&fabric, commit.clone(), &CostConfig::default(), temp.path())
@@ -1385,8 +1381,7 @@ async fn finalize_turn_persists_no_secret_from_the_reply_or_the_outcome() {
         }
     }
     completed.telemetry.summary = leaked.clone();
-    let completed_service =
-        bind_terminal_fixture(temp.path(), Arc::clone(&memory), &mut completed, &cost_config).await;
+    let completed_service = bind_terminal_fixture(temp.path(), Arc::clone(&memory), &mut completed, &cost_config).await;
     let completed_principal = terminal_fixture_principal(temp.path(), &completed.scope);
     let receipt = finalize_turn(&fabric, completed, &cost_config, temp.path())
         .await

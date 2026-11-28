@@ -401,10 +401,7 @@ impl ChatState {
             });
         }
         self.refresh_provider_worker_view_if_focused();
-        let effects = vec![
-            Effect::SaveSession(self.session_commit()),
-            Effect::RequestRedraw,
-        ];
+        let effects = vec![Effect::SaveSession(self.session_commit()), Effect::RequestRedraw];
         // Fallback for drivers that miss RecordAssistantTurn: only the completed
         // task's buffer is discarded.
         self.control.clear_tool_buffer(tool_key);
@@ -437,10 +434,7 @@ impl ChatState {
         if !reasoning.trim().is_empty() {
             self.ui.conversation_lines.push(reasoning);
         }
-        let effects = vec![
-            Effect::SaveSession(self.session_commit()),
-            Effect::RequestRedraw,
-        ];
+        let effects = vec![Effect::SaveSession(self.session_commit()), Effect::RequestRedraw];
         self.control.clear_tool_buffer(tool_key);
         effects
     }

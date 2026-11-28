@@ -6,7 +6,9 @@ use crate::context::layout::{Layout, Slot};
 use crate::context::sources::{CustomSection, DelegatedRoleSection, RoleIdentitySection};
 use anyhow::Result;
 
-pub use crate::context::layout::{CompiledSystemPrompt, PromptInputs as PromptContext, PromptSectionFingerprint, prompt_sha256};
+pub use crate::context::layout::{
+    CompiledSystemPrompt, PromptInputs as PromptContext, PromptSectionFingerprint, prompt_sha256,
+};
 pub use crate::context::sources::{
     BOOTSTRAP_MAX_CHARS, ContextHandoffSection, DateTimeSection, FULL_AUTONOMY_SAFETY, IdentitySection,
     OrchestrationSection, RuntimeSection, SafetySection, SkillsSection, TaskSection, ToolEvidenceSection,

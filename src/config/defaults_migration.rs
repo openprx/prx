@@ -176,10 +176,7 @@ pub(crate) fn legacy_default_keys(config: &Config) -> Vec<&'static str> {
 }
 
 fn marker_path(config_path: &Path) -> PathBuf {
-    config_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(MARKER_FILE)
+    config_path.parent().unwrap_or_else(|| Path::new(".")).join(MARKER_FILE)
 }
 
 /// Version recorded in the marker file, 0 when there is no readable marker.
@@ -237,9 +234,7 @@ pub(crate) async fn run_once(config: Config) -> Config {
     let service = ManagementService::deferred(super::new_shared(config.clone()));
     let applied = async {
         let revision = service.revision();
-        let plan = service
-            .plan_candidate(candidate, revision, ConfigActor::Cli)
-            .await?;
+        let plan = service.plan_candidate(candidate, revision, ConfigActor::Cli).await?;
         let confirmed = plan.revision().map(str::to_string);
         service.apply(plan, ConfigActor::Cli, confirmed.as_deref()).await
     }

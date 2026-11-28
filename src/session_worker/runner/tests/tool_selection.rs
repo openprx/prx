@@ -51,16 +51,10 @@ impl Tool for NamedWorkerTool {
 }
 
 fn worker_surface_fixture() -> Vec<Box<dyn Tool>> {
-    [
-        "gateway",
-        "proxy_config",
-        "config_reload",
-        "nodes",
-        "shell",
-    ]
-    .into_iter()
-    .map(|name| Box::new(NamedWorkerTool(name)) as Box<dyn Tool>)
-    .collect()
+    ["gateway", "proxy_config", "config_reload", "nodes", "shell"]
+        .into_iter()
+        .map(|name| Box::new(NamedWorkerTool(name)) as Box<dyn Tool>)
+        .collect()
 }
 
 async fn worker_tool_names(allowed: &[String], excluded: &[String]) -> Vec<String> {

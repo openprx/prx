@@ -32,7 +32,8 @@ const REGION_SIDE_CHARS: usize = 4_096;
 /// the same predicate. The rf-delete test is two `NOT EXISTS` lookups (by
 /// message event id, then by run id) so each uses its own index; one `OR`
 /// across both columns made SQLite scan every attempt of the owner per row.
-pub(super) const SEARCHABLE_ROW_SQL: &str = "NOT EXISTS (SELECT 1 FROM agent_erase_fences f WHERE f.scope_id = e.ma_scope_id)
+pub(super) const SEARCHABLE_ROW_SQL: &str =
+    "NOT EXISTS (SELECT 1 FROM agent_erase_fences f WHERE f.scope_id = e.ma_scope_id)
                    AND (e.ma_scope_id IS NULL OR EXISTS (
                         SELECT 1 FROM agent_scopes s
                         JOIN agent_incarnations i

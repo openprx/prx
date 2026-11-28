@@ -504,7 +504,10 @@ pub async fn dispatch(command: Commands, config: Config) -> Result<()> {
                 println!("  Workspace only:    true (below full autonomy)");
             }
             if !config.autonomy.forbidden_paths.is_empty() {
-                println!("  Forbidden paths:   {} (below full autonomy)", config.autonomy.forbidden_paths.len());
+                println!(
+                    "  Forbidden paths:   {} (below full autonomy)",
+                    config.autonomy.forbidden_paths.len()
+                );
             }
             let mut limits = Vec::new();
             if let Some(cents) = config.autonomy.max_cost_per_day_cents {

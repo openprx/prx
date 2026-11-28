@@ -9,6 +9,8 @@ pub mod control_ladder;
 pub(crate) mod cost_recovery;
 pub(crate) mod decision_accounting;
 pub(crate) mod decision_advisory;
+#[cfg(unix)]
+pub(crate) mod descendant_groups;
 pub mod docker;
 pub mod envelope;
 pub(crate) mod evolution_model;
@@ -19,8 +21,6 @@ pub(crate) mod lesson_delivery;
 pub(crate) mod logical_clock;
 pub mod native;
 pub(crate) mod operator_notice;
-#[cfg(unix)]
-pub(crate) mod descendant_groups;
 pub mod registry;
 pub mod remote_tree;
 mod shell_cgroup;

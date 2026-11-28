@@ -634,7 +634,11 @@ impl McpTool {
                     .map(|entries| entries.keys().cloned().collect::<Vec<_>>())
                     .unwrap_or_default();
                 tools.sort();
-                let tool_details = state.discovered_tools.get(name).map(client::detail_list).unwrap_or_default();
+                let tool_details = state
+                    .discovered_tools
+                    .get(name)
+                    .map(client::detail_list)
+                    .unwrap_or_default();
                 let last_error = state.discovery_errors.get(name).cloned();
                 let status = if last_error.is_some() {
                     "error"
@@ -1739,11 +1743,11 @@ mod http_session;
 pub(super) mod level_view;
 mod lifecycle;
 mod listen;
-mod resources;
-pub(super) mod subscription_stream;
 mod notify;
-pub(super) mod subscriptions;
+mod resources;
 mod result;
+pub(super) mod subscription_stream;
+pub(super) mod subscriptions;
 mod workspace_overlay;
 
 #[cfg(test)]

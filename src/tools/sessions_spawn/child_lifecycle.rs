@@ -1,7 +1,7 @@
 use super::{
     HistoryEntry, MAX_SUBPROCESS_OUTPUT, OwnedProcessGroup, OwnedProcessPhase, ProcessRunControl, ProcessWorkerOutcome,
-    WorkerLog, WorkerSteerPipe, hold_unresolved_child_ownership, process_terminal, relinquish_process_group_after_leader_exit,
-    run_owned_child_phase, steering_instruction, terminate_owned_child,
+    WorkerLog, WorkerSteerPipe, hold_unresolved_child_ownership, process_terminal,
+    relinquish_process_group_after_leader_exit, run_owned_child_phase, steering_instruction, terminate_owned_child,
 };
 #[cfg(test)]
 use super::{TestWorkerProtocolCase, TestWorkerProtocolControl, TestWorkerProtocolTerminal};

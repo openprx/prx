@@ -403,11 +403,7 @@ pub(super) async fn resolve_runtime_config_dirs(
         if !custom_config_dir.is_empty() {
             let openprx_dir = std::path::absolute(custom_config_dir).context("resolve OPENPRX_CONFIG_DIR")?;
             let workspace_dir = workspace_dir_for_config_dir(&openprx_dir)?;
-            return Ok((
-                openprx_dir,
-                workspace_dir,
-                ConfigResolutionSource::EnvConfigDir,
-            ));
+            return Ok((openprx_dir, workspace_dir, ConfigResolutionSource::EnvConfigDir));
         }
     }
 

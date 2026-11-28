@@ -37,10 +37,10 @@ mod plugins;
 mod providers;
 mod runtime;
 mod sessions;
-pub(super) use sessions::recover_startup as recover_mailbox_wakes;
-pub(super) use sessions::settle_pending_at_startup as settle_pending_rf_deletes;
 #[cfg(test)]
 pub(in crate::gateway) use sessions::post_session_message;
+pub(super) use sessions::recover_startup as recover_mailbox_wakes;
+pub(super) use sessions::settle_pending_at_startup as settle_pending_rf_deletes;
 #[cfg(test)]
 pub(crate) use sessions::{drive_disabled_engine_console_entry, drive_search_console_entry};
 mod skills;
