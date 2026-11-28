@@ -408,7 +408,7 @@ async fn run_action_timeout_kills_reaps_and_removes_payload_file() {
             "-c".into(),
             format!(
                 "echo $$ > '{out}/hook.pid'; sleep 10 & echo $! > '{out}/hook-descendant.pid'; \
-                 echo \"$ZERO_HOOK_PAYLOAD_FILE\" > '{out}/payload.path'; wait"
+                 echo \"$PRX_HOOK_PAYLOAD_FILE\" > '{out}/payload.path'; wait"
             ),
         ],
         env: HashMap::new(),
@@ -541,7 +541,7 @@ async fn a_hook_starts_in_a_cleared_environment_and_its_dedicated_directory() {
         .filter_map(|line| line.split_once('=').map(|(name, _)| name.to_string()))
         .collect::<Vec<_>>();
     assert!(names.contains(&"HOOK_OWN".to_string()), "{names:?}");
-    assert!(names.contains(&"ZERO_HOOK_EVENT".to_string()), "{names:?}");
+    assert!(names.contains(&"PRX_HOOK_EVENT".to_string()), "{names:?}");
     assert!(
         !names.iter().any(|name| *name == parent_only),
         "`{parent_only}` reached the hook: {names:?}"
@@ -615,7 +615,7 @@ async fn run_action_large_payload_uses_file_and_stdin_without_env_overflow() {
         command: Some("sh".to_string()),
         args: vec![
             "-c".to_string(),
-            "test -n \"$ZERO_HOOK_PAYLOAD_FILE\" && test -f \"$ZERO_HOOK_PAYLOAD_FILE\"".to_string(),
+            "test -n \"$PRX_HOOK_PAYLOAD_FILE\" && test -f \"$PRX_HOOK_PAYLOAD_FILE\"".to_string(),
         ],
         env: std::collections::HashMap::new(),
         cwd: None,
@@ -651,7 +651,7 @@ async fn a_hook_payload_names_the_provider_without_url_userinfo() {
         command: Some("sh".into()),
         args: vec![
             "-c".into(),
-            format!("cat \"$ZERO_HOOK_PAYLOAD_FILE\" > '{}'", seen_path.display()),
+            format!("cat \"$PRX_HOOK_PAYLOAD_FILE\" > '{}'", seen_path.display()),
         ],
         env: HashMap::new(),
         cwd: None,
@@ -787,7 +787,7 @@ fn hook_texts_redact_every_url_in_url_first_text() {
 fn write_gated_logging_hook(workspace: &Path, gate: &Path, log: &Path) {
     std::fs::create_dir_all(workspace).unwrap();
     let script = format!(
-        "while [ ! -e '{gate}' ]; do sleep 0.02; done; cat \"$ZERO_HOOK_PAYLOAD_FILE\" >> '{log}'; echo >> '{log}'",
+        "while [ ! -e '{gate}' ]; do sleep 0.02; done; cat \"$PRX_HOOK_PAYLOAD_FILE\" >> '{log}'; echo >> '{log}'",
         gate = gate.display(),
         log = log.display()
     );

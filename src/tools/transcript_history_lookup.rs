@@ -344,10 +344,13 @@ mod tests {
         .expect("test: a switch patch");
         let handoff = patch.replacement.first().expect("test: the handoff message");
         let note = validated_context_handoff(&handoff.content).expect("test: the stored note validates");
+        // An automatic switch never folds the live request: the fold ends at
+        // the latest user message (index 2), so messages 0 and 1 fold
+        // (0907335a6).
         let folded = history
             .iter()
             .skip(1)
-            .take(3)
+            .take(2)
             .map(|message| message.content.clone())
             .collect();
         (note.handoff_event_id, folded)

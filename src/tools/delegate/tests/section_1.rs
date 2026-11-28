@@ -463,7 +463,7 @@
             .find(|message| message["role"] == "user")
             .expect("the provider must receive the delegated user input");
         assert_eq!(
-            user_message["content"],
+            without_time_tail(&user_message["content"]),
             "[Context]\nsome context data\n\n[Task]\ndynamic_alias"
         );
     }
@@ -897,7 +897,21 @@
             .iter()
             .find(|message| message["role"] == "user")
             .expect("the provider must receive the delegated user input");
-        assert_eq!(user_message["content"], "dynamic_alias");
+        assert_eq!(without_time_tail(&user_message["content"]), "dynamic_alias");
+    }
+
+    /// The live user message ends with the current date and time (018613e10):
+    /// the text before that one tail line, which must be present exactly once.
+    fn without_time_tail(content: &serde_json::Value) -> &str {
+        let content = content.as_str().expect("test: user content is text");
+        let (text, tail) = content
+            .rsplit_once("\n\n[Current date and time: ")
+            .unwrap_or_else(|| panic!("test: the live user message carries the time tail: {content:?}"));
+        assert!(
+            tail.ends_with(']') && !tail.contains('\n') && !text.contains("[Current date and time: "),
+            "the time tail is one bracketed line at the end: {content:?}"
+        );
+        text
     }
 
     /// The endpoint stalls only after a real child decision request arrives.
@@ -1377,6 +1391,12 @@
         config.default_model = Some("prx-local-model".to_owned());
         config.reliability.provider_retries = 0;
         config.autonomy.level = AutonomyLevel::Full;
+        if search_first {
+            // Tools are published directly while they fit the window
+            // (1c1f3f708); the search-first child needs the explicit
+            // deferral that leaves its tools behind `capability_search`.
+            config.tool_tiering.defer_unlisted = Some(true);
+        }
         let mut agent = agentic_config(allowed_tools);
         agent.provider = if custom_userinfo {
             format!(

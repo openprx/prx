@@ -482,22 +482,35 @@ fn extract_call_error_flag() {
     assert_eq!(output, "error msg");
 }
 
+/// The result is read as the typed MCP `CallToolResult` (b96f9056a): only
+/// the protocol's `isError` marks a failure, so a snake_case `is_error` is an
+/// unknown field and the empty result succeeds.
 #[test]
 fn extract_call_is_error_snake_case() {
     let value = json!({
         "is_error": true,
         "content": []
     });
-    let (success, _) = McpTool::extract_call_success_and_output(&value);
-    assert!(!success);
+    let (success, output) = McpTool::extract_call_success_and_output(&value);
+    assert!(success, "`is_error` is not the protocol's error flag: {output}");
+    assert_eq!(output, "(empty result)");
 }
 
+/// A value that is not a call result is a failure that names the parse
+/// error; its raw JSON is never passed on as a success (b96f9056a).
 #[test]
 fn extract_call_empty_content_falls_back_to_json() {
     let value = json!({"data": 42});
     let (success, output) = McpTool::extract_call_success_and_output(&value);
-    assert!(success);
-    assert!(output.contains("42"));
+    assert!(
+        !success,
+        "a value without call-result content must not succeed: {output}"
+    );
+    assert!(
+        output.starts_with("MCP tool result could not be read"),
+        "the failure must name the unreadable result: {output}"
+    );
+    assert!(!output.contains("42"), "the raw value must not be passed on: {output}");
 }
 
 #[test]
@@ -1720,7 +1733,11 @@ fn workspace_mcp_json_cannot_set_loader_or_interpreter_variables_by_prefix() {
     )
     .expect("test: write mcp.json");
     let tool = McpTool::new(
-        Arc::new(SecurityPolicy::default()),
+        Arc::new(SecurityPolicy {
+            // Kept at Full (a9498c464); stripped below Full.
+            autonomy: crate::security::AutonomyLevel::Supervised,
+            ..SecurityPolicy::default()
+        }),
         opted_in(WorkspaceMcpServers::Stdio),
         dir.path().to_path_buf(),
     );
@@ -1802,7 +1819,11 @@ fn load_config_strips_dangerous_env_from_allowed_server() {
     .expect("test: write mcp.json");
 
     let tool = McpTool::new(
-        Arc::new(SecurityPolicy::default()),
+        Arc::new(SecurityPolicy {
+            // Kept at Full (a9498c464); stripped below Full.
+            autonomy: crate::security::AutonomyLevel::Supervised,
+            ..SecurityPolicy::default()
+        }),
         opted_in(WorkspaceMcpServers::Stdio),
         dir.clone(),
     );

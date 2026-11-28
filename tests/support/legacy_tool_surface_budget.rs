@@ -147,8 +147,12 @@ fn channel_sessions_do_not_advertise_the_operations_surface() {
         .map(String::as_str)
         .filter(|name| operator_broad_names.contains(name))
         .collect();
-    assert!(
-        reachable.len() >= 5,
+    // Four of the fixture registry's tools are on the recommended exclusion
+    // list since `git_operations` was removed (ae18d4d26); the broad message
+    // must reach every one of them.
+    assert_eq!(
+        reachable,
+        ["proxy_config", "mcp_status", "nodes", "skills_manage"],
         "fixture must exercise several excluded tools, reached {reachable:?} of {operator_broad_names:?}"
     );
     for excluded in &reachable {

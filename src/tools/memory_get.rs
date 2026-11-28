@@ -775,7 +775,10 @@ mod tests {
             );
             assert!(!scoped.output.contains("conversation text"));
         }
-        let ok = test_tool(&tmp, true).execute(json!({"key": "lang"})).await.unwrap();
+        // An ordinary key still reads. With ACL on, a caller without a
+        // principal sees no unattributed row (`acl_mode_disables_file_fallback`
+        // and the ACL tests above), so the control runs in observe mode.
+        let ok = test_tool(&tmp, false).execute(json!({"key": "lang"})).await.unwrap();
         assert!(ok.output.contains("Rust"), "{}", ok.output);
     }
 
@@ -788,7 +791,9 @@ mod tests {
             .await
             .unwrap();
 
-        let tool = test_tool(&tmp, true);
+        // Observe mode: with ACL on, a caller without a principal sees no
+        // unattributed row in any store; the view filter is what is tested.
+        let tool = test_tool(&tmp, false);
         let result = crate::memory::active_view::scope(view, tool.execute(json!({"key": "rf:ab12:cd34"})))
             .await
             .unwrap();

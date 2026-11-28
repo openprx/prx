@@ -25,6 +25,11 @@ impl TaskRoutingProvider {
         // Child prompts now carry a scoped `[Current session context]` recall
         // block (#105) listing sibling batch tasks. Route on the member's own
         // task, which is the final line of the prompt, never on sibling text.
+        // The live user message ends with the current date and time
+        // (018613e10); the task is the line before that tail.
+        let prompt = prompt
+            .rsplit_once("\n\n[Current date and time: ")
+            .map_or(prompt, |(before, _)| before);
         let task = prompt.rsplit('\n').next().unwrap_or(prompt);
         if task.contains(Self::FAILS) {
             anyhow::bail!(Self::FAILURE_TEXT);

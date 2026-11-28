@@ -760,7 +760,8 @@ mod tests {
 
     #[test]
     fn static_public_tool_inventory_is_complete_unique_and_documented() {
-        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 54);
+        // 55 since `transcript_search` (8050357bc).
+        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 55);
         let unique = STATIC_PUBLIC_TOOL_NAMES.iter().copied().collect::<HashSet<_>>();
         assert_eq!(unique.len(), STATIC_PUBLIC_TOOL_NAMES.len());
 

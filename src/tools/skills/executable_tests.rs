@@ -725,8 +725,10 @@ async fn a_managed_script_does_not_inherit_the_prx_environment() {
     let m = managed("env");
     m.publish(&bundle("#!/bin/sh\nenv\n"), 0);
     let task = unique("task");
+    // Below Full the script gets only the baseline; at Full it gets every
+    // variable except the stripped secrets, as the shell tool does (5fb3a6ae6).
     let result = m
-        .tool()
+        .tool_with(m.policy(AutonomyLevel::Supervised), m.config())
         .execute(m.call(&task, "run", &json!({"message": "hi"})))
         .await
         .expect("test: execute");
@@ -738,7 +740,9 @@ async fn a_managed_script_does_not_inherit_the_prx_environment() {
                 key,
                 "PATH" | "LANG" | "TZ" | "HOME" | "TMPDIR" | "PWD" | "OLDPWD" | "SHLVL" | "_"
             ) || key.starts_with("LC_")
-                || key.starts_with("PRX_SKILL_ARG_"),
+                || key.starts_with("PRX_SKILL_ARG_")
+                // The call context's paths (961ec489b).
+                || matches!(key, "PRX_WORKDIR" | "PRX_WORKSPACE"),
             "the script sees {key}"
         );
     }
@@ -804,8 +808,9 @@ async fn an_unreviewed_executable_revision_is_refused_by_the_tool() {
         0,
     );
     let task = unique("task");
+    // The review requirement holds below Full only (e3a118ebc).
     let refused = m
-        .tool()
+        .tool_with(m.policy(AutonomyLevel::Supervised), m.config())
         .execute(m.call(&task, "run", &json!({"marks": marks.to_string_lossy()})))
         .await
         .expect_err("a revision no operator reviewed must not execute");

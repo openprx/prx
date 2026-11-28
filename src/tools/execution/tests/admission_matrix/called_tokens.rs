@@ -23,25 +23,24 @@ fn command() -> ToolExecutionCommand {
     ToolExecutionCommand::new(CONFIG_RELOAD, serde_json::json!({"value":1}))
 }
 
-/// A selected tool whose own estimate (500) exceeds the live tokens (100) is
-/// refused at dispatch with the specific error and 0 backend calls.
+/// A selected tool whose own estimate (500) exceeds the live tokens (100)
+/// runs: a full window is the context reducer's job, not a refusal
+/// (6d4d1a85e, owner rule). Exactly 1 backend call, no error.
 #[tokio::test]
-async fn selected_oversized_tool_is_refused_at_dispatch() {
+async fn selected_oversized_tool_runs_at_dispatch() {
     let fixture = fixture();
     let service = fixture.service(CONFIG_RELOAD, vec![], ToolExecutionDecision::Allow, approved(), true);
     let outcome = service
         .execute(command(), budget_context(fixed(100, Some(500))), None)
         .await;
-    assert_eq!(outcome.status, ToolExecutionStatus::Denied);
-    assert!(
-        outcome
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("tool 'config_reload' estimates 500 tokens but 100 remain")),
-        "unexpected diagnostic: {:?}",
+    assert_eq!(
+        outcome.status,
+        ToolExecutionStatus::Succeeded,
+        "an estimate above the remaining tokens must not refuse: {:?}",
         outcome.error
     );
-    assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(outcome.error, None);
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
 }
 
 /// In-budget control, including equality (500 <= 500): exactly 1 backend call.
@@ -79,10 +78,10 @@ async fn tool_without_estimate_is_refused_at_dispatch() {
 }
 
 /// Live narrowing between calls: the first call fits (1 backend call); after
-/// the live tokens drop to 100 the next call is refused with 0 extra backend
-/// calls, and nothing resets the lowered budget.
+/// the live tokens drop to 100 the next call still runs (6d4d1a85e), and
+/// nothing resets the lowered budget.
 #[tokio::test]
-async fn lowered_live_tokens_refuse_the_next_dispatch_without_reset() {
+async fn lowered_live_tokens_do_not_refuse_the_next_dispatch_or_reset() {
     let fixture = fixture();
     let service = fixture.service(CONFIG_RELOAD, vec![], ToolExecutionDecision::Allow, approved(), true);
     let live = Arc::new(AtomicU64::new(1000));
@@ -94,24 +93,21 @@ async fn lowered_live_tokens_refuse_the_next_dispatch_without_reset() {
 
     live.store(100, Ordering::SeqCst);
     let second = service.execute(command(), budget_context(budget), None).await;
-    assert_eq!(second.status, ToolExecutionStatus::Denied);
-    assert!(
-        second
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("estimates 500 tokens but 100 remain")),
-        "unexpected diagnostic: {:?}",
+    assert_eq!(
+        second.status,
+        ToolExecutionStatus::Succeeded,
+        "a lowered budget must not refuse the next call: {:?}",
         second.error
     );
-    assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(live.load(Ordering::SeqCst), 100);
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(live.load(Ordering::SeqCst), 100, "nothing resets the lowered budget");
 }
 
-/// The final pre-invocation check is a second read of the live budget: the
-/// admission read sees 1000 and the final read sees 100, so the call is refused
-/// before the backend with 0 calls.
+/// The final pre-invocation check reads the live budget a second time: the
+/// admission read sees 1000 and the final read sees 100, and the call still
+/// runs (6d4d1a85e) with exactly 1 backend call.
 #[tokio::test]
-async fn budget_narrowed_before_invocation_is_refused_at_final_admission() {
+async fn budget_narrowed_before_invocation_is_read_again_and_still_runs() {
     let fixture = fixture();
     let service = fixture.service(CONFIG_RELOAD, vec![], ToolExecutionDecision::Allow, approved(), true);
     let reads = Arc::new(AtomicUsize::new(0));
@@ -127,17 +123,18 @@ async fn budget_narrowed_before_invocation_is_refused_at_final_admission() {
         |_| Some(500),
     );
     let outcome = service.execute(command(), budget_context(budget), None).await;
-    assert_eq!(outcome.status, ToolExecutionStatus::Denied);
-    assert!(
-        outcome
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("estimates 500 tokens but 100 remain")),
-        "unexpected diagnostic: {:?}",
+    assert_eq!(
+        outcome.status,
+        ToolExecutionStatus::Succeeded,
+        "a budget narrowed before invocation must not refuse: {:?}",
         outcome.error
     );
-    assert_eq!(reads.load(Ordering::SeqCst), 2);
-    assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        2,
+        "admission and the final check each read the budget"
+    );
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
 }
 
 /// The estimator receives the called tool's own serialized schema bytes.

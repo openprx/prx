@@ -46,6 +46,11 @@ const PARAMETER_ACTION_MATRIX: &[(&str, &[&str])] = &[
     ("mode", &["spawn", "spawn_batch"]),
     ("recipient", &["spawn", "spawn_batch"]),
     ("announce", &["spawn"]),
+    // `continue` relaunches through `execute_spawn` with its own arguments,
+    // which renders both into the child task (`brief::render_task`).
+    ("brief", &["spawn", "continue"]),
+    ("references", &["spawn", "continue"]),
+    ("transcript", &["history"]),
 ];
 
 /// The schema refers to an action by its name in single quotes throughout

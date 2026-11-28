@@ -208,10 +208,11 @@ impl Tool for MutableSchemaTool {
     }
 }
 
-/// Fingerprint drift after the MCP pin is issued must Stale at tools::execution
-/// (the MCP gateway cell is not this module's pin).
+/// A live schema change after the binding is issued no longer stales the call
+/// (8dc72480c): it runs against the live tool, which validates its own
+/// arguments; identity, scope and backend of the pinned entry stay exact.
 #[tokio::test]
-async fn binding_fingerprint_drift_with_live_trace_is_stale() {
+async fn binding_fingerprint_drift_with_live_trace_runs_against_the_live_tool() {
     let fixture = fixture();
     let schema_generation = Arc::new(AtomicUsize::new(0));
     let tool = MutableSchemaTool {
@@ -266,8 +267,13 @@ async fn binding_fingerprint_drift_with_live_trace_is_stale() {
             None,
         )
         .await;
-    assert_eq!(outcome.status, ToolExecutionStatus::StaleCapability);
-    assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        outcome.status,
+        ToolExecutionStatus::Succeeded,
+        "a live schema change must not stale a bound call: {:?}",
+        outcome.error
+    );
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
 }
 
 /// Catalog snapshot at service construction versus a later live schema change.

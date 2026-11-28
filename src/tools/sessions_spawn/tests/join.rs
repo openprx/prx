@@ -586,27 +586,19 @@ async fn join_liveness_is_recorded_on_the_caller_and_stops_when_the_batch_settle
     );
 }
 
-/// Core evidence 4: what a kill of the parent *turn* reaches, and what it
-/// does not.
+/// Core evidence 4: what a kill of the parent *turn* reaches.
 ///
-/// The members are not children of the turn. Their registry parent is the
-/// `sessions_spawn` tool call that launched them, and `ToolExecutionService`
-/// retires that row when the call returns — so `collect_lineage` walking
-/// down from the turn never reaches them. This test reproduces that shape
-/// rather than asserting around it: the spawn runs inside a tool-call row
-/// that is dropped before the kill, exactly as production does.
+/// A spawned run is parented to the nearest enclosing work item that is not
+/// a tool call (4293ea7e0): the `sessions_spawn` tool-call row is retired when
+/// the call returns, and a run hanging off it fell out of the lineage a
+/// cascading cancel of the root walks. The spawn runs inside a tool-call row,
+/// exactly as `ToolExecutionService` registers it, and the cascading kill of
+/// the turn reaches every member.
 ///
-/// This used to be asserted the other way round, and passed only because the
-/// test called `Tool::execute` directly and so left the turn itself as the
-/// members' registry parent — a lineage that no production call ever has.
-/// The batch kill is `prx tasks kill <batch-id>`, and that is the half of
-/// this test that terminates anything.
-///
-/// MUTATION GUARD: drop the `register_tool_call` scope below and the members
-/// become direct children of the turn again, so the first half goes red — a
-/// green assertion about a lineage production never builds.
+/// MUTATION GUARD: parent the members to `current_work_id()` (the tool call)
+/// again and the kill below finds no sub-agent.
 #[tokio::test]
-async fn a_batch_outlives_a_kill_of_its_parent_turn_and_dies_on_its_batch_id() {
+async fn a_kill_of_the_parent_turn_reaches_every_batch_member() {
     let (ch, _) = RecordingChannel::new();
     let gate = Arc::new(tokio::sync::Semaphore::new(0));
     let tool = make_tool(
@@ -622,9 +614,7 @@ async fn a_batch_outlives_a_kill_of_its_parent_turn_and_dies_on_its_batch_id() {
     let (batch_id, run_ids) = crate::runtime::registry::scoped(turn, async {
         // The production shape: every tool call gets its own registry row,
         // scoped so what it starts resolves it as the parent, and retired
-        // when the call returns. `registry::scoped` is the same helper
-        // `ToolExecutionService` uses, and dropping the guard here is the
-        // link that breaks.
+        // when the call returns.
         let call = crate::runtime::registry::register_tool_call("sessions_spawn", None, None);
         let spawned = crate::runtime::registry::scoped(
             call,
@@ -643,41 +633,31 @@ async fn a_batch_outlives_a_kill_of_its_parent_turn_and_dies_on_its_batch_id() {
         let run_ids = batch_run_ids(&payload);
 
         let killed = crate::runtime::registry::kill(parent_id, true).await;
+        let members = killed
+            .iter()
+            .filter(|result| result.kind == crate::runtime::registry::WorkKind::SubAgent)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            members.len(),
+            3,
+            "the turn's lineage must contain every member: {killed:?}"
+        );
         assert!(
-            !killed
+            members
                 .iter()
-                .any(|result| result.kind == crate::runtime::registry::WorkKind::SubAgent),
-            "the turn's lineage cannot contain the members: {killed:?}"
+                .all(|result| result.outcome == crate::runtime::registry::KillOutcome::Killed),
+            "every member must be killed with its turn: {killed:?}"
         );
         (batch_id, run_ids)
     })
     .await;
     assert_eq!(run_ids.len(), 3);
 
-    // The members survive their launching turn, which is what makes a spawn
-    // able to report back after the turn that asked for it has ended.
-    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-    {
-        let runs = tool.active_runs_snapshot().await;
-        assert_eq!(
-            runs.iter()
-                .filter(|run| matches!(run.status, SubAgentStatus::Running))
-                .count(),
-            3,
-            "a kill of the parent turn must not reach rows that are not in its lineage"
-        );
-    }
-
-    // The batch label is the address that does reach them: `prx tasks kill
-    // <batch-id>`, which resolves the label to the member rows.
-    let killed = crate::runtime::registry::kill_batch(&batch_id, true).await;
-    assert_eq!(killed.len(), 3, "every member must be a target: {killed:?}");
-
     for run_id in &run_ids {
         let reason = await_terminal_reason(&tool.active_runs, run_id).await;
         assert!(
             reason.contains("terminated before it could report a result"),
-            "a batch kill must reach every batch member, got: {reason}"
+            "a kill of the parent turn must end every batch member, got: {reason}"
         );
     }
 

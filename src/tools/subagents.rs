@@ -755,7 +755,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn kill_running_marks_failed() {
+    async fn kill_running_marks_cancelled() {
         let run = make_run("run-1", SubAgentStatus::Running);
         let runs = Arc::new(RwLock::new(vec![run]));
         attach_test_task_mode_owner(Arc::clone(&runs), "run-1")
@@ -787,7 +787,12 @@ mod tests {
 
         let guard = runs.read().await;
         let run = guard.iter().find(|r| r.id == "run-1").unwrap();
-        assert!(matches!(run.status, SubAgentStatus::Failed(_)));
+        // A killed live run is cancelled, not failed (e61aaa7e1).
+        assert!(
+            matches!(run.status, SubAgentStatus::Cancelled(_)),
+            "a kill must mark the running run cancelled: {:?}",
+            run.status
+        );
     }
 
     #[tokio::test]

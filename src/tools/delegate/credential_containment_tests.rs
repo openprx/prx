@@ -742,6 +742,6 @@ async fn ordinary_sibling_delegates_get_distinct_task_identities_in_admitted_req
     );
     assert!(
         b_bodies.iter().any(|body| body.contains("A2-SHARED-POSITIVE")),
-        "the shared main event must reach sibling B's provider request"
+        "the shared main event must reach sibling B's provider request: {b_bodies:?}"
     );
 }

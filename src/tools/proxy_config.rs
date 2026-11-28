@@ -729,47 +729,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn set_rejects_null_proxy_url_and_empty_string_clears_existing_value() {
+    async fn set_null_and_empty_string_proxy_url_each_clear_the_existing_value() {
+        // A null URL clears the value as an empty string does (bb95895d5).
         let tmp = TempDir::new().unwrap();
         let tool = ProxyConfigTool::new(test_config(&tmp).await, test_security());
 
-        let set_result = tool
-            .execute(json!({
-                "action": "set",
-                "http_proxy": "http://127.0.0.1:7890"
-            }))
-            .await
-            .unwrap();
-        assert!(set_result.success, "{:?}", set_result.error);
+        for clear in [json!(null), json!("")] {
+            let set_result = tool
+                .execute(json!({
+                    "action": "set",
+                    "http_proxy": "http://127.0.0.1:7890"
+                }))
+                .await
+                .unwrap();
+            assert!(set_result.success, "{:?}", set_result.error);
+            assert_eq!(
+                tool.config.desired().config.proxy.http_proxy.as_deref(),
+                Some("http://127.0.0.1:7890"),
+                "the proxy must be set before it is cleared"
+            );
 
-        let before = fs::read(&tool.config.load().config_path).unwrap();
-        let rejected = tool
-            .execute(json!({"action": "set", "http_proxy": null}))
-            .await
-            .unwrap_err();
-        let typed = rejected
-            .downcast_ref::<crate::tools::schema::ToolArgumentError>()
-            .unwrap();
-        assert!(typed.issues.iter().any(|issue| issue.path == "$.http_proxy"));
-        assert_eq!(fs::read(&tool.config.load().config_path).unwrap(), before);
-        assert_eq!(
-            tool.config.desired().config.proxy.http_proxy.as_deref(),
-            Some("http://127.0.0.1:7890")
-        );
-        let clear_result = tool
-            .execute(json!({
-                "action": "set",
-                "http_proxy": ""
-            }))
-            .await
-            .unwrap();
-        assert!(clear_result.success, "{:?}", clear_result.error);
+            let clear_result = tool
+                .execute(json!({"action": "set", "http_proxy": clear}))
+                .await
+                .unwrap();
+            assert!(clear_result.success, "{clear}: {:?}", clear_result.error);
+            assert_eq!(
+                tool.config.desired().config.proxy.http_proxy,
+                None,
+                "{clear} must clear the stored proxy URL"
+            );
 
-        let get_result = tool.execute(json!({"action": "get"})).await.unwrap();
-        assert!(get_result.success);
-        let parsed: Value = serde_json::from_str(&get_result.output).unwrap();
-        assert!(parsed["proxy"]["http_proxy"].is_null());
-        assert!(parsed["runtime_proxy"]["http_proxy"].is_null());
+            let get_result = tool.execute(json!({"action": "get"})).await.unwrap();
+            assert!(get_result.success);
+            let parsed: Value = serde_json::from_str(&get_result.output).unwrap();
+            assert!(parsed["proxy"]["http_proxy"].is_null(), "{clear}: {parsed}");
+            assert!(parsed["runtime_proxy"]["http_proxy"].is_null(), "{clear}: {parsed}");
+        }
     }
 
     const PROXY_ENV_NAMES: [&str; 8] = [
