@@ -4,6 +4,7 @@ mod rf_delete;
 pub(in crate::gateway) use rf_delete::settle_pending_at_startup;
 mod rf_message;
 mod rf_replay;
+mod spawn_history;
 mod target;
 
 include!("sessions/section_1.rs");

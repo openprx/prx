@@ -1457,6 +1457,19 @@ pub async fn get_session_messages(
         if rf_message::is_caller_session_key(&session_id) {
             return rf_message::session_unknown();
         }
+        // A spawned child (`spawn:<run-id>`) has no conversation-session row:
+        // its stored turns answer, for its own owner only.
+        if let Some(response) = spawn_history::child_messages(
+            &state,
+            &session_id,
+            &api_principal.owner_id,
+            normalize_limit(query.limit),
+            normalize_offset(query.offset),
+        )
+        .await
+        {
+            return response;
+        }
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Session not found" })),
