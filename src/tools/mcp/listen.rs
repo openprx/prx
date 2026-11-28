@@ -20,7 +20,7 @@ use rmcp::RoleClient;
 use rmcp::model::{ServerNotification, SubscriptionFilter};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The shortest rediscovery interval a `ttlMs` hint can ask for.
 const MIN_TTL: Duration = Duration::from_secs(60);
@@ -207,8 +207,9 @@ impl McpTool {
 
     /// Commit one server's fresh list. The result is discarded when a
     /// configuration reload ran meanwhile (the epoch moved), when the server
-    /// is gone, or when it is retired. A list equal to the held one changes
-    /// nothing; a changed list bumps only this server's generation.
+    /// is gone, or when it is retired. Otherwise the refresh time is recorded;
+    /// a list equal to the held one changes nothing else, and a changed list
+    /// bumps only this server's generation.
     fn commit_listing(
         &self,
         server: &str,
@@ -222,6 +223,8 @@ impl McpTool {
         if state.mcp_state_epoch != observed_epoch || retired || !state.effective_config.servers.contains_key(server) {
             return;
         }
+        // A successful relist is a refresh: `mcp_status` shows its time.
+        state.last_refresh_attempt = Some(SystemTime::now());
         if let Some(era) = era {
             state.server_eras.insert(server.to_string(), era);
         }
