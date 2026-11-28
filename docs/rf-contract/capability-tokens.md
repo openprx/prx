@@ -1097,8 +1097,13 @@ whichever of an answer, an allowance, expiry or cancellation comes first.
 `agents.<name>.tool_approvals` map a tool name to `"ask"` (the default for
 every tool not listed) or `"allow"`. A preset acts where a Supervised call
 would ask; the call then runs as an approved call, without a prompt and with no
-approval recorded. It acts nowhere else: routes and checks that never prompt
-answer as before. Keys are a tool's public name, the name
+approval recorded. An MCP call carries the same exact grant an answered
+approval gives it: the operation pinned for that server and tool, at High.
+Routes and checks that never prompt answer as before, with one known
+interaction: when a process child relays an approval request, the parent's
+check of whether the call still asks sees the preset's decision. A relayed
+call always runs under its child scope, and at Supervised that scope turns
+the decision for any tool that is not read-only back into an ask. Keys are a tool's public name, the name
 `approval.pending.tool` shows, skill tools included. A named agent's map
 replaces Main's for that agent (no merge). A key that names no tool has no
 effect. `skills_manage` stays `ask` whatever the map says, because its
