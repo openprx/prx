@@ -121,13 +121,17 @@ impl ConfigPlan {
     /// write that raises the level to `Full` is judged at the lower level it
     /// leaves; one that lowers it from `Full` is judged at `Full`). At
     /// `Full` no high-risk confirmation is demanded; the revision guard of
-    /// the commit still refuses a stale write. A configuration that could
-    /// not be loaded is not `Full`.
+    /// the commit still refuses a stale write. A stored configuration that
+    /// could not be loaded is not `Full`; with nothing stored yet (no
+    /// `config.toml`, so no planned revision) the install runs at the default
+    /// level.
     #[must_use]
     pub fn applies_at_full(&self) -> bool {
-        self.current
-            .as_ref()
-            .is_some_and(|current| current.autonomy.level == crate::security::AutonomyLevel::Full)
+        let full = crate::security::AutonomyLevel::Full;
+        self.current.as_ref().map_or_else(
+            || self.planned_revision.is_none() && crate::config::AutonomyConfig::default().level == full,
+            |current| current.autonomy.level == full,
+        )
     }
 }
 
