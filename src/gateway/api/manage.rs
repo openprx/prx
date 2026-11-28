@@ -47,7 +47,7 @@ use crate::config::manage::{
     render_plan,
 };
 use crate::config::schema::ProviderModelConfig;
-use crate::security::policy::{AutonomyLevel, ResourceRiskLevel};
+use crate::security::policy::ResourceRiskLevel;
 use axum::{
     Json,
     extract::{Query, Request, State},
@@ -281,34 +281,26 @@ pub(super) fn authorize_plan(
     }
 }
 
-/// Authorize a management write through the gateway's resource gate, with
-/// the approval semantics every gateway write has (D-087): at `supervised`
-/// autonomy a Medium or High operation needs a runtime approval grant, and
-/// the Gateway carries none, so it answers `403`, and only then says why
-/// (D-089 4).
+/// Authorize a management write through the gateway's resource gate. The
+/// route admitted the caller as the operator (bearer token or pairing), and
+/// the request is that operator's own decision on its own write: it carries
+/// the grant an approval would mint, so at `supervised` a Medium or High
+/// management write is not refused for a missing runtime grant (owner rule:
+/// fewer gates). `read_only` still refuses every write, and a high-risk plan
+/// still needs its confirmation (`428`).
 ///
 /// # Errors
 ///
 /// The gate's `403`.
 pub(super) fn authorize(state: &AppState, operation: &str, risk: ResourceRiskLevel) -> Result<(), Box<Response>> {
-    super::authorize_resource_mutation(state, operation, risk).map_err(|(status, Json(mut body))| {
-        let supervised = state.config.load_full().autonomy.level == AutonomyLevel::Supervised;
-        if supervised
-            && matches!(risk, ResourceRiskLevel::Medium | ResourceRiskLevel::High)
-            && let Some(object) = body.as_object_mut()
-        {
-            object.insert(
-                "reason".to_string(),
-                Value::String(
-                    "this operation is Medium or High risk; at `supervised` autonomy such an operation needs a \
-                     runtime approval grant, which a Gateway request cannot carry. Use `full` autonomy or the \
-                     `prx` CLI; nothing was changed."
-                        .to_string(),
-                ),
-            );
-        }
-        Box::new((status, Json(body)).into_response())
-    })
+    let grant = crate::security::policy::ApprovalGrant::for_resource_operation(
+        "gateway_api",
+        operation,
+        "gateway_operator",
+        None,
+    );
+    super::authorize_resource_mutation_with_grant(state, operation, risk, Some(&grant))
+        .map_err(|refused| Box::new(refused.into_response()))
 }
 
 /// `409` when the caller's `If-Match` names another revision than the one
@@ -1102,7 +1094,7 @@ mod tests {
         let before = served.disk();
         let mut edited: toml::Value = toml::from_str(&before).expect("test: parse config");
         let route: toml::Value = toml::from_str(
-            "hint = \"fast\"\nprovider = \"openai\"\nmodel = \"gpt-4o-mini\"\ncredential_ref = \"cred-route\"\n",
+            "hint = \"fast\"\nprovider = \"openai\"\nmodel = \"gpt-5.6\"\ncredential_ref = \"cred-route\"\n",
         )
         .expect("test: route");
         edited
@@ -1117,14 +1109,16 @@ mod tests {
                 Some(json!({"content": content})),
             )
             .await;
-        assert_eq!(status, 403, "{reply}");
-        assert!(reply.contains("runtime approval grant"), "{reply}");
+        // Not refused for a missing grant (`manage::authorize`): the
+        // credential write is a high-risk plan that awaits its confirmation.
+        assert_eq!(status, 428, "{reply}");
+        assert!(reply.contains("confirm_high_risk"), "{reply}");
         assert_eq!(served.disk(), before, "a refused attachment wrote configuration");
         assert!(!reply.contains(SENTINEL), "{reply}");
 
         let mut inline: toml::Value = toml::from_str(&before).expect("test: parse config");
         let keyed_route: toml::Value = toml::from_str(&format!(
-            "hint = \"fast\"\nprovider = \"openai\"\nmodel = \"gpt-4o-mini\"\napi_key = \"{SENTINEL}\"\n"
+            "hint = \"fast\"\nprovider = \"openai\"\nmodel = \"gpt-5.6\"\napi_key = \"{SENTINEL}\"\n"
         ))
         .expect("test: keyed route");
         inline
@@ -1138,8 +1132,10 @@ mod tests {
                 Some(json!({"content": toml::to_string(&inline).expect("test: config text")})),
             )
             .await;
-        assert_eq!(status, 403, "{reply}");
-        assert!(reply.contains("runtime approval grant"), "{reply}");
+        // Not refused for a missing grant (`manage::authorize`): the
+        // credential write is a high-risk plan that awaits its confirmation.
+        assert_eq!(status, 428, "{reply}");
+        assert!(reply.contains("confirm_high_risk"), "{reply}");
         assert!(!reply.contains(SENTINEL), "{reply}");
         assert_eq!(served.disk(), before, "a refused inline key wrote configuration");
     }
@@ -1243,8 +1239,10 @@ mod tests {
         );
     }
 
-    /// A CLI key rotation can be rolled back only through a High gate at the
-    /// Gateway; restoring its before-image is still a credential write.
+    /// A CLI key rotation can be rolled back only through a confirmed
+    /// high-risk plan at the Gateway; restoring its before-image is still a
+    /// credential write. The operator's write is not refused for a missing
+    /// runtime grant, so an unconfirmed apply or rollback answers `428`.
     #[tokio::test]
     async fn supervised_apply_and_rollback_cannot_restore_a_root_key() {
         const OLD_KEY: &str = "prx_old_gateway_key";
@@ -1295,8 +1293,8 @@ mod tests {
             ("/api/config/rollback", json!({"record_id": record, "confirm": true})),
         ] {
             let (status, reply) = served.call(Method::POST, path, Some(body)).await;
-            assert_eq!(status, 403, "{path}: {reply}");
-            assert!(reply.contains("runtime approval grant"), "{path}: {reply}");
+            assert_eq!(status, 428, "{path}: {reply}");
+            assert!(reply.contains("\"required\""), "{path}: {reply}");
             assert!(!reply.contains(OLD_KEY) && !reply.contains(NEW_KEY), "{path}: {reply}");
             assert_eq!(served.disk(), current, "{path}: refused request wrote configuration");
         }
@@ -1680,80 +1678,92 @@ mod tests {
 
     /// D-089 3: the Gateway gate level is derived from what the plan
     /// changes, so adding a failover provider meets the same Medium gate on
-    /// every endpoint: at `supervised` each answers 403 and writes nothing
-    /// (before: `POST /api/config`, the raw editor, `raw_file` apply and
-    /// rollback applied it at Low). A change outside the provider set stays
-    /// Low on the same endpoints.
+    /// every endpoint (before: `POST /api/config`, the raw editor, `raw_file`
+    /// apply and rollback applied it at Low). The operator the route
+    /// authenticated passes that gate at `supervised` (`manage::authorize`),
+    /// so every endpoint applies the same change with the same outcome.
     #[tokio::test]
     async fn the_same_change_meets_the_same_gate_on_every_endpoint() {
+        for endpoint in 0..5 {
+            let served = serve_config(|config| {
+                config.reliability.fallback_providers = vec!["openrouter".into()];
+                config.autonomy.level = crate::security::policy::AutonomyLevel::Supervised;
+            })
+            .await;
+            // The record a rollback would restore, made the way `prx` makes it:
+            // removing the failover provider.
+            let service = cli_service(&served);
+            let plan = service
+                .plan(
+                    &ManagedChange::RemoveProvider {
+                        provider: "openrouter".into(),
+                    },
+                    ConfigActor::Cli,
+                )
+                .await
+                .expect("test: plan");
+            let record = service
+                .apply(plan, ConfigActor::Cli, None)
+                .await
+                .expect("test: apply")
+                .record_id
+                .expect("test: record");
+            let before = served.disk();
+            assert!(
+                served.loaded().reliability.fallback_providers.is_empty(),
+                "test precondition: {before}"
+            );
+            let mut edited: toml::Value = toml::from_str(&before).expect("test: parse config");
+            edited
+                .as_table_mut()
+                .expect("test: config table")
+                .entry("reliability")
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+                .as_table_mut()
+                .expect("test: reliability table")
+                .insert(
+                    "fallback_providers".into(),
+                    toml::Value::Array(vec![toml::Value::String("openrouter".into())]),
+                );
+            let edited = toml::to_string(&edited).expect("test: config text");
+            let (_, reply) = served.call(Method::GET, "/api/defaults", None).await;
+            let revision = at(&json(&reply), "/revision")
+                .as_str()
+                .expect("test: revision")
+                .to_string();
+            let (method, path, body) = match endpoint {
+                0 => (Method::POST, "/api/providers", json!({"provider": "openrouter"})),
+                1 => (
+                    Method::POST,
+                    "/api/config",
+                    json!({"reliability": {"fallback_providers": ["openrouter"]}}),
+                ),
+                2 => (Method::PUT, "/api/config/files/config.toml", json!({"content": edited})),
+                3 => (
+                    Method::POST,
+                    "/api/config/apply",
+                    json!({"change": {"kind": "raw_file", "file": "config.toml", "content": edited}}),
+                ),
+                _ => (
+                    Method::POST,
+                    "/api/config/rollback",
+                    json!({"record_id": record, "confirm": true}),
+                ),
+            };
+            let (status, reply) = served.call_if_match(method.clone(), path, &revision, Some(body)).await;
+            assert_eq!(status, 200, "{method} {path}: {reply}");
+            assert!(!reply.contains("runtime approval grant"), "{method} {path}: {reply}");
+            assert_eq!(
+                served.loaded().reliability.fallback_providers,
+                vec!["openrouter".to_string()],
+                "{method} {path}: the change must be written"
+            );
+        }
+
         let served = serve_config(|config| {
-            config.reliability.fallback_providers = vec!["openrouter".into()];
             config.autonomy.level = crate::security::policy::AutonomyLevel::Supervised;
         })
         .await;
-        // The record a rollback would restore, made the way `prx` makes it
-        // (the CLI has no Gateway gate): removing the failover provider.
-        let service = cli_service(&served);
-        let plan = service
-            .plan(
-                &ManagedChange::RemoveProvider {
-                    provider: "openrouter".into(),
-                },
-                ConfigActor::Cli,
-            )
-            .await
-            .expect("test: plan");
-        let record = service
-            .apply(plan, ConfigActor::Cli, None)
-            .await
-            .expect("test: apply")
-            .record_id
-            .expect("test: record");
-        let before = served.disk();
-        assert!(
-            before.contains("fallback_providers = []"),
-            "test precondition: {before}"
-        );
-        let edited = before.replacen("fallback_providers = []", "fallback_providers = [\"openrouter\"]", 1);
-        let (_, reply) = served.call(Method::GET, "/api/defaults", None).await;
-        let revision = at(&json(&reply), "/revision")
-            .as_str()
-            .expect("test: revision")
-            .to_string();
-
-        for (method, path, body) in [
-            (
-                Method::POST,
-                "/api/providers".to_string(),
-                json!({"provider": "openrouter"}),
-            ),
-            (
-                Method::POST,
-                "/api/config".to_string(),
-                json!({"reliability": {"fallback_providers": ["openrouter"]}}),
-            ),
-            (
-                Method::PUT,
-                "/api/config/files/config.toml".to_string(),
-                json!({"content": edited}),
-            ),
-            (
-                Method::POST,
-                "/api/config/apply".to_string(),
-                json!({"change": {"kind": "raw_file", "file": "config.toml", "content": edited}}),
-            ),
-            (
-                Method::POST,
-                "/api/config/rollback".to_string(),
-                json!({"record_id": record, "confirm": true}),
-            ),
-        ] {
-            let (status, reply) = served.call_if_match(method.clone(), &path, &revision, Some(body)).await;
-            assert_eq!(status, 403, "{method} {path}: {reply}");
-            assert!(reply.contains("runtime approval grant"), "{method} {path}: {reply}");
-            assert_eq!(served.disk(), before, "{method} {path}: nothing may be written");
-        }
-
         let (status, reply) = served
             .call(Method::POST, "/api/config", Some(json!({"default_temperature": 0.5})))
             .await;

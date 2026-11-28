@@ -464,14 +464,16 @@ mod tests {
     }
 
     /// Supervised autonomy: a provider change (Medium) and a credential
-    /// write (High) need a runtime grant the Gateway never holds.
+    /// write (High) come from the operator the route authenticated, whose
+    /// request carries the grant an approval would mint (`manage::authorize`),
+    /// so neither is refused for a missing runtime grant.
     #[tokio::test]
-    async fn supervised_autonomy_refuses_provider_and_credential_writes() {
+    async fn supervised_autonomy_admits_the_operators_provider_and_credential_writes() {
         let served = serve_config(|config| config.autonomy.level = AutonomyLevel::Supervised).await;
         let (status, reply) = served
             .call(Method::POST, "/api/providers", Some(json!({"provider": "openrouter"})))
             .await;
-        assert_eq!(status, 403, "{reply}");
+        assert_eq!(status, 200, "{reply}");
         let (status, reply) = served
             .call(
                 Method::PUT,
@@ -479,18 +481,17 @@ mod tests {
                 Some(json!({"value": SENTINEL})),
             )
             .await;
-        assert_eq!(status, 403, "{reply}");
-        assert!(
-            reply.contains("runtime approval grant"),
-            "the refusal says why: {reply}"
-        );
+        assert_eq!(status, 204, "{reply}");
         assert!(!reply.contains(SENTINEL), "{reply}");
-        assert!(!served.dir.path().join("auth-profiles.json").exists());
+        assert!(served.dir.path().join("auth-profiles.json").exists());
         let (status, reply) = served
             .call(Method::DELETE, "/api/providers/openai/credential?name=spare", None)
             .await;
-        assert_eq!(status, 403, "{reply}");
-        assert!(reply.contains("runtime approval grant"), "{reply}");
+        assert_eq!(
+            status, 404,
+            "the removal reaches the store and finds no `spare`: {reply}"
+        );
+        assert!(!reply.contains("runtime approval grant"), "{reply}");
         // A route change is Low, as `POST /api/config` is.
         let (status, reply) = served
             .call(

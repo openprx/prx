@@ -3301,12 +3301,14 @@ Rules that hold on every endpoint:
   needs `"root_credential": "keep"` or `"clear"`; without one it answers
   `400`. Both choices are high-risk plans: `keep` hands the key to the new
   provider, and `clear` writes the credential.
-- **Supervised autonomy.** The resource gate needs a runtime approval grant
-  for a Medium or High operation. A Gateway request cannot carry one, so at
-  `supervised` these writes answer `403`, and the body's `reason` says so.
-  This includes a provider-set change sent through `POST /api/config`, the
-  raw editor or rollback. This is the same approval rule as every other
-  Gateway write. Use `full` autonomy or the `prx` commands.
+- **Supervised autonomy.** A management write (`/api/config`, the raw
+  editor, `/api/config/apply`, rollback, `/api/providers`, `/api/models`,
+  `/api/defaults` and the decision-engine routes) comes from the operator
+  the route authenticated, and that request carries the grant an approval
+  would mint, so at `supervised` a Medium or High write is not refused for
+  a missing runtime grant. A high-risk plan still answers `428` until it is
+  confirmed with the revision it names; `read_only` refuses every write
+  with `403`.
 
 ## Provider Tool Dialects
 

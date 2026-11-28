@@ -2261,8 +2261,12 @@ async fn put_secret_rotates_a_credential_without_a_separate_confirmation() {
 
 /// RED before PMM-H (D-099 7a): a credential slot was written at the Low
 /// gate, so `supervised` let the root key through this endpoint while it
-/// refused the same key as a credential reference (High). A secret write
-/// is High on every endpoint now: `403` at `supervised`, nothing written.
+/// held the same key as a credential reference to the High gate. The
+/// authenticated operator's write is not refused for a missing runtime grant
+/// (`manage::authorize`), so at `supervised` a secret written through
+/// `POST /api/config` or as a paired token answers the confirmation `428`
+/// and writes nothing, and the credential endpoint, whose request is the
+/// explicit write of that one slot, stores the key encrypted.
 #[tokio::test]
 async fn a_secret_write_takes_the_credential_gate_on_every_endpoint() {
     let _serial = fixture::LOG_CALLSITE_LOCK.lock().await;
@@ -2274,25 +2278,34 @@ async fn a_secret_write_takes_the_credential_gate_on_every_endpoint() {
     .await;
     let before_disk = disk(&state);
 
-    let (status, reply) = put_secret(&base, serde_json::json!({"slot": "api_key", "value": PLAIN})).await;
-    assert_eq!(status, 403, "unexpected response: {reply}");
-    assert!(reply.contains("runtime approval grant"), "{reply}");
+    let (status, reply) = post_config(&base, serde_json::json!({"api_key": PLAIN})).await;
+    assert_eq!(status, 428, "unexpected response: {reply}");
+    assert!(reply.contains("confirm_high_risk"), "{reply}");
     assert!(!reply.contains(PLAIN), "{reply}");
-    let (status, reply) = post_config_confirmed(&base, serde_json::json!({"api_key": PLAIN})).await;
-    assert_eq!(status, 403, "unexpected response: {reply}");
     let (status, reply) = put_secret(&base, serde_json::json!({"slot": "gateway.paired_tokens", "value": []})).await;
-    assert_eq!(status, 403, "unexpected response: {reply}");
-    assert!(reply.contains("runtime approval grant"), "{reply}");
-    let (status, reply) = post_config_confirmed(
+    assert_eq!(status, 428, "unexpected response: {reply}");
+    let (status, reply) = post_config(
             &base,
             serde_json::json!({"mcp": {"servers": {"local": {"command": "mcp-local", "env": {"LOG_LEVEL": "info", "GITHUB_PAT": PLAIN}}}}}),
         )
         .await;
-    assert_eq!(status, 403, "unexpected response: {reply}");
-    assert!(reply.contains("runtime approval grant"), "{reply}");
+    assert_eq!(status, 428, "unexpected response: {reply}");
     assert!(!reply.contains(PLAIN), "{reply}");
-    assert_eq!(disk(&state), before_disk);
+    assert_eq!(
+        disk(&state),
+        before_disk,
+        "an unconfirmed secret write wrote configuration"
+    );
     assert_eq!(state.config.desired().config.api_key, None);
+
+    let (status, reply) = put_secret(&base, serde_json::json!({"slot": "api_key", "value": PLAIN})).await;
+    assert_eq!(status, 200, "unexpected response: {reply}");
+    assert!(!reply.contains(PLAIN), "{reply}");
+    assert!(
+        !disk(&state).contains(PLAIN),
+        "the stored root key is encrypted at rest"
+    );
+    assert_eq!(state.config.desired().config.api_key.as_deref(), Some(PLAIN));
     server.abort();
 }
 
@@ -2851,7 +2864,8 @@ async fn a_stored_configuration_that_does_not_load_makes_every_change_high_risk(
 #[tokio::test]
 async fn raw_file_secret_clear_commits_only_with_permission_confirmation_and_current_revision() {
     let (_dir, state, base, server) = on_disk(|config| {
-        config.autonomy.level = AutonomyLevel::Full;
+        // The confirmation is demanded below Full only (010c1a8e3).
+        config.autonomy.level = AutonomyLevel::Supervised;
         config.web_search.brave_api_key = Some(PLAIN.into());
     })
     .await;
@@ -2902,7 +2916,8 @@ async fn raw_file_secret_clear_commits_only_with_permission_confirmation_and_cur
 #[tokio::test]
 async fn raw_file_secret_array_rotation_needs_confirmation_but_not_clear_permission() {
     let (dir, state, base, server) = on_disk(|config| {
-        config.autonomy.level = AutonomyLevel::Full;
+        // The confirmation is demanded below Full only (010c1a8e3).
+        config.autonomy.level = AutonomyLevel::Supervised;
         config.gateway.paired_tokens = vec!["prx-token-a".into(), "prx-token-b".into()];
     })
     .await;
@@ -2973,6 +2988,9 @@ async fn containment_widenings_need_confirmation() {
         config.browser.allowed_domains = vec!["example.com".into()];
         config.runtime.docker.allowed_workspace_roots = vec!["/srv/a".into()];
         config.runtime.docker.mount_workspace = false;
+        // Channel sessions hide nothing by default (b605d2f45): start from
+        // the recommended exclusions so their removal is a widening.
+        config.tool_tiering = crate::config::ToolTieringConfig::with_recommended_channel_exclusions();
         config.tool_tiering.always_exclude = vec!["shell".into()];
         config.tool_tiering.always_include = vec!["shell".into()];
     })

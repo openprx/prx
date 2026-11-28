@@ -58,16 +58,37 @@ pub(super) fn authorize_resource_mutation(
     operation_name: &str,
     risk: ResourceRiskLevel,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    authorize_resource_mutation_with_grant(state, operation_name, risk, None)
+}
+
+/// [`authorize_resource_mutation`] with the grant the caller's request
+/// carries (`manage::authorize`: the authenticated operator's own write).
+pub(super) fn authorize_resource_mutation_with_grant(
+    state: &AppState,
+    operation_name: &str,
+    risk: ResourceRiskLevel,
+    grant: Option<&crate::security::policy::ApprovalGrant>,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     // Authorization reads the sole active ConfigGeneration, so config reloads
     // take effect consistently at every API authorization point.
     let config = state.config.load_full();
-    authorize_resource_mutation_for_config(&config, operation_name, risk)
+    authorize_resource_mutation_for_config_with_grant(&config, operation_name, risk, grant)
 }
 
+#[cfg(test)]
 pub(super) fn authorize_resource_mutation_for_config(
     config: &Config,
     operation_name: &str,
     risk: ResourceRiskLevel,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    authorize_resource_mutation_for_config_with_grant(config, operation_name, risk, None)
+}
+
+fn authorize_resource_mutation_for_config_with_grant(
+    config: &Config,
+    operation_name: &str,
+    risk: ResourceRiskLevel,
+    grant: Option<&crate::security::policy::ApprovalGrant>,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     // D2 / FIX-P1-31: build via the shared `build_security_policy` helper so this
     // gateway authz site cannot drift from (or forget) the audit-config wiring — the
@@ -76,7 +97,7 @@ pub(super) fn authorize_resource_mutation_for_config(
     // it stays on the same audit-wiring baseline as bootstrap (BUG-D1-01 class).
     let policy = crate::runtime::bootstrap::build_security_policy(config);
     crate::security::SideEffectGate::new(&policy)
-        .authorize_resource_operation("gateway_api", operation_name, risk, None)
+        .authorize_resource_operation("gateway_api", operation_name, risk, grant)
         .map(|_| ())
         .map_err(|error| (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": error}))))
 }
