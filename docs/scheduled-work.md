@@ -251,12 +251,15 @@ drains at most 100 pending outbox rows.
 
 Calendar, timezone, and delayed schedules stay on `prx cron`. Xin owns
 autonomous interval work and durable ordered workflows. `prx cron add`,
-`add-at`, `add-every`, and `once` create shell jobs. Agent jobs are created
-through the cron tool with `job_type` `agent`, or `payload.kind` `agentTurn`
-or `systemEvent`.
+`add-at`, `add-every`, and `once` create shell jobs. `prx cron add --agent`
+creates an agent job whose prompt is the positional text, with the same
+defaults the cron tool uses (isolated session, default model, no delivery).
+Other agent jobs are created through the cron tool with `job_type` `agent`, or
+`payload.kind` `agentTurn` or `systemEvent`.
 
 ```bash
 prx cron add '0 9 * * *' 'echo good-morning'
+prx cron add '*/5 * * * *' 'say hi' --agent
 prx cron add-at 2026-11-11T09:00:00Z 'echo once'
 prx cron add-every 60000 'echo interval'
 prx cron once 30m 'echo later'
