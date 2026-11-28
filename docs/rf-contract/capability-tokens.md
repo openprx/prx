@@ -1035,7 +1035,10 @@ has an effect there; both only remove prompts where an operator configured a
 lower level.
 
 **Decision scope.** The decision body for an rf-keyed root session is
-`{"decision":"approved"|"denied","scope"?:"once"|"session"}`:
+`{"decision":"approved"|"denied","scope"?:"once"|"session"}`. The `scope`
+rules and the `400` answers below apply to rf-rooted approvals. An approval
+of a message-woken turn that carries no rf root (a plain-call approval)
+ignores `scope`: it is decided once, as before.
 
 - `"scope":"once"`, or no `scope`, approves this call only. The next call of
   the same tool asks again (the behaviour above).
@@ -1050,9 +1053,13 @@ lower level.
   `400 field_invalid`; nothing is decided.
 - `"scope":"session"` on an approval whose `approval.pending` carried
   `session_allowable:false` is `400 field_invalid`; nothing is decided.
+- A denial does not revoke an allowance the session already holds: later
+  calls of that tool are still approved by it.
 
 Success is `200 {approval_id,run_id,decision,scope?,auto?}`. `scope` is present
-on an approved decision a client gave; `auto:"session"` is present when an
+on every approved decision a client gave: a body without `scope`, including the
+old `{"decision":"approved"}`, answers with `"scope":"once"`, and the
+`approval.decided` event carries the same. `auto:"session"` is present when an
 allowance decided the call. The same decision sent again with another scope is
 still the same decision: `200` with the scope of the first answer. The other
 codes are those of the route above.
@@ -1069,9 +1076,13 @@ client hides "allow for this session" for it.
 working:
 
 - `approval.pending{...,session_allowable,auto?}`. `session_allowable` is a
-  boolean, always present (`false` on approvals recorded before this field).
-  `auto:"session"` marks a call an allowance approved: the client must not
-  prompt, and the matching `approval.decided` follows at once.
+  boolean, always present; pending rows recorded before this field carry
+  `session_allowable:false`. `auto:"session"` marks a call an allowance
+  approved: the client must not prompt, and the matching `approval.decided`
+  follows at once. A pending event without `auto` can still be decided by an
+  allowance (a `"scope":"session"` answer to another approval of the same tool
+  releases it), so a client must accept `approval.decided` for a prompt it is
+  showing and close that prompt.
 - `approval.decided{...,scope?,auto?}`. `scope` (`"once"` or `"session"`)
   appears on an approved decision a client gave, `auto:"session"` on a
   decision an allowance gave; both are absent on denied, expired and
@@ -1084,11 +1095,13 @@ whichever of an answer, an allowance, expiry or cancellation comes first.
 
 **Per-tool presets.** `agent.tool_approvals` (Main) and
 `agents.<name>.tool_approvals` map a tool name to `"ask"` (the default for
-every tool not listed) or `"allow"`. Where the level would ask, an `allow`
-tool runs without a prompt and no approval is recorded, as if the operator had
-approved it for good; its risk checks accept the call as approved. A named
-agent's map replaces Main's for that agent (no merge). A key that names no tool
-has no effect. `skills_manage` stays `ask` whatever the map says, because its
+every tool not listed) or `"allow"`. A preset acts where a Supervised call
+would ask; the call then runs as an approved call, without a prompt and with no
+approval recorded. It acts nowhere else: routes and checks that never prompt
+answer as before. Keys are a tool's public name, the name
+`approval.pending.tool` shows, skill tools included. A named agent's map
+replaces Main's for that agent (no merge). A key that names no tool has no
+effect. `skills_manage` stays `ask` whatever the map says, because its
 target-bound lifecycle actions need their own decision. Scope rules and
 `read_only` refusals are not approvals and are not affected.
 
