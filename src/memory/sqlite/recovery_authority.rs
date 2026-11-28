@@ -314,6 +314,9 @@ pub(super) struct MainBinding {
     pub(super) verified: Vec<RecoveryChain>,
     /// Event ids bound by a receipt that did not verify; they must stay unstamped.
     pub(super) blocked: Vec<String>,
+    /// The ids of `blocked` whose receipt failed because its recovery key or the
+    /// recovery authority could not be loaded (not because it did not verify).
+    pub(super) key_unusable: Vec<String>,
 }
 
 /// Historical keys are load-only: this never creates a key directory or a key.
@@ -396,6 +399,9 @@ pub(super) fn verify_main_binding(conn: &Connection, events: &[String]) -> anyho
             Ok(()) => out.verified.push(chain),
             Err((reason, error)) => {
                 tracing::warn!(reason = %crate::agent::diagnostics::text_class(reason), run_id = %crate::agent::diagnostics::text_class(&chain.run_id), error = %crate::agent::diagnostics::error_class(&error), "recovery receipt left on its unmigrated events");
+                if reason == "recovery_key_unusable" {
+                    out.key_unusable.extend(input.iter().chain(terminal.iter()).cloned());
+                }
                 out.blocked.extend(input.into_iter().chain(terminal));
             }
         }

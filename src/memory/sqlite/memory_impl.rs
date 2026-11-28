@@ -112,6 +112,15 @@ impl Memory for SqliteMemory {
         Some(std::sync::Arc::new(self.clone()))
     }
 
+    /// Built on this handle's pool with the erasure origin removed, so a store
+    /// obtained from an origin view writes with no origin.
+    fn sealed_row_store(&self) -> Option<std::sync::Arc<dyn crate::memory::sealed_rows::SealedRowStore>> {
+        Some(std::sync::Arc::new(super::sealed_reseal::SqliteSealedRows::new(
+            &self.pool,
+            self.db_path.clone(),
+        )))
+    }
+
     fn agent_registry(&self) -> Option<&dyn crate::memory::agent_registry::AgentRegistry> {
         Some(self)
     }

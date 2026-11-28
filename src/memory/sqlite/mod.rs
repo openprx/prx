@@ -36,6 +36,7 @@ mod rf_delete;
 mod rf_forget;
 mod tool_document;
 mod rf_messages;
+mod sealed_reseal;
 mod session_event_ids;
 mod session_event_type;
 mod sync_journal;

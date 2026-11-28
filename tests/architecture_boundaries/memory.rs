@@ -199,6 +199,8 @@ const SQLITE_SEPARATE_MODULES: &[&str] = &[
     "rf_messages.rs",
     // Derived-copy sweep of listing tool results; SQL on transactions the backend passes in, opens nothing.
     "derived_sweep.rs",
+    // One-time reseal store of sealed message rows; SQL on an origin-free view of the backend's pool, opens nothing.
+    "sealed_reseal.rs",
     "sync_journal.rs",
     "sync_projection.rs",
     "sync_snapshot.rs",
