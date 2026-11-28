@@ -25,9 +25,22 @@
         config.default_model = Some("deepseek/deepseek-v3.2".into());
         items.clear();
         check_model_selection(&config, &mut items);
-        assert!(items.iter().any(|item| {
-            item.severity == Severity::Warn && item.message.contains(r#"[cost.prices."deepseek/deepseek-v3.2"]"#)
-        }));
+        // Without a cost limit an unpriced model runs untracked (36e1c8f71):
+        // the doctor names the missing price as an Ok line, not a refusal.
+        assert!(
+            items.iter().any(|item| {
+                item.severity == Severity::Ok
+                    && item.message.contains("cost of this model is not tracked")
+                    && item.message.contains(r#"[cost.prices."deepseek/deepseek-v3.2"]"#)
+            }),
+            "the unpriced default must be named with the price key to add"
+        );
+        assert!(
+            items
+                .iter()
+                .all(|item| !item.message.contains("G6 budget admission refuses")),
+            "no ceiling is configured, so nothing refuses the unpriced model"
+        );
     }
 
     #[test]

@@ -1655,6 +1655,10 @@ paired_tokens = ["sentinel-paired"]
 [mcp.servers.local]
 command = "mcp-local"
 env = { MCP_TOKEN = "sentinel-mcp-env" }
+headers = { X-Api-Key = "sentinel-mcp-header" }
+
+[skills]
+github_token = "sentinel-skills-github"
 
 [channels_config.telegram]
 bot_token = "sentinel-telegram"

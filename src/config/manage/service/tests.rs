@@ -851,7 +851,9 @@ async fn selecting_a_subscription_default_does_not_require_a_nominal_price() {
 #[tokio::test]
 async fn selecting_unpriced_default_warns_without_changing_admission() {
     let dir = tempfile::tempdir().unwrap();
-    let config = loaded(dir.path(), |_| {}).await;
+    // Only a configured spend ceiling makes an unpriced model a refusal
+    // (36e1c8f71); without one the selection plans with no pricing warning.
+    let config = loaded(dir.path(), |config| config.cost.daily_limit_usd = Some(10.0)).await;
     let service = service_for(config);
     let unpriced = service
         .plan(

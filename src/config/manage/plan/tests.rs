@@ -1872,7 +1872,9 @@ fn direction_aware_settings_are_high_only_when_they_widen() {
         ),
         (
             "an excluded tool re-admitted through always_include (R-SECRETSj P27b)",
-            |_| {},
+            // Channel sessions hide nothing by default (b605d2f45); the case
+            // starts from the recommended exclusions, which name proxy_config.
+            |c| c.tool_tiering = crate::config::ToolTieringConfig::with_recommended_channel_exclusions(),
             |c| c.tool_tiering.always_include.push("proxy_config".into()),
             Some("tool_tiering"),
         ),

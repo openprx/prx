@@ -781,11 +781,25 @@ fn cost_tracker_initialization() {
 #[test]
 fn budget_check_is_always_enforced() {
     let tmp = TempDir::new().unwrap();
-    let config = CostConfig::default();
+    // No ceiling is set by default (6ce30e7db); a configured one is enforced
+    // whatever `enabled` says.
+    let config = CostConfig {
+        daily_limit_usd: Some(10.0),
+        ..CostConfig::default()
+    };
 
     let tracker = CostTracker::new(config, tmp.path()).unwrap();
     let check = tracker.check_budget(1000.0).unwrap();
-    assert!(matches!(check, BudgetCheck::Exceeded { .. }));
+    assert!(
+        matches!(check, BudgetCheck::Exceeded { .. }),
+        "a configured daily ceiling must refuse an estimate above it: {check:?}"
+    );
+    let unlimited_dir = TempDir::new().unwrap();
+    let unlimited = CostTracker::new(CostConfig::default(), unlimited_dir.path()).unwrap();
+    assert!(
+        matches!(unlimited.check_budget(1000.0).unwrap(), BudgetCheck::Allowed),
+        "without a configured ceiling nothing is refused"
+    );
 }
 
 #[test]

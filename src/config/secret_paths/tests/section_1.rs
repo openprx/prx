@@ -1093,11 +1093,13 @@ bot_token = "***"
     const SCHEMA_SOURCES: &[(&str, &str)] = &[
         ("config/schema.rs", include_str!("../../schema.rs")),
         ("config/schema/agent.rs", include_str!("../../schema/agent.rs")),
+        ("config/schema/agent_roster.rs", include_str!("../../schema/agent_roster.rs")),
         ("config/schema/atomic.rs", include_str!("../../schema/atomic.rs")),
         ("config/schema/autonomy.rs", include_str!("../../schema/autonomy.rs")),
         ("config/schema/channels.rs", include_str!("../../schema/channels.rs")),
         ("config/schema/chat.rs", include_str!("../../schema/chat.rs")),
         ("config/schema/codex_effort.rs", include_str!("../../schema/codex_effort.rs")),
+        ("config/schema/compaction_mode.rs", include_str!("../../schema/compaction_mode.rs")),
         ("config/schema/cost.rs", include_str!("../../schema/cost.rs")),
         ("config/schema/credentials.rs", include_str!("../../schema/credentials.rs")),
         (

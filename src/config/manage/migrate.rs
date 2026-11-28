@@ -500,6 +500,8 @@ mod tests {
             api_key: Some(ROOT_KEY.into()),
             ..Config::default()
         };
+        // The confirmation is demanded below Full only (010c1a8e3).
+        config.autonomy.level = crate::security::AutonomyLevel::Supervised;
         config.model_routes.push(ModelRouteConfig {
             settings: Default::default(),
             hint: "fast".into(),
