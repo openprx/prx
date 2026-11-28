@@ -143,7 +143,7 @@ pub(super) async fn logged_turns_matching_cache(
             return None;
         }
     };
-    if !loaded.from_log() {
+    if !loaded.is_from_log() {
         return None;
     }
     // The comparison runs on the raw log rows (a handoff row is not one of

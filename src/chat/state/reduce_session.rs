@@ -360,8 +360,7 @@ impl ChatState {
         replay: Option<std::sync::Arc<crate::context::transcript::TurnReplay>>,
     ) -> Vec<Effect> {
         let user_text = crate::agent::turn_contracts::neutralize_reserved_markers(user_text);
-        let mut sent_attached = false;
-        if let Some(sent) = sent
+        let sent_attached = if let Some(sent) = sent
             && let Some(turn) = self.session.turns.iter_mut().rev().find(|turn| {
                 turn.role == "user"
                     && turn.content == user_text
@@ -369,13 +368,13 @@ impl ChatState {
                         .tool_evidence
                         .as_ref()
                         .is_none_or(|evidence| evidence.sent.is_none())
-            })
-        {
+            }) {
             turn.tool_evidence.get_or_insert_with(Default::default).sent = Some(sent);
-            sent_attached = true;
-        }
-        let mut replay_attached = false;
-        if let Some(replay) = replay
+            true
+        } else {
+            false
+        };
+        let replay_attached = if let Some(replay) = replay
             && let Some(turn) = self
                 .session
                 .turns
@@ -385,8 +384,10 @@ impl ChatState {
                 .filter(|turn| Some(turn.content.as_str()) == reply)
         {
             turn.tool_evidence.get_or_insert_with(Default::default).replay = Some(replay);
-            replay_attached = true;
-        }
+            true
+        } else {
+            false
+        };
         if sent_attached {
             vec![Effect::SaveSession(self.session_commit())]
         } else if replay_attached {

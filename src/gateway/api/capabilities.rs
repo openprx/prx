@@ -452,9 +452,7 @@ async fn published_tools(
         crate::runtime::turn_cleanup::CleanupScope::new(Some(&runtime.publication_slot().cleanup), cancellation)
             .map_err(|_| CatalogError::Draining)?;
     let service = cleanup
-        .run(Box::pin(async {
-            Ok::<_, anyhow::Error>(runtime.publish(state).await?)
-        }))
+        .run(Box::pin(async { runtime.publish(state).await }))
         .await
         .map_err(|_| CatalogError::Surface)?;
     let hidden =

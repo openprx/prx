@@ -24,8 +24,10 @@ pub(super) fn settle_unrequested_exit(
         return outcome;
     };
     let (usage, unfinished_segments) = match outcome {
-        Ok(ProcessWorkerOutcome::OrdinaryInterrupted { usage, .. })
-        | Ok(ProcessWorkerOutcome::OperatorInterrupted { usage, .. }) => (usage.records, usage.unfinished_segments),
+        Ok(
+            ProcessWorkerOutcome::OrdinaryInterrupted { usage, .. }
+            | ProcessWorkerOutcome::OperatorInterrupted { usage, .. },
+        ) => (usage.records, usage.unfinished_segments),
         other => return other,
     };
     #[cfg(unix)]

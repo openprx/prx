@@ -128,9 +128,11 @@ struct NativeToolSpec<'a> {
 /// `Image` blocks carry no marker field and are left unmarked.
 fn mark_last_block(message: &mut NativeMessage) {
     match message.content.last_mut() {
-        Some(NativeContentOut::Text { cache_control, .. })
-        | Some(NativeContentOut::ToolUse { cache_control, .. })
-        | Some(NativeContentOut::ToolResult { cache_control, .. }) => {
+        Some(
+            NativeContentOut::Text { cache_control, .. }
+            | NativeContentOut::ToolUse { cache_control, .. }
+            | NativeContentOut::ToolResult { cache_control, .. },
+        ) => {
             *cache_control = Some(CacheControl::ephemeral());
         }
         Some(NativeContentOut::Image { .. }) | None => {}

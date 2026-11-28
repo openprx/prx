@@ -409,8 +409,7 @@ fn create_index(pool: &MemoryPool) -> anyhow::Result<IndexState> {
     let guard = pool.write();
     let tx = begin_immediate(&guard)?;
     let state = index_state(&tx)?;
-    let mut repairing = false;
-    if state != IndexState::Missing {
+    let repairing = if state != IndexState::Missing {
         if table_exists(&tx, PURGE_TABLE)? && trigger_set_matches(&tx, state)? {
             tx.commit()?;
             return Ok(state);
@@ -424,8 +423,10 @@ fn create_index(pool: &MemoryPool) -> anyhow::Result<IndexState> {
             found,
             "transcript index triggers are not the expected set; rebuilding the index"
         );
-        repairing = true;
-    }
+        true
+    } else {
+        false
+    };
     tx.execute_batch(CLEAR_SQL)?;
     // The queue refers to the index being dropped, if any.
     tx.execute_batch(PURGE_TABLE_SQL)?;

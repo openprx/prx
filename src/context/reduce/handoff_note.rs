@@ -256,7 +256,7 @@ fn is_valid_handoff_summary(status: Option<HandoffSummaryStatus>, summary: Optio
                     .any(|marker| text.contains(*marker))
         }
         (Some(HandoffSummaryStatus::Written | HandoffSummaryStatus::Carried), None) => false,
-        (Some(_), None) | (None, None) => true,
+        (Some(_) | None, None) => true,
         (_, Some(_)) => false,
     }
 }

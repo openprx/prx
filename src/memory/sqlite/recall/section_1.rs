@@ -267,9 +267,19 @@ impl SqliteMemory {
     ) -> anyhow::Result<()> {
         validate_memory_write_target(key, session_id)?;
         let context = super::terminal_epoch::snapshot_context(&self.db_path, key, session_id)?;
-        let linked = context.as_ref().and_then(|context| context.session_key.as_deref()).or(session_id);
-        self.write_checked(key, content, MemoryCategory::Conversation, linked, context.as_ref(), metadata)
-            .await
+        let linked = context
+            .as_ref()
+            .and_then(|context| context.session_key.as_deref())
+            .or(session_id);
+        self.write_checked(
+            key,
+            content,
+            MemoryCategory::Conversation,
+            linked,
+            context.as_ref(),
+            metadata,
+        )
+        .await
     }
 
     /// The write after the target and safety checks passed.
@@ -435,8 +445,8 @@ impl SqliteMemory {
                             &content,
                             classified.sensitivity.as_str(),
                             cat,
-                            owner_id.clone(),
-                            insert_workspace.clone()
+                            owner_id,
+                            insert_workspace
                         ],
                     )?);
                     let changed = tx.execute(
@@ -1094,5 +1104,4 @@ impl SqliteMemory {
         scored.truncate(limit);
         Ok(scored)
     }
-
 }

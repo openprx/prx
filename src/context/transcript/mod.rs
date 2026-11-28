@@ -54,7 +54,7 @@ impl SessionTurns {
     }
 
     /// Whether the turns were read from the log, so their ids are `message_events` ids.
-    pub(crate) const fn from_log(&self) -> bool {
+    pub(crate) const fn is_from_log(&self) -> bool {
         self.from_log
     }
 }

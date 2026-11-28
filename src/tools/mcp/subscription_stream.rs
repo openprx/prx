@@ -232,7 +232,7 @@ async fn reconnect(hub: &Hub, key: &(String, String)) -> Result<Subscription, Op
 
 /// `base` with +/-20% random jitter, so reconnects of many streams do not align.
 fn jittered(base: Duration) -> Duration {
-    let factor = 0.8 + 0.4 * rand::random::<f64>();
+    let factor = 0.4_f64.mul_add(rand::random::<f64>(), 0.8);
     Duration::try_from_secs_f64(base.as_secs_f64() * factor).unwrap_or(base)
 }
 

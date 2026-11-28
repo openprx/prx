@@ -41,7 +41,7 @@ pub(super) struct ToolCalls {
 /// streaming ingress without a registry, the terminal `stay_silent` decision
 /// and the admission of discovered tools. Returns the outcome when the turn
 /// ends here.
-pub(super) async fn screen_calls(
+pub(super) fn screen_calls(
     turn: &TurnInputs<'_>,
     round: &mut PreparedRound,
     tool_calls: &mut [ParsedToolCall],

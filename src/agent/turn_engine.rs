@@ -856,7 +856,7 @@ async fn run_turn_unguarded(
             }
         }
 
-        if let Some(outcome) = Box::pin(tool_round::screen_calls(&turn, &mut round, &mut tool_calls)).await? {
+        if let Some(outcome) = tool_round::screen_calls(&turn, &mut round, &mut tool_calls)? {
             return Ok((outcome, state.returned_trace(context)));
         }
         // Print any text the LLM produced alongside tool calls (unless silent)

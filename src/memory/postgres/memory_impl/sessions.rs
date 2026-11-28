@@ -6,7 +6,6 @@ use chrono::Utc;
 
 impl PostgresMemory {
     #[allow(clippy::too_many_arguments)]
-
     pub(super) async fn create_conversation_session_impl(&self, session_key: &str, owner_id: &str) -> Result<()> {
         anyhow::ensure!(
             !session_key.is_empty() && !owner_id.is_empty(),

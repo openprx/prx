@@ -35,8 +35,10 @@ pub(super) fn settle_requested_stop(
         return outcome;
     };
     let (usage, unfinished_segments) = match outcome {
-        Ok(ProcessWorkerOutcome::OrdinaryInterrupted { usage, .. })
-        | Ok(ProcessWorkerOutcome::OperatorInterrupted { usage, .. }) => (usage.records, usage.unfinished_segments),
+        Ok(
+            ProcessWorkerOutcome::OrdinaryInterrupted { usage, .. }
+            | ProcessWorkerOutcome::OperatorInterrupted { usage, .. },
+        ) => (usage.records, usage.unfinished_segments),
         Ok(ProcessWorkerOutcome::ExitedWithoutResult(_)) => (Vec::new(), 0),
         other => return other,
     };

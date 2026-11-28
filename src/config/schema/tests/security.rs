@@ -8,7 +8,7 @@ async fn autonomy_config_default() {
     let a = AutonomyConfig::default();
     assert_eq!(a.level, AutonomyLevel::Full);
     assert!(!a.workspace_only);
-    assert!(a.forbidden_paths.is_empty());
+    assert_eq!(a.forbidden_paths, Vec::<String>::new());
     assert_eq!(a.max_cost_per_day_cents, None);
 }
 

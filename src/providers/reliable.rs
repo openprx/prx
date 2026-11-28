@@ -958,7 +958,7 @@ impl Provider for ReliableProvider {
                     }
                 }
 
-                log_budget_exhausted(provider_name, *current_model, exhausted);
+                log_budget_exhausted(provider_name, current_model, exhausted);
                 tracing::warn!(
                     provider = %redact_provider_text(provider_name),
                     model = *current_model,
@@ -1133,7 +1133,7 @@ impl Provider for ReliableProvider {
                     }
                 }
 
-                log_budget_exhausted(provider_name, *current_model, exhausted);
+                log_budget_exhausted(provider_name, current_model, exhausted);
                 tracing::warn!(
                     provider = %redact_provider_text(provider_name),
                     model = *current_model,
@@ -1374,7 +1374,7 @@ impl Provider for ReliableProvider {
                     }
                 }
 
-                log_budget_exhausted(provider_name, *current_model, exhausted);
+                log_budget_exhausted(provider_name, current_model, exhausted);
                 tracing::warn!(
                     provider = %redact_provider_text(provider_name),
                     model = *current_model,
@@ -1590,7 +1590,7 @@ impl Provider for ReliableProvider {
                     }
                 }
 
-                log_budget_exhausted(provider_name, *current_model, exhausted);
+                log_budget_exhausted(provider_name, current_model, exhausted);
                 tracing::warn!(
                     provider = %redact_provider_text(provider_name),
                     model = *current_model,

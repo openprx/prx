@@ -237,7 +237,7 @@ pub(crate) fn open_turn(run_id: Option<&str>) {
 
 /// Record the attachment of this task's live user message, which opens its run.
 pub(crate) fn note_live_attachment(note: LiveAttachment) {
-    open_turn(note.run_id.clone().as_deref());
+    open_turn(note.run_id.as_deref());
     NOTES.lock().of(TaskKey::current()).live = Some(note);
 }
 

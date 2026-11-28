@@ -230,6 +230,7 @@ impl std::fmt::Debug for ManagedPlan {
             .field("plan", &self.plan)
             .field("revision", &self.revision)
             .field("warnings", &self.warnings)
+            .field("agent_subtree", &self.agent_subtree)
             .finish()
     }
 }

@@ -435,7 +435,7 @@ fn should_cache_conversation_boundary() {
 
 #[test]
 fn apply_cache_to_last_message_text() {
-    let mut messages = vec![NativeMessage {
+    let mut messages = [NativeMessage {
         role: "user".to_string(),
         content: vec![NativeContentOut::Text {
             text: "Hello".to_string(),
@@ -455,7 +455,7 @@ fn apply_cache_to_last_message_text() {
 
 #[test]
 fn apply_cache_to_last_message_tool_result() {
-    let mut messages = vec![NativeMessage {
+    let mut messages = [NativeMessage {
         role: "user".to_string(),
         content: vec![NativeContentOut::ToolResult {
             tool_use_id: "tool_123".to_string(),

@@ -308,6 +308,10 @@ impl PairValueScan {
             self.end = offset.map_or(text.len(), |offset| body + offset);
             self.shape = None;
             #[cfg(test)]
+            #[expect(
+                clippy::used_underscore_binding,
+                reason = "the read count only feeds the test-only redaction work counter, so it is unused in non-test builds"
+            )]
             record_redaction_work(_read.max(self.end - body + usize::from(offset.is_some())));
         }
         if quote.is_some() && self.end == text.len() {

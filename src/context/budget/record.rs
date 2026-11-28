@@ -122,7 +122,7 @@ impl RequestBudget {
     /// The `budget` object of the compiled-request record. `heuristic_total_tokens`
     /// is the estimate used when no anchor is in force.
     pub(crate) fn to_json(
-        &self,
+        self,
         config: &crate::config::AgentCompactionConfig,
         heuristic_total_tokens: Option<usize>,
     ) -> serde_json::Value {
@@ -130,7 +130,7 @@ impl RequestBudget {
             config,
             self.anchored_tokens().or(heuristic_total_tokens).unwrap_or_default(),
         );
-        budget_json(self, window)
+        budget_json(&self, window)
     }
 }
 

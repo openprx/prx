@@ -388,9 +388,9 @@ impl ChatState {
             self.control.generating = false;
         }
         if !final_text.is_empty() {
-            self.ui.conversation_lines.push(ConversationLine::Assistant {
-                content: final_text.clone(),
-            });
+            self.ui
+                .conversation_lines
+                .push(ConversationLine::Assistant { content: final_text });
         }
         if !reasoning.trim().is_empty() {
             let char_count = reasoning.chars().count();
