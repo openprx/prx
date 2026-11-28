@@ -73,16 +73,27 @@ static KEYED_PAIR: LazyLock<Option<Regex>> =
 
 /// The credential after an `Authorization:` / `Proxy-Authorization:` scheme
 /// word, whatever the scheme: capture 1, up to the end of the header value.
-/// One opening quote before the credential is skipped, so capture 1 is the
-/// quoted credential alone and its quotes stay visible.
 static AUTHORIZATION_HEADER: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(?:proxy-)?authorization["']?\s*[:=]\s*["']?[A-Za-z][A-Za-z0-9_-]*[ \t]+["']?([^\r\n"']+)"#).ok()
+    Regex::new(r#"(?i)(?:proxy-)?authorization["']?\s*[:=]\s*["']?[A-Za-z][A-Za-z0-9_-]*[ \t]+([^\r\n"']+)"#).ok()
 });
 
-/// The token after a bare `Bearer`, at any length: capture 1, after one
-/// optional opening quote (`bearer "abc"` masks `abc`).
+/// The token after a bare `Bearer`, at any length: capture 1.
 static BARE_BEARER: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r#"(?i)(?:^|[^a-z0-9])bearer\s+["']?([^\s"',;]+)"#).ok());
+    LazyLock::new(|| Regex::new(r#"(?i)(?:^|[^a-z0-9])bearer\s+([^\s"',;]+)"#).ok());
+
+/// [`AUTHORIZATION_HEADER`] and [`BARE_BEARER`] with the credential after a
+/// plain opening quote (`Bearer 'abc'`): capture 1 is the quoted credential
+/// alone, so its quotes stay visible (`Bearer '[REDACTED]'`). An extra pass,
+/// so every span of the unquoted patterns is kept as it is.
+static QUOTED_CREDENTIALS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        r#"(?i)(?:proxy-)?authorization["']?\s*[:=]\s*["']?[A-Za-z][A-Za-z0-9_-]*[ \t]+["']([^\r\n"']+)"#,
+        r#"(?i)(?:^|[^a-z0-9])bearer\s+["']([^\s"',;]+)"#,
+    ]
+    .iter()
+    .filter_map(|pattern| Regex::new(pattern).ok())
+    .collect()
+});
 
 /// [`AUTHORIZATION_HEADER`] and [`BARE_BEARER`] after a backslash-escaped
 /// opening quote (`Bearer \"abc\"`, a header inside a serialized string):
@@ -355,7 +366,7 @@ pub fn find_secrets(text: &str) -> Vec<Range<usize>> {
     keyed_pair_spans(text, &url_parts, &mut spans);
     escaped_pair_spans(text, &mut spans);
     let mut escaped_starts = Vec::new();
-    for pattern in ESCAPED_QUOTE_CREDENTIALS.iter() {
+    for pattern in QUOTED_CREDENTIALS.iter().chain(ESCAPED_QUOTE_CREDENTIALS.iter()) {
         #[cfg(test)]
         record_redaction_work(text.len());
         for credential in pattern.captures_iter(text).filter_map(|captures| captures.get(1)) {
@@ -378,7 +389,8 @@ pub fn find_secrets(text: &str) -> Vec<Range<usize>> {
             let trimmed = credential.as_str().trim_end();
             let end = credential.start() + trimmed.len();
             // Only the backslashes escaping an opening quote whose credential
-            // the escaped pass masked stay visible; every other span is kept.
+            // the quoted or escaped pass masked stay visible; every other span
+            // is kept.
             let quote_escape = !trimmed.is_empty()
                 && trimmed.bytes().all(|byte| byte == b'\\')
                 && text
