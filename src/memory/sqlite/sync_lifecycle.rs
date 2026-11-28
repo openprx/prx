@@ -126,16 +126,52 @@ pub(super) fn terminal_upsert_exists(conn: &Connection, owner: &str, run: &str) 
     )?)
 }
 
+/// The first `task.spawned` memory event of an owner's run, in any workspace.
+/// The header names no workspace, so `w` lists every workspace of the table
+/// (one `idx_memory_events_workspace_id` seek each) and the lookup is a
+/// `(workspace_id, run_id)` search per workspace instead of a table scan; the
+/// rows are the same as without a workspace term. The mode is read from the
+/// chosen row only, as the former scan in row order did. The unary `+` keeps
+/// the owner and type indexes from being chosen.
+const CHILD_START_MEMORY: &str = "WITH RECURSIVE w(ws) AS (
+         SELECT MIN(workspace_id) FROM memory_events
+         UNION ALL
+         SELECT (SELECT MIN(workspace_id) FROM memory_events WHERE workspace_id > w.ws) FROM w WHERE w.ws IS NOT NULL)
+     SELECT created_at, json_extract(payload_json, '$.mode') FROM memory_events
+     WHERE id = (SELECT id FROM memory_events
+         WHERE workspace_id IN (SELECT ws FROM w) AND +owner_id = ?1 AND run_id = ?2
+           AND +event_type = 'task.spawned'
+         ORDER BY id LIMIT 1)";
+
+/// The first message event of an owner's run, in any workspace; the same
+/// shape as [`CHILD_START_MEMORY`] over `idx_message_events_workspace_id` and
+/// `idx_message_events_retention_run`.
+const CHILD_START_MESSAGE: &str = "WITH RECURSIVE w(ws) AS (
+         SELECT MIN(workspace_id) FROM message_events
+         UNION ALL
+         SELECT (SELECT MIN(workspace_id) FROM message_events WHERE workspace_id > w.ws) FROM w WHERE w.ws IS NOT NULL)
+     SELECT created_at, json_extract(raw_payload_json, '$.mode') FROM message_events
+     WHERE id = (SELECT id FROM message_events
+         WHERE workspace_id IN (SELECT ws FROM w) AND +owner_id = ?1 AND run_id = ?2
+         ORDER BY id LIMIT 1)";
+
 pub(super) fn child_payload(conn: &Connection, h: &Header) -> anyhow::Result<Value> {
     let deleted:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM rf_message_attempts a WHERE a.owner_id=?1 AND a.run_id=?2 AND (a.deleted_at IS NOT NULL OR a.reply_deleted_at IS NOT NULL OR EXISTS(SELECT 1 FROM agent_erase_fences f WHERE f.scope_id=a.ma_scope_id)))",params![h.owner,h.root_run_id.as_ref().or(h.run_id.as_ref())],|r|r.get(0))?;
     if deleted {
         return Ok(json!({"deleted":true,"session_key":h.session}));
     }
-    let start:Option<(String,Option<String>)>=conn.query_row("SELECT created_at,json_extract(payload_json,'$.mode') FROM memory_events WHERE owner_id=?1 AND run_id=?2 AND event_type='task.spawned' ORDER BY id LIMIT 1",params![h.owner,h.run_id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+    let start: Option<(String, Option<String>)> = conn
+        .query_row(CHILD_START_MEMORY, params![h.owner, h.run_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
     let start = if start.is_some() {
         start
     } else {
-        conn.query_row("SELECT created_at,json_extract(raw_payload_json,'$.mode') FROM message_events WHERE owner_id=?1 AND run_id=?2 ORDER BY id LIMIT 1",params![h.owner,h.run_id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?
+        conn.query_row(CHILD_START_MESSAGE, params![h.owner, h.run_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?
     };
     let (started, mode) = start.unwrap_or_else(|| (h.timestamp.clone(), None));
     // The child session's own record states its mode; a header whose run is a
