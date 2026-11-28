@@ -69,19 +69,42 @@ pub(crate) fn check(current: Option<&Config>, candidate: &Config) -> Result<(), 
     let known = current.map(refusals).unwrap_or_default();
     let added = refusals(candidate)
         .into_iter()
-        .filter(|refusal| !known.contains(refusal))
+        .filter(|found| !known.iter().any(|old| old.same_subject(found)))
         .collect::<Vec<_>>();
     let Some(first) = added.first() else {
         return Ok(());
     };
     Err(RosterRefusal {
-        code: first.code,
+        code: first.refusal.code,
         message: added
             .iter()
-            .map(|refusal| refusal.message.as_str())
+            .map(|found| found.refusal.message.as_str())
             .collect::<Vec<_>>()
             .join("; "),
     })
+}
+
+/// A refusal and what it is about: the config path of the agent (`agents.<name>`
+/// or `agent`) and the offending key under it. Two findings are the same
+/// refusal when their code, path and key match, whatever the message says.
+struct Finding {
+    refusal: RosterRefusal,
+    path: String,
+    key: &'static str,
+}
+
+impl Finding {
+    fn new(refusal: Option<RosterRefusal>, path: &str, key: &'static str) -> Option<Self> {
+        refusal.map(|refusal| Self {
+            refusal,
+            path: path.to_owned(),
+            key,
+        })
+    }
+
+    fn same_subject(&self, other: &Self) -> bool {
+        self.refusal.code == other.refusal.code && self.path == other.path && self.key == other.key
+    }
 }
 
 /// The configured agents that name `name` as their `parent`, sorted: the
@@ -99,27 +122,39 @@ pub(crate) fn sub_agents_of(config: &Config, name: &str) -> Vec<String> {
 
 /// Every roster rule `config` breaks, in a stable order: named agents by
 /// name, then Main.
-fn refusals(config: &Config) -> Vec<RosterRefusal> {
+fn refusals(config: &Config) -> Vec<Finding> {
     let mut agents = config.agents.iter().collect::<Vec<_>>();
     agents.sort_by(|left, right| left.0.cmp(right.0));
     let mut found = Vec::new();
     for (name, agent) in &agents {
         let path = format!("agents.{name}");
         if let Some(parent) = agent.parent.as_deref() {
-            found.extend(parent_refusal(config, name, parent, &path));
+            found.extend(Finding::new(
+                parent_refusal(config, name, parent, &path),
+                &path,
+                "parent",
+            ));
         }
         if let Some(skills) = agent.skills.as_deref() {
-            found.extend(skills_refusal(skills, &path));
+            found.extend(Finding::new(skills_refusal(skills, &path), &path, "skills"));
         }
         if let Some(profile) = agent.profile.as_ref() {
             found.extend(profile_refusals(profile, &path));
         }
-        found.extend(tools_refusal(&agent.tool_approvals, &path));
+        found.extend(Finding::new(
+            tools_refusal(&agent.tool_approvals, &path),
+            &path,
+            "tool_approvals",
+        ));
     }
     if let Some(profile) = config.agent.profile.as_ref() {
         found.extend(profile_refusals(profile, "agent"));
     }
-    found.extend(tools_refusal(&config.agent.tool_approvals, "agent"));
+    found.extend(Finding::new(
+        tools_refusal(&config.agent.tool_approvals, "agent"),
+        "agent",
+        "tool_approvals",
+    ));
     found
 }
 
@@ -203,35 +238,48 @@ fn tools_refusal(approvals: &ToolApprovals, path: &str) -> Option<RosterRefusal>
 /// The profile bounds: `display_name` at most 128 bytes without control
 /// characters, `avatar` at most 2048 bytes without control characters and
 /// nothing credential-shaped, `description` at most 512 bytes.
-fn profile_refusals(profile: &AgentProfile, path: &str) -> Vec<RosterRefusal> {
+fn profile_refusals(profile: &AgentProfile, path: &str) -> Vec<Finding> {
     let mut found = Vec::new();
-    let mut refuse = |message: String| found.push(refusal(RosterCode::FieldInvalid, message));
+    let mut refuse = |key: &'static str, message: String| {
+        found.push(Finding {
+            refusal: refusal(RosterCode::FieldInvalid, message),
+            path: path.to_owned(),
+            key,
+        });
+    };
     if profile
         .display_name
         .as_deref()
         .is_some_and(|text| text.len() > PROFILE_DISPLAY_NAME_MAX_BYTES || text.chars().any(char::is_control))
     {
-        refuse(format!(
-            "{path}.profile.display_name must be at most {PROFILE_DISPLAY_NAME_MAX_BYTES} bytes without control \
+        refuse(
+            "profile.display_name",
+            format!(
+                "{path}.profile.display_name must be at most {PROFILE_DISPLAY_NAME_MAX_BYTES} bytes without control \
              characters"
-        ));
+            ),
+        );
     }
     if profile.avatar.as_deref().is_some_and(|text| {
         text.len() > PROFILE_AVATAR_MAX_BYTES || text.chars().any(char::is_control) || credential_shaped(text)
     }) {
-        refuse(format!(
-            "{path}.profile.avatar must be at most {PROFILE_AVATAR_MAX_BYTES} bytes without control characters, \
+        refuse(
+            "profile.avatar",
+            format!(
+                "{path}.profile.avatar must be at most {PROFILE_AVATAR_MAX_BYTES} bytes without control characters, \
              and must not carry a credential"
-        ));
+            ),
+        );
     }
     if profile
         .description
         .as_deref()
         .is_some_and(|text| text.len() > PROFILE_DESCRIPTION_MAX_BYTES)
     {
-        refuse(format!(
-            "{path}.profile.description must be at most {PROFILE_DESCRIPTION_MAX_BYTES} bytes"
-        ));
+        refuse(
+            "profile.description",
+            format!("{path}.profile.description must be at most {PROFILE_DESCRIPTION_MAX_BYTES} bytes"),
+        );
     }
     found
 }
