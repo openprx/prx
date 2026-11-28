@@ -313,6 +313,29 @@ impl EncryptedScope {
         };
         Ok((self.stored_key(key), sealed, session, metadata))
     }
+
+    /// The row a Console projection of `event` forwards to the inner store:
+    /// the durable sealed row, after checking that this scope opens it and
+    /// that it reveals to exactly `event`. The inner projection compares the
+    /// event it gets with the stored row, so a fresh seal of the plaintext
+    /// would never match it.
+    async fn durable_console_event(
+        &self,
+        event: &crate::memory::MessageEvent,
+    ) -> anyhow::Result<crate::memory::MessageEvent> {
+        let owner = event.owner_id.as_deref().context("console projection has no owner")?;
+        let durable = self
+            .inner
+            .find_owned_message_event(&event.workspace_id, owner, &event.event_id)
+            .await?
+            .context("console projection has no durable event")?;
+        anyhow::ensure!(
+            self.owns_event(&durable)
+                && serde_json::to_value(self.reveal(durable.clone()))? == serde_json::to_value(event)?,
+            "console projection differs from its durable event"
+        );
+        Ok(durable)
+    }
 }
 
 #[async_trait]
@@ -638,15 +661,8 @@ impl Memory for EncryptedScope {
         event: &crate::memory::MessageEvent,
         deadline: std::time::Instant,
     ) -> anyhow::Result<()> {
-        let mut event = event.clone();
-        let key = record_id_of(event.idempotency_key.as_deref(), &event.event_id);
-        let key = key.as_str();
-        let keyed = event.idempotency_key.is_some();
-        event.content = self.seal(SealKind::message(keyed, EventPart::Content), key, &event.content)?;
-        if let Some(payload) = event.raw_payload_json.take() {
-            event.raw_payload_json = Some(self.seal_payload(&event.source, keyed, key, &payload)?);
-        }
-        self.inner.project_console_message_until(&event, deadline).await
+        let durable = self.durable_console_event(event).await?;
+        self.inner.project_console_message_until(&durable, deadline).await
     }
 
     async fn list_message_events_since(
@@ -1024,16 +1040,8 @@ impl Memory for EncryptedScope {
     }
 
     async fn project_console_message(&self, event: &crate::memory::MessageEvent) -> anyhow::Result<()> {
-        let mut sealed = event.clone();
-        let key = record_id_of(sealed.idempotency_key.as_deref(), &sealed.event_id);
-        let key = key.as_str();
-        let keyed = sealed.idempotency_key.is_some();
-        sealed.content = self.seal(SealKind::message(keyed, EventPart::Content), key, &sealed.content)?;
-        if let Some(payload) = &sealed.raw_payload_json {
-            let kind = SealKind::message(keyed, EventPart::Payload);
-            sealed.raw_payload_json = Some(self.seal(kind, &format!("{key}:payload"), payload)?);
-        }
-        self.inner.project_console_message(&sealed).await
+        let durable = self.durable_console_event(event).await?;
+        self.inner.project_console_message(&durable).await
     }
 
     async fn acquire_ingress_lifetime(
