@@ -28,8 +28,7 @@ impl EncryptedScope {
             crypto: Arc::clone(&self.crypto),
             account_id: self.account_id.clone(),
             scope: self.scope.clone(),
-            reseal: self.reseal.clone(),
-            reseal_shared: self.reseal_shared,
+            reseal: Arc::clone(&self.reseal),
         }
     }
 

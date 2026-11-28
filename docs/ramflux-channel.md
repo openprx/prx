@@ -224,7 +224,8 @@ same conversation.
 Message rows written before format 2 (format 1, including keyless rows sealed
 under the constant id `event`) are rewritten once by a background pass, about a
 minute after the conversation is first used by this version. The pass works in
-short write transactions, keeps progress in `sealed_reseal_cursor`, and re-signs
+short write transactions, keeps progress in `sealed_reseal_cursor` (keyed by a
+MAC under the account key, so a pass under another key keeps its own), and re-signs
 every recovery receipt that binds a rewritten row in the same transaction.
 Messages stay readable throughout. When the pass of a conversation has finished,
 its message rows are read in format 2 only. It stops and is retried later when

@@ -24,9 +24,9 @@ use super::EncryptedScope;
 use super::seal_format::{EventPart, KeyLocked, PartFormat, SealKind, record_id_of};
 use crate::memory::sealed_rows::{ResealState, ResealStop, ResealedParts, SealedRow, SealedRowStore};
 use crate::memory::traits::Memory;
-use crate::security::ramflux_aead::{CryptoError, id_hash};
-use std::sync::Arc;
+use crate::security::ramflux_aead::{AccountCrypto, CryptoError};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Wait before the first pass of a scope in a process.
@@ -50,28 +50,59 @@ const RETRY_AFTER: Duration = Duration::from_secs(60);
 /// started before the last commit can still open format 1.
 const DONE_GRACE: Duration = Duration::from_secs(5);
 
-/// The cursor and state key of one scope: the hex SHA-256 of the JSON pair
-/// `(account_id, scope)`.
-fn scope_tag(account_id: &str, scope: &str) -> Option<String> {
-    // Serialising two strings cannot fail; a scope without a tag has no pass
-    // and keeps reading format 1.
-    serde_json::to_string(&(account_id, scope))
-        .ok()
-        .map(|pair| id_hash(&pair))
+/// The cursor and state key of one scope: a MAC under the account key of
+/// the JSON pair `(account_id, scope)`, so a pass that ran under another key
+/// of the account has a cursor and a state of its own. `None` while the
+/// account key is locked: no pass can run then, and format 1 stays readable.
+/// The tag is stable for one key across lock, unlock and processes.
+fn scope_tag(crypto: &AccountCrypto, account_id: &str, scope: &str) -> Option<String> {
+    // Serialising two strings cannot fail.
+    let pair = serde_json::to_string(&(account_id, scope)).ok()?;
+    crypto.mac(account_id, "reseal-scope", pair.as_bytes()).ok()
 }
 
-/// The reseal state of the scope on `inner`'s database (`None` when the
-/// backend has no reseal store), and whether it is the state the store shares
-/// for every handle on that database file. A store that cannot match handles
-/// (an in-memory database) hands out a new state on every call; such a state
-/// is not shared, and every view keeps resolving its own, as before.
-pub(super) fn state_of(inner: &dyn Memory, account_id: &str, scope: &str) -> (Option<Arc<ResealState>>, bool) {
-    let (Some(store), Some(tag)) = (inner.sealed_row_store(), scope_tag(account_id, scope)) else {
-        return (None, false);
-    };
-    let state = store.reseal_state(&tag);
-    let shared = Arc::ptr_eq(&state, &store.reseal_state(&tag));
-    (Some(state), shared)
+/// A resolved reseal state of a scope: its tag, the state, and whether the
+/// state is the one the store shares for every handle on the database file.
+struct Resolved {
+    tag: String,
+    state: Arc<ResealState>,
+    shared: bool,
+}
+
+/// The reseal state of a view, resolved on the first kick with the account
+/// key unlocked. Held for the view's lifetime: the store keeps only a weak
+/// reference to the state. Empty until then; `Some(None)` when the backend
+/// has no reseal store.
+#[derive(Default)]
+pub(super) struct ResealSlot(OnceLock<Option<Resolved>>);
+
+impl ResealSlot {
+    /// The resolved state, if any.
+    pub(super) fn state(&self) -> Option<&Arc<ResealState>> {
+        self.0.get().and_then(Option::as_ref).map(|resolved| &resolved.state)
+    }
+
+    /// Resolve the state of the scope on `inner`'s database once. Nothing is
+    /// kept while the account key is locked, so a later call tries again. A
+    /// store that cannot match handles (an in-memory database) hands out a
+    /// new state on every call; such a state is not shared.
+    fn resolve(&self, inner: &dyn Memory, crypto: &AccountCrypto, account_id: &str, scope: &str) -> Option<&Resolved> {
+        if let Some(resolved) = self.0.get() {
+            return resolved.as_ref();
+        }
+        let resolved = match inner.sealed_row_store() {
+            None => None,
+            Some(store) => {
+                let tag = scope_tag(crypto, account_id, scope)?;
+                let state = store.reseal_state(&tag);
+                let shared = Arc::ptr_eq(&state, &store.reseal_state(&tag));
+                Some(Resolved { tag, state, shared })
+            }
+        };
+        // A concurrent first kick may have set it; that value is kept.
+        drop(self.0.set(resolved));
+        self.0.get().and_then(Option::as_ref)
+    }
 }
 
 /// Why a pass ended Pending.
@@ -291,13 +322,14 @@ const fn seal_stop(error: &CryptoError) -> ResealStop {
 impl EncryptedScope {
     /// A view of this scope on `inner`, a derived handle (erasure origin,
     /// write provenance) on the same database. It holds this view's reseal
-    /// state when that state is shared, so the state is resolved once per
-    /// base view; otherwise it resolves its own, as a new view does.
+    /// slot when the state in it is shared, or not resolved yet (the key was
+    /// locked), so the state is resolved once per base view; otherwise it
+    /// resolves its own, as a new view does.
     pub(super) fn derived(&self, inner: Arc<dyn Memory>) -> Self {
-        let (reseal, reseal_shared) = if self.reseal_shared {
-            (self.reseal.clone(), true)
-        } else {
-            state_of(inner.as_ref(), &self.account_id, &self.scope)
+        let reseal = match self.reseal.0.get() {
+            None => Arc::clone(&self.reseal),
+            Some(Some(resolved)) if resolved.shared => Arc::clone(&self.reseal),
+            Some(_) => Arc::new(ResealSlot::default()),
         };
         Self {
             inner,
@@ -305,18 +337,21 @@ impl EncryptedScope {
             account_id: self.account_id.clone(),
             scope: self.scope.clone(),
             reseal,
-            reseal_shared,
         }
     }
 
     /// Start this scope's pass unless it is done, running, or ended Pending
-    /// less than [`RETRY_AFTER`] ago. Needs a Tokio runtime and a backend with
-    /// a reseal store; without either nothing starts and format 1 stays
-    /// readable.
+    /// less than [`RETRY_AFTER`] ago. Needs an unlocked account key (for the
+    /// scope's tag), a Tokio runtime and a backend with a reseal store;
+    /// without any of them nothing starts and format 1 stays readable.
     pub(super) fn kick(&self) {
-        let Some(state) = self.reseal.as_ref() else {
+        let Some(resolved) = self
+            .reseal
+            .resolve(self.inner.as_ref(), &self.crypto, &self.account_id, &self.scope)
+        else {
             return;
         };
+        let state = &resolved.state;
         // A running pass is checked here only to skip the store lookup; the
         // compare-exchange below decides.
         if state.done.load(Ordering::Acquire)
@@ -328,9 +363,10 @@ impl EncryptedScope {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let (Some(store), Some(tag)) = (self.inner.sealed_row_store(), scope_tag(&self.account_id, &self.scope)) else {
+        let Some(store) = self.inner.sealed_row_store() else {
             return;
         };
+        let tag = resolved.tag.clone();
         if state
             .running
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)

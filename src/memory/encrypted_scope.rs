@@ -42,13 +42,9 @@ pub struct EncryptedScope {
     crypto: Arc<AccountCrypto>,
     account_id: String,
     scope: String,
-    /// The shared state of this scope's reseal pass on the inner database
-    /// (`None` when the backend has no reseal store). Held for the view's
-    /// lifetime: the store keeps only a weak reference.
-    reseal: Option<Arc<crate::memory::sealed_rows::ResealState>>,
-    /// Whether `reseal` is the state the store shares for this database file
-    /// and scope, which derived views then reuse (see `reseal::state_of`).
-    reseal_shared: bool,
+    /// The state of this scope's reseal pass on the inner database, resolved
+    /// on the first kick with the account key unlocked (see `reseal::ResealSlot`).
+    reseal: Arc<reseal::ResealSlot>,
 }
 
 impl EncryptedScope {
@@ -59,16 +55,12 @@ impl EncryptedScope {
         account_id: impl Into<String>,
         scope: impl Into<String>,
     ) -> Self {
-        let account_id = account_id.into();
-        let scope = scope.into();
-        let (reseal, reseal_shared) = reseal::state_of(inner.as_ref(), &account_id, &scope);
         Self {
             inner,
             crypto,
-            account_id,
-            scope,
-            reseal,
-            reseal_shared,
+            account_id: account_id.into(),
+            scope: scope.into(),
+            reseal: Arc::default(),
         }
     }
 
@@ -1269,8 +1261,7 @@ impl Memory for EncryptedScope {
             crypto: Arc::clone(&self.crypto),
             account_id: self.account_id.clone(),
             scope: self.scope.clone(),
-            reseal: self.reseal.clone(),
-            reseal_shared: self.reseal_shared,
+            reseal: Arc::clone(&self.reseal),
         };
         let outcome = crate::memory::sqlite::map_after_prefix(
             move |hook| {

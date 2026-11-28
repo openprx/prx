@@ -154,7 +154,7 @@ impl EncryptedScope {
     /// whose backend has no reseal store never finishes one.
     pub(super) fn reseal_done(&self) -> bool {
         self.reseal
-            .as_ref()
+            .state()
             .is_some_and(|state| state.done.load(Ordering::Acquire))
     }
 
