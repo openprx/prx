@@ -31,6 +31,9 @@ const WARM_RETRY_FIRST: Duration = Duration::from_secs(30);
 /// The longest wait between two warm-up attempts in this process.
 const WARM_RETRY_MAX: Duration = Duration::from_secs(600);
 
+/// Failed warm-up attempts that log at warn level; later ones log at debug.
+const WARM_WARN_ATTEMPTS: u32 = 3;
+
 /// Search the owner's earlier sessions with the current agent.
 pub struct TranscriptSearchTool {
     memory: Arc<dyn Memory>,
@@ -57,15 +60,28 @@ pub(crate) fn warm_index_in_background(memory: Arc<dyn Memory>) {
     }
     handle.spawn(async move {
         let mut wait = WARM_RETRY_FIRST;
+        let mut attempts: u32 = 0;
         loop {
             let Err(error) = memory.warm_transcript_index().await else {
                 return;
             };
-            tracing::warn!(
-                error = %error_class(&error),
-                retry_in_secs = wait.as_secs(),
-                "transcript index warm-up failed; searches match without the index until a retry completes it"
-            );
+            attempts = attempts.saturating_add(1);
+            // The first failures are loud; a long outage then retries quietly at debug level.
+            if attempts <= WARM_WARN_ATTEMPTS {
+                tracing::warn!(
+                    error = %error_class(&error),
+                    attempts,
+                    retry_in_secs = wait.as_secs(),
+                    "transcript index warm-up failed; searches match without the index until a retry completes it"
+                );
+            } else {
+                tracing::debug!(
+                    error = %error_class(&error),
+                    attempts,
+                    retry_in_secs = wait.as_secs(),
+                    "transcript index warm-up failed again"
+                );
+            }
             tokio::time::sleep(wait).await;
             wait = (wait * 2).min(WARM_RETRY_MAX);
         }
