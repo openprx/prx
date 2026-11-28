@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod ingress_evidence;
 mod reseal;
 mod seal_format;
 mod tool_copies;
@@ -1144,7 +1145,7 @@ impl Memory for EncryptedScope {
         &self,
         mut commit: crate::memory::ingress_recovery::IngressRecoveryCommit,
     ) -> anyhow::Result<crate::memory::MessageEvent> {
-        self.seal_event_content(&mut commit.evidence)?;
+        self.seal_ingress_evidence(&mut commit.evidence).await?;
         let event = self.inner.commit_ingress_recovery(commit).await?;
         Ok(self.reveal(event))
     }
@@ -1153,7 +1154,7 @@ impl Memory for EncryptedScope {
         &self,
         mut commit: crate::memory::ingress_recovery::IngressRecoveryCommit,
     ) -> anyhow::Result<crate::memory::MessageEvent> {
-        self.seal_event_content(&mut commit.evidence)?;
+        self.seal_ingress_evidence(&mut commit.evidence).await?;
         let event = self.inner.commit_orphaned_ingress_recovery(commit).await?;
         Ok(self.reveal(event))
     }
