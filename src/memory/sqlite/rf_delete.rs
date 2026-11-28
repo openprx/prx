@@ -737,32 +737,63 @@ fn select_family(tx: &Connection, target: &Target<'_>, side: Side, attempt: &Att
     };
     // The usage row holds accounting only (tokens, model, cost) and stays; a
     // delete's own record and rows already tombstoned are never rewritten.
+    // One `UNION` branch per way a row joins the family, each with the same
+    // owner filter, so every branch is an index search (event id, run, cause,
+    // `idx_message_events_user_event`, correlation) instead of one `OR` over
+    // every row of the owner. The unary `+` keeps the owner index and, in the
+    // cause and correlation branches, the type index from being chosen (each
+    // walks every row of the owner or of the types); it changes no match. The
+    // `user_event_id` expression and its type list are the exact text of that index.
     let sql = match side {
         Side::Message => {
             "SELECT id, event_id, role, content, run_id, session_key, ma_scope_id,
                     event_type = 'schedule.result.recorded' FROM message_events
-             WHERE workspace_id = ?1 AND owner_id = ?2
-               AND (event_id = ?3 OR (?4 IS NOT NULL AND run_id = ?4)
-                    OR run_id IN (SELECT value FROM json_each(?5))
-                    OR (event_type IN ('message.attachment.recorded', 'tool.call.recorded',
+             WHERE id IN (
+                 SELECT id FROM message_events
+                  WHERE workspace_id = ?1 AND +owner_id = ?2 AND event_id = ?3
+                    AND event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted')
+                 UNION SELECT id FROM message_events
+                  WHERE workspace_id = ?1 AND +owner_id = ?2 AND run_id = ?4
+                    AND event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted')
+                 UNION SELECT id FROM message_events
+                  WHERE workspace_id = ?1 AND +owner_id = ?2 AND run_id IN (SELECT value FROM json_each(?5))
+                    AND event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted')
+                 UNION SELECT id FROM message_events
+                  WHERE workspace_id = ?1 AND +owner_id = ?2 AND causation_event_id = ?3
+                    AND +event_type IN ('message.attachment.recorded', 'tool.call.recorded',
+                                        'tool.result.recorded', 'turn.decision.claimed')
+                    AND event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted')
+                 UNION SELECT id FROM message_events
+                  WHERE workspace_id = ?1 AND +owner_id = ?2
+                    AND (CASE WHEN json_valid(raw_payload_json)
+                         THEN json_extract(raw_payload_json, '$.user_event_id') END) = ?3
+                    AND event_type IN ('message.attachment.recorded', 'tool.call.recorded',
                                        'tool.result.recorded', 'turn.decision.claimed')
-                        AND (causation_event_id = ?3
-                             OR (json_valid(raw_payload_json)
-                                 AND json_extract(raw_payload_json, '$.user_event_id') = ?3)))
-                    OR (event_type = 'schedule.result.recorded' AND correlation_id = ?3))
-               AND event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted')
+                    AND event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted')
+                 UNION SELECT id FROM message_events
+                  WHERE workspace_id = ?1 AND +owner_id = ?2
+                    AND +event_type = 'schedule.result.recorded' AND correlation_id = ?3
+                    AND event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted'))
              ORDER BY id"
         }
         Side::Reply => {
             "SELECT id, event_id, role, content, run_id, session_key, ma_scope_id,
                     event_type = 'schedule.result.recorded' FROM message_events
-             WHERE workspace_id = ?1 AND owner_id = ?2 AND event_id <> ?3
-               AND (run_id IN (SELECT value FROM json_each(?5))
-                    OR ((run_id = ?4
-                         OR (event_type IN ('tool.call.recorded', 'tool.result.recorded', 'turn.decision.claimed')
-                             AND causation_event_id = ?3))
-                        AND event_type NOT LIKE 'turn.ingress.%'))
-               AND event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted')
+             WHERE id IN (
+                 SELECT id FROM message_events
+                  WHERE workspace_id = ?1 AND +owner_id = ?2 AND event_id <> ?3
+                    AND run_id IN (SELECT value FROM json_each(?5))
+                    AND event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted')
+                 UNION SELECT id FROM message_events
+                  WHERE workspace_id = ?1 AND +owner_id = ?2 AND event_id <> ?3
+                    AND run_id = ?4 AND event_type NOT LIKE 'turn.ingress.%'
+                    AND event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted')
+                 UNION SELECT id FROM message_events
+                  WHERE workspace_id = ?1 AND +owner_id = ?2 AND event_id <> ?3
+                    AND causation_event_id = ?3
+                    AND +event_type IN ('tool.call.recorded', 'tool.result.recorded', 'turn.decision.claimed')
+                    AND event_type NOT LIKE 'turn.ingress.%'
+                    AND event_type NOT IN ('turn.deleted', 'usage.settled', 'message.deleted'))
              ORDER BY id"
         }
     };
