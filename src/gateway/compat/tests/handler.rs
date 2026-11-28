@@ -359,10 +359,11 @@ impl crate::tools::Tool for MutableMcpCompatTool {
 }
 
 /// The real asynchronous handler captures a capability binding before it
-/// submits the detached job. A schema change after the 202 response must be
-/// rejected by the execution service before the backend is polled.
+/// submits the detached job. A schema change after the 202 response no
+/// longer stales the call (8dc72480c): it runs against the live tool, which
+/// validates its own arguments.
 #[tokio::test]
-async fn mcp_tool_call_rejects_schema_drift_after_async_admission() {
+async fn mcp_tool_call_runs_against_the_live_schema_after_async_admission() {
     use crate::config::PreparedConfigGeneration as _;
 
     let workspace = TempDir::new().expect("test: temp workspace");
@@ -431,18 +432,17 @@ async fn mcp_tool_call_rejects_schema_drift_after_async_admission() {
     let result = snapshot.result.expect("test: settled job carries a response");
     assert_eq!(
         result.pointer("/is_error"),
-        Some(&Value::Bool(true)),
+        Some(&Value::Bool(false)),
         "result: {result}"
     );
     assert!(
-        body_str(&result, "/content/0/text")
-            .contains("capability scope, generation, schema or backend binding is stale"),
+        body_str(&result, "/content/0/text").contains("mutable-fixture-ran"),
         "result: {result}"
     );
     assert_eq!(
         tool.calls.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "stale capability must be rejected before backend execution"
+        1,
+        "the live tool must run exactly once after a schema change"
     );
 }
 

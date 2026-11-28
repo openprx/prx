@@ -337,7 +337,22 @@ fn source<'a>(report: &'a Report, input: &str) -> &'a MessageEvent {
                     .is_some_and(|raw| raw.contains("prx_ingress_capsule"))
         })
         .collect();
-    assert_eq!(sources.len(), 1);
+    assert_eq!(
+        sources.len(),
+        1,
+        "exactly one stored ingress source: {:?}",
+        report
+            .events
+            .iter()
+            .filter(|row| row.role == "user")
+            .map(|row| (
+                row.content.chars().take(80).collect::<String>(),
+                row.raw_payload_json
+                    .as_deref()
+                    .map(|raw| raw.chars().take(160).collect::<String>())
+            ))
+            .collect::<Vec<_>>()
+    );
     sources.into_iter().next().unwrap()
 }
 

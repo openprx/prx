@@ -85,6 +85,8 @@ async fn controlled_gateway_annotate_records_exactly_one_adoption() -> Result<()
             controlled.runtime.kind = "native".into();
             controlled.tunnel.provider = "none".into();
             controlled.plugins.enabled = false;
+            // Workspace hooks run by default (d5386a4d2); a controlled launch refuses them.
+            controlled.security.workspace_hooks = crate::config::WorkspaceHooks::Off;
             let gateway = ReviewedGateway::over(&controlled);
             let tool = gateway.tool(&controlled, Arc::clone(&service));
             let args = gateway.granted_args("lifecycle_experiment_annotate", serde_json::to_value(&request)?);

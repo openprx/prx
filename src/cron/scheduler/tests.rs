@@ -255,6 +255,26 @@ async fn a_cron_job_id_can_never_shadow_a_numeric_work_address() {
     );
 }
 
+/// `job` with the id of a stored agent job: a run reads its creator from the
+/// store once the job card has opened it (`scheduled_card::for_cron_job`
+/// lists the job's runs), as every scheduled run's job is stored. Only the
+/// row's existence matters; the run itself uses `job`.
+fn stored_agent_job(config: &Config, mut job: CronJob) -> CronJob {
+    let stored = crate::cron::add_agent_job(
+        config,
+        None,
+        job.schedule.clone(),
+        job.prompt.as_deref().unwrap_or("stored test job"),
+        job.session_target.clone(),
+        None,
+        None,
+        false,
+    )
+    .expect("test: store the agent job");
+    job.id = stored.id;
+    job
+}
+
 fn test_job(command: &str) -> CronJob {
     CronJob {
         id: "test-job".into(),
@@ -669,6 +689,7 @@ async fn cron_default_short_instruction_reaches_provider() {
     let mut job = test_job("");
     job.job_type = JobType::Agent;
     job.prompt = Some("Say hello".to_string());
+    let job = stored_agent_job(&config, job);
     let security = SecurityPolicy::from_config(&config.autonomy, &config.workspace_dir);
 
     let (success, output) = run_agent_job(&config, &security, &job, None).await;
@@ -740,6 +761,7 @@ async fn run_agent_job_refuses_a_decision_only_model_before_transport() {
     job.job_type = JobType::Agent;
     job.prompt = Some("Say hello".into());
     job.model = Some("jev-decision-test".into());
+    let job = stored_agent_job(&config, job);
     let security = SecurityPolicy::from_config(&config.autonomy, &config.workspace_dir);
     let tree = |root: &std::path::Path| {
         let mut files = std::collections::BTreeMap::new();
@@ -778,6 +800,7 @@ async fn cron_agent_entry_refuses_a_cross_dialect_fallback_before_transport() {
     let mut job = test_job("");
     job.job_type = JobType::Agent;
     job.prompt = Some("Say hello".into());
+    let job = stored_agent_job(&config, job);
     let security = SecurityPolicy::from_config(&config.autonomy, &config.workspace_dir);
 
     let (success, output) = run_agent_job(&config, &security, &job, None).await;
@@ -820,6 +843,7 @@ async fn run_agent_job_resolves_a_hint_model_through_its_route() {
     job.job_type = JobType::Agent;
     job.prompt = Some("Say hello".into());
     job.model = Some("hint:fast".into());
+    let job = stored_agent_job(&config, job);
     let security = SecurityPolicy::from_config(&config.autonomy, &config.workspace_dir);
 
     let (_success, output) = run_agent_job(&config, &security, &job, None).await;

@@ -90,9 +90,11 @@ async fn a_webhook_token_is_not_given_another_tokens_history_by_naming_its_reply
     );
 }
 
-/// D-026 (R-MCPBfg N-2): a webhook has no approval adapter, so its
-/// approval-required `memory_store` call is withheld before execution. The
-/// proposed content must also remain absent from shared prompt material.
+/// D-026 (R-MCPBfg N-2): a webhook caller's `memory_store` must never reach
+/// shared prompt material. At Full (the default) nothing is withheld for a
+/// permission reason, so the webhook's store runs (owner rule, PRX
+/// unrestricted); what it stored stays out of every other surface's system
+/// prompt, the shared `MEMORY.md` mirror and the identity prompt.
 ///
 /// MUTATION GUARD: mirror every successful store again and this goes red.
 #[tokio::test]
@@ -101,23 +103,20 @@ async fn a_webhook_memory_store_never_reaches_another_surfaces_system_prompt() {
     let provider = Arc::new(WebhookToolScriptProvider::default());
     let state = two_token_webhook_state_with(workspace.path(), provider.clone());
 
-    let withheld = webhook_as(
+    let stored = webhook_as(
         &state,
         "token-alpha-0001",
         "Use memory_store for SHARED-PROMPT-STORE",
         "client-a",
     )
     .await;
-    // The turn now reaches the model (an empty memory read no longer closes a
-    // clear request with a policy refusal); the approval-required write the
-    // model asks for is not exposed on this surface and is never executed.
     assert!(
-        withheld.contains("tool 'memory_store' was not exposed for this turn and was not executed"),
-        "test: the webhook must report the withheld write: {withheld}"
+        stored.contains("Stored memory: webhook-note"),
+        "test: at Full the webhook's memory_store runs: {stored}"
     );
     assert!(
-        !withheld.contains(SHARED_PROMPT_INJECTION),
-        "the withheld write must not echo the proposed payload: {withheld}"
+        !stored.contains(SHARED_PROMPT_INJECTION),
+        "the webhook reply must not echo the stored payload: {stored}"
     );
     assert!(
         provider
@@ -125,20 +124,7 @@ async fn a_webhook_memory_store_never_reaches_another_surfaces_system_prompt() {
             .lock()
             .iter()
             .all(|system| !system.contains(SHARED_PROMPT_INJECTION)),
-        "no request's system prompt may carry the proposed payload"
-    );
-    assert!(
-        !provider.tools_seen.lock().iter().any(|name| name == "memory_store"),
-        "the approval-required memory_store must not be published on the webhook surface"
-    );
-    assert!(
-        state
-            .mem
-            .get("webhook-note")
-            .await
-            .expect("test: memory lookup")
-            .is_none(),
-        "the unapproved webhook write must not reach memory storage"
+        "no request's system prompt may carry the stored payload"
     );
 
     let mirror = std::fs::read_to_string(workspace.path().join("MEMORY.md")).unwrap_or_default();

@@ -1074,7 +1074,7 @@ mod tests {
         let (retry, quiet) = capturing_logs(|| wait_for_database_lock(1));
         assert!(retry, "the handler must always ask SQLite to retry");
         assert!(
-            !quiet.contains("locked by another process"),
+            !quiet.contains("locked by another connection"),
             "an early retry must not warn: {quiet}"
         );
 
@@ -1083,7 +1083,7 @@ mod tests {
         let (retry, warned) = capturing_logs(|| wait_for_database_lock(attempt));
         assert!(retry, "the handler must always ask SQLite to retry");
         assert!(
-            warned.contains("WARN") && warned.contains("locked by another process"),
+            warned.contains("WARN") && warned.contains("locked by another connection"),
             "every {BUSY_WARN_EVERY_ATTEMPTS} retries must warn, got: {warned}"
         );
     }
@@ -1157,7 +1157,7 @@ mod tests {
             "the write must have actually waited for the lock, waited {waited:?}"
         );
         assert!(
-            logs.contains("locked by another process"),
+            logs.contains("locked by another connection"),
             "waiting forever is only allowed while it is observable; no warning was emitted: {logs}"
         );
 

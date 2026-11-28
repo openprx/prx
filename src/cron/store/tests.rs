@@ -673,7 +673,7 @@ fn cron_write_waits_past_the_old_five_second_deadline_and_warns() {
         "the write must have waited past the old 5 s deadline, waited {waited:?}"
     );
     assert!(
-        logs.contains("locked by another process"),
+        logs.contains("locked by another connection"),
         "an unbounded wait must announce itself; no warning was emitted: {logs}"
     );
     assert_eq!(

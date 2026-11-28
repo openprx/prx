@@ -9,6 +9,8 @@ async fn fixture() -> super::super::test_support::Served {
         config.memory.backend = "sqlite".into();
         config.tunnel.provider = "none".into();
         config.plugins.enabled = false;
+        // Workspace hooks run by default (d5386a4d2); a controlled launch refuses them.
+        config.security.workspace_hooks = crate::config::WorkspaceHooks::Off;
         config.gateway.require_pairing = true;
         config.gateway.paired_tokens = vec![TOKEN.into()];
     })

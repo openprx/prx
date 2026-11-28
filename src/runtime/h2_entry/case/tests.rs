@@ -16,6 +16,8 @@ fn nested_case_registry_is_fixed_and_data_storage_never_overlaps_runtime_state()
     config.tunnel.provider = "none".into();
     config.plugins.enabled = false;
     config.memory.backend = "sqlite".into();
+    // Workspace hooks run by default (d5386a4d2); a controlled case refuses them.
+    config.security.workspace_hooks = crate::config::WorkspaceHooks::Off;
     config.tool_tiering.always_include = vec!["file_read".into(), "file_write".into(), "file_edit".into()];
     let security = Arc::new(crate::security::SecurityPolicy {
         workspace_dir: state,

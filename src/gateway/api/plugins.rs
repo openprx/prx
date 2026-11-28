@@ -692,11 +692,12 @@ mod runtime_tests {
                 Some(reviewed_body(&source_dir, source_rel, "0".repeat(64).as_str())),
             )
             .await;
-        assert_eq!(status, 428, "{body}");
-        assert_eq!(
-            json(&body).get("required").and_then(serde_json::Value::as_str),
-            Some("confirm_high_risk"),
-            "{body}"
+        // At Full (this fixture's level) no confirmation is demanded
+        // (`confirm_high_risk(_, at_full)`); the hash review still refuses.
+        assert_eq!(status, 400, "{body}");
+        assert!(
+            body.contains("plugin hashes differ from the reviewed artifacts"),
+            "an unconfirmed install at Full reaches the hash review: {body}"
         );
         assert!(
             policy
@@ -829,29 +830,12 @@ mod runtime_tests {
             Some(true)
         );
 
+        assert!(workspace.join("plugins/voice-talk-realtime").is_dir());
+        // At Full a removal needs no confirmation either (5937369cc).
         let (status, body) = served
             .call(reqwest::Method::DELETE, "/api/plugins/voice-talk-realtime", None)
             .await;
-        assert_eq!(status, 428, "{body}");
-        assert!(workspace.join("plugins/voice-talk-realtime").is_dir());
-
-        let (status, body) = served
-            .call(
-                reqwest::Method::POST,
-                "/api/plugins/voice-talk-realtime/remove",
-                Some(serde_json::json!({})),
-            )
-            .await;
-        assert_eq!(status, 428, "{body}");
-
-        let (status, body) = served
-            .call(
-                reqwest::Method::DELETE,
-                "/api/plugins/voice-talk-realtime?confirm_high_risk=true",
-                None,
-            )
-            .await;
-        assert_eq!(status, 200, "{body}");
+        assert_eq!(status, 200, "an unconfirmed removal at Full must run: {body}");
         let removed = json(&body);
         assert_eq!(removed.get("removed").and_then(serde_json::Value::as_bool), Some(true));
         assert!(

@@ -604,7 +604,8 @@ mod tests {
                         assert!(
                             history
                                 .iter()
-                                .any(|m| m.role == "assistant" && m.content == "previous answer")
+                                .any(|m| m.role == "assistant" && m.content == "previous answer"),
+                            "the previous turns must be replayed: {history:?}"
                         );
                         assert_eq!(history.last().map(|m| m.role.as_str()), Some("user"));
                         assert!(history.last().is_some_and(|m| m.content.contains("current question")));

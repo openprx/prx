@@ -123,7 +123,10 @@ async fn v01_loopback_keeps_original_owner_denominator_private_oracles_and_seale
         let f = fixture();
         let server = Server::start_mode(false, Some(false)).await?;
         let result = async {
-            let cfg = config(&f, &server);
+            let mut cfg = config(&f, &server);
+            // Workspace hooks run by default (d5386a4d2); the controlled study
+            // case profile refuses them.
+            cfg.security.workspace_hooks = crate::config::WorkspaceHooks::Off;
             let suite = suite_mode(&f, true);
             let reviewed = gate_review::reviewed_service(&f, &suite, &cfg, None)?;
             let mut settings = reviewed.settings().clone();

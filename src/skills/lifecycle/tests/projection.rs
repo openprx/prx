@@ -620,7 +620,7 @@ fn a_failed_repair_keeps_the_previous_tree_until_a_repair_succeeds() {
 }
 
 #[test]
-fn a_crash_after_the_swap_leaves_a_stale_cache_that_recovery_invalidates() {
+fn a_crash_after_the_swap_serves_the_committed_projection_before_recovery() {
     let (tmp, store) = setup();
     let (a, b) = (
         write(&store, &skill(), "alpha-desc"),
@@ -636,10 +636,12 @@ fn a_crash_after_the_swap_leaves_a_stale_cache_that_recovery_invalidates() {
         .expect_err("test: crash before the cache is invalidated");
     assert!(matches!(err, LifecycleError::CommittedRepairRequired { .. }), "{err}");
     assert_eq!(on_disk(&projection(tmp.path())), b.0);
+    // The catalog snapshot rereads a changed skill directory (66cff2e98),
+    // so the committed projection is served at once, before any repair.
     assert_eq!(
         cached_descriptions(tmp.path()),
-        ["alpha-desc"],
-        "the snapshot is stale until repair"
+        ["beta-desc"],
+        "the snapshot follows the committed projection"
     );
     let report = store.recover(Duration::ZERO).expect("test: recover");
     assert!(report.projections.repaired.is_empty(), "the tree was already current");

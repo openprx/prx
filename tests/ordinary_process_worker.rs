@@ -180,7 +180,16 @@ fn session_worker_persists_no_secret_from_a_reply() {
         let post_join = provider::post_join_request(&requests, "PRX-SECRET-PARENT");
         assert!(
             post_join.body.contains(SENTINEL),
-            "the child result must carry the sentinel to the parent's join request"
+            "the child result must carry the sentinel to the parent's join request: {}",
+            post_join
+                .body
+                .chars()
+                .rev()
+                .take(1500)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect::<String>()
         );
         assert!(
             requests.iter().any(|request| request.marker == "PRX-SECRET-CHILD"),

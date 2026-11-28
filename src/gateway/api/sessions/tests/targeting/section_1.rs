@@ -210,6 +210,8 @@ async fn target_unknown_or_disabled_has_no_effects() {
     // and never runs as Main.
     let closed = fixture(|config| {
         config.agents.insert("helper".to_owned(), agent(false, &[]));
+        // The switch defaults to on (d4681e3b4); this half tests it off.
+        config.gateway.targeted_agents = false;
     })
     .await;
     for name in ["helper", "ghost"] {

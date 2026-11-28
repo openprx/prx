@@ -405,9 +405,10 @@ fn worker_refuses_to_run_without_the_parent_capability_env() {
         !result.success,
         "worker refuses to run without the parent capability env: capacity enforcement or bounded delivery changed"
     );
+    // A refusal carries its typed code before the message (93c962c8c).
     assert_eq!(
         result.error.as_deref(),
-        Some("session-worker parent capability env is missing"),
+        Some("manifest_invalid: session-worker parent capability env is missing"),
         "authentication must fail before anything else in the run"
     );
 }
