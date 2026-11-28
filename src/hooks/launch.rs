@@ -302,13 +302,15 @@ type OutputReader = tokio::task::JoinHandle<std::io::Result<Vec<u8>>>;
 /// Wait up to `READER_SETTLE_MS` for one output reader. On expiry the
 /// reader is aborted and `None` is returned.
 async fn settle_reader(reader: &mut OutputReader) -> Option<std::io::Result<Vec<u8>>> {
-    match tokio::time::timeout(Duration::from_millis(READER_SETTLE_MS), &mut *reader).await {
-        Ok(joined) => Some(joined.unwrap_or_else(|error| Err(std::io::Error::other(error)))),
-        Err(_) => {
-            reader.abort();
-            None
-        }
-    }
+    tokio::time::timeout(Duration::from_millis(READER_SETTLE_MS), &mut *reader)
+        .await
+        .map_or_else(
+            |_| {
+                reader.abort();
+                None
+            },
+            |joined| Some(joined.unwrap_or_else(|error| Err(std::io::Error::other(error)))),
+        )
 }
 
 /// The error of a context run whose stdout passed the cap.

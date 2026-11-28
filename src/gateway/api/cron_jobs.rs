@@ -323,10 +323,10 @@ fn event_view(event: &CronJobEvent) -> Value {
 /// carries no owner id and belongs to the install owner, so a paired bearer
 /// sees it; a request with pairing off (`api:local`) does not.
 fn owns(job: &CronJob, owner: &str) -> bool {
-    match job.owner_id.as_deref() {
-        Some(job_owner) => job_owner == owner,
-        None => owner != super::LOCAL_OWNER_ID && job.origin == crate::cron::JobOrigin::LocalOperator,
-    }
+    job.owner_id.as_deref().map_or_else(
+        || owner != super::LOCAL_OWNER_ID && job.origin == crate::cron::JobOrigin::LocalOperator,
+        |job_owner| job_owner == owner,
+    )
 }
 
 fn visible_job(config: &crate::config::Config, owner: &str, id: &str) -> Result<CronJob, ApiResponse> {

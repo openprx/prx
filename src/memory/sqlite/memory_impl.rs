@@ -438,14 +438,14 @@ impl Memory for SqliteMemory {
             return Ok(Vec::new());
         };
         let workspace = principal.workspace_id.clone();
-        let partition = match principal.agent_partition.clone() {
-            Some(partition) => partition,
-            None => crate::memory::AgentPartition {
+        let partition = principal
+            .agent_partition
+            .clone()
+            .unwrap_or_else(|| crate::memory::AgentPartition {
                 workspace_id: workspace.clone(),
                 owner_id: owner.clone(),
                 key: crate::memory::PartitionKey::Main,
-            },
-        };
+            });
         // A partition of another owner or workspace cannot be read under this
         // principal's filter; refuse to mix the two rather than widen the read.
         if partition.owner_id != owner || partition.workspace_id != workspace {

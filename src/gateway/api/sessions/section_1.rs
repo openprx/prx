@@ -34,7 +34,6 @@ pub(super) use rf_message::{create_route_auth, message_route_auth};
 
 pub(super) use rf_replay::{post_run_cancel, rf_job_cancel};
 
-
 pub(super) use target::TARGET_EXCLUDED_TOOLS;
 use target::{
     AgentField, SelectedTurn, TargetError, TargetUnavailable, TargetedTurn, TurnTarget, console_owner_isolated,
@@ -814,24 +813,25 @@ async fn run_console_runtime_turn(
     let selected_skills = decision
         .service
         .agent_prompt_skills(decision.proof, &decision.context)?;
-    let system_prompt = if let Some(target) = target {
-        // The standard sections at the target's own level, with the target's
-        // own identity in place of the main persona.
-        crate::agent::runtime_prompt::build_named_agent_system_prompt(
-            &config_snapshot,
-            target.autonomy,
-            &turn_runtime.model,
-            &selected_skills,
-            native_tools,
-            &crate::agent::runtime_prompt::NamedAgentRole {
-                name: target.name.as_str(),
-                identity: &target.system_prompt,
-                skills: target.skills.as_deref(),
-            },
-        )
-    } else {
-        build_runtime_system_prompt(&config_snapshot, &turn_runtime.model, &selected_skills, native_tools)
-    };
+    let system_prompt = target.map_or_else(
+        || build_runtime_system_prompt(&config_snapshot, &turn_runtime.model, &selected_skills, native_tools),
+        |target| {
+            // The standard sections at the target's own level, with the target's
+            // own identity in place of the main persona.
+            crate::agent::runtime_prompt::build_named_agent_system_prompt(
+                &config_snapshot,
+                target.autonomy,
+                &turn_runtime.model,
+                &selected_skills,
+                native_tools,
+                &crate::agent::runtime_prompt::NamedAgentRole {
+                    name: target.name.as_str(),
+                    identity: &target.system_prompt,
+                    skills: target.skills.as_deref(),
+                },
+            )
+        },
+    );
 
     // The turn opening: recall, the stored attachment row, the replay of the
     // earlier turns with their tool rounds, and the fit to the budget.
@@ -1567,7 +1567,10 @@ pub(super) async fn get_decision_approval(
     Path((session_id, decision_id)): Path<(String, String)>,
     axum::Extension(principal): axum::Extension<super::ApiPrincipal>,
 ) -> Response {
-    if let Some(view) = state.rf_approvals.root_view(&principal.owner_id, &session_id, &decision_id) {
+    if let Some(view) = state
+        .rf_approvals
+        .root_view(&principal.owner_id, &session_id, &decision_id)
+    {
         return Json(view).into_response();
     }
     call_approval_action(state, session_id, decision_id, principal, None, false).await
@@ -1664,9 +1667,19 @@ pub(super) async fn get_session_approvals(
                 rows.push((
                     event.id,
                     ApprovalInboxItem {
-                        session_id: item.rf.as_ref().map(|root| root.root_session.clone())
-                            .or_else(|| item.subject().session_key.clone()).unwrap_or_default(),
-                        view: { let mut view = item.view(); if let Some(root) = &item.rf { view.tool = Some(root.tool.clone()); } view },
+                        session_id: item
+                            .rf
+                            .as_ref()
+                            .map(|root| root.root_session.clone())
+                            .or_else(|| item.subject().session_key.clone())
+                            .unwrap_or_default(),
+                        view: {
+                            let mut view = item.view();
+                            if let Some(root) = &item.rf {
+                                view.tool = Some(root.tool.clone());
+                            }
+                            view
+                        },
                     },
                 ));
             }
@@ -1755,13 +1768,23 @@ pub(super) async fn post_decision_approval(
     let Ok(request) = serde_json::from_value::<DecisionApprovalRequest>(request) else {
         return json_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid approval body");
     };
-    if state.rf_approvals.root_view(&principal.owner_id, &session_id, &decision_id).is_some() {
+    if state
+        .rf_approvals
+        .root_view(&principal.owner_id, &session_id, &decision_id)
+        .is_some()
+    {
         if !owner_authenticated {
             return json_error(StatusCode::FORBIDDEN, "Paired owner approval is required");
         }
         let decision = if request.approved { "approved" } else { "denied" };
-        return crate::gateway::run_approvals::decide(&state, &principal.owner_id, &session_id, &decision_id,
-            serde_json::json!({"decision":decision})).await;
+        return crate::gateway::run_approvals::decide(
+            &state,
+            &principal.owner_id,
+            &session_id,
+            &decision_id,
+            serde_json::json!({"decision":decision}),
+        )
+        .await;
     }
     call_approval_action(
         state,

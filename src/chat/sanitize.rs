@@ -142,19 +142,17 @@ const MEMORY_TEXT_NOT_KEPT: &str = "[memory text not kept]";
 /// the text. A preview that is not a JSON object (for example one cut short)
 /// is replaced whole.
 fn memory_store_preview_without_text(preview: &str) -> String {
-    match serde_json::from_str::<serde_json::Value>(preview) {
-        Ok(mut value) => match value.as_object_mut() {
-            Some(object) => {
-                if let Some(content) = object.get_mut("content") {
-                    *content = serde_json::Value::String(MEMORY_TEXT_NOT_KEPT.to_string());
-                }
-                let rendered = serde_json::to_string(&value).unwrap_or_else(|_| MEMORY_TEXT_NOT_KEPT.to_string());
-                sanitize_text_or_json(&rendered)
-            }
-            None => MEMORY_TEXT_NOT_KEPT.to_string(),
-        },
-        Err(_) => MEMORY_TEXT_NOT_KEPT.to_string(),
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(preview) else {
+        return MEMORY_TEXT_NOT_KEPT.to_string();
+    };
+    let Some(object) = value.as_object_mut() else {
+        return MEMORY_TEXT_NOT_KEPT.to_string();
+    };
+    if let Some(content) = object.get_mut("content") {
+        *content = serde_json::Value::String(MEMORY_TEXT_NOT_KEPT.to_string());
     }
+    let rendered = serde_json::to_string(&value).unwrap_or_else(|_| MEMORY_TEXT_NOT_KEPT.to_string());
+    sanitize_text_or_json(&rendered)
 }
 
 /// Apply the authoritative persistence/export content policy to a session

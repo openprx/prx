@@ -61,24 +61,25 @@ pub(crate) fn dump_request(facts: &DumpFacts<'_>) {
 }
 
 fn file_stem(run_id: Option<&str>) -> String {
-    match run_id {
-        Some(id) => id
-            .bytes()
-            .map(|byte| {
-                if byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-' {
-                    char::from(byte)
-                } else {
-                    '_'
-                }
-            })
-            .collect(),
-        None => {
+    run_id.map_or_else(
+        || {
             let millis = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_millis());
             format!("norun-{millis}")
-        }
-    }
+        },
+        |id| {
+            id.bytes()
+                .map(|byte| {
+                    if byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-' {
+                        char::from(byte)
+                    } else {
+                        '_'
+                    }
+                })
+                .collect()
+        },
+    )
 }
 
 fn masked(text: &str) -> String {
@@ -119,14 +120,14 @@ fn mask_nested(value: &mut Value) {
 /// One message content: a JSON object or array is masked field by field and
 /// written as structure; anything else is masked as text.
 fn masked_content(text: &str) -> Value {
-    match parse_container(text) {
-        Some(mut value) => {
+    parse_container(text).map_or_else(
+        || Value::String(masked(text)),
+        |mut value| {
             mask_nested(&mut value);
             redact_json_value(&mut value);
             value
-        }
-        None => Value::String(masked(text)),
-    }
+        },
+    )
 }
 
 fn dump_json(facts: &DumpFacts<'_>) -> Value {

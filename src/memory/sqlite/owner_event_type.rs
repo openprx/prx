@@ -24,14 +24,11 @@ impl SqliteMemory {
             return Ok(Vec::new());
         };
         let workspace = principal.workspace_id.clone();
-        let partition = match principal.agent_partition.clone() {
-            Some(partition) => partition,
-            None => AgentPartition {
-                workspace_id: workspace.clone(),
-                owner_id: owner.clone(),
-                key: PartitionKey::Main,
-            },
-        };
+        let partition = principal.agent_partition.clone().unwrap_or_else(|| AgentPartition {
+            workspace_id: workspace.clone(),
+            owner_id: owner.clone(),
+            key: PartitionKey::Main,
+        });
         if partition.owner_id != owner || partition.workspace_id != workspace {
             return Ok(Vec::new());
         }

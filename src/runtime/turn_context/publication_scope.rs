@@ -226,19 +226,22 @@ impl<'a> PublicationScope<'a> {
         if let Some(process) = self.ordinary_process {
             process.verify().map_err(|_| ParityError)?;
         }
-        match self.child_scope() {
-            Some(scope) => self
-                .catalog
-                .check_child_parity(self.execution, scope)
-                .map(|()| LiveRegistry::Current),
+        self.child_scope().map_or_else(
             // A root publication whose live registry moved on (a skill was
             // imported, an MCP server refreshed) is drift, not corruption.
-            None => Ok(if self.catalog.check_parity(self.execution).is_ok() {
-                LiveRegistry::Current
-            } else {
-                LiveRegistry::Drifted
-            }),
-        }
+            || {
+                Ok(if self.catalog.check_parity(self.execution).is_ok() {
+                    LiveRegistry::Current
+                } else {
+                    LiveRegistry::Drifted
+                })
+            },
+            |scope| {
+                self.catalog
+                    .check_child_parity(self.execution, scope)
+                    .map(|()| LiveRegistry::Current)
+            },
+        )
     }
 
     pub(crate) fn child_scope(&self) -> Option<&'a Arc<VerifiedChildScope>> {

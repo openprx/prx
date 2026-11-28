@@ -229,10 +229,10 @@ fn earlier_step_outputs(steps: &[XinStep], current: &XinStep) -> String {
 
 fn schedule_text(schedule: &Schedule) -> String {
     match schedule {
-        Schedule::Cron { expr, tz } => match tz.as_deref().filter(|t| !t.is_empty()) {
-            Some(tz) => format!("cron expression `{expr}` ({tz})"),
-            None => format!("cron expression `{expr}`"),
-        },
+        Schedule::Cron { expr, tz } => tz.as_deref().filter(|t| !t.is_empty()).map_or_else(
+            || format!("cron expression `{expr}`"),
+            |tz| format!("cron expression `{expr}` ({tz})"),
+        ),
         Schedule::At { at } => format!("once at {}", rfc3339(*at)),
         Schedule::Every { every_ms } => format!("every {}", interval_text(every_ms / 1000)),
     }

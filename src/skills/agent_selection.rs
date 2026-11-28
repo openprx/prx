@@ -13,14 +13,13 @@ use std::borrow::Cow;
 /// not installed matches nothing (the agent readback reports it as
 /// `skills_unavailable`).
 pub(crate) fn advertised<'a>(skills: &'a [Skill], selection: Option<&[String]>) -> Cow<'a, [Skill]> {
-    match selection {
-        None => Cow::Borrowed(skills),
-        Some(names) => Cow::Owned(
+    selection.map_or(Cow::Borrowed(skills), |names| {
+        Cow::Owned(
             skills
                 .iter()
                 .filter(|skill| names.iter().any(|name| *name == skill.name))
                 .cloned()
                 .collect(),
-        ),
-    }
+        )
+    })
 }

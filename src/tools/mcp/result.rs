@@ -71,10 +71,10 @@ impl McpTool {
 fn render_block(block: &ContentBlock) -> String {
     match block {
         ContentBlock::Text(text) => text.text.clone(),
-        ContentBlock::ResourceLink(link) => match link.mime_type.as_deref() {
-            Some(mime) => format!("[resource link] {} {} ({mime})", link.name, link.uri),
-            None => format!("[resource link] {} {}", link.name, link.uri),
-        },
+        ContentBlock::ResourceLink(link) => link.mime_type.as_deref().map_or_else(
+            || format!("[resource link] {} {}", link.name, link.uri),
+            |mime| format!("[resource link] {} {} ({mime})", link.name, link.uri),
+        ),
         ContentBlock::Resource(embedded) => render_resource_contents(&embedded.resource),
         ContentBlock::Image(image) => format!("[image: {}, {} bytes base64]", image.mime_type, image.data.len()),
         ContentBlock::Audio(audio) => format!("[audio: {}, {} bytes base64]", audio.mime_type, audio.data.len()),

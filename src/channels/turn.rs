@@ -845,14 +845,13 @@ pub(super) async fn run_channel_turn(
             cached.truncate(index);
         }
         let mut earlier = normalize_cached_channel_turns(cached);
-        let mut request_text = msg.content.clone();
-        let mut folded = false;
-        if earlier.last().is_some_and(|turn| turn.role == "user")
+        let (request_text, folded) = if earlier.last().is_some_and(|turn| turn.role == "user")
             && let Some(unanswered) = earlier.pop()
         {
-            request_text = format!("{}\n\n{}", unanswered.content, msg.content);
-            folded = true;
-        }
+            (format!("{}\n\n{}", unanswered.content, msg.content), true)
+        } else {
+            (msg.content.clone(), false)
+        };
         let previous_turns = earlier
             .into_iter()
             .map(|turn| crate::memory::ConversationTurn {
@@ -872,7 +871,7 @@ pub(super) async fn run_channel_turn(
     let previous_turns = if folded {
         previous_turns
     } else {
-        match logged_turns_matching_cache(
+        logged_turns_matching_cache(
             turn_memory.as_ref(),
             runtime_envelope.memory_principal(),
             &runtime_envelope.session_key,
@@ -880,10 +879,7 @@ pub(super) async fn run_channel_turn(
             &previous_turns,
         )
         .await
-        {
-            Some(logged) => logged,
-            None => previous_turns,
-        }
+        .unwrap_or(previous_turns)
     };
     // The vision card ends with a newline so the user's text does not run on from its closing tag.
     let card_text = signal_vision_context.as_ref().map(|context| format!("{context}\n"));

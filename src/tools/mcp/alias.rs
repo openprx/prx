@@ -83,20 +83,17 @@ pub(crate) fn alias_table<'a>(servers: impl IntoIterator<Item = (&'a str, &'a st
 
     let mut table = AliasTable::new();
     for (entry, unique) in entries.iter().zip(unique) {
-        let alias = match unique {
-            Some(alias) => alias,
-            None => {
-                let mut alias = hashed_alias(&entry.plain, entry.server, entry.tool, None);
-                let mut counter = 0_u64;
-                // Final uniqueness check: a hashed form already taken is re-hashed with a counter.
-                while used.contains(&alias) {
-                    counter += 1;
-                    alias = hashed_alias(&entry.plain, entry.server, entry.tool, Some(counter));
-                }
-                used.insert(alias.clone());
-                alias
+        let alias = unique.unwrap_or_else(|| {
+            let mut alias = hashed_alias(&entry.plain, entry.server, entry.tool, None);
+            let mut counter = 0_u64;
+            // Final uniqueness check: a hashed form already taken is re-hashed with a counter.
+            while used.contains(&alias) {
+                counter += 1;
+                alias = hashed_alias(&entry.plain, entry.server, entry.tool, Some(counter));
             }
-        };
+            used.insert(alias.clone());
+            alias
+        });
         table
             .entry(entry.server.to_string())
             .or_default()

@@ -299,10 +299,10 @@ fn visible_user_text<'a>(
     event_id: Option<&str>,
     attachments: &HashMap<String, Attachment>,
 ) -> &'a str {
-    let candidates: Vec<&Attachment> = match event_id {
-        Some(event_id) => attachments.get(event_id).into_iter().collect(),
-        None => attachments.values().collect(),
-    };
+    let candidates: Vec<&Attachment> = event_id.map_or_else(
+        || attachments.values().collect(),
+        |event_id| attachments.get(event_id).into_iter().collect(),
+    );
     let best = candidates
         .into_iter()
         .filter(|attachment| !(attachment.prefix.is_empty() && attachment.tail.is_empty()))
@@ -335,10 +335,10 @@ fn visible_user_text<'a>(
 /// compact rendered line. Its raw JSON is never sent.
 fn render_earlier_handoff(content: &str) -> String {
     if let Some(handoff) = validated_context_handoff(content) {
-        return match handoff.summary() {
-            Some(summary) => format!("EARLIER HANDOFF SUMMARY: {summary}"),
-            None => format_compact_context_handoff(&handoff),
-        };
+        return handoff.summary().map_or_else(
+            || format_compact_context_handoff(&handoff),
+            |summary| format!("EARLIER HANDOFF SUMMARY: {summary}"),
+        );
     }
     if is_compact_context_handoff(content) {
         return cut_bytes(content.trim(), EARLIER_HANDOFF_MAX_BYTES).to_string();

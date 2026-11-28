@@ -695,10 +695,10 @@ fn render_history_message(message: &crate::providers::ChatMessage, stamp: Option
         }
         (role, _) => {
             let body = bounded_display(&message.content, max_chars);
-            match stamp {
-                Some(ts) => format!("[{ts}] **{role}**: {body}"),
-                None => format!("**{role}**: {body}"),
-            }
+            stamp.map_or_else(
+                || format!("**{role}**: {body}"),
+                |ts| format!("[{ts}] **{role}**: {body}"),
+            )
         }
     }
 }

@@ -193,14 +193,11 @@ impl Entry {
         // Owns one `Arc<Entry>`, the `Copy` outcome and the owned origin id;
         // no task-local state.
         let commit = tokio::spawn(CommitGuard(Arc::clone(self)).commit(outcome, origin));
-        match commit.await {
-            Ok(result) => result,
-            Err(_) => {
-                tracing::warn!("rf approval commit task ended without a result");
-                // The guard has published `cancelled` already.
-                Err(anyhow::anyhow!("approval commit task ended without a result"))
-            }
-        }
+        commit.await.unwrap_or_else(|_| {
+            tracing::warn!("rf approval commit task ended without a result");
+            // The guard has published `cancelled` already.
+            Err(anyhow::anyhow!("approval commit task ended without a result"))
+        })
     }
 }
 

@@ -260,10 +260,10 @@ impl ScheduledAgentOrigin {
     }
 
     fn validate(&self, envelope: &RuntimeEnvelope, scheduled: Option<&ScheduledToolScope>) -> Result<()> {
-        let expected_session_key = match self.goal_id.as_deref() {
-            Some(goal_id) => format!("xin:goal:{goal_id}"),
-            None => format!("{}:{}", self.source.as_str(), self.task_id),
-        };
+        let expected_session_key = self.goal_id.as_deref().map_or_else(
+            || format!("{}:{}", self.source.as_str(), self.task_id),
+            |goal_id| format!("xin:goal:{goal_id}"),
+        );
         anyhow::ensure!(
             !self.task_id.trim().is_empty()
                 && self.goal_id.as_deref().is_none_or(|goal_id| !goal_id.trim().is_empty())

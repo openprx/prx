@@ -41,9 +41,11 @@ pub(crate) fn render_prefix(sections: &[PrefixSection]) -> String {
     sections
         .iter()
         .filter(|section| !section.text.is_empty())
-        .map(|section| match section.source.strip_prefix(HOOK_SOURCE_PREFIX) {
-            Some(name) => format!("[Hook context: {name}]\n{}", section.text),
-            None => section.text.clone(),
+        .map(|section| {
+            section.source.strip_prefix(HOOK_SOURCE_PREFIX).map_or_else(
+                || section.text.clone(),
+                |name| format!("[Hook context: {name}]\n{}", section.text),
+            )
         })
         .collect::<Vec<_>>()
         .join("\n\n")
