@@ -505,12 +505,16 @@ pub(super) fn finish_history(memory: &SqliteMemory, work: &EraseWork) -> anyhow:
         let writer = memory.pool.write();
         let tx = begin_immediate(&writer)?;
         let runs = serde_json::to_string(&work.runs)?;
+        // A row is stamped only with a scope of its own workspace, so
+        // `e.workspace_id=?2` selects the same scopes; with the family as the
+        // outer loop (`CROSS JOIN`) each family run is a `(workspace_id, run_id)`
+        // index search instead of a walk over the workspace.
         let mut query=tx.prepare("WITH RECURSIVE family(run) AS (
             SELECT value FROM json_each(?1) UNION SELECT e.run_id FROM family f CROSS JOIN message_events e ON e.parent_run_id=f.run
             WHERE e.workspace_id=?2 AND e.owner_id=?3 AND +e.run_id IS NOT NULL)
-            SELECT DISTINCT e.ma_scope_id FROM message_events e JOIN family f ON f.run=e.run_id
+            SELECT DISTINCT e.ma_scope_id FROM family f CROSS JOIN message_events e ON f.run=e.run_id
             JOIN agent_scopes a ON a.scope_id=e.ma_scope_id
-            WHERE a.workspace_id=?2 AND a.owner_id=?3 AND a.agent_key=?4 AND a.incarnation=?5")?;
+            WHERE e.workspace_id=?2 AND a.workspace_id=?2 AND a.owner_id=?3 AND a.agent_key=?4 AND a.incarnation=?5")?;
         let extra = query
             .query_map(
                 params![
