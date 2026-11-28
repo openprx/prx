@@ -1,11 +1,13 @@
 //! Per-tool approval presets and session allowances (PRX-120).
 //!
 //! Both only remove prompts. At the Full autonomy level the policy never asks,
-//! so neither is consulted there; at Supervised a preset `allow` turns the
-//! policy's `Ask` into `Allow`, and a session allowance answers a later rf
-//! approval of the same tool by itself. Neither can refuse, gate or narrow a
-//! call, and ReadOnly refusals are not approvals, so they are untouched.
+//! so neither is consulted there; at Supervised a preset `allow` acts where the
+//! call would ask, and the call then runs as an approved call, and a session
+//! allowance answers a later rf approval of the same tool by itself. Neither
+//! can refuse, gate or narrow a call, and ReadOnly refusals are not approvals,
+//! so they are untouched.
 use super::SecurityPolicy;
+use super::policy::{AutonomyLevel, ToolDecision};
 use crate::config::schema::{ToolApprovalMode, ToolApprovals};
 use parking_lot::Mutex;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -41,10 +43,11 @@ impl ToolApprovalPreset {
 /// `agents.<name>.tool_approvals`). The map replaces any earlier preset of
 /// `policy` (a named agent's map is not merged with Main's).
 ///
-/// Only `allow` entries have an effect: below Full the policy then allows that
-/// tool where it would ask, and its own risk grant gates accept the call as
-/// approved. `ask` entries and tools not listed keep today's behaviour. A key
-/// that names no tool matches no call, so it has no effect and is no error.
+/// Only `allow` entries have an effect: where a Supervised call to that tool
+/// would ask, the call runs as an approved call instead (see
+/// [`preset_approves`]). `ask` entries and tools not listed keep today's
+/// behaviour. A key that names no tool matches no call, so it has no effect
+/// and is no error.
 #[must_use]
 pub(crate) fn with_tool_approvals(mut policy: SecurityPolicy, approvals: &ToolApprovals) -> SecurityPolicy {
     let allowed = approvals
@@ -56,6 +59,16 @@ pub(crate) fn with_tool_approvals(mut policy: SecurityPolicy, approvals: &ToolAp
         allowed: Arc::new(allowed),
     };
     policy
+}
+
+/// True when `decision` is the prompt of a Supervised call to a tool that the
+/// policy's preset allows. The caller then runs the call as an approved call:
+/// it supplies the grant an approval would have produced, so every gate of the
+/// tool passes as it would after an answer. Full and ReadOnly never ask and a
+/// scope-ACL refusal is `Deny`, so a preset changes nothing there.
+#[must_use]
+pub(crate) fn preset_approves(policy: &SecurityPolicy, decision: ToolDecision, tool: &str) -> bool {
+    decision == ToolDecision::Ask && policy.autonomy == AutonomyLevel::Supervised && policy.tool_approvals.allows(tool)
 }
 
 /// The root session an allowance is bound to. Every field comes from the

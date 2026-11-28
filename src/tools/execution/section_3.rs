@@ -451,7 +451,12 @@ impl ToolExecutionService {
         let approval_channel = context.envelope.channel.clone().unwrap_or_default();
         let channel_gate =
             crate::agent::channel_approval::lookup_for_call(&approval_run, context.envelope.parent_run_id.as_deref());
-        let prx_operator_ask = decision == ToolExecutionDecision::Ask;
+        // A preset `allow` acts where a Supervised call would ask: the call runs
+        // as an approved call (below), so PRX counts it as an operator ask.
+        let preset_approved = decision == ToolExecutionDecision::Allow
+            && !full
+            && self.policy.preset_approved_at(&descriptor, &context, effective_level);
+        let prx_operator_ask = decision == ToolExecutionDecision::Ask || preset_approved;
         let channel_policy_ask =
             channel_gate.as_ref().is_some_and(|gate| gate.force_ask) && decision == ToolExecutionDecision::Allow;
         // The call's effective level decides, not Main's configured level.
@@ -462,6 +467,12 @@ impl ToolExecutionService {
         };
         if channel_policy_ask && full {
             runtime_approval_granted = true;
+        }
+        // The grant an approval would have produced, so every gate of the tool
+        // passes whatever policy the tool holds. No prompt and no pending row.
+        if preset_approved && decision == ToolExecutionDecision::Allow {
+            runtime_approval_granted = true;
+            runtime_grant = self.policy.approved_call_grant(&command, &context);
         }
         if decision == ToolExecutionDecision::Ask && context.pending_approval_denied {
             let reason = "approval is not available for this agent".to_string();

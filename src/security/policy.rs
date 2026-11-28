@@ -698,11 +698,9 @@ impl<'a> SideEffectGate<'a> {
         let command_risk = self.policy.command_risk_level(command);
         let runtime_approval_granted =
             grant.is_some_and(|grant| grant.permits_command(tool_name, command, command_risk, now));
-        // A preset `allow` stands for the operator's lasting approval of the tool.
-        let approved = runtime_approval_granted || self.policy.tool_approvals.allows(tool_name);
-        let mut result = self
-            .policy
-            .validate_command_execution_at(level, execution_root, command, approved);
+        let mut result =
+            self.policy
+                .validate_command_execution_at(level, execution_root, command, runtime_approval_granted);
         // M5 replay defense: when a v2 grant actually authorized this allowed
         // command, atomically consume one use. If the grant is already exhausted
         // (single-use replayed inside the 60s window, or a concurrent caller won
@@ -777,7 +775,7 @@ impl<'a> SideEffectGate<'a> {
                 let now = chrono::Utc::now().timestamp();
                 approved =
                     grant.is_some_and(|grant| grant.permits_resource_operation(tool_name, operation_name, risk, now));
-                if !approved && !self.policy.tool_approvals.allows(tool_name) {
+                if !approved {
                     // Redact secrets before operation_name lands in a propagating
                     // error string (can reach stderr / caller logs).
                     return Err(format!(
@@ -1845,7 +1843,6 @@ impl SecurityPolicy {
         match self.autonomy {
             AutonomyLevel::Full => ToolDecision::Allow,
             AutonomyLevel::ReadOnly => ToolDecision::Deny,
-            AutonomyLevel::Supervised if self.tool_approvals.allows(tool_name) => ToolDecision::Allow,
             AutonomyLevel::Supervised => ToolDecision::Ask,
         }
     }

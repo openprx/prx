@@ -1250,6 +1250,17 @@ pub trait EffectPolicy: Send + Sync {
     ) -> ToolExecutionDecision {
         self.decide(descriptor, context)
     }
+    /// True when [`Self::decide_at`] is `Allow` only because the agent's
+    /// approval preset allows the tool where a Supervised call would ask; the
+    /// call then runs as an approved call.
+    fn preset_approved_at(
+        &self,
+        _descriptor: &ToolDescriptor,
+        _context: &ToolExecutionContext,
+        _level: crate::security::AutonomyLevel,
+    ) -> bool {
+        false
+    }
 }
 
 /// Adapter from the current authoritative [`SecurityPolicy`] decision point.
@@ -1261,6 +1272,36 @@ impl SecurityEffectPolicy {
     #[must_use]
     pub const fn new(policy: Arc<SecurityPolicy>) -> Self {
         Self { policy }
+    }
+
+    /// The decision at `level`, and whether the approval preset turned the
+    /// policy's `Ask` into this `Allow`.
+    fn decide_with_preset(
+        &self,
+        descriptor: &ToolDescriptor,
+        context: &ToolExecutionContext,
+        level: crate::security::AutonomyLevel,
+    ) -> (ToolExecutionDecision, bool) {
+        let policy_name = if descriptor.adapter == ToolAdapterKind::Skill {
+            &descriptor.backend_name
+        } else {
+            &descriptor.public_name
+        };
+        let decide = |policy: &SecurityPolicy| {
+            let decision = policy.decide(policy_name, context.sender(), context.channel(), &context.chat_type);
+            if crate::security::tool_approvals::preset_approves(policy, decision, policy_name) {
+                (ToolExecutionDecision::Allow, true)
+            } else {
+                (decision.into(), false)
+            }
+        };
+        if level == self.policy.autonomy {
+            return decide(&self.policy);
+        }
+        decide(&SecurityPolicy {
+            autonomy: level,
+            ..self.policy.as_ref().clone()
+        })
     }
 }
 
@@ -1286,18 +1327,7 @@ impl EffectPolicy for SecurityEffectPolicy {
         self.policy.autonomy
     }
     fn decide(&self, descriptor: &ToolDescriptor, context: &ToolExecutionContext) -> ToolExecutionDecision {
-        let policy_name = if descriptor.adapter == ToolAdapterKind::Skill {
-            &descriptor.backend_name
-        } else {
-            &descriptor.public_name
-        };
-        decide_tool_execution(
-            self.policy.as_ref(),
-            policy_name,
-            context.sender(),
-            context.channel(),
-            &context.chat_type,
-        )
+        self.decide_with_preset(descriptor, context, self.policy.autonomy).0
     }
 
     fn decide_at(
@@ -1306,25 +1336,16 @@ impl EffectPolicy for SecurityEffectPolicy {
         context: &ToolExecutionContext,
         level: crate::security::AutonomyLevel,
     ) -> ToolExecutionDecision {
-        if level == self.policy.autonomy {
-            return self.decide(descriptor, context);
-        }
-        let policy_name = if descriptor.adapter == ToolAdapterKind::Skill {
-            &descriptor.backend_name
-        } else {
-            &descriptor.public_name
-        };
-        let at_level = SecurityPolicy {
-            autonomy: level,
-            ..self.policy.as_ref().clone()
-        };
-        decide_tool_execution(
-            &at_level,
-            policy_name,
-            context.sender(),
-            context.channel(),
-            &context.chat_type,
-        )
+        self.decide_with_preset(descriptor, context, level).0
+    }
+
+    fn preset_approved_at(
+        &self,
+        descriptor: &ToolDescriptor,
+        context: &ToolExecutionContext,
+        level: crate::security::AutonomyLevel,
+    ) -> bool {
+        self.decide_with_preset(descriptor, context, level).1
     }
 }
 
@@ -1339,10 +1360,16 @@ pub fn decide_tool_execution(
     channel: &str,
     chat_type: &str,
 ) -> ToolExecutionDecision {
-    match policy.decide(tool_name, sender, channel, chat_type) {
-        ToolDecision::Allow => ToolExecutionDecision::Allow,
-        ToolDecision::Ask => ToolExecutionDecision::Ask,
-        ToolDecision::Deny => ToolExecutionDecision::Deny,
+    policy.decide(tool_name, sender, channel, chat_type).into()
+}
+
+impl From<ToolDecision> for ToolExecutionDecision {
+    fn from(decision: ToolDecision) -> Self {
+        match decision {
+            ToolDecision::Allow => Self::Allow,
+            ToolDecision::Ask => Self::Ask,
+            ToolDecision::Deny => Self::Deny,
+        }
     }
 }
 
