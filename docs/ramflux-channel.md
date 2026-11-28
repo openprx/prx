@@ -213,13 +213,36 @@ key lives only in process memory. `agent_offline` and shutdown zeroize it;
 the next `bridge.hello` unwraps it again. The wrapped key stays on disk until account removal. Associated data is the account id
 and the conversation id, so ciphertext cannot be moved between conversations.
 
-A message row is sealed under a record id that is bound into the seal: its
-idempotency key, or `event:{event_id}` for a row without one. The ciphertext of
-a keyless row written from this version on is bound to its own row and does not
-open in another row. The ciphertext of keyless rows written before (sealed under
-the constant `event`) still opens in any keyless row of the same account and
-conversation, until those rows are resealed (a later change); rows written
-before stay readable and there is no migration in this version.
+Every sealed record is bound to a record id: a message row's idempotency key,
+or `event:{event_id}` for a row without one (`:payload` appended for its
+payload), a memory's key, `memory-event:{id}` and `draft-meta:{id}`. The sealed
+plaintext also names the record's kind (format 2: keyless or keyed message
+content or payload, memory, memory event, draft metadata, draft reject reason),
+so a ciphertext opens only as the same kind of record, under the same id, in the
+same conversation.
+
+Message rows written before format 2 (format 1, including keyless rows sealed
+under the constant id `event`) are rewritten once by a background pass, about a
+minute after the conversation is first used by this version. The pass works in
+short write transactions, keeps progress in `sealed_reseal_cursor`, and re-signs
+every recovery receipt that binds a rewritten row in the same transaction.
+Messages stay readable throughout. When the pass of a conversation has finished,
+its message rows are read in format 2 only. It stops and is retried later when
+the account key is locked, a receipt's recovery key cannot be loaded, or the
+transcript index has not yet been rebuilt; until then the old forms stay
+readable for that conversation. A recovery commit that reuses stored ciphertext
+can fail once if a reseal transaction commits in between; it is retried in the
+next process.
+
+Residuals, all needing write access to the database file: bytes copied from a
+database backup taken before the pass and restored into a row while the pass
+runs again after a restart are rewritten as that row's own; memories, memory
+events and drafts written before format 2 are not rewritten and keep opening in
+format 1; a conversation with a receipt whose recovery key cannot be loaded keeps
+reading the old forms until that key is available. A `main` build, or any build
+before the keyless record id changed, silently skips the keyless rows this
+version wrote or rewrote, so it is not a rollback target for encrypted
+conversations.
 
 The memory access audit log (`access_audit_log`) holds no clear memory key or
 query text of this channel: a view read writes no audit row, and a base-store
