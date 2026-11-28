@@ -232,7 +232,9 @@ the account key is locked, a receipt's recovery key cannot be loaded, or the
 transcript index has not yet been rebuilt; until then the old forms stay
 readable for that conversation. A recovery commit that reuses stored ciphertext
 can fail once if a reseal transaction commits in between; it is retried in the
-next process.
+next process. A read that starts before the pass's last write transaction
+commits and is still running 5 seconds later can miss, once, a row it read in
+the old form.
 
 Residuals, all needing write access to the database file: bytes copied from a
 database backup taken before the pass and restored into a row while the pass
