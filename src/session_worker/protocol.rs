@@ -281,6 +281,11 @@ pub fn worker_result_key(run_id: &str) -> String {
     format!("worker:{run_id}:result")
 }
 
+/// Key of the owner-loss marker of a process run; never the result key.
+pub fn worker_owner_loss_key(run_id: &str) -> String {
+    format!("worker:{run_id}:owner-loss")
+}
+
 /// Domain label of the result-row seal.
 const WORKER_RESULT_ROW_LABEL: &[u8] = b"worker-result-row-v1";
 /// Payload field that holds the result-row seal as 64 lowercase hex digits.

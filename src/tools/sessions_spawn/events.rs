@@ -136,10 +136,13 @@ pub(super) async fn record_spawn_request_event(
 }
 
 /// The terminal row of a process worker that ended without its own result
-/// because its owner went away. It shares the run's single result key
-/// ([`crate::session_worker::protocol::worker_result_key`]), so if the worker
-/// (or its monitor) already recorded a result, the store keeps that row and
-/// this write adds nothing. Returns whether this call created the row.
+/// because its owner went away. It is written under its own key
+/// ([`crate::session_worker::protocol::worker_owner_loss_key`]), never under
+/// the run's result key, so a worker that is still alive can write its result
+/// later. If the run's result row
+/// ([`crate::session_worker::protocol::worker_result_key`]) already exists,
+/// that row stays the outcome and this call writes nothing. Returns whether
+/// this call created the marker.
 ///
 /// A run whose rf attempt family was deleted writes neither row: the deleted
 /// turn owes no outcome, and returns `Ok(false)`.
@@ -154,7 +157,18 @@ pub(super) async fn record_owner_loss_terminal(
         tracing::debug!(run_id = %run_id, "owner-loss terminal skipped: run family deleted");
         return Ok(false);
     }
-    let key = crate::session_worker::protocol::worker_result_key(run_id);
+    if let Some(owner) = scope.owner_id.as_deref() {
+        let result_key = crate::session_worker::protocol::worker_result_key(run_id);
+        if fabric
+            .memory()
+            .find_owned_message_event_by_idempotency_key(fabric.workspace_id(), owner, &result_key)
+            .await?
+            .is_some()
+        {
+            return Ok(false);
+        }
+    }
+    let key = crate::session_worker::protocol::worker_owner_loss_key(run_id);
     let code = reason.code();
     let task_scope = scope.clone();
     let payload = json!({
@@ -176,14 +190,15 @@ pub(super) async fn record_owner_loss_terminal(
     anyhow::ensure!(
         event.id == 0
             || (event.idempotency_key.as_deref() == Some(key.as_str()) && event.run_id.as_deref() == Some(run_id)),
-        "process worker result row differs from its run"
+        "process worker owner-loss row differs from its run"
     );
     let created = event.id > 0 && event.raw_payload_json.as_deref() == Some(payload.as_str());
     if created {
         // Nobody requested this stop and no writer is left: the child ended
         // failed, and clients read that from the task event. Only the writer
-        // of the run's single result row records it, so a result the worker
-        // wrote first (and the turn terminal it came with) stays the outcome.
+        // of the marker records it, and only when no result row existed, so a
+        // result the worker wrote first (and the turn terminal it came with)
+        // stays the outcome.
         let message = format!(
             "Sub-agent process ended without a result: its owner went away ({code}); cleanup and provider usage remain unconfirmed"
         );

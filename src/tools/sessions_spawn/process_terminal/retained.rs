@@ -238,8 +238,8 @@ pub(super) async fn sweep_retained_worker_folders(
             summary.owner_alive += 1;
             continue;
         }
-        // The run's single result key decides atomically in the store: a row
-        // the worker already wrote wins and this write adds nothing.
+        // A result row the worker already wrote wins and this call writes
+        // nothing; otherwise the marker goes under its own owner-loss key.
         let created = match super::super::record_owner_loss_terminal(
             fabric,
             launch.scope,
