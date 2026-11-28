@@ -265,18 +265,39 @@ pub(crate) fn plugin_manage_action_risk(action: &str) -> Option<super::policy::R
 /// capability catalog the call was admitted from when there is one: a
 /// discovered MCP alias carries only its own arguments, so its operation is the
 /// one its catalog entry pins, exactly as the approval ledger takes it.
+///
+/// A tool of [`resolves_at_call`] takes the operation it resolved itself when
+/// it resolved one (a launch-definition or git-control file target, a plugin
+/// build); `chat_profile_update` takes the chat the service authors into its
+/// scope. Without that data such a call keeps what the table gives (a glob, or
+/// no grant).
 pub(crate) fn grant_op_for_public_call(
     public_name: &str,
     args: &serde_json::Value,
-    catalog: Option<&crate::tools::capability::catalog::CapabilityCatalog>,
+    inputs: CallGrantInputs<'_>,
 ) -> Option<GrantOp> {
-    let mcp_entry = catalog
+    if let Some((operation, risk)) = inputs.resolved.filter(|_| resolves_at_call(public_name)) {
+        return Some(GrantOp::ResourceExact(operation.to_owned(), risk));
+    }
+    let mcp_entry = inputs
+        .catalog
         .and_then(|catalog| catalog.entry_for_public_name(public_name))
         .filter(|entry| entry.root == "mcp_call");
     if let Some(entry) = mcp_entry {
         return mcp_call_operation(Some(entry), args)
             .ok()
             .map(|(operation, risk)| GrantOp::ResourceExact(operation, risk));
+    }
+    if public_name == "chat_profile_update" {
+        return inputs
+            .scope_target
+            .filter(|(channel, chat_id)| !channel.trim().is_empty() && !chat_id.trim().is_empty())
+            .map(|(channel, chat_id)| {
+                GrantOp::ResourceExact(
+                    chat_profile_update_operation(channel, chat_id),
+                    crate::acl::approval_grant::RiskLevel::Medium,
+                )
+            });
     }
     grant_op_for_call(public_name, args)
 }
@@ -561,6 +582,63 @@ pub(crate) fn file_operation(
         launch,
         git,
     )
+}
+
+/// The approval operation of a below-Full file write or edit whose target is
+/// a workspace launch definition or a git control file: the target resolved by
+/// the same confinement the tool's gate runs, then [`file_operation`]. `None`
+/// for any other target (those keep the `{tool}:{verb}:*` grant) and for a
+/// path the confinement refuses. The grant names the target the mint saw, so
+/// a path that resolves elsewhere by the time the gate runs is refused.
+pub(crate) async fn confined_file_approval_operation(
+    tool: &str,
+    security: &super::SecurityPolicy,
+    working_root: &std::path::Path,
+    path: &str,
+    allow_missing_parent: bool,
+) -> Option<(String, crate::acl::approval_grant::RiskLevel)> {
+    let target = super::path_policy::confine_file_target(security, working_root, path, allow_missing_parent)
+        .await
+        .ok()?
+        .ok()?;
+    let (operation, risk, launch, git) = file_operation(tool, &security.workspace_dir, &target);
+    (launch || git).then(|| (operation, super::policy::resource_risk_to_acl(risk)))
+}
+
+/// The operation `chat_profile_update` checks: the chat the execution service
+/// authors into the call's `_zc_scope`, trimmed as the tool reads it. The one
+/// derivation behind the tool's gate and the approved-call grant.
+pub(crate) fn chat_profile_update_operation(channel: &str, chat_id: &str) -> String {
+    super::op_id::op_id(
+        "chat_profile_update",
+        "update",
+        &[&format!("{}:{}", channel.trim(), chat_id.trim())],
+    )
+}
+
+/// The tools whose gate operation the tool itself resolves from read-only
+/// state (a resolved path, the bytes of a plugin source) before the mint; see
+/// `Tool::resolve_approval_operation`.
+const RESOLVED_AT_CALL: [&str; 3] = ["file_write", "file_edit", "wasm_plugins_manage"];
+
+/// True when an approved call of `tool` takes its grant operation from the
+/// tool's own resolution (`Tool::resolve_approval_operation`).
+#[must_use]
+pub(crate) fn resolves_at_call(tool: &str) -> bool {
+    RESOLVED_AT_CALL.contains(&tool)
+}
+
+/// What a grant mint knows about one call besides its name and arguments.
+/// Every field comes from the execution service, never from the call.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CallGrantInputs<'a> {
+    /// The capability catalog the call was admitted from.
+    pub(crate) catalog: Option<&'a crate::tools::capability::catalog::CapabilityCatalog>,
+    /// The channel and chat id the service authors into the call's `_zc_scope`.
+    pub(crate) scope_target: Option<(&'a str, &'a str)>,
+    /// The operation the called tool resolved for this call, for the tools of
+    /// [`resolves_at_call`].
+    pub(crate) resolved: Option<(&'a str, crate::acl::approval_grant::RiskLevel)>,
 }
 
 #[cfg(test)]

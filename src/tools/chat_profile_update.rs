@@ -1,6 +1,5 @@
 use super::traits::{Tool, ToolCategory, ToolResult, ToolTier};
 use crate::memory::Memory;
-use crate::security::op_id;
 use crate::security::policy::{ApprovalGrant, ResourceRiskLevel};
 use crate::security::{SecurityPolicy, SideEffectGate};
 use async_trait::async_trait;
@@ -208,8 +207,7 @@ impl Tool for ChatProfileUpdateTool {
             }
         };
 
-        let target_ref = format!("{channel}:{chat_id}");
-        let operation_name = op_id::op_id(self.name(), "update", &[&target_ref]);
+        let operation_name = crate::security::approval_operation::chat_profile_update_operation(channel, chat_id);
         let approval_grant = ApprovalGrant::from_runtime_args(self.name(), &args);
         if let Err(error) = SideEffectGate::new(&crate::tools::effective_autonomy::call_policy(&self.security))
             .authorize_resource_operation(
@@ -275,6 +273,7 @@ impl Tool for ChatProfileUpdateTool {
 mod tests {
     use super::*;
     use crate::memory::SqliteMemory;
+    use crate::security::op_id;
     use crate::security::policy::RUNTIME_APPROVAL_GRANT_ARG;
     use tempfile::TempDir;
 

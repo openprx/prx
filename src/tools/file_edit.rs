@@ -396,6 +396,29 @@ impl Tool for FileEditTool {
         true
     }
 
+    /// Below Full, a launch-definition or git-control target is gated on its
+    /// own exact operation at High; the grant is bound to the target this
+    /// resolution saw (see `approval_operation::confined_file_approval_operation`).
+    async fn resolve_approval_operation(
+        &self,
+        args: &serde_json::Value,
+    ) -> anyhow::Result<Option<(String, crate::acl::approval_grant::RiskLevel)>> {
+        if self.controlled_filesystem.is_some() {
+            return Ok(None);
+        }
+        let Some(path) = args.get("path").and_then(serde_json::Value::as_str) else {
+            return Ok(None);
+        };
+        Ok(crate::security::approval_operation::confined_file_approval_operation(
+            self.name(),
+            &self.security,
+            &self.working_root(),
+            path,
+            false,
+        )
+        .await)
+    }
+
     async fn path_precheck(&self, args: &serde_json::Value) -> Result<(), crate::security::PathRefusal> {
         // A controlled tool runs only through its private filesystem resolver.
         if self.controlled_filesystem.is_some() {

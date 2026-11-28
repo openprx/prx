@@ -170,6 +170,9 @@ impl ProcessApprovalRelay {
             command: ToolExecutionCommand::new(tool, arguments).with_operation_id(tool_call_id),
             descriptor,
             context: self.parts.execution.clone(),
+            // A relayed request carries no resolved operation: the parent mints
+            // from the table, as before.
+            resolved_operation: None,
         };
         // The run's beat is parented on its caller's: while this holds the
         // pause, neither the child nor any waiting ancestor looks silent.

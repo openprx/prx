@@ -370,11 +370,7 @@ impl ChatTuiApprovalStrategy {
             &request.descriptor.public_name,
             &request.command.arguments,
             Some(&scope),
-            request
-                .context
-                .approval_ledger
-                .as_ref()
-                .map(|ledger| ledger.catalog.as_ref()),
+            request.grant_inputs(),
         )
         .and_then(|grant| match serde_json::to_value(grant) {
             Ok(value) => Some(value),

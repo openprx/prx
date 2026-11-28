@@ -723,20 +723,27 @@ impl PluginManageTool {
     /// name, the component hash, the manifest hash and the granted permissions,
     /// so an approval cannot be reused for different bytes or a wider grant.
     fn authorize_trust_grant(&self, action: &str, args: &serde_json::Value) -> Result<CandidateIdentity, ToolResult> {
-        let refuse = |error: String| ToolResult {
+        let (operation, identity) = self.trust_operation(action, args).map_err(|error| ToolResult {
             success: false,
             output: String::new(),
-            error: Some(error),
-        };
-        let source = Self::required_string(args, "source").map_err(|error| refuse(error.to_string()))?;
-        let identity = self
-            .candidate_identity(source, args)
-            .map_err(|error| refuse(error.to_string()))?;
+            error: Some(error.to_string()),
+        })?;
+        self.authorize_operation(&operation, ResourceRiskLevel::High, args)?;
+        Ok(identity)
+    }
+
+    /// The trust operation of an install or update, read from the source the
+    /// call names: the one derivation behind the gate above and the
+    /// approved-call grant. A grant minted from it names these exact bytes, so
+    /// a source changed before the gate reads it again is refused.
+    fn trust_operation(&self, action: &str, args: &serde_json::Value) -> anyhow::Result<(String, CandidateIdentity)> {
+        let source = Self::required_string(args, "source")?;
+        let identity = self.candidate_identity(source, args)?;
         // Bind the sorted list by digest: a joined, normalised string would
         // collide for ["a", "b"] and ["a_b"]. The readable list is added as its
         // own segment so the approval text shows what is being granted.
         let encoded = serde_json::to_string(&identity.record.permissions)
-            .map_err(|error| refuse(format!("cannot encode the permission grant: {error}")))?;
+            .map_err(|error| anyhow::anyhow!("cannot encode the permission grant: {error}"))?;
         let permissions = crate::plugins::trust::sha256_hex(encoded.as_bytes());
         let readable = if identity.record.permissions.is_empty() {
             "grants_none".to_string()
@@ -754,8 +761,7 @@ impl PluginManageTool {
                 &permissions,
             ],
         );
-        self.authorize_operation(&operation, ResourceRiskLevel::High, args)?;
-        Ok(identity)
+        Ok((operation, identity))
     }
 
     fn candidate_identity(&self, source: &str, args: &serde_json::Value) -> anyhow::Result<CandidateIdentity> {
@@ -1396,6 +1402,22 @@ impl Tool for PluginManageTool {
 
     fn execution_parameters_schema(&self) -> Option<Arc<serde_json::Value>> {
         Some(Arc::clone(plugin_manage_execution_schema()))
+    }
+
+    /// Install and update are gated on the trust operation of the exact build
+    /// the source holds; the same derivation names the approved-call grant.
+    async fn resolve_approval_operation(
+        &self,
+        args: &serde_json::Value,
+    ) -> anyhow::Result<Option<(String, crate::acl::approval_grant::RiskLevel)>> {
+        let mut args = args.clone();
+        crate::tools::schema::validate_execution_contract(self.name(), plugin_manage_execution_schema(), &mut args)?;
+        let action = Self::required_string(&args, "action")?;
+        if !matches!(action, "install" | "update") {
+            return Ok(None);
+        }
+        let (operation, _) = self.trust_operation(action, &args)?;
+        Ok(Some((operation, crate::acl::approval_grant::RiskLevel::High)))
     }
 
     async fn execute(&self, mut args: serde_json::Value) -> anyhow::Result<ToolResult> {

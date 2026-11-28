@@ -737,6 +737,29 @@ impl ToolExecutionContext {
         self.envelope.channel.as_deref().unwrap_or("unknown")
     }
 
+    /// What a grant mint for a call in this context knows besides the call:
+    /// the catalog the call was admitted from (the approval ledger's, else
+    /// the execution admission's), the chat the service authors into the
+    /// call's `_zc_scope`, and the operation the tool resolved, if any.
+    pub(crate) fn grant_inputs<'a>(
+        &'a self,
+        resolved: Option<&'a (String, crate::acl::approval_grant::RiskLevel)>,
+    ) -> crate::security::approval_operation::CallGrantInputs<'a> {
+        crate::security::approval_operation::CallGrantInputs {
+            catalog: self
+                .approval_ledger
+                .as_ref()
+                .map(|ledger| ledger.catalog.as_ref())
+                .or_else(|| {
+                    self.execution_admission
+                        .as_ref()
+                        .map(|admission| admission.catalog.as_ref())
+                }),
+            scope_target: Some((self.channel(), self.chat_id.as_str())),
+            resolved: resolved.map(|(operation, risk)| (operation.as_str(), *risk)),
+        }
+    }
+
     /// Whether this turn was initiated by the **local machine operator** — the
     /// human sitting at the PRX terminal UI — as opposed to a remote IM user, a
     /// gateway/webhook client, the console web UI, cron, or a spawned worker.
@@ -1233,10 +1256,13 @@ pub trait EffectPolicy: Send + Sync {
     fn decide(&self, descriptor: &ToolDescriptor, context: &ToolExecutionContext) -> ToolExecutionDecision;
     /// Bind a bridge-approved call to the policy's trusted runtime scope.
     /// Policies without a grant issuer leave resource gates fail-closed.
+    /// `resolved` is the operation the called tool resolved for this call
+    /// (`approval_operation::resolves_at_call`), when it resolved one.
     fn approved_call_grant(
         &self,
         _command: &ToolExecutionCommand,
         _context: &ToolExecutionContext,
+        _resolved: Option<&(String, crate::acl::approval_grant::RiskLevel)>,
     ) -> Option<serde_json::Value> {
         None
     }
@@ -1312,6 +1338,7 @@ impl EffectPolicy for SecurityEffectPolicy {
         &self,
         command: &ToolExecutionCommand,
         context: &ToolExecutionContext,
+        resolved: Option<&(String, crate::acl::approval_grant::RiskLevel)>,
     ) -> Option<serde_json::Value> {
         let scope =
             crate::agent::turn_contracts::ScopeContext::from_execution_context(&self.policy, context, &context.chat_id);
@@ -1319,7 +1346,7 @@ impl EffectPolicy for SecurityEffectPolicy {
             &command.name,
             &command.arguments,
             Some(&scope),
-            context.approval_ledger.as_ref().map(|ledger| ledger.catalog.as_ref()),
+            context.grant_inputs(resolved),
         )?;
         serde_json::to_value(grant)
             .inspect_err(|_| tracing::warn!("bridge approval grant encoding failed"))
@@ -1382,6 +1409,17 @@ pub struct ToolApprovalRequest {
     pub command: ToolExecutionCommand,
     pub descriptor: ToolDescriptor,
     pub context: ToolExecutionContext,
+    /// The operation the called tool resolved for this call before the
+    /// prompt (`approval_operation::resolves_at_call`); the grant an approval
+    /// mints is bound to it. Service-authored, never read from the call.
+    pub(crate) resolved_operation: Option<(String, crate::acl::approval_grant::RiskLevel)>,
+}
+
+impl ToolApprovalRequest {
+    /// What a grant mint for this request knows besides the call itself.
+    pub(crate) fn grant_inputs(&self) -> crate::security::approval_operation::CallGrantInputs<'_> {
+        self.context.grant_inputs(self.resolved_operation.as_ref())
+    }
 }
 
 /// Approval result. Runtime-only grant material is never accepted from the

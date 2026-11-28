@@ -478,11 +478,26 @@ impl ToolExecutionService {
         if channel_policy_ask && full {
             runtime_approval_granted = true;
         }
+        // Below Full, for a call that will carry an approval grant, the tools
+        // whose gate operation depends on read-only state resolve it once here;
+        // every grant of this call is bound to what they saw. Never at Full.
+        let resolved_operation = if !full
+            && private_filesystem.is_none()
+            && (decision == ToolExecutionDecision::Ask || preset_approved)
+            && crate::security::approval_operation::resolves_at_call(&descriptor.public_name)
+        {
+            self.resolve_call_operation(resolved.backend.as_ref(), &descriptor, &command, &context)
+                .await
+        } else {
+            None
+        };
         // The grant an approval would have produced, so every gate of the tool
         // passes whatever policy the tool holds. No prompt and no pending row.
         if preset_approved && decision == ToolExecutionDecision::Allow {
             runtime_approval_granted = true;
-            runtime_grant = self.policy.approved_call_grant(&command, &context);
+            runtime_grant = self
+                .policy
+                .approved_call_grant(&command, &context, resolved_operation.as_ref());
         }
         if decision == ToolExecutionDecision::Ask && context.pending_approval_denied {
             let reason = "approval is not available for this agent".to_string();
@@ -592,7 +607,9 @@ impl ToolExecutionService {
                 .await;
             runtime_approval_granted = true;
             if prx_operator_ask {
-                runtime_grant = self.policy.approved_call_grant(&command, &context);
+                runtime_grant = self
+                    .policy
+                    .approved_call_grant(&command, &context, resolved_operation.as_ref());
             }
         } else if decision == ToolExecutionDecision::Ask {
             let (approval, ledger_route) = self
@@ -600,6 +617,7 @@ impl ToolExecutionService {
                     command: command.clone(),
                     descriptor: descriptor.clone(),
                     context: context.clone(),
+                    resolved_operation: resolved_operation.clone(),
                 })
                 .await;
             match approval {

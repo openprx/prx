@@ -44,6 +44,27 @@ impl ToolExecutionService {
         self.resolve_ordinary_approval(request).await.0
     }
 
+    /// The operation the called tool resolves for this call from read-only
+    /// state, for the tools of `approval_operation::resolves_at_call`. Runs
+    /// under the call's context, as the path precheck does; a tool that
+    /// cannot resolve one leaves the call on its table grant (or none).
+    pub(super) async fn resolve_call_operation(
+        &self,
+        backend: &dyn super::ToolBackend,
+        descriptor: &super::ToolDescriptor,
+        command: &super::ToolExecutionCommand,
+        context: &super::ToolExecutionContext,
+    ) -> Option<(String, crate::acl::approval_grant::RiskLevel)> {
+        crate::context::call::scope(
+            context.call.clone(),
+            backend.resolve_approval_operation(&descriptor.public_name, &command.arguments),
+        )
+        .await
+        .inspect_err(|_| tracing::warn!("approval operation could not be resolved; the call keeps its table grant"))
+        .ok()
+        .flatten()
+    }
+
     /// Whether the parent's own policy, at the call's sealed level, still asks
     /// for approval. A relayed request that would not ask is refused.
     pub(crate) fn relayed_call_asks(
