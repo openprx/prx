@@ -120,6 +120,11 @@ pub trait Memory: Send + Sync {
         None
     }
 
+    /// The store the sealed-row reseal pass runs on; `None` when the backend has none.
+    fn sealed_row_store(&self) -> Option<std::sync::Arc<dyn crate::memory::sealed_rows::SealedRowStore>> {
+        None
+    }
+
     /// Unavailable without a transactional namespace for child sessions.
     fn child_session_store(&self) -> Option<&dyn crate::memory::child_sessions::ChildSessionStore> {
         None

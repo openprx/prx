@@ -27,6 +27,7 @@ pub mod recovery_authority;
 pub mod retrieval;
 pub mod rf_messages;
 pub(crate) mod router_history;
+pub mod sealed_rows;
 pub mod session_predicate;
 pub(crate) mod session_transcript;
 pub mod snapshot;
