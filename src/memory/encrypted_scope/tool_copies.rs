@@ -3,6 +3,7 @@
 //! (design Q-E1, option C). The sweep is `sqlite/derived_sweep.rs`
 //! `rewrite_sealed_copies`.
 
+use super::seal_format::{EventPart, SealKind};
 use super::{EncryptedScope, TOOL_CALL_EVENT_TYPE, TOOL_RESULT_EVENT_TYPE, TOOL_TERMINAL_EVENT_TYPE};
 use crate::security::ramflux_aead::id_hash;
 
@@ -29,7 +30,8 @@ pub(super) fn with_fields(sealed: String, fields: serde_json::Map<String, serde_
 
 impl EncryptedScope {
     /// Seal the payload of the ledger row rewritten after it was written, with
-    /// the same wrapper `seal_event_payload` gives it. `content` is the row's
+    /// the same wrapper `seal_event_payload` gives it. `key` is the row's
+    /// idempotency key (a ledger row always has one); `content` is the row's
     /// plaintext content.
     pub(super) async fn seal_ledger_payload(
         &self,
@@ -38,10 +40,10 @@ impl EncryptedScope {
         payload: &str,
         content: &str,
     ) -> anyhow::Result<String> {
-        let sealed = self.seal_payload(source, key, payload)?;
+        let sealed = self.seal_payload(source, true, key, payload)?;
         Ok(
             match self
-                .memory_copy_fields(TOOL_TERMINAL_EVENT_TYPE, key, payload, Some(content))
+                .memory_copy_fields(TOOL_TERMINAL_EVENT_TYPE, true, key, payload, Some(content))
                 .await?
             {
                 Some(fields) => with_fields(sealed, fields),
@@ -80,7 +82,7 @@ impl EncryptedScope {
     ///   `memory_key_hashes` is not empty;
     /// - `removed_content` and `removed_payload`: the row rewritten the way the
     ///   plaintext sweep rewrites it, sealed by this scope for the row's own
-    ///   record ids.
+    ///   record ids and kinds (`keyed`: whether the row has an idempotency key).
     ///
     /// Never a key's text or any content. `None` for any other row or when no
     /// existing key is named. `content` is the row's plaintext content (results print
@@ -88,6 +90,7 @@ impl EncryptedScope {
     pub(super) async fn memory_copy_fields(
         &self,
         event_type: &str,
+        keyed: bool,
         key: &str,
         payload: &str,
         content: Option<&str>,
@@ -182,10 +185,16 @@ impl EncryptedScope {
             keys.iter().map(|key| id_hash(key)).collect::<Vec<_>>().into(),
         );
         fields.insert("memory_scope".into(), id_hash(&self.scope).into());
-        fields.insert("removed_content".into(), self.seal(key, &removed_content)?.into());
+        let content_kind = SealKind::message(keyed, EventPart::Content);
+        fields.insert(
+            "removed_content".into(),
+            self.seal(content_kind, key, &removed_content)?.into(),
+        );
+        let payload_kind = SealKind::message(keyed, EventPart::Payload);
         fields.insert(
             "removed_payload".into(),
-            self.seal(&format!("{key}:payload"), &value.to_string())?.into(),
+            self.seal(payload_kind, &format!("{key}:payload"), &value.to_string())?
+                .into(),
         );
         Ok(Some(fields))
     }

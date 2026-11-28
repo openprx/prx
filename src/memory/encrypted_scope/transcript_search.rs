@@ -4,6 +4,7 @@
 //! memory.
 
 use super::EncryptedScope;
+use super::seal_format::EventPart;
 use crate::memory::SessionContextQuery;
 use crate::memory::traits::{MemoryPrincipal, TranscriptHit};
 use crate::security::redaction::redact_secrets;
@@ -124,8 +125,12 @@ fn match_page(
         {
             continue;
         }
-        let Some(plain) = opener.open_event_part(event.idempotency_key.as_deref(), &event.event_id, "", &event.content)
-        else {
+        let Some(plain) = opener.open_event_part(
+            event.idempotency_key.as_deref(),
+            &event.event_id,
+            EventPart::Content,
+            &event.content,
+        ) else {
             continue;
         };
         // Redact the whole row first: a query matches the redacted text

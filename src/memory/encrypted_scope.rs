@@ -17,7 +17,7 @@ mod seal_format;
 mod tool_copies;
 mod transcript_search;
 
-use seal_format::{input_record_id, record_id_of};
+use seal_format::{EventPart, STORED_V1_ACCEPTED, SealKind, input_record_id, record_id_of};
 
 /// Event types of the scheduled-run results read by `newest_owner_events_of_type`.
 const SCHEDULED_RESULT_EVENT_TYPES: [&str; 2] = [
@@ -115,7 +115,8 @@ impl EncryptedScope {
             input.idempotency_key.as_deref(),
             input.event_id.as_deref().unwrap_or_default(),
         );
-        input.content = self.seal(&record_id, &input.content)?;
+        let kind = SealKind::message(input.idempotency_key.is_some(), EventPart::Content);
+        input.content = self.seal(kind, &record_id, &input.content)?;
         Ok(())
     }
 
@@ -143,11 +144,12 @@ impl EncryptedScope {
         if let Some(payload) = input.raw_payload_json.take() {
             let key = input_record_id(input)?;
             let key = key.as_str();
-            let sealed = self.seal_payload(&input.source, key, &payload)?;
+            let keyed = input.idempotency_key.is_some();
+            let sealed = self.seal_payload(&input.source, keyed, key, &payload)?;
             input.raw_payload_json = Some(if input.event_type == ATTACHMENT_EVENT_TYPE {
                 attachment_wrapper(&payload, sealed)
             } else if let Some(fields) = self
-                .memory_copy_fields(&input.event_type, key, &payload, content)
+                .memory_copy_fields(&input.event_type, keyed, key, &payload, content)
                 .await?
             {
                 tool_copies::with_fields(sealed, fields)
@@ -158,13 +160,17 @@ impl EncryptedScope {
         Ok(())
     }
 
+    /// Seal the payload of a message row whose record id is `key`; `keyed` is
+    /// whether the row has an idempotency key.
     fn seal_payload(
         &self,
         source: &crate::memory::MessageEventSource,
+        keyed: bool,
         key: &str,
         payload: &str,
     ) -> anyhow::Result<String> {
-        let sealed = self.seal(&format!("{key}:payload"), payload)?;
+        let kind = SealKind::message(keyed, EventPart::Payload);
+        let sealed = self.seal(kind, &format!("{key}:payload"), payload)?;
         if !matches!(
             source,
             crate::memory::MessageEventSource::SessionsSpawn | crate::memory::MessageEventSource::SessionWorker
@@ -190,14 +196,21 @@ impl EncryptedScope {
     }
 
     fn owns_event(&self, event: &crate::memory::MessageEvent) -> bool {
-        self.open_event_part(event.idempotency_key.as_deref(), &event.event_id, "", &event.content)
-            .is_some()
+        self.open_event_part(
+            event.idempotency_key.as_deref(),
+            &event.event_id,
+            EventPart::Content,
+            &event.content,
+        )
+        .is_some()
     }
 
     fn open_memory_event(&self, mut event: crate::memory::MemoryEvent) -> Option<crate::memory::MemoryEvent> {
         let plain = self.open_record(
+            SealKind::MemoryEvent,
             &format!("memory-event:{}", event.event_id),
             event.payload_json.as_deref()?,
+            STORED_V1_ACCEPTED,
         )?;
         let original: crate::memory::MemoryEventInput = serde_json::from_str(&plain).ok()?;
         event.subject_id = original.subject_id;
@@ -213,8 +226,10 @@ impl EncryptedScope {
         draft.key = key;
         draft.content = content;
         let plain = self.open_record(
+            SealKind::DraftMeta,
             &format!("draft-meta:{}", draft.draft_id),
             draft.payload_json.as_deref()?,
+            STORED_V1_ACCEPTED,
         )?;
         let payload: serde_json::Value = serde_json::from_str(&plain).ok()?;
         let id = payload.get("draft_id")?.as_str()?.to_owned();
@@ -233,8 +248,8 @@ impl EncryptedScope {
     fn reveal(&self, mut event: crate::memory::MessageEvent) -> crate::memory::MessageEvent {
         let key = event.idempotency_key.clone();
         let event_id = event.event_id.clone();
-        let open = |suffix: &str, stored: &str| self.open_event_part(key.as_deref(), &event_id, suffix, stored);
-        if let Some(plain) = open("", &event.content) {
+        let open = |part: EventPart, stored: &str| self.open_event_part(key.as_deref(), &event_id, part, stored);
+        if let Some(plain) = open(EventPart::Content, &event.content) {
             event.content = plain;
         }
         if let Some(payload) = event.raw_payload_json.as_deref()
@@ -242,19 +257,19 @@ impl EncryptedScope {
             && let Some(stored) = wrapper
                 .get("encrypted_child_payload")
                 .and_then(serde_json::Value::as_str)
-            && let Some(plain) = open(":payload", stored)
+            && let Some(plain) = open(EventPart::Payload, stored)
         {
             event.raw_payload_json = Some(plain);
         }
         if let Some(stored) = event.raw_payload_json.as_deref()
-            && let Some(plain) = open(":payload", stored)
+            && let Some(plain) = open(EventPart::Payload, stored)
         {
             event.raw_payload_json = Some(plain);
         }
         if let Some(payload) = event.raw_payload_json.as_deref()
             && let Ok(mut wrapper) = serde_json::from_str::<serde_json::Value>(payload)
             && let Some(stored) = wrapper.get("original_payload_json").and_then(serde_json::Value::as_str)
-            && let Some(plain) = open(":payload", stored)
+            && let Some(plain) = open(EventPart::Payload, stored)
         {
             if let Some(field) = wrapper.get_mut("original_payload_json") {
                 *field = serde_json::Value::String(plain);
@@ -284,7 +299,7 @@ impl EncryptedScope {
         content: &str,
         metadata: crate::memory::MemoryStoreMetadata,
     ) -> anyhow::Result<(String, String, String, crate::memory::MemoryStoreMetadata)> {
-        let sealed = self.seal(key, content)?;
+        let sealed = self.seal(SealKind::Memory, key, content)?;
         let session = self
             .crypto
             .mac(&self.account_id, "memory-session", self.scope.as_bytes())?;
@@ -362,7 +377,10 @@ impl Memory for EncryptedScope {
         // A failed read of the current row only skips the reuse: the store then
         // writes the fresh seal, as it did before the identical re-store check.
         if let Ok(Some(current)) = self.inner.get(&stored_key).await
-            && self.open_record(key, &current.content).as_deref() == Some(content)
+            && self
+                .open_record(SealKind::Memory, key, &current.content, STORED_V1_ACCEPTED)
+                .as_deref()
+                == Some(content)
         {
             sealed = current.content;
         }
@@ -437,7 +455,7 @@ impl Memory for EncryptedScope {
         let Some(mut entry) = self.inner.get(&self.stored_key(key)).await? else {
             return Ok(None);
         };
-        let Some(plain) = self.open_record(key, &entry.content) else {
+        let Some(plain) = self.open_record(SealKind::Memory, key, &entry.content, STORED_V1_ACCEPTED) else {
             return Ok(None);
         };
         entry.content = plain;
@@ -623,9 +641,10 @@ impl Memory for EncryptedScope {
         let mut event = event.clone();
         let key = record_id_of(event.idempotency_key.as_deref(), &event.event_id);
         let key = key.as_str();
-        event.content = self.seal(key, &event.content)?;
+        let keyed = event.idempotency_key.is_some();
+        event.content = self.seal(SealKind::message(keyed, EventPart::Content), key, &event.content)?;
         if let Some(payload) = event.raw_payload_json.take() {
-            event.raw_payload_json = Some(self.seal_payload(&event.source, key, &payload)?);
+            event.raw_payload_json = Some(self.seal_payload(&event.source, keyed, key, &payload)?);
         }
         self.inner.project_console_message_until(&event, deadline).await
     }
@@ -1008,9 +1027,11 @@ impl Memory for EncryptedScope {
         let mut sealed = event.clone();
         let key = record_id_of(sealed.idempotency_key.as_deref(), &sealed.event_id);
         let key = key.as_str();
-        sealed.content = self.seal(key, &sealed.content)?;
+        let keyed = sealed.idempotency_key.is_some();
+        sealed.content = self.seal(SealKind::message(keyed, EventPart::Content), key, &sealed.content)?;
         if let Some(payload) = &sealed.raw_payload_json {
-            sealed.raw_payload_json = Some(self.seal(&format!("{key}:payload"), payload)?);
+            let kind = SealKind::message(keyed, EventPart::Payload);
+            sealed.raw_payload_json = Some(self.seal(kind, &format!("{key}:payload"), payload)?);
         }
         self.inner.project_console_message(&sealed).await
     }
@@ -1048,7 +1069,8 @@ impl Memory for EncryptedScope {
             let mut wrapper: serde_json::Value = serde_json::from_str(&payload)?;
             let key = input_record_id(&input)?;
             if let Some(original) = wrapper.get("original_payload_json").and_then(serde_json::Value::as_str) {
-                let sealed = self.seal(&format!("{key}:payload"), original)?;
+                let kind = SealKind::message(input.idempotency_key.is_some(), EventPart::Payload);
+                let sealed = self.seal(kind, &format!("{key}:payload"), original)?;
                 let field = wrapper
                     .get_mut("original_payload_json")
                     .ok_or_else(|| anyhow::anyhow!("ingress payload field missing"))?;
@@ -1186,7 +1208,8 @@ impl Memory for EncryptedScope {
                 self.seal_event_content(&mut event)?;
                 if let Some(payload) = event.raw_payload_json.take() {
                     let key = input_record_id(&event)?;
-                    event.raw_payload_json = Some(self.seal_payload(&event.source, &key, &payload)?);
+                    let keyed = event.idempotency_key.is_some();
+                    event.raw_payload_json = Some(self.seal_payload(&event.source, keyed, &key, &payload)?);
                 }
             }
         }
@@ -1241,7 +1264,7 @@ impl Memory for EncryptedScope {
                         .raw_payload_json
                         .clone()
                         .context("stored recovery payload missing")?,
-                    _ => self.seal_payload(&event.source, &key, &payload)?,
+                    _ => self.seal_payload(&event.source, event.idempotency_key.is_some(), &key, &payload)?,
                 });
             }
         }
@@ -1286,7 +1309,12 @@ impl Memory for EncryptedScope {
                                     .clone()
                                     .context("stored recovery payload missing")?
                             }
-                            _ => reveal.seal_payload(&final_input.source, &key, &payload)?,
+                            _ => reveal.seal_payload(
+                                &final_input.source,
+                                final_input.idempotency_key.is_some(),
+                                &key,
+                                &payload,
+                            )?,
                         });
                     }
                     Ok(())
@@ -1485,7 +1513,11 @@ impl Memory for EncryptedScope {
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         input.event_id = Some(id.clone());
-        let sealed = self.seal(&format!("memory-event:{id}"), &serde_json::to_string(&input)?)?;
+        let sealed = self.seal(
+            SealKind::MemoryEvent,
+            &format!("memory-event:{id}"),
+            &serde_json::to_string(&input)?,
+        )?;
         input.subject_id = self.stored_key(&input.subject_id);
         input.payload_json = Some(sealed);
         self.open_memory_event(self.inner.append_memory_event(input).await?)
@@ -1537,8 +1569,12 @@ impl Memory for EncryptedScope {
             self.crypto
                 .mac(&self.account_id, "memory-session", self.scope.as_bytes())?,
         );
-        input.payload_json = Some(self.seal(&format!("draft-meta:{stored_id}"), &payload.to_string())?);
-        input.content = self.seal(&input.key, &input.content)?;
+        input.payload_json = Some(self.seal(
+            SealKind::DraftMeta,
+            &format!("draft-meta:{stored_id}"),
+            &payload.to_string(),
+        )?);
+        input.content = self.seal(SealKind::Memory, &input.key, &input.content)?;
         input.key = self.stored_key(&input.key);
         self.open_draft(self.inner.create_memory_draft(input).await?)
             .ok_or_else(|| anyhow::anyhow!("scoped draft cannot be opened"))
@@ -1579,7 +1615,7 @@ impl Memory for EncryptedScope {
     ) -> anyhow::Result<Option<crate::memory::MemoryDraft>> {
         let stored_id = self.stored_key(&format!("draft:{draft_id}"));
         let sealed_reason = reason
-            .map(|reason| self.seal(&format!("draft-reject:{draft_id}"), reason))
+            .map(|reason| self.seal(SealKind::DraftReject, &format!("draft-reject:{draft_id}"), reason))
             .transpose()?;
         Ok(self
             .inner
