@@ -32,6 +32,13 @@ pub struct AgentConfig {
     /// System-prompt content controls (`[agent.prompt]`).
     #[serde(default)]
     pub prompt: AgentPromptConfig,
+    /// Main's display metadata (`[agent.profile]`); unset means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<super::AgentProfile>,
+    /// Main's per-tool approval preset, consulted only where the policy
+    /// would ask. Empty means every tool asks.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tool_approvals: super::ToolApprovals,
 }
 
 /// System-prompt content controls (`[agent.prompt]`).
@@ -348,6 +355,8 @@ impl Default for AgentConfig {
             low_priority_tools: default_agent_low_priority_tools(),
             compaction: AgentCompactionConfig::default(),
             prompt: AgentPromptConfig::default(),
+            profile: None,
+            tool_approvals: std::collections::BTreeMap::new(),
         }
     }
 }

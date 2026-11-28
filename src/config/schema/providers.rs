@@ -100,6 +100,21 @@ pub struct DelegateAgentConfig {
     /// main agent's level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<super::AutonomyLevel>,
+    /// The agent this one is a sub-agent of: `"main"` or a top-level named
+    /// agent. Unset means top-level. Organisation and advertising only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// Display metadata (`[agents.<name>.profile]`); unset means none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<super::AgentProfile>,
+    /// The installed skills this agent's prompt advertises. Unset means
+    /// every installed skill, `[]` none; it never blocks a skill tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
+    /// Per-tool approval preset, consulted only where the policy would ask.
+    /// Empty means every tool asks.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tool_approvals: super::ToolApprovals,
 }
 
 impl DelegateAgentConfig {
@@ -128,6 +143,10 @@ impl DelegateAgentConfig {
             spawn_enabled: None,
             enabled: default_agent_enabled(),
             autonomy: None,
+            parent: None,
+            profile: None,
+            skills: None,
+            tool_approvals: std::collections::BTreeMap::new(),
         }
     }
 }

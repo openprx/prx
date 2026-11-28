@@ -506,6 +506,9 @@ pub use nodes::*;
 mod agent;
 pub use agent::*;
 
+mod agent_roster;
+pub use agent_roster::*;
+
 mod compaction_mode;
 
 mod media;

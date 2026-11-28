@@ -1,5 +1,6 @@
 //! Canonical non-secret agent revision metadata.
 use crate::config::DelegateAgentConfig;
+use crate::config::schema::{AgentProfile, ToolApprovals};
 use serde::Serialize;
 
 /// The non-secret fields that identify an agent's configuration, in the order
@@ -21,6 +22,16 @@ struct RevisionPreimage<'a> {
     enabled: bool,
     autonomy: Option<crate::security::AutonomyLevel>,
     limits: &'a crate::config::AgentLimits,
+    // The roster keys are skipped while unset, so the revision of an agent
+    // that sets none of them is the revision it had before they existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skills: Option<&'a [String]>,
+    #[serde(skip_serializing_if = "ToolApprovals::is_empty")]
+    tool_approvals: &'a ToolApprovals,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profile: Option<&'a AgentProfile>,
 }
 
 /// Lowercase SHA-256 over the serialized preimage.
@@ -40,6 +51,10 @@ pub(crate) fn config_revision(agent: &DelegateAgentConfig) -> anyhow::Result<Str
         enabled: agent.enabled,
         autonomy: agent.autonomy,
         limits: &agent.limits,
+        parent: agent.parent.as_deref(),
+        skills: agent.skills.as_deref(),
+        tool_approvals: &agent.tool_approvals,
+        profile: agent.profile.as_ref(),
     })?;
     use sha2::{Digest, Sha256};
     Ok(hex::encode(Sha256::digest(preimage.as_bytes())))
