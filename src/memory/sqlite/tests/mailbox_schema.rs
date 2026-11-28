@@ -31,7 +31,8 @@ fn migration_22_upgrade_accepts_all_messaging_manifest_stores() {
          DROP TABLE prx_mailbox_receipts;
          DROP TABLE prx_mailbox_outbox;
          DROP TABLE prx_mailbox_parents;
-         DROP TABLE prx_mailbox_seq;",
+         DROP TABLE prx_mailbox_seq;
+         DROP TABLE prx_schema_stamp;",
     ).expect("test: migration_22_upgrade_accepts_all_messaging_manifest_stores: fixture setup succeeds");
     let erase = "00000000-0000-4000-8000-000000000001";
     conn.execute(
@@ -150,12 +151,13 @@ fn mailbox_storage_stays_within_owner_budget() {
         .expect("test: mailbox_storage_stays_within_owner_budget: SqliteMemory::new succeeds");
     let conn = Connection::open(dir.path().join("memory/brain.db"))
         .expect("test: mailbox_storage_stays_within_owner_budget: Connection::open succeeds");
+    // Receipts and outbox carry `sender_run_id` since add694359.
     let tables = [
         ("prx_mailbox_seq", 15, 4),
-        ("prx_mailbox_receipts", 15, 4),
+        ("prx_mailbox_receipts", 16, 4),
         ("prx_mailbox_messages", 12, 3),
         ("prx_mailbox_parents", 11, 3),
-        ("prx_mailbox_outbox", 15, 4),
+        ("prx_mailbox_outbox", 16, 4),
     ];
     for (table, columns, trees) in tables {
         let count: i64 = conn

@@ -97,7 +97,7 @@ async fn run_keyed_pending_survives_restart_and_claims_once() {
     let fixture = CallFixture {
         memory: Arc::new(SqliteMemory::new(path.path()).unwrap()),
         key: DecisionKey::load_or_create(path.path()).unwrap(),
-        pending,
+        pending: pending.clone(),
     };
     assert_eq!(
         fixture
@@ -119,8 +119,17 @@ async fn run_keyed_pending_survives_restart_and_claims_once() {
         workspace: "prx_workspace",
         keyring: WitnessKeyring::global_for_tests(),
     };
-    let page = port.list_pending_calls("prx_owner", 0, 10).await.unwrap();
-    let authority = page.items.first().unwrap().authority();
+    // A reviewed call is decided, not pending (9fa0e73e8): after the restart
+    // it is no longer listed, and its approval is claimed once by the call.
+    assert!(
+        port.list_pending_calls("prx_owner", 0, 10)
+            .await
+            .unwrap()
+            .items
+            .is_empty(),
+        "a reviewed call must not be listed as pending after a restart"
+    );
+    let authority = pending.authority();
     port.claim("prx_owner", "prx_session", authority).await.unwrap();
     assert_eq!(
         port.claim("prx_owner", "prx_session", authority)

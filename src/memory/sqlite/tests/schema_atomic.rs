@@ -29,8 +29,23 @@ fn fresh_and_reopened_schemas_each_commit_only_once() {
         usize::try_from(count).unwrap(),
         SqliteMemory::memory_schema_migration_registry().len()
     );
+    // A reopen whose schema stamp matches this build commits nothing
+    // (7ff2d08d6); without the stamp it migrates again in one commit.
     SqliteMemory::init_schema(&connection).unwrap();
-    assert_eq!(commits.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        commits.load(Ordering::SeqCst),
+        1,
+        "a stamped schema must open without a write"
+    );
+    assert!(connection.is_autocommit());
+    connection.execute_batch("DROP TABLE prx_schema_stamp").unwrap();
+    let before = commits.load(Ordering::SeqCst);
+    SqliteMemory::init_schema(&connection).unwrap();
+    assert_eq!(
+        commits.load(Ordering::SeqCst),
+        before + 1,
+        "an unstamped reopen migrates in one commit"
+    );
     assert!(connection.is_autocommit());
 }
 

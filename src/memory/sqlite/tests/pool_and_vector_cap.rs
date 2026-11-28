@@ -672,8 +672,9 @@ async fn opening_a_pre_update_sequence_store_migrates_it_without_data_loss() {
         }
 
         let conn = mem.pool.write();
-        // Rebuild the 0.8.126 shape: no sequence column, no triggers, and
-        // the candidate index that could only order by rowid.
+        // Rebuild the 0.8.126 shape: no sequence column, no triggers, the
+        // candidate index that could only order by rowid, and no schema stamp
+        // (7ff2d08d6).
         conn.execute_batch(
             "DROP TRIGGER IF EXISTS memories_update_seq_ai;
              DROP TRIGGER IF EXISTS memories_update_seq_au;
@@ -682,7 +683,8 @@ async fn opening_a_pre_update_sequence_store_migrates_it_without_data_loss() {
              ALTER TABLE memories DROP COLUMN update_seq;
              CREATE INDEX IF NOT EXISTS idx_memories_embedding_candidates
                  ON memories(embedding_provider, embedding_model, embedding_dimensions)
-                 WHERE embedding IS NOT NULL;",
+                 WHERE embedding IS NOT NULL;
+             DROP TABLE prx_schema_stamp;",
         )
         .expect("test: rebuild the pre-migration schema");
         assert!(
@@ -872,9 +874,12 @@ async fn opening_an_existing_store_retires_the_timestamp_ordered_index() {
             .await
             .expect("test: store seed");
         let conn = mem.pool.write();
+        // An older build's store carries no schema stamp (7ff2d08d6), so its
+        // next open runs the migration that retires the index.
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_memories_embedding_recency \
-             ON memories(updated_at DESC) WHERE embedding IS NOT NULL;",
+             ON memories(updated_at DESC) WHERE embedding IS NOT NULL; \
+             DROP TABLE prx_schema_stamp;",
         )
         .expect("test: recreate the legacy index");
         let legacy: i64 = conn

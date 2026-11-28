@@ -77,16 +77,23 @@ async fn encrypted_scope_targeted_scope_rejected() {
 
 #[test]
 fn postgres_targeted_scope_rejected() {
-    let production = include_str!("postgres/memory_impl.rs");
-    for declaration in [
-        "    async fn list_console_conversation_turns(",
-        "    async fn list_message_events_since(",
+    // The trait methods delegate to `_impl` bodies split out of
+    // `memory_impl.rs` (faaa99c0a); each body rejects Named first.
+    for (production, declaration) in [
+        (
+            include_str!("postgres/memory_impl/sessions.rs"),
+            "    pub(super) async fn list_console_conversation_turns_impl(",
+        ),
+        (
+            include_str!("postgres/memory_impl/events.rs"),
+            "    pub(super) async fn list_message_events_since_impl(",
+        ),
     ] {
         let start = production
             .find(declaration)
             .unwrap_or_else(|| panic!("test: missing {declaration}"));
         let rest = &production[start + declaration.len()..];
-        let end = rest.find("\n    async fn ").unwrap_or(rest.len());
+        let end = rest.find("\n    pub(super) async fn ").unwrap_or(rest.len());
         let method = &production[start..start + declaration.len() + end];
         let body = method
             .split_once('{')
@@ -95,6 +102,16 @@ fn postgres_targeted_scope_rejected() {
         assert!(
             body.starts_with("principal.reject_named_scope()?;"),
             "{declaration} must reject Named first:\n{method}"
+        );
+    }
+    let delegating = include_str!("postgres/memory_impl.rs");
+    for call in [
+        "self.list_console_conversation_turns_impl(principal,",
+        "self.list_message_events_since_impl(principal,",
+    ] {
+        assert!(
+            delegating.contains(call),
+            "the trait method must delegate to the checked body: {call}"
         );
     }
 }

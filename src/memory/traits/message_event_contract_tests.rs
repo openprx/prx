@@ -61,6 +61,13 @@ fn postgres_backend_source() -> String {
         include_str!("../postgres/rows.rs"),
         include_str!("../postgres/memory_impl.rs"),
         include_str!("../postgres/events.rs"),
+        include_str!("../postgres/memory_impl/store.rs"),
+        include_str!("../postgres/memory_impl/recall.rs"),
+        include_str!("../postgres/memory_impl/sessions.rs"),
+        include_str!("../postgres/memory_impl/ingress.rs"),
+        include_str!("../postgres/memory_impl/events.rs"),
+        include_str!("../postgres/memory_impl/drafts.rs"),
+        include_str!("../postgres/memory_impl/documents.rs"),
     ]
     .join("\n// ---- next source file ----\n")
 }
@@ -71,10 +78,11 @@ fn postgres_backend_source() -> String {
 fn postgres_backend_source_lists_every_backend_file() {
     let source = postgres_backend_source();
     let scanned: Vec<&str> = source.split("\n// ---- next source file ----\n").collect();
+    // 15 since the memory impl split into `memory_impl/` (faaa99c0a).
     assert_eq!(
         scanned.len(),
-        8,
-        "the scanned text must hold the root and seven sibling files"
+        15,
+        "the scanned text must hold the root, seven sibling files and the seven memory_impl files"
     );
     let outside = [
         "decision_reads.rs",
@@ -83,6 +91,15 @@ fn postgres_backend_source_lists_every_backend_file() {
         "router_learning.rs",
     ];
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/memory/postgres");
+    for entry in std::fs::read_dir(directory.join("memory_impl")).expect("test: read the memory_impl directory") {
+        let path = entry.expect("test: read a directory entry").path();
+        let text = std::fs::read_to_string(&path).expect("test: read a memory_impl file");
+        assert!(
+            scanned.iter().any(|part| *part == text),
+            "postgres/memory_impl/{} is not scanned",
+            path.display()
+        );
+    }
     for entry in std::fs::read_dir(directory).expect("test: read the backend directory") {
         let path = entry.expect("test: read a directory entry").path();
         let name = path
@@ -90,8 +107,8 @@ fn postgres_backend_source_lists_every_backend_file() {
             .and_then(|name| name.to_str())
             .expect("test: utf-8 file name");
         if path.is_dir() {
-            assert_eq!(
-                name, "tests",
+            assert!(
+                name == "tests" || name == "memory_impl",
                 "postgres/{name}/ is a subdirectory the scan does not read"
             );
             continue;

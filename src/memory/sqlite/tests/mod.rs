@@ -557,15 +557,26 @@ fn memory_key_for_id(mem: &SqliteMemory, id: &str) -> String {
 /// The production text of the SQLite backend: the root module plus every other
 /// source file directly under `src/memory/sqlite/`, test modules excluded.
 fn r9_production_source() -> String {
-    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/memory/sqlite");
-    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&directory)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            path.extension().is_some_and(|extension| extension == "rs")
+    // The backend's split modules (`recall/`, `events/`, ...) are production
+    // text too; only `tests/` and the readback fixture are left out.
+    const MAX_DEPTH: usize = 4;
+    fn collect(directory: &std::path::Path, depth: usize, files: &mut Vec<std::path::PathBuf>) {
+        assert!(depth <= MAX_DEPTH, "test: unexpected sqlite source nesting");
+        for path in std::fs::read_dir(directory).unwrap().map(|entry| entry.unwrap().path()) {
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name != "tests") {
+                    collect(&path, depth + 1, files);
+                }
+            } else if path.extension().is_some_and(|extension| extension == "rs")
                 && path.file_name().is_some_and(|name| name != "fixture_readback.rs")
-        })
-        .collect();
+            {
+                files.push(path);
+            }
+        }
+    }
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/memory/sqlite");
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    collect(&directory, 0, &mut files);
     files.sort();
     assert!(files.len() > 1, "test: the sqlite backend source files were not found");
     files
