@@ -2142,6 +2142,34 @@ operator exclusions and the existing execution gates. Named targeted
 agents at Full have the Full tool surface, including shell and file writes;
 Supervised and ReadOnly retain their existing restrictions.
 
+### Sub-agents of Main and of named agents
+
+A named agent with `agents.<name>.parent` set is a sub-agent: of Main for
+`parent = "main"`, otherwise of that top-level named agent. The parent's system
+prompt lists its enabled sub-agents in a `## Sub-agents` section, one line per
+agent (`- <name>: <profile.description>`, sorted by name). Main's prompt carries
+the section on every surface (chat, CLI and scheduled Main turns, webhook,
+Console sessions and channels); a named agent's prompt carries it in targeted
+turns and scheduled jobs. A child at depth one cannot spawn, so a child's prompt
+has no such section. The section is a pure function of the configuration, so it
+is the same on every turn; it is absent when the parent has no enabled
+sub-agent, and the prompt is then unchanged.
+
+The parent starts a sub-agent with the existing call
+`sessions_spawn {"action":"spawn","agent":"<name>","task":"..."}` (or
+`spawn_batch`). The section grants and narrows nothing: any agent may start any
+named agent by name, a disabled sub-agent is only left out of the list, and the
+child depth limit is unchanged.
+
+`agents.<name>.skills` selects which installed skills that agent's prompt
+advertises: absent means every skill the surface advertises, `[]` none, a list
+those names. It applies to the agent's targeted turns, its scheduled jobs and
+every child started for it (task mode, process mode, `delegate`); a process
+worker receives the list in its sealed manifest (`skills_selection`, present
+only when the agent has a list). The selection changes advertising only:
+`skill_read`, `skill_execute` and the other skill tools still reach every
+installed skill at every level.
+
 ### Continuing a child session
 
 `sessions_spawn` accepts `action="continue"`, `session_key` (or an earlier
