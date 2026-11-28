@@ -367,7 +367,11 @@ pub(super) fn migrate_legacy_console(conn: &Connection) -> anyhow::Result<u64> {
             .query_map(params![workspace, owner, session], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         // Receipts are verified against the original bytes before any mutation.
-        let binding = super::recovery_authority::verify_main_binding(conn, &events)?;
+        let binding = super::recovery_authority::verify_main_binding(
+            conn,
+            &events,
+            super::recovery_authority::BindingContext::Migration,
+        )?;
         let blocked = serde_json::to_string(&binding.blocked)?;
         conn.execute_batch("SAVEPOINT ma_main_attribution")?;
         let stamped = (|| -> anyhow::Result<()> {

@@ -333,8 +333,22 @@ fn memory_directory(conn: &Connection) -> anyhow::Result<KeyDirectory> {
     )
 }
 
+/// The caller of [`verify_main_binding`], which words its log lines.
+#[derive(Clone, Copy)]
+pub(super) enum BindingContext {
+    /// The attribution of unmigrated events to Main.
+    Migration,
+    /// The one-time reseal of sealed message rows. A receipt whose key cannot
+    /// be loaded rolls the chunk back and ends the pass, so it is logged once.
+    Reseal,
+}
+
 /// Verify, before any mutation, every receipt binding one of `events`.
-pub(super) fn verify_main_binding(conn: &Connection, events: &[String]) -> anyhow::Result<MainBinding> {
+pub(super) fn verify_main_binding(
+    conn: &Connection,
+    events: &[String],
+    context: BindingContext,
+) -> anyhow::Result<MainBinding> {
     let mut out = MainBinding::default();
     let present: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='recovery_attestations' AND type='table')",
@@ -377,6 +391,7 @@ pub(super) fn verify_main_binding(conn: &Connection, events: &[String]) -> anyho
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let authority = active(conn);
     let directory = memory_directory(conn);
+    let mut key_logged = false;
     for (chain, input, terminal, mut receipt) in rows {
         let outcome = match (&authority, &directory) {
             (Ok((namespace, _)), Ok(directory)) => {
@@ -398,8 +413,22 @@ pub(super) fn verify_main_binding(conn: &Connection, events: &[String]) -> anyho
         match outcome {
             Ok(()) => out.verified.push(chain),
             Err((reason, error)) => {
-                tracing::warn!(reason = %crate::agent::diagnostics::text_class(reason), run_id = %crate::agent::diagnostics::text_class(&chain.run_id), error = %crate::agent::diagnostics::error_class(&error), "recovery receipt left on its unmigrated events");
-                if reason == "recovery_key_unusable" {
+                let key_unusable = reason == "recovery_key_unusable";
+                match context {
+                    BindingContext::Migration => {
+                        tracing::warn!(reason = %crate::agent::diagnostics::text_class(reason), run_id = %crate::agent::diagnostics::text_class(&chain.run_id), error = %crate::agent::diagnostics::error_class(&error), "recovery receipt left on its unmigrated events");
+                    }
+                    BindingContext::Reseal if key_unusable => {
+                        if !key_logged {
+                            key_logged = true;
+                            tracing::warn!(reason = %crate::agent::diagnostics::text_class(reason), run_id = %crate::agent::diagnostics::text_class(&chain.run_id), error = %crate::agent::diagnostics::error_class(&error), "sealed message reseal chunk rolled back: recovery receipt key unusable");
+                        }
+                    }
+                    BindingContext::Reseal => {
+                        tracing::warn!(reason = %crate::agent::diagnostics::text_class(reason), run_id = %crate::agent::diagnostics::text_class(&chain.run_id), error = %crate::agent::diagnostics::error_class(&error), "recovery receipt that did not verify left as it is by the reseal");
+                    }
+                }
+                if key_unusable {
                     out.key_unusable.extend(input.iter().chain(terminal.iter()).cloned());
                 }
                 out.blocked.extend(input.into_iter().chain(terminal));

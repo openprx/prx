@@ -33,7 +33,7 @@
 
 use super::SqliteMemory;
 use super::erasure_pool::MemoryPool;
-use super::recovery_authority::{rebind_main_binding, verify_main_binding};
+use super::recovery_authority::{BindingContext, rebind_main_binding, verify_main_binding};
 use crate::memory::sealed_rows::{ChunkOutcome, ResealState, ResealStop, ResealTransform, SealedRow, SealedRowStore};
 use crate::runtime::sqlite_pool::begin_immediate;
 use parking_lot::Mutex;
@@ -218,7 +218,7 @@ impl SealedRowStore for SqliteSealedRows {
         }
         let event_ids: Vec<String> = rewrites.iter().map(|(row, _)| row.event_id.clone()).collect();
         // Receipts are verified against the bytes before the update.
-        let binding = verify_main_binding(&tx, &event_ids)?;
+        let binding = verify_main_binding(&tx, &event_ids, BindingContext::Reseal)?;
         if !binding.key_unusable.is_empty() {
             // As above: the stop is returned whatever the rollback reports.
             drop(tx.rollback());
