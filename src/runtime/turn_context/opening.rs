@@ -2,7 +2,7 @@
 //! (`TrustedParts`), the per-turn [`OpenedTurn`] and its accounting scope.
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -304,6 +304,7 @@ impl TurnRuntimeService {
             recursive_allowance: self.runtime.recursive_allowances().retain(proof),
             execution_trace: std::sync::OnceLock::new(),
             execution_closed: Arc::new(AtomicBool::new(false)),
+            provider_sends: AtomicU64::new(0),
         });
         Ok(Arc::new(OpenedTurn {
             runtime,

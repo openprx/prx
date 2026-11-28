@@ -118,9 +118,27 @@ pub struct CostRecord {
     /// metered row, so metered rows stay byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing: Option<String>,
+    /// Provider sends of the settled turn's answered model rounds, outside
+    /// the fingerprint. Written only when above one, so older rows and
+    /// single-send turns stay byte-identical; absent counts as one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<u64>,
 }
 
 impl CostRecord {
+    /// The ledger value for a turn's provider sends: absent unless above one.
+    #[must_use]
+    pub const fn requests_field(sends: u64) -> Option<u64> {
+        if sends > 1 { Some(sends) } else { None }
+    }
+
+    /// Requests this row counts in reports: its provider sends, one when
+    /// the row does not record them.
+    #[must_use]
+    pub fn request_count(&self) -> u64 {
+        self.requests.unwrap_or(1)
+    }
+
     /// Create a new cost record.
     pub fn new(session_id: impl Into<String>, usage: TokenUsage) -> Self {
         Self {
@@ -135,6 +153,7 @@ impl CostRecord {
             cache_creation_input_tokens: None,
             cache_read_input_tokens: None,
             billing: None,
+            requests: None,
         }
     }
 
@@ -152,6 +171,7 @@ impl CostRecord {
             cache_creation_input_tokens: None,
             cache_read_input_tokens: None,
             billing: None,
+            requests: None,
         }
     }
 }

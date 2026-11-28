@@ -926,12 +926,22 @@ impl CostTracker {
         &self,
         record: &crate::llm::route_decision::MeteredTokenUsageRecord,
     ) -> Result<CostSettlement> {
+        self.settle_metered_sends(record, 1)
+    }
+
+    /// [`Self::settle_metered`] for a turn whose answered model rounds made
+    /// `sends` provider sends; the count goes to the ledger row only.
+    pub(crate) fn settle_metered_sends(
+        &self,
+        record: &crate::llm::route_decision::MeteredTokenUsageRecord,
+        sends: u64,
+    ) -> Result<CostSettlement> {
         #[cfg(test)]
         {
             let path = self.lock_storage().path.clone();
             *settlement_call_counts().lock().entry(path).or_default() += 1;
         }
-        self.settle_metered_inner(record, None)
+        self.settle_metered_inner(record, None, CostRecord::requests_field(sends))
     }
 
     /// Get the current cost summary.
@@ -946,7 +956,9 @@ impl CostTracker {
         let session_costs = self.lock_session_costs();
         let session_cost: f64 = session_costs.iter().map(|record| record.usage.cost_usd).sum();
         let total_tokens: u64 = session_costs.iter().map(|record| record.usage.total_tokens).sum();
-        let request_count = session_costs.len();
+        let request_count = session_costs.iter().fold(0usize, |total, record| {
+            total.saturating_add(usize::try_from(record.request_count()).unwrap_or(usize::MAX))
+        });
         let by_model = build_session_model_stats(&session_costs);
 
         Ok(CostSummary {
@@ -1102,7 +1114,9 @@ fn build_session_model_stats(session_costs: &[CostRecord]) -> HashMap<String, Mo
 
         entry.cost_usd += record.usage.cost_usd;
         entry.total_tokens += record.usage.total_tokens;
-        entry.request_count += 1;
+        entry.request_count = entry
+            .request_count
+            .saturating_add(usize::try_from(record.request_count()).unwrap_or(usize::MAX));
     }
 
     by_model

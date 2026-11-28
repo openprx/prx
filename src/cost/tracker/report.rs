@@ -13,8 +13,8 @@ pub struct CostTotals {
     pub total_tokens: u64,
     pub requests: u64,
     pub reported_requests: u64,
-    /// Settled turns billed by subscription: counted in `requests` and the
-    /// token sums, with no per-token cost (D10).
+    /// Provider sends of settled turns billed by subscription: counted in
+    /// `requests` and the token sums, with no per-token cost (D10).
     pub subscription_requests: u64,
 }
 impl CostTotals {
@@ -33,12 +33,14 @@ impl CostTotals {
             .total_tokens
             .checked_add(row.usage.total_tokens)
             .context("total token sum overflows")?;
-        self.requests += 1;
+        // One unit for all three counts: the row's provider sends.
+        let requests = row.request_count();
+        self.requests = self.requests.saturating_add(requests);
         if row.settlement_source == Some(crate::llm::route_decision::TokenUsageSource::Reported) {
-            self.reported_requests += 1;
+            self.reported_requests = self.reported_requests.saturating_add(requests);
         }
         if is_subscription(row) {
-            self.subscription_requests += 1;
+            self.subscription_requests = self.subscription_requests.saturating_add(requests);
         }
         Ok(())
     }

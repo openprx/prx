@@ -2,7 +2,7 @@
 //! streamed or buffered call, and the parsing of its answer.
 
 use crate::hooks::{HookEvent, payload_error};
-use crate::llm::route_decision::TokenUsage;
+use crate::llm::route_decision::{AttemptStatus, TokenUsage};
 use crate::observability::ObserverEvent;
 use crate::providers::{ChatMessage, ChatRequest};
 use anyhow::Result;
@@ -218,6 +218,16 @@ pub(super) async fn call_provider(
                 state.any_turn_had_fallback = true;
             }
             state.usage_accumulator.record(trace.tokens_used.clone());
+            // Requests of the cost ledger: every issued attempt of an answered
+            // round; a skipped (circuit-open) member was never sent.
+            let issued = trace
+                .attempts
+                .iter()
+                .filter(|attempt| attempt.status != AttemptStatus::Skipped)
+                .count();
+            context
+                .runtime()
+                .record_provider_sends(u64::try_from(issued).unwrap_or(u64::MAX));
             if let Some(planned) = budget.request_budget.as_ref() {
                 let sink = event_fabric.as_ref().map(|fabric| {
                     let scope = request_event_scope

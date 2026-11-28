@@ -87,7 +87,19 @@ impl CostTracker {
         record: &MeteredTokenUsageRecord,
         pricing: crate::memory::recovery_authority::RecoveryPricing,
     ) -> Result<()> {
+        self.project_recovery_usage_sends(record, pricing, 1)
+    }
+
+    /// [`Self::project_recovery_usage`] for a turn whose answered model rounds
+    /// made `sends` provider sends; the count goes to the ledger row only.
+    pub(crate) fn project_recovery_usage_sends(
+        &self,
+        record: &MeteredTokenUsageRecord,
+        pricing: crate::memory::recovery_authority::RecoveryPricing,
+        sends: u64,
+    ) -> Result<()> {
         use crate::memory::recovery_authority::RecoveryPricing;
+        let requests = CostRecord::requests_field(sends);
         let settlement_id = record
             .settlement_id
             .as_deref()
@@ -120,7 +132,7 @@ impl CostTracker {
         storage.refresh_from_disk()?;
         if pricing == RecoveryPricing::Subscription {
             if matches!(
-                self.append_subscription(&mut storage, settlement_id, record)?,
+                self.append_subscription(&mut storage, settlement_id, record, requests)?,
                 SubscriptionAppend::Replayed
             ) {
                 sync_replayed(&storage)?;
@@ -146,6 +158,7 @@ impl CostTracker {
         cost_record.settlement_source = Some(record.source);
         cost_record.cache_creation_input_tokens = Some(record.cache_creation_input_tokens);
         cost_record.cache_read_input_tokens = Some(record.cache_read_input_tokens);
+        cost_record.requests = requests;
         #[cfg(test)]
         if FORCE_IO_ERROR.with(std::cell::Cell::get) {
             FORCE_IO_ERROR.with(|cell| cell.set(false));
@@ -171,6 +184,7 @@ impl CostTracker {
         storage: &mut CostStorage,
         settlement_id: &str,
         record: &MeteredTokenUsageRecord,
+        requests: Option<u64>,
     ) -> Result<SubscriptionAppend> {
         if storage.has_settlement(settlement_id) {
             storage.verify_replayed_settlement(record, 0.0)?;
@@ -197,6 +211,7 @@ impl CostTracker {
         cost_record.cache_creation_input_tokens = Some(record.cache_creation_input_tokens);
         cost_record.cache_read_input_tokens = Some(record.cache_read_input_tokens);
         cost_record.billing = Some(SUBSCRIPTION_BILLING.to_owned());
+        cost_record.requests = requests;
         #[cfg(test)]
         if FORCE_IO_ERROR.with(std::cell::Cell::get) {
             FORCE_IO_ERROR.with(|cell| cell.set(false));
@@ -223,13 +238,14 @@ impl CostTracker {
             record.source == TokenUsageSource::Reported,
             "estimated settlement requires reported usage"
         );
-        self.settle_metered_inner(record, Some(receipt))
+        self.settle_metered_inner(record, Some(receipt), None)
     }
 
     pub(super) fn settle_metered_inner(
         &self,
         record: &MeteredTokenUsageRecord,
         receipt: Option<&ReservationReceipt>,
+        requests: Option<u64>,
     ) -> Result<CostSettlement> {
         let config = self.config.clone();
         let settlement_id = record
@@ -254,7 +270,7 @@ impl CostTracker {
                 let mut storage = self.lock_storage();
                 let _ledger_lock = acquire_cost_ledger_lock(&storage.path)?;
                 storage.refresh_from_disk()?;
-                let appended = self.append_subscription(&mut storage, settlement_id, record)?;
+                let appended = self.append_subscription(&mut storage, settlement_id, record, requests)?;
                 if let SubscriptionAppend::Appended(row) = &appended {
                     self.lock_session_costs().push(row.as_ref().clone());
                 }
@@ -307,6 +323,7 @@ impl CostTracker {
         cost_record.settlement_source = Some(record.source);
         cost_record.cache_creation_input_tokens = Some(record.cache_creation_input_tokens);
         cost_record.cache_read_input_tokens = Some(record.cache_read_input_tokens);
+        cost_record.requests = requests;
         storage.add_record(cost_record.clone())?;
         // Usage was incurred: retain its session projection even if subsequent
         // budget assessment or journal reconciliation fails.

@@ -406,6 +406,9 @@ pub(super) async fn finalize_recovery_terminal(
             let workspace_dir = workspace_dir.to_path_buf();
             let cost_config = cost_config.clone();
             let settlement_id = commit.terminal_id.clone();
+            // Only this inline projection knows the turn's provider sends; a
+            // deferred projection from the outbox row writes the row without them.
+            let sends = commit.binding.runtime().provider_sends();
             #[cfg(test)]
             let faults = crate::cost::tracker::take_recovery_projection_faults();
             #[cfg(test)]
@@ -425,10 +428,19 @@ pub(super) async fn finalize_recovery_terminal(
                     hook();
                 }
                 // The commit inserted the row; an authenticated finish can remove it from the retryable set.
-                find_pending_cost(repository, &workspace_id, &settlement_id)?
-                    .map_or(Ok(InlineProjection::Settled), |row| {
-                        project_committed_usage(memory.as_ref(), &workspace_id, &workspace_dir, &cost_config, &row)
-                    })
+                find_pending_cost(repository, &workspace_id, &settlement_id)?.map_or(
+                    Ok(InlineProjection::Settled),
+                    |row| {
+                        project_committed_usage(
+                            memory.as_ref(),
+                            &workspace_id,
+                            &workspace_dir,
+                            &cost_config,
+                            &row,
+                            sends,
+                        )
+                    },
+                )
             })
             .await
             .context("recovery cost projection worker failed")
@@ -772,6 +784,7 @@ fn project_committed_usage(
     workspace_dir: &Path,
     cost_config: &CostConfig,
     row: &RecoveryCostRow,
+    sends: u64,
 ) -> anyhow::Result<InlineProjection> {
     let repository = memory
         .recovery_repository()
@@ -791,7 +804,7 @@ fn project_committed_usage(
             return Ok(InlineProjection::of(state));
         }
     };
-    let projected = tracker.project_recovery_usage(&usage, row.pricing);
+    let projected = tracker.project_recovery_usage_sends(&usage, row.pricing, sends);
     let crash_before_ack = {
         #[cfg(test)]
         {

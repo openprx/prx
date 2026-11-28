@@ -213,9 +213,28 @@ pub(crate) struct TurnRuntimeContext {
     pub(crate) execution_trace: OnceLock<crate::tools::capability::execution_trace::ExecutionTrace>,
     /// Set once at the terminal; later execution and discovery are refused.
     pub(crate) execution_closed: Arc<std::sync::atomic::AtomicBool>,
+    /// Provider sends of the answered model rounds of this turn: the issued
+    /// attempts of every round the provider answered. The terminal writes it
+    /// to the turn's cost ledger row.
+    pub(crate) provider_sends: AtomicU64,
 }
 
 impl TurnRuntimeContext {
+    /// Add the issued attempts of one answered model round.
+    pub(crate) fn record_provider_sends(&self, sends: u64) {
+        // The update always yields a value, so it never reports a failure.
+        let _ = self
+            .provider_sends
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |total| {
+                Some(total.saturating_add(sends))
+            });
+    }
+
+    /// Provider sends of the answered model rounds recorded so far.
+    pub(crate) fn provider_sends(&self) -> u64 {
+        self.provider_sends.load(Ordering::Acquire)
+    }
+
     /// Close execution and seal the turn's execution trace (R25 terminal row).
     pub(crate) fn terminal_execution_trace(&self) -> crate::tools::capability::execution_trace::ExecutionTraceSnapshot {
         crate::runtime::turn_terminal::execution_close::terminal_execution_trace(

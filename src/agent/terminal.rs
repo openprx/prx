@@ -593,11 +593,14 @@ async fn finalize_turn_impl(
                     let cost_config = cost_config.clone();
                     let workspace_dir = workspace_dir.to_path_buf();
                     let usage = usage.clone();
+                    // The ledger row carries the turn's provider sends; the usage
+                    // record and its settlement digest do not.
+                    let sends = commit.binding.runtime().provider_sends();
                     Some(
                         match crate::runtime::blocking::spawn_blocking(move || {
                             let tracker =
                                 crate::cost::tracker::CostTracker::for_workspace(cost_config, &workspace_dir)?;
-                            tracker.settle_metered(&usage)
+                            tracker.settle_metered_sends(&usage, sends)
                         })
                         .await
                         {
