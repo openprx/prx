@@ -155,10 +155,13 @@ pub(super) fn begin_history(memory: &SqliteMemory, request: &HistoryErase) -> an
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
     let run_json = serde_json::to_string(&runs)?;
+    // The scopes of the family's rows in this workspace: a row carries only a
+    // scope of its own workspace, and `workspace_id=?2` makes the run lookup a
+    // `(workspace_id, run_id)` index search instead of a walk over every run.
     let scopes = {
         let mut query=tx.prepare("SELECT DISTINCT a.scope_id FROM agent_scopes a WHERE a.scope_id=?1 OR
             (a.workspace_id=?2 AND a.owner_id=?3 AND a.agent_key=?4 AND a.incarnation=?5
-            AND a.scope_id IN(SELECT ma_scope_id FROM message_events WHERE run_id IN(SELECT value FROM json_each(?6)))) ORDER BY a.scope_id")?;
+            AND a.scope_id IN(SELECT ma_scope_id FROM message_events WHERE workspace_id=?2 AND run_id IN(SELECT value FROM json_each(?6)))) ORDER BY a.scope_id")?;
         query
             .query_map(
                 params![scope_id, request.workspace, request.owner, key, incarnation, run_json],
