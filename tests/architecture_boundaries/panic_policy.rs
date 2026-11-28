@@ -256,7 +256,7 @@ const CATCH_UNWIND_FILES: &[&str] = &[
     "src/channels/tests/prompt.rs",
     "src/channels/tests/signal_accounted.rs",
     "src/channels/tests/smart_group_accounted.rs",
-    "src/channels/wacli.rs",
+    "src/channels/wacli/outbound_media_tests.rs",
     "src/chat/binding/tests/operator_accounting.rs",
     "src/chat/binding/tests/worker_stdin_protocol.rs",
     "src/chat/dispatcher/real_mode_tests/dual_write.rs",
