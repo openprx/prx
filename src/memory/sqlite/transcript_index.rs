@@ -10,7 +10,8 @@
 //! without spaces match as substrings. Filters (owner, workspace, agent
 //! partition, erased scopes, inactive incarnations, rf-deleted messages,
 //! message role and type) are applied at query time, never in the triggers, so
-//! a row's index entry always matches its `content` and the `delete` command
+//! a row's index entry always matches its indexed text (its `content`, or an
+//! empty document for a sealed row, see "Sealed rows") and the `delete` command
 //! always removes what was indexed.
 //!
 //! # Chunked initial fill
@@ -82,7 +83,8 @@
 //!   content again after the `delete`; for a deleted row that inserts nothing.
 //! - FTS auxiliary functions that read row content (`highlight`, `snippet`)
 //!   must not be used on this index: they fail on a row that is deleted but
-//!   still queued. Search reads content through the join with `message_events`.
+//!   still queued, and they read `content`, not the indexed text. Search reads
+//!   content through the join with `message_events`.
 //! - The triggers are four: insert, delete, blank, and non-empty rewrite. A
 //!   table rebuild migration must recreate all of them.
 //!
@@ -102,11 +104,29 @@
 //! The stored definition names the tokenizer (`tokenize='trigram'`). A complete
 //! index whose definition names another one is treated as missing: it is
 //! dropped and rebuilt through the chunked path, with one warn line.
+//!
+//! # Sealed rows
+//!
+//! A row sealed by the encrypted scope holds base64 ciphertext, whose trigrams
+//! no search can use (that scope searches by opening its rows and never reads
+//! this index). The index therefore stores an empty document for such a row:
+//! every trigger, the fill and the drain's re-index write the indexed text of
+//! [`indexed`] instead of the raw column, and the queue records that same text,
+//! so the value an FTS5 `delete` carries is always the value that was inserted.
+//! The expression depends on the stored value alone. Rewriting a sealed row to
+//! another sealed value then swaps one empty document for another, with no
+//! terms to remove. Plain text that is itself a base64 string starting with
+//! `UkYx` of 60 or more characters is not indexed either.
+//!
+//! Because the index text differs from `content` for sealed rows, the FTS5
+//! commands that re-read the content table must never be used on this index:
+//! `rebuild` would index the raw ciphertext, and `integrity-check` with
+//! `rank = 1` compares against the raw column and reports sealed rows.
 
 use super::erasure_pool::MemoryPool;
 use crate::runtime::sqlite_pool::begin_immediate;
 use rusqlite::Connection;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 /// Name of the FTS5 table over `message_events`.
@@ -146,13 +166,6 @@ const PURGE_TABLE_SQL: &str = "
         content TEXT NOT NULL
     ) STRICT;";
 
-/// Drops the four triggers of either form and nothing else.
-const DROP_TRIGGERS_SQL: &str = "
-    DROP TRIGGER IF EXISTS message_events_fts_ai;
-    DROP TRIGGER IF EXISTS message_events_fts_ad;
-    DROP TRIGGER IF EXISTS message_events_fts_au_blank;
-    DROP TRIGGER IF EXISTS message_events_fts_au;";
-
 /// Drops whatever trigger or fill table a previous, interrupted creation could
 /// not have left (creation is one transaction, so normally nothing). The purge
 /// queue is not dropped: its rows are index entries still to remove.
@@ -168,28 +181,47 @@ const CREATE_TABLE_SQL: &str = "
         content, content='message_events', content_rowid='id', tokenize='trigram');
     INSERT INTO message_events_fts(message_events_fts, rank) VALUES ('secure-delete', 1);";
 
+/// The text the index holds for `column` of a row: an empty document when the
+/// value is a sealed record of the encrypted scope (base64 of the `RF1`
+/// header, at least 60 characters, nothing but base64 characters), the value
+/// itself otherwise. Every place that writes to or deletes from the index uses
+/// this one expression, so an FTS5 `delete` always carries exactly the text
+/// that was inserted for the row (see the module doc, "Sealed rows").
+fn indexed(column: &str) -> String {
+    format!(
+        "CASE WHEN substr({column}, 1, 4) = 'UkYx' AND length({column}) >= 60 \
+         AND {column} NOT GLOB '*[^A-Za-z0-9+/=]*' THEN '' ELSE {column} END"
+    )
+}
+
 /// The triggers of a complete index.
-const TRIGGERS_SQL: &str = "
+static TRIGGERS_SQL: LazyLock<String> = LazyLock::new(|| {
+    let new = indexed("new.content");
+    let old = indexed("old.content");
+    format!(
+        "
     CREATE TRIGGER message_events_fts_ai AFTER INSERT ON message_events BEGIN
-        INSERT INTO message_events_fts(rowid, content) VALUES (new.id, new.content);
+        INSERT INTO message_events_fts(rowid, content) VALUES (new.id, {new});
     END;
     CREATE TRIGGER message_events_fts_ad AFTER DELETE ON message_events BEGIN
-        INSERT INTO message_events_fts_purge(row_id, content) VALUES (old.id, old.content)
+        INSERT INTO message_events_fts_purge(row_id, content) VALUES (old.id, {old})
             ON CONFLICT(row_id) DO NOTHING;
     END;
     CREATE TRIGGER message_events_fts_au_blank AFTER UPDATE OF content ON message_events
     WHEN new.content = '' AND old.content <> '' BEGIN
-        INSERT INTO message_events_fts_purge(row_id, content) VALUES (old.id, old.content)
+        INSERT INTO message_events_fts_purge(row_id, content) VALUES (old.id, {old})
             ON CONFLICT(row_id) DO NOTHING;
     END;
     CREATE TRIGGER message_events_fts_au AFTER UPDATE OF content ON message_events
     WHEN new.content <> '' BEGIN
         INSERT INTO message_events_fts(message_events_fts, rowid, content)
             VALUES ('delete', old.id, COALESCE(
-                (SELECT p.content FROM message_events_fts_purge p WHERE p.row_id = old.id), old.content));
+                (SELECT p.content FROM message_events_fts_purge p WHERE p.row_id = old.id), {old}));
         DELETE FROM message_events_fts_purge WHERE row_id = old.id;
-        INSERT INTO message_events_fts(rowid, content) VALUES (new.id, new.content);
-    END;";
+        INSERT INTO message_events_fts(rowid, content) VALUES (new.id, {new});
+    END;"
+    )
+});
 
 /// The fill cursor table.
 const FILL_TABLE_SQL: &str = "
@@ -201,23 +233,27 @@ const FILL_TABLE_SQL: &str = "
 /// The triggers used while the fill runs: the same bodies, skipping rows in the
 /// unfilled range (see the module doc). The three that write the queue carry
 /// the guard combined with their own condition.
-const FILLING_TRIGGERS_SQL: &str = "
+static FILLING_TRIGGERS_SQL: LazyLock<String> = LazyLock::new(|| {
+    let new = indexed("new.content");
+    let old = indexed("old.content");
+    format!(
+        "
     CREATE TRIGGER message_events_fts_ai AFTER INSERT ON message_events
     WHEN NOT EXISTS (SELECT 1 FROM transcript_index_fill f
                      WHERE new.id > f.next_after AND new.id <= f.boundary) BEGIN
-        INSERT INTO message_events_fts(rowid, content) VALUES (new.id, new.content);
+        INSERT INTO message_events_fts(rowid, content) VALUES (new.id, {new});
     END;
     CREATE TRIGGER message_events_fts_ad AFTER DELETE ON message_events
     WHEN NOT EXISTS (SELECT 1 FROM transcript_index_fill f
                      WHERE old.id > f.next_after AND old.id <= f.boundary) BEGIN
-        INSERT INTO message_events_fts_purge(row_id, content) VALUES (old.id, old.content)
+        INSERT INTO message_events_fts_purge(row_id, content) VALUES (old.id, {old})
             ON CONFLICT(row_id) DO NOTHING;
     END;
     CREATE TRIGGER message_events_fts_au_blank AFTER UPDATE OF content ON message_events
     WHEN new.content = '' AND old.content <> ''
          AND NOT EXISTS (SELECT 1 FROM transcript_index_fill f
                          WHERE old.id > f.next_after AND old.id <= f.boundary) BEGIN
-        INSERT INTO message_events_fts_purge(row_id, content) VALUES (old.id, old.content)
+        INSERT INTO message_events_fts_purge(row_id, content) VALUES (old.id, {old})
             ON CONFLICT(row_id) DO NOTHING;
     END;
     CREATE TRIGGER message_events_fts_au AFTER UPDATE OF content ON message_events
@@ -226,10 +262,21 @@ const FILLING_TRIGGERS_SQL: &str = "
                          WHERE old.id > f.next_after AND old.id <= f.boundary) BEGIN
         INSERT INTO message_events_fts(message_events_fts, rowid, content)
             VALUES ('delete', old.id, COALESCE(
-                (SELECT p.content FROM message_events_fts_purge p WHERE p.row_id = old.id), old.content));
+                (SELECT p.content FROM message_events_fts_purge p WHERE p.row_id = old.id), {old}));
         DELETE FROM message_events_fts_purge WHERE row_id = old.id;
-        INSERT INTO message_events_fts(rowid, content) VALUES (new.id, new.content);
-    END;";
+        INSERT INTO message_events_fts(rowid, content) VALUES (new.id, {new});
+    END;"
+    )
+});
+
+/// One fill batch: index the rows of `(?1, ?2]` from their current content.
+static FILL_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "INSERT INTO message_events_fts(rowid, content)
+             SELECT id, {} FROM message_events WHERE id > ?1 AND id <= ?2",
+        indexed("content")
+    )
+});
 
 /// Most queue rows one drain transaction removes, and the durations that steer
 /// it: a chunk faster than [`DRAIN_FAST`] doubles the next chunk, one slower
@@ -249,8 +296,12 @@ const MAX_DRAIN_PAUSE: Duration = Duration::from_millis(250);
 const PURGE_READ_SQL: &str = "SELECT row_id, content FROM message_events_fts_purge ORDER BY row_id LIMIT ?1";
 const PURGE_DELETE_SQL: &str =
     "INSERT INTO message_events_fts(message_events_fts, rowid, content) VALUES ('delete', ?1, ?2)";
-const PURGE_REINDEX_SQL: &str =
-    "INSERT INTO message_events_fts(rowid, content) SELECT id, content FROM message_events WHERE id = ?1";
+static PURGE_REINDEX_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "INSERT INTO message_events_fts(rowid, content) SELECT id, {} FROM message_events WHERE id = ?1",
+        indexed("content")
+    )
+});
 const PURGE_POP_SQL: &str = "DELETE FROM message_events_fts_purge WHERE row_id = ?1";
 
 /// Whether the index exists and whether its initial fill is finished.
@@ -339,18 +390,17 @@ pub(super) async fn build_index(pool: Arc<MemoryPool>) -> anyhow::Result<()> {
 /// under the lock, so each of them runs once per database. An empty table is
 /// complete at once.
 ///
-/// An index built by an earlier build has no purge queue and carries the
-/// triggers that delete from the index themselves. It is upgraded here, in one
-/// short transaction: the queue is created and the triggers are replaced by
-/// the form of its state (complete or filling). The absence of the queue is
-/// the marker; the schema stamp does not cover the index objects.
-///
-/// With the queue present, the `message_events_fts_*` triggers must be exactly
-/// the set this build creates for the state (same names, same text). An older
-/// binary run on an upgraded store, or a table rebuild that dropped the
-/// triggers, leaves another set, and the index can no longer be trusted: the
-/// store is then handled as if the index were missing (dropped and refilled in
-/// batches). The check is one read of `sqlite_schema`.
+/// The purge queue must exist and the `message_events_fts_*` triggers must be
+/// exactly the set this build creates for the state (same names, same text).
+/// An index built by an earlier build (with or without a queue: the earlier
+/// forms indexed sealed rows as their ciphertext), an older binary run on an
+/// upgraded store, or a table rebuild that dropped the triggers leaves another
+/// set, and the index can no longer be trusted: its entries were not written
+/// with this build's indexed text (see "Sealed rows" in the module doc), so an
+/// FTS5 `delete` of this build would not match them. The store is then handled
+/// as if the index were missing (dropped and refilled in batches), once: the
+/// next start finds this build's set and returns at once. The check is one
+/// read of `sqlite_schema`.
 fn create_index(pool: &MemoryPool) -> anyhow::Result<IndexState> {
     {
         let reader = pool.read()?;
@@ -365,18 +415,7 @@ fn create_index(pool: &MemoryPool) -> anyhow::Result<IndexState> {
     let state = index_state(&tx)?;
     let mut repairing = false;
     if state != IndexState::Missing {
-        if !table_exists(&tx, PURGE_TABLE)? {
-            tx.execute_batch(PURGE_TABLE_SQL)?;
-            tx.execute_batch(DROP_TRIGGERS_SQL)?;
-            tx.execute_batch(if state == IndexState::Filling {
-                FILLING_TRIGGERS_SQL
-            } else {
-                TRIGGERS_SQL
-            })?;
-            tx.commit()?;
-            return Ok(state);
-        }
-        if trigger_set_matches(&tx, state)? {
+        if table_exists(&tx, PURGE_TABLE)? && trigger_set_matches(&tx, state)? {
             tx.commit()?;
             return Ok(state);
         }
@@ -405,14 +444,14 @@ fn create_index(pool: &MemoryPool) -> anyhow::Result<IndexState> {
     let boundary: Option<i64> = tx.query_row("SELECT max(id) FROM message_events", [], |row| row.get(0))?;
     let state = if let Some(boundary) = boundary {
         tx.execute_batch(FILL_TABLE_SQL)?;
-        tx.execute_batch(FILLING_TRIGGERS_SQL)?;
+        tx.execute_batch(&FILLING_TRIGGERS_SQL)?;
         tx.execute(
             "INSERT INTO transcript_index_fill(id, next_after, boundary) VALUES (1, 0, ?1)",
             [boundary],
         )?;
         IndexState::Filling
     } else {
-        tx.execute_batch(TRIGGERS_SQL)?;
+        tx.execute_batch(&TRIGGERS_SQL)?;
         IndexState::Complete
     };
     tx.commit()?;
@@ -459,11 +498,28 @@ fn trigger_set_matches(conn: &Connection, state: IndexState) -> anyhow::Result<b
         .collect::<Vec<_>>();
     actual.sort();
     let expected = expected_triggers(if state == IndexState::Filling {
-        FILLING_TRIGGERS_SQL
+        &FILLING_TRIGGERS_SQL
     } else {
-        TRIGGERS_SQL
+        &TRIGGERS_SQL
     });
     Ok(actual == expected)
+}
+
+/// Whether the `message_events_fts_*` triggers are in this build's form: true
+/// when there is none (no index yet), or when the purge queue exists and the
+/// triggers are exactly the set of the index's state. A read. Writers that
+/// rewrite sealed rows check it first, so they run only once the triggers index
+/// those rows as empty documents.
+pub(super) fn index_triggers_current(conn: &Connection) -> anyhow::Result<bool> {
+    let any: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name GLOB 'message_events_fts_*')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !any {
+        return Ok(true);
+    }
+    Ok(table_exists(conn, PURGE_TABLE)? && trigger_set_matches(conn, index_state(conn)?)?)
 }
 
 /// One fill transaction: index the next batch of the unfilled range and move
@@ -481,16 +537,12 @@ fn fill_step(pool: &MemoryPool) -> anyhow::Result<FillStep> {
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let step = if let Some(last) = batch_end(&tx, next_after, boundary)? {
-        let count = tx.execute(
-            "INSERT INTO message_events_fts(rowid, content)
-             SELECT id, content FROM message_events WHERE id > ?1 AND id <= ?2",
-            [next_after, last],
-        )?;
+        let count = tx.execute(&FILL_SQL, [next_after, last])?;
         tx.execute("UPDATE transcript_index_fill SET next_after = ?1 WHERE id = 1", [last])?;
         FillStep::Indexed(count)
     } else {
         tx.execute_batch(CLEAR_SQL)?;
-        tx.execute_batch(TRIGGERS_SQL)?;
+        tx.execute_batch(&TRIGGERS_SQL)?;
         FillStep::Finished
     };
     tx.commit()?;
@@ -564,7 +616,7 @@ pub(super) fn drain_fts_purge(pool: &MemoryPool) -> anyhow::Result<u64> {
             };
             for (row_id, text) in &rows {
                 tx.execute(PURGE_DELETE_SQL, rusqlite::params![row_id, text])?;
-                tx.execute(PURGE_REINDEX_SQL, [row_id])?;
+                tx.execute(&PURGE_REINDEX_SQL, [row_id])?;
                 tx.execute(PURGE_POP_SQL, [row_id])?;
             }
             let empty = !tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {PURGE_TABLE})"), [], |row| {
