@@ -1430,22 +1430,41 @@ async fn run_owned_manifest(
             None,
         )
         .map_err(anyhow::Error::msg)?;
+    // Sealed over exactly what is stored: this content and the redacted payload.
+    let stored_content = crate::agent::terminal::redact_persisted_text(&event_content);
+    let mut result_payload = crate::agent::terminal::redact_persisted_json(serde_json::json!({
+        "success": worker_result.success,
+        "error": worker_result.error,
+        "cancelled": worker_result.cancelled,
+        "owner_id": manifest.owner_id.as_deref(),
+        "topic_id": manifest.topic_id.as_deref(),
+        "parent_task_id": manifest.parent_task_id.as_deref(),
+        "source_message_event_id": manifest.source_message_event_id.as_deref()
+    }));
+    let result_seal_key = ordinary_authority
+        .as_ref()
+        .map(|authority| authority.snapshots().scope.gate_inputs().1.key.as_ref())
+        .or_else(|| {
+            operator_authority
+                .as_ref()
+                .map(|authority| authority.snapshots().key.as_ref())
+        });
+    if let (Some(key), Some(owner)) = (result_seal_key, worker_event_scope.owner_id.as_deref()) {
+        if let Err(error) = crate::session_worker::protocol::seal_worker_result_payload(
+            key,
+            owner,
+            &manifest.run_id,
+            &stored_content,
+            &mut result_payload,
+        ) {
+            tracing::warn!(run_id = %crate::agent::diagnostics::text_class(&manifest.run_id), error = %crate::agent::diagnostics::error_class(&error), "session-worker result row stays unsealed");
+        }
+    }
     let worker_result_event = match memory_fabric
         .record_worker_result_idempotent(
             worker_event_scope.clone(),
-            crate::agent::terminal::redact_persisted_text(&event_content),
-            Some(
-                crate::agent::terminal::redact_persisted_json(serde_json::json!({
-                    "success": worker_result.success,
-                    "error": worker_result.error,
-                    "cancelled": worker_result.cancelled,
-                    "owner_id": manifest.owner_id.as_deref(),
-                    "topic_id": manifest.topic_id.as_deref(),
-                    "parent_task_id": manifest.parent_task_id.as_deref(),
-                    "source_message_event_id": manifest.source_message_event_id.as_deref()
-                }))
-                .to_string(),
-            ),
+            stored_content,
+            Some(result_payload.to_string()),
             crate::session_worker::protocol::worker_result_key(&manifest.run_id),
         )
         .await

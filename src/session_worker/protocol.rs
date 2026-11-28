@@ -271,13 +271,76 @@ impl WorkerManifest {
     }
 }
 
-/// The one idempotency key of every `worker.result.created` row of a process
-/// worker run: the worker's own result, its parent monitor's result and an
-/// owner-loss terminal all use it, so the store's
-/// `UNIQUE(workspace_id, idempotency_key)` keeps exactly one row per run and
-/// the first writer wins.
+/// The one idempotency key of the result row of a process worker run: the
+/// worker's own result and its parent monitor's result both use it, so the
+/// store's `UNIQUE(workspace_id, idempotency_key)` keeps exactly one row per
+/// run and the first writer wins. Both writers seal the row with the run key
+/// ([`seal_worker_result_payload`]); restart recovery trusts it only when that
+/// seal verifies.
 pub fn worker_result_key(run_id: &str) -> String {
     format!("worker:{run_id}:result")
+}
+
+/// Domain label of the result-row seal.
+const WORKER_RESULT_ROW_LABEL: &[u8] = b"worker-result-row-v1";
+/// Payload field that holds the result-row seal as 64 lowercase hex digits.
+const WORKER_RESULT_SEAL_FIELD: &str = "result_seal";
+
+/// The sealed parts of a result row, built from the stored payload value, so
+/// the writers and the reader cannot diverge: the label, owner, run, the
+/// `success`, `cancelled` and error-presence flags, the error text (empty when
+/// absent) and the stored content. `result_seal` itself is never read here.
+/// `None` when the payload is not an object or has no boolean `success`.
+fn with_worker_result_parts<T>(
+    owner: &str,
+    run: &str,
+    content: &str,
+    payload: &serde_json::Value,
+    apply: impl FnOnce(&[&[u8]]) -> T,
+) -> Option<T> {
+    const fn flag(value: bool) -> &'static [u8] {
+        if value { b"1" } else { b"0" }
+    }
+    let object = payload.as_object()?;
+    let success = object.get("success")?.as_bool()?;
+    let cancelled = object.get("cancelled").and_then(serde_json::Value::as_bool) == Some(true);
+    let error = object.get("error").and_then(serde_json::Value::as_str);
+    let parts: [&[u8]; 8] = [
+        WORKER_RESULT_ROW_LABEL,
+        owner.as_bytes(),
+        run.as_bytes(),
+        flag(success),
+        flag(cancelled),
+        flag(error.is_some()),
+        error.unwrap_or_default().as_bytes(),
+        content.as_bytes(),
+    ];
+    Some(apply(&parts))
+}
+
+/// Insert `result_seal` into a redacted result payload; `content` is the exact
+/// stored content. The seal is an integrity check against writers of the
+/// shared store that cannot read the transport secret; any process that can
+/// read that secret can derive the run key and seal a row itself.
+pub(crate) fn seal_worker_result_payload(
+    key: &crate::security::runtime_key::DecisionKey,
+    owner: &str,
+    run: &str,
+    content: &str,
+    payload: &mut serde_json::Value,
+) -> anyhow::Result<()> {
+    let seal = with_worker_result_parts(owner, run, content, payload, |parts| {
+        key.hmac(crate::security::runtime_key::KeyDomain::StateFingerprint, parts)
+    })
+    .ok_or_else(|| anyhow::anyhow!("worker result payload has no success flag"))?;
+    payload
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("worker result payload is not an object"))?
+        .insert(
+            WORKER_RESULT_SEAL_FIELD.to_owned(),
+            serde_json::Value::String(hex::encode(seal)),
+        );
+    Ok(())
 }
 
 /// Compute a stable generation for the complete on-disk configuration source.
