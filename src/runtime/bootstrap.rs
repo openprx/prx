@@ -221,11 +221,16 @@ impl BootstrapProfile {
 /// helper, so no path can forget `with_audit_config` (the BUG-D1-01 class of
 /// omission). `RuntimeBootstrap::build` and the gateway both route through it;
 /// the wiring is identical to the former local construction at each site.
+///
+/// The preset is `config.agent.tool_approvals` (Main's map). A named agent's
+/// policy takes that agent's own map through
+/// [`crate::security::tool_approvals::with_tool_approvals`].
 pub(crate) fn build_security_policy(config: &Config) -> Arc<SecurityPolicy> {
-    Arc::new(
+    Arc::new(crate::security::tool_approvals::with_tool_approvals(
         SecurityPolicy::from_config(&config.autonomy, &config.workspace_dir)
             .with_audit_config(config.security.audit.clone()),
-    )
+        &config.agent.tool_approvals,
+    ))
 }
 
 /// Configuration owned by the invoking runtime. Scheduled model turns keep
