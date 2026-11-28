@@ -444,49 +444,8 @@ impl ApprovalLedgerPort<'_> {
         );
         use crate::security::approval_operation::GrantOp;
         let (operation, operation_match, risk) = if tool == "mcp_call" {
-            let operation = if let Some(entry) = entry.filter(|entry| entry.public_name != "mcp_call") {
-                anyhow::ensure!(
-                    entry.family == crate::tools::capability::contract::CapabilityTarget::Mcp
-                        && entry.op_ids.len() == 1,
-                    "MCP approval target is not pinned"
-                );
-                entry
-                    .op_ids
-                    .first()
-                    .context("MCP approval operation missing")?
-                    .as_str()
-                    .to_owned()
-            } else {
-                // Same default as the dispatch in `mcp.rs`: a missing or non-string action is `call`.
-                let action = arguments
-                    .get("action")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("call");
-                let server = || {
-                    arguments
-                        .get("server")
-                        .and_then(serde_json::Value::as_str)
-                        .filter(|value| !value.is_empty())
-                        .context("MCP approval server missing")
-                };
-                match action {
-                    "call" => {
-                        let server = server()?;
-                        let target = arguments
-                            .get("tool")
-                            .and_then(serde_json::Value::as_str)
-                            .filter(|value| !value.is_empty())
-                            .context("MCP approval tool missing")?;
-                        crate::security::op_id::op_id("mcp_call", "call", &[server, target])
-                    }
-                    "resources" | "read" | "subscribe" | "unsubscribe" => {
-                        crate::security::op_id::op_id("mcp_call", action, &[server()?])
-                    }
-                    "list" | "status" | "refresh" => crate::security::op_id::op_id("mcp_call", action, &[]),
-                    _ => anyhow::bail!("MCP approval action unknown"),
-                }
-            };
-            (operation, OpIdMatch::Exact, RiskLevel::High)
+            let (operation, risk) = crate::security::approval_operation::mcp_call_operation(entry, arguments)?;
+            (operation, OpIdMatch::Exact, risk)
         } else {
             match crate::security::approval_operation::grant_op_for_call(tool, arguments) {
                 Some(GrantOp::ResourceExact(op, risk)) => (op, OpIdMatch::Exact, risk),

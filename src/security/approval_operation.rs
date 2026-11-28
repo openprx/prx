@@ -132,6 +132,11 @@ pub(crate) fn grant_op_for_call(tool_name: &str, args: &serde_json::Value) -> Op
         "skills_manage" => {
             skills_manage_lifecycle_operation(args).map(|(operation, risk)| GrantOp::ResourceExact(operation, risk))
         }
+        // A root call names its server and tool in its arguments; an
+        // incomplete call gets no grant (the gate refuses it anyway).
+        "mcp_call" => mcp_call_operation(None, args)
+            .ok()
+            .map(|(operation, risk)| GrantOp::ResourceExact(operation, risk)),
         // ── Glob: tool derives op-id from runtime-resolved state ──────────────
         // file_write op-id uses the canonicalized resolved path; message_send /
         // memory_* use resolved recipient / owner-principal refs; http_request
@@ -171,6 +176,78 @@ pub(crate) fn grant_op_for_call(tool_name: &str, args: &serde_json::Value) -> Op
         // their supervised medium/high calls rather than wildcard-approving.
         _ => None,
     }
+}
+
+/// [`grant_op_for_call`] for a call by its public name, read against the
+/// capability catalog the call was admitted from when there is one: a
+/// discovered MCP alias carries only its own arguments, so its operation is the
+/// one its catalog entry pins, exactly as the approval ledger takes it.
+pub(crate) fn grant_op_for_public_call(
+    public_name: &str,
+    args: &serde_json::Value,
+    catalog: Option<&crate::tools::capability::catalog::CapabilityCatalog>,
+) -> Option<GrantOp> {
+    let mcp_entry = catalog
+        .and_then(|catalog| catalog.entry_for_public_name(public_name))
+        .filter(|entry| entry.root == "mcp_call");
+    if let Some(entry) = mcp_entry {
+        return mcp_call_operation(Some(entry), args)
+            .ok()
+            .map(|(operation, risk)| GrantOp::ResourceExact(operation, risk));
+    }
+    grant_op_for_call(public_name, args)
+}
+
+/// The operation and risk an approval of an MCP call is bound to; the one
+/// derivation behind the approval ledger and the approved-call grant. A
+/// discovered alias takes the single operation its catalog entry pins; a root
+/// `mcp_call` builds it from its arguments. For `call` both equal what the gate
+/// in `mcp.rs` checks: `mcp_call:call` over the exact server and tool, at High.
+pub(crate) fn mcp_call_operation(
+    entry: Option<&crate::tools::capability::catalog::CapabilityEntry>,
+    arguments: &serde_json::Value,
+) -> anyhow::Result<(String, crate::acl::approval_grant::RiskLevel)> {
+    use anyhow::Context as _;
+    let operation = if let Some(entry) = entry.filter(|entry| entry.public_name != "mcp_call") {
+        anyhow::ensure!(
+            entry.family == crate::tools::capability::contract::CapabilityTarget::Mcp && entry.op_ids.len() == 1,
+            "MCP approval target is not pinned"
+        );
+        entry
+            .op_ids
+            .first()
+            .context("MCP approval operation missing")?
+            .as_str()
+            .to_owned()
+    } else {
+        // Same default as the dispatch in `mcp.rs`: a missing or non-string action is `call`.
+        let action = arguments
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("call");
+        let server = || {
+            arguments
+                .get("server")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.is_empty())
+                .context("MCP approval server missing")
+        };
+        match action {
+            "call" => {
+                let server = server()?;
+                let target = arguments
+                    .get("tool")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .context("MCP approval tool missing")?;
+                super::op_id::op_id("mcp_call", "call", &[server, target])
+            }
+            "resources" | "read" | "subscribe" | "unsubscribe" => super::op_id::op_id("mcp_call", action, &[server()?]),
+            "list" | "status" | "refresh" => super::op_id::op_id("mcp_call", action, &[]),
+            _ => anyhow::bail!("MCP approval action unknown"),
+        }
+    };
+    Ok((operation, crate::acl::approval_grant::RiskLevel::High))
 }
 
 /// What `skills_manage` needs for one lifecycle action: the operation it

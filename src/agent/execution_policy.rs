@@ -31,21 +31,24 @@ pub(super) fn preview_tool_arguments(args: &serde_json::Value) -> String {
     truncate_with_ellipsis(&raw, 160)
 }
 
-use crate::security::approval_operation::{GrantOp, grant_op_for_call};
+use crate::security::approval_operation::{GrantOp, grant_op_for_public_call};
 
 /// Build a signed v2 ApprovalGrant for a freshly user-approved tool call,
 /// binding it to the calling principal, the operation (exact or `{tool}:{verb}:*`
 /// glob), and a short single-use validity window. Shell/cron commands stay on the
 /// v1 command-hash path so persisted runner grants (cron/xin, executed in a later
 /// process with the scheduler — not the chat principal — as caller) keep working.
+/// `catalog` is the capability catalog the call was admitted from, when the
+/// call has one; a discovered MCP alias takes its pinned operation from it.
 pub(crate) fn runtime_approval_grant_for_call(
     tool_name: &str,
     args: &serde_json::Value,
     scope_ctx: Option<&ScopeContext<'_>>,
+    catalog: Option<&crate::tools::capability::catalog::CapabilityCatalog>,
 ) -> Option<ApprovalGrant> {
     use crate::acl::approval_grant::{ApprovalGrantV2, IssuerAuthority, OpIdMatch, Subject, WitnessKeyring};
 
-    let (operation, op_id_match, risk) = match grant_op_for_call(tool_name, args)? {
+    let (operation, op_id_match, risk) = match grant_op_for_public_call(tool_name, args, catalog)? {
         GrantOp::Command(command) => {
             // Legacy v1 command-hash binding (cron/runner compatible).
             return Some(ApprovalGrant::for_command(
@@ -183,6 +186,11 @@ impl AgentToolApprovalStrategy {
             &request.descriptor.public_name,
             &request.command.arguments,
             Some(&scope),
+            request
+                .context
+                .approval_ledger
+                .as_ref()
+                .map(|ledger| ledger.catalog.as_ref()),
         )
         .and_then(|grant| serde_json::to_value(grant).ok())
     }

@@ -11,6 +11,7 @@
 )]
 
 use super::*;
+use crate::security::approval_operation::grant_op_for_call;
 
 /// Upper bound on one service execution in these tests; a stuck approval or tool call fails here instead of hanging the run.
 const EXECUTION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
@@ -307,7 +308,7 @@ fn file_edit_grant_authorizes_once() {
         config_source_revision: None,
     };
     let args = serde_json::json!({"path": "notes.txt", "old_string": "one", "new_string": "two"});
-    let issued = runtime_approval_grant_for_call("file_edit", &args, Some(&scope)).expect("file_edit grant");
+    let issued = runtime_approval_grant_for_call("file_edit", &args, Some(&scope), None).expect("file_edit grant");
     // The tool reads the grant from its runtime arguments with the trusted
     // scope the executor attaches, which binds the caller principal.
     let mut runtime_args = args;

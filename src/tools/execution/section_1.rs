@@ -1319,6 +1319,7 @@ impl EffectPolicy for SecurityEffectPolicy {
             &command.name,
             &command.arguments,
             Some(&scope),
+            context.approval_ledger.as_ref().map(|ledger| ledger.catalog.as_ref()),
         )?;
         serde_json::to_value(grant)
             .inspect_err(|_| tracing::warn!("bridge approval grant encoding failed"))
