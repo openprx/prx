@@ -3497,6 +3497,12 @@ reservations are shown separately from settled charges, including dispatched
 requests awaiting settlement even when their monetary reservation is zero.
 Reservation amounts include estimates and are not vendor billing caps.
 
+`requests` counts the provider sends of answered model rounds, for the turn and
+every child it ran; a round that ends in an error is not counted.
+`provider.final_outcome` and the `provider.attempt_*` rows are written once per
+turn for its final round, not once per model round; a turn with tool rounds has
+more `llm.request.context.compiled` rows than outcome rows.
+
 This is an advisory snapshot, not a billing export or a budget authorization.
 Concurrent writes may require retrying it. Each ledger read is bounded to 8 MiB;
 unsafe paths, incomplete or malformed rows, duplicate settlements and legacy
