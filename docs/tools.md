@@ -2165,8 +2165,9 @@ sub-agent, and the prompt is then unchanged.
 The parent starts a sub-agent with the existing call
 `sessions_spawn {"action":"spawn","agent":"<name>","task":"..."}` (or
 `spawn_batch`). The section grants and narrows nothing: any agent may start any
-named agent by name, a disabled sub-agent is only left out of the list, and the
-child depth limit is unchanged.
+named agent by name (below Full, `spawn_enabled = false` still refuses, and
+children cannot spawn), a disabled sub-agent is only left out of the list, and
+the child depth limit is unchanged.
 
 `agents.<name>.skills` selects which installed skills that agent's prompt
 advertises: absent means every skill the surface advertises, `[]` none, a list
