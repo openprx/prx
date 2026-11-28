@@ -45,6 +45,9 @@ pub struct EncryptedScope {
     /// (`None` when the backend has no reseal store). Held for the view's
     /// lifetime: the store keeps only a weak reference.
     reseal: Option<Arc<crate::memory::sealed_rows::ResealState>>,
+    /// Whether `reseal` is the state the store shares for this database file
+    /// and scope, which derived views then reuse (see `reseal::state_of`).
+    reseal_shared: bool,
 }
 
 impl EncryptedScope {
@@ -57,13 +60,14 @@ impl EncryptedScope {
     ) -> Self {
         let account_id = account_id.into();
         let scope = scope.into();
-        let reseal = reseal::state_of(inner.as_ref(), &account_id, &scope);
+        let (reseal, reseal_shared) = reseal::state_of(inner.as_ref(), &account_id, &scope);
         Self {
             inner,
             crypto,
             account_id,
             scope,
             reseal,
+            reseal_shared,
         }
     }
 
@@ -316,12 +320,7 @@ impl Memory for EncryptedScope {
         true
     }
     fn with_erasure_origin(&self, origin: crate::memory::erasure::ErasureOrigin) -> anyhow::Result<Arc<dyn Memory>> {
-        let view = Self::new(
-            self.inner.with_erasure_origin(origin)?,
-            Arc::clone(&self.crypto),
-            self.account_id.clone(),
-            self.scope.clone(),
-        );
+        let view = self.derived(self.inner.with_erasure_origin(origin)?);
         view.kick();
         Ok(Arc::new(view))
     }
@@ -332,12 +331,7 @@ impl Memory for EncryptedScope {
         &self,
         provenance: crate::memory::write_provenance::WriteProvenance,
     ) -> anyhow::Result<Arc<dyn Memory>> {
-        let view = Self::new(
-            self.inner.with_write_provenance(provenance)?,
-            Arc::clone(&self.crypto),
-            self.account_id.clone(),
-            self.scope.clone(),
-        );
+        let view = self.derived(self.inner.with_write_provenance(provenance)?);
         view.kick();
         Ok(Arc::new(view))
     }
@@ -1275,6 +1269,7 @@ impl Memory for EncryptedScope {
             account_id: self.account_id.clone(),
             scope: self.scope.clone(),
             reseal: self.reseal.clone(),
+            reseal_shared: self.reseal_shared,
         };
         let outcome = crate::memory::sqlite::map_after_prefix(
             move |hook| {

@@ -60,11 +60,18 @@ fn scope_tag(account_id: &str, scope: &str) -> Option<String> {
         .map(|pair| id_hash(&pair))
 }
 
-/// The shared reseal state of the scope on `inner`'s database, or `None` when
-/// the backend has no reseal store.
-pub(super) fn state_of(inner: &dyn Memory, account_id: &str, scope: &str) -> Option<Arc<ResealState>> {
-    let store = inner.sealed_row_store()?;
-    Some(store.reseal_state(&scope_tag(account_id, scope)?))
+/// The reseal state of the scope on `inner`'s database (`None` when the
+/// backend has no reseal store), and whether it is the state the store shares
+/// for every handle on that database file. A store that cannot match handles
+/// (an in-memory database) hands out a new state on every call; such a state
+/// is not shared, and every view keeps resolving its own, as before.
+pub(super) fn state_of(inner: &dyn Memory, account_id: &str, scope: &str) -> (Option<Arc<ResealState>>, bool) {
+    let (Some(store), Some(tag)) = (inner.sealed_row_store(), scope_tag(account_id, scope)) else {
+        return (None, false);
+    };
+    let state = store.reseal_state(&tag);
+    let shared = Arc::ptr_eq(&state, &store.reseal_state(&tag));
+    (Some(state), shared)
 }
 
 /// Why a pass ended Pending.
@@ -282,6 +289,26 @@ const fn seal_stop(error: &CryptoError) -> ResealStop {
 }
 
 impl EncryptedScope {
+    /// A view of this scope on `inner`, a derived handle (erasure origin,
+    /// write provenance) on the same database. It holds this view's reseal
+    /// state when that state is shared, so the state is resolved once per
+    /// base view; otherwise it resolves its own, as a new view does.
+    pub(super) fn derived(&self, inner: Arc<dyn Memory>) -> Self {
+        let (reseal, reseal_shared) = if self.reseal_shared {
+            (self.reseal.clone(), true)
+        } else {
+            state_of(inner.as_ref(), &self.account_id, &self.scope)
+        };
+        Self {
+            inner,
+            crypto: Arc::clone(&self.crypto),
+            account_id: self.account_id.clone(),
+            scope: self.scope.clone(),
+            reseal,
+            reseal_shared,
+        }
+    }
+
     /// Start this scope's pass unless it is done, running, or ended Pending
     /// less than [`RETRY_AFTER`] ago. Needs a Tokio runtime and a backend with
     /// a reseal store; without either nothing starts and format 1 stays
@@ -290,7 +317,11 @@ impl EncryptedScope {
         let Some(state) = self.reseal.as_ref() else {
             return;
         };
-        if state.done.load(Ordering::Acquire) || state.last_failure.lock().is_some_and(|at| at.elapsed() < RETRY_AFTER)
+        // A running pass is checked here only to skip the store lookup; the
+        // compare-exchange below decides.
+        if state.done.load(Ordering::Acquire)
+            || state.running.load(Ordering::Acquire)
+            || state.last_failure.lock().is_some_and(|at| at.elapsed() < RETRY_AFTER)
         {
             return;
         }
