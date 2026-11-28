@@ -316,7 +316,7 @@ pub(crate) struct ValidatedContextHandoff {
 
 impl ValidatedContextHandoff {
     /// The status of the summary of the moved turns, `None` when the note has none.
-    pub(crate) fn summary_status(&self) -> Option<HandoffSummaryStatus> {
+    pub(crate) const fn summary_status(&self) -> Option<HandoffSummaryStatus> {
         self.summary_status
     }
 

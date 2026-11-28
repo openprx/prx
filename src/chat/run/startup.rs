@@ -970,7 +970,7 @@ pub(super) struct AgentEndGuard {
 }
 
 impl AgentEndGuard {
-    pub(super) fn new(
+    pub(super) const fn new(
         hooks: Arc<crate::hooks::HookManager>,
         session_key: String,
         started_at: std::time::Instant,
@@ -984,7 +984,7 @@ impl AgentEndGuard {
     }
 
     /// The normal exit path emits `agent_end` itself.
-    pub(super) fn disarm(&mut self) {
+    pub(super) const fn disarm(&mut self) {
         self.armed = false;
     }
 }

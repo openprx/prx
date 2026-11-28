@@ -147,7 +147,7 @@ pub(super) fn names_overload(lower: &str) -> bool {
 
 /// Whether an HTTP status is an overload response: 502, 503 or 504. A 429 is
 /// judged as a rate limit, not as an overload.
-fn is_overload_status(code: u16) -> bool {
+const fn is_overload_status(code: u16) -> bool {
     matches!(code, 502 | 503 | 504)
 }
 

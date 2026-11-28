@@ -226,7 +226,7 @@ impl ToolLoopMemory {
     /// Show the stored context handoffs of the caller's view in their compact
     /// form, keeping the stored bytes as the turn's canonical history
     /// ([`crate::agent::turn_history::TurnHistory::open`]).
-    pub(crate) fn with_rendered_stored_handoffs(mut self) -> Self {
+    pub(crate) const fn with_rendered_stored_handoffs(mut self) -> Self {
         self.rendered_stored_handoffs = true;
         self
     }

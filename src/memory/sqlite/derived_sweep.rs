@@ -146,12 +146,12 @@ fn select_listing_rows(
 }
 
 /// Characters an identifier is made of.
-fn is_identifier_char(c: char) -> bool {
+const fn is_identifier_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.' | '-')
 }
 
 /// Characters that continue an identifier after a `.` or `:`.
-fn continues_after_separator(c: char) -> bool {
+const fn continues_after_separator(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
 }
 

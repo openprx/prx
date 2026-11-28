@@ -158,7 +158,7 @@ fn refusals(config: &Config) -> Vec<Finding> {
     found
 }
 
-fn refusal(code: RosterCode, message: String) -> RosterRefusal {
+const fn refusal(code: RosterCode, message: String) -> RosterRefusal {
     RosterRefusal { code, message }
 }
 

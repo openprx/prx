@@ -38,7 +38,7 @@ pub(super) struct AttachedPeer<'a> {
 
 impl AttachedPeer<'_> {
     /// The live peer of this attachment.
-    pub(super) fn peer(&self) -> &Peer<RoleClient> {
+    pub(super) const fn peer(&self) -> &Peer<RoleClient> {
         &self.peer
     }
 }

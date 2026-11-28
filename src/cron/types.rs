@@ -72,7 +72,7 @@ impl ScheduledContext {
         }
     }
 
-    pub(crate) fn parse(raw: &str) -> Self {
+    pub(crate) const fn parse(raw: &str) -> Self {
         if raw.eq_ignore_ascii_case("fresh") {
             Self::Fresh
         } else {
@@ -104,7 +104,7 @@ impl ScheduledDeliver {
     }
 
     /// Unknown stored values read as the default, `note`.
-    pub(crate) fn parse(raw: &str) -> Self {
+    pub(crate) const fn parse(raw: &str) -> Self {
         if raw.eq_ignore_ascii_case("message") {
             Self::Message
         } else if raw.eq_ignore_ascii_case("none") {

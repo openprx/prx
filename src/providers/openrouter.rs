@@ -281,7 +281,7 @@ impl OpenRouterProvider {
 
     /// Turn the app identification headers on or off.
     #[must_use]
-    pub fn with_app_identification(mut self, enabled: bool) -> Self {
+    pub const fn with_app_identification(mut self, enabled: bool) -> Self {
         self.app_identification = enabled;
         self
     }

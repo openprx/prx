@@ -67,7 +67,7 @@ pub(super) struct RetryCounts {
 
 impl RetryCounts {
     /// Retries already taken for failures of `kind`.
-    pub(super) fn taken(&self, kind: RetryKind) -> u32 {
+    pub(super) const fn taken(&self, kind: RetryKind) -> u32 {
         match kind {
             RetryKind::Ordinary => self.ordinary,
             RetryKind::Overload => self.overload,
@@ -82,7 +82,7 @@ impl RetryCounts {
     }
 
     /// Count one retry taken for a failure of `kind`.
-    pub(super) fn record(&mut self, kind: RetryKind) {
+    pub(super) const fn record(&mut self, kind: RetryKind) {
         let count = match kind {
             RetryKind::Ordinary => &mut self.ordinary,
             RetryKind::Overload => &mut self.overload,
@@ -92,7 +92,7 @@ impl RetryCounts {
     }
 
     /// Retries taken for failures of any kind.
-    pub(super) fn total(&self) -> u32 {
+    pub(super) const fn total(&self) -> u32 {
         self.ordinary
             .saturating_add(self.overload)
             .saturating_add(self.rate_limited)

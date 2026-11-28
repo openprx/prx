@@ -26,7 +26,7 @@ impl MessageSources {
     }
 
     /// Whether the message derives from at least one stored event.
-    pub(crate) fn has_stored_event(&self) -> bool {
+    pub(crate) const fn has_stored_event(&self) -> bool {
         !self.event_ids.is_empty()
     }
 

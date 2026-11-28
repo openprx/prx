@@ -409,7 +409,8 @@ fn recommended_forbidden_paths() -> Vec<String> {
 }
 
 /// `skip_serializing_if` predicate: an unset confinement is not written out.
-fn is_false(value: &bool) -> bool {
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde `skip_serializing_if` requires a `fn(&T) -> bool` predicate")]
+const fn is_false(value: &bool) -> bool {
     !*value
 }
 

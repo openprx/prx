@@ -117,7 +117,7 @@ pub(super) struct UriStream {
 }
 
 impl UriStream {
-    fn pending() -> Self {
+    const fn pending() -> Self {
         Self {
             subscribers: BTreeMap::new(),
             task: None,
@@ -125,7 +125,7 @@ impl UriStream {
         }
     }
 
-    fn is_declined(&self) -> bool {
+    const fn is_declined(&self) -> bool {
         matches!(self.state, StreamState::Declined)
     }
 

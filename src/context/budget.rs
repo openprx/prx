@@ -144,7 +144,7 @@ pub(crate) struct WindowCheck {
 /// ([`anchor::Planning`]), so a request they accept has an anchored estimate
 /// `apply(H + T)` within `window - reply`, the input window here, as long as
 /// the window/2 cap on reply plus tools does not bind.
-pub(crate) fn check_request_window(
+pub(crate) const fn check_request_window(
     config: &crate::config::AgentCompactionConfig,
     estimate_tokens: usize,
 ) -> WindowCheck {

@@ -29,7 +29,7 @@ impl MemoryForgetTool {
     /// an in-process caller that is not owner-isolated deletes a key inside
     /// its partition with no visibility predicate.
     #[must_use]
-    pub fn with_acl(mut self, acl_enabled: bool) -> Self {
+    pub const fn with_acl(mut self, acl_enabled: bool) -> Self {
         self.acl_enabled = acl_enabled;
         self
     }

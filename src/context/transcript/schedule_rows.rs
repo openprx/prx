@@ -151,7 +151,7 @@ pub(crate) async fn unseen_results_note(
 /// log and attaches the tail by event id. `prx chat` cuts the aborted request
 /// from the session, and channel turns replay no tail at all, so for them the
 /// note was lost with the turn and must be shown again.
-fn aborted_input_replayed(source: &MessageEventSource) -> bool {
+const fn aborted_input_replayed(source: &MessageEventSource) -> bool {
     matches!(source, MessageEventSource::Console)
 }
 

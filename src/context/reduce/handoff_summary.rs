@@ -95,7 +95,7 @@ enum SummaryOutcome {
 
 impl HandoffSummary {
     /// The `summary_status` value the note records.
-    pub(crate) fn status(&self) -> &'static str {
+    pub(crate) const fn status(&self) -> &'static str {
         match self.outcome {
             SummaryOutcome::Written(_) => "written",
             SummaryOutcome::Failed => "failed",

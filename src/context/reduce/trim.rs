@@ -66,7 +66,7 @@ impl<'a> Reducer<Round<'a>> for RoundTrim {
 /// clones nothing.
 pub(crate) struct MidTurnTrim;
 
-fn mid_turn_limit(config: &crate::config::AgentCompactionConfig) -> usize {
+const fn mid_turn_limit(config: &crate::config::AgentCompactionConfig) -> usize {
     config.max_context_tokens.saturating_sub(config.reserve_tokens)
 }
 
