@@ -3,11 +3,12 @@ use crate::config::manage::{
     ApplyOptions, ConfigActor, ConfigChange, ConfigChangeRisk, ConfigChangeSummary, ConfigTransactionError,
     ConfigTransactions,
 };
-use crate::config::{Config, ProxyConfig, ProxyScope, SharedConfig, runtime_proxy_config};
+use crate::config::{Config, ConfigReloadTrigger, ProxyConfig, ProxyScope, SharedConfig, runtime_proxy_config};
 use crate::security::SecurityPolicy;
 use crate::security::SideEffectGate;
 use crate::security::policy::{ApprovalGrant, ResourceRiskLevel};
 use crate::util::MaybeSet;
+use anyhow::Context;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::fs;
@@ -209,6 +210,18 @@ impl ProxyConfigTool {
             }))?,
             error: None,
         })
+    }
+
+    /// Reload the configuration files after a revision conflict, so the next
+    /// attempt is based on the write that won. A process without a file
+    /// watcher never sees that write otherwise.
+    async fn reload_after_conflict(&self) -> anyhow::Result<()> {
+        let manager = Arc::clone(&self.config);
+        crate::runtime::blocking::spawn_blocking(move || manager.reload_from_disk(ConfigReloadTrigger::Tool))
+            .await
+            .map_err(|error| anyhow::anyhow!("configuration reload worker failed: {error}"))?
+            .map(|_| ())
+            .context("Failed to reload the configuration after a concurrent write")
     }
 
     /// The configuration `set` changes (the complete desired configuration,
@@ -491,8 +504,10 @@ impl Tool for ProxyConfigTool {
                 //
                 // A write that lost a race with another configuration writer
                 // (a revision conflict) is built again on the configuration
-                // that writer left: this call's own change is re-applied to a
-                // fresh snapshot and saved, until it lands.
+                // that writer left: the files are reloaded, this call's own
+                // change is re-applied to the fresh snapshot and saved, until
+                // it lands. Every conflict is another writer's commit, so with
+                // k concurrent writers one call retries at most k-1 times.
                 loop {
                     let attempt = match self.prepare_set(&args).and_then(|prepared| {
                         Self::set_risk(&prepared.current, &prepared.updated).map(|risk| (prepared, risk))
@@ -517,7 +532,9 @@ impl Tool for ProxyConfigTool {
                         break attempt;
                     }
                     tracing::debug!("proxy_config set met a concurrent configuration write; applying it again");
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    if let Err(error) = self.reload_after_conflict().await {
+                        break Err(error);
+                    }
                 }
             }
             "apply_env" | "clear_env" => {
@@ -986,7 +1003,8 @@ mod tests {
     /// straight to `config.toml`, outside the transaction layer (no history
     /// record, no revision check). After: it is a configuration transaction:
     /// the output names the history record, and a file changed since the
-    /// configuration was read is not overwritten.
+    /// configuration was read is reloaded before the change is applied on top
+    /// of it (FU-CONFIG-RETRY-LIVENESS).
     #[tokio::test]
     async fn set_is_a_configuration_transaction() {
         let tmp = TempDir::new().unwrap();
@@ -1008,8 +1026,7 @@ mod tests {
             .execute(json!({"action": "set", "no_proxy": ["localhost", "example.invalid"]}))
             .await
             .unwrap();
-        assert!(!result.success, "a stale set must not overwrite: {}", result.output);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
+        assert!(result.success, "a stale set reloads and lands: {:?}", result.error);
     }
 
     /// D-051, RED before SECRETS-j (R-SECRETSfg I-1): `set` built its change

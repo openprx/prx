@@ -168,6 +168,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the first message removes the sealed cached bytes, and deleting the later
   message no longer removes them. In file mode the erase index entry is written
   before the cached file.
+- A `proxy_config set` or `config.patch` that loses a race with another
+  configuration writer reloads the configuration files before it applies its
+  change again, so a process without a configuration file watcher (for example
+  `prx chat`) no longer retries the same stale revision forever. A failed
+  reload is returned as the error; the 50 ms pause between attempts is gone.
 
 ### Added
 

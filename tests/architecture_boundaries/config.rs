@@ -294,6 +294,18 @@ pub(super) fn config_writes_route_through_the_transaction_layer() {
             "explicit reload (no write)",
         ),
         (
+            "src/tools/proxy_config.rs",
+            "reload_from_disk(",
+            1,
+            "reload after a revision conflict (no write)",
+        ),
+        (
+            "src/tools/gateway.rs",
+            "reload_from_disk(",
+            1,
+            "reload after a revision conflict (no write)",
+        ),
+        (
             "src/gateway/mod.rs",
             "reload_from_disk(",
             1,

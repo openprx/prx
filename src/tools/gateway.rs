@@ -21,7 +21,7 @@ use anyhow::Context;
 use async_trait::async_trait;
 use serde_json::json;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub struct GatewayTool {
     config: SharedConfig,
@@ -144,7 +144,10 @@ impl GatewayTool {
         full: bool,
     ) -> anyhow::Result<ToolResult> {
         // A patch that lost a race with another configuration writer is
-        // re-applied to the configuration that writer left, until it lands.
+        // re-applied to the configuration that writer left (reloaded from
+        // the files), until it lands. Every conflict is another writer's
+        // commit, so with k concurrent writers one call retries at most k-1
+        // times. A failed reload is returned instead of retrying.
         // A confirmation the caller bound to a revision is not rebuilt: a
         // conflict there means the confirmed revision is stale.
         let retry_on_conflict = full || confirmed_revision.is_none();
@@ -155,7 +158,13 @@ impl GatewayTool {
             {
                 Err(error) if retry_on_conflict && error.is::<crate::config::files::ConfigRevisionConflict>() => {
                     tracing::debug!("config.patch met a concurrent configuration write; applying it again");
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let manager = Arc::clone(&self.config);
+                    crate::runtime::blocking::spawn_blocking(move || {
+                        manager.reload_from_disk(crate::config::ConfigReloadTrigger::Tool)
+                    })
+                    .await
+                    .map_err(|error| anyhow::anyhow!("configuration reload worker failed: {error}"))?
+                    .context("Failed to reload the configuration after a concurrent write")?;
                 }
                 other => return other,
             }
