@@ -231,6 +231,21 @@ impl TurnQueue {
         state.running.remove(conversation_id);
     }
 
+    /// Drop every in-memory slot and id except the slots of `kept`
+    /// `(conversation, message)` owners, which release them as usual.
+    /// Stored waiting rows are kept and resume after the next hello.
+    pub fn drain_all_except(&self, kept: &[(String, String)]) {
+        let mut state = self.state.lock();
+        state.queued.clear();
+        state.running.retain(|conversation, ids| {
+            ids.retain(|id| {
+                kept.iter()
+                    .any(|(kept_conversation, kept_id)| kept_conversation == conversation && kept_id == id)
+            });
+            !ids.is_empty()
+        });
+    }
+
     /// Drop every in-memory slot and id. Stored waiting rows are kept and
     /// resume after the next hello.
     pub fn drain_all(&self) {

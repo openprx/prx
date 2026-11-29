@@ -10,13 +10,15 @@
 //! disconnect ([`RpcHub::clear_writer`]), on a fence of its turn, or when the
 //! turn named by its `turn_id` is cancelled.
 
+use super::outbox::{Frame, FrameLog, LoadedFrame, RESERVE_BLOCK, Recorded, RowKey};
 use super::protocol::{
     self, Envelope, ProtocolError, RpcErrorBody, RpcId, encode_bridge_call, is_reply_method, parse_envelope,
 };
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -40,9 +42,22 @@ pub enum RpcFailure {
 struct Pending {
     /// Kept across a disconnect and sent again after the next hello.
     replayable: bool,
+    /// The number of the `prx-N` id: the frame's place in replay order.
+    seq: u64,
     turn_id: String,
     body: Vec<u8>,
     waiter: Option<oneshot::Sender<Result<Value, RpcFailure>>>,
+    /// The stored outbox row of a replayable frame.
+    durable: Option<RowKey>,
+    /// A replayable frame produced while the account key was locked; it is
+    /// sealed and stored once the key is available.
+    seal_later: Option<SealLater>,
+}
+
+struct SealLater {
+    conversation_id: String,
+    final_reply: bool,
+    terminal: bool,
 }
 
 struct DedupeEntry {
@@ -61,6 +76,12 @@ pub struct RpcHub {
     /// Cancellation of each live turn, by prx turn id. Kept apart from the
     /// channel's turn slots so a drained slot still ends its waits.
     turn_tokens: Mutex<HashMap<String, CancellationToken>>,
+    /// Durable store of the replay set, once the channel is built.
+    frame_log: Mutex<Option<Weak<dyn FrameLog>>>,
+    /// Highest id covered by the stored ceiling; at or above it a new block is reserved.
+    reserved_to: AtomicU64,
+    /// Some pending frame waits for the account key to be stored.
+    seal_pending: AtomicBool,
     erased_turns: Mutex<std::collections::HashSet<String>>,
     dedupe: Mutex<VecDeque<DedupeEntry>>,
     #[cfg(test)]
@@ -88,6 +109,9 @@ impl RpcHub {
             pending: Mutex::new(HashMap::new()),
             replay: Mutex::new(VecDeque::new()),
             turn_tokens: Mutex::new(HashMap::new()),
+            frame_log: Mutex::new(None),
+            reserved_to: AtomicU64::new(0),
+            seal_pending: AtomicBool::new(false),
             erased_turns: Mutex::new(std::collections::HashSet::new()),
             dedupe: Mutex::new(VecDeque::new()),
             #[cfg(test)]
@@ -131,6 +155,116 @@ impl RpcHub {
 
     pub fn unbind_turn_token(&self, turn_id: &str) {
         self.turn_tokens.lock().remove(turn_id);
+    }
+
+    /// Store replayable frames through `log` from now on.
+    pub(super) fn set_frame_log(&self, log: Weak<dyn FrameLog>) {
+        *self.frame_log.lock() = Some(log);
+    }
+
+    fn log(&self) -> Option<Arc<dyn FrameLog>> {
+        self.frame_log.lock().as_ref().and_then(Weak::upgrade)
+    }
+
+    /// Store a new id ceiling before `number` is used past the reserved block.
+    fn reserve_ids(&self, number: u64) {
+        if number < self.reserved_to.load(Ordering::Acquire) {
+            return;
+        }
+        let ceiling = number.saturating_add(RESERVE_BLOCK);
+        if self.log().is_some_and(|log| log.reserve(ceiling)) {
+            self.reserved_to.fetch_max(ceiling, Ordering::AcqRel);
+        }
+    }
+
+    /// Take over stored frames this process does not hold, and move the id
+    /// counter past every id an earlier process used. Returns the sequence
+    /// numbers taken over.
+    pub(super) fn adopt(&self, frames: Vec<LoadedFrame>, floor: u64) -> Vec<u64> {
+        self.next_id.fetch_max(floor, Ordering::AcqRel);
+        let mut adopted = Vec::new();
+        let erased = self.erased_turns.lock();
+        let mut pending = self.pending.lock();
+        let mut replay = self.replay.lock();
+        for frame in frames {
+            let id = format!("prx-{}", frame.seq);
+            if pending.contains_key(&id) || erased.contains(&frame.internal_turn) {
+                continue;
+            }
+            pending.insert(
+                id.clone(),
+                Pending {
+                    replayable: true,
+                    seq: frame.seq,
+                    turn_id: frame.internal_turn,
+                    body: frame.body,
+                    waiter: None,
+                    durable: Some(frame.key),
+                    seal_later: None,
+                },
+            );
+            push_replay(&mut replay, id);
+            adopted.push(frame.seq);
+        }
+        adopted
+    }
+
+    /// Store the frames that waited for the account key.
+    pub(super) fn retry_unsealed(&self) {
+        if !self.seal_pending.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let waiting: Vec<(String, u64, String, Vec<u8>, SealLater)> = {
+            let mut pending = self.pending.lock();
+            pending
+                .iter_mut()
+                .filter_map(|(key, entry)| {
+                    let later = entry.seal_later.take()?;
+                    Some((key.clone(), entry.seq, entry.turn_id.clone(), entry.body.clone(), later))
+                })
+                .collect()
+        };
+        for (key, seq, turn, body, later) in waiting {
+            let conversation_id = later.conversation_id.clone();
+            let frame = Frame {
+                seq,
+                internal_turn: &turn,
+                conversation_id: &conversation_id,
+                body: &body,
+                final_reply: later.final_reply,
+                terminal: later.terminal,
+            };
+            self.persist(&key, &frame, || later);
+        }
+    }
+
+    /// Commit one replayable frame to the outbox. A storage fault keeps the
+    /// frame in memory only, with one payload-free warning.
+    fn persist(&self, key: &str, frame: &Frame<'_>, later: impl FnOnce() -> SealLater) {
+        let Some(log) = self.log() else {
+            return;
+        };
+        match log.record(frame) {
+            Recorded::Stored(row) => {
+                let mut pending = self.pending.lock();
+                if let Some(entry) = pending.get_mut(key) {
+                    entry.durable = Some(row);
+                } else {
+                    // Fenced or answered meanwhile: the row has no frame left.
+                    drop(pending);
+                    log.forget(&row);
+                }
+            }
+            Recorded::Locked => {
+                if let Some(entry) = self.pending.lock().get_mut(key) {
+                    entry.seal_later = Some(later());
+                    self.seal_pending.store(true, Ordering::Release);
+                }
+            }
+            Recorded::Failed => {
+                tracing::warn!("ramflux replay frame was not stored; it is kept in memory only");
+            }
+        }
     }
 
     pub fn set_writer(&self, writer: mpsc::Sender<Vec<u8>>) {
@@ -197,18 +331,45 @@ impl RpcHub {
         }
     }
 
+    /// Send a frame whose params already carry the wire turn id, for the
+    /// prx turn `internal_turn`, without waiting for its answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RpcFailure`] when the frame cannot be encoded or written; a
+    /// replayable frame then stays queued.
+    pub(super) async fn post_as(&self, method: &str, params: &Value, internal_turn: &str) -> Result<(), RpcFailure> {
+        let (key, _answer) = self.send_request_as(method, params, Some(internal_turn)).await?;
+        self.detach_waiter(&key);
+        Ok(())
+    }
+
     async fn send_request(
         &self,
         method: &str,
         params: &Value,
     ) -> Result<(String, oneshot::Receiver<Result<Value, RpcFailure>>), RpcFailure> {
-        let number = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.send_request_as(method, params, None).await
+    }
+
+    async fn send_request_as(
+        &self,
+        method: &str,
+        params: &Value,
+        internal_turn: Option<&str>,
+    ) -> Result<(String, oneshot::Receiver<Result<Value, RpcFailure>>), RpcFailure> {
+        let number = self.next_id.fetch_add(1, Ordering::AcqRel);
+        self.reserve_ids(number);
         let rpc_id = format!("prx-{number}");
         let id = RpcId::String(rpc_id.clone());
-        let turn_id = params.get("turn_id").and_then(Value::as_str).unwrap_or("turn");
+        let turn_id = internal_turn
+            .or_else(|| params.get("turn_id").and_then(Value::as_str))
+            .unwrap_or("turn");
         let idempotency = format!("{turn_id}:{number}");
         let mut params = reply_params_with_key(method, params, &idempotency);
-        self.turn_ids.translate(&mut params);
+        if internal_turn.is_none() {
+            self.turn_ids.translate(&mut params);
+        }
         let key = rpc_id;
         let replayable = replays(method, &params);
         let body = encode_bridge_call(&id, method, &params)?;
@@ -223,14 +384,39 @@ impl RpcHub {
                 key.clone(),
                 Pending {
                     replayable,
+                    seq: number,
                     turn_id: turn_id.to_owned(),
                     body: body.clone(),
                     waiter: Some(tx),
+                    durable: None,
+                    seal_later: None,
                 },
             );
             if replayable {
                 push_replay(&mut self.replay.lock(), key.clone());
             }
+        }
+        if replayable {
+            // Write before send: the row is committed before the writer sees
+            // the frame. No lock is held across this synchronous write.
+            self.retry_unsealed();
+            let conversation_id = params.get("conversation_id").and_then(Value::as_str).unwrap_or("");
+            let final_reply =
+                method == protocol::METHOD_REPLY_TEXT && params.get("final").and_then(Value::as_bool) == Some(true);
+            let terminal = method == protocol::METHOD_TURN_STATUS;
+            let frame = Frame {
+                seq: number,
+                internal_turn: turn_id,
+                conversation_id,
+                body: &body,
+                final_reply,
+                terminal,
+            };
+            self.persist(&key, &frame, || SealLater {
+                conversation_id: conversation_id.to_owned(),
+                final_reply,
+                terminal,
+            });
         }
         // Without a writer a replayable frame stays queued for the next hello.
         if let Err(error) = self.emit(body).await {
@@ -276,6 +462,11 @@ impl RpcHub {
         let Some(entry) = entry else {
             return;
         };
+        // The host answered: the stored row goes, also for a frame replayed
+        // after a restart.
+        if let (Some(row), Some(log)) = (entry.durable.as_ref(), self.log()) {
+            log.forget(row);
+        }
         let result = match body {
             Ok(value) => Ok(value),
             Err(error) => Err(RpcFailure::Remote {
@@ -297,6 +488,7 @@ impl RpcHub {
         tracing::debug!(?runs, "ramflux turn replay fence");
         erased.extend(runs.iter().cloned());
         let mut pending = self.pending.lock();
+        let mut rows = Vec::new();
         pending.retain(|_, entry| {
             if !erased.contains(&entry.turn_id) {
                 return true;
@@ -304,16 +496,30 @@ impl RpcHub {
             if let Some(waiter) = entry.waiter.take() {
                 let _ = waiter.send(Err(RpcFailure::ConnectionLost));
             }
+            rows.extend(entry.durable.take());
             false
         });
         self.replay.lock().retain(|id| pending.contains_key(id));
+        drop(pending);
+        drop(erased);
+        // The erase removes these rows itself; removing them here as well
+        // keeps a fence without a completed erase from replaying them.
+        if let Some(log) = self.log() {
+            for row in &rows {
+                log.forget(row);
+            }
+        }
     }
 
-    /// Resend unacknowledged `reply.*` frames after a new hello.
+    /// Resend unacknowledged replayable frames after a new hello, in
+    /// sequence order (stored frames of an earlier process come first).
     pub async fn flush_replay(&self) {
         let bodies: Vec<Vec<u8>> = {
             let pending = self.pending.lock();
-            let replay = self.replay.lock();
+            let mut replay = self.replay.lock();
+            replay
+                .make_contiguous()
+                .sort_by_key(|id| pending.get(id).map_or(u64::MAX, |entry| entry.seq));
             replay
                 .iter()
                 .filter_map(|id| pending.get(id).map(|entry| entry.body.clone()))

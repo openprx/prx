@@ -13,6 +13,7 @@ mod eraser;
 mod hooks;
 mod inbound;
 mod outbound;
+mod outbox;
 mod protocol;
 mod rpc;
 mod socket;
@@ -162,6 +163,9 @@ pub(crate) struct Inner {
     /// Turns reported (or to be reported) `bridge_lost`. Their own terminal
     /// status is not sent, so a turn never gets two terminal statuses.
     lost_turns: Mutex<std::collections::HashSet<String>>,
+    /// Source message of each turn, kept until its terminal status is stored,
+    /// so every outbox row of the turn is indexed for erase under it.
+    turn_sources: Mutex<HashMap<String, String>>,
     crypto: Arc<crypto::AccountCrypto>,
     store: storage::ChannelStore,
     queue: turn_queue::TurnQueue,
@@ -500,7 +504,7 @@ impl Inner {
     /// stays bound, so it ends and releases its slot as usual. Every other
     /// turn is cancelled and reported `bridge_lost` after the next hello.
     fn on_bridge_lost(&self) {
-        {
+        let kept = {
             let mut turns = self.turns.lock();
             let mut lost_turns = self.lost_turns.lock();
             let mut lost = self.lost_status.lock();
@@ -519,10 +523,19 @@ impl Inner {
                 });
             }
             turns.retain(|_, slots| !slots.is_empty());
-        }
+            let slot_turns = self.slot_turns.lock();
+            turns
+                .values()
+                .flatten()
+                .filter_map(|slot| slot_turns.get(&slot.turn_id).map(|message| message.key.clone()))
+                .map(|key| (key.conversation, key.message))
+                .collect::<Vec<_>>()
+        };
         self.hello_done.store(false, Ordering::Release);
         self.auth.clear_hello();
-        self.queue.drain_all();
+        // A kept turn holds its conversation's slot until it releases it, so
+        // no message of that conversation starts before its last frame.
+        self.queue.drain_all_except(&kept);
         self.rpc.turn_ids.release_unbound(None);
         self.slot_messages.lock().clear();
     }
@@ -622,6 +635,7 @@ impl Inner {
 
     fn note_slot_turn(&self, conversation_id: &str, message_id: &str, turn_id: &str) {
         let source = self.source_message_id(conversation_id, message_id);
+        self.note_turn_source(turn_id, &source);
         self.slot_turns.lock().insert(
             turn_id.to_owned(),
             TurnMessage {
@@ -770,62 +784,65 @@ impl RamfluxChannel {
         let approvals = ApprovalGate::new(Arc::clone(&rpc), Arc::clone(&auth), approval_wait_ms);
         let max_in_flight = usize::from(config.max_in_flight_per_conversation.max(1));
         let queue = turn_queue::TurnQueue::new(config.on_new_message, max_in_flight);
-        Ok(Self {
-            inner: Arc::new_cyclic(|self_weak| Inner {
-                self_weak: self_weak.clone(),
-                config,
-                admission: Mutex::new(()),
-                revoking: Mutex::new(HashMap::new()),
-                revoking_all: AtomicU64::new(0),
-                socket_path,
-                auth,
-                rpc,
-                approvals,
-                shutdown: CancellationToken::new(),
-                hello_done: AtomicBool::new(false),
-                paused: AtomicBool::new(false),
-                writer_ready: AtomicBool::new(false),
-                connection_open: AtomicBool::new(false),
-                started: AtomicBool::new(false),
-                start_lock: AsyncMutex::new(()),
-                last_ping_ms: AtomicU64::new(0),
-                account_id: Mutex::new(None),
-                inbound_tx: Mutex::new(None),
-                turns: Mutex::new(HashMap::new()),
-                turns_changed: tokio::sync::Notify::new(),
-                tracked: Mutex::new(HashMap::new()),
-                derived_messages: Mutex::new(HashMap::new()),
-                deleting: Mutex::new(std::collections::HashSet::new()),
-                conversations: Mutex::new(HashMap::new()),
-                reply_targets: Mutex::new(HashMap::new()),
-                attached_memory: Mutex::new(None),
-                histories: Mutex::new(None),
-                history_sessions: Mutex::new(HashMap::new()),
-                attachments: Mutex::new(HashMap::new()),
-                task_versions: Mutex::new(HashMap::new()),
-                slot_messages: Mutex::new(std::collections::HashSet::new()),
-                slot_turns: Mutex::new(HashMap::new()),
-                expected_peer: Mutex::new(None),
-                scopes: Mutex::new(HashMap::new()),
-                message_memories: Mutex::new(HashMap::new()),
-                erase_tx: Mutex::new(None),
-                eraser: Mutex::new(None),
-                eraser_started: AtomicBool::new(false),
-                lost_status: Mutex::new(Vec::new()),
-                lost_turns: Mutex::new(std::collections::HashSet::new()),
-                crypto,
-                store,
-                queue,
-                workspace: workspace_dir.to_path_buf(),
-                persona: Mutex::new(None),
-                #[cfg(test)]
-                forward_pause: Mutex::new(None),
-                #[cfg(test)]
-                forward_abort: Mutex::new(None),
-                #[cfg(test)]
-                forward_release: Mutex::new(None),
-            }),
-        })
+        let inner = Arc::new_cyclic(|self_weak| Inner {
+            self_weak: self_weak.clone(),
+            config,
+            admission: Mutex::new(()),
+            revoking: Mutex::new(HashMap::new()),
+            revoking_all: AtomicU64::new(0),
+            socket_path,
+            auth,
+            rpc,
+            approvals,
+            shutdown: CancellationToken::new(),
+            hello_done: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            writer_ready: AtomicBool::new(false),
+            connection_open: AtomicBool::new(false),
+            started: AtomicBool::new(false),
+            start_lock: AsyncMutex::new(()),
+            last_ping_ms: AtomicU64::new(0),
+            account_id: Mutex::new(None),
+            inbound_tx: Mutex::new(None),
+            turns: Mutex::new(HashMap::new()),
+            turns_changed: tokio::sync::Notify::new(),
+            tracked: Mutex::new(HashMap::new()),
+            derived_messages: Mutex::new(HashMap::new()),
+            deleting: Mutex::new(std::collections::HashSet::new()),
+            conversations: Mutex::new(HashMap::new()),
+            reply_targets: Mutex::new(HashMap::new()),
+            attached_memory: Mutex::new(None),
+            histories: Mutex::new(None),
+            history_sessions: Mutex::new(HashMap::new()),
+            attachments: Mutex::new(HashMap::new()),
+            task_versions: Mutex::new(HashMap::new()),
+            slot_messages: Mutex::new(std::collections::HashSet::new()),
+            slot_turns: Mutex::new(HashMap::new()),
+            expected_peer: Mutex::new(None),
+            scopes: Mutex::new(HashMap::new()),
+            message_memories: Mutex::new(HashMap::new()),
+            erase_tx: Mutex::new(None),
+            eraser: Mutex::new(None),
+            eraser_started: AtomicBool::new(false),
+            lost_status: Mutex::new(Vec::new()),
+            lost_turns: Mutex::new(std::collections::HashSet::new()),
+            turn_sources: Mutex::new(HashMap::new()),
+            crypto,
+            store,
+            queue,
+            workspace: workspace_dir.to_path_buf(),
+            persona: Mutex::new(None),
+            #[cfg(test)]
+            forward_pause: Mutex::new(None),
+            #[cfg(test)]
+            forward_abort: Mutex::new(None),
+            #[cfg(test)]
+            forward_release: Mutex::new(None),
+        });
+        let weak = Arc::downgrade(&inner);
+        let frame_log: std::sync::Weak<dyn outbox::FrameLog> = weak;
+        inner.rpc.set_frame_log(frame_log);
+        Ok(Self { inner })
     }
 
     /// Approval gate, for in-crate tests of the three decision outcomes.

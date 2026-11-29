@@ -143,7 +143,7 @@ pub async fn on_frame(inner: &std::sync::Arc<Inner>, bytes: &[u8]) -> Result<(),
                         .await
                         .map_err(|error| InboundError::Failed(error.to_string()))?;
                     if method == protocol::METHOD_HELLO {
-                        inner.rpc.flush_replay().await;
+                        inner.flush_durable_replay().await;
                         // The answers to these statuses arrive on this reader,
                         // and a request has no deadline: wait for them off it.
                         let lost = std::sync::Arc::clone(inner);
