@@ -270,10 +270,8 @@ impl ConsolePendingInput {
                 }
                 Ok::<_, anyhow::Error>(proof)
             };
-            let result = tokio::time::timeout(std::time::Duration::from_secs(15), operation)
-                .await
-                .map_err(|_| anyhow::anyhow!("Console input persistence timed out"))
-                .and_then(std::convert::identity);
+            // No deadline: a store that is still working is not a failure.
+            let result = operation.await;
             let result = match result {
                 Ok(proof) => admission
                     .take()
@@ -329,7 +327,7 @@ impl ConsolePendingInput {
                             );
                             Ok::<_, anyhow::Error>(proof)
                         };
-                        if let Ok(Ok(proof)) = tokio::time::timeout(std::time::Duration::from_secs(15), recovery).await
+                        if let Ok(proof) = recovery.await
                             && let Some(ticket) = ticket.take()
                         {
                             admission = Some(crate::gateway::turn_source::GatewayAdmissionGuard::new(

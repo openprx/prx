@@ -192,10 +192,8 @@ impl ChannelSourceReceipt {
                 }
                 Ok::<_, anyhow::Error>((event, source))
             };
-            let result = tokio::time::timeout(std::time::Duration::from_secs(15), operation)
-                .await
-                .map_err(|_| anyhow::anyhow!("channel input persistence timed out"))
-                .and_then(std::convert::identity);
+            // No deadline: a store that is still working is not a failure.
+            let result = operation.await;
             let result = match result {
                 Ok((event, source)) => admission
                     .take()
@@ -224,8 +222,7 @@ impl ChannelSourceReceipt {
                             );
                             Self::issue(persist_memory.as_ref(), &generation, &message, &run, Some(&event)).await
                         };
-                        if let Ok(Ok(source)) = tokio::time::timeout(std::time::Duration::from_secs(15), recovery).await
-                        {
+                        if let Ok(source) = recovery.await {
                             admission = Some(ChannelAdmissionGuard {
                                 source: Some(Arc::new(source)),
                                 fabric,

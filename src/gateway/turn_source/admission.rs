@@ -122,13 +122,9 @@ impl GatewayPendingInput {
                 .await?;
                 Ok::<_, anyhow::Error>((receipt, recorded))
             };
-            // Match the runtime cleanup acknowledgement budget. A stalled
-            // backend is an explicit unconfirmed failure, never a successful
-            // cancellation or permission to admit another turn.
-            let result = tokio::time::timeout(std::time::Duration::from_secs(15), operation)
-                .await
-                .map_err(|_| anyhow::anyhow!("gateway input persistence exceeded the cleanup deadline"))
-                .and_then(std::convert::identity);
+            // No deadline: a store that is still working is not a failure.
+            // Only a real error takes the recovery and failure branches below.
+            let result = operation.await;
             let result = match result {
                 Ok((receipt, recorded)) => {
                     guard.receipt = Some(receipt.clone());
@@ -171,7 +167,7 @@ impl GatewayPendingInput {
                         )
                         .await
                     };
-                    if let Ok(Ok(receipt)) = tokio::time::timeout(std::time::Duration::from_secs(15), recovery).await {
+                    if let Ok(receipt) = recovery.await {
                         guard.receipt = Some(receipt);
                         let cleanup = guard.finish_failure(sender.is_closed(), "gateway input admission failed");
                         // If this wait expires Drop retains the same proposal;
