@@ -1807,6 +1807,7 @@ mod resources;
 mod result;
 pub(super) mod subscription_stream;
 pub(super) mod subscriptions;
+mod task_watch;
 mod tasks;
 mod workspace_overlay;
 

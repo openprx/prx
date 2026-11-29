@@ -7,6 +7,10 @@
 //!   and then PRX returns the task id without cancelling the task.
 //! - Background (`mcp_call action=call background=true`): PRX returns the task
 //!   id at once; the model checks or cancels it with `mcp_call action=task`.
+//!   A watcher (`task_watch.rs`) polls the task too and sends its end into the
+//!   starting session, as it does for a task still working at the operator's
+//!   `request_timeout_ms`. Whichever poll removes the record of a terminal
+//!   task delivers its result; a removed record means it was delivered.
 //! - A task that asks for input (`input_required`) becomes an input handle
 //!   (`input_required.rs`); `respond` answers it through `tasks/update`.
 //!
@@ -21,6 +25,7 @@ use super::McpTool;
 use super::input_required::{self, PendingKind};
 use super::resources::{self, AttachedPeer};
 use super::result::render_call_result;
+use super::task_watch;
 use super::within;
 use crate::tools::traits::ToolResult;
 use anyhow::{anyhow, bail};
@@ -52,6 +57,9 @@ struct TaskRecord {
     /// unique over a task's lifetime, so a poll that still shows only these
     /// keys (the update is eventually consistent) is not a new request.
     answered: HashSet<String>,
+    /// Input request keys some poll already gave out as a handle; the watcher
+    /// does not hand out the same request twice.
+    issued: HashSet<String>,
 }
 
 /// Every live task of the process, by server and task id. No cap and no
@@ -68,13 +76,31 @@ fn remember(server: &str, task_id: &str, ttl_ms: Option<u64>, poll_interval_ms: 
             ttl_ms,
             poll_interval_ms,
             answered: HashSet::new(),
+            issued: HashSet::new(),
         });
     record.ttl_ms = ttl_ms;
     record.poll_interval_ms = poll_interval_ms.or(record.poll_interval_ms);
 }
 
-fn forget(server: &str, task_id: &str) {
-    TASKS.lock().remove(&(server.to_owned(), task_id.to_owned()));
+/// Drop the record of a task; `true` when this call removed it, which makes
+/// the caller the one that delivers the task's end.
+fn forget(server: &str, task_id: &str) -> bool {
+    TASKS.lock().remove(&(server.to_owned(), task_id.to_owned())).is_some()
+}
+
+/// Whether PRX still has a record of the task (it has not been seen ending).
+pub(super) fn is_live(server: &str, task_id: &str) -> bool {
+    TASKS.lock().contains_key(&(server.to_owned(), task_id.to_owned()))
+}
+
+/// The wait before the next poll of a task, from its last suggested interval.
+pub(super) fn next_interval(server: &str, task_id: &str) -> Duration {
+    poll_interval(
+        TASKS
+            .lock()
+            .get(&(server.to_owned(), task_id.to_owned()))
+            .and_then(|record| record.poll_interval_ms),
+    )
 }
 
 /// Record keys answered through `tasks/update`.
@@ -87,16 +113,29 @@ pub(super) fn note_answered(server: &str, task_id: &str, keys: impl IntoIterator
             ttl_ms: None,
             poll_interval_ms: None,
             answered: HashSet::new(),
+            issued: HashSet::new(),
         });
     record.answered.extend(keys);
 }
 
-/// Whether every key of `requests` was answered already.
-fn only_answered(server: &str, task_id: &str, requests: &InputRequests) -> bool {
+/// Whether every key of `requests` was answered already (or, with
+/// `or_issued`, at least given out as a handle).
+fn known_input(server: &str, task_id: &str, requests: &InputRequests, or_issued: bool) -> bool {
     TASKS
         .lock()
         .get(&(server.to_owned(), task_id.to_owned()))
-        .is_some_and(|record| requests.keys().all(|key| record.answered.contains(key)))
+        .is_some_and(|record| {
+            requests
+                .keys()
+                .all(|key| record.answered.contains(key) || (or_issued && record.issued.contains(key)))
+        })
+}
+
+/// Record the keys of `requests` as given out in a handle.
+fn note_issued(server: &str, task_id: &str, requests: &InputRequests) {
+    if let Some(record) = TASKS.lock().get_mut(&(server.to_owned(), task_id.to_owned())) {
+        record.issued.extend(requests.keys().cloned());
+    }
 }
 
 /// A note for a task the server no longer answers for, when its `ttlMs` has
@@ -163,7 +202,7 @@ impl Drop for CancelOnDrop {
         if !self.armed {
             return;
         }
-        forget(&self.server, &self.task_id);
+        let _ = forget(&self.server, &self.task_id);
         let (Some(peer), Ok(runtime)) = (self.peer.take(), tokio::runtime::Handle::try_current()) else {
             tracing::debug!(
                 server = self.server.as_str(),
@@ -200,6 +239,20 @@ enum Polled {
     Ended(anyhow::Result<(bool, String)>),
 }
 
+/// What one poll of a watcher found.
+pub(super) enum WatchStep {
+    /// Still running; poll again after this wait.
+    Working(Duration),
+    /// A new input request; the text names the handle.
+    Input(String),
+    /// The task ended and this poll removed its record: deliver this.
+    Ended(anyhow::Result<(bool, String)>),
+    /// The poll failed and the task may still run: poll again later.
+    Retry,
+    /// Another poll saw the end first; nothing to deliver.
+    Released,
+}
+
 impl McpTool {
     /// Turn a [`TaskSignal`] from a call path into the task's final result
     /// (inline) or its id (`background`); any other result passes through.
@@ -220,10 +273,12 @@ impl McpTool {
         tracing::debug!(server = server, background = background, "MCP server started a task");
         remember(server, &task.task_id, task.ttl_ms, task.poll_interval_ms);
         if background {
-            return Ok((
-                true,
-                status_text(server, &task.task_id, "working", task.status_message.as_deref()),
-            ));
+            let mut status = status_value(server, &task.task_id, "working", task.status_message.as_deref());
+            let watch = task_watch::watch(self, server, &task.task_id);
+            if let Some(object) = status.as_object_mut() {
+                object.insert("on_end".to_owned(), Value::String(watch.note()));
+            }
+            return Ok((true, status.to_string()));
         }
         self.await_task(server, &task.task_id).await
     }
@@ -251,12 +306,7 @@ impl McpTool {
             limit: get_limit,
             armed: true,
         };
-        let mut interval = poll_interval(
-            TASKS
-                .lock()
-                .get(&(server.to_owned(), task_id.to_owned()))
-                .and_then(|record| record.poll_interval_ms),
-        );
+        let mut interval = next_interval(server, task_id);
         loop {
             let mut wait = interval;
             if let Some(deadline) = deadline {
@@ -264,7 +314,11 @@ impl McpTool {
                 if left.is_zero() {
                     guard.disarm();
                     tracing::debug!(server = server, "MCP task still working at the request timeout");
-                    return Ok((true, still_working(server, task_id, deadline)));
+                    let watch = task_watch::watch(self, server, task_id);
+                    return Ok((
+                        true,
+                        format!("{} {}", still_working(server, task_id, deadline), watch.note()),
+                    ));
                 }
                 wait = wait.min(left);
             }
@@ -304,7 +358,55 @@ impl McpTool {
         guard: Option<&mut CancelOnDrop>,
         background: bool,
     ) -> anyhow::Result<Polled> {
-        let attached = self.attach_peer(server).await?;
+        self.poll_claimed(server, task_id, limit, guard, background, false)
+            .await
+            .0
+    }
+
+    /// One poll for the watcher of a background task. The task's end is
+    /// returned only when this poll removed its record; an input request is
+    /// returned only once.
+    pub(super) async fn watch_poll(&self, server: &str, task_id: &str) -> WatchStep {
+        let limit = {
+            let state = self.state.read();
+            Self::resolve_server(&state.effective_config, server)
+                .map(|config| Duration::from_millis(config.bounded_request_timeout_ms()))
+        };
+        let Ok(limit) = limit else {
+            return if forget(server, task_id) {
+                WatchStep::Ended(Err(anyhow!(
+                    "MCP server '{server}' is no longer configured; task {task_id} was not checked further"
+                )))
+            } else {
+                WatchStep::Released
+            };
+        };
+        match self.poll_claimed(server, task_id, limit, None, true, true).await {
+            (Ok(Polled::Working { poll_interval_ms, .. }), _) => WatchStep::Working(poll_interval(poll_interval_ms)),
+            (Ok(Polled::Input(text)), _) => WatchStep::Input(text),
+            (Ok(Polled::Ended(result)), true) => WatchStep::Ended(result),
+            (Err(error), true) => WatchStep::Ended(Err(error)),
+            (Ok(Polled::Ended(_)), false) => WatchStep::Released,
+            (Err(_), false) => WatchStep::Retry,
+        }
+    }
+
+    /// [`Self::poll_once`], plus whether this poll removed the task's record
+    /// (it saw the end, or the server no longer knows the task). With
+    /// `watcher`, an input request already given out is not given out again.
+    async fn poll_claimed(
+        &self,
+        server: &str,
+        task_id: &str,
+        limit: Duration,
+        guard: Option<&mut CancelOnDrop>,
+        background: bool,
+        watcher: bool,
+    ) -> (anyhow::Result<Polled>, bool) {
+        let attached = match self.attach_peer(server).await {
+            Ok(attached) => attached,
+            Err(error) => return (Err(error), false),
+        };
         if let Some(guard) = guard {
             guard.peer = Some(attached.peer().clone());
         }
@@ -320,24 +422,36 @@ impl McpTool {
             Ok(result) => result.task,
             Err(error) => {
                 let note = ttl_note(server, task_id);
-                forget_if_unknown(server, task_id, &error);
-                return Err(error.context(format!("MCP tasks/get of task {task_id} failed{note}")));
+                let claimed = forget_if_unknown(server, task_id, &error);
+                return (
+                    Err(error.context(format!("MCP tasks/get of task {task_id} failed{note}"))),
+                    claimed,
+                );
             }
         };
         let status = detailed.status();
         tracing::debug!(server = server, status = ?status, "MCP task polled");
-        if status.is_terminal() {
-            forget(server, task_id);
+        let claimed = if status.is_terminal() {
+            forget(server, task_id)
         } else {
             remember(server, task_id, detailed.task.ttl_ms, detailed.task.poll_interval_ms);
-        }
-        Ok(match detailed.payload {
-            TaskPayload::InputRequired { ref input_requests } if !only_answered(server, task_id, input_requests) => {
+            false
+        };
+        let polled = match detailed.payload {
+            TaskPayload::InputRequired { ref input_requests }
+                if !known_input(server, task_id, input_requests, watcher) =>
+            {
                 let kind = PendingKind::Task {
                     task_id: task_id.to_owned(),
                     background,
                 };
-                Polled::Input(input_required::issue_requests(kind, server, input_requests.clone())?)
+                match input_required::issue_requests(kind, server, input_requests.clone()) {
+                    Ok(text) => {
+                        note_issued(server, task_id, input_requests);
+                        Polled::Input(text)
+                    }
+                    Err(error) => return (Err(error), claimed),
+                }
             }
             TaskPayload::Completed { result } => Polled::Ended(render_completed(result)),
             TaskPayload::Failed { error } => Polled::Ended(Err(failed(
@@ -358,7 +472,8 @@ impl McpTool {
                 message: detailed.task.status_message,
                 poll_interval_ms: detailed.task.poll_interval_ms,
             },
-        })
+        };
+        (Ok(polled), claimed)
     }
 
     /// Serve `task` for the root `mcp_call` tool: `op=get` reports a task's
@@ -469,11 +584,9 @@ where
 }
 
 /// A server that answers a task request with a JSON-RPC error no longer
-/// serves that task: drop the record.
-fn forget_if_unknown(server: &str, task_id: &str, error: &anyhow::Error) {
-    if matches!(error.downcast_ref::<ServiceError>(), Some(ServiceError::McpError(_))) {
-        forget(server, task_id);
-    }
+/// serves that task: drop the record; `true` when this call removed it.
+fn forget_if_unknown(server: &str, task_id: &str, error: &anyhow::Error) -> bool {
+    matches!(error.downcast_ref::<ServiceError>(), Some(ServiceError::McpError(_))) && forget(server, task_id)
 }
 
 fn render_completed(result: JsonObject) -> anyhow::Result<(bool, String)> {
@@ -496,6 +609,11 @@ fn check_call(server: &str, task_id: &str, op: &str) -> Value {
 
 /// The state of a task that has not ended, as JSON text for the model.
 fn status_text(server: &str, task_id: &str, status: &str, message: Option<&str>) -> String {
+    status_value(server, task_id, status, message).to_string()
+}
+
+/// The state of a task that has not ended, as a JSON object.
+fn status_value(server: &str, task_id: &str, status: &str, message: Option<&str>) -> Value {
     let mut value = json!({
         "server": server,
         "task_id": task_id,
@@ -506,7 +624,7 @@ fn status_text(server: &str, task_id: &str, status: &str, message: Option<&str>)
     if let (Some(message), Some(object)) = (message, value.as_object_mut()) {
         object.insert("status_message".to_owned(), Value::String(message.to_owned()));
     }
-    value.to_string()
+    value
 }
 
 fn still_working(server: &str, task_id: &str, waited: Duration) -> String {

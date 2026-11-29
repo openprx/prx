@@ -1,6 +1,7 @@
-//! Delivery of MCP resource notices into the mailbox of the subscribing
-//! session. A notice names the server, the URI and a count (or a reason); it
-//! never carries resource contents.
+//! Delivery of MCP notices into the mailbox of a session. A resource notice
+//! names the server, the URI and a count (or a reason) and never carries
+//! resource contents. A task notice (`task_watch.rs`) carries the end of a
+//! background task, its full result included, or a request for input.
 
 use super::subscriptions::SubscriberKey;
 use crate::config::Config;
@@ -10,7 +11,7 @@ use crate::messaging::runtime::{MessagingRuntime, RuntimeSender};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
 /// One notice for a subscriber.
@@ -28,6 +29,20 @@ pub(super) enum Notice<'a> {
         server: &'a str,
         uri: &'a str,
         reason: &'a str,
+    },
+    /// A watched task ended; `outcome` is fixed text, `result` the rendered
+    /// result or the task's error, in full.
+    TaskEnded {
+        server: &'a str,
+        task_id: &'a str,
+        outcome: &'static str,
+        result: &'a str,
+    },
+    /// A watched task asks for input; `request` names the input handle.
+    TaskInput {
+        server: &'a str,
+        task_id: &'a str,
+        request: &'a str,
     },
 }
 
@@ -61,6 +76,25 @@ impl Notice<'_> {
                 json_str(server),
                 json_str(uri),
                 one_line(reason)
+            ),
+            Self::TaskEnded {
+                server,
+                task_id,
+                outcome,
+                result,
+            } => format!(
+                "[MCP task ended] server {}, task_id {}: {outcome}. The result follows.\n{result}",
+                json_str(server),
+                json_str(task_id)
+            ),
+            Self::TaskInput {
+                server,
+                task_id,
+                request,
+            } => format!(
+                "[MCP task needs input] server {}, task_id {}: answer with mcp_call action=respond; the task waits until then.\n{request}",
+                json_str(server),
+                json_str(task_id)
             ),
         }
     }
@@ -107,11 +141,21 @@ pub(super) enum Delivery {
     SessionGone,
 }
 
+/// Whether the session of `subscriber` can still receive a message, with the
+/// same checks as [`deliver`] and nothing sent: `Delivered` means reachable.
+pub(super) async fn check_receiver(config: Arc<Config>, subscriber: SubscriberKey) -> Delivery {
+    match crate::runtime::blocking::spawn_blocking(move || receiver(&config, &subscriber)).await {
+        Ok(Ok(_)) => Delivery::Delivered,
+        Ok(Err(outcome)) => outcome,
+        Err(_) => Delivery::Undelivered("messaging task failed"),
+    }
+}
+
 /// Send `text` to the subscribing session of `subscriber`. The sender is the
 /// notifier session of the owner and agent, and the message continues the
 /// chain of `chain_event` (the subscribe call's source event).
 pub(super) async fn deliver(
-    config: std::sync::Arc<Config>,
+    config: Arc<Config>,
     subscriber: SubscriberKey,
     chain_event: Option<String>,
     text: String,
@@ -138,6 +182,18 @@ fn prepare(
     subscriber: &SubscriberKey,
     chain_event: Option<&str>,
 ) -> Result<(RuntimeSender, SessionAddr), Delivery> {
+    let (runtime, target) = receiver(config, subscriber)?;
+    let notifier = format!("mcp:notify:{}", subscriber.agent);
+    let source = runtime.address(&subscriber.owner, &notifier, &subscriber.agent);
+    let sender = runtime
+        .bind(source, chain_event)
+        .map_err(|_| Delivery::Undelivered("mailbox storage unavailable"))?;
+    Ok((sender, target))
+}
+
+/// The messaging runtime and the address of the receiving session, once the
+/// backend, the inbound switch and the receiver's scope allow a message.
+fn receiver(config: &Config, subscriber: &SubscriberKey) -> Result<(Arc<MessagingRuntime>, SessionAddr), Delivery> {
     if config.memory.backend != "sqlite" {
         return Err(Delivery::Undelivered("messaging needs the SQLite backend"));
     }
@@ -161,12 +217,7 @@ fn prepare(
         Err(MailboxError::InvalidAddress) => return Err(Delivery::Undelivered("invalid receiver address")),
         Err(_) => return Err(Delivery::Undelivered("mailbox storage unavailable")),
     }
-    let notifier = format!("mcp:notify:{}", subscriber.agent);
-    let source = runtime.address(&subscriber.owner, &notifier, &subscriber.agent);
-    let sender = runtime
-        .bind(source, chain_event)
-        .map_err(|_| Delivery::Undelivered("mailbox storage unavailable"))?;
-    Ok((sender, target))
+    Ok((runtime, target))
 }
 
 /// Warn once per (server, reason) and process that a notice was not delivered.
