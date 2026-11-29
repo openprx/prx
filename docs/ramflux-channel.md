@@ -146,7 +146,8 @@ nothing; no frame follows. A deleted message keeps the answer
 `{"ok": true, "deleted": true}` and never runs again. A different `message_id`
 is a new message even with the same text. A failed receipt or row lookup is
 not taken as a duplicate: the message is admitted and the turn's own receipt
-check stops a second run without sending the user any text.
+check stops a second run without sending the user any text; that turn ends
+with `turn.status done` and no other terminal status.
 
 `turn.cancel` takes `conversation_id` and optional `turn_id` and `reason`.
 With `turn_id` it always targets the current live, bound holder of the host ID

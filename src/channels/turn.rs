@@ -374,15 +374,22 @@ pub(super) async fn run_channel_turn(
                 outcome = "already_accepted_unconfirmed",
                 "channel input was previously accepted; execution was not repeated"
             );
-            if target_channel
+            if let Some(channel) = target_channel
                 .as_ref()
-                .is_some_and(|channel| channel.duplicate_input_is_silent())
+                .filter(|channel| channel.duplicate_input_is_silent())
             {
                 // The channel answers resends at admission; a copy that still
-                // got here ends without user text or a failed status.
+                // got here ends with `done`, without user text or a failure.
                 if let Some(status) = rich_status.as_mut() {
                     status.defuse();
                 }
+                crate::channels::rich_turn::emit_status(
+                    channel.as_ref(),
+                    &msg.reply_target,
+                    &turn_run_id,
+                    crate::channels::rich::TurnState::Done,
+                )
+                .await;
                 return;
             }
             if is_direct_chat
