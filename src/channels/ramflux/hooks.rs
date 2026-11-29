@@ -196,10 +196,45 @@ pub(super) async fn refresh_history(inner: &Inner, account: &str, conversation: 
     Ok(())
 }
 
-struct RevocationPause<'a>(&'a std::sync::atomic::AtomicU64);
+/// Admission fence of one revocation erase: the conversation being erased,
+/// or the whole account when `conversation` is `None`. Released on drop.
+struct RevocationPause<'a> {
+    inner: &'a Inner,
+    conversation: Option<String>,
+}
+impl<'a> RevocationPause<'a> {
+    fn hold(inner: &'a Inner, conversation: Option<&str>) -> Self {
+        match conversation {
+            Some(conversation) => {
+                let mut revoking = inner.revoking.lock();
+                let count = revoking.entry(conversation.to_owned()).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+            None => {
+                inner.revoking_all.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            }
+        }
+        Self {
+            inner,
+            conversation: conversation.map(str::to_owned),
+        }
+    }
+}
 impl Drop for RevocationPause<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        let Some(conversation) = self.conversation.as_deref() else {
+            self.inner
+                .revoking_all
+                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            return;
+        };
+        let mut revoking = self.inner.revoking.lock();
+        if let Some(count) = revoking.get_mut(conversation) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                revoking.remove(conversation);
+            }
+        }
     }
 }
 
@@ -226,9 +261,9 @@ pub(super) async fn erase_conversation_scope(
             .lock()
             .as_ref()
             .is_some_and(|persona| persona.cross_conversation_retrieval);
-    let conversations = {
+    let (conversations, _pause) = {
         let _admission = inner.admission.lock();
-        inner.revocations.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let pause = RevocationPause::hold(inner, (!across).then_some(conversation));
         let conversations: Vec<String> = if across {
             inner
                 .tracked
@@ -241,9 +276,8 @@ pub(super) async fn erase_conversation_scope(
         } else {
             vec![conversation.to_owned()]
         };
-        conversations
+        (conversations, pause)
     };
-    let _pause = RevocationPause(&inner.revocations);
     for conv in &conversations {
         let runs = inner
             .turns

@@ -115,7 +115,10 @@ pub(crate) struct Inner {
     self_weak: std::sync::Weak<Self>,
     config: RamfluxConfig,
     admission: Mutex<()>,
-    revocations: AtomicU64,
+    /// Conversations whose revocation erase is running, with their count.
+    revoking: Mutex<HashMap<String, usize>>,
+    /// Account-wide erases (removal, cross-conversation retrieval) running.
+    revoking_all: AtomicU64,
     socket_path: PathBuf,
     auth: Arc<Authority>,
     rpc: Arc<RpcHub>,
@@ -695,7 +698,8 @@ impl RamfluxChannel {
                 self_weak: self_weak.clone(),
                 config,
                 admission: Mutex::new(()),
-                revocations: AtomicU64::new(0),
+                revoking: Mutex::new(HashMap::new()),
+                revoking_all: AtomicU64::new(0),
                 socket_path,
                 auth,
                 rpc,

@@ -261,8 +261,8 @@ pub(super) fn prepare_reserved_message(
     reserved: Option<std::sync::Arc<super::turn_ids::Reservation>>,
 ) -> Result<Option<super::turn_queue::Admission>, InboundError> {
     let _admission_guard = inner.admission.lock();
-    ensure_running(inner)?;
     let message: InboundMessageParams = parse(params)?;
+    ensure_running(inner, &message.conversation_id)?;
     let duplicate = reserved.is_none()
         && inner
             .rpc
@@ -391,8 +391,8 @@ pub(super) async fn on_message(inner: &std::sync::Arc<Inner>, params: &Value) ->
 }
 
 async fn on_surface(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
-    ensure_running(inner)?;
     let action: SurfaceActionParams = parse(params)?;
+    ensure_running(inner, &action.conversation_id)?;
     super::turn_ids::TurnIds::validate(action.turn_id.as_deref()).map_err(InboundError::TurnId)?;
     if action.values.get("approval_id").is_some() {
         // Grants are authenticated through approval.decision, never card values.
@@ -407,7 +407,7 @@ async fn on_surface(inner: &Inner, params: &Value) -> Result<Value, InboundError
     let derived_message_id = format!("{}:{}:{}", action.message_id, action.action_id, uuid::Uuid::new_v4());
     let reservation = {
         let _admission = inner.admission.lock();
-        ensure_running(inner)?;
+        ensure_running(inner, &action.conversation_id)?;
         let reservation = inner
             .rpc
             .turn_ids
@@ -445,8 +445,8 @@ async fn on_surface(inner: &Inner, params: &Value) -> Result<Value, InboundError
 }
 
 async fn on_task(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
-    ensure_running(inner)?;
     let event: TaskEventParams = parse(params)?;
+    ensure_running(inner, &event.conversation_id)?;
     inner
         .emit_inbound(RichInbound::TaskEvent(TaskEventInbound {
             conversation_id: event.conversation_id,
@@ -546,8 +546,8 @@ fn schedule_delete(
     if !inner.hello_done.load(Ordering::Acquire) {
         return Err(InboundError::HelloRequired);
     }
-    ensure_running(inner)?;
     let deleted: MessageDeletedParams = parse(params)?;
+    ensure_running(inner, &deleted.conversation_id)?;
     inner.store.backend().map_err(|_| InboundError::Unsupported)?;
     tracing::info!(
         conversation_id = %deleted.conversation_id,
@@ -655,8 +655,13 @@ fn on_cancel(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     Ok(json!({"ok": cancelled}))
 }
 
-fn ensure_running(inner: &Inner) -> Result<(), InboundError> {
-    if inner.paused.load(Ordering::Acquire) || inner.revocations.load(Ordering::Acquire) != 0 {
+/// Paused accounts refuse everything. A revocation erase fences only the
+/// conversation it erases, unless it erases across the account.
+fn ensure_running(inner: &Inner, conversation_id: &str) -> Result<(), InboundError> {
+    if inner.paused.load(Ordering::Acquire)
+        || inner.revoking_all.load(Ordering::Acquire) != 0
+        || inner.revoking.lock().contains_key(conversation_id)
+    {
         Err(InboundError::Paused)
     } else {
         Ok(())
