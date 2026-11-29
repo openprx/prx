@@ -170,14 +170,31 @@ pub(super) fn append(conn: &Connection, h: &Header) -> anyhow::Result<()> {
 /// same as with a plain join.
 const FAMILY_CTE: &str = "WITH RECURSIVE family(run) AS (SELECT ?1 UNION SELECT e.parent_run_id FROM family f CROSS JOIN message_events e ON e.run_id=f.run WHERE e.workspace_id=?2 AND e.owner_id=?3 AND +e.parent_run_id IS NOT NULL)";
 
+/// Session keys of bridge conversations, for every account: the canonical
+/// channel key `channel:<channel>:<sender>:<recipient>` of the channel
+/// `ramflux` or `ramflux:<account hash>`. Their rows (messages, progress,
+/// approvals, attachments) live on the bridge, so the sync journal and the
+/// snapshot take none of them, nor any run whose root is one of them.
+const BRIDGE_SESSION_PREFIX: &str = "channel:ramflux:";
+
+/// Whether `session` is a bridge conversation ([`BRIDGE_SESSION_PREFIX`]).
+fn is_bridge_session(session: &str) -> bool {
+    session.starts_with(BRIDGE_SESSION_PREFIX)
+}
+
 /// Resolve descendants through durable ancestry to the rf admission, whose
 /// partition is the root's purge stamp. Never relabel from current config.
+/// An event of a bridge conversation, or of a run family rooted in one, has no
+/// header.
 pub(super) fn event_header(conn: &Connection, id: &str, kind: &str) -> anyhow::Result<Option<Header>> {
     let event:Option<(String,String,Option<String>,Option<String>,String,String)>=conn.query_row(
         "SELECT workspace_id,session_key,run_id,parent_run_id,owner_id,created_at FROM message_events WHERE event_id=?1 AND owner_id IS NOT NULL AND session_key IS NOT NULL",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
     let Some((workspace, session, run, parent, owner, timestamp)) = event else {
         return Ok(None);
     };
+    if is_bridge_session(&session) {
+        return Ok(None);
+    }
     // Prefer the root already recorded by WriteProvenance, then traverse
     // event ancestry before the child's first attributed effect exists.
     let provenance_root:Option<String>=conn.query_row("SELECT root_run_id FROM memory_write_log WHERE run_id=?1 AND agent_partition IN(SELECT scope_id FROM agent_scopes WHERE workspace_id=?2 AND owner_id=?3) ORDER BY id LIMIT 1",params![run,workspace,owner],|r|r.get(0)).optional()?;
@@ -192,11 +209,13 @@ pub(super) fn event_header(conn: &Connection, id: &str, kind: &str) -> anyhow::R
         conn.query_row(&format!("{FAMILY_CTE} SELECT e.session_key,s.agent_key,s.incarnation,e.run_id,s.session_key FROM message_events e JOIN agent_scopes s ON s.scope_id=e.ma_scope_id WHERE e.workspace_id=?2 AND e.owner_id=?3 AND s.agent_key GLOB 'n:*' AND e.source IN ('cron','xin') AND +e.parent_run_id IS NULL AND e.run_id IN(SELECT run FROM family) LIMIT 1"), params![root_run, workspace, owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?
     };
     // A message-woken run is its own root in the receiver session: a top-level
-    // run whose continuation input names the adoption row of its message.
+    // run whose continuation input names the adoption row of its message. A
+    // bridge conversation is never such a root, so the children and the woken
+    // runs of a bridge turn stay off the journal too.
     let root = if root.is_some() {
         root
     } else {
-        conn.query_row(&format!("{FAMILY_CTE} SELECT e.session_key,CASE WHEN s.agent_key='m' THEN 'main' ELSE s.agent_key END,s.incarnation,e.run_id,s.session_key FROM message_events e JOIN agent_scopes s ON s.scope_id=e.ma_scope_id WHERE e.workspace_id=?2 AND e.owner_id=?3 AND +e.parent_run_id IS NULL AND e.run_id IN(SELECT run FROM family) AND {CONTINUATION} LIMIT 1", CONTINUATION = super::mailbox_continuation::CONTINUATION_PREDICATE_E), params![root_run, workspace, owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?
+        conn.query_row(&format!("{FAMILY_CTE} SELECT e.session_key,CASE WHEN s.agent_key='m' THEN 'main' ELSE s.agent_key END,s.incarnation,e.run_id,s.session_key FROM message_events e JOIN agent_scopes s ON s.scope_id=e.ma_scope_id WHERE e.workspace_id=?2 AND e.owner_id=?3 AND +e.parent_run_id IS NULL AND e.run_id IN(SELECT run FROM family) AND {CONTINUATION} AND e.session_key NOT GLOB '{BRIDGE_SESSION_PREFIX}*' LIMIT 1", CONTINUATION = super::mailbox_continuation::CONTINUATION_PREDICATE_E), params![root_run, workspace, owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?
     };
     let Some((root_session, agent, incarnation, root_id, _)) = root else {
         return Ok(None);
