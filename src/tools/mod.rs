@@ -1216,6 +1216,7 @@ mod tests {
         let agents = HashMap::from([(
             "schema-audit".to_string(),
             DelegateAgentConfig {
+                rf_account_id: None,
                 messaging: crate::config::schema::AgentMessaging::default(),
                 approval_wait_secs: 600,
                 limits: crate::config::AgentLimits::default(),
@@ -1344,6 +1345,7 @@ mod tests {
         agents.insert(
             "researcher".to_string(),
             DelegateAgentConfig {
+                rf_account_id: None,
                 messaging: crate::config::schema::AgentMessaging::default(),
                 approval_wait_secs: 600,
                 limits: crate::config::AgentLimits::default(),
@@ -1433,6 +1435,7 @@ mod tests {
         let agents = HashMap::from([(
             "a".to_string(),
             DelegateAgentConfig {
+                rf_account_id: None,
                 messaging: crate::config::schema::AgentMessaging::default(),
                 approval_wait_secs: 600,
                 limits: crate::config::AgentLimits::default(),

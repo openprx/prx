@@ -135,9 +135,35 @@ pub fn remove_stale_sockets(run_dir: &Path, keep: &[PathBuf]) {
     }
 }
 
-/// Accept one connection at a time until shutdown.
+/// Accept one connection at a time until shutdown, then unlink the socket
+/// file if it is still this listener's own (a later instance may have bound
+/// a new socket at the same path).
 #[cfg(unix)]
 pub async fn accept_loop(inner: Arc<Inner>, listener: tokio::net::UnixListener) {
+    accept_until_shutdown(&inner, &listener).await;
+    unlink_own_socket(&listener, &inner.socket_path);
+}
+
+#[cfg(unix)]
+fn unlink_own_socket(listener: &tokio::net::UnixListener, path: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(stat) = rustix::fs::fstat(listener) else {
+        return;
+    };
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    let same_dev = u64::try_from(stat.st_dev).is_ok_and(|dev| dev == meta.dev());
+    let same_ino = u64::try_from(stat.st_ino).is_ok_and(|ino| ino == meta.ino());
+    if same_dev && same_ino {
+        if let Err(error) = std::fs::remove_file(path) {
+            tracing::warn!(%error, "ramflux socket was not unlinked at shutdown");
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn accept_until_shutdown(inner: &Arc<Inner>, listener: &tokio::net::UnixListener) {
     loop {
         tokio::select! {
             () = inner.shutdown.cancelled() => break,
@@ -145,7 +171,7 @@ pub async fn accept_loop(inner: Arc<Inner>, listener: tokio::net::UnixListener) 
                 match accepted {
                     Ok((stream, _)) => {
                         #[cfg(unix)]
-                        if let Err(error) = peer_matches(&inner, &stream) {
+                        if let Err(error) = peer_matches(inner, &stream) {
                             tracing::warn!(error = %error, "ramflux peer uid refused");
                             reject_peer(stream).await;
                             continue;
@@ -154,7 +180,7 @@ pub async fn accept_loop(inner: Arc<Inner>, listener: tokio::net::UnixListener) 
                             reject_second(stream).await;
                             continue;
                         }
-                        let session = Arc::clone(&inner);
+                        let session = Arc::clone(inner);
                         tokio::spawn(async move {
                             if let Err(error) = connection(Arc::clone(&session), stream).await {
                                 tracing::warn!(error = %error, "ramflux connection ended");

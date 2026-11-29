@@ -34,6 +34,7 @@
         agents.insert(
             "researcher".to_string(),
             DelegateAgentConfig {
+                rf_account_id: None,
                 messaging: crate::config::schema::AgentMessaging::default(),
                 approval_wait_secs: 600,
                 limits: crate::config::AgentLimits::default(),
@@ -60,6 +61,7 @@
         agents.insert(
             "coder".to_string(),
             DelegateAgentConfig {
+                rf_account_id: None,
                 messaging: crate::config::schema::AgentMessaging::default(),
                 approval_wait_secs: 600,
                 limits: crate::config::AgentLimits::default(),
@@ -230,6 +232,7 @@
 
     fn agentic_config(allowed_tools: Vec<String>) -> DelegateAgentConfig {
         DelegateAgentConfig {
+            rf_account_id: None,
             messaging: crate::config::schema::AgentMessaging::default(),
             approval_wait_secs: 600,
             limits: crate::config::AgentLimits::default(),
@@ -361,6 +364,7 @@
         agents.insert(
             "broken".to_string(),
             DelegateAgentConfig {
+                rf_account_id: None,
                 messaging: crate::config::schema::AgentMessaging::default(),
                 approval_wait_secs: 600,
                 limits: crate::config::AgentLimits::default(),
@@ -478,6 +482,7 @@
         agents.insert(
             "tester".to_string(),
             DelegateAgentConfig {
+                rf_account_id: None,
                 messaging: crate::config::schema::AgentMessaging::default(),
                 approval_wait_secs: 600,
                 limits: crate::config::AgentLimits::default(),

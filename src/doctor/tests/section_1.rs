@@ -770,6 +770,7 @@
         config.agents.insert(
             "worker".into(),
             crate::config::DelegateAgentConfig {
+                rf_account_id: None,
                 messaging: crate::config::schema::AgentMessaging::default(),
                 approval_wait_secs: 600,
                 limits: crate::config::AgentLimits::default(),
@@ -1337,6 +1338,7 @@
         config.agents.insert(
             "zeta".into(),
             crate::config::DelegateAgentConfig {
+                rf_account_id: None,
                 messaging: crate::config::schema::AgentMessaging::default(),
                 approval_wait_secs: 600,
                 limits: crate::config::AgentLimits::default(),
@@ -1363,6 +1365,7 @@
         config.agents.insert(
             "alpha".into(),
             crate::config::DelegateAgentConfig {
+                rf_account_id: None,
                 messaging: crate::config::schema::AgentMessaging::default(),
                 approval_wait_secs: 600,
                 limits: crate::config::AgentLimits::default(),

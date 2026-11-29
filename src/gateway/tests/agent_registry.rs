@@ -12,6 +12,7 @@ const SESSION: &str = "no-such-session";
 
 fn agent(temperature: f64, enabled: bool) -> DelegateAgentConfig {
     DelegateAgentConfig {
+        rf_account_id: None,
         messaging: crate::config::schema::AgentMessaging::default(),
         approval_wait_secs: 600,
         limits: crate::config::AgentLimits::default(),

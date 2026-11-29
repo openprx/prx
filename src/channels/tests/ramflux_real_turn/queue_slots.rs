@@ -432,39 +432,6 @@ async fn image_and_text_attachments_reach_the_provider() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn persona_system_prompt_and_model_reach_the_provider() {
-    let (provider, model, system, _users) = ScriptProvider::new();
-    let (_dir, _channel, _memory, mut host) = boot(
-        |dir| {
-            std::fs::write(dir.join("persona.txt"), "PERSONA-CANARY-PROMPT").expect("test: persona");
-            RamfluxConfig {
-                accounts: std::collections::BTreeMap::from([(
-                    "agent-a".to_string(),
-                    crate::config::RamfluxAccountConfig {
-                        system_prompt_file: Some(std::path::PathBuf::from("persona.txt")),
-                        model: Some("persona-distinct-model".to_string()),
-                        ..crate::config::RamfluxAccountConfig::default()
-                    },
-                )]),
-                ..RamfluxConfig::default()
-            }
-        },
-        provider,
-        Vec::new(),
-        crate::config::ToolTieringConfig::default(),
-        crate::security::AutonomyLevel::Full,
-        "full",
-    )
-    .await;
-    host.send(&inbound_message(3, "conv-1", "m-persona", "hello persona", 1))
-        .await;
-    drive_until(&mut host, "alpha").await;
-    assert_eq!(model.lock().clone().as_deref(), Some("persona-distinct-model"));
-    let prompt = system.lock().clone().unwrap_or_default();
-    assert!(prompt.contains("PERSONA-CANARY-PROMPT"), "{prompt}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restart_reloads_three_assistant_replies_in_order() {
     let (provider, _model, _system, _users) = ScriptProvider::new();
     let (dir, channel, memory, mut host) = boot(

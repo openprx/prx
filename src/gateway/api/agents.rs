@@ -29,7 +29,7 @@ use super::manage::{self, Write, WriteQuery, looks_secret};
 use super::{ApiPrincipal, AppState};
 use crate::config::agent_name::AgentName;
 use crate::config::manage::credentials::{CredentialReferenceError, CredentialReferences};
-use crate::config::manage::service::redact_provider_text;
+use crate::config::manage::service::{RfAccountChange, redact_provider_text};
 use crate::config::manage::validate::agent_roster::{RosterRefusal, sub_agents_of};
 use crate::config::manage::{
     AgentSpec, ConfigTransactionError, ConfigTransactions, CredentialChange, ManageError, ManagedChange,
@@ -284,6 +284,9 @@ struct AgentConfigBody {
     #[serde(skip_serializing_if = "Option::is_none")]
     prompt: Option<String>,
     autonomy: AutonomyLevel,
+    /// The rf account this agent answers as on the bridge channel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rf_account_id: Option<String>,
     tools: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     enabled: Option<bool>,
@@ -386,6 +389,7 @@ fn named_readback(
             credential_ref: agent.credential_ref.clone(),
             credential_legacy_inline: agent.api_key.as_deref().is_some_and(|key| !key.trim().is_empty()),
             tool_approvals: agent.tool_approvals.clone(),
+            rf_account_id: agent.rf_account_id.clone(),
         },
         revision: snapshot.revision.clone(),
         incarnation,
@@ -445,6 +449,7 @@ fn read_main(registry: &Registry<'_>, snapshot: &Snapshot) -> Outcome<Readback> 
             credential_ref: None,
             credential_legacy_inline: false,
             tool_approvals: config.agent.tool_approvals.clone(),
+            rf_account_id: None,
         },
         revision: snapshot.revision.clone(),
         incarnation,
@@ -545,6 +550,7 @@ fn parse_spec(body: &[u8]) -> Outcome<AgentSpec> {
         ));
     }
     let credential = credential_change(object.remove("credential_ref"))?;
+    let rf_account = rf_account_change(object.remove("rf_account_id"))?;
     let body: PutBody = serde_json::from_value(value).map_err(|_| Refusal::field(BODY_SHAPE))?;
     let autonomy = match body.autonomy.as_str() {
         "readonly" => AutonomyLevel::ReadOnly,
@@ -582,7 +588,21 @@ fn parse_spec(body: &[u8]) -> Outcome<AgentSpec> {
         skills: body.skills,
         tool_approvals: body.tool_approvals.unwrap_or_default(),
         credential,
+        rf_account,
     })
+}
+
+/// `rf_account_id` of a `PUT` body: absent keeps the stored id, `null`
+/// clears it, a non-empty string sets it.
+fn rf_account_change(raw: Option<serde_json::Value>) -> Outcome<RfAccountChange> {
+    match raw {
+        None => Ok(RfAccountChange::Keep),
+        Some(serde_json::Value::Null) => Ok(RfAccountChange::Clear),
+        Some(serde_json::Value::String(id)) if !id.trim().is_empty() => Ok(RfAccountChange::Set(id)),
+        Some(_) => Err(Refusal::field(
+            "rf_account_id must be a non-empty string or null; nothing was written",
+        )),
+    }
 }
 
 /// Every `tool_approvals` key is one of the catalog's `tools`; `*` is not a

@@ -1,8 +1,9 @@
 //! Effective autonomy for the ramflux channel.
 //!
-//! The effective mode is the lower of the configured `authorization_mode`
-//! (default `full`) and the `authorization` the agent-host declares in
-//! `bridge.hello` (default `full` when the field is absent). Before a hello
+//! The effective mode is the lowest of the configured `authorization_mode`
+//! (default `full`), the bound agent record's `autonomy` (unset: the main
+//! agent's level) and the `authorization` the agent-host declares in
+//! `bridge.hello` (deprecated, optional; default `full` when absent). Before a hello
 //! only the configured mode applies.
 
 use super::protocol::HelloAuthorization;
@@ -39,11 +40,17 @@ pub const fn resolve(mode: RamfluxAuthorizationMode, hello: Option<HelloAuthoriz
 }
 
 /// Label shown by `prx channel doctor`: `full`, or `supervised` with the side
-/// that lowered it (`supervised (config)` or `supervised (host)`).
+/// that lowered it (`supervised (config)`, `supervised (agent)` or
+/// `supervised (host)`).
 #[must_use]
-pub fn doctor_label(mode: RamfluxAuthorizationMode, hello: Option<HelloAuthorization>) -> String {
+pub fn doctor_label(
+    mode: RamfluxAuthorizationMode,
+    agent_supervised: bool,
+    hello: Option<HelloAuthorization>,
+) -> String {
     match (mode, hello) {
         (RamfluxAuthorizationMode::Supervised, _) => "supervised (config)".to_owned(),
+        _ if agent_supervised => "supervised (agent)".to_owned(),
         (RamfluxAuthorizationMode::Full, Some(HelloAuthorization::Supervised)) => "supervised (host)".to_owned(),
         (RamfluxAuthorizationMode::Full, Some(HelloAuthorization::Full) | None) => {
             EffectiveAutonomy::Full.as_str().to_owned()
@@ -55,14 +62,19 @@ pub fn doctor_label(mode: RamfluxAuthorizationMode, hello: Option<HelloAuthoriza
 #[derive(Debug)]
 pub struct Authority {
     mode: RamfluxAuthorizationMode,
+    /// The bound agent record's level is below full (supervised or read-only).
+    agent_supervised: bool,
     hello: Mutex<Option<HelloAuthorization>>,
 }
 
 impl Authority {
+    /// The configured mode together with the bound agent record's level: the
+    /// effective mode is the lowest of the channel mode, the agent and the hello.
     #[must_use]
-    pub fn from_config(config: &RamfluxConfig) -> Arc<Self> {
+    pub fn for_agent(config: &RamfluxConfig, agent_supervised: bool) -> Arc<Self> {
         Arc::new(Self {
             mode: config.authorization_mode,
+            agent_supervised,
             hello: Mutex::new(None),
         })
     }
@@ -88,11 +100,14 @@ impl Authority {
 
     #[must_use]
     pub fn effective(&self) -> EffectiveAutonomy {
+        if self.agent_supervised {
+            return EffectiveAutonomy::Supervised;
+        }
         resolve(self.mode, self.hello())
     }
 
     #[must_use]
     pub fn label(&self) -> String {
-        doctor_label(self.mode(), self.hello())
+        doctor_label(self.mode(), self.agent_supervised, self.hello())
     }
 }

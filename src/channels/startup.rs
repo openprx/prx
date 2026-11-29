@@ -312,18 +312,15 @@ pub async fn start_channels_with_config(
         )));
     }
 
-    if let Some(ref rf) = config.channels_config.ramflux {
-        let secrets_dir = config
-            .config_path
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|| config.workspace_dir.clone());
-        // One instance and one socket per configured account.
-        for channel in RamfluxChannel::for_accounts(rf, &config.workspace_dir, &secrets_dir) {
-            channel.attach_stores(Arc::clone(&mem), Arc::clone(&conversation_histories));
-            channels.push(Arc::new(channel));
-        }
+    // One bridge instance and socket per enabled agent carrying an
+    // `rf_account_id`. They close their sockets when this component stops,
+    // including when its task is aborted, before the next generation binds.
+    let ramflux_instances = RamfluxChannel::for_agents(&config);
+    for channel in &ramflux_instances {
+        channel.attach_stores(Arc::clone(&mem), Arc::clone(&conversation_histories));
+        channels.push(Arc::new(channel.clone()));
     }
+    let _ramflux_shutdown = super::ramflux::ShutdownOnDrop::new(ramflux_instances);
 
     if let Some(ref wc) = config.channels_config.wacli {
         channels.push(Arc::new(

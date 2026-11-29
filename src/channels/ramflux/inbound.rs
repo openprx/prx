@@ -236,7 +236,7 @@ fn on_hello(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     let authorization = hello.authorization.unwrap_or(HelloAuthorization::Full);
     inner.auth.set_hello(authorization);
     inner.set_account(&hello.agent_account_id);
-    let persona = super::accounts::resolve(&inner.config, &hello.agent_account_id, &inner.workspace);
+    let persona = inner.bound_persona.clone();
     let prompt_bytes = persona.system_prompt.as_ref().map(String::len).unwrap_or(0);
     let model = persona.model.clone();
     let provider = persona.provider.clone();
@@ -625,16 +625,9 @@ async fn on_control(inner: &Inner, params: &Value) -> Result<Value, InboundError
         kind = ?control.kind,
         "ramflux control event"
     );
-    let account_id = inner
-        .account_id
-        .lock()
-        .clone()
-        .or_else(|| {
-            (inner.config.accounts.len() == 1)
-                .then(|| inner.config.accounts.keys().next().cloned())
-                .flatten()
-        })
-        .ok_or(InboundError::HelloRequired)?;
+    // An account instance is bound from its start, so `agent_added` works
+    // before a hello; an unbound instance needs the hello first.
+    let account_id = inner.account_id.lock().clone().ok_or(InboundError::HelloRequired)?;
     inner.set_account(&account_id);
     match control.kind {
         ControlKind::AgentRemoved => {

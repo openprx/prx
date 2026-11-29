@@ -1057,29 +1057,7 @@ async fn boot(
         tiering,
         autonomy,
     );
-    // Declare persona selections independently of the runtime default, so
-    // the real model admission path resolves the fake transport's catalog.
-    let mut config = ctx.config.load_full().as_ref().clone();
-    let identity = Arc::as_ptr(&ctx.provider).cast::<()>() as usize;
-    for account in channel.config().accounts.values() {
-        if let Some(model) = &account.model {
-            config.providers.models.push(
-                toml::from_str(&format!(
-                    "provider = \"test-provider\"\nmodel = {model:?}\noperations = [\"chat\"]\nvision_input = true\n"
-                ))
-                .expect("test: persona catalog"),
-            );
-            config.cost.prices.insert(
-                format!("custom:http://127.0.0.1/prx-channel-fixture-{identity:x}/{model}"),
-                crate::config::schema::ModelPricing {
-                    input: 1.0,
-                    output: 1.0,
-                    cache_write: 1.0,
-                    cache_read: 1.0,
-                },
-            );
-        }
-    }
+    let config = ctx.config.load_full().as_ref().clone();
     Arc::make_mut(&mut ctx).config = crate::config::new_shared(config);
     spawn_turns(channel.clone(), ctx);
     let mut host = Host::connect(channel.socket_path()).await;

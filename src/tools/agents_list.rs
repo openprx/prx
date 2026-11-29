@@ -106,6 +106,7 @@ mod tests {
 
     fn make_agent(provider: &str, model: &str) -> DelegateAgentConfig {
         DelegateAgentConfig {
+            rf_account_id: None,
             messaging: crate::config::schema::AgentMessaging::default(),
             approval_wait_secs: 600,
             limits: crate::config::AgentLimits::default(),

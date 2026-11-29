@@ -5,7 +5,6 @@
 //! `full`) and the optional `authorization` of `bridge.hello` (default `full`).
 
 use super::{Deserialize, JsonSchema, Result, Serialize};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 const fn default_max_in_flight() -> u8 {
@@ -98,30 +97,13 @@ pub struct RamfluxAttachmentFetch {
     pub max_bytes: Option<u64>,
 }
 
-/// Persona for one ramflux AI account. Missing fields fall back to the global agent.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(deny_unknown_fields)]
-pub struct RamfluxAccountConfig {
-    /// Path to a system-prompt file. Relative paths are resolved from the workspace.
-    #[serde(default)]
-    pub system_prompt_file: Option<PathBuf>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub provider: Option<String>,
-    #[serde(default)]
-    pub scope_profile: Option<String>,
-    /// Cross-conversation memory retrieval. Off unless the owner sets it.
-    #[serde(default)]
-    pub cross_conversation_retrieval: bool,
-}
-
 /// Local ramflux agent-host bridge (`[channels_config.ramflux]`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RamfluxConfig {
     /// Socket of an instance built without an account (library and test
-    /// use). The daemon starts one instance per entry of `accounts`, each on
+    /// use). The daemon starts one instance per enabled agent whose record
+    /// carries an `rf_account_id` (`[agents.<name>]`), each on
     /// `<workspace>/ramflux/run/<sha256-hex(account id)>.sock`, and does not
     /// use this key. The channel creates `ramflux` and `run` at mode `0700`.
     #[serde(default)]
@@ -149,10 +131,6 @@ pub struct RamfluxConfig {
     pub attachment_fetch: RamfluxAttachmentFetch,
     #[serde(default = "default_encrypt_at_rest")]
     pub encrypt_at_rest: bool,
-    /// One channel instance and one socket per entry. No entry: the daemon
-    /// opens no socket.
-    #[serde(default)]
-    pub accounts: BTreeMap<String, RamfluxAccountConfig>,
 }
 
 impl Default for RamfluxConfig {
@@ -168,18 +146,17 @@ impl Default for RamfluxConfig {
             allowed_block_types: default_block_types(),
             attachment_fetch: RamfluxAttachmentFetch::default(),
             encrypt_at_rest: default_encrypt_at_rest(),
-            accounts: BTreeMap::new(),
         }
     }
 }
 
 impl RamfluxConfig {
-    /// Reject limits and account ids that cannot be enforced.
+    /// Reject limits that cannot be enforced.
     ///
     /// # Errors
     ///
     /// Returns an error when a limit that is set is zero, the block allow-list
-    /// is empty, or an account id is empty or contains `/`.
+    /// is empty, or the socket path is empty.
     pub fn validate(&self) -> Result<()> {
         anyhow::ensure!(
             self.max_in_flight_per_conversation >= 1,
@@ -212,12 +189,6 @@ impl RamfluxConfig {
             anyhow::ensure!(
                 !path.as_os_str().is_empty(),
                 "channels_config.ramflux.socket_path must not be empty"
-            );
-        }
-        for account_id in self.accounts.keys() {
-            anyhow::ensure!(
-                !account_id.is_empty() && !account_id.contains('/') && !account_id.contains('\\'),
-                "channels_config.ramflux.accounts key must be a non-empty account id without a path separator"
             );
         }
         Ok(())

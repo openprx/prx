@@ -115,6 +115,11 @@ pub struct DelegateAgentConfig {
     /// Empty means every tool asks.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub tool_approvals: super::ToolApprovals,
+    /// The rf (Ramflux) account this agent answers as on the bridge channel.
+    /// Set, on an enabled agent, it gives the agent its own bridge socket;
+    /// unset means none. At most one agent holds one account id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rf_account_id: Option<String>,
 }
 
 impl DelegateAgentConfig {
@@ -147,6 +152,7 @@ impl DelegateAgentConfig {
             profile: None,
             skills: None,
             tool_approvals: std::collections::BTreeMap::new(),
+            rf_account_id: None,
         }
     }
 }

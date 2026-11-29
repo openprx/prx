@@ -167,6 +167,18 @@ pub struct AgentSpec {
     /// Replaced whole; empty clears it.
     pub tool_approvals: crate::config::schema::ToolApprovals,
     pub credential: CredentialChange,
+    /// What a `PutAgent` does with the agent's `rf_account_id`: the same
+    /// keep, clear or set as the credential reference.
+    pub rf_account: RfAccountChange,
+}
+
+/// The `rf_account_id` of a `PutAgent`: absent keeps the stored id, `null`
+/// clears it, a value sets it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RfAccountChange {
+    Keep,
+    Clear,
+    Set(String),
 }
 
 /// What a `PutAgent` does with the agent's `credential_ref`. The reference

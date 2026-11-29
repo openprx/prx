@@ -234,14 +234,18 @@ pub async fn doctor_channels(config: Config) -> Result<()> {
         }
     }
 
-    if let Some(ref rf) = config.channels_config.ramflux {
-        let accounts = RamfluxChannel::describe_accounts(rf, &config.workspace_dir);
-        if accounts.is_empty() {
-            println!("  Ramflux: no account configured; no socket is opened");
+    if config.channels_config.ramflux.is_some() {
+        let agents = RamfluxChannel::describe_agents(&config);
+        if agents.is_empty() {
+            println!("  Ramflux: no agent carries an rf_account_id; no socket is opened");
         }
-        for (account_hash, report) in accounts {
+        for (agent, account_hash, enabled, report) in agents {
+            if !enabled {
+                println!("  Ramflux agent {agent} (account {account_hash}): disabled; no socket");
+                continue;
+            }
             println!(
-                "  Ramflux account {account_hash}: socket {}; permission {}; authorization {}; \
+                "  Ramflux agent {agent} (account {account_hash}): socket {}; permission {}; authorization {}; \
                  connection not observable (doctor does not open the store)",
                 report.socket_path.display(),
                 report.permission,

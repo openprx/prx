@@ -1,19 +1,23 @@
 //! One bridge instance per Ramflux account.
 //!
-//! Each account in `[channels_config.ramflux.accounts]` gets its own channel
-//! instance, its own Unix socket `<workspace>/ramflux/run/<id_hash(account)>.sock`
-//! and its own registry name `ramflux:<id_hash(account)>`, so turns, queue,
-//! replay, waiting rows, erase and health are per account and a frame of one
-//! account is only ever written to that account's socket. An instance built
-//! without an account (library and test use) is named `ramflux` and binds to
-//! the account of its first hello, as before.
+//! Every enabled named agent whose record carries an `rf_account_id` gets its
+//! own channel instance, its own Unix socket
+//! `<workspace>/ramflux/run/<id_hash(account)>.sock` and its own registry name
+//! `ramflux:<id_hash(account)>`, so turns, queue, replay, waiting rows, erase
+//! and health are per account and a frame of one account is only ever written
+//! to that account's socket. The set is derived at every start of the channels
+//! component, so the config generation swap that follows an agent write starts
+//! and stops instances without a daemon restart. An instance built without an
+//! account (library and test use) is named `ramflux` and binds to the account
+//! of its first hello, as before.
 
 use super::{
     ApprovalGate, Authority, DoctorReport, Inner, RamfluxChannel, RpcHub, authorization, crypto, outbox, socket,
     storage, turn_queue,
 };
 use crate::channels::traits::ChannelMessage;
-use crate::config::RamfluxConfig;
+use crate::config::{Config, DelegateAgentConfig, RamfluxConfig};
+use crate::security::AutonomyLevel;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -48,21 +52,63 @@ pub fn account_socket_path(workspace_dir: &Path, account_id: &str) -> PathBuf {
     run_dir(workspace_dir).join(format!("{}.sock", crypto::id_hash(account_id)))
 }
 
-/// Build one instance; `account` binds it to that account from the start.
+/// The secret-store root whose file key wraps the account data keys: the
+/// config directory, or the workspace when the config has no path.
+#[must_use]
+pub fn secrets_dir(config: &Config) -> PathBuf {
+    config
+        .config_path
+        .parent()
+        .map_or_else(|| config.workspace_dir.clone(), Path::to_path_buf)
+}
+
+/// What an account instance takes from its agent record.
+pub(super) struct Binding<'a> {
+    pub account_id: &'a str,
+    pub persona: super::accounts::Persona,
+    /// The record's level (unset: the main agent's) is below full.
+    pub agent_supervised: bool,
+}
+
+/// The binding of an enabled agent carrying an rf account id.
+fn binding<'a>(config: &Config, agent: &'a DelegateAgentConfig) -> Option<Binding<'a>> {
+    let account_id = agent
+        .rf_account_id
+        .as_deref()
+        .filter(|account| !account.trim().is_empty())?;
+    if !agent.enabled {
+        return None;
+    }
+    let level = crate::security::agent_level::agent_level(agent.autonomy, config.autonomy.level);
+    Some(Binding {
+        account_id,
+        persona: super::accounts::Persona::of_agent(agent),
+        agent_supervised: level != AutonomyLevel::Full,
+    })
+}
+
+/// Build one instance; `binding` binds it to that account from the start.
 pub(super) fn build(
     config: RamfluxConfig,
     workspace_dir: &Path,
     secrets_dir: &Path,
-    account: Option<&str>,
+    binding: Option<Binding<'_>>,
 ) -> anyhow::Result<RamfluxChannel> {
     config.validate()?;
-    let (socket_path, name, bound) = match account {
-        Some(account) => (
-            account_socket_path(workspace_dir, account),
-            channel_name(account),
-            Some(account.to_owned()),
+    let agent_supervised = binding.as_ref().is_some_and(|binding| binding.agent_supervised);
+    let (socket_path, name, bound, bound_persona) = match binding {
+        Some(binding) => (
+            account_socket_path(workspace_dir, binding.account_id),
+            channel_name(binding.account_id),
+            Some(binding.account_id.to_owned()),
+            binding.persona,
         ),
-        None => (config.resolve_socket_path(workspace_dir), BRIDGE_NAME.to_owned(), None),
+        None => (
+            config.resolve_socket_path(workspace_dir),
+            BRIDGE_NAME.to_owned(),
+            None,
+            super::accounts::Persona::none(),
+        ),
     };
     let store = storage::ChannelStore::open(workspace_dir)?;
     let crypto = Arc::new(crypto::AccountCrypto::new(
@@ -70,7 +116,7 @@ pub(super) fn build(
         store.root(),
         config.encrypt_at_rest,
     ));
-    let auth = Authority::from_config(&config);
+    let auth = Authority::for_agent(&config, agent_supervised);
     let rpc = Arc::new(RpcHub::new());
     let approval_wait_ms = config.approval_wait_secs.map(|secs| secs.saturating_mul(1000));
     let approvals = ApprovalGate::new(Arc::clone(&rpc), approval_wait_ms);
@@ -127,6 +173,7 @@ pub(super) fn build(
         queue,
         workspace: workspace_dir.to_path_buf(),
         persona: Mutex::new(None),
+        bound_persona,
         #[cfg(test)]
         forward_pause: Mutex::new(None),
         #[cfg(test)]
@@ -141,42 +188,35 @@ pub(super) fn build(
 }
 
 impl RamfluxChannel {
-    /// Build the instance of one configured account. The socket is created
-    /// when the channel starts listening.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when `config` fails [`RamfluxConfig::validate`] or the
-    /// channel data directory cannot be created.
-    pub fn for_account(
-        config: RamfluxConfig,
-        account_id: &str,
-        workspace_dir: impl AsRef<Path>,
-        secrets_dir: impl AsRef<Path>,
-    ) -> anyhow::Result<Self> {
-        build(config, workspace_dir.as_ref(), secrets_dir.as_ref(), Some(account_id))
-    }
-
-    /// One instance per configured account. No account configured starts
-    /// nothing. Sockets in the run directory of accounts that are no longer
-    /// configured are removed first; an account that fails to build is
-    /// skipped with a warning that names no account.
+    /// One instance per enabled named agent whose record carries an
+    /// `rf_account_id`. None starts nothing. Sockets in the run directory of
+    /// accounts no agent carries any more are removed first; an instance that
+    /// fails to build is skipped with a warning that names no account, and the
+    /// next start of the channels component tries again.
     #[must_use]
-    pub fn for_accounts(config: &RamfluxConfig, workspace_dir: &Path, secrets_dir: &Path) -> Vec<Self> {
-        let keep: Vec<PathBuf> = config
-            .accounts
-            .keys()
-            .map(|account| account_socket_path(workspace_dir, account))
+    pub fn for_agents(config: &Config) -> Vec<Self> {
+        let Some(bridge) = config.channels_config.ramflux.as_ref() else {
+            return Vec::new();
+        };
+        let workspace_dir = config.workspace_dir.as_path();
+        let secrets = secrets_dir(config);
+        let bindings: Vec<Binding<'_>> = config
+            .agents
+            .values()
+            .filter_map(|agent| binding(config, agent))
+            .collect();
+        let keep: Vec<PathBuf> = bindings
+            .iter()
+            .map(|binding| account_socket_path(workspace_dir, binding.account_id))
             .collect();
         socket::remove_stale_sockets(&run_dir(workspace_dir), &keep);
-        if config.accounts.is_empty() {
-            tracing::info!("ramflux channel has no configured account; no socket is opened");
+        if bindings.is_empty() {
+            tracing::info!("no enabled agent carries an rf_account_id; no ramflux socket is opened");
         }
-        config
-            .accounts
-            .keys()
+        bindings
+            .into_iter()
             .filter_map(
-                |account| match Self::for_account(config.clone(), account, workspace_dir, secrets_dir) {
+                |binding| match build(bridge.clone(), workspace_dir, &secrets, Some(binding)) {
                     Ok(channel) => Some(channel),
                     Err(error) => {
                         tracing::warn!(error = %error, "ramflux account channel was not started");
@@ -187,21 +227,31 @@ impl RamfluxChannel {
             .collect()
     }
 
-    /// What `prx channel doctor` prints per configured account, without
-    /// opening the channel store: the hashed account id and its socket.
+    /// What `prx channel doctor` prints per agent with an rf account, without
+    /// opening the channel store: the agent name, the hashed account id, its
+    /// socket, and whether the agent is enabled (a disabled agent has none).
     #[must_use]
-    pub fn describe_accounts(config: &RamfluxConfig, workspace_dir: &Path) -> Vec<(String, DoctorReport)> {
-        config
-            .accounts
-            .keys()
-            .map(|account| {
-                let socket_path = account_socket_path(workspace_dir, account);
+    pub fn describe_agents(config: &Config) -> Vec<(String, String, bool, DoctorReport)> {
+        let Some(bridge) = config.channels_config.ramflux.as_ref() else {
+            return Vec::new();
+        };
+        let mut agents: Vec<_> = config
+            .agents
+            .iter()
+            .filter_map(|(name, agent)| Some((name, agent, agent.rf_account_id.as_deref()?)))
+            .collect();
+        agents.sort_by(|left, right| left.0.cmp(right.0));
+        agents
+            .into_iter()
+            .map(|(name, agent, account)| {
+                let socket_path = account_socket_path(&config.workspace_dir, account);
+                let agent_supervised = binding(config, agent).is_some_and(|binding| binding.agent_supervised);
                 let report = DoctorReport {
                     permission: socket::inspect(&socket_path).report(),
                     socket_path,
-                    authorization: authorization::doctor_label(config.authorization_mode, None),
+                    authorization: authorization::doctor_label(bridge.authorization_mode, agent_supervised, None),
                 };
-                (crypto::id_hash(account), report)
+                (name.clone(), crypto::id_hash(account), agent.enabled, report)
             })
             .collect()
     }
@@ -211,5 +261,25 @@ impl RamfluxChannel {
     pub(super) fn routed(&self, mut message: ChannelMessage) -> ChannelMessage {
         message.channel.clone_from(&self.inner.name);
         message
+    }
+}
+
+/// Shuts the held instances down when dropped: their accept loops end, their
+/// connections close and their sockets are unlinked. The channels component
+/// holds it for as long as it runs.
+pub struct ShutdownOnDrop(Vec<RamfluxChannel>);
+
+impl ShutdownOnDrop {
+    #[must_use]
+    pub const fn new(instances: Vec<RamfluxChannel>) -> Self {
+        Self(instances)
+    }
+}
+
+impl Drop for ShutdownOnDrop {
+    fn drop(&mut self) {
+        for instance in &self.0 {
+            instance.shutdown();
+        }
     }
 }

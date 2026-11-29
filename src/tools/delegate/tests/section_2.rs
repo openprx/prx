@@ -277,6 +277,7 @@
         agents.insert(
             name.to_string(),
             DelegateAgentConfig {
+                rf_account_id: None,
                 messaging: crate::config::schema::AgentMessaging::default(),
                 approval_wait_secs: 600,
                 limits: crate::config::AgentLimits::default(),

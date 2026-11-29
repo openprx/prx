@@ -1,12 +1,11 @@
 //! Per-account persona and the `agent_removed_at` memory marker.
 //!
-//! Missing account fields fall back to the global agent settings. Memory is
-//! namespaced as `agent_account_id/conversation_id`. Cross-conversation
-//! retrieval stays off unless the account sets it.
+//! The persona of an account instance comes from the named agent whose record
+//! carries that account's `rf_account_id`: its prompt, provider and model.
+//! Memory is namespaced as `agent_account_id/conversation_id`.
 
 use super::storage::{self, ChannelStore, StorageError};
-use crate::config::{RamfluxAccountConfig, RamfluxConfig};
-use std::path::Path;
+use crate::config::DelegateAgentConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Persona {
@@ -17,23 +16,30 @@ pub struct Persona {
     pub cross_conversation_retrieval: bool,
 }
 
-/// Resolve the persona for `account_id`, falling back to empty optional fields.
-pub fn resolve(config: &RamfluxConfig, account_id: &str, workspace: &Path) -> Persona {
-    let Some(account) = config.accounts.get(account_id) else {
-        return Persona {
+impl Persona {
+    /// No persona: the global agent settings apply.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
             system_prompt: None,
             model: None,
             provider: None,
             scope_profile: None,
             cross_conversation_retrieval: false,
-        };
-    };
-    Persona {
-        system_prompt: read_prompt(account, workspace),
-        model: account.model.clone(),
-        provider: account.provider.clone(),
-        scope_profile: account.scope_profile.clone(),
-        cross_conversation_retrieval: account.cross_conversation_retrieval,
+        }
+    }
+
+    /// The persona of the named agent `agent`: the record's prompt, provider
+    /// and model, read directly (a channel turn takes no other per-agent field).
+    #[must_use]
+    pub fn of_agent(agent: &DelegateAgentConfig) -> Self {
+        Self {
+            system_prompt: agent.system_prompt.clone(),
+            model: Some(agent.model.clone()).filter(|model| !model.trim().is_empty()),
+            provider: Some(agent.provider.clone()).filter(|provider| !provider.trim().is_empty()),
+            scope_profile: None,
+            cross_conversation_retrieval: false,
+        }
     }
 }
 
@@ -134,20 +140,4 @@ pub fn clear_account_removed(store: &ChannelStore, account_id: &str) -> Result<(
             .join("removed_accounts")
             .join(super::crypto::id_hash(account_id)),
     )
-}
-
-fn read_prompt(account: &RamfluxAccountConfig, workspace: &Path) -> Option<String> {
-    let path = account.system_prompt_file.as_ref()?;
-    let full = if path.is_absolute() {
-        path.clone()
-    } else {
-        workspace.join(path)
-    };
-    match std::fs::read_to_string(&full) {
-        Ok(text) => Some(text),
-        Err(error) => {
-            tracing::warn!(path = %full.display(), error = %error, "ramflux persona file was not read");
-            None
-        }
-    }
 }

@@ -25,6 +25,7 @@ mod turn_queue;
 mod waiting;
 
 pub(crate) use instances::is_bridge_channel;
+pub use instances::ShutdownOnDrop;
 
 #[cfg(test)]
 mod tests;
@@ -177,6 +178,9 @@ pub(crate) struct Inner {
     queue: turn_queue::TurnQueue,
     workspace: PathBuf,
     persona: Mutex<Option<accounts::Persona>>,
+    /// The persona of the agent this instance is bound to (none when unbound);
+    /// it becomes the live persona at every hello.
+    bound_persona: accounts::Persona,
     #[cfg(test)]
     forward_pause: Mutex<Option<(tokio::sync::oneshot::Sender<()>, Arc<tokio::sync::Barrier>)>>,
     #[cfg(test)]
