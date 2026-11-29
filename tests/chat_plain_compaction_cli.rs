@@ -1544,12 +1544,13 @@ fn run_json_answer_then_handoff(fixture: &JsonAnswerFixture) -> JsonAnswerRun {
         running: Running::spawn(command),
     };
     let mut replies = 0;
+    let mut older_turn_events = Vec::new();
     if let Some(older_turn) = fixture.older_turn.as_deref() {
         replies += 1;
         chat.turn(older_turn, replies);
         wait_for_saved_reply_to(&sandbox, older_turn);
+        older_turn_events = first_message_event_ids(&sandbox, 2);
     }
-    let older_turn_events = first_message_event_ids(&sandbox, i64::try_from(2 * replies).expect("test: count"));
     replies += 1;
     chat.turn(JSON_QUESTION, replies);
     let committed = wait_for_saved_reply_to(&sandbox, JSON_QUESTION);
@@ -1588,21 +1589,24 @@ const JSON_ANSWER_HOT_KEEP: usize = 16;
 /// Messages kept verbatim when the answer must fall into the cold window: the
 /// first possible handoff leaves the question and the answer cold.
 const JSON_ANSWER_COLD_KEEP: usize = 15;
-/// Bytes of the older user line of the hot-tail case, about 1,500 tokens.
+/// Bytes of the older user line of the hot-tail case, about 2,700 tokens of
+/// the local count (6,000 bytes measured 1,151 tokens for the whole cold
+/// window, too little to cover the fold).
 ///
 /// An automatic switch folds the oldest messages before the live request
 /// until they cover what the request is over the limit by plus the 600-token
 /// handoff note allowance; when the messages before the live request cannot
 /// cover that, all of them fold. The tool turn crosses the limit by at most
 /// one filler result (about 500 tokens), so this line alone covers the fold
-/// and the answer behind it stays in the retained tail.
-const JSON_ANSWER_OLDER_TURN_BYTES: usize = 6_000;
+/// (at most about 1,100 tokens) and the answer behind it stays in the
+/// retained tail.
+const JSON_ANSWER_OLDER_TURN_BYTES: usize = 14_000;
 /// The window of the hot-tail case: [`compaction_script::SMALL_WINDOW_TOKENS`]
 /// plus room for the older line and its quote in the session-context preamble
 /// (at most 3,072 bytes), so the turns before the tool turn stay under the
 /// warning threshold and the tool turn still crosses the limit after a few
 /// of its [`SWITCH_FILLERS`] reads.
-const JSON_ANSWER_HOT_WINDOW_TOKENS: usize = compaction_script::SMALL_WINDOW_TOKENS + 2_000;
+const JSON_ANSWER_HOT_WINDOW_TOKENS: usize = compaction_script::SMALL_WINDOW_TOKENS + 3_500;
 
 /// The older user line of the hot-tail case.
 fn json_answer_older_turn() -> String {
