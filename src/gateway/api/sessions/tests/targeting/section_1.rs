@@ -1202,15 +1202,28 @@ fn stamp_console_rows(dir: &std::path::Path, workspace: &str, owner: &str, sessi
         rusqlite::params![TARGET_MAIN_SCOPE, workspace, owner, session, TARGET_MAIN_U],
     )
     .expect("test: scope main");
+    // The display projection (`conversation_turns`) serves the history route;
+    // the model's history is read from the log (`message_events`), so each
+    // stamped turn has both rows, linked by its event id.
     for (label, scope) in [
         ("x-only", Some(TARGET_SCOPE)),
         ("main-row", Some(TARGET_MAIN_SCOPE)),
         ("null-row", None),
     ] {
+        let event_id = format!("stamped-{label}");
         conn.execute(
-            "INSERT INTO conversation_turns (session_key, owner_id, role, content, timestamp, ma_scope_id)
-             VALUES (?1, ?2, 'user', ?3, 't', ?4)",
-            rusqlite::params![session, owner, label, scope],
+            "INSERT INTO message_events (event_id, workspace_id, owner_id, source, channel, session_key, role,
+                                         event_type, content, visibility, created_at, updated_at, ma_scope_id)
+             VALUES (?1, ?2, ?3, 'console', 'console', ?4, 'user', 'message.created', ?5, 'session',
+                     '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ?6)",
+            rusqlite::params![event_id, workspace, owner, session, label, scope],
+        )
+        .expect("test: stamp event");
+        conn.execute(
+            "INSERT INTO conversation_turns (session_key, owner_id, role, content, timestamp, ma_scope_id,
+                                             message_event_id)
+             VALUES (?1, ?2, 'user', ?3, 't', ?4, ?5)",
+            rusqlite::params![session, owner, label, scope, event_id],
         )
         .expect("test: stamp turn");
     }

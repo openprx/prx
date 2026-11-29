@@ -531,15 +531,29 @@ mod tests {
                             "console",
                             "prx_user",
                         );
-                        let previous_turns = vec![ConversationTurn {
-                            id: 1,
-                            session_key: "console-session".to_string(),
-                            role: "assistant".to_string(),
-                            content: "previous answer".to_string(),
-                            timestamp: "2026-05-27T00:00:00Z".to_string(),
-                            message_id: Some("previous-event".to_string()),
-                            message_event_id: Some("previous-event".to_string()),
-                        }];
+                        // A stored turn is a question and its answer: a reply
+                        // that opens the history alone is not a valid provider
+                        // shape and the tool-call protocol repair drops it.
+                        let previous_turns = vec![
+                            ConversationTurn {
+                                id: 1,
+                                session_key: "console-session".to_string(),
+                                role: "user".to_string(),
+                                content: "previous question".to_string(),
+                                timestamp: "2026-05-27T00:00:00Z".to_string(),
+                                message_id: Some("previous-question-event".to_string()),
+                                message_event_id: Some("previous-question-event".to_string()),
+                            },
+                            ConversationTurn {
+                                id: 2,
+                                session_key: "console-session".to_string(),
+                                role: "assistant".to_string(),
+                                content: "previous answer".to_string(),
+                                timestamp: "2026-05-27T00:00:01Z".to_string(),
+                                message_id: Some("previous-event".to_string()),
+                                message_event_id: Some("previous-event".to_string()),
+                            },
+                        ];
 
                         let (runtime, _, _, proof) =
                             console_test_source(&mut state, envelope, "current question").await;
@@ -601,6 +615,12 @@ mod tests {
                         assert_eq!(requests.len(), 1);
                         let history = requests.first().expect("request should be recorded");
                         assert_eq!(history.first().map(|m| m.role.as_str()), Some("system"));
+                        assert!(
+                            history
+                                .iter()
+                                .any(|m| m.role == "user" && m.content.contains("previous question")),
+                            "the previous question must be replayed: {history:?}"
+                        );
                         assert!(
                             history
                                 .iter()
