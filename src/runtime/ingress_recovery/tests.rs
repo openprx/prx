@@ -114,7 +114,7 @@ impl Provider for RecordedProvider {
                 message
                     .content
                     .split_once(PROBE)
-                    .map_or(message.content.contains(INPUT), |(_, after)| after.contains(INPUT))
+                    .map_or_else(|| message.content.contains(INPUT), |(_, after)| after.contains(INPUT))
             });
             self.historical_resends.fetch_add(usize::from(resent), Ordering::SeqCst);
             assert!(
