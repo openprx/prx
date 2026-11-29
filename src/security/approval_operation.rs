@@ -346,8 +346,12 @@ pub(crate) fn mcp_call_operation(
                     .context("MCP approval tool missing")?;
                 super::op_id::op_id("mcp_call", "call", &[server, target])
             }
-            "resources" | "read" | "subscribe" | "unsubscribe" => super::op_id::op_id("mcp_call", action, &[server()?]),
-            "list" | "status" | "refresh" => super::op_id::op_id("mcp_call", action, &[]),
+            "resources" | "read" | "subscribe" | "unsubscribe" | "task" => {
+                super::op_id::op_id("mcp_call", action, &[server()?])
+            }
+            // A handle is not bound to a server; the retry it sends is the
+            // server's own continuation of the call it answers.
+            "list" | "status" | "refresh" | "respond" => super::op_id::op_id("mcp_call", action, &[]),
             _ => anyhow::bail!("MCP approval action unknown"),
         }
     };

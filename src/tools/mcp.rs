@@ -1402,7 +1402,7 @@ impl McpTool {
                 // and schemas are supplied only by turn-scoped capability discovery.
                 let server_schema = json!({
                     "type": "string",
-                    "description": "Configured MCP server name; required for 'call', 'resources', 'read', 'subscribe' and 'unsubscribe'"
+                    "description": "Configured MCP server name; required for 'call', 'resources', 'read', 'subscribe', 'unsubscribe' and 'task'"
                 });
                 let tool_schema = json!({
                     "type": "string",
@@ -1420,6 +1420,8 @@ impl McpTool {
                     "type": "object",
                     "description": "Answers for 'respond', keyed by the request keys of the 'input required' result; each value is {\"action\":\"accept\",\"content\":{...}}, {\"action\":\"decline\"} or {\"action\":\"cancel\"}"
                 });
+                let task_schema =
+                    json!({"type": "string", "description": "Task id from a task result; required for 'task'"});
 
                 crate::tools::schema::with_default_action_requirements(
                     json!({
@@ -1427,15 +1429,18 @@ impl McpTool {
                         "properties": {
                             "action": {
                                 "type": "string",
-                                "enum": ["call", "list", "status", "refresh", "resources", "read", "subscribe", "unsubscribe", "respond"],
+                                "enum": ["call", "list", "status", "refresh", "resources", "read", "subscribe", "unsubscribe", "respond", "task"],
                                 "default": "call",
-                                "description": "'call' invokes a remote tool; 'list' and 'status' inspect discovery state and errors; 'refresh' forces rediscovery; 'resources' lists a server's resources and templates; 'read' returns one resource by uri; 'subscribe' and 'unsubscribe' change this session's update subscription to a resource; 'respond' answers a server's input request by its handle and retries the original call or read"
+                                "description": "'call' invokes a remote tool; 'list' and 'status' inspect discovery state and errors; 'refresh' forces rediscovery; 'resources' lists a server's resources and templates; 'read' returns one resource by uri; 'subscribe' and 'unsubscribe' change this session's update subscription to a resource; 'respond' answers a server's input request by its handle and retries the original call or read; 'task' checks ('op' get) or cancels ('op' cancel) a server task by its task_id"
                             },
                             "server": server_schema,
                             "tool": tool_schema,
                             "uri": uri_schema,
                             "handle": handle_schema,
                             "responses": responses_schema,
+                            "task_id": task_schema,
+                            "op": {"type": "string", "enum": ["get", "cancel"], "default": "get", "description": "For 'task': 'get' returns the task's state or final result, 'cancel' asks the server to cancel it"},
+                            "background": {"type": "boolean", "default": false, "description": "For 'call': when the server starts a task, return its task_id at once instead of waiting for the result"},
                             "arguments": {
                                 "type": "object",
                                 "description": "Arguments object forwarded to MCP call_tool for 'call'",
@@ -1472,6 +1477,10 @@ impl McpTool {
                             action: "respond",
                             required: &["handle", "responses"],
                         },
+                        crate::tools::schema::ActionRequirement {
+                            action: "task",
+                            required: &["server", "task_id"],
+                        },
                     ],
                 )
             })
@@ -1492,6 +1501,7 @@ impl Tool for McpTool {
          and 'resources' and 'read' list a server's resources or read one by uri, \
          and 'subscribe' and 'unsubscribe' follow updates of one resource. \
          When a server asks for input, the result names a handle; 'respond' answers it. \
+         A server task is awaited, or with 'background' returned as a task_id that 'task' checks or cancels. \
          Supports hot config reload from workspace/mcp.json and dynamic aliases."
     }
 
@@ -1594,6 +1604,9 @@ impl Tool for McpTool {
         if name == MCP_ROOT_NAME && action == "respond" {
             return self.execute_respond_action(&args).await;
         }
+        if name == MCP_ROOT_NAME && action == "task" {
+            return self.execute_task_action(&args).await;
+        }
         if action != "call" {
             return Ok(ToolResult {
                 success: false,
@@ -1667,7 +1680,11 @@ impl Tool for McpTool {
         let retry_server = server_name.clone();
         let retry_tool = tool_name.clone();
         let retry_arguments = arguments.clone();
+        let background =
+            name == MCP_ROOT_NAME && args.get("background").and_then(serde_json::Value::as_bool) == Some(true);
         let call_result = self.validate_and_call(name, server_name, tool_name, arguments).await;
+        // A task is waited for (or handed over) after the call released its locks.
+        let call_result = self.settle_task(call_result, &retry_server, background).await;
         let call_result = input_required::settle_call(call_result, &retry_server, retry_tool, retry_arguments);
 
         match call_result {
@@ -1790,6 +1807,7 @@ mod resources;
 mod result;
 pub(super) mod subscription_stream;
 pub(super) mod subscriptions;
+mod tasks;
 mod workspace_overlay;
 
 #[cfg(test)]

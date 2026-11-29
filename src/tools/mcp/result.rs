@@ -6,6 +6,7 @@
 //! base64 payload is ever copied into the rendered text or into a log line.
 
 use super::input_required::InputRequiredSignal;
+use super::tasks::TaskSignal;
 #[cfg(test)]
 use crate::tools::mcp::McpTool;
 use anyhow::bail;
@@ -43,16 +44,16 @@ pub(super) fn render_call_result(result: &CallToolResult) -> (bool, String) {
 /// An `InputRequired` (MRTR) answer leaves as an [`InputRequiredSignal`]
 /// error, which the dispatcher turns into a handle for the model
 /// (`input_required::settle_call`): only the dispatcher knows the tool and
-/// arguments a retry must repeat. A `Task` answer is refused with a clear
-/// error: PRX does not poll tasks yet. Neither closes the session.
+/// arguments a retry must repeat. A `Task` answer leaves as a [`TaskSignal`]
+/// error the same way, which the dispatcher waits for or hands to the model
+/// (`McpTool::settle_task`), outside the session and lifecycle locks of the
+/// call. Neither closes the session.
 pub(super) fn render_call_response(server_name: &str, response: CallToolResponse) -> anyhow::Result<(bool, String)> {
     match response {
         CallToolResponse::Complete(result) => Ok(render_call_result(&result)),
         CallToolResponse::InputRequired(result) => Err(InputRequiredSignal::new(result).into()),
-        CallToolResponse::Task(_) => {
-            bail!("MCP server '{server_name}' returned a task handle; PRX does not support MCP tasks yet")
-        }
-        _ => bail!("MCP server returned a response type PRX does not understand"),
+        CallToolResponse::Task(result) => Err(TaskSignal::new(result).into()),
+        _ => bail!("MCP server '{server_name}' returned a response type PRX does not understand"),
     }
 }
 

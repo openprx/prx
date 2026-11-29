@@ -1,11 +1,13 @@
 //! MCP multi round-trip requests (protocol 2026-07-28): a server may answer
-//! `tools/call` or `resources/read` with `input_required` instead of a result.
+//! `tools/call` or `resources/read` with `input_required` instead of a result,
+//! and a task (`tasks.rs`) may ask for input while it runs.
 //!
 //! PRX hands the server's questions to the model as a tool result that names
 //! a handle. The model answers with `mcp_call action=respond`, and PRX retries
 //! the original request (same server, same tool and arguments, or same URI)
 //! with the model's `inputResponses` and the server's `requestState` exactly
-//! as received. No PRX prompt or confirmation is added.
+//! as received; a task's input is sent with `tasks/update` instead. No PRX
+//! prompt or confirmation is added.
 //!
 //! - A pending request lives in a process-wide map until it is answered or the
 //!   process ends. There is no expiry and no cap. Handles are random UUIDs and
@@ -22,13 +24,14 @@
 use super::McpTool;
 use super::resources::{self, AttachedPeer};
 use super::result::render_call_response;
+use super::tasks;
 use super::within;
 use crate::tools::traits::ToolResult;
 use anyhow::{anyhow, bail};
 use parking_lot::Mutex;
 use rmcp::model::{
     CallToolRequestParams, ElicitRequestParams, ElicitResult, InputRequest, InputRequests, InputRequiredResult,
-    InputResponses, JsonObject, ReadResourceRequestParams,
+    InputResponses, JsonObject, ReadResourceRequestParams, UpdateTaskParams,
 };
 use rmcp::service::ServiceError;
 use serde::Deserialize;
@@ -54,6 +57,10 @@ pub(super) enum PendingKind {
     },
     /// A `resources/read` of `uri`.
     Read { uri: String },
+    /// Input a running task asks for, answered with `tasks/update`. An
+    /// inline task is waited for again after the update; a `background`
+    /// one is left running.
+    Task { task_id: String, background: bool },
 }
 
 /// The server's opaque `requestState`. Deliberately without `Debug`,
@@ -120,7 +127,21 @@ pub(super) fn settle_call(
 /// Keep `result` under a new handle and render what the server asks.
 pub(super) fn issue(kind: PendingKind, server: &str, result: InputRequiredResult) -> anyhow::Result<String> {
     let input_requests = result.input_requests.unwrap_or_default();
-    let request_state = result.request_state.map(RequestState);
+    issue_with(kind, server, input_requests, result.request_state.map(RequestState))
+}
+
+/// Keep the input requests of a running task under a new handle; a task has
+/// no `requestState`.
+pub(super) fn issue_requests(kind: PendingKind, server: &str, input_requests: InputRequests) -> anyhow::Result<String> {
+    issue_with(kind, server, input_requests, None)
+}
+
+fn issue_with(
+    kind: PendingKind,
+    server: &str,
+    input_requests: InputRequests,
+    request_state: Option<RequestState>,
+) -> anyhow::Result<String> {
     if input_requests.is_empty() && request_state.is_none() {
         bail!("MCP server '{server}' asked for client input without any request or request state");
     }
@@ -191,7 +212,7 @@ impl McpTool {
                 return Err(error);
             }
         };
-        if matches!(pending.kind, PendingKind::Call { .. })
+        if matches!(pending.kind, PendingKind::Call { .. } | PendingKind::Task { .. })
             && !crate::tools::effective_autonomy::call_policy(&self.security).can_act()
         {
             restore(handle, pending);
@@ -237,20 +258,50 @@ impl McpTool {
                 if let Some(request_state) = request_state {
                     params = params.with_request_state(request_state);
                 }
-                match send(
+                let sent = send(
                     &attached,
                     server,
                     request_timeout,
                     attached.peer().call_tool_once(params),
                 )
-                .await
-                {
-                    Ok(response) => Outcome::Answered(settle_call(
-                        render_call_response(server, response),
-                        server,
-                        tool.clone(),
-                        arguments.clone(),
-                    )),
+                .await;
+                match sent {
+                    Ok(response) => {
+                        // A retry the server answers with a task is waited for
+                        // inline, without the lifecycle guard.
+                        drop(attached);
+                        let rendered = self
+                            .settle_task(render_call_response(server, response), server, false)
+                            .await;
+                        Outcome::Answered(settle_call(rendered, server, tool.clone(), arguments.clone()))
+                    }
+                    Err(outcome) => outcome,
+                }
+            }
+            PendingKind::Task { task_id, background } => {
+                let request_timeout = {
+                    let state = self.state.read();
+                    match Self::resolve_server(&state.effective_config, server) {
+                        Ok(config) => Duration::from_millis(config.bounded_request_timeout_ms()),
+                        Err(error) => return Outcome::Unanswered(error),
+                    }
+                };
+                let keys = input_responses.keys().cloned().collect::<Vec<_>>();
+                let sent = send(
+                    &attached,
+                    server,
+                    Some(request_timeout),
+                    attached
+                        .peer()
+                        .update_task(UpdateTaskParams::new(task_id.as_str(), input_responses)),
+                )
+                .await;
+                drop(attached);
+                match sent {
+                    Ok(()) => {
+                        tasks::note_answered(server, task_id, keys);
+                        Outcome::Answered(self.resume_task(server, task_id, *background).await)
+                    }
                     Err(outcome) => outcome,
                 }
             }
