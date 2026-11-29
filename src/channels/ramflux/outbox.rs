@@ -11,14 +11,21 @@
 //! The sequence is the number of the `prx-N` id. Ids are reserved in blocks
 //! whose ceiling is stored, so a restarted process never hands out an id an
 //! earlier process used.
+//!
+//! A turn is open from its `turn.status started` until its terminal status is
+//! stored: one sealed `open_turn` row under the same erase origin as its
+//! frames, tagged with the id of the process that wrote it. After a hello the
+//! rows of earlier processes become a stored terminal status: `done` when the
+//! turn's final `reply.text` was stored, `failed` with `prx_restarted`
+//! otherwise. Rows of this process are never read as left over.
 
 use super::Inner;
 use super::crypto::{CryptoError, id_hash};
 use super::protocol::{self, TurnStatusParams};
-use crate::channels::rich::TurnState;
+use crate::channels::rich::{TurnError, TurnState};
 use crate::memory::erasure::ErasureOrigin;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Blob kind of one stored frame.
 const OUTBOX_KIND: &str = "outbox";
@@ -28,6 +35,14 @@ const SEQ_KEY: &str = "ceiling";
 /// Ids reserved by one ceiling write.
 pub(super) const RESERVE_BLOCK: u64 = 1024;
 const PAYLOAD_VERSION: u8 = 1;
+/// Blob kind of one open turn.
+const OPEN_KIND: &str = "open_turn";
+const RESTARTED_CODE: &str = "prx_restarted";
+const RESTARTED_MESSAGE: &str = "PRX restarted before this turn finished";
+
+/// Id of this process, held in memory only: an `open_turn` row with another
+/// id was left by an earlier process.
+static PROCESS_ID: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| uuid::Uuid::new_v4().to_string());
 
 /// Where a stored frame lives: the hashed account and conversation and its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +77,8 @@ pub(super) trait FrameLog: Send + Sync {
     fn forget(&self, key: &RowKey);
     /// Store `ceiling` as the account's reserved id ceiling.
     fn reserve(&self, ceiling: u64) -> bool;
+    /// Store the open-turn row of `internal_turn`, whose `started` frame is `body`.
+    fn open_turn(&self, internal_turn: &str, conversation_id: &str, body: &[u8]);
 }
 
 /// A stored frame read back after a restart or reconnect.
@@ -87,8 +104,33 @@ struct StoredFrame {
     body: String,
 }
 
+/// Sealed content of one open turn.
+#[derive(Serialize, Deserialize)]
+struct OpenTurn {
+    v: u8,
+    process: String,
+    turn: String,
+    /// Source message id of the turn; empty when it has none.
+    source: String,
+    conversation_id: String,
+    wire_turn: String,
+    /// The turn's final `reply.text` was stored.
+    final_reply: bool,
+}
+
 fn row_key(seq: u64) -> String {
     id_hash(&format!("outbox:{seq}"))
+}
+
+fn open_key(internal_turn: &str) -> String {
+    id_hash(&format!("open_turn:{internal_turn}"))
+}
+
+fn wire_turn_of(body: &[u8]) -> String {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| value["params"]["turn_id"].as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 /// Erase owner of the account-level id ceiling: the conversation owner of an
@@ -173,23 +215,40 @@ impl Inner {
     /// then everything queued in memory, all in sequence order. A turn whose
     /// final `reply.text` is stored without a terminal status (prx stopped
     /// between the two) then gets `turn.status done`. The caller spawns the
-    /// `bridge_lost` statuses after this returns.
+    /// `bridge_lost` statuses after this returns. Turns an earlier process
+    /// left open get their terminal status between the two.
     pub(super) async fn flush_durable_replay(&self) {
         let account = self.account_id.lock().clone();
         let mut orphans = Vec::new();
-        if let Some(account) = account {
-            match self.load_outbox(&account) {
+        let mut left_open = Vec::new();
+        if let Some(account) = account.as_deref() {
+            match self.load_outbox(account) {
                 Ok((loaded, floor)) => {
                     let (frames, stored): (Vec<_>, Vec<_>) = loaded.into_iter().unzip();
                     let adopted = self.rpc.adopt(frames, floor);
                     orphans = finals_without_terminal(&stored, &adopted);
+                    let terminal_turns: HashSet<&str> = stored
+                        .iter()
+                        .filter(|frame| frame.terminal)
+                        .map(|frame| frame.turn.as_str())
+                        .collect();
+                    match self.left_open_turns(account, &terminal_turns) {
+                        Ok(rows) => left_open = rows,
+                        Err(error) => tracing::warn!(%error, "ramflux open turns were not read"),
+                    }
                 }
                 Err(error) => tracing::warn!(%error, "ramflux stored replay was not read"),
             }
         }
         self.rpc.retry_unsealed();
         self.rpc.flush_replay().await;
-        for orphan in orphans {
+        // Before the orphans' `done`, so its record files them under their source.
+        for row in &left_open {
+            if !row.source.is_empty() {
+                self.note_turn_source(&row.turn, &row.source);
+            }
+        }
+        for orphan in &orphans {
             let params = TurnStatusParams {
                 conversation_id: &orphan.conversation_id,
                 turn_id: &orphan.wire_turn,
@@ -207,6 +266,134 @@ impl Inner {
             {
                 tracing::debug!(%error, "ramflux restored terminal status was not sent");
             }
+        }
+        if let Some(account) = account.as_deref() {
+            self.end_left_open_turns(account, left_open, &orphans).await;
+        }
+    }
+
+    fn put_open_turn(&self, account_id: &str, origin: &ErasureOrigin, row: &OpenTurn) {
+        let key = open_key(&row.turn);
+        let stored = serde_json::to_vec(row)
+            .map_err(anyhow::Error::from)
+            .and_then(|payload| Ok(self.crypto.seal(account_id, &origin.conversation, &key, &payload)?))
+            .and_then(|blob| self.store.backend()?.put_blob(origin, OPEN_KIND, &key, &blob));
+        if let Err(error) = stored {
+            tracing::warn!(%error, "ramflux open turn row was not stored");
+        }
+    }
+
+    /// The final `reply.text` of an open turn is stored: a restart now ends
+    /// the turn with `done`. A turn without an open row gets none.
+    fn mark_open_final(&self, account_id: &str, origin: &ErasureOrigin, frame: &Frame<'_>, wire_turn: &str) {
+        let key = open_key(frame.internal_turn);
+        let exists = self
+            .store
+            .backend()
+            .and_then(|backend| backend.get_blob(&origin.account, &origin.conversation, OPEN_KIND, &key));
+        if !matches!(exists, Ok(Some(_))) {
+            return;
+        }
+        let row = OpenTurn {
+            v: PAYLOAD_VERSION,
+            process: PROCESS_ID.clone(),
+            turn: frame.internal_turn.to_owned(),
+            source: self
+                .turn_sources
+                .lock()
+                .get(frame.internal_turn)
+                .cloned()
+                .unwrap_or_default(),
+            conversation_id: frame.conversation_id.to_owned(),
+            wire_turn: wire_turn.to_owned(),
+            final_reply: true,
+        };
+        self.put_open_turn(account_id, origin, &row);
+    }
+
+    /// Open-turn rows left by earlier processes, oldest first. Rows of an
+    /// erased origin and rows that do not open are removed; a row whose turn
+    /// has a stored terminal frame (`terminal_turns`) is removed without a
+    /// status.
+    fn left_open_turns(&self, account_id: &str, terminal_turns: &HashSet<&str>) -> anyhow::Result<Vec<OpenTurn>> {
+        let backend = self.store.backend()?;
+        let account = id_hash(account_id);
+        let mut left = Vec::new();
+        for (conversation, key, blob) in backend.list_blobs_of_kind(&account, OPEN_KIND)? {
+            let row = match self.crypto.open(account_id, &conversation, &key, &blob) {
+                Ok(plaintext) => serde_json::from_slice::<OpenTurn>(&plaintext).ok(),
+                Err(CryptoError::AadMismatch | CryptoError::Truncated) => None,
+                Err(error) => return Err(error.into()),
+            };
+            let Some(row) = row.filter(|row| row.v == PAYLOAD_VERSION) else {
+                tracing::warn!("ramflux open turn row is not readable; removed");
+                backend.remove_blob(&account, &conversation, OPEN_KIND, &key)?;
+                continue;
+            };
+            if row.process == *PROCESS_ID {
+                continue;
+            }
+            let origin = if row.source.is_empty() {
+                ErasureOrigin::new(account_id, &row.conversation_id, "").conversation_owner()
+            } else {
+                ErasureOrigin::new(account_id, &row.conversation_id, &row.source)
+            };
+            // Erase wins: nothing is reported for an erased source.
+            if backend.is_deleted(&origin)? || terminal_turns.contains(row.turn.as_str()) {
+                backend.remove_blob(&account, &conversation, OPEN_KIND, &key)?;
+                continue;
+            }
+            left.push(row);
+        }
+        Ok(left)
+    }
+
+    /// Report each turn an earlier process left open. The status is stored
+    /// like any terminal status, which also removes the row; the row is then
+    /// removed in any case, so a later hello or restart never reports the
+    /// turn again.
+    async fn end_left_open_turns(&self, account_id: &str, rows: Vec<OpenTurn>, orphans: &[Orphan]) {
+        for row in rows {
+            // An orphan got its `done` from the outbox above.
+            if !orphans.iter().any(|orphan| orphan.turn == row.turn) {
+                self.post_left_open_status(&row).await;
+            }
+            let removed = self.store.backend().and_then(|backend| {
+                backend.remove_blob(
+                    &id_hash(account_id),
+                    &id_hash(&row.conversation_id),
+                    OPEN_KIND,
+                    &open_key(&row.turn),
+                )
+            });
+            if let Err(error) = removed {
+                tracing::warn!(%error, "ramflux open turn row was not removed");
+            }
+        }
+    }
+
+    /// `done` when the turn's final reply was stored, `prx_restarted` otherwise.
+    async fn post_left_open_status(&self, row: &OpenTurn) {
+        let error = TurnError {
+            code: RESTARTED_CODE.to_owned(),
+            message: RESTARTED_MESSAGE.to_owned(),
+        };
+        let params = TurnStatusParams {
+            conversation_id: &row.conversation_id,
+            turn_id: &row.wire_turn,
+            state: if row.final_reply {
+                TurnState::Done
+            } else {
+                TurnState::Failed
+            },
+            error: (!row.final_reply).then_some(&error),
+            approval_id: None,
+        };
+        let Ok(params) = serde_json::to_value(&params) else {
+            return;
+        };
+        if let Err(error) = self.rpc.post_as(protocol::METHOD_TURN_STATUS, &params, &row.turn).await {
+            tracing::debug!(%error, "ramflux restarted turn status was not sent");
         }
     }
 }
@@ -256,10 +443,7 @@ impl FrameLog for Inner {
         };
         let origin = self.frame_origin(&account, frame.conversation_id, frame.internal_turn);
         let key = row_key(frame.seq);
-        let wire_turn = serde_json::from_slice::<serde_json::Value>(frame.body)
-            .ok()
-            .and_then(|value| value["params"]["turn_id"].as_str().map(str::to_owned))
-            .unwrap_or_default();
+        let wire_turn = wire_turn_of(frame.body);
         let Ok(body) = std::str::from_utf8(frame.body) else {
             return Recorded::Failed;
         };
@@ -285,7 +469,21 @@ impl FrameLog for Inner {
         if backend.put_blob(&origin, OUTBOX_KIND, &key, &blob).is_err() {
             return Recorded::Failed;
         }
+        if frame.final_reply {
+            self.mark_open_final(&account, &origin, frame, &stored.wire_turn);
+        }
         if frame.terminal {
+            // The terminal status is stored: the turn is no longer open. A
+            // crash before this removal leaves a row whose turn has a stored
+            // terminal frame; the next hello removes it without a status.
+            if let Err(error) = backend.remove_blob(
+                &origin.account,
+                &origin.conversation,
+                OPEN_KIND,
+                &open_key(frame.internal_turn),
+            ) {
+                tracing::warn!(%error, "ramflux open turn row was not removed");
+            }
             self.turn_sources.lock().remove(frame.internal_turn);
         }
         Recorded::Stored(RowKey {
@@ -304,6 +502,23 @@ impl FrameLog for Inner {
         if let Err(error) = removed {
             tracing::warn!(%error, "ramflux acknowledged frame was not removed from the outbox");
         }
+    }
+
+    fn open_turn(&self, internal_turn: &str, conversation_id: &str, body: &[u8]) {
+        let Some(account) = self.account_id.lock().clone() else {
+            return;
+        };
+        let origin = self.frame_origin(&account, conversation_id, internal_turn);
+        let row = OpenTurn {
+            v: PAYLOAD_VERSION,
+            process: PROCESS_ID.clone(),
+            turn: internal_turn.to_owned(),
+            source: self.turn_sources.lock().get(internal_turn).cloned().unwrap_or_default(),
+            conversation_id: conversation_id.to_owned(),
+            wire_turn: wire_turn_of(body),
+            final_reply: false,
+        };
+        self.put_open_turn(&account, &origin, &row);
     }
 
     fn reserve(&self, ceiling: u64) -> bool {

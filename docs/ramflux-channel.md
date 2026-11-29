@@ -84,7 +84,16 @@ since, then the `bridge_lost` statuses. prx ids keep growing across restarts:
 an id is never reused. A turn whose final `reply.text` is stored without a
 terminal status (prx stopped between the two) gets `turn.status done` after
 its replayed frames. A turn that was still running when prx stopped is not run
-again and gets no status. A frame of an erased message, conversation or
+again; after the next `bridge.hello`, following the replayed frames, it gets
+`turn.status` `failed` with
+`error: {code: "prx_restarted", message: "PRX restarted before this turn finished"}`
+(or `done`, when its final `reply.text` had been stored). For
+this prx keeps one sealed open-turn row per turn from `started` until its
+terminal status is stored, under the erase index of the turn's source message,
+tagged with an id of the process that is held only in memory; only rows of an
+earlier process are reported. That status is stored and replayed like any
+terminal status, and each turn gets one terminal status. Nothing is reported
+for a turn whose message, conversation or account was erased. A frame of an erased message, conversation or
 account is deleted with it and never sent again. A frame produced while the
 account key is locked (`agent_offline`) stays in memory and is stored when the
 key is available again. If storing fails, the frame is still sent and kept in
@@ -280,8 +289,14 @@ and may only use `http` and `https` URLs. When the operator sets
 surface is not sent; prx emits `turn.status` `failed` with code
 `surface_rejected`.
 
-prx waits for the host's answer to every request it sends (`reply.*`,
-`turn.status`, `tool.event`, `approval.request`, `attachment.fetch`) without a
+prx writes progress frames (`reply.typing`, a non-terminal `turn.status` such
+as `started`, `thinking`, `tool_running` or `awaiting_approval`, and
+`tool.event`) in order and does not wait for their answers: the turn goes on at
+once, an answer is consumed when it comes (an error answer is logged at debug
+level, without content), and an answer to an id prx no longer waits for is
+ignored. Without a connection they are dropped. prx waits for the host's answer
+to every other request it sends (`reply.*` other than `reply.typing`, a
+terminal `turn.status`, `approval.request`, `attachment.fetch`) without a
 deadline. The wait ends on the answer, on a disconnect, or when the frame's
 turn is cancelled (`turn.cancel`, `inbound.control`, a newer interrupting
 message, or the operator's wall clock): a cancelled turn's frames are still

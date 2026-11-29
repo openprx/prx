@@ -8,7 +8,9 @@
 //!
 //! An outgoing request has no deadline. Its wait ends on the answer, on a
 //! disconnect ([`RpcHub::clear_writer`]), on a fence of its turn, or when the
-//! turn named by its `turn_id` is cancelled.
+//! turn named by its `turn_id` is cancelled. Progress frames (`reply.typing`,
+//! a non-terminal `turn.status`, `tool.event`) are written in order and not
+//! waited for: no waiter is kept for them, and a late answer is ignored.
 
 use super::outbox::{Frame, FrameLog, LoadedFrame, RESERVE_BLOCK, Recorded, RowKey};
 use super::protocol::{
@@ -315,6 +317,16 @@ impl RpcHub {
                 self.hub.detach_waiter(&self.key);
             }
         }
+        if is_progress(method, params) {
+            // Enqueued on the writer before this returns, so wire order holds;
+            // only the wait for the answer is left out.
+            let (key, mut answer) = self.send_request(method, params).await?;
+            self.detach_waiter(&key);
+            if let Ok(Err(RpcFailure::Remote { code, .. })) = answer.try_recv() {
+                tracing::debug!(code, "ramflux progress frame answered with an error");
+            }
+            return Ok(Value::Null);
+        }
         let cancelled = params
             .get("turn_id")
             .and_then(Value::as_str)
@@ -396,6 +408,13 @@ impl RpcHub {
                 push_replay(&mut self.replay.lock(), key.clone());
             }
         }
+        if method == protocol::METHOD_TURN_STATUS && params.get("state").and_then(Value::as_str) == Some("started") {
+            // The turn is open from here until its terminal status is stored.
+            if let Some(log) = self.log() {
+                let conversation_id = params.get("conversation_id").and_then(Value::as_str).unwrap_or("");
+                log.open_turn(turn_id, conversation_id, &body);
+            }
+        }
         if replayable {
             // Write before send: the row is committed before the writer sees
             // the frame. No lock is held across this synchronous write.
@@ -460,6 +479,10 @@ impl RpcHub {
         let entry = self.pending.lock().remove(&key);
         self.replay.lock().retain(|queued| queued != &key);
         let Some(entry) = entry else {
+            // A progress frame (no waiter kept) or an abandoned request.
+            if let Err(error) = &body {
+                tracing::debug!(code = error.code, "ramflux answer to a request no longer waited for");
+            }
             return;
         };
         // The host answered: the stored row goes, also for a frame replayed
@@ -642,6 +665,16 @@ fn replays(method: &str, params: &Value) -> bool {
         return matches!(params.get("state").and_then(Value::as_str), Some("done" | "failed"));
     }
     is_reply_method(method) && method != protocol::METHOD_REPLY_TYPING
+}
+
+/// Frames that report a moment of a running turn and are not waited for:
+/// `reply.typing`, a non-terminal `turn.status` and `tool.event`.
+fn is_progress(method: &str, params: &Value) -> bool {
+    match method {
+        protocol::METHOD_TURN_STATUS => !replays(method, params),
+        protocol::METHOD_REPLY_TYPING | protocol::METHOD_TOOL_EVENT => true,
+        _ => false,
+    }
 }
 
 fn push_replay(replay: &mut VecDeque<String>, id: String) {
