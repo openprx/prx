@@ -46,7 +46,8 @@ pub(super) async fn enrich_inbound(
                     object_len = attachment.object_id.len(),
                     "ramflux attachment was not fetched"
                 );
-                parts.push(format!("[attachment {} was not fetched]", attachment.object_id));
+                let object_id = crate::multimodal::make_media_markers_inert(&attachment.object_id);
+                parts.push(format!("[attachment {object_id} was not fetched]"));
             }
         }
     }
@@ -65,19 +66,33 @@ fn turn_token(inner: &Inner) -> Option<tokio_util::sync::CancellationToken> {
         .map(|slot| slot.token.clone())
 }
 
+/// Render one fetched attachment for the turn. Its name, id and text are host
+/// data, so any media marker in them is made inert; only the `[IMAGE:data:…]`
+/// part built here from the fetched bytes stays live.
 fn render_attachment(attachment: &crate::channels::rich::AttachmentRef, bytes: &[u8]) -> String {
-    let name = attachment.name.as_deref().unwrap_or(attachment.object_id.as_str());
+    let name = crate::multimodal::make_media_markers_inert(
+        attachment.name.as_deref().unwrap_or(attachment.object_id.as_str()),
+    );
     let mime = attachment.mime.as_str();
-    if mime.starts_with("image/") {
+    // The mime is written into the marker, so only a plain media type may
+    // open one: a `]` or `[` in it could close the marker and open another.
+    if mime.starts_with("image/") && is_plain_media_type(mime) {
         let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
         return format!("[IMAGE:data:{mime};base64,{encoded}]");
     }
     if is_text_mime(mime) {
         let text = String::from_utf8_lossy(bytes);
+        let text = crate::multimodal::make_media_markers_inert(&text);
         return format!("[attachment {name}]\n{text}");
     }
     let digest = sha256_hex(bytes);
+    let mime = crate::multimodal::make_media_markers_inert(mime);
     format!("[attachment {name} type={mime} size={} sha256={digest}]", bytes.len())
+}
+
+fn is_plain_media_type(mime: &str) -> bool {
+    mime.bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'+' | b'-'))
 }
 
 fn is_text_mime(mime: &str) -> bool {
