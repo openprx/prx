@@ -736,6 +736,10 @@ pub enum XinGoalCommands {
 }
 
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "clap subcommand: `Add` carries the flattened CLI arguments and the enum is parsed once per run"
+)]
 pub enum XinStepCommands {
     /// List the steps of a goal: position, key, status, dependencies, attempts.
     List {

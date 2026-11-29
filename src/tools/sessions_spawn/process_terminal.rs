@@ -135,7 +135,7 @@ pub(super) enum RecoveredProcessOutcome {
 
 impl RecoveredProcessRun {
     /// Recovery found neither a signed journal nor a sealed result row.
-    fn is_unconfirmed(&self) -> bool {
+    const fn is_unconfirmed(&self) -> bool {
         matches!(
             self.outcome,
             RecoveredProcessOutcome::OrdinaryUnconfirmed(_) | RecoveredProcessOutcome::OperatorUnconfirmed(_)

@@ -62,12 +62,14 @@ impl EncryptedScope {
             [] => Vec::new(),
             [stored] => self
                 .open_profile_field(profile_id, ProfileField::Tags, stored)
-                .and_then(|json| match serde_json::from_str::<Vec<String>>(&json) {
-                    Ok(tags) => Some(tags),
-                    Err(_) => {
-                        tracing::warn!(field = "tags", "a sealed chat profile field is not a tag list");
-                        None
-                    }
+                .and_then(|json| {
+                    serde_json::from_str::<Vec<String>>(&json).map_or_else(
+                        |_| {
+                            tracing::warn!(field = "tags", "a sealed chat profile field is not a tag list");
+                            None
+                        },
+                        Some,
+                    )
                 })
                 .unwrap_or_default(),
             _ => {

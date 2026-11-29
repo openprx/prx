@@ -186,13 +186,15 @@ pub(crate) fn retry_notice(
     wait_ms: Option<u64>,
 ) -> String {
     let label = class.label();
-    match wait_ms {
-        Some(wait_ms) => format!(
-            "Provider retry {attempt} ({label}); retrying in {}.",
-            format_wait(wait_ms)
-        ),
-        None => format!("Provider retry {attempt} ({label}); retrying."),
-    }
+    wait_ms.map_or_else(
+        || format!("Provider retry {attempt} ({label}); retrying."),
+        |wait_ms| {
+            format!(
+                "Provider retry {attempt} ({label}); retrying in {}.",
+                format_wait(wait_ms)
+            )
+        },
+    )
 }
 
 /// A wait in seconds, with one decimal below ten seconds (`0.5 s`, `6 s`).

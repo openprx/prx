@@ -144,14 +144,13 @@ impl WorkerMailboxFactory for WorkerMailboxes {
                                 // Every ack is processed: the adopted row waits in the
                                 // store until the session's receiver wakes it.
                                 let delivery = pending.lock().remove(&message_id);
-                                match delivery {
-                                    Some(delivery) => runtime.store.adopt_if_open(&delivery).map(|receipt| {
+                                delivery.map_or(Ok(()), |delivery| {
+                                    runtime.store.adopt_if_open(&delivery).map(|receipt| {
                                         if let Some(receipt) = receipt {
                                             runtime.adopted(&delivery.message().to, receipt.row_id);
                                         }
-                                    }).map_err(Into::into),
-                                    None => Ok(()),
-                                }
+                                    }).map_err(Into::into)
+                                })
                             }
                             Some(WorkerOutputFrame::Ack { .. }) => Ok(()),
                             None => break,

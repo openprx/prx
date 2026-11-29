@@ -33,7 +33,7 @@ pub(super) const fn default_heartbeat_interval_minutes() -> u32 {
     30
 }
 
-pub(super) fn default_heartbeat_active_hours() -> Vec<u8> {
+pub(super) const fn default_heartbeat_active_hours() -> Vec<u8> {
     Vec::new()
 }
 

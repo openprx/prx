@@ -109,10 +109,8 @@ pub(super) fn steps_table(steps: &[XinStep]) -> String {
                 step.key.clone(),
                 status,
                 if depends.is_empty() { "-".to_string() } else { depends },
-                match step.max_attempts {
-                    Some(max) => format!("{}/{max}", step.attempts),
-                    None => step.attempts.to_string(),
-                },
+                step.max_attempts
+                    .map_or_else(|| step.attempts.to_string(), |max| format!("{}/{max}", step.attempts)),
                 step.not_before.map_or_else(|| "-".to_string(), |at| at.to_rfc3339()),
                 step.id.clone(),
                 step.name.clone(),
