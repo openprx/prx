@@ -1,29 +1,29 @@
 //! Retry waits and the notices that show them, for the four buffered
 //! failover loops of the reliable provider and its streaming driver.
+//!
+//! Every wait here is a plain sleep with no lock held. A buffered wait ends
+//! when the caller drops the request future (the turn engine selects the
+//! provider call against the turn's cancel token); a streaming wait is
+//! raced against the closing of the stream's receiver by the driver.
 
-use super::super::rate_limit::{self, MAX_HONORED_RETRY_AFTER_MS};
-use super::super::retry_notice::{ProviderRetryClass, ProviderRetryNotice};
+use super::super::rate_limit::{self, RateLimitGate};
+use super::super::retry_notice::{ProviderRetryClass, ProviderRetryNotice, ProviderWaitClass, candidate_label};
 use super::ReliableProvider;
-use super::retry_policy::{RetryKind, rate_limit_wait_ms, retry_budget};
-use super::wait::{RetryWait, overload_wait_ms, parse_retry_after_ms, plan_retry_wait};
+use super::retry_policy::{CandidateId, ChainPasses, RetryCounts, RetryKind, Standing};
+use super::wait::{plan_retry_wait, wait_class_wait_ms};
 use crate::security::redaction::redact_provider_text;
 use std::time::Duration;
 
-/// The operator notice for overload retry `retry` (1-based) out of `total`.
-fn notice_overload_retry(retry: u32, total: u32) -> String {
-    format!("Provider overloaded; retrying ({retry}/{total}).")
-}
+/// A shared cool-down shorter than this defers the request without a notice:
+/// the release spread after a request's own wait is that short.
+const SHOWN_GATE_WAIT: Duration = Duration::from_secs(1);
 
-/// Show retry `retry` of the same candidate after a `class` failure, waiting
-/// `wait_ms`. Outside the TUI an overload or rate-limit retry
-/// (`overload_total` set) prints its overload line and a timeout retry a
-/// timeout line; other retries print nothing there.
-pub(super) fn notice_retry(retry: u32, class: ProviderRetryClass, wait_ms: u64, overload_total: Option<u32>) {
-    let fallback_text = overload_total
-        .map(|total| notice_overload_retry(retry, total))
-        .or_else(|| {
-            (class == ProviderRetryClass::Timeout).then(|| format!("Provider timed out; retrying (attempt {retry})."))
-        });
+/// Show retry `retry` of the same candidate after an ordinary `class`
+/// failure, waiting `wait_ms`. Outside the TUI a timeout retry prints a
+/// timeout line; other ordinary retries print nothing there.
+pub(super) fn notice_retry(retry: u32, class: ProviderRetryClass, wait_ms: u64) {
+    let fallback_text =
+        (class == ProviderRetryClass::Timeout).then(|| format!("Provider timed out; retrying (attempt {retry})."));
     crate::runtime::operator_notice::emit_provider_retry(
         ProviderRetryNotice::Retry {
             attempt: retry,
@@ -39,134 +39,213 @@ pub(super) fn notice_retry(retry: u32, class: ProviderRetryClass, wait_ms: u64, 
 pub(super) fn notice_fallback(provider_name: &str, model: &str) {
     crate::runtime::operator_notice::emit_provider_retry(
         ProviderRetryNotice::Fallback {
-            next: super::super::retry_notice::candidate_label(provider_name, model),
+            next: candidate_label(provider_name, model),
         },
         None,
     );
 }
 
-/// The class a retry of `kind` after `err` is shown with.
-fn retry_class(kind: RetryKind, err: &anyhow::Error) -> ProviderRetryClass {
+/// The wait class a failure of `kind` is shown with.
+pub(super) const fn wait_class_of(kind: RetryKind) -> ProviderWaitClass {
     match kind {
-        RetryKind::RateLimited => ProviderRetryClass::RateLimit,
-        RetryKind::Overload => ProviderRetryClass::ServerError,
-        RetryKind::Ordinary => ProviderRetryClass::of_error(err),
+        RetryKind::Overload => ProviderWaitClass::Overload,
+        RetryKind::RateLimited | RetryKind::Ordinary => ProviderWaitClass::RateLimit,
+    }
+}
+
+/// Show a wait of `wait_ms` for `class` before retry `retry` (0: before a
+/// deferred first attempt) of `candidate` (a [`candidate_label`]).
+fn show_wait(class: ProviderWaitClass, retry: u32, wait_ms: u64, candidate: &str) {
+    tracing::warn!(
+        class = class.as_str(),
+        retry,
+        wait_ms,
+        "Waiting for the provider before the next request"
+    );
+    let text = format!(
+        "{candidate}: {}; next request in {} s (retry {retry}).",
+        class.label(),
+        wait_ms.div_ceil(1000)
+    );
+    crate::runtime::operator_notice::emit_provider_retry(
+        ProviderRetryNotice::Retry {
+            attempt: retry,
+            class: class.retry_class(),
+            wait_ms,
+        },
+        Some(&text),
+    );
+}
+
+/// Show and sleep out a wait of `wait_ms` for `class` before retry `retry`
+/// of `candidate`. It ends early only when the caller drops it.
+pub(super) async fn wait_out(class: ProviderWaitClass, retry: u32, wait_ms: u64, candidate: &str) {
+    show_wait(class, retry, wait_ms, candidate);
+    tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+}
+
+/// Park until the shared cool-down kept under `gate_key` for `provider_name`
+/// with `model` has elapsed, showing a cool-down of a second or more. The
+/// wait is as long as the upstream asked for; it ends early only when the
+/// caller drops it.
+pub(super) async fn wait_out_gate(gate: &RateLimitGate, gate_key: &str, provider_name: &str, model: &str) {
+    if let Some(remaining) = gate.cooldown_remaining(gate_key)
+        && remaining >= SHOWN_GATE_WAIT
+    {
+        show_wait(
+            ProviderWaitClass::SharedCooldown,
+            0,
+            u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
+            &candidate_label(provider_name, model),
+        );
+    }
+    if let Some(deferred_ms) = gate.wait_until_clear(gate_key, provider_name).await {
+        tracing::warn!(
+            provider = %redact_provider_text(provider_name),
+            model,
+            deferred_ms,
+            "Deferred behind the shared provider rate-limit cool-down"
+        );
+    }
+}
+
+/// The candidate a buffered loop is working on.
+pub(super) struct WaitTarget<'a> {
+    pub(super) provider_name: &'a str,
+    /// The member's rate-limit gate key ([`member_key`](super::member_key)).
+    pub(super) gate_key: &'a str,
+    pub(super) model: &'a str,
+    pub(super) candidate: CandidateId,
+}
+
+impl WaitTarget<'_> {
+    fn label(&self) -> String {
+        candidate_label(self.provider_name, self.model)
     }
 }
 
 impl ReliableProvider {
     /// Emit rate-limit telemetry, publish the cool-down to the shared gate and
-    /// sleep before the next attempt on the same candidate.
-    ///
-    /// Returns `false` when the upstream asked for longer than
-    /// [`MAX_HONORED_RETRY_AFTER_MS`], meaning this candidate must be abandoned
-    /// rather than retried after a truncated (and therefore useless) wait.
-    pub(super) async fn wait_before_retry(&self, ctx: &RetryContext<'_>, backoff_ms: u64, err: &anyhow::Error) -> bool {
-        let hint_ms = parse_retry_after_ms(err);
+    /// sleep before the next attempt on the same candidate. A wait class
+    /// waits the upstream's `Retry-After` uncut, else the wait schedule.
+    pub(super) async fn wait_before_retry(&self, ctx: &RetryContext<'_>, backoff_ms: u64, err: &anyhow::Error) {
+        let target = ctx.target;
         if ctx.rate_limited {
-            rate_limit::record_rate_limited(ctx.provider_name, ctx.model, false, hint_ms.is_some());
+            rate_limit::record_rate_limited(target.provider_name, target.model, false, ctx.hint_ms.is_some());
         }
-        if ctx.kind == RetryKind::Overload {
-            let wait = overload_wait_ms(ctx.attempt, hint_ms);
+        if ctx.kind.is_wait_class() {
+            let wait = wait_class_wait_ms(ctx.attempt, backoff_ms, ctx.hint_ms);
             tracing::warn!(
-                provider = %redact_provider_text(ctx.provider_name),
-                model = ctx.model,
+                provider = %redact_provider_text(target.provider_name),
+                model = target.model,
                 attempt = ctx.attempt,
                 wait_ms = wait,
-                retry_after_ms = hint_ms,
+                retry_after_ms = ctx.hint_ms,
                 reason = ctx.failure_reason,
-                "Provider overloaded, retrying"
+                "Provider rate limited or overloaded; waiting before the retry"
             );
-            notice_retry(
-                ctx.attempt,
-                ProviderRetryClass::ServerError,
-                wait,
-                Some(retry_budget(self.max_retries, RetryKind::Overload, ctx.is_last)),
-            );
-            self.rate_limit_gate.note_rate_limited(ctx.gate_key, wait);
-            tokio::time::sleep(Duration::from_millis(wait)).await;
+            self.rate_limit_gate.note_rate_limited(target.gate_key, wait);
+            wait_out(wait_class_of(ctx.kind), ctx.attempt, wait, &target.label()).await;
+            return;
+        }
+        let wait = plan_retry_wait(backoff_ms, err);
+        tracing::warn!(
+            provider = %redact_provider_text(target.provider_name),
+            model = target.model,
+            attempt = ctx.attempt,
+            backoff_ms = wait,
+            retry_after_ms = ctx.hint_ms,
+            reason = ctx.failure_reason,
+            error = ctx.error_detail,
+            "Provider call failed, retrying"
+        );
+        notice_retry(ctx.attempt, ProviderRetryClass::of_error(err), wait);
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+    }
+
+    /// A wait-class failure that is not retried in place: publish its
+    /// cool-down to the shared gate and keep the candidate for a later pass
+    /// (unless retries are off).
+    pub(super) fn leave_for_pass(&self, passes: &mut ChainPasses, ctx: &RetryContext<'_>, backoff_ms: u64) {
+        let target = ctx.target;
+        if ctx.rate_limited {
+            rate_limit::record_rate_limited(target.provider_name, target.model, false, ctx.hint_ms.is_some());
+        }
+        let wait = wait_class_wait_ms(passes.pass_retry(), backoff_ms, ctx.hint_ms);
+        self.rate_limit_gate.note_rate_limited(target.gate_key, wait);
+        if self.max_retries > 0 {
+            passes.wait_for_pass(target.candidate, wait, wait_class_of(ctx.kind));
+        }
+    }
+
+    /// The candidate's circuit is open for `retry_in_ms`. The only candidate
+    /// left waits for the probe and returns `true` (try again); with
+    /// alternatives the candidate waits for a later pass and the chain moves
+    /// on (`false`), as it does with retries off.
+    pub(super) async fn wait_out_circuit(
+        &self,
+        passes: &mut ChainPasses,
+        target: &WaitTarget<'_>,
+        standing: Standing,
+        retries: &mut RetryCounts,
+        retry_in_ms: u64,
+    ) -> bool {
+        if self.max_retries == 0 {
+            return false;
+        }
+        let (retry, wait) = retries.record_circuit_wait(retry_in_ms);
+        if standing == Standing::Sole {
+            wait_out(ProviderWaitClass::CircuitOpen, retry, wait, &target.label()).await;
             return true;
         }
-        // A 429 without `Retry-After` follows the rate-limit schedule; with a
-        // hint the hint decides, up to the honored ceiling.
-        let plan = match (ctx.kind, hint_ms) {
-            (RetryKind::RateLimited, None) if ctx.is_last => RetryWait::Sleep(rate_limit_wait_ms(ctx.attempt)),
-            (RetryKind::RateLimited, None) => RetryWait::Sleep(overload_wait_ms(ctx.attempt, None)),
-            _ => plan_retry_wait(backoff_ms, err),
+        passes.wait_for_pass(target.candidate, wait, ProviderWaitClass::CircuitOpen);
+        false
+    }
+
+    /// Wait for the next pass over the chain of `models`, or return `false`
+    /// when no candidate waits and the chain has failed.
+    pub(super) async fn wait_for_next_pass(&self, passes: &mut ChainPasses, models: &[&str]) -> bool {
+        let Some(wait) = passes.next_pass_wait() else {
+            return false;
         };
-        match plan {
-            RetryWait::HintExceedsCap(requested_ms) => {
-                tracing::warn!(
-                    provider = %redact_provider_text(ctx.provider_name),
-                    model = ctx.model,
-                    requested_retry_after_ms = requested_ms,
-                    max_honored_ms = MAX_HONORED_RETRY_AFTER_MS,
-                    reason = ctx.failure_reason,
-                    "Upstream Retry-After exceeds the honored ceiling; abandoning this candidate instead of waiting a truncated interval"
-                );
-                // Still publish the real cool-down: other in-flight requests
-                // must not keep hammering a provider that just asked for a very
-                // long pause, even though this request gives up on it.
-                self.rate_limit_gate.note_rate_limited(ctx.gate_key, requested_ms);
-                false
-            }
-            RetryWait::Sleep(wait) => {
-                tracing::warn!(
-                    provider = %redact_provider_text(ctx.provider_name),
-                    model = ctx.model,
-                    attempt = ctx.attempt,
-                    backoff_ms = wait,
-                    retry_after_ms = hint_ms,
-                    reason = ctx.failure_reason,
-                    error = ctx.error_detail,
-                    "Provider call failed, retrying"
-                );
-                notice_retry(
-                    ctx.attempt,
-                    retry_class(ctx.kind, err),
-                    wait,
-                    (ctx.kind == RetryKind::RateLimited)
-                        .then(|| retry_budget(self.max_retries, RetryKind::RateLimited, ctx.is_last)),
-                );
-                if ctx.rate_limited {
-                    self.rate_limit_gate.note_rate_limited(ctx.gate_key, wait);
-                }
-                tokio::time::sleep(Duration::from_millis(wait)).await;
-                true
-            }
-        }
+        let (class, label) = passes
+            .next_pass_first()
+            .and_then(|((model_index, provider_index), class)| {
+                let member = self.providers.get(provider_index)?;
+                Some((class, candidate_label(&member.name, models.get(model_index)?)))
+            })
+            .unwrap_or((ProviderWaitClass::RateLimit, String::new()));
+        wait_out(
+            class,
+            passes.pass_retry(),
+            u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+            &label,
+        )
+        .await;
+        passes.start_next_pass();
+        true
     }
 
     /// Park until the shared cool-down of the member keyed `gate_key` (named
     /// `provider_name` in logs) has elapsed.
     pub(super) async fn await_rate_limit_gate(&self, provider_name: &str, gate_key: &str, model: &str) {
-        if let Some(deferred_ms) = self.rate_limit_gate.wait_until_clear(gate_key, provider_name).await {
-            tracing::warn!(
-                provider = %redact_provider_text(provider_name),
-                model,
-                deferred_ms,
-                "Deferred behind the shared provider rate-limit cool-down"
-            );
-        }
+        wait_out_gate(&self.rate_limit_gate, gate_key, provider_name, model).await;
     }
 }
 
 /// Shared inputs for one retry decision, kept in a struct so the four
 /// non-streaming failover loops call an identical code path.
 pub(super) struct RetryContext<'a> {
-    pub(super) provider_name: &'a str,
-    /// The member's rate-limit gate key ([`member_key`](super::member_key)).
-    pub(super) gate_key: &'a str,
-    pub(super) model: &'a str,
+    pub(super) target: &'a WaitTarget<'a>,
     /// 1-based number of the retry this failure triggers, counted within its
-    /// [`RetryKind`]: the overload schedule and notices count overload retries
-    /// only, the rate-limit schedule counts rate-limit retries only.
+    /// [`RetryKind`]: the wait schedule and notices count retries of that
+    /// kind only.
     pub(super) attempt: u32,
     pub(super) failure_reason: &'static str,
     pub(super) error_detail: &'a str,
     pub(super) rate_limited: bool,
     /// How the failure is retried; see [`RetryKind`].
     pub(super) kind: RetryKind,
-    /// Whether this candidate is the last one of the chain.
-    pub(super) is_last: bool,
+    /// The upstream's `Retry-After`, when it sent one.
+    pub(super) hint_ms: Option<u64>,
 }

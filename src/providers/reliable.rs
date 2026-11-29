@@ -1,7 +1,7 @@
 use super::Provider;
 use super::circuit_breaker::{self, AttemptPermit, BreakerOutcome, BreakerParams, ChainLease, CircuitBreakerRegistry};
 use super::liveness::notice_while;
-use super::rate_limit::{self, MAX_HONORED_RETRY_AFTER_MS, RateLimitGate};
+use super::rate_limit::{self, RateLimitGate};
 use super::retry_notice::candidate_label;
 use super::traits::{
     ChatMessage, ChatRequest, ChatResponse, ChatTrace, ProviderCapabilities, ProviderRequestMode, StreamChunk,
@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod retry_policy;
-use retry_policy::{RetryCounts, log_budget_exhausted, max_attempts};
+use retry_policy::{ChainPasses, RetryCounts, UNBOUNDED_ATTEMPTS, log_candidate_left};
 
 mod classify;
 #[cfg(test)]
@@ -32,10 +32,10 @@ use classify::{StreamFailureClass, classify_stream_error, skips_in_place_retry, 
 mod wait;
 use wait::parse_retry_after_ms;
 #[cfg(test)]
-use wait::{RetryWait, plan_retry_wait};
+use wait::plan_retry_wait;
 
 mod retry_wait;
-use retry_wait::{RetryContext, notice_fallback};
+use retry_wait::{RetryContext, WaitTarget, notice_fallback};
 
 mod stream_driver;
 use stream_driver::{StreamAttempt, drive_streaming_fallback};
@@ -269,12 +269,11 @@ fn push_failure(
     provider_name: &str,
     model: &str,
     attempt: u32,
-    max_attempts: u32,
     reason: &str,
     error_detail: &str,
 ) {
     failures.push(format!(
-        "provider={provider_name} model={model} attempt {attempt}/{max_attempts}: {reason}; error={error_detail}"
+        "provider={provider_name} model={model} attempt {attempt}: {reason}; error={error_detail}"
     ));
 }
 
@@ -701,173 +700,175 @@ impl Provider for ReliableProvider {
         // Each iteration: attempt one (provider, model) call. On success, return
         // immediately. On non-retryable error, break to next provider. On
         // retryable error, sleep with exponential backoff and retry.
-        for (model_index, current_model) in models.iter().enumerate() {
-            for (
-                provider_index,
-                ChainMember {
-                    name: provider_name,
-                    key: member_key,
-                    id: provider_id,
-                    provider,
-                },
-            ) in self.providers.iter().enumerate()
-            {
-                if !self.provider_model_compatible(provider_name, current_model, model) {
-                    runtime_unavailable.push((
-                        provider_name.to_string(),
-                        format!("model '{current_model}' not compatible with provider"),
-                    ));
-                    continue;
-                }
-                if let Some(refusal) = self.fallback_refusal(provider_id, provider_name, current_model, false) {
-                    runtime_unavailable.push((provider_name.to_string(), refusal.to_string()));
-                    continue;
-                }
-
-                if !failures.is_empty() {
-                    notice_fallback(provider_name, current_model);
-                }
-                let mut backoff_ms = self.base_backoff_ms;
-                // Tracks whether this candidate was ever throttled, so recovery
-                // and give-up can be reported separately from ordinary errors.
-                let mut rate_limited_seen = false;
-
-                let is_last = model_index + 1 == models.len() && provider_index + 1 == self.providers.len();
-                let mut retries = RetryCounts::default();
-                // The failure kind that used up its budget on this candidate,
-                // with the attempts made up to that failure.
-                let mut exhausted = None;
-                for attempt in 0..max_attempts(self.max_retries, is_last) {
-                    let permit = match self.admit_circuit(member_key) {
-                        Ok(permit) => permit,
-                        Err(ms) => {
-                            runtime_unavailable.push((provider_name.to_string(), circuit_reason(ms)));
-                            break;
-                        }
-                    };
-                    self.await_rate_limit_gate(provider_name, member_key, current_model)
-                        .await;
-                    if permit.as_ref().is_some_and(|permit| !permit.revalidate()) {
-                        runtime_unavailable.push((provider_name.to_string(), circuit_reason(0)));
-                        break;
+        let mut passes = ChainPasses::default();
+        loop {
+            for (model_index, current_model) in models.iter().enumerate() {
+                for (
+                    provider_index,
+                    ChainMember {
+                        name: provider_name,
+                        key: member_key,
+                        id: provider_id,
+                        provider,
+                    },
+                ) in self.providers.iter().enumerate()
+                {
+                    if !passes.includes((model_index, provider_index)) {
+                        continue;
                     }
-                    match notice_while(
-                        &candidate_label(provider_name, current_model),
-                        provider.chat_with_system(system_prompt, message, current_model, temperature),
-                    )
-                    .await
-                    {
-                        Ok(resp) => {
-                            complete_circuit(permit, BreakerOutcome::Answered);
-                            if attempt > 0 || *current_model != model {
-                                tracing::info!(
-                                    provider = %redact_provider_text(provider_name),
-                                    model = *current_model,
-                                    attempt,
-                                    original_model = model,
-                                    "Provider recovered (failover/retry)"
-                                );
-                            }
-                            if rate_limited_seen {
-                                rate_limit::record_recovered(provider_name);
-                            }
-                            return Ok(resp);
-                        }
-                        Err(e) => {
-                            complete_circuit(permit, buffered_breaker_outcome(&e));
-                            let non_retryable_rate_limit = is_non_retryable_rate_limit(&e);
-                            let non_retryable = is_non_retryable(&e) || non_retryable_rate_limit;
-                            let rate_limited = is_rate_limited(&e);
-                            let failure_reason = failure_reason(rate_limited, non_retryable);
-                            let error_detail = compact_error_detail(&e);
-                            rate_limited_seen = rate_limited_seen || (rate_limited && !non_retryable);
+                    if !self.provider_model_compatible(provider_name, current_model, model) {
+                        runtime_unavailable.push((
+                            provider_name.to_string(),
+                            format!("model '{current_model}' not compatible with provider"),
+                        ));
+                        continue;
+                    }
+                    if let Some(refusal) = self.fallback_refusal(provider_id, provider_name, current_model, false) {
+                        runtime_unavailable.push((provider_name.to_string(), refusal.to_string()));
+                        continue;
+                    }
 
-                            let kind = retry_kind(&e);
-                            push_failure(
-                                &mut failures,
-                                provider_name,
-                                current_model,
-                                attempt + 1,
-                                max_attempts(self.max_retries, is_last),
-                                failure_reason,
-                                &error_detail,
-                            );
+                    if !failures.is_empty() {
+                        notice_fallback(provider_name, current_model);
+                    }
+                    let mut backoff_ms = self.base_backoff_ms;
+                    // Tracks whether this candidate was ever throttled, so recovery
+                    // and give-up can be reported separately from ordinary errors.
+                    let mut rate_limited_seen = false;
 
-                            if non_retryable {
-                                tracing::warn!(
-                                    provider = %redact_provider_text(provider_name),
-                                    model = *current_model,
-                                    error = %error_detail,
-                                    "Non-retryable error, moving on"
-                                );
-
-                                if crate::recovery::overflow::is_context_overflow_error(&e) {
-                                    anyhow::bail!(
-                                        "Request exceeds model context window; retries and fallbacks were skipped. Attempts:\n{}",
-                                        failures.join("\n")
-                                    );
+                    let target = WaitTarget {
+                        provider_name,
+                        gate_key: member_key,
+                        model: current_model,
+                        candidate: (model_index, provider_index),
+                    };
+                    let standing = passes.standing(
+                        target.candidate,
+                        model_index + 1 == models.len() && provider_index + 1 == self.providers.len(),
+                    );
+                    let mut retries = RetryCounts::default();
+                    // The failure kind this candidate was left with, with the
+                    // attempts made up to that failure.
+                    let mut exhausted = None;
+                    for attempt in 0..UNBOUNDED_ATTEMPTS {
+                        // The shared cool-down is waited out before the circuit
+                        // is asked, so no attempt permit is held while waiting.
+                        self.await_rate_limit_gate(provider_name, member_key, current_model)
+                            .await;
+                        let permit = match self.admit_circuit(member_key) {
+                            Ok(permit) => permit,
+                            Err(ms) => {
+                                if self
+                                    .wait_out_circuit(&mut passes, &target, standing, &mut retries, ms)
+                                    .await
+                                {
+                                    continue;
                                 }
-
+                                runtime_unavailable.push((provider_name.to_string(), circuit_reason(ms)));
                                 break;
                             }
+                        };
+                        match notice_while(
+                            &candidate_label(provider_name, current_model),
+                            provider.chat_with_system(system_prompt, message, current_model, temperature),
+                        )
+                        .await
+                        {
+                            Ok(resp) => {
+                                complete_circuit(permit, BreakerOutcome::Answered);
+                                if attempt > 0 || *current_model != model {
+                                    tracing::info!(
+                                        provider = %redact_provider_text(provider_name),
+                                        model = *current_model,
+                                        attempt,
+                                        original_model = model,
+                                        "Provider recovered (failover/retry)"
+                                    );
+                                }
+                                if rate_limited_seen {
+                                    rate_limit::record_recovered(provider_name);
+                                }
+                                return Ok(resp);
+                            }
+                            Err(e) => {
+                                complete_circuit(permit, buffered_breaker_outcome(&e));
+                                let non_retryable_rate_limit = is_non_retryable_rate_limit(&e);
+                                let non_retryable = is_non_retryable(&e) || non_retryable_rate_limit;
+                                let rate_limited = is_rate_limited(&e);
+                                let failure_reason = failure_reason(rate_limited, non_retryable);
+                                let error_detail = compact_error_detail(&e);
+                                rate_limited_seen = rate_limited_seen || (rate_limited && !non_retryable);
 
-                            if retries.may_retry(kind, self.max_retries, is_last) {
-                                retries.record(kind);
-                                let ctx = RetryContext {
+                                let kind = retry_kind(&e);
+                                push_failure(
+                                    &mut failures,
                                     provider_name,
-                                    gate_key: member_key,
-                                    model: current_model,
-                                    attempt: retries.taken(kind),
+                                    current_model,
+                                    attempt + 1,
+                                    failure_reason,
+                                    &error_detail,
+                                );
+
+                                if non_retryable {
+                                    tracing::warn!(
+                                        provider = %redact_provider_text(provider_name),
+                                        model = *current_model,
+                                        error = %error_detail,
+                                        "Non-retryable error, moving on"
+                                    );
+
+                                    if crate::recovery::overflow::is_context_overflow_error(&e) {
+                                        anyhow::bail!(
+                                            "Request exceeds model context window; retries and fallbacks were skipped. Attempts:\n{}",
+                                            failures.join("\n")
+                                        );
+                                    }
+
+                                    break;
+                                }
+
+                                let ctx = RetryContext {
+                                    target: &target,
+                                    attempt: retries.taken(kind).saturating_add(1),
                                     failure_reason,
                                     error_detail: &error_detail,
                                     rate_limited,
                                     kind,
-                                    is_last,
+                                    hint_ms: parse_retry_after_ms(&e),
                                 };
-                                if !self.wait_before_retry(&ctx, backoff_ms, &e).await {
+                                if retries.may_retry(kind, self.max_retries, standing, ctx.hint_ms) {
+                                    retries.record(kind);
+                                    self.wait_before_retry(&ctx, backoff_ms, &e).await;
+                                    backoff_ms = (backoff_ms.saturating_mul(2)).min(10_000);
+                                } else {
                                     exhausted = Some((kind, attempt + 1));
+                                    if kind.is_wait_class() {
+                                        self.leave_for_pass(&mut passes, &ctx, backoff_ms);
+                                    }
                                     break;
                                 }
-                                backoff_ms = (backoff_ms.saturating_mul(2)).min(10_000);
-                            } else {
-                                exhausted = Some((kind, attempt + 1));
-                                if rate_limited {
-                                    // Final attempt: no sleep follows, but the
-                                    // throttle still has to reach the counters — and
-                                    // the cool-down still has to reach every other
-                                    // in-flight request, even though this one gives up.
-                                    let hint = parse_retry_after_ms(&e);
-                                    rate_limit::record_rate_limited(
-                                        provider_name,
-                                        current_model,
-                                        false,
-                                        hint.is_some(),
-                                    );
-                                    self.rate_limit_gate.note_rate_limited(
-                                        member_key,
-                                        hint.unwrap_or(backoff_ms).min(MAX_HONORED_RETRY_AFTER_MS),
-                                    );
-                                }
-                                break;
                             }
                         }
                     }
+
+                    log_candidate_left(provider_name, current_model, exhausted, passes.waits(target.candidate));
+                    tracing::warn!(
+                        provider = %redact_provider_text(provider_name),
+                        model = *current_model,
+                        "Exhausted retries, trying next provider/model"
+                    );
                 }
 
-                log_budget_exhausted(provider_name, current_model, exhausted);
-                tracing::warn!(
-                    provider = %redact_provider_text(provider_name),
-                    model = *current_model,
-                    "Exhausted retries, trying next provider/model"
-                );
+                if *current_model != model {
+                    tracing::warn!(
+                        original_model = model,
+                        fallback_model = *current_model,
+                        "Model fallback exhausted all providers, trying next fallback model"
+                    );
+                }
             }
-
-            if *current_model != model {
-                tracing::warn!(
-                    original_model = model,
-                    fallback_model = *current_model,
-                    "Model fallback exhausted all providers, trying next fallback model"
-                );
+            if !self.wait_for_next_pass(&mut passes, &models).await {
+                break;
             }
         }
 
@@ -884,165 +885,167 @@ impl Provider for ReliableProvider {
         let mut failures = Vec::new();
         let mut runtime_unavailable = Vec::new();
 
-        for (model_index, current_model) in models.iter().enumerate() {
-            for (
-                provider_index,
-                ChainMember {
-                    name: provider_name,
-                    key: member_key,
-                    id: provider_id,
-                    provider,
-                },
-            ) in self.providers.iter().enumerate()
-            {
-                if !self.provider_model_compatible(provider_name, current_model, model) {
-                    runtime_unavailable.push((
-                        provider_name.to_string(),
-                        format!("model '{current_model}' not compatible with provider"),
-                    ));
-                    continue;
-                }
-                if let Some(refusal) = self.fallback_refusal(provider_id, provider_name, current_model, false) {
-                    runtime_unavailable.push((provider_name.to_string(), refusal.to_string()));
-                    continue;
-                }
-
-                if !failures.is_empty() {
-                    notice_fallback(provider_name, current_model);
-                }
-                let mut backoff_ms = self.base_backoff_ms;
-                // Tracks whether this candidate was ever throttled, so recovery
-                // and give-up can be reported separately from ordinary errors.
-                let mut rate_limited_seen = false;
-
-                let is_last = model_index + 1 == models.len() && provider_index + 1 == self.providers.len();
-                let mut retries = RetryCounts::default();
-                // The failure kind that used up its budget on this candidate,
-                // with the attempts made up to that failure.
-                let mut exhausted = None;
-                for attempt in 0..max_attempts(self.max_retries, is_last) {
-                    let permit = match self.admit_circuit(member_key) {
-                        Ok(permit) => permit,
-                        Err(ms) => {
-                            runtime_unavailable.push((provider_name.to_string(), circuit_reason(ms)));
-                            break;
-                        }
-                    };
-                    self.await_rate_limit_gate(provider_name, member_key, current_model)
-                        .await;
-                    if permit.as_ref().is_some_and(|permit| !permit.revalidate()) {
-                        runtime_unavailable.push((provider_name.to_string(), circuit_reason(0)));
-                        break;
+        let mut passes = ChainPasses::default();
+        loop {
+            for (model_index, current_model) in models.iter().enumerate() {
+                for (
+                    provider_index,
+                    ChainMember {
+                        name: provider_name,
+                        key: member_key,
+                        id: provider_id,
+                        provider,
+                    },
+                ) in self.providers.iter().enumerate()
+                {
+                    if !passes.includes((model_index, provider_index)) {
+                        continue;
                     }
-                    match notice_while(
-                        &candidate_label(provider_name, current_model),
-                        provider.chat_with_history(messages, current_model, temperature),
-                    )
-                    .await
-                    {
-                        Ok(resp) => {
-                            complete_circuit(permit, BreakerOutcome::Answered);
-                            if attempt > 0 || *current_model != model {
-                                tracing::info!(
-                                    provider = %redact_provider_text(provider_name),
-                                    model = *current_model,
-                                    attempt,
-                                    original_model = model,
-                                    "Provider recovered (failover/retry)"
-                                );
-                            }
-                            if rate_limited_seen {
-                                rate_limit::record_recovered(provider_name);
-                            }
-                            return Ok(resp);
-                        }
-                        Err(e) => {
-                            complete_circuit(permit, buffered_breaker_outcome(&e));
-                            let non_retryable_rate_limit = is_non_retryable_rate_limit(&e);
-                            let non_retryable = is_non_retryable(&e) || non_retryable_rate_limit;
-                            let rate_limited = is_rate_limited(&e);
-                            let failure_reason = failure_reason(rate_limited, non_retryable);
-                            let error_detail = compact_error_detail(&e);
-                            rate_limited_seen = rate_limited_seen || (rate_limited && !non_retryable);
+                    if !self.provider_model_compatible(provider_name, current_model, model) {
+                        runtime_unavailable.push((
+                            provider_name.to_string(),
+                            format!("model '{current_model}' not compatible with provider"),
+                        ));
+                        continue;
+                    }
+                    if let Some(refusal) = self.fallback_refusal(provider_id, provider_name, current_model, false) {
+                        runtime_unavailable.push((provider_name.to_string(), refusal.to_string()));
+                        continue;
+                    }
 
-                            let kind = retry_kind(&e);
-                            push_failure(
-                                &mut failures,
-                                provider_name,
-                                current_model,
-                                attempt + 1,
-                                max_attempts(self.max_retries, is_last),
-                                failure_reason,
-                                &error_detail,
-                            );
+                    if !failures.is_empty() {
+                        notice_fallback(provider_name, current_model);
+                    }
+                    let mut backoff_ms = self.base_backoff_ms;
+                    // Tracks whether this candidate was ever throttled, so recovery
+                    // and give-up can be reported separately from ordinary errors.
+                    let mut rate_limited_seen = false;
 
-                            if non_retryable {
-                                tracing::warn!(
-                                    provider = %redact_provider_text(provider_name),
-                                    model = *current_model,
-                                    error = %error_detail,
-                                    "Non-retryable error, moving on"
-                                );
-
-                                if crate::recovery::overflow::is_context_overflow_error(&e) {
-                                    anyhow::bail!(
-                                        "Request exceeds model context window; retries and fallbacks were skipped. Attempts:\n{}",
-                                        failures.join("\n")
-                                    );
+                    let target = WaitTarget {
+                        provider_name,
+                        gate_key: member_key,
+                        model: current_model,
+                        candidate: (model_index, provider_index),
+                    };
+                    let standing = passes.standing(
+                        target.candidate,
+                        model_index + 1 == models.len() && provider_index + 1 == self.providers.len(),
+                    );
+                    let mut retries = RetryCounts::default();
+                    // The failure kind this candidate was left with, with the
+                    // attempts made up to that failure.
+                    let mut exhausted = None;
+                    for attempt in 0..UNBOUNDED_ATTEMPTS {
+                        // The shared cool-down is waited out before the circuit
+                        // is asked, so no attempt permit is held while waiting.
+                        self.await_rate_limit_gate(provider_name, member_key, current_model)
+                            .await;
+                        let permit = match self.admit_circuit(member_key) {
+                            Ok(permit) => permit,
+                            Err(ms) => {
+                                if self
+                                    .wait_out_circuit(&mut passes, &target, standing, &mut retries, ms)
+                                    .await
+                                {
+                                    continue;
                                 }
-
+                                runtime_unavailable.push((provider_name.to_string(), circuit_reason(ms)));
                                 break;
                             }
+                        };
+                        match notice_while(
+                            &candidate_label(provider_name, current_model),
+                            provider.chat_with_history(messages, current_model, temperature),
+                        )
+                        .await
+                        {
+                            Ok(resp) => {
+                                complete_circuit(permit, BreakerOutcome::Answered);
+                                if attempt > 0 || *current_model != model {
+                                    tracing::info!(
+                                        provider = %redact_provider_text(provider_name),
+                                        model = *current_model,
+                                        attempt,
+                                        original_model = model,
+                                        "Provider recovered (failover/retry)"
+                                    );
+                                }
+                                if rate_limited_seen {
+                                    rate_limit::record_recovered(provider_name);
+                                }
+                                return Ok(resp);
+                            }
+                            Err(e) => {
+                                complete_circuit(permit, buffered_breaker_outcome(&e));
+                                let non_retryable_rate_limit = is_non_retryable_rate_limit(&e);
+                                let non_retryable = is_non_retryable(&e) || non_retryable_rate_limit;
+                                let rate_limited = is_rate_limited(&e);
+                                let failure_reason = failure_reason(rate_limited, non_retryable);
+                                let error_detail = compact_error_detail(&e);
+                                rate_limited_seen = rate_limited_seen || (rate_limited && !non_retryable);
 
-                            if retries.may_retry(kind, self.max_retries, is_last) {
-                                retries.record(kind);
-                                let ctx = RetryContext {
+                                let kind = retry_kind(&e);
+                                push_failure(
+                                    &mut failures,
                                     provider_name,
-                                    gate_key: member_key,
-                                    model: current_model,
-                                    attempt: retries.taken(kind),
+                                    current_model,
+                                    attempt + 1,
+                                    failure_reason,
+                                    &error_detail,
+                                );
+
+                                if non_retryable {
+                                    tracing::warn!(
+                                        provider = %redact_provider_text(provider_name),
+                                        model = *current_model,
+                                        error = %error_detail,
+                                        "Non-retryable error, moving on"
+                                    );
+
+                                    if crate::recovery::overflow::is_context_overflow_error(&e) {
+                                        anyhow::bail!(
+                                            "Request exceeds model context window; retries and fallbacks were skipped. Attempts:\n{}",
+                                            failures.join("\n")
+                                        );
+                                    }
+
+                                    break;
+                                }
+
+                                let ctx = RetryContext {
+                                    target: &target,
+                                    attempt: retries.taken(kind).saturating_add(1),
                                     failure_reason,
                                     error_detail: &error_detail,
                                     rate_limited,
                                     kind,
-                                    is_last,
+                                    hint_ms: parse_retry_after_ms(&e),
                                 };
-                                if !self.wait_before_retry(&ctx, backoff_ms, &e).await {
+                                if retries.may_retry(kind, self.max_retries, standing, ctx.hint_ms) {
+                                    retries.record(kind);
+                                    self.wait_before_retry(&ctx, backoff_ms, &e).await;
+                                    backoff_ms = (backoff_ms.saturating_mul(2)).min(10_000);
+                                } else {
                                     exhausted = Some((kind, attempt + 1));
+                                    if kind.is_wait_class() {
+                                        self.leave_for_pass(&mut passes, &ctx, backoff_ms);
+                                    }
                                     break;
                                 }
-                                backoff_ms = (backoff_ms.saturating_mul(2)).min(10_000);
-                            } else {
-                                exhausted = Some((kind, attempt + 1));
-                                if rate_limited {
-                                    // Final attempt: no sleep follows, but the
-                                    // throttle still has to reach the counters — and
-                                    // the cool-down still has to reach every other
-                                    // in-flight request, even though this one gives up.
-                                    let hint = parse_retry_after_ms(&e);
-                                    rate_limit::record_rate_limited(
-                                        provider_name,
-                                        current_model,
-                                        false,
-                                        hint.is_some(),
-                                    );
-                                    self.rate_limit_gate.note_rate_limited(
-                                        member_key,
-                                        hint.unwrap_or(backoff_ms).min(MAX_HONORED_RETRY_AFTER_MS),
-                                    );
-                                }
-                                break;
                             }
                         }
                     }
-                }
 
-                log_budget_exhausted(provider_name, current_model, exhausted);
-                tracing::warn!(
-                    provider = %redact_provider_text(provider_name),
-                    model = *current_model,
-                    "Exhausted retries, trying next provider/model"
-                );
+                    log_candidate_left(provider_name, current_model, exhausted, passes.waits(target.candidate));
+                    tracing::warn!(
+                        provider = %redact_provider_text(provider_name),
+                        model = *current_model,
+                        "Exhausted retries, trying next provider/model"
+                    );
+                }
+            }
+            if !self.wait_for_next_pass(&mut passes, &models).await {
+                break;
             }
         }
 
@@ -1082,216 +1085,218 @@ impl Provider for ReliableProvider {
         let mut chain_refusal: Option<super::ToolSchemaRefusalError> = None;
         let mut every_failure_refused = true;
 
-        for (model_index, current_model) in models.iter().enumerate() {
-            for (
-                provider_index,
-                ChainMember {
-                    name: provider_name,
-                    key: member_key,
-                    id: provider_id,
-                    provider,
-                },
-            ) in self.providers.iter().enumerate()
-            {
-                if !self.provider_model_compatible(provider_name, current_model, model) {
-                    runtime_unavailable.push((
-                        provider_name.to_string(),
-                        format!("model '{current_model}' not compatible with provider"),
-                    ));
-                    continue;
-                }
-                if let Some(refusal) = self.fallback_refusal(
-                    provider_id,
-                    provider_name,
-                    current_model,
-                    request.tools.is_some_and(|tools| !tools.is_empty()),
-                ) {
-                    runtime_unavailable.push((provider_name.to_string(), refusal.to_string()));
-                    continue;
-                }
-                if refused.contains(member_key, current_model) {
-                    continue;
-                }
-
-                if !failures.is_empty() {
-                    notice_fallback(provider_name, current_model);
-                }
-                let mut backoff_ms = self.base_backoff_ms;
-                // Tracks whether this candidate was ever throttled, so recovery
-                // and give-up can be reported separately from ordinary errors.
-                let mut rate_limited_seen = false;
-
-                let is_last = model_index + 1 == models.len() && provider_index + 1 == self.providers.len();
-                let mut retries = RetryCounts::default();
-                // The failure kind that used up its budget on this candidate,
-                // with the attempts made up to that failure.
-                let mut exhausted = None;
-                for attempt in 0..max_attempts(self.max_retries, is_last) {
-                    super::attempt_accounting::ensure_supported(provider.as_ref())?;
-                    let permit = match self.admit_circuit(member_key) {
-                        Ok(permit) => permit,
-                        Err(ms) => {
-                            runtime_unavailable.push((provider_name.to_string(), circuit_reason(ms)));
-                            break;
-                        }
-                    };
-                    self.await_rate_limit_gate(provider_name, member_key, current_model)
-                        .await;
-                    if permit.as_ref().is_some_and(|permit| !permit.revalidate()) {
-                        runtime_unavailable.push((provider_name.to_string(), circuit_reason(0)));
-                        break;
+        let mut passes = ChainPasses::default();
+        loop {
+            for (model_index, current_model) in models.iter().enumerate() {
+                for (
+                    provider_index,
+                    ChainMember {
+                        name: provider_name,
+                        key: member_key,
+                        id: provider_id,
+                        provider,
+                    },
+                ) in self.providers.iter().enumerate()
+                {
+                    if !passes.includes((model_index, provider_index)) {
+                        continue;
                     }
-                    let attempt_started_at = chrono::Utc::now();
-                    match notice_while(
-                        &candidate_label(provider_name, current_model),
-                        provider.chat_traced(request, current_model, temperature),
-                    )
-                    .await
-                    {
-                        Ok(trace) => {
-                            complete_circuit(permit, BreakerOutcome::Answered);
-                            if attempt > 0 || *current_model != model {
-                                tracing::info!(
-                                    provider = %redact_provider_text(provider_name),
-                                    model = *current_model,
-                                    attempt,
-                                    original_model = model,
-                                    "Provider recovered (failover/retry)"
-                                );
-                            }
-                            if rate_limited_seen {
-                                rate_limit::record_recovered(provider_name);
-                            }
-                            seq = seq.saturating_add(1);
-                            attempts.push(build_attempt(
-                                seq,
-                                provider_name,
-                                current_model,
-                                attempt_started_at,
-                                chrono::Utc::now(),
-                                None,
-                            ));
-                            return Ok(ChatTrace {
-                                response: trace.response,
-                                attempts,
-                                final_provider: provider_name.to_string(),
-                                final_model: (*current_model).to_string(),
-                                served_member: Some(member_key.to_string()),
-                                tokens_used: trace.tokens_used,
-                            });
-                        }
-                        Err(e) => {
-                            complete_circuit(permit, buffered_breaker_outcome(&e));
-                            if super::attempt_accounting::is_local_refusal(&e) {
-                                return Err(e);
-                            }
-                            let non_retryable_rate_limit = is_non_retryable_rate_limit(&e);
-                            let non_retryable = is_non_retryable(&e) || non_retryable_rate_limit;
-                            let rate_limited = is_rate_limited(&e);
-                            let failure_reason = failure_reason(rate_limited, non_retryable);
-                            let error_detail = compact_error_detail(&e);
-                            rate_limited_seen = rate_limited_seen || (rate_limited && !non_retryable);
-                            let failure_refusal = e
-                                .chain()
-                                .find_map(|cause| cause.downcast_ref::<super::ToolSchemaRefusalError>());
-                            match failure_refusal {
-                                Some(refusal) => {
-                                    chain_refusal.get_or_insert_with(|| refusal.clone());
+                    if !self.provider_model_compatible(provider_name, current_model, model) {
+                        runtime_unavailable.push((
+                            provider_name.to_string(),
+                            format!("model '{current_model}' not compatible with provider"),
+                        ));
+                        continue;
+                    }
+                    if let Some(refusal) = self.fallback_refusal(
+                        provider_id,
+                        provider_name,
+                        current_model,
+                        request.tools.is_some_and(|tools| !tools.is_empty()),
+                    ) {
+                        runtime_unavailable.push((provider_name.to_string(), refusal.to_string()));
+                        continue;
+                    }
+                    if refused.contains(member_key, current_model) {
+                        continue;
+                    }
+
+                    if !failures.is_empty() {
+                        notice_fallback(provider_name, current_model);
+                    }
+                    let mut backoff_ms = self.base_backoff_ms;
+                    // Tracks whether this candidate was ever throttled, so recovery
+                    // and give-up can be reported separately from ordinary errors.
+                    let mut rate_limited_seen = false;
+
+                    let target = WaitTarget {
+                        provider_name,
+                        gate_key: member_key,
+                        model: current_model,
+                        candidate: (model_index, provider_index),
+                    };
+                    let standing = passes.standing(
+                        target.candidate,
+                        model_index + 1 == models.len() && provider_index + 1 == self.providers.len(),
+                    );
+                    let mut retries = RetryCounts::default();
+                    // The failure kind this candidate was left with, with the
+                    // attempts made up to that failure.
+                    let mut exhausted = None;
+                    for attempt in 0..UNBOUNDED_ATTEMPTS {
+                        super::attempt_accounting::ensure_supported(provider.as_ref())?;
+                        // The shared cool-down is waited out before the circuit
+                        // is asked, so no attempt permit is held while waiting.
+                        self.await_rate_limit_gate(provider_name, member_key, current_model)
+                            .await;
+                        let permit = match self.admit_circuit(member_key) {
+                            Ok(permit) => permit,
+                            Err(ms) => {
+                                if self
+                                    .wait_out_circuit(&mut passes, &target, standing, &mut retries, ms)
+                                    .await
+                                {
+                                    continue;
                                 }
-                                None => every_failure_refused = false,
-                            }
-
-                            let kind = retry_kind(&e);
-                            push_failure(
-                                &mut failures,
-                                provider_name,
-                                current_model,
-                                attempt + 1,
-                                max_attempts(self.max_retries, is_last),
-                                failure_reason,
-                                &error_detail,
-                            );
-                            seq = seq.saturating_add(1);
-                            attempts.push(build_attempt(
-                                seq,
-                                provider_name,
-                                current_model,
-                                attempt_started_at,
-                                chrono::Utc::now(),
-                                Some(&e),
-                            ));
-
-                            if non_retryable {
-                                tracing::warn!(
-                                    provider = %redact_provider_text(provider_name),
-                                    model = *current_model,
-                                    error = %error_detail,
-                                    "Non-retryable error, moving on"
-                                );
-
-                                if crate::recovery::overflow::is_context_overflow_error(&e) {
-                                    anyhow::bail!(
-                                        "Request exceeds model context window; retries and fallbacks were skipped. Attempts:\n{}",
-                                        failures.join("\n")
-                                    );
-                                }
-
-                                if failure_refusal.is_some() {
-                                    refused.insert(member_key, current_model);
-                                }
-
+                                runtime_unavailable.push((provider_name.to_string(), circuit_reason(ms)));
                                 break;
                             }
-
-                            if retries.may_retry(kind, self.max_retries, is_last) {
-                                retries.record(kind);
-                                let ctx = RetryContext {
+                        };
+                        let attempt_started_at = chrono::Utc::now();
+                        match notice_while(
+                            &candidate_label(provider_name, current_model),
+                            provider.chat_traced(request, current_model, temperature),
+                        )
+                        .await
+                        {
+                            Ok(trace) => {
+                                complete_circuit(permit, BreakerOutcome::Answered);
+                                if attempt > 0 || *current_model != model {
+                                    tracing::info!(
+                                        provider = %redact_provider_text(provider_name),
+                                        model = *current_model,
+                                        attempt,
+                                        original_model = model,
+                                        "Provider recovered (failover/retry)"
+                                    );
+                                }
+                                if rate_limited_seen {
+                                    rate_limit::record_recovered(provider_name);
+                                }
+                                seq = seq.saturating_add(1);
+                                attempts.push(build_attempt(
+                                    seq,
                                     provider_name,
-                                    gate_key: member_key,
-                                    model: current_model,
-                                    attempt: retries.taken(kind),
+                                    current_model,
+                                    attempt_started_at,
+                                    chrono::Utc::now(),
+                                    None,
+                                ));
+                                return Ok(ChatTrace {
+                                    response: trace.response,
+                                    attempts,
+                                    final_provider: provider_name.to_string(),
+                                    final_model: (*current_model).to_string(),
+                                    served_member: Some(member_key.to_string()),
+                                    tokens_used: trace.tokens_used,
+                                });
+                            }
+                            Err(e) => {
+                                complete_circuit(permit, buffered_breaker_outcome(&e));
+                                if super::attempt_accounting::is_local_refusal(&e) {
+                                    return Err(e);
+                                }
+                                let non_retryable_rate_limit = is_non_retryable_rate_limit(&e);
+                                let non_retryable = is_non_retryable(&e) || non_retryable_rate_limit;
+                                let rate_limited = is_rate_limited(&e);
+                                let failure_reason = failure_reason(rate_limited, non_retryable);
+                                let error_detail = compact_error_detail(&e);
+                                rate_limited_seen = rate_limited_seen || (rate_limited && !non_retryable);
+                                let failure_refusal = e
+                                    .chain()
+                                    .find_map(|cause| cause.downcast_ref::<super::ToolSchemaRefusalError>());
+                                match failure_refusal {
+                                    Some(refusal) => {
+                                        chain_refusal.get_or_insert_with(|| refusal.clone());
+                                    }
+                                    None => every_failure_refused = false,
+                                }
+
+                                let kind = retry_kind(&e);
+                                push_failure(
+                                    &mut failures,
+                                    provider_name,
+                                    current_model,
+                                    attempt + 1,
+                                    failure_reason,
+                                    &error_detail,
+                                );
+                                seq = seq.saturating_add(1);
+                                attempts.push(build_attempt(
+                                    seq,
+                                    provider_name,
+                                    current_model,
+                                    attempt_started_at,
+                                    chrono::Utc::now(),
+                                    Some(&e),
+                                ));
+
+                                if non_retryable {
+                                    tracing::warn!(
+                                        provider = %redact_provider_text(provider_name),
+                                        model = *current_model,
+                                        error = %error_detail,
+                                        "Non-retryable error, moving on"
+                                    );
+
+                                    if crate::recovery::overflow::is_context_overflow_error(&e) {
+                                        anyhow::bail!(
+                                            "Request exceeds model context window; retries and fallbacks were skipped. Attempts:\n{}",
+                                            failures.join("\n")
+                                        );
+                                    }
+
+                                    if failure_refusal.is_some() {
+                                        refused.insert(member_key, current_model);
+                                    }
+
+                                    break;
+                                }
+
+                                let ctx = RetryContext {
+                                    target: &target,
+                                    attempt: retries.taken(kind).saturating_add(1),
                                     failure_reason,
                                     error_detail: &error_detail,
                                     rate_limited,
                                     kind,
-                                    is_last,
+                                    hint_ms: parse_retry_after_ms(&e),
                                 };
-                                if !self.wait_before_retry(&ctx, backoff_ms, &e).await {
+                                if retries.may_retry(kind, self.max_retries, standing, ctx.hint_ms) {
+                                    retries.record(kind);
+                                    self.wait_before_retry(&ctx, backoff_ms, &e).await;
+                                    backoff_ms = (backoff_ms.saturating_mul(2)).min(10_000);
+                                } else {
                                     exhausted = Some((kind, attempt + 1));
+                                    if kind.is_wait_class() {
+                                        self.leave_for_pass(&mut passes, &ctx, backoff_ms);
+                                    }
                                     break;
                                 }
-                                backoff_ms = (backoff_ms.saturating_mul(2)).min(10_000);
-                            } else {
-                                exhausted = Some((kind, attempt + 1));
-                                if rate_limited {
-                                    // Final attempt: no sleep follows, but the
-                                    // throttle still has to reach the counters — and
-                                    // the cool-down still has to reach every other
-                                    // in-flight request, even though this one gives up.
-                                    let hint = parse_retry_after_ms(&e);
-                                    rate_limit::record_rate_limited(
-                                        provider_name,
-                                        current_model,
-                                        false,
-                                        hint.is_some(),
-                                    );
-                                    self.rate_limit_gate.note_rate_limited(
-                                        member_key,
-                                        hint.unwrap_or(backoff_ms).min(MAX_HONORED_RETRY_AFTER_MS),
-                                    );
-                                }
-                                break;
                             }
                         }
                     }
-                }
 
-                log_budget_exhausted(provider_name, current_model, exhausted);
-                tracing::warn!(
-                    provider = %redact_provider_text(provider_name),
-                    model = *current_model,
-                    "Exhausted retries, trying next provider/model"
-                );
+                    log_candidate_left(provider_name, current_model, exhausted, passes.waits(target.candidate));
+                    tracing::warn!(
+                        provider = %redact_provider_text(provider_name),
+                        model = *current_model,
+                        "Exhausted retries, trying next provider/model"
+                    );
+                }
+            }
+            if !self.wait_for_next_pass(&mut passes, &models).await {
+                break;
             }
         }
 
@@ -1352,167 +1357,169 @@ impl Provider for ReliableProvider {
         let mut failures = Vec::new();
         let mut runtime_unavailable = Vec::new();
 
-        for (model_index, current_model) in models.iter().enumerate() {
-            for (
-                provider_index,
-                ChainMember {
-                    name: provider_name,
-                    key: member_key,
-                    id: provider_id,
-                    provider,
-                },
-            ) in self.providers.iter().enumerate()
-            {
-                if !self.provider_model_compatible(provider_name, current_model, model) {
-                    runtime_unavailable.push((
-                        provider_name.to_string(),
-                        format!("model '{current_model}' not compatible with provider"),
-                    ));
-                    continue;
-                }
-                if let Some(refusal) =
-                    self.fallback_refusal(provider_id, provider_name, current_model, !tools.is_empty())
+        let mut passes = ChainPasses::default();
+        loop {
+            for (model_index, current_model) in models.iter().enumerate() {
+                for (
+                    provider_index,
+                    ChainMember {
+                        name: provider_name,
+                        key: member_key,
+                        id: provider_id,
+                        provider,
+                    },
+                ) in self.providers.iter().enumerate()
                 {
-                    runtime_unavailable.push((provider_name.to_string(), refusal.to_string()));
-                    continue;
-                }
-
-                if !failures.is_empty() {
-                    notice_fallback(provider_name, current_model);
-                }
-                let mut backoff_ms = self.base_backoff_ms;
-                // Tracks whether this candidate was ever throttled, so recovery
-                // and give-up can be reported separately from ordinary errors.
-                let mut rate_limited_seen = false;
-
-                let is_last = model_index + 1 == models.len() && provider_index + 1 == self.providers.len();
-                let mut retries = RetryCounts::default();
-                // The failure kind that used up its budget on this candidate,
-                // with the attempts made up to that failure.
-                let mut exhausted = None;
-                for attempt in 0..max_attempts(self.max_retries, is_last) {
-                    let permit = match self.admit_circuit(member_key) {
-                        Ok(permit) => permit,
-                        Err(ms) => {
-                            runtime_unavailable.push((provider_name.to_string(), circuit_reason(ms)));
-                            break;
-                        }
-                    };
-                    self.await_rate_limit_gate(provider_name, member_key, current_model)
-                        .await;
-                    if permit.as_ref().is_some_and(|permit| !permit.revalidate()) {
-                        runtime_unavailable.push((provider_name.to_string(), circuit_reason(0)));
-                        break;
+                    if !passes.includes((model_index, provider_index)) {
+                        continue;
                     }
-                    match notice_while(
-                        &candidate_label(provider_name, current_model),
-                        provider.chat_with_tools(messages, tools, current_model, temperature),
-                    )
-                    .await
+                    if !self.provider_model_compatible(provider_name, current_model, model) {
+                        runtime_unavailable.push((
+                            provider_name.to_string(),
+                            format!("model '{current_model}' not compatible with provider"),
+                        ));
+                        continue;
+                    }
+                    if let Some(refusal) =
+                        self.fallback_refusal(provider_id, provider_name, current_model, !tools.is_empty())
                     {
-                        Ok(resp) => {
-                            complete_circuit(permit, BreakerOutcome::Answered);
-                            if attempt > 0 || *current_model != model {
-                                tracing::info!(
-                                    provider = %redact_provider_text(provider_name),
-                                    model = *current_model,
-                                    attempt,
-                                    original_model = model,
-                                    "Provider recovered (failover/retry)"
-                                );
-                            }
-                            if rate_limited_seen {
-                                rate_limit::record_recovered(provider_name);
-                            }
-                            return Ok(resp);
-                        }
-                        Err(e) => {
-                            complete_circuit(permit, buffered_breaker_outcome(&e));
-                            let non_retryable_rate_limit = is_non_retryable_rate_limit(&e);
-                            let non_retryable = is_non_retryable(&e) || non_retryable_rate_limit;
-                            let rate_limited = is_rate_limited(&e);
-                            let failure_reason = failure_reason(rate_limited, non_retryable);
-                            let error_detail = compact_error_detail(&e);
-                            rate_limited_seen = rate_limited_seen || (rate_limited && !non_retryable);
+                        runtime_unavailable.push((provider_name.to_string(), refusal.to_string()));
+                        continue;
+                    }
 
-                            let kind = retry_kind(&e);
-                            push_failure(
-                                &mut failures,
-                                provider_name,
-                                current_model,
-                                attempt + 1,
-                                max_attempts(self.max_retries, is_last),
-                                failure_reason,
-                                &error_detail,
-                            );
+                    if !failures.is_empty() {
+                        notice_fallback(provider_name, current_model);
+                    }
+                    let mut backoff_ms = self.base_backoff_ms;
+                    // Tracks whether this candidate was ever throttled, so recovery
+                    // and give-up can be reported separately from ordinary errors.
+                    let mut rate_limited_seen = false;
 
-                            if non_retryable {
-                                tracing::warn!(
-                                    provider = %redact_provider_text(provider_name),
-                                    model = *current_model,
-                                    error = %error_detail,
-                                    "Non-retryable error, moving on"
-                                );
-
-                                if crate::recovery::overflow::is_context_overflow_error(&e) {
-                                    anyhow::bail!(
-                                        "Request exceeds model context window; retries and fallbacks were skipped. Attempts:\n{}",
-                                        failures.join("\n")
-                                    );
+                    let target = WaitTarget {
+                        provider_name,
+                        gate_key: member_key,
+                        model: current_model,
+                        candidate: (model_index, provider_index),
+                    };
+                    let standing = passes.standing(
+                        target.candidate,
+                        model_index + 1 == models.len() && provider_index + 1 == self.providers.len(),
+                    );
+                    let mut retries = RetryCounts::default();
+                    // The failure kind this candidate was left with, with the
+                    // attempts made up to that failure.
+                    let mut exhausted = None;
+                    for attempt in 0..UNBOUNDED_ATTEMPTS {
+                        // The shared cool-down is waited out before the circuit
+                        // is asked, so no attempt permit is held while waiting.
+                        self.await_rate_limit_gate(provider_name, member_key, current_model)
+                            .await;
+                        let permit = match self.admit_circuit(member_key) {
+                            Ok(permit) => permit,
+                            Err(ms) => {
+                                if self
+                                    .wait_out_circuit(&mut passes, &target, standing, &mut retries, ms)
+                                    .await
+                                {
+                                    continue;
                                 }
-
+                                runtime_unavailable.push((provider_name.to_string(), circuit_reason(ms)));
                                 break;
                             }
+                        };
+                        match notice_while(
+                            &candidate_label(provider_name, current_model),
+                            provider.chat_with_tools(messages, tools, current_model, temperature),
+                        )
+                        .await
+                        {
+                            Ok(resp) => {
+                                complete_circuit(permit, BreakerOutcome::Answered);
+                                if attempt > 0 || *current_model != model {
+                                    tracing::info!(
+                                        provider = %redact_provider_text(provider_name),
+                                        model = *current_model,
+                                        attempt,
+                                        original_model = model,
+                                        "Provider recovered (failover/retry)"
+                                    );
+                                }
+                                if rate_limited_seen {
+                                    rate_limit::record_recovered(provider_name);
+                                }
+                                return Ok(resp);
+                            }
+                            Err(e) => {
+                                complete_circuit(permit, buffered_breaker_outcome(&e));
+                                let non_retryable_rate_limit = is_non_retryable_rate_limit(&e);
+                                let non_retryable = is_non_retryable(&e) || non_retryable_rate_limit;
+                                let rate_limited = is_rate_limited(&e);
+                                let failure_reason = failure_reason(rate_limited, non_retryable);
+                                let error_detail = compact_error_detail(&e);
+                                rate_limited_seen = rate_limited_seen || (rate_limited && !non_retryable);
 
-                            if retries.may_retry(kind, self.max_retries, is_last) {
-                                retries.record(kind);
-                                let ctx = RetryContext {
+                                let kind = retry_kind(&e);
+                                push_failure(
+                                    &mut failures,
                                     provider_name,
-                                    gate_key: member_key,
-                                    model: current_model,
-                                    attempt: retries.taken(kind),
+                                    current_model,
+                                    attempt + 1,
+                                    failure_reason,
+                                    &error_detail,
+                                );
+
+                                if non_retryable {
+                                    tracing::warn!(
+                                        provider = %redact_provider_text(provider_name),
+                                        model = *current_model,
+                                        error = %error_detail,
+                                        "Non-retryable error, moving on"
+                                    );
+
+                                    if crate::recovery::overflow::is_context_overflow_error(&e) {
+                                        anyhow::bail!(
+                                            "Request exceeds model context window; retries and fallbacks were skipped. Attempts:\n{}",
+                                            failures.join("\n")
+                                        );
+                                    }
+
+                                    break;
+                                }
+
+                                let ctx = RetryContext {
+                                    target: &target,
+                                    attempt: retries.taken(kind).saturating_add(1),
                                     failure_reason,
                                     error_detail: &error_detail,
                                     rate_limited,
                                     kind,
-                                    is_last,
+                                    hint_ms: parse_retry_after_ms(&e),
                                 };
-                                if !self.wait_before_retry(&ctx, backoff_ms, &e).await {
+                                if retries.may_retry(kind, self.max_retries, standing, ctx.hint_ms) {
+                                    retries.record(kind);
+                                    self.wait_before_retry(&ctx, backoff_ms, &e).await;
+                                    backoff_ms = (backoff_ms.saturating_mul(2)).min(10_000);
+                                } else {
                                     exhausted = Some((kind, attempt + 1));
+                                    if kind.is_wait_class() {
+                                        self.leave_for_pass(&mut passes, &ctx, backoff_ms);
+                                    }
                                     break;
                                 }
-                                backoff_ms = (backoff_ms.saturating_mul(2)).min(10_000);
-                            } else {
-                                exhausted = Some((kind, attempt + 1));
-                                if rate_limited {
-                                    // Final attempt: no sleep follows, but the
-                                    // throttle still has to reach the counters — and
-                                    // the cool-down still has to reach every other
-                                    // in-flight request, even though this one gives up.
-                                    let hint = parse_retry_after_ms(&e);
-                                    rate_limit::record_rate_limited(
-                                        provider_name,
-                                        current_model,
-                                        false,
-                                        hint.is_some(),
-                                    );
-                                    self.rate_limit_gate.note_rate_limited(
-                                        member_key,
-                                        hint.unwrap_or(backoff_ms).min(MAX_HONORED_RETRY_AFTER_MS),
-                                    );
-                                }
-                                break;
                             }
                         }
                     }
-                }
 
-                log_budget_exhausted(provider_name, current_model, exhausted);
-                tracing::warn!(
-                    provider = %redact_provider_text(provider_name),
-                    model = *current_model,
-                    "Exhausted retries, trying next provider/model"
-                );
+                    log_candidate_left(provider_name, current_model, exhausted, passes.waits(target.candidate));
+                    tracing::warn!(
+                        provider = %redact_provider_text(provider_name),
+                        model = *current_model,
+                        "Exhausted retries, trying next provider/model"
+                    );
+                }
+            }
+            if !self.wait_for_next_pass(&mut passes, &models).await {
+                break;
             }
         }
 

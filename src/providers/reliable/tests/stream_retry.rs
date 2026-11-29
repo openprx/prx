@@ -45,9 +45,7 @@ fn non_retryable_rate_limit_does_not_flag_generic_429() {
 fn retry_plan_uses_retry_after() {
     let err = anyhow::anyhow!("429 Retry-After: 3");
     // Honored hints are only ever jittered upward, never below the ask.
-    let RetryWait::Sleep(wait) = plan_retry_wait(500, &err) else {
-        panic!("a 3s hint is well under the honored ceiling");
-    };
+    let wait = plan_retry_wait(500, &err);
     assert!((3_000..=3_750).contains(&wait), "unexpected wait {wait}");
 }
 
@@ -56,26 +54,16 @@ fn retry_plan_honors_a_60s_retry_after_instead_of_truncating_it() {
     // Regression: the old 30s ceiling halved Anthropic/OpenAI's routine
     // `Retry-After: 60`, which guarantees an immediate second 429.
     let err = anyhow::anyhow!("429 Too Many Requests Retry-After: 60");
-    let RetryWait::Sleep(wait) = plan_retry_wait(1_000, &err) else {
-        panic!("60s is within the honored ceiling");
-    };
+    let wait = plan_retry_wait(1_000, &err);
     assert!(wait >= 60_000, "a 60s Retry-After must not be truncated: {wait}");
     assert!(wait <= 65_000, "jitter must stay bounded: {wait}");
-}
-
-#[test]
-fn retry_plan_abandons_candidate_when_hint_exceeds_the_ceiling() {
-    let err = anyhow::anyhow!("429 Retry-After: 600");
-    assert_eq!(plan_retry_wait(500, &err), RetryWait::HintExceedsCap(600_000));
 }
 
 #[test]
 fn retry_plan_falls_back_to_jittered_base() {
     let err = anyhow::anyhow!("500 Server Error");
     for _ in 0..200 {
-        let RetryWait::Sleep(wait) = plan_retry_wait(500, &err) else {
-            panic!("no hint means a plain backoff");
-        };
+        let wait = plan_retry_wait(500, &err);
         assert!((250..=500).contains(&wait), "unexpected wait {wait}");
     }
 }
@@ -87,9 +75,7 @@ fn retry_plan_reads_the_structured_retry_after_hint() {
     let err = anyhow::Error::new(crate::providers::rate_limit::RetryAfterHint { millis: 45_000 })
         .context("Anthropic API error (429 Too Many Requests): rate_limit_error");
     assert_eq!(parse_retry_after_ms(&err), Some(45_000));
-    let RetryWait::Sleep(wait) = plan_retry_wait(1_000, &err) else {
-        panic!("45s is within the honored ceiling");
-    };
+    let wait = plan_retry_wait(1_000, &err);
     assert!((45_000..=50_000).contains(&wait), "unexpected wait {wait}");
 }
 
@@ -97,9 +83,7 @@ fn retry_plan_reads_the_structured_retry_after_hint() {
 fn retry_plan_floors_a_zero_hint_at_the_local_backoff() {
     let err = anyhow::Error::new(crate::providers::rate_limit::RetryAfterHint { millis: 0 })
         .context("API error (429 Too Many Requests): slow down");
-    let RetryWait::Sleep(wait) = plan_retry_wait(800, &err) else {
-        panic!("0ms hint must still sleep");
-    };
+    let wait = plan_retry_wait(800, &err);
     assert!(wait >= 800, "a zero hint must not defeat the local backoff: {wait}");
 }
 

@@ -89,6 +89,50 @@ impl ProviderRetryClass {
     }
 }
 
+/// Why the provider layer waits before its next request. A wait class is
+/// waited out, never a reason to fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProviderWaitClass {
+    /// HTTP 429: the provider's rate limit.
+    RateLimit,
+    /// HTTP 502, 503, 504 or 529, or an overloaded error body.
+    Overload,
+    /// The provider's circuit is open; the wait ends at its next probe.
+    CircuitOpen,
+    /// A cool-down another request learned for this provider.
+    SharedCooldown,
+}
+
+impl ProviderWaitClass {
+    /// The stable machine name of the class, as surfaces send it.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::RateLimit => "rate_limit",
+            Self::Overload => "overload",
+            Self::CircuitOpen => "circuit_open",
+            Self::SharedCooldown => "shared_cooldown",
+        }
+    }
+
+    /// The words a person reads for this class.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::RateLimit => "provider rate limit",
+            Self::Overload => "provider overloaded",
+            Self::CircuitOpen => "provider circuit open",
+            Self::SharedCooldown => "provider cool-down",
+        }
+    }
+
+    /// The retry class a surface that knows only retry classes shows.
+    pub(crate) const fn retry_class(self) -> ProviderRetryClass {
+        match self {
+            Self::RateLimit | Self::SharedCooldown => ProviderRetryClass::RateLimit,
+            Self::Overload | Self::CircuitOpen => ProviderRetryClass::ServerError,
+        }
+    }
+}
+
 /// One retry or fallback decided inside the resilient provider layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProviderRetryNotice {

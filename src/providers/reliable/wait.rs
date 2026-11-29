@@ -1,30 +1,16 @@
-//! Retry wait planning for the reliable provider: the wait before an overload
-//! retry, the `Retry-After` hint parsers, and the jittered wait planned for
-//! a failed attempt on the same candidate.
+//! Retry wait planning for the reliable provider: the `Retry-After` hint
+//! parsers and the jittered wait planned for a failed attempt.
 
-use super::super::rate_limit::{
-    MAX_HONORED_RETRY_AFTER_MS, jitter_after_hint_ms, jitter_backoff_ms, retry_after_hint_ms,
-};
+use super::super::rate_limit::{jitter_after_hint_ms, jitter_backoff_ms, retry_after_hint_ms};
+use super::retry_policy::wait_schedule_ms;
 use std::time::Duration;
 
-/// Wait before each overload retry when the upstream sent no `Retry-After`.
-const OVERLOAD_RETRY_WAITS_MS: [u64; 2] = [2_000, 6_000];
-
-/// Longest wait an overload retry honors from a `Retry-After` hint.
-const OVERLOAD_MAX_WAIT_MS: u64 = 30_000;
-
-/// The wait before overload retry `retry` (1-based): the upstream's
-/// `Retry-After` capped at [`OVERLOAD_MAX_WAIT_MS`], else the fixed schedule.
-pub(super) fn overload_wait_ms(retry: u32, hint_ms: Option<u64>) -> u64 {
-    hint_ms.map_or_else(
-        || {
-            usize::try_from(retry.saturating_sub(1))
-                .ok()
-                .and_then(|index| OVERLOAD_RETRY_WAITS_MS.get(index).copied())
-                .unwrap_or(OVERLOAD_MAX_WAIT_MS)
-        },
-        |hint| hint.min(OVERLOAD_MAX_WAIT_MS),
-    )
+/// The wait before wait-class retry `retry` (1-based): the upstream's
+/// `Retry-After` exactly, floored at the local backoff `base` so a `0` hint
+/// still pauses, else the wait schedule. Both get an additive spread, so the
+/// wait is never shorter than what the server asked for, and no hint is cut.
+pub(super) fn wait_class_wait_ms(retry: u32, base: u64, hint_ms: Option<u64>) -> u64 {
+    jitter_after_hint_ms(hint_ms.map_or_else(|| wait_schedule_ms(retry), |hint| hint.max(base)))
 }
 
 /// Extract a `Retry-After` value (in milliseconds) from a non-streaming error.
@@ -65,36 +51,22 @@ pub(super) fn parse_retry_after_ms(err: &anyhow::Error) -> Option<u64> {
     None
 }
 
-/// How long to wait before the next attempt on the same candidate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RetryWait {
-    /// Sleep this many milliseconds (jitter already applied), then retry.
-    Sleep(u64),
-    /// The upstream asked for a longer pause than we honor in place; the
-    /// payload is the delay it actually requested, for diagnostics.
-    HintExceedsCap(u64),
-}
-
-/// Compute the (jittered) wait before retrying the same provider/model.
+/// Compute the (jittered) wait before retrying the same provider/model after
+/// an ordinary failure.
 ///
 /// * With a `Retry-After` hint: honor it, floored at the local backoff so a
 ///   `0` hint still pauses, and add a small positive spread. The wait is never
-///   shortened below what the server asked for — truncating a server-declared
-///   cool-down guarantees an immediate second 429.
+///   shortened below what the server asked for.
 /// * Without a hint: equal-jitter the local exponential backoff so concurrent
 ///   callers throttled in the same instant stop retrying in lock-step.
-pub(super) fn plan_retry_wait(base: u64, err: &anyhow::Error) -> RetryWait {
+pub(super) fn plan_retry_wait(base: u64, err: &anyhow::Error) -> u64 {
     plan_wait_from_hint(base, parse_retry_after_ms(err))
 }
 
 /// [`plan_retry_wait`] for callers that already extracted the hint (the
 /// streaming driver reads it off the structured `StreamError` variant).
-pub(super) fn plan_wait_from_hint(base: u64, hint_ms: Option<u64>) -> RetryWait {
-    match hint_ms {
-        Some(hint) if hint > MAX_HONORED_RETRY_AFTER_MS => RetryWait::HintExceedsCap(hint),
-        Some(hint) => RetryWait::Sleep(jitter_after_hint_ms(hint.max(base))),
-        None => RetryWait::Sleep(jitter_backoff_ms(base)),
-    }
+pub(super) fn plan_wait_from_hint(base: u64, hint_ms: Option<u64>) -> u64 {
+    hint_ms.map_or_else(|| jitter_backoff_ms(base), |hint| jitter_after_hint_ms(hint.max(base)))
 }
 
 /// Extract a Retry-After value (in milliseconds) from a streaming error.

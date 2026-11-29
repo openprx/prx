@@ -131,28 +131,31 @@ pub(super) fn is_rate_limited(err: &anyhow::Error) -> bool {
     msg.contains("429") && (msg.contains("Too Many") || msg.contains("rate") || msg.contains("limit"))
 }
 
-/// Whether a provider error text names an overload: HTTP 502, 503 or 504, or
-/// an error body whose type/code says overloaded or rate limited
+/// Whether a provider error text names an overload: HTTP 502, 503, 504 or
+/// 529, or an error body whose type/code says overloaded or rate limited
 /// (`engine_overloaded`, `overloaded_error`, `rate_limit_exceeded`).
 pub(super) fn names_overload(lower: &str) -> bool {
     lower.contains("(502")
         || lower.contains("(503")
         || lower.contains("(504")
+        || lower.contains("(529")
         || lower.contains("http 502")
         || lower.contains("http 503")
         || lower.contains("http 504")
+        || lower.contains("http 529")
         || lower.contains("overloaded")
         || lower.contains("rate_limit")
 }
 
-/// Whether an HTTP status is an overload response: 502, 503 or 504. A 429 is
+/// Whether an HTTP status is an overload response: 502, 503, 504 or 529 (an
+/// overloaded upstream, with or without an `overloaded_error` body). A 429 is
 /// judged as a rate limit, not as an overload.
 const fn is_overload_status(code: u16) -> bool {
-    matches!(code, 502..=504)
+    matches!(code, 502..=504 | 529)
 }
 
 /// Whether a retryable buffered failure is an overload response (HTTP 429,
-/// 502, 503 or 504, or an overloaded / rate-limited error body). Callers have
+/// 502, 503, 504 or 529, or an overloaded / rate-limited error body). Callers have
 /// already ruled out non-retryable errors, business 429s included.
 pub(super) fn is_overload(err: &anyhow::Error) -> bool {
     if let Some(status) = err.downcast_ref::<reqwest::Error>().and_then(reqwest::Error::status) {
@@ -413,7 +416,7 @@ pub(super) fn stream_retry_kind(err: &super::super::traits::StreamError, class: 
 }
 
 /// Whether a retryable pre-content stream failure is an overload response:
-/// HTTP 502, 503 or 504, or an in-stream error whose type/code says overloaded
+/// HTTP 502, 503, 504 or 529, or an in-stream error whose type/code says overloaded
 /// or rate limited.
 pub(super) fn stream_error_is_overload(err: &super::super::traits::StreamError, class: StreamFailureClass) -> bool {
     use super::super::traits::StreamError;

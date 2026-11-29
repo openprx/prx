@@ -28,20 +28,6 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Longest upstream `Retry-After` we are willing to sleep out in place.
-///
-/// Anthropic and OpenAI routinely answer organization-level throttling with
-/// `Retry-After: 60`; the previous 30s ceiling silently truncated those to half
-/// the requested delay, which guarantees a second 429 on the retry. Two minutes
-/// covers the observed upstream windows with headroom. A hint longer than this
-/// is *not* truncated — the candidate is abandoned instead, so the caller sees
-/// the real requested delay in the aggregated error rather than burning its
-/// whole retry budget on waits that are known to be too short.
-pub const MAX_HONORED_RETRY_AFTER_MS: u64 = 120_000;
-
-/// Upper bound on how long the shared gate may defer a single request.
-const MAX_GATE_DEFER_MS: u64 = MAX_HONORED_RETRY_AFTER_MS;
-
 /// Extra spread applied when releasing requests parked behind the gate, so a
 /// shared deadline does not release every waiter on the same millisecond.
 const GATE_RELEASE_JITTER_MS: u64 = 250;
@@ -128,12 +114,17 @@ impl RateLimitGate {
     ///
     /// Deadlines only ever move forward, so a long `Retry-After` is not
     /// shortened by a concurrent request that got a smaller backoff.
+    ///
+    /// The cool-down is kept as long as the upstream asked for; nothing caps
+    /// it. A wait too long for the clock to represent is not kept.
     pub fn note_rate_limited(&self, provider: &str, wait_ms: u64) {
-        let capped = wait_ms.min(MAX_GATE_DEFER_MS);
-        if capped == 0 {
+        if wait_ms == 0 {
             return;
         }
-        let deadline = Instant::now() + Duration::from_millis(capped);
+        let Some(deadline) = Instant::now().checked_add(Duration::from_millis(wait_ms)) else {
+            tracing::warn!(wait_ms, "provider cool-down beyond the clock's range; not kept");
+            return;
+        };
         let mut deadlines = self.deadlines.write();
         match deadlines.get_mut(provider) {
             Some(existing) => {
@@ -170,23 +161,18 @@ impl RateLimitGate {
     ///
     /// Returns the number of milliseconds actually spent waiting, or `None`
     /// when the provider was not throttled (the overwhelmingly common case,
-    /// which costs one uncontended read lock). The total wait is bounded by
-    /// [`MAX_GATE_DEFER_MS`] so a pathological upstream cannot park a request
-    /// forever.
+    /// which costs one uncontended read lock). The wait lasts as long as the
+    /// cool-down the upstream asked for: nothing caps it, and it ends early
+    /// only when the caller drops the future (a cancelled turn). No lock is
+    /// held while it sleeps.
     pub async fn wait_until_clear(&self, gate_key: &str, telemetry_name: &str) -> Option<u64> {
         let started = Instant::now();
-        let budget = Duration::from_millis(MAX_GATE_DEFER_MS);
         let mut deferred = false;
 
         while let Some(remaining) = self.cooldown_remaining(gate_key) {
-            let elapsed = started.elapsed();
-            if elapsed >= budget {
-                break;
-            }
-            let capped = remaining.min(budget.saturating_sub(elapsed));
             let spread = Duration::from_millis(random_below(GATE_RELEASE_JITTER_MS + 1));
             deferred = true;
-            tokio::time::sleep(capped + spread).await;
+            tokio::time::sleep(remaining.saturating_add(spread)).await;
         }
 
         if !deferred {
@@ -400,14 +386,6 @@ mod tests {
             after_short + Duration::from_millis(200) >= long,
             "a short backoff must not shorten a long cool-down"
         );
-    }
-
-    #[test]
-    fn gate_caps_absurd_cooldowns() {
-        let gate = RateLimitGate::new();
-        gate.note_rate_limited("p", u64::MAX);
-        let remaining = gate.cooldown_remaining("p").unwrap();
-        assert!(remaining <= Duration::from_millis(MAX_GATE_DEFER_MS));
     }
 
     #[test]
