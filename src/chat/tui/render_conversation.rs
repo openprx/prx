@@ -581,12 +581,19 @@ pub(super) fn render_conversation_line<'a>(lines: &mut Vec<Line<'a>>, conv_line:
             lines.push(Line::from(""));
         }
         ConversationLine::System { content } => {
-            // Claude Code style: dim gray italic, no prefix or indent.
-            for text_line in content.lines() {
-                lines.push(Line::from(Span::styled(
-                    text_line.to_string(),
-                    Style::default().fg(Color::DarkGray).add_modifier(Modifier::ITALIC),
-                )));
+            // Default foreground, no background. A dim `· ` marker on the
+            // first row tells it apart from assistant text; later explicit
+            // rows are indented two cells to keep the text column aligned.
+            // Rows the widget wraps are not indented.
+            for (index, text_line) in content.lines().enumerate() {
+                if index == 0 {
+                    lines.push(Line::from(vec![
+                        Span::styled("\u{b7} ", Style::default().fg(Color::DarkGray)),
+                        Span::raw(text_line.to_string()),
+                    ]));
+                } else {
+                    lines.push(Line::from(Span::raw(format!("  {text_line}"))));
+                }
             }
             lines.push(Line::from(""));
         }
