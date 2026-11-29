@@ -91,7 +91,7 @@ async fn s4_a_3_dispatched_keypress_updates_snapshot_input() {
 
 #[tokio::test]
 async fn s4_a_3_dispatcher_skips_unrelated_action() {
-    // StreamRetryAttempt is statically judged dirty=false and writes no ui field → no snapshot push.
+    // StreamUsageMetered is statically judged dirty=false and writes no ui field → no snapshot push.
     let state = make_state();
     let initial = Arc::new(UiSnapshot::initial(
         Arc::clone(&state.session.provider),
@@ -111,16 +111,16 @@ async fn s4_a_3_dispatcher_skips_unrelated_action() {
     );
 
     let _ = dispatcher
-        .dispatch(Action::StreamRetryAttempt {
-            attempt: 1,
-            reason: "transient".to_string(),
+        .dispatch(Action::StreamUsageMetered {
+            draft_id: "transient".to_string(),
+            usage: crate::llm::route_decision::TokenUsage::default(),
         })
         .await;
     // no changed signal must appear within 200ms.
     let result = tokio::time::timeout(Duration::from_millis(200), snap_rx.changed()).await;
     assert!(
         result.is_err(),
-        "StreamRetryAttempt must not trigger a snapshot push (changed returned={:?})",
+        "StreamUsageMetered must not trigger a snapshot push (changed returned={:?})",
         result.map(|r| r.is_ok())
     );
     assert_eq!(

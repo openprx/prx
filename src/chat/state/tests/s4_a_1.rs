@@ -72,7 +72,7 @@ fn s4_a_1_ui_dirty_true_on_record_user_turn_via_runtime_fallback() {
 }
 
 #[test]
-fn s4_a_1_tool_progress_dirty_but_retry_trace_only_is_clean() {
+fn s4_a_1_tool_progress_dirty_but_usage_metering_is_clean() {
     let mut state = make_state();
     let crate::chat::state::TrackedReduction {
         effects: _e,
@@ -84,11 +84,11 @@ fn s4_a_1_tool_progress_dirty_but_retry_trace_only_is_clean() {
         effects: _e,
         ui_dirty: d2,
         ..
-    } = state.reduce_tracked(Action::StreamRetryAttempt {
-        attempt: 1,
-        reason: "x".into(),
+    } = state.reduce_tracked(Action::StreamUsageMetered {
+        draft_id: "x".into(),
+        usage: crate::llm::route_decision::TokenUsage::default(),
     });
-    assert!(!d2, "StreamRetryAttempt must not be dirty");
+    assert!(!d2, "StreamUsageMetered must not be dirty");
 }
 
 #[test]
