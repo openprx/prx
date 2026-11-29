@@ -1009,8 +1009,12 @@ impl Provider for ScriptProvider {
 }
 
 fn scripted_reply(user: &str) -> String {
-    // Recall prepends quoted history; this fixture answers the live turn.
-    let live_turn = user.lines().last().unwrap_or(user).trim();
+    // Recall prepends quoted history and the runtime appends the date and
+    // time line (018613e10); this fixture answers the live turn between them.
+    let input = user
+        .rfind("\n\n[Current date and time: ")
+        .map_or(user, |start| &user[..start]);
+    let live_turn = input.lines().last().unwrap_or(input).trim();
     if live_turn == "turn-one" {
         "reply-one".to_string()
     } else if live_turn == "turn-two" {

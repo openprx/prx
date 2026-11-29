@@ -205,8 +205,8 @@ fn a_killed_chat_and_a_moved_lock_directory_do_not_block_the_next_turn() {
     );
     let current = users.last().expect("test: the new input message");
     assert!(
-        current.trim_end().ends_with(SECOND),
-        "the request carries the new input as its input: {current}"
+        plain_chat::without_time_tail(current).ends_with(SECOND),
+        "the request carries the new input as its input, then the date and time line: {current}"
     );
     assert!(
         current

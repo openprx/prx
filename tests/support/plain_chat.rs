@@ -240,3 +240,22 @@ pub fn install_pipeline_middleware(sandbox: &Sandbox) {
     .wait();
     assert!(trusted.status.success(), "plugin trust: {}", trusted.stderr);
 }
+
+/// Opening of the line the runtime appends to the live user message it sends
+/// (`[Current date and time: <weekday>, <date> <time> <offset>]`).
+pub const TIME_TAIL_OPENING: &str = "\n\n[Current date and time: ";
+
+/// The live user message the provider received without the trailing date
+/// and time line. Panics when the line is missing, so a caller still pins
+/// that the runtime sent it.
+pub fn without_time_tail(text: &str) -> &str {
+    let start = text
+        .rfind(TIME_TAIL_OPENING)
+        .unwrap_or_else(|| panic!("test: the live user message ends with the date and time line: {text:?}"));
+    let tail = &text[start + TIME_TAIL_OPENING.len()..];
+    assert!(
+        tail.ends_with(']') && !tail.contains('\n'),
+        "test: the date and time line closes the message: {text:?}"
+    );
+    &text[..start]
+}

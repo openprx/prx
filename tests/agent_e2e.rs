@@ -26,6 +26,9 @@ mod answer_agent;
 mod embedded_agent;
 #[path = "support/native_agent.rs"]
 mod native_agent;
+#[path = "support/plain_chat.rs"]
+mod plain_chat;
+use plain_chat::without_time_tail;
 use embedded_agent::EmbeddedAgentFixture;
 #[path = "support/selected_memory.rs"]
 mod selected_memory;
@@ -552,11 +555,11 @@ async fn e2e_memory_enrichment_injects_context() {
     let requests = recorded.lock().unwrap();
     assert_eq!(requests.len(), 2);
     let user_msg = requests[1].iter().rev().find(|m| m.role == "user").unwrap();
-    // The warm-up exchange is this session's recent context, so its section
-    // comes first; the recalled memory section follows it, before the input.
+    // The warm-up exchange is replayed as history, so the recall carries no
+    // session section: the recalled memory section opens the message.
     assert!(
-        user_msg.content.starts_with("[Current session context]") && user_msg.content.contains("\n[Memory context]\n"),
-        "User message should carry the session and memory context, got: {}",
+        user_msg.content.starts_with("[Memory context]\n") && !user_msg.content.contains("[Current session context]"),
+        "User message should open with the memory context and carry no session context, got: {}",
         user_msg.content,
     );
     assert!(
@@ -564,8 +567,8 @@ async fn e2e_memory_enrichment_injects_context() {
         "User message should contain memory key-value pair",
     );
     assert!(
-        user_msg.content.ends_with("hello"),
-        "User message should end with original text, got: {}",
+        without_time_tail(&user_msg.content).ends_with("\n\nhello"),
+        "User message should end with the original text, then the date and time line, got: {}",
         user_msg.content,
     );
 
@@ -574,8 +577,10 @@ async fn e2e_memory_enrichment_injects_context() {
     match &history[3] {
         ConversationMessage::Chat(c) => {
             assert_eq!(c.role, "user");
-            assert!(c.content.contains("\n[Memory context]\n"));
-            assert!(c.content.ends_with("hello"));
+            assert_eq!(
+                c.content, user_msg.content,
+                "the history keeps the enriched message the provider received"
+            );
         }
         other => panic!("Expected Chat variant for user message, got: {other:?}"),
     }
@@ -609,7 +614,11 @@ async fn e2e_multi_turn_with_memory_enrichment() {
     let req1_user = requests[1].iter().rev().find(|m| m.role == "user").unwrap();
     assert!(req1_user.content.contains("[Memory context]"));
     assert!(req1_user.content.contains("project: openprx"));
-    assert!(req1_user.content.ends_with("first question"));
+    assert!(
+        without_time_tail(&req1_user.content).ends_with("first question"),
+        "turn 1 ends with its input, then the date and time line: {}",
+        req1_user.content
+    );
 
     // Turn 2: both user messages enriched, assistant from turn 1 present
     let req2_users: Vec<&ChatMessage> = requests[2].iter().filter(|m| m.role == "user").collect();
@@ -618,15 +627,26 @@ async fn e2e_multi_turn_with_memory_enrichment() {
         3,
         "Request 2 should have the warm-up and both user messages"
     );
-    assert_eq!(req2_users[0].content, selected_memory::WARM_UP_INPUT);
+    assert_eq!(
+        without_time_tail(&req2_users[0].content),
+        selected_memory::WARM_UP_INPUT,
+        "the warm-up is replayed as it was sent, date and time line included"
+    );
 
     // Turn 1 user message still enriched in history
     assert!(req2_users[1].content.contains("[Memory context]"));
-    assert!(req2_users[1].content.ends_with("first question"));
+    assert_eq!(
+        req2_users[1].content, req1_user.content,
+        "turn 1's enriched message is replayed byte for byte"
+    );
 
     // Turn 2 user message also enriched
     assert!(req2_users[2].content.contains("[Memory context]"));
-    assert!(req2_users[2].content.ends_with("second question"));
+    assert!(
+        without_time_tail(&req2_users[2].content).ends_with("second question"),
+        "turn 2 ends with its input, then the date and time line: {}",
+        req2_users[2].content
+    );
 
     // Assistant response from turn 1 preserved (after the warm-up reply)
     let req2_assts: Vec<&ChatMessage> = requests[2].iter().filter(|m| m.role == "assistant").collect();
@@ -661,7 +681,8 @@ async fn e2e_empty_memory_context_passthrough() {
         let requests = recorded.lock().unwrap();
         let user_msg = requests[0].iter().find(|m| m.role == "user").unwrap();
         assert_eq!(
-            user_msg.content, "hello",
+            without_time_tail(&user_msg.content),
+            "hello",
             "Empty context should not prepend anything to user message",
         );
     }))

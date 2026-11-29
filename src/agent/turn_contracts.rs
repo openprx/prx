@@ -247,6 +247,19 @@ pub(crate) fn current_time_tail() -> String {
     )
 }
 
+/// Opening of the line [`current_time_tail`] appends.
+#[cfg(test)]
+pub(crate) const CURRENT_TIME_TAIL_OPENING: &str = "\n\n[Current date and time: ";
+
+/// `content` without the trailing line [`push_current_time_tail`] appended,
+/// or `None` when it does not end with one.
+#[cfg(test)]
+pub(crate) fn without_current_time_tail(content: &str) -> Option<&str> {
+    let start = content.rfind(CURRENT_TIME_TAIL_OPENING)?;
+    let line = content.get(start + CURRENT_TIME_TAIL_OPENING.len()..)?;
+    (line.ends_with(']') && !line.contains('\n')).then(|| content.get(..start))?
+}
+
 /// Fresh inbound text already owned by the caller. Preserve its allocation
 /// unless a reserved opening needs the same escape as borrowed input.
 pub(crate) fn inbound_user_message_owned(text: String) -> ChatMessage {
