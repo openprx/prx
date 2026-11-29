@@ -204,7 +204,7 @@ struct Fixture {
     script: Script,
     _registry: Arc<Vec<Box<dyn Tool>>>,
     _server: TaskTraceServer,
-    _workspace: tempfile::TempDir,
+    workspace: tempfile::TempDir,
 }
 
 struct Options {
@@ -305,7 +305,7 @@ async fn build_fixture(
         script,
         _registry: registry,
         _server: server,
-        _workspace: workspace,
+        workspace,
     }
 }
 
@@ -396,13 +396,18 @@ async fn read_only_root_spawn_is_refused_as_without_recursion() {
 /// completes.
 #[tokio::test]
 async fn exhausted_allowance_spawns_a_zero_funded_child() {
-    // A one-cent daily cap seals one cent for children; half of it rounds
-    // to a zero-funded share.
+    // A child shares its parent's counter, capped at whole cents: with a
+    // one-cent daily cap of which half a cent is spent today, the sub-cent
+    // remainder shares as a zero-funded child.
     let fixture = fixture(Options {
         level: AutonomyLevel::Full,
         daily_cap_cents: Some(1),
     })
     .await;
+    crate::cost::tracker::CostTracker::new(crate::config::schema::CostConfig::default(), fixture.workspace.path())
+        .expect("test: cost ledger")
+        .record_usage(crate::cost::types::TokenUsage::new("test/model", 5_000, 0, 1.0, 0.0))
+        .expect("test: half a cent spent today");
     let paid = execute_admitted_spawn(&fixture.tool, spawn_args("PRX-PAID.".to_owned()))
         .await
         .expect("test: zero-funded paid spawn");
