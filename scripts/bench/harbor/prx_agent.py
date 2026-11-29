@@ -36,6 +36,12 @@ CONFIG_DIR = "/opt/prx-bench"
 CRED_ENV = "PRX_BENCH_CRED"
 TASK_WORKDIR = "/app"
 LOG_DIR = "/logs/agent"
+# PRX loads only the managed config.d file names (SPLIT_FILE_LAYOUT in
+# src/config/files.rs) and skips any other name with a warning, which drops the
+# whole profile (api_url, compaction, limits). `prx init` leaves cost.toml
+# empty or comment-only, and the loader deep-merges whatever keys a managed
+# fragment holds over config.toml.
+PROFILE_FRAGMENT = "cost.toml"
 # Freeze parents before discovery so children cannot escape by reparenting.
 # The caller also enforces a ten-second exec deadline.
 KILL_PRX = r"""
@@ -244,7 +250,7 @@ class PrxAgent(BaseInstalledAgent):
                 raise RuntimeError("cannot initialise PRX in the container")
             await environment.exec(command=f"mkdir -p {CONFIG_DIR}/config.d", user="root", timeout_sec=10)
             await self._upload_config_text(environment, content=profile_text,
-                                           remote_path=CONFIG_DIR + "/config.d/bench.toml", filename="bench.toml")
+                                           remote_path=f"{CONFIG_DIR}/config.d/{PROFILE_FRAGMENT}", filename=PROFILE_FRAGMENT)
             await self._upload_auth_files(environment)
             locked = await environment.exec(
                 command=f"chown -R root:root {CONFIG_DIR} && chmod -R go-rwx {CONFIG_DIR}",

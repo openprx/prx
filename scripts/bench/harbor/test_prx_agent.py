@@ -108,6 +108,8 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('--from-env PRX_BENCH_CRED', init)
                 self.assertIn('--native-tools', init)
                 self.assertNotIn(envs[0]['PRX_BENCH_CRED'], json.dumps([c['command'] for c in environment.calls]))
+                self.assertEqual(environment.uploads[0]['remote_path'], '/opt/prx-bench/config.d/cost.toml',
+                                 'the profile must be a managed config.d fragment or PRX skips it')
                 self.assertNotIn(secret, environment.uploads[0]['content'])
                 self.assertNotIn(secret[:8], environment.uploads[0]['content'])
                 self.assertEqual(environment.calls[-1]['command'], 'rm -rf /opt/prx-bench')
@@ -328,6 +330,16 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                     adapter.read_key_file('/opt/ops/bench/secrets/key')
                 key.chmod(0o600)
                 self.assertEqual(adapter.read_key_file('/opt/ops/bench/secrets/key'), 'fixture-credential')
+
+
+class ProfileFragmentTests(unittest.TestCase):
+    def test_profile_fragment_is_a_file_name_prx_loads(self):
+        source = Path(__file__).resolve().parents[3] / 'src/config/files.rs'
+        if not source.exists():
+            self.skipTest('PRX source tree not available')
+        layout = source.read_text().split('SPLIT_FILE_LAYOUT', 1)[1].split('];', 1)[0]
+        self.assertIn(f'("{adapter.PROFILE_FRAGMENT}", ', layout,
+                      'PRX skips config.d files outside SPLIT_FILE_LAYOUT, dropping the whole profile')
 
 
 class DescendantCleanupTests(unittest.TestCase):
