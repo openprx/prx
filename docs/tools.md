@@ -77,7 +77,7 @@ seen by its next turn without a restart.
 | **Web** | `web_search_tool`, `web_fetch`, `http_request` |
 | **Memory & Documents** | `memory_store`, `memory_recall`, `memory_search`, `memory_get`, `transcript_history_lookup`, `transcript_search`, `memory_forget`, `memory_reindex`, `chat_profile_update`, `document_search`, `document_get_chunk`, `document_ingest`, `document_sync` |
 | **Skills** | `skills_list`, `skill_read`, `skills_manage`, `skill_execute`, plus up to 32 declared skill-tool aliases |
-| **Messaging** | `message_send`, `stay_silent` (smart group-reply turns only) |
+| **Messaging** | `message_send`, `reply_attach` (Ramflux bridge turns), `stay_silent` (smart group-reply turns only) |
 | **Sessions** | `sessions_spawn`, `sessions_send`, `sessions_list`, `sessions_history`, `session_status`, `subagents`, `delegate`, `managed_session` (`prx chat` only) |
 | **Scheduling** | `cron` (calendar/time scheduling), `xin` (autonomous task and durable Goal/Step workflows), `chat_schedule` (`prx chat` only) |
 | **Images** | `image`, `image_info` |
@@ -87,6 +87,25 @@ seen by its next turn without a restart.
 | **Remote Nodes** | `nodes` (control paired devices — camera, screen, location, run commands) |
 | **Infrastructure** | `gateway`, `config_reload`, `proxy_config`, `agents_list` |
 | **Integrations** | `composio` (1000+ OAuth apps), `pushover` (notifications) |
+
+## Reply attachments
+
+`reply_attach` attaches a file to the reply of the current turn. Arguments:
+`path` (required; resolved exactly as `file_read` resolves it at the call's
+autonomy level), `name` (optional; default the file's base name) and `mime`
+(optional; default the type detected from the content and the name, else
+`application/octet-stream`). The bytes are read when the tool is called;
+later changes to the file are not sent. On success the result is the JSON
+`{"attachment_id","name","mime","size","sha256"}` (`sha256` is lowercase hex
+of the bytes). A path that does not resolve or a file that cannot be read
+returns a tool error, and the turn continues.
+
+The tool works on Ramflux bridge turns, which send the file as
+`reply.attachment` after the final reply when the turn succeeds and erase it
+when the turn fails or is cancelled (see
+[Sending files](ramflux-channel.md#sending-files)). On every other surface, and
+in a child session, it answers that attachments are not available on this
+surface and attaches nothing. There is no size, count or type limit.
 
 ## Shell environment
 

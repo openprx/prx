@@ -223,11 +223,11 @@ turn in the conversation, as before.
 | `reply.surface` | `create`, `patch`, `stream_append`, or `close`. Blocks are declarative. `fallback_text` is required when blocks are present. |
 | `reply.task_update` | Runtime task and tool state. |
 | `reply.task_propose` | Deferred runtime producer; see FOLLOWUPS. |
-| `reply.attachment` | Deferred runtime producer; see FOLLOWUPS. |
+| `reply.attachment` | One file the agent attached with `reply_attach`, inline: `{conversation_id, turn_id, attachment_id, name, mime, size, sha256, bytes_b64, idempotency_key}`. `size` and `sha256` (lowercase hex) describe the plain bytes. `stream_id` is reserved and never sent. See [Sending files](#sending-files). |
 | `reply.typing` | Typing indicator. |
 | `tool.event` | `started`, `progress`, `finished`, or `failed`. |
 | `approval.request` | Redacted arguments plus `args_hash` (SHA-256 of canonical JSON of the full arguments), `risk`, and `expires_at_ms` (`null` unless `approval_wait_secs` is set). |
-| `attachment.fetch` | Host returns `{bytes_b64, mime}` for one object referenced by the current turn. `max_bytes` is the attachment's declared `size`, unless the operator set `attachment_fetch.max_bytes`. Every attachment of a message is fetched, one at a time, in list order. prx waits for the answer without a deadline; the wait ends on the answer, on disconnect, when the message is deleted, or when the turn is cancelled (`turn.cancel` or its budget), and a fetch that did not finish yields `[attachment <id> was not fetched]`. |
+| `attachment.fetch` | Host returns `{bytes_b64, mime}` for one object referenced by the current turn. `max_bytes` is the attachment's declared `size`, unless the operator set `attachment_fetch.max_bytes`. Every attachment of a message is fetched, one at a time, in list order. prx waits for the answer without a deadline; the wait ends on the answer, on disconnect, when the message is deleted, or when the turn is cancelled (`turn.cancel` or its budget), and a fetch that did not finish yields `[attachment <id> was not fetched]`. The decoded bytes must have the declared `size` and, when the message declares a non-empty `sha256`, that digest; otherwise they are not used and the model sees `[attachment <name> was not used: attachment_size_mismatch]` or `…: attachment_digest_mismatch]`. |
 | `turn.status` | `started`, `thinking`, `tool_running`, `awaiting_approval`, `done`, or `failed`. |
 
 Surface blocks must use an allow-listed kind, must not contain script or HTML,
@@ -263,6 +263,46 @@ of a `[attachment <id> was not fetched]` line are made inert; an image
 attachment becomes a live `[IMAGE:data:…]` part only when its media type is a
 plain type (letters, digits, `/`, `.`, `+`, `-`), otherwise it is described as
 a stub.
+
+## Sending files
+
+The `reply_attach` tool hands a workspace file to the reply of the turn it
+runs in (see [Tools](tools.md)). The turn comes from the runtime's turn scope,
+never from the model's arguments, so a call can attach only to its own turn
+in its own conversation and account. The file is read when the tool is
+called, sealed with the account key, and stored under the erase index of the
+turn's source message; the tool answers with its `attachment_id`, `name`,
+`mime`, `size` and `sha256`. There is no size, count or type limit.
+
+When the turn ends with `done` (or `awaiting_approval`), prx sends one
+`reply.attachment` per file, in the order the tool registered them, after the
+final reply (`reply.text`, the final surface) and before the terminal
+`turn.status`. Each frame waits for its answer and is in the replay set: it
+is sealed to the outbox before it is written and replayed after a reconnect or
+a prx restart with the same `idempotency_key`. Once the host has answered the
+frame, or the frame is queued for replay, the stored file is removed. A host error for one frame is
+logged and the next file is sent.
+
+A turn that fails or is cancelled sends no `reply.attachment`, and its stored
+files are erased; so are the files of a turn reported `bridge_lost`. A turn
+cancelled while its files are being sent keeps the frames already written
+(they belong to the host now) and erases the rest. Deleting the source
+message, the conversation or the account erases stored files and the outbox
+rows of their frames; a file of a deleted message is never sent. Files left
+by a prx process that stopped mid-turn are removed when the next process
+starts its first turn for the account.
+
+`name` defaults to the file's base name. Path separators and control
+characters in it become `_`, and it is cut to 255 bytes with its extension
+kept. `mime` defaults to the type detected from the content and the name, else
+`application/octet-stream`.
+
+A frame carries the whole file as one JSON line: the base64 text is 4/3 of the
+file, and the sealed outbox row is about the same size. Until the host
+answers, two copies of the base64 text stay in memory (the request and the
+replay body), and while the frame is encoded and sealed a few more copies
+exist briefly. Files are sent one at a time, so this is per file, not per
+turn.
 
 ## Ordering
 
@@ -550,7 +590,6 @@ backend produce a JSON-RPC error instead of `{erased:true}`.
 | Item | Status | Boundary |
 | --- | --- | --- |
 | Runtime `reply.task_propose` producer | Deferred | Wire encoding exists; the turn loop does not autonomously propose tasks. |
-| Runtime `reply.attachment` producer | Deferred | Wire encoding exists; generated attachments are not sent by the turn loop. |
 | Remaining low-priority review findings | Deferred | Cursor/action deduplication, metadata hardening, and bounded-resource refinements remain separate followups. |
 
 ### Admission recovery and snapshots
