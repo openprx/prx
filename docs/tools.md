@@ -254,6 +254,47 @@ An HTTP MCP server keeps one connection for its listing and its calls, so the
 static headers (`mcp.servers.<name>.headers`) are sent with every request; see
 [configuration](configuration.md#mcp-server-http-headers).
 
+## MCP usage records
+
+PRX writes one log line per MCP request (target `mcp_usage`, message `mcp.request`,
+level INFO) with the server name, method, JSON-RPC request id, direction (`out` for
+PRX to server, `in` for a request the server sent), listen id, tool name for
+`tools/call`, a 12-character SHA-256 prefix of the HTTP session id, protocol version,
+start time, duration and result class (`ok`, `tool_error`, `protocol_error`,
+`transport_error`, `cancelled`, `input_required`, `task`; a `transport_error` also
+names its reason, `closed` or `send`). A request is closed by its response, by a
+`notifications/cancelled` for its id, or by the end of its connection. Lines carry no
+arguments, results, `requestState`, resource contents or session ids in clear. Names
+longer than 96 bytes are cut to 96 bytes plus `~` and 8 hex characters of their
+SHA-256. A listen stream also logs `mcp.listen.open` when it is sent, a started
+connection logs `mcp.connect` (transport, client, protocol, era, session hash and
+connect time), and each model tool call logs `mcp.call` with the server, the tool,
+its `operation_id` and `run_id` (`-` outside a turn), duration and class. `mcp.call`
+and `mcp.request` are matched by server, tool and time; PRX puts no operation id on
+the wire.
+
+A session hash is computed as `printf %s "$id" | shasum -a 256 | cut -c1-12`. A
+connection on protocol 2026-07-28 has no HTTP session, so its lines show `session=-`;
+only legacy (2025-11-25) HTTP connections carry one. stdio connections never do.
+
+`mcp_call {"action":"status"}` has a top-level `usage` object, and each server of
+`GET /api/mcp/servers` has a `usage` field with the same per-server object, from the
+first connection to that server on. Per server it shows `connects`, `last_protocol`,
+`last_session` (the hash), `in_flight` and `oldest_in_flight_ms` (listens excluded),
+`open_listens` (listen ids) and `listen_opens`, `notifications_in` by method,
+`late_responses` (answers whose request was no longer open), `background_polls`
+(`tasks/get` polls of the background task watcher, which run without a turn),
+`tasks` (`live` and `watched` task counts), and per method and per tool `calls`, one
+count per result class, `total_ms` and `last_used_at`. Method keys are the methods
+the MCP client knows plus `other`; tool keys are the names the server has listed, and
+a call to any other name is counted under `unlisted`. Counts are kept in memory since
+the process started (`usage.since`) and start again at zero after a restart; the
+tool ledger in `message_events` keeps the durable per-call record. Counting never
+limits, delays or refuses a request.
+
+When `RUST_LOG` is not set, PRX logs the rmcp crate at `warn`, so notification
+contents do not reach the log.
+
 ## MCP tool result rendering
 
 The model receives every block of an MCP `tools/call` result, rendered as text in server order and joined by newlines:
