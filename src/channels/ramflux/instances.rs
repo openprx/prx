@@ -104,6 +104,24 @@ pub(super) fn binding<'a>(config: &Config, name: &'a str, agent: &'a DelegateAge
     })
 }
 
+/// The enabled agent of `config` whose rf account is served by the instance
+/// `channel`: the same rule as [`binding`], matched on the full instance name
+/// (never the socket prefix). `None` for the unbound instance `ramflux` and
+/// for an agent disabled or removed in `config`. The record is never logged.
+pub(crate) fn bound_agent<'a>(config: &'a Config, channel: &str) -> Option<(&'a str, &'a DelegateAgentConfig)> {
+    if !is_bridge_channel(channel) || channel == BRIDGE_NAME {
+        return None;
+    }
+    // At most one agent holds an account, so the first match is the only one.
+    config.agents.iter().find_map(|(name, agent)| {
+        let account = agent
+            .rf_account_id
+            .as_deref()
+            .filter(|account| agent.enabled && !account.trim().is_empty())?;
+        (channel_name(account) == channel).then_some((name.as_str(), agent))
+    })
+}
+
 /// Whether the bridge runs: at least one enabled named agent carries an
 /// `rf_account_id`. `[channels_config.ramflux]` is optional and only
 /// overrides the channel defaults.

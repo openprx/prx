@@ -462,13 +462,24 @@ impl ChannelSourceReceipt {
     }
 
     /// Resolve the immutable model identity before constructing its transport.
+    ///
+    /// A turn on the bridge instance of a named agent with its own provider
+    /// and model binds that agent's provider, model and credential from the
+    /// pinned generation; every other turn binds the route as before.
     pub(super) fn bind_model(&self, provider: &str, model: &str) -> anyhow::Result<ChannelTurnProof> {
+        let agent = super::ramflux::bound_agent(
+            &self.generation.effective,
+            self.envelope.channel.as_deref().unwrap_or_default(),
+        )
+        .filter(|(_, agent)| !agent.provider.trim().is_empty() && !agent.model.trim().is_empty())
+        .map(|(name, _)| name);
         let choice = crate::agent::entry::resolve_agent_model_choice(
             &self.generation.effective,
             Some(provider),
             Some(model),
-            None,
+            agent,
         )?;
+        let selected_credential = agent.map(|_| choice.binding().credential_reference().clone());
         Ok(ChannelTurnProof {
             envelope: self.envelope.clone(),
             owner: self.envelope.resolved_owner_id(),
@@ -476,6 +487,7 @@ impl ChannelSourceReceipt {
             input: Arc::clone(&self.input),
             generation: Arc::clone(&self.generation),
             choice,
+            selected_credential,
         })
     }
 }
@@ -489,6 +501,9 @@ pub(crate) struct ChannelTurnProof {
     input: Arc<str>,
     generation: Arc<ConfigGeneration>,
     choice: crate::agent::entry::AgentModelChoice,
+    /// The bound agent's credential reference; `None` derives it from the
+    /// configuration for the route's provider.
+    selected_credential: Option<crate::providers::credentials::CredentialRef>,
 }
 
 impl crate::runtime::turn_source::TurnSourceProof for ChannelTurnProof {
@@ -522,6 +537,9 @@ impl crate::runtime::turn_source::TurnSourceProof for ChannelTurnProof {
     }
     fn model_name(&self) -> &str {
         self.choice.model_name()
+    }
+    fn selected_credential(&self) -> Option<&crate::providers::credentials::CredentialRef> {
+        self.selected_credential.as_ref()
     }
     fn config_source_revision(&self) -> &str {
         &self.generation.source_revision.fingerprint_sha256
