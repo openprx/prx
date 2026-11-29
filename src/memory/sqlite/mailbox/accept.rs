@@ -105,9 +105,6 @@ impl SqliteMailbox {
         {
             return Err(MailboxError::StaleRun);
         }
-        // Interval retention; it may retire an idle stream, so it runs before
-        // the stream is loaded.
-        let gc = self.gc_owner_if_due(&tx, &claims.scope.workspace_id, &claims.scope.owner_id, now)?;
         let stream = self.ensure_stream(&tx, &message, &claims.scope, Role::Recipient)?;
         if stream.retired {
             // A rebind refusal may have just retired it. Persist that terminal
@@ -115,6 +112,9 @@ impl SqliteMailbox {
             tx.commit().map_err(storage_error)?;
             return Err(MailboxError::SeqStreamRetired);
         }
+        // Interval retention. It never retires a stream and leaves the rows of
+        // the stream being written to a later pass.
+        let gc = self.gc_owner_if_due(&tx, &claims.scope.workspace_id, &claims.scope.owner_id, now, stream.id)?;
         if message.seq <= stream.progress.consume_cursor
             || stream.progress.seq_skipped.iter().any(|h| h.seq == message.seq)
         {

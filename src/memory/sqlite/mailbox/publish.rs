@@ -177,14 +177,14 @@ impl SqliteMailbox {
                     .unwrap_or_else(uuid::Uuid::new_v4),
             );
         }
-        // Interval retention; it may retire an idle stream, so it runs before
-        // the stream is loaded.
-        let gc = self.gc_owner_if_due(&tx, &sender.workspace_id, &sender.owner_id, now)?;
         let mut stream = self.ensure_stream(&tx, &message, sender, Role::Sender)?;
         if stream.retired {
             tx.commit().map_err(storage_error)?;
             return Err(MailboxError::SeqStreamRetired);
         }
+        // Interval retention. It never retires a stream and leaves the rows of
+        // the stream being written to a later pass.
+        let gc = self.gc_owner_if_due(&tx, &sender.workspace_id, &sender.owner_id, now, stream.id)?;
         if stream.progress.allocation_exhausted {
             return Err(MailboxError::Quota("seq"));
         }
