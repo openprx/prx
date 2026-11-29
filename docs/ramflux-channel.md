@@ -25,18 +25,32 @@ started and the log names the path length and the limit. Two accounts whose
 not started and the log names both agents. No
 such agent: the daemon opens no socket. One account id belongs to one
 configured agent (also a disabled or retired one, until its purge); a second
-claim is refused as `field_invalid`. The set is derived each time the channels
-component starts, and every agent write (`PUT` or `DELETE /api/agents/{name}`)
-makes the daemon start the component again on the new configuration, so a
-socket appears or goes without a daemon restart. **Every agent write restarts
-every bridge instance**, also those whose account did not change: each host
-sees its connection close and must connect and send `bridge.hello` again. An
-unchanged account comes back on the same socket path; its stored frames are
-replayed and its waiting input resumes after that hello. A turn that was
-running is cancelled with the component: the host gets its terminal
-`turn.status` `failed` (live, or replayed after the next hello), and the
-message is not run again. Input that was accepted but had not started is run
-after the next hello. A disabled or retired agent has no socket; its data
+claim is refused as `field_invalid`. Every agent write (`PUT` or
+`DELETE /api/agents/{name}`) makes the daemon start the channels component
+again on the new configuration, and the bridge instances are reconciled with
+it, so a socket appears or goes without a daemon restart. **Only the instances
+whose own inputs changed are restarted**: the agent's account, name, prompt,
+model and provider, whether its effective autonomy level is below `full`
+(also through the main `autonomy.level` when the record sets none), the
+`[channels_config.ramflux]` table (a change there restarts every instance),
+the workspace and the secret-store directory. Any other write (another
+agent, this agent's `tools`, a channel of another type) keeps the instance:
+the same socket file, the same connection and its running turns, which
+finish as they started; the next turn uses the new configuration. A
+restarted instance (or one whose agent was disabled, retired or moved to
+another account) first cancels its running turns and stores their terminal
+`turn.status` `failed` with
+`error: {code: "agent_updated", message: "the agent was updated; this turn was stopped"}`
+(written live when the host is connected, replayed after the next hello
+otherwise; prx does not wait for the host's answer). Then its connection
+closes and its socket is unlinked before the new instance binds the same
+path; the host connects and sends `bridge.hello` again, the stored frames
+are replayed and the waiting input resumes. The message of a stopped turn is
+not run again; input that was accepted but had not started is run after the
+next hello. `turn.cancel` still ends a turn `cancelled`, and a prx exit is
+reported `prx_restarted` (below), never `agent_updated`. When the last
+bridge instance goes and no other channel is configured, the channels
+component stays up idle. A disabled or retired agent has no socket; its data
 stays until the agent is purged, and the purge erases the account's bridge
 data (rows, outbox, waiting input, files and the data key), whether or not a
 host is connected. Changing an agent's `rf_account_id` moves the agent to the
@@ -766,7 +780,6 @@ backend produce a JSON-RPC error instead of `{erased:true}`.
 | --- | --- | --- |
 | Runtime `reply.task_propose` producer | Deferred | Wire encoding exists; the turn loop does not autonomously propose tasks. |
 | Per-agent tools and full per-agent autonomy in bridge turns | Known gap | A bridge turn uses the process tool registry, not the agent record's `tools`; the record's `autonomy` only decides whether tool calls ask (below `full`: they ask), so `readonly` behaves as `supervised`. Needs the channel turn path to take a per-turn tool set and level. |
-| Restart only the changed bridge instances | Known gap | Every agent write restarts every bridge instance (see Trust boundary). |
 | Remaining low-priority review findings | Deferred | Cursor/action deduplication, metadata hardening, and bounded-resource refinements remain separate followups. |
 | Large inbound file content | Known gap | An inbound file over 50 MiB is stored and verified but the agent cannot read its content yet. |
 
