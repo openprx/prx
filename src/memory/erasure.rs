@@ -58,6 +58,9 @@ pub trait ErasureStore: Send + Sync {
     fn put_blob_if_absent(&self, origin: &ErasureOrigin, kind: &str, key: &str, bytes: &[u8]) -> anyhow::Result<bool>;
     fn get_blob(&self, account: &str, conversation: &str, kind: &str, key: &str) -> anyhow::Result<Option<Vec<u8>>>;
     fn list_blobs(&self, account: &str, conversation: &str, kind: &str) -> anyhow::Result<Vec<(String, Vec<u8>)>>;
+    /// Every blob of one kind in an account, oldest first, as
+    /// `(conversation, key, bytes)` with the stored hashed identifiers.
+    fn list_blobs_of_kind(&self, account: &str, kind: &str) -> anyhow::Result<Vec<(String, String, Vec<u8>)>>;
     fn remove_blob(&self, account: &str, conversation: &str, kind: &str, key: &str) -> anyhow::Result<()>;
     fn begin_delete(&self, origin: &ErasureOrigin) -> anyhow::Result<()>;
     fn is_deleted(&self, origin: &ErasureOrigin) -> anyhow::Result<bool>;

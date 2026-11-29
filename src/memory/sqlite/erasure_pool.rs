@@ -43,7 +43,8 @@ pub(super) fn init_schema(conn: &rusqlite::Connection) -> anyhow::Result<()> {
      CREATE TABLE IF NOT EXISTS ramflux_blobs (
         id INTEGER PRIMARY KEY, account TEXT NOT NULL, conversation TEXT NOT NULL,
         kind TEXT NOT NULL, object_key TEXT NOT NULL, bytes BLOB NOT NULL,
-        UNIQUE(account,conversation,kind,object_key));",
+        UNIQUE(account,conversation,kind,object_key));
+     CREATE INDEX IF NOT EXISTS ramflux_blobs_account_kind ON ramflux_blobs(account,kind,id);",
     )?;
     super::agent_registry::add_scope_column(conn, "ramflux_blobs")?;
     Ok(())
@@ -339,6 +340,18 @@ impl ErasureStore for MemoryPool {
         Ok(stmt
             .query_map(params![account, conversation, kind], |row| {
                 Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+    fn list_blobs_of_kind(&self, account: &str, kind: &str) -> anyhow::Result<Vec<(String, String, Vec<u8>)>> {
+        let reader = self.read()?;
+        let conn = reader.connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT conversation,object_key,bytes FROM ramflux_blobs WHERE account=?1 AND kind=?2 ORDER BY id",
+        )?;
+        Ok(stmt
+            .query_map(params![account, kind], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?)
     }
