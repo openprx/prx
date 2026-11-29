@@ -1543,15 +1543,12 @@ fn run_json_answer_then_handoff(fixture: &JsonAnswerFixture) -> JsonAnswerRun {
         sandbox: &sandbox,
         running: Running::spawn(command),
     };
-    let mut replies = 0;
-    let mut older_turn_events = Vec::new();
-    if let Some(older_turn) = fixture.older_turn.as_deref() {
-        replies += 1;
-        chat.turn(older_turn, replies);
+    let older_turn_events = fixture.older_turn.as_deref().map_or_else(Vec::new, |older_turn| {
+        chat.turn(older_turn, 1);
         wait_for_saved_reply_to(&sandbox, older_turn);
-        older_turn_events = first_message_event_ids(&sandbox, 2);
-    }
-    replies += 1;
+        first_message_event_ids(&sandbox, 2)
+    });
+    let mut replies = older_turn_events.len() / 2 + 1;
     chat.turn(JSON_QUESTION, replies);
     let committed = wait_for_saved_reply_to(&sandbox, JSON_QUESTION);
     assert_eq!(
