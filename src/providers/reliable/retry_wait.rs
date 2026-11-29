@@ -11,7 +11,7 @@ use super::super::retry_notice::{
     ProviderRetryClass, ProviderRetryNotice, ProviderWait, ProviderWaitClass, candidate_label,
 };
 use super::ReliableProvider;
-use super::retry_policy::{CandidateId, ChainPasses, RetryCounts, RetryKind, Standing};
+use super::retry_policy::{CandidateId, ChainPasses, ProviderWaitLimitReached, RetryCounts, RetryKind, Standing};
 use super::wait::{plan_retry_wait, wait_class_wait_ms};
 use crate::security::redaction::redact_provider_text;
 use std::time::Duration;
@@ -113,19 +113,39 @@ async fn shown_while<F: Future>(wait: &ProviderWait, future: F) -> F::Output {
 }
 
 /// Show and sleep out a wait of `wait_ms` for `class` before retry `retry`
-/// of `candidate`. It ends early only when the caller drops it.
-pub(super) async fn wait_out(class: ProviderWaitClass, retry: u32, wait_ms: u64, candidate: &str) {
+/// of `candidate`, counted against the request's wait limit; a wait past the
+/// operator's limit is not started. It ends early only when the caller drops
+/// it.
+pub(super) async fn wait_out(
+    passes: &mut ChainPasses,
+    class: ProviderWaitClass,
+    retry: u32,
+    wait_ms: u64,
+    candidate: &str,
+) -> Result<(), ProviderWaitLimitReached> {
+    passes.admit_wait(wait_ms)?;
     let wait = show_wait(class, retry, wait_ms, candidate);
     shown_while(&wait, tokio::time::sleep(Duration::from_millis(wait_ms))).await;
+    Ok(())
 }
 
 /// Park until the shared cool-down kept under `gate_key` for `provider_name`
 /// with `model` has elapsed, showing a cool-down of a second or more. The
-/// wait is as long as the upstream asked for; it ends early only when the
-/// caller drops it.
-pub(super) async fn wait_out_gate(gate: &RateLimitGate, gate_key: &str, provider_name: &str, model: &str) {
-    let shown = gate
-        .cooldown_remaining(gate_key)
+/// wait is as long as the upstream asked for and counts against the
+/// request's wait limit; only with an operator limit is it cut at that
+/// limit. It ends early only when the caller drops it.
+pub(super) async fn wait_out_gate(
+    gate: &RateLimitGate,
+    passes: &mut ChainPasses,
+    gate_key: &str,
+    provider_name: &str,
+    model: &str,
+) -> Result<(), ProviderWaitLimitReached> {
+    let remaining = gate.cooldown_remaining(gate_key);
+    if let Some(remaining) = remaining {
+        passes.check_wait(u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX))?;
+    }
+    let shown = remaining
         .filter(|remaining| *remaining >= SHOWN_GATE_WAIT)
         .map(|remaining| {
             show_wait(
@@ -135,11 +155,23 @@ pub(super) async fn wait_out_gate(gate: &RateLimitGate, gate_key: &str, provider
                 &candidate_label(provider_name, model),
             )
         });
-    let deferred = match &shown {
-        Some(wait) => shown_while(wait, gate.wait_until_clear(gate_key, provider_name)).await,
-        None => gate.wait_until_clear(gate_key, provider_name).await,
+    let clear = gate.wait_until_clear(gate_key, provider_name);
+    let deferred = match passes.wait_room().zip(passes.limit_reached()) {
+        None => match &shown {
+            Some(wait) => shown_while(wait, clear).await,
+            None => clear.await,
+        },
+        Some((room, limit)) => {
+            let bounded = tokio::time::timeout(room, clear);
+            let outcome = match &shown {
+                Some(wait) => shown_while(wait, bounded).await,
+                None => bounded.await,
+            };
+            outcome.map_err(|_| limit)?
+        }
     };
     if let Some(deferred_ms) = deferred {
+        passes.add_waited(deferred_ms);
         tracing::warn!(
             provider = %redact_provider_text(provider_name),
             model,
@@ -147,6 +179,7 @@ pub(super) async fn wait_out_gate(gate: &RateLimitGate, gate_key: &str, provider
             "Deferred behind the shared provider rate-limit cool-down"
         );
     }
+    Ok(())
 }
 
 /// The candidate a buffered loop is working on.
@@ -168,7 +201,13 @@ impl ReliableProvider {
     /// Emit rate-limit telemetry, publish the cool-down to the shared gate and
     /// sleep before the next attempt on the same candidate. A wait class
     /// waits the upstream's `Retry-After` uncut, else the wait schedule.
-    pub(super) async fn wait_before_retry(&self, ctx: &RetryContext<'_>, backoff_ms: u64, err: &anyhow::Error) {
+    pub(super) async fn wait_before_retry(
+        &self,
+        passes: &mut ChainPasses,
+        ctx: &RetryContext<'_>,
+        backoff_ms: u64,
+        err: &anyhow::Error,
+    ) -> Result<(), ProviderWaitLimitReached> {
         let target = ctx.target;
         if ctx.rate_limited {
             rate_limit::record_rate_limited(target.provider_name, target.model, false, ctx.hint_ms.is_some());
@@ -185,8 +224,7 @@ impl ReliableProvider {
                 "Provider rate limited or overloaded; waiting before the retry"
             );
             self.rate_limit_gate.note_rate_limited(target.gate_key, wait);
-            wait_out(wait_class_of(ctx.kind), ctx.attempt, wait, &target.label()).await;
-            return;
+            return wait_out(passes, wait_class_of(ctx.kind), ctx.attempt, wait, &target.label()).await;
         }
         let wait = plan_retry_wait(backoff_ms, err);
         tracing::warn!(
@@ -201,6 +239,7 @@ impl ReliableProvider {
         );
         notice_retry(ctx.attempt, ProviderRetryClass::of_error(err), wait);
         tokio::time::sleep(Duration::from_millis(wait)).await;
+        Ok(())
     }
 
     /// A wait-class failure that is not retried in place: publish its
@@ -229,24 +268,28 @@ impl ReliableProvider {
         standing: Standing,
         retries: &mut RetryCounts,
         retry_in_ms: u64,
-    ) -> bool {
+    ) -> Result<bool, ProviderWaitLimitReached> {
         if self.max_retries == 0 {
-            return false;
+            return Ok(false);
         }
         let (retry, wait) = retries.record_circuit_wait(retry_in_ms);
         if standing == Standing::Sole {
-            wait_out(ProviderWaitClass::CircuitOpen, retry, wait, &target.label()).await;
-            return true;
+            wait_out(passes, ProviderWaitClass::CircuitOpen, retry, wait, &target.label()).await?;
+            return Ok(true);
         }
         passes.wait_for_pass(target.candidate, wait, ProviderWaitClass::CircuitOpen);
-        false
+        Ok(false)
     }
 
     /// Wait for the next pass over the chain of `models`, or return `false`
     /// when no candidate waits and the chain has failed.
-    pub(super) async fn wait_for_next_pass(&self, passes: &mut ChainPasses, models: &[&str]) -> bool {
+    pub(super) async fn wait_for_next_pass(
+        &self,
+        passes: &mut ChainPasses,
+        models: &[&str],
+    ) -> Result<bool, ProviderWaitLimitReached> {
         let Some(wait) = passes.next_pass_wait() else {
-            return false;
+            return Ok(false);
         };
         let (class, label) = passes
             .next_pass_first()
@@ -255,21 +298,44 @@ impl ReliableProvider {
                 Some((class, candidate_label(&member.name, models.get(model_index)?)))
             })
             .unwrap_or((ProviderWaitClass::RateLimit, String::new()));
+        let retry = passes.pass_retry();
         wait_out(
+            passes,
             class,
-            passes.pass_retry(),
+            retry,
             u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
             &label,
         )
-        .await;
+        .await?;
         passes.start_next_pass();
-        true
+        Ok(true)
     }
 
     /// Park until the shared cool-down of the member keyed `gate_key` (named
     /// `provider_name` in logs) has elapsed.
-    pub(super) async fn await_rate_limit_gate(&self, provider_name: &str, gate_key: &str, model: &str) {
-        wait_out_gate(&self.rate_limit_gate, gate_key, provider_name, model).await;
+    pub(super) async fn await_rate_limit_gate(
+        &self,
+        passes: &mut ChainPasses,
+        provider_name: &str,
+        gate_key: &str,
+        model: &str,
+    ) -> Result<(), ProviderWaitLimitReached> {
+        wait_out_gate(&self.rate_limit_gate, passes, gate_key, provider_name, model).await
+    }
+
+    /// The error of a request that reached the operator's wait limit, with
+    /// the attempts it made.
+    pub(super) fn wait_limit_failure(
+        &self,
+        limit: ProviderWaitLimitReached,
+        failures: &super::FailureLog,
+    ) -> anyhow::Error {
+        let message = format!("{limit}. Attempts:\n{}", failures.render());
+        if self.circuit_breaker.is_some() {
+            anyhow::anyhow!(redact_provider_text(&message))
+        } else {
+            anyhow::anyhow!(message)
+        }
     }
 }
 

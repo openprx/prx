@@ -10,7 +10,7 @@ use super::classify::{
     StreamFailureClass, classify_stream_error, skips_in_place_retry, stream_error_is_tool_schema_refusal,
     stream_retry_kind,
 };
-use super::retry_policy::{ChainPasses, RetryCounts, Standing};
+use super::retry_policy::{ChainPasses, ProviderWaitLimitReached, RetryCounts, RetrySettings, Standing};
 use super::retry_wait::{notice_fallback, notice_retry, wait_class_of, wait_out, wait_out_gate};
 use super::wait::{parse_stream_retry_after_ms, plan_wait_from_hint, wait_class_wait_ms};
 use super::{RefusedCandidates, circuit_reason, complete_circuit};
@@ -64,8 +64,7 @@ pub(super) fn drive_streaming_fallback<F>(
     attempts: Vec<StreamAttempt>,
     temperature: f64,
     options: StreamOptions,
-    max_retries: u32,
-    base_backoff_ms: u64,
+    settings: RetrySettings,
     gate: Arc<RateLimitGate>,
     build_stream: F,
 ) -> stream::BoxStream<'static, StreamResult<StreamChunk>>
@@ -91,7 +90,12 @@ where
         let mut attempt_seq = 0_u32;
         let mut refused = RefusedCandidates::default();
         let mut circuit_refusals = Vec::new();
-        let mut passes = ChainPasses::default();
+        let RetrySettings {
+            max_retries,
+            base_backoff_ms,
+            wait_limit,
+        } = settings;
+        let mut passes = ChainPasses::new(wait_limit);
 
         loop {
             for (index, attempt) in attempts.iter().enumerate() {
@@ -122,7 +126,7 @@ where
                     // asked, so no attempt permit is held while waiting.
                     tokio::select! {
                         () = tx.closed() => return,
-                        () = wait_out_gate(&gate, &attempt.member_key, &attempt.provider_name, &attempt.model) => {}
+                        result = wait_out_gate(&gate, &mut passes, &attempt.member_key, &attempt.provider_name, &attempt.model) => if let Err(limit) = result { return send_wait_limit(&tx, limit).await; }
                     }
                     let mut permit = match &attempt.circuit_breaker {
                         Some((registry, params)) => match registry.admit(&attempt.member_key, *params) {
@@ -134,7 +138,7 @@ where
                                         // The only candidate left waits for the probe.
                                         tokio::select! {
                                             () = tx.closed() => return,
-                                            () = wait_out(ProviderWaitClass::CircuitOpen, retry, wait, &label) => {}
+                                            result = wait_out(&mut passes, ProviderWaitClass::CircuitOpen, retry, wait, &label) => if let Err(limit) = result { return send_wait_limit(&tx, limit).await; }
                                         }
                                         continue 'candidate;
                                     }
@@ -301,7 +305,7 @@ where
                                     // Cancelling the turn drops the receiver and ends the wait.
                                     tokio::select! {
                                         () = tx.closed() => return,
-                                        () = wait_out(wait_class_of(kind), retry, wait, &label) => {}
+                                        result = wait_out(&mut passes, wait_class_of(kind), retry, wait, &label) => if let Err(limit) = result { return send_wait_limit(&tx, limit).await; }
                                     }
                                     retries.record(kind);
                                     backoff_ms = (backoff_ms.saturating_mul(2)).min(10_000);
@@ -452,9 +456,10 @@ where
                 })
                 .unwrap_or((ProviderWaitClass::RateLimit, String::new()));
             let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+            let pass_retry = passes.pass_retry();
             tokio::select! {
                 () = tx.closed() => return,
-                () = wait_out(class, passes.pass_retry(), wait_ms, &next_label) => {}
+                result = wait_out(&mut passes, class, pass_retry, wait_ms, &next_label) => if let Err(limit) = result { return send_wait_limit(&tx, limit).await; }
             }
             passes.start_next_pass();
         }
@@ -482,4 +487,11 @@ where
     );
 
     stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|chunk| (chunk, rx)) }).boxed()
+}
+
+/// End a stream whose request reached the operator's wait limit.
+async fn send_wait_limit(tx: &tokio::sync::mpsc::Sender<StreamResult<StreamChunk>>, limit: ProviderWaitLimitReached) {
+    let _ = tx
+        .send(Err(super::super::traits::StreamError::Provider(limit.to_string())))
+        .await;
 }

@@ -1187,7 +1187,8 @@ fn create_resilient_provider_from_resolved(
         // Every chain built through the factory observes the same per-provider
         // cool-down, so one request's 429 defers the others already in flight.
         .with_rate_limit_gate(rate_limit::shared_gate())
-        .with_fallback_admission(fallback_admission);
+        .with_fallback_admission(fallback_admission)
+        .with_wait_limit(reliability.provider_wait_max_secs);
 
     let reliable = if reliability.circuit_breaker.enabled {
         reliable.with_circuit_breaker(

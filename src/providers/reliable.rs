@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod retry_policy;
-use retry_policy::{ChainPasses, RetryCounts, UNBOUNDED_ATTEMPTS, log_candidate_left};
+use retry_policy::{ChainPasses, RetryCounts, RetrySettings, UNBOUNDED_ATTEMPTS, log_candidate_left};
 
 mod classify;
 #[cfg(test)]
@@ -429,6 +429,9 @@ pub struct ReliableProvider {
     rate_limit_gate: Arc<RateLimitGate>,
     circuit_breaker: Option<(Arc<CircuitBreakerRegistry>, BreakerParams)>,
     circuit_lease: Option<Arc<ChainLease>>,
+    /// `reliability.provider_wait_max_secs`: the most one request may wait
+    /// out wait classes in all; `None` (the default) sets no limit.
+    wait_limit: Option<std::time::Duration>,
 }
 
 impl ReliableProvider {
@@ -465,6 +468,25 @@ impl ReliableProvider {
             rate_limit_gate: Arc::new(RateLimitGate::new()),
             circuit_breaker: None,
             circuit_lease: None,
+            wait_limit: None,
+        }
+    }
+
+    /// Limit the total time one request waits out rate limits, overloads,
+    /// shared cool-downs and open circuits to `max_secs`
+    /// (`reliability.provider_wait_max_secs`); `None` sets no limit.
+    #[must_use]
+    pub fn with_wait_limit(mut self, max_secs: Option<u64>) -> Self {
+        self.wait_limit = max_secs.map(std::time::Duration::from_secs);
+        self
+    }
+
+    /// The retry settings handed to the streaming driver.
+    const fn retry_settings(&self) -> RetrySettings {
+        RetrySettings {
+            max_retries: self.max_retries,
+            base_backoff_ms: self.base_backoff_ms,
+            wait_limit: self.wait_limit,
         }
     }
 
@@ -778,7 +800,7 @@ impl Provider for ReliableProvider {
         // Each iteration: attempt one (provider, model) call. On success, return
         // immediately. On non-retryable error, break to next provider. On
         // retryable error, sleep with exponential backoff and retry.
-        let mut passes = ChainPasses::default();
+        let mut passes = ChainPasses::new(self.wait_limit);
         loop {
             for (model_index, current_model) in models.iter().enumerate() {
                 for (
@@ -837,14 +859,16 @@ impl Provider for ReliableProvider {
                     for attempt in 0..UNBOUNDED_ATTEMPTS {
                         // The shared cool-down is waited out before the circuit
                         // is asked, so no attempt permit is held while waiting.
-                        self.await_rate_limit_gate(provider_name, member_key, current_model)
-                            .await;
+                        self.await_rate_limit_gate(&mut passes, provider_name, member_key, current_model)
+                            .await
+                            .map_err(|limit| self.wait_limit_failure(limit, &failures))?;
                         let permit = match self.admit_circuit(member_key) {
                             Ok(permit) => permit,
                             Err(ms) => {
                                 if self
                                     .wait_out_circuit(&mut passes, &target, standing, &mut retries, ms)
                                     .await
+                                    .map_err(|limit| self.wait_limit_failure(limit, &failures))?
                                 {
                                     continue;
                                 }
@@ -925,7 +949,9 @@ impl Provider for ReliableProvider {
                                 };
                                 if retries.may_retry(kind, self.max_retries, standing, ctx.hint_ms) {
                                     retries.record(kind);
-                                    self.wait_before_retry(&ctx, backoff_ms, &e).await;
+                                    self.wait_before_retry(&mut passes, &ctx, backoff_ms, &e)
+                                        .await
+                                        .map_err(|limit| self.wait_limit_failure(limit, &failures))?;
                                     backoff_ms = (backoff_ms.saturating_mul(2)).min(10_000);
                                 } else {
                                     exhausted = Some((kind, attempt + 1));
@@ -954,7 +980,11 @@ impl Provider for ReliableProvider {
                     );
                 }
             }
-            if !self.wait_for_next_pass(&mut passes, &models).await {
+            if !self
+                .wait_for_next_pass(&mut passes, &models)
+                .await
+                .map_err(|limit| self.wait_limit_failure(limit, &failures))?
+            {
                 break;
             }
         }
@@ -972,7 +1002,7 @@ impl Provider for ReliableProvider {
         let mut failures = FailureLog::default();
         let mut runtime_unavailable = Vec::new();
 
-        let mut passes = ChainPasses::default();
+        let mut passes = ChainPasses::new(self.wait_limit);
         loop {
             for (model_index, current_model) in models.iter().enumerate() {
                 for (
@@ -1031,14 +1061,16 @@ impl Provider for ReliableProvider {
                     for attempt in 0..UNBOUNDED_ATTEMPTS {
                         // The shared cool-down is waited out before the circuit
                         // is asked, so no attempt permit is held while waiting.
-                        self.await_rate_limit_gate(provider_name, member_key, current_model)
-                            .await;
+                        self.await_rate_limit_gate(&mut passes, provider_name, member_key, current_model)
+                            .await
+                            .map_err(|limit| self.wait_limit_failure(limit, &failures))?;
                         let permit = match self.admit_circuit(member_key) {
                             Ok(permit) => permit,
                             Err(ms) => {
                                 if self
                                     .wait_out_circuit(&mut passes, &target, standing, &mut retries, ms)
                                     .await
+                                    .map_err(|limit| self.wait_limit_failure(limit, &failures))?
                                 {
                                     continue;
                                 }
@@ -1119,7 +1151,9 @@ impl Provider for ReliableProvider {
                                 };
                                 if retries.may_retry(kind, self.max_retries, standing, ctx.hint_ms) {
                                     retries.record(kind);
-                                    self.wait_before_retry(&ctx, backoff_ms, &e).await;
+                                    self.wait_before_retry(&mut passes, &ctx, backoff_ms, &e)
+                                        .await
+                                        .map_err(|limit| self.wait_limit_failure(limit, &failures))?;
                                     backoff_ms = (backoff_ms.saturating_mul(2)).min(10_000);
                                 } else {
                                     exhausted = Some((kind, attempt + 1));
@@ -1140,7 +1174,11 @@ impl Provider for ReliableProvider {
                     );
                 }
             }
-            if !self.wait_for_next_pass(&mut passes, &models).await {
+            if !self
+                .wait_for_next_pass(&mut passes, &models)
+                .await
+                .map_err(|limit| self.wait_limit_failure(limit, &failures))?
+            {
                 break;
             }
         }
@@ -1181,7 +1219,7 @@ impl Provider for ReliableProvider {
         let mut chain_refusal: Option<super::ToolSchemaRefusalError> = None;
         let mut every_failure_refused = true;
 
-        let mut passes = ChainPasses::default();
+        let mut passes = ChainPasses::new(self.wait_limit);
         loop {
             for (model_index, current_model) in models.iter().enumerate() {
                 for (
@@ -1249,14 +1287,16 @@ impl Provider for ReliableProvider {
                         super::attempt_accounting::ensure_supported(provider.as_ref())?;
                         // The shared cool-down is waited out before the circuit
                         // is asked, so no attempt permit is held while waiting.
-                        self.await_rate_limit_gate(provider_name, member_key, current_model)
-                            .await;
+                        self.await_rate_limit_gate(&mut passes, provider_name, member_key, current_model)
+                            .await
+                            .map_err(|limit| self.wait_limit_failure(limit, &failures))?;
                         let permit = match self.admit_circuit(member_key) {
                             Ok(permit) => permit,
                             Err(ms) => {
                                 if self
                                     .wait_out_circuit(&mut passes, &target, standing, &mut retries, ms)
                                     .await
+                                    .map_err(|limit| self.wait_limit_failure(limit, &failures))?
                                 {
                                     continue;
                                 }
@@ -1382,7 +1422,9 @@ impl Provider for ReliableProvider {
                                 };
                                 if retries.may_retry(kind, self.max_retries, standing, ctx.hint_ms) {
                                     retries.record(kind);
-                                    self.wait_before_retry(&ctx, backoff_ms, &e).await;
+                                    self.wait_before_retry(&mut passes, &ctx, backoff_ms, &e)
+                                        .await
+                                        .map_err(|limit| self.wait_limit_failure(limit, &failures))?;
                                     backoff_ms = (backoff_ms.saturating_mul(2)).min(10_000);
                                 } else {
                                     exhausted = Some((kind, attempt + 1));
@@ -1403,7 +1445,11 @@ impl Provider for ReliableProvider {
                     );
                 }
             }
-            if !self.wait_for_next_pass(&mut passes, &models).await {
+            if !self
+                .wait_for_next_pass(&mut passes, &models)
+                .await
+                .map_err(|limit| self.wait_limit_failure(limit, &failures))?
+            {
                 break;
             }
         }
@@ -1465,7 +1511,7 @@ impl Provider for ReliableProvider {
         let mut failures = FailureLog::default();
         let mut runtime_unavailable = Vec::new();
 
-        let mut passes = ChainPasses::default();
+        let mut passes = ChainPasses::new(self.wait_limit);
         loop {
             for (model_index, current_model) in models.iter().enumerate() {
                 for (
@@ -1526,14 +1572,16 @@ impl Provider for ReliableProvider {
                     for attempt in 0..UNBOUNDED_ATTEMPTS {
                         // The shared cool-down is waited out before the circuit
                         // is asked, so no attempt permit is held while waiting.
-                        self.await_rate_limit_gate(provider_name, member_key, current_model)
-                            .await;
+                        self.await_rate_limit_gate(&mut passes, provider_name, member_key, current_model)
+                            .await
+                            .map_err(|limit| self.wait_limit_failure(limit, &failures))?;
                         let permit = match self.admit_circuit(member_key) {
                             Ok(permit) => permit,
                             Err(ms) => {
                                 if self
                                     .wait_out_circuit(&mut passes, &target, standing, &mut retries, ms)
                                     .await
+                                    .map_err(|limit| self.wait_limit_failure(limit, &failures))?
                                 {
                                     continue;
                                 }
@@ -1614,7 +1662,9 @@ impl Provider for ReliableProvider {
                                 };
                                 if retries.may_retry(kind, self.max_retries, standing, ctx.hint_ms) {
                                     retries.record(kind);
-                                    self.wait_before_retry(&ctx, backoff_ms, &e).await;
+                                    self.wait_before_retry(&mut passes, &ctx, backoff_ms, &e)
+                                        .await
+                                        .map_err(|limit| self.wait_limit_failure(limit, &failures))?;
                                     backoff_ms = (backoff_ms.saturating_mul(2)).min(10_000);
                                 } else {
                                     exhausted = Some((kind, attempt + 1));
@@ -1635,7 +1685,11 @@ impl Provider for ReliableProvider {
                     );
                 }
             }
-            if !self.wait_for_next_pass(&mut passes, &models).await {
+            if !self
+                .wait_for_next_pass(&mut passes, &models)
+                .await
+                .map_err(|limit| self.wait_limit_failure(limit, &failures))?
+            {
                 break;
             }
         }
@@ -1673,8 +1727,7 @@ impl Provider for ReliableProvider {
             attempts,
             temperature,
             options,
-            self.max_retries,
-            self.base_backoff_ms,
+            self.retry_settings(),
             Arc::clone(&self.rate_limit_gate),
             move |provider, model, temperature, options| {
                 provider.stream_chat_with_history(&messages, model, temperature, options)
@@ -1700,8 +1753,7 @@ impl Provider for ReliableProvider {
             attempts,
             temperature,
             options,
-            self.max_retries,
-            self.base_backoff_ms,
+            self.retry_settings(),
             Arc::clone(&self.rate_limit_gate),
             move |provider, model, temperature, options| {
                 provider.stream_chat_with_system(system_prompt.as_deref(), &message, model, temperature, options)

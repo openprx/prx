@@ -281,6 +281,13 @@ pub struct ReliabilityConfig {
     /// nothing. `0` turns it off.
     #[serde(default = "default_provider_silence_notice_secs")]
     pub provider_silence_notice_secs: u64,
+    /// Most seconds one provider request may spend waiting out rate limits,
+    /// overloads and open circuits, over all its retries and passes; at the
+    /// limit the request fails. Unset (the default) sets no limit: PRX waits
+    /// until the provider answers or the turn is cancelled. When set, at
+    /// least 1.
+    #[serde(default)]
+    pub provider_wait_max_secs: Option<u64>,
 }
 
 /// Default of `reliability.provider_stall_secs`.
@@ -345,13 +352,20 @@ impl Default for ReliabilityConfig {
             provider_stall_secs: default_provider_stall_secs(),
             provider_read_timeout_secs: None,
             provider_silence_notice_secs: default_provider_silence_notice_secs(),
+            provider_wait_max_secs: None,
         }
     }
 }
 
 impl ReliabilityConfig {
-    /// Reject a provider stall limit too short to tell a stall from a pause.
+    /// Reject a provider stall limit too short to tell a stall from a pause,
+    /// and a provider wait limit of `0`.
     pub fn validate_liveness(&self) -> anyhow::Result<()> {
+        if self.provider_wait_max_secs == Some(0) {
+            anyhow::bail!(
+                "reliability.provider_wait_max_secs must be at least 1 when set; delete the key for no limit"
+            );
+        }
         if self.provider_stall_secs != 0 && self.provider_stall_secs < MIN_PROVIDER_STALL_SECS {
             anyhow::bail!(
                 "reliability.provider_stall_secs must be 0 (off) or at least {MIN_PROVIDER_STALL_SECS}; fix the key or delete it to restore the default"

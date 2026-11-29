@@ -194,6 +194,24 @@ pub(super) fn log_candidate_left(
 /// like the chain is tried.
 pub(super) type CandidateId = (usize, usize);
 
+/// The retry settings of a chain, handed to its streaming driver.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RetrySettings {
+    /// `reliability.provider_retries`.
+    pub(super) max_retries: u32,
+    /// The floor of the local backoff.
+    pub(super) base_backoff_ms: u64,
+    /// `reliability.provider_wait_max_secs`; `None` sets no limit.
+    pub(super) wait_limit: Option<Duration>,
+}
+
+/// One request reached the operator's provider wait limit.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("provider wait limit of {limit_secs} s reached (operator setting reliability.provider_wait_max_secs)")]
+pub(super) struct ProviderWaitLimitReached {
+    limit_secs: u64,
+}
+
 /// The passes of one request over its chain.
 ///
 /// The first pass tries every candidate. A candidate that failed with a wait
@@ -202,8 +220,12 @@ pub(super) type CandidateId = (usize, usize);
 /// another pass over the candidates whose wait has ended. A candidate that
 /// failed for another reason is not tried again. The request fails only when
 /// a pass ends with no candidate waiting.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct ChainPasses {
+    /// The operator's limit on the request's total wait; `None` sets none.
+    limit: Option<Duration>,
+    /// Time this request has spent waiting out wait classes.
+    waited: Duration,
     /// Passes started after the first one.
     later: u32,
     /// The candidates this pass tries, in chain order; `None` on the first
@@ -215,6 +237,54 @@ pub(super) struct ChainPasses {
 }
 
 impl ChainPasses {
+    /// The passes of a request whose total wait is limited to `limit`.
+    pub(super) const fn new(limit: Option<Duration>) -> Self {
+        Self {
+            limit,
+            waited: Duration::ZERO,
+            later: 0,
+            selected: None,
+            waiting: Vec::new(),
+        }
+    }
+
+    /// Refuse a wait of `wait_ms` that would take the request past the
+    /// operator's limit. Without a limit every wait is allowed.
+    pub(super) fn check_wait(&self, wait_ms: u64) -> Result<(), ProviderWaitLimitReached> {
+        match self.limit {
+            Some(limit) if self.waited.saturating_add(Duration::from_millis(wait_ms)) > limit => {
+                Err(ProviderWaitLimitReached {
+                    limit_secs: limit.as_secs(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Count `wait_ms` of waiting.
+    pub(super) fn add_waited(&mut self, wait_ms: u64) {
+        self.waited = self.waited.saturating_add(Duration::from_millis(wait_ms));
+    }
+
+    /// [`check_wait`](Self::check_wait), then count the wait.
+    pub(super) fn admit_wait(&mut self, wait_ms: u64) -> Result<(), ProviderWaitLimitReached> {
+        self.check_wait(wait_ms)?;
+        self.add_waited(wait_ms);
+        Ok(())
+    }
+
+    /// The wait left before the operator's limit; `None` without a limit.
+    pub(super) fn wait_room(&self) -> Option<Duration> {
+        self.limit.map(|limit| limit.saturating_sub(self.waited))
+    }
+
+    /// The error for a request that reached the limit; `None` without one.
+    pub(super) fn limit_reached(&self) -> Option<ProviderWaitLimitReached> {
+        self.limit.map(|limit| ProviderWaitLimitReached {
+            limit_secs: limit.as_secs(),
+        })
+    }
+
     /// Whether this pass tries `candidate`.
     pub(super) fn includes(&self, candidate: CandidateId) -> bool {
         self.selected
