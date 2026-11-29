@@ -1644,7 +1644,13 @@ impl Tool for McpTool {
             });
         }
 
+        // An `input_required` answer becomes a handle; its retry must repeat
+        // exactly this server, tool and these arguments.
+        let retry_server = server_name.clone();
+        let retry_tool = tool_name.clone();
+        let retry_arguments = arguments.clone();
         let call_result = self.validate_and_call(name, server_name, tool_name, arguments).await;
+        let call_result = input_required::settle_call(call_result, &retry_server, retry_tool, retry_arguments);
 
         match call_result {
             Ok((success, output)) => Ok(ToolResult {
@@ -1757,6 +1763,7 @@ mod alias_tests;
 pub(crate) mod alias;
 mod client;
 mod http_session;
+mod input_required;
 pub(super) mod level_view;
 mod lifecycle;
 mod listen;

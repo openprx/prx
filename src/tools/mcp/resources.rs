@@ -12,6 +12,7 @@ use super::McpClient;
 use super::McpTool;
 use super::StdioSessionSlot;
 use super::http_session::{self, HttpSessionSlot};
+use super::input_required::{self, PendingKind};
 use super::result::render_resource_contents;
 use crate::config::McpTransport;
 use crate::tools::traits::ToolResult;
@@ -254,6 +255,12 @@ async fn read_resource(
             );
         }
     };
+    render_read_response(server, uri, response)
+}
+
+/// Render the answer to one `resources/read` of `uri`. An `input_required`
+/// answer becomes a handle the model answers with `mcp_call action=respond`.
+pub(super) fn render_read_response(server: &str, uri: &str, response: ReadResourceResponse) -> anyhow::Result<String> {
     match response {
         ReadResourceResponse::Complete(result) if result.contents.is_empty() => Ok("(empty resource)".to_string()),
         ReadResourceResponse::Complete(result) => Ok(result
@@ -262,9 +269,9 @@ async fn read_resource(
             .map(render_resource_contents)
             .collect::<Vec<_>>()
             .join("\n")),
-        ReadResourceResponse::InputRequired(_) => bail!(
-            "MCP server '{server}' asked for client input (elicitation/sampling/roots); PRX does not support MCP input requests yet"
-        ),
+        ReadResourceResponse::InputRequired(result) => {
+            input_required::issue(PendingKind::Read { uri: uri.to_owned() }, server, result)
+        }
         _ => bail!("MCP server returned a response type PRX does not understand"),
     }
 }
