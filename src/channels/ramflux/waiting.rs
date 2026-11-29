@@ -9,7 +9,7 @@
 
 use super::inbound::InboundError;
 use super::protocol::InboundMessageParams;
-use super::turn_queue::Waiting;
+use super::turn_queue::{Admission, Waiting};
 use super::{Inner, MessageKey};
 use crate::channels::rich::RichMessage;
 use serde_json::Value;
@@ -134,5 +134,74 @@ impl Inner {
                 source_message_id.to_owned(),
             );
         }
+    }
+}
+
+/// Admit every stored waiting row of the bound account again, in storage
+/// order. Runs on the socket reader before the next frame is read, so a new
+/// message never overtakes a resumed one. Ids the queue holds are skipped.
+pub(super) async fn resume_waiting(inner: &std::sync::Arc<Inner>) {
+    let Some(account) = inner.account_id.lock().clone() else {
+        return;
+    };
+    let rows = match inner.store.list_waiting(&inner.crypto, &account) {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "ramflux waiting rows were not listed");
+            return;
+        }
+    };
+    let mut resumed = 0usize;
+    let mut removed = 0usize;
+    for row in rows {
+        let Ok((stored, params)) = Stored::decode(&row.plaintext) else {
+            tracing::warn!("ramflux waiting row is unreadable; removed");
+            inner.store.remove_waiting_row(&account, &row);
+            removed = removed.saturating_add(1);
+            continue;
+        };
+        if inner.queue.contains(&params.conversation_id, &params.message_id) {
+            continue;
+        }
+        inner.note_derived(&params, &stored.source_message_id);
+        let reservation = match inner.rpc.turn_ids.reserve(
+            &params.conversation_id,
+            &params.message_id,
+            params.turn_id.as_deref(),
+            |run| inner.rpc.has_pending(run),
+        ) {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                tracing::warn!(%error, "ramflux waiting message kept for a later resume");
+                continue;
+            }
+        };
+        match super::inbound::admit_message(inner, &stored.params, Some(reservation), false) {
+            Ok(Some(admission)) => {
+                resumed = resumed.saturating_add(1);
+                let message = match admission {
+                    Admission::Start(message) => message,
+                    Admission::Interrupt(message, _) => {
+                        inner.cancel_tokens(&message.conversation_id);
+                        message
+                    }
+                    Admission::Queued => continue,
+                };
+                if let Err(error) = inner.emit_message(message).await {
+                    tracing::debug!(%error, "ramflux resumed message was not delivered");
+                }
+            }
+            // Erased meanwhile, or its conversation or account was removed.
+            Ok(None) | Err(InboundError::NotAuthorized) => {
+                inner.store.remove_waiting_row(&account, &row);
+                removed = removed.saturating_add(1);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "ramflux waiting message kept for a later resume");
+            }
+        }
+    }
+    if resumed > 0 || removed > 0 {
+        tracing::info!(resumed, removed, "ramflux waiting messages resumed");
     }
 }

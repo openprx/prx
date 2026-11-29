@@ -15,6 +15,13 @@ pub enum StorageError {
     Io(String),
 }
 
+/// One opened waiting turn. `conversation` and `key` are the stored hashes.
+pub struct WaitingRow {
+    conversation: String,
+    key: String,
+    pub plaintext: Vec<u8>,
+}
+
 /// Channel files under `<workspace>/ramflux`.
 pub struct ChannelStore {
     root: PathBuf,
@@ -250,6 +257,49 @@ impl ChannelStore {
                 &waiting_key(message_id),
             )
             .map_err(|error| StorageError::Io(error.to_string()))
+    }
+
+    /// Open every waiting turn of the account, oldest first. A row that does
+    /// not open under the account key is removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] when the listing fails or the account key is
+    /// not available; no row is removed then.
+    pub fn list_waiting(&self, crypto: &AccountCrypto, account_id: &str) -> Result<Vec<WaitingRow>, StorageError> {
+        let backend = self.backend().map_err(|error| StorageError::Io(error.to_string()))?;
+        let account = name(account_id);
+        let rows = backend
+            .list_blobs_of_kind(&account, WAITING_KIND)
+            .map_err(|error| StorageError::Io(error.to_string()))?;
+        let mut opened = Vec::with_capacity(rows.len());
+        for (conversation, key, blob) in rows {
+            match crypto.open(account_id, &conversation, &key, &blob) {
+                Ok(plaintext) => opened.push(WaitingRow {
+                    conversation,
+                    key,
+                    plaintext,
+                }),
+                Err(CryptoError::AadMismatch | CryptoError::Truncated) => {
+                    tracing::warn!("ramflux waiting row does not open; removed");
+                    if let Err(error) = backend.remove_blob(&account, &conversation, WAITING_KIND, &key) {
+                        tracing::warn!(%error, "ramflux waiting row was not removed");
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(opened)
+    }
+
+    /// Remove one listed waiting turn. Failures are logged.
+    pub fn remove_waiting_row(&self, account_id: &str, row: &WaitingRow) {
+        let removed = self
+            .backend()
+            .and_then(|backend| backend.remove_blob(&name(account_id), &row.conversation, WAITING_KIND, &row.key));
+        if let Err(error) = removed {
+            tracing::warn!(%error, "ramflux waiting row was not removed");
+        }
     }
 
     pub fn put_index(

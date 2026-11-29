@@ -72,6 +72,9 @@ pub async fn on_frame(inner: &std::sync::Arc<Inner>, bytes: &[u8]) -> Result<(),
                 return Ok(());
             }
             let _ = dispatch(inner, &method, &params).await?;
+            if resumes_waiting(&method, &params) {
+                super::waiting::resume_waiting(inner).await;
+            }
             Ok(())
         }
         Envelope::Request { id, method, params } => {
@@ -143,6 +146,9 @@ pub async fn on_frame(inner: &std::sync::Arc<Inner>, bytes: &[u8]) -> Result<(),
                         inner.rpc.flush_replay().await;
                         inner.flush_lost_status().await;
                     }
+                    if resumes_waiting(&method, &params) {
+                        super::waiting::resume_waiting(inner).await;
+                    }
                     Ok(())
                 }
                 Err(error) => {
@@ -153,6 +159,15 @@ pub async fn on_frame(inner: &std::sync::Arc<Inner>, bytes: &[u8]) -> Result<(),
             }
         }
     }
+}
+
+/// Stored waiting turns start again once the account is bound and running:
+/// after `bridge.hello` and after `agent_online`. Both run on the reader
+/// before its next frame.
+fn resumes_waiting(method: &str, params: &Value) -> bool {
+    method == protocol::METHOD_HELLO
+        || (method == protocol::METHOD_INBOUND_CONTROL
+            && params.get("kind").and_then(Value::as_str) == Some("agent_online"))
 }
 
 fn needs_background_control(method: &str, params: &Value) -> bool {

@@ -135,6 +135,19 @@ impl TurnQueue {
             .is_some_and(|ids| !ids.is_empty())
     }
 
+    /// Whether the message holds a slot or waits for one.
+    pub fn contains(&self, conversation_id: &str, message_id: &str) -> bool {
+        let state = self.state.lock();
+        state
+            .running
+            .get(conversation_id)
+            .is_some_and(|ids| ids.contains(message_id))
+            || state
+                .queued
+                .get(conversation_id)
+                .is_some_and(|queued| queued.iter().any(|waiting| waiting.message_id == message_id))
+    }
+
     /// Only the owner may release a slot, at most once.
     #[must_use]
     pub fn finish_owned(&self, conversation_id: &str, message_id: &str) -> Option<Waiting> {
