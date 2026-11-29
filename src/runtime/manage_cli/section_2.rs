@@ -805,8 +805,27 @@ mod tests {
         assert!(out.ends_with("Nothing to migrate.\n"), "{out}");
     }
 
-    #[tokio::test]
-    async fn a_credential_is_read_from_stdin_or_env_and_never_printed_or_stored_in_plaintext() {
+    #[test]
+    fn a_credential_is_read_from_stdin_or_env_and_never_printed_or_stored_in_plaintext() {
+        // This body holds several configurations across its awaits; in an
+        // unoptimized build its future overflowed the 2 MiB test thread, so it
+        // runs on the main thread's 8 MiB, like the command-line parse above.
+        let run = std::thread::Builder::new()
+            .stack_size(MAIN_THREAD_STACK_BYTES)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test: runtime")
+                    .block_on(credential_read_from_stdin_or_env());
+            })
+            .expect("test: spawn the test thread");
+        if let Err(panic) = run.join() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    async fn credential_read_from_stdin_or_env() {
         let (dir, config) = fixture(|_| {}).await;
         let (result, out) = run_cli(
             &["providers", "credential", "set", "openai", "--from-stdin"],
