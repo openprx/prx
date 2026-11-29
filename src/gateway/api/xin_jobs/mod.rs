@@ -167,7 +167,10 @@ fn visible_step(config: &Config, principal: &ApiPrincipal, id: &str) -> anyhow::
 }
 
 /// A body that is absent or `{}`.
-#[expect(clippy::result_large_err, reason = "the axum `Response` is the error contract of the Xin job handlers")]
+#[expect(
+    clippy::result_large_err,
+    reason = "the axum `Response` is the error contract of the Xin job handlers"
+)]
 fn ensure_empty_body(body: &Bytes) -> Result<(), Response> {
     if body.is_empty()
         || serde_json::from_slice::<Value>(body).is_ok_and(|v| v.as_object().is_some_and(|o| o.is_empty()))
@@ -179,7 +182,10 @@ fn ensure_empty_body(body: &Bytes) -> Result<(), Response> {
 }
 
 /// A JSON body of type `T`; unknown fields are refused.
-#[expect(clippy::result_large_err, reason = "the axum `Response` is the error contract of the Xin job handlers")]
+#[expect(
+    clippy::result_large_err,
+    reason = "the axum `Response` is the error contract of the Xin job handlers"
+)]
 fn parse_body<T: for<'de> Deserialize<'de>>(body: &Bytes) -> Result<T, Response> {
     if body.is_empty() {
         return Err(field_invalid("request body is required"));
@@ -187,7 +193,10 @@ fn parse_body<T: for<'de> Deserialize<'de>>(body: &Bytes) -> Result<T, Response>
     serde_json::from_slice(body).map_err(|error| field_invalid(&format!("malformed request: {error}")))
 }
 
-#[expect(clippy::result_large_err, reason = "the axum `Response` is the error contract of the Xin job handlers")]
+#[expect(
+    clippy::result_large_err,
+    reason = "the axum `Response` is the error contract of the Xin job handlers"
+)]
 fn authorize(state: &AppState, operation: &str, risk: ResourceRiskLevel) -> Result<(), Response> {
     super::authorize_operator_mutation(state, operation, risk).map_err(IntoResponse::into_response)
 }
@@ -202,7 +211,10 @@ struct Creation {
     creator: CreatorStamp,
 }
 
-#[expect(clippy::result_large_err, reason = "the axum `Response` is the error contract of the Xin job handlers")]
+#[expect(
+    clippy::result_large_err,
+    reason = "the axum `Response` is the error contract of the Xin job handlers"
+)]
 fn creation(
     state: &AppState,
     config: &Config,
@@ -247,7 +259,10 @@ fn creation(
 /// the grant an approval would mint for exactly this command, so only an
 /// operator-configured `read_only` level, allowlist or forbidden path refuses
 /// it. Other modes store no grant.
-#[expect(clippy::result_large_err, reason = "the axum `Response` is the error contract of the Xin job handlers")]
+#[expect(
+    clippy::result_large_err,
+    reason = "the axum `Response` is the error contract of the Xin job handlers"
+)]
 fn shell_grant(config: &Config, mode: &ExecutionMode, payload: &str) -> Result<Option<String>, Response> {
     if *mode != ExecutionMode::Shell {
         return Ok(None);
@@ -268,7 +283,10 @@ fn shell_grant(config: &Config, mode: &ExecutionMode, payload: &str) -> Result<O
 }
 
 /// A text field that must not be blank, trimmed.
-#[expect(clippy::result_large_err, reason = "the axum `Response` is the error contract of the Xin job handlers")]
+#[expect(
+    clippy::result_large_err,
+    reason = "the axum `Response` is the error contract of the Xin job handlers"
+)]
 fn required_text(value: &str, field: &str) -> Result<String, Response> {
     let value = value.trim();
     if value.is_empty() {
@@ -279,7 +297,10 @@ fn required_text(value: &str, field: &str) -> Result<String, Response> {
 }
 
 /// An optional text field: absent stays absent, present must not be blank.
-#[expect(clippy::result_large_err, reason = "the axum `Response` is the error contract of the Xin job handlers")]
+#[expect(
+    clippy::result_large_err,
+    reason = "the axum `Response` is the error contract of the Xin job handlers"
+)]
 fn optional_text(value: Option<&str>, field: &str) -> Result<Option<String>, Response> {
     value.map(|value| required_text(value, field)).transpose()
 }

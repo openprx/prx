@@ -53,7 +53,10 @@ pub(super) struct StepWrite {
 
 /// The store input of a step item. Keys and dependencies are validated by
 /// the store, inside the insert transaction.
-#[expect(clippy::result_large_err, reason = "the axum `Response` is the error contract of the Xin job handlers")]
+#[expect(
+    clippy::result_large_err,
+    reason = "the axum `Response` is the error contract of the Xin job handlers"
+)]
 pub(super) fn new_step(config: &Config, write: StepWrite) -> Result<NewXinStep, Response> {
     let name = required_text(&write.name, "name")?;
     let payload = required_text(&write.payload, "payload")?;

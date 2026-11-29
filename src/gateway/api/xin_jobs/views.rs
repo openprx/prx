@@ -165,13 +165,10 @@ pub(super) fn step_run_view(run: &XinStepRun) -> Value {
 }
 
 pub(super) fn event_view(event: &XinTaskEvent) -> Value {
-    let payload = event
-        .payload_json
-        .as_deref()
-        .map(|raw| {
-            serde_json::from_str::<Value>(raw)
-                .map_or_else(|_| Value::String(redact_persisted_text(raw)), redact_persisted_json)
-        });
+    let payload = event.payload_json.as_deref().map(|raw| {
+        serde_json::from_str::<Value>(raw)
+            .map_or_else(|_| Value::String(redact_persisted_text(raw)), redact_persisted_json)
+    });
     json!({
         "id": event.id,
         "event_type": event.event_type,
