@@ -134,8 +134,19 @@ that received `ok:true` is stored sealed with the account key until its turn
 binds, so a message that waits, or was accepted but not yet started, survives
 a reconnect and a process restart: they start after the next `bridge.hello`
 (or `agent_online`), oldest first, and a turn that had already started is not
-run again. Do not resend messages that received `ok:true`; a resend with the
-same message ID and turn ID stays a no-op.
+run again. Do not resend messages that received `ok:true`.
+
+A resent `inbound.message` (same account, conversation and `message_id`) is
+recognised at admission, under any `idempotency_key` and also after a process
+restart. A resend with the original key within ten minutes gets the cached
+answer. Otherwise, when the message is still waiting (its sealed row exists),
+is held by this process, or has a durable input receipt (its turn started),
+prx answers `{"ok": true, "duplicate": true}` and reserves, stores and starts
+nothing; no frame follows. A deleted message keeps the answer
+`{"ok": true, "deleted": true}` and never runs again. A different `message_id`
+is a new message even with the same text. A failed receipt or row lookup is
+not taken as a duplicate: the message is admitted and the turn's own receipt
+check stops a second run without sending the user any text.
 
 `turn.cancel` always targets the current live, bound holder of the host ID in
 that conversation. A delayed cancel after accepted reuse cancels the new

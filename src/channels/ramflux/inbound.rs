@@ -269,11 +269,75 @@ fn on_ping(inner: &Inner) -> Result<Value, InboundError> {
     Ok(json!({"ok": true}))
 }
 
-pub(super) fn prepare_message(
-    inner: &Inner,
-    params: &Value,
-) -> Result<Option<super::turn_queue::Admission>, InboundError> {
-    prepare_reserved_message(inner, params, None)
+/// What admission made of one host message.
+pub(super) enum Admitted {
+    /// The message was erased; it is never run again.
+    Deleted,
+    /// The message was already accepted: nothing was reserved or started.
+    Duplicate,
+    Admission(super::turn_queue::Admission),
+}
+
+impl Admitted {
+    /// The admission of a message, `None` when it was erased. A duplicate
+    /// reads as queued: it starts nothing.
+    pub(super) fn into_admission(self) -> Option<super::turn_queue::Admission> {
+        match self {
+            Self::Deleted => None,
+            Self::Duplicate => Some(super::turn_queue::Admission::Queued),
+            Self::Admission(admission) => Some(admission),
+        }
+    }
+}
+
+/// Admit one host message. `resent` is durable evidence that the message was
+/// accepted before ([`resent_message`]); it is answered as a duplicate after
+/// the erase fence and before any reservation.
+pub(super) fn prepare_message(inner: &Inner, params: &Value, resent: bool) -> Result<Admitted, InboundError> {
+    admit(inner, params, None, true, resent)
+}
+
+/// Durable input key of one host message: the key of its inbound receipt.
+pub(super) fn input_key(account_id: &str, conversation_id: &str, message_id: &str) -> String {
+    format!(
+        "channel:ramflux:{}:{}:{message_id}",
+        super::crypto::id_hash(account_id),
+        super::crypto::id_hash(conversation_id)
+    )
+}
+
+/// Whether durable evidence shows this message was accepted before, under
+/// any idempotency key or turn id: its sealed waiting row, or the inbound
+/// receipt its turn recorded. Both are point reads by key. A failed read is
+/// not evidence: it is logged without content and the message is admitted.
+pub(super) async fn resent_message(inner: &Inner, params: &Value) -> bool {
+    let Ok(message) = parse::<InboundMessageParams>(params) else {
+        return false;
+    };
+    let Some(account) = inner.account_id.lock().clone() else {
+        return false;
+    };
+    match inner
+        .store
+        .load_waiting(&inner.crypto, &account, &message.conversation_id, &message.message_id)
+    {
+        Ok(Some(_)) => return true,
+        Ok(None) => {}
+        Err(error) => tracing::warn!(%error, "ramflux waiting row lookup failed; message admitted"),
+    }
+    let Some(memory) = inner.attached_memory.lock().clone() else {
+        return false;
+    };
+    let key = input_key(&account, &message.conversation_id, &message.message_id);
+    let workspace = inner.workspace.to_string_lossy();
+    match memory.find_message_event_by_idempotency_key(&workspace, &key).await {
+        Ok(event) => event.is_some_and(|event| event.idempotency_key.as_deref() == Some(key.as_str())),
+        Err(_) => {
+            // The error text may name the key; keep it out of the log.
+            tracing::warn!("ramflux input receipt lookup failed; message admitted");
+            false
+        }
+    }
 }
 
 pub(super) fn prepare_reserved_message(
@@ -311,6 +375,16 @@ pub(super) fn admit_message(
     reserved: Option<std::sync::Arc<super::turn_ids::Reservation>>,
     store: bool,
 ) -> Result<Option<super::turn_queue::Admission>, InboundError> {
+    admit(inner, params, reserved, store, false).map(Admitted::into_admission)
+}
+
+fn admit(
+    inner: &Inner,
+    params: &Value,
+    reserved: Option<std::sync::Arc<super::turn_ids::Reservation>>,
+    store: bool,
+    resent: bool,
+) -> Result<Admitted, InboundError> {
     let _admission_guard = inner.admission.lock();
     let params = inert_user_text(params);
     let params = params.as_ref();
@@ -354,15 +428,15 @@ pub(super) fn admit_message(
                 .is_deleted(&origin)
                 .map_err(|error| InboundError::Failed(error.to_string()))?
         {
-            return Ok(None);
+            return Ok(Admitted::Deleted);
         }
         // The indexed inbound event is the durable content copy of a started
         // turn. Waiting input is a sealed row indexed under the same origin.
     }
     // The durable erase fence owns deleted-message replay responses, even
     // when this process still remembers the original admission.
-    if duplicate {
-        return Ok(Some(super::turn_queue::Admission::Queued));
+    if duplicate || resent {
+        return Ok(Admitted::Duplicate);
     }
     inner
         .conversations
@@ -427,7 +501,7 @@ pub(super) fn admit_message(
     {
         inner.note_slot_message(&message.conversation_id, &message.message_id);
     }
-    Ok(Some(admission))
+    Ok(Admitted::Admission(admission))
 }
 
 /// Fields of `inbound.message` the user writes and the model reads.
@@ -455,8 +529,11 @@ fn inert_user_text(params: &Value) -> std::borrow::Cow<'_, Value> {
 }
 
 pub(super) async fn on_message(inner: &std::sync::Arc<Inner>, params: &Value) -> Result<Value, InboundError> {
-    let Some(admission) = prepare_message(inner, params)? else {
-        return Ok(json!({"ok":true,"deleted":true}));
+    let resent = resent_message(inner, params).await;
+    let admission = match prepare_message(inner, params, resent)? {
+        Admitted::Deleted => return Ok(json!({"ok":true,"deleted":true})),
+        Admitted::Duplicate => return Ok(json!({"ok":true,"duplicate":true})),
+        Admitted::Admission(admission) => admission,
     };
     match admission {
         super::turn_queue::Admission::Interrupt(message, _) => {

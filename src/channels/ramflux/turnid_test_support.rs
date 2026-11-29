@@ -177,7 +177,7 @@ fn shutdown_pump_does_not_reenter_admission() {
                     "sender":{"principal_id":"prx_user", "device_id":"prx_node", "kind":"human", "trust":"verified", "is_self":false},
                     "chat":{"conversation_id":"conv", "kind":"dm", "member_count":2,"mentioned":false},
                     "text":"request", "timestamp_ms":1
-                })).expect("test: admission").expect("test: admitted")
+                }), false).expect("test: admission").into_admission().expect("test: admitted")
             };
             let first = prepare("first");
             assert!(matches!(prepare("second"), turn_queue::Admission::Queued));

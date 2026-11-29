@@ -374,6 +374,17 @@ pub(super) async fn run_channel_turn(
                 outcome = "already_accepted_unconfirmed",
                 "channel input was previously accepted; execution was not repeated"
             );
+            if target_channel
+                .as_ref()
+                .is_some_and(|channel| channel.duplicate_input_is_silent())
+            {
+                // The channel answers resends at admission; a copy that still
+                // got here ends without user text or a failed status.
+                if let Some(status) = rich_status.as_mut() {
+                    status.defuse();
+                }
+                return;
+            }
             if is_direct_chat
                 && authorize_channel_outbound(ctx.as_ref(), security.as_ref(), &msg.channel).is_ok()
                 && ensure_notice_before_channel_output(ctx.as_ref(), &config_generation, &msg, target_channel.as_ref())

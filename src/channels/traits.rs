@@ -165,6 +165,13 @@ pub trait Channel: Send + Sync {
         false
     }
 
+    /// Whether an input the durable receipt shows as already accepted ends its
+    /// turn without telling the user. Such a channel answers resends at
+    /// admission itself. Defaults to `false`: the user gets a short notice.
+    fn duplicate_input_is_silent(&self) -> bool {
+        false
+    }
+
     /// Send a message through this channel
     async fn send(&self, message: &SendMessage) -> anyhow::Result<()>;
 

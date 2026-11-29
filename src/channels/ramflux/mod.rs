@@ -975,6 +975,10 @@ impl Channel for RamfluxChannel {
         true
     }
 
+    fn duplicate_input_is_silent(&self) -> bool {
+        true
+    }
+
     async fn send(&self, message: &SendMessage) -> anyhow::Result<()> {
         let turn_id = crate::channels::rich_turn::active_turn()
             .map(|turn| turn.turn_id)
@@ -1253,11 +1257,7 @@ impl RichChannel for RamfluxChannel {
 
     fn inbound_idempotency_key(&self, conversation_id: &str, message_id: &str) -> Option<String> {
         let account = self.inner.account_id.lock().clone()?;
-        Some(format!(
-            "channel:ramflux:{}:{}:{message_id}",
-            crypto::id_hash(&account),
-            crypto::id_hash(conversation_id)
-        ))
+        Some(inbound::input_key(&account, conversation_id, message_id))
     }
 
     fn memory_for_message(
