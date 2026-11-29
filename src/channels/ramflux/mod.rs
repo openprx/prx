@@ -846,7 +846,10 @@ impl Inner {
     /// Mark every turn that has not handed over its terminal status as
     /// stopped by an agent update: the bound ones, and the ones claimed and
     /// about to bind (the admission lock orders this against a claim).
-    fn mark_stopped_turns(&self) {
+    /// Returns every turn bound or claimed now, also one whose terminal
+    /// status already left: each still commits its terminal record before
+    /// it unbinds.
+    fn mark_stopped_turns(&self) -> Vec<String> {
         let _admission = self.admission.lock();
         self.stopping.store(true, Ordering::Release);
         let turns = self.turns.lock();
@@ -860,6 +863,19 @@ impl Inner {
         for turn_id in slot_turns.keys().filter(|turn| !bound.contains(turn.as_str())) {
             stopped.entry(turn_id.clone()).or_insert(false);
         }
+        bound
+            .into_iter()
+            .map(str::to_owned)
+            .chain(slot_turns.keys().cloned())
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// Whether `turn_id` is still claimed or bound on this instance.
+    fn holds_turn(&self, turn_id: &str) -> bool {
+        self.turns.lock().values().flatten().any(|slot| slot.turn_id == turn_id)
+            || self.slot_turns.lock().contains_key(turn_id)
     }
 
     /// Cancel every bound turn and drop the waiting input, as
@@ -875,13 +891,17 @@ impl Inner {
         self.slot_messages.lock().clear();
     }
 
-    /// Wait until every stopped turn's terminal status left this instance.
-    async fn wait_stopped_turns(&self) {
+    /// Wait until every stopped turn's terminal status left this instance
+    /// and every turn in `running` unbound. A turn unbinds when its future
+    /// ends (`rich_turn::TurnGuard`), after it committed its terminal record,
+    /// which needs the account key; a terminal status spawned after the
+    /// unbind is covered by the first condition. No host answer is awaited.
+    async fn wait_stopped_turns(&self, running: &[String]) {
         loop {
             let changed = self.turns_changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            if self.stopped_turns.lock().is_empty() {
+            if self.stopped_turns.lock().is_empty() && !running.iter().any(|turn| self.holds_turn(turn)) {
                 return;
             }
             changed.await;
@@ -919,9 +939,9 @@ impl RamfluxChannel {
     /// binds once the stop has begun.
     pub(crate) async fn stop(&self, reason: StopReason) {
         if reason == StopReason::AgentUpdated {
-            self.inner.mark_stopped_turns();
+            let running = self.inner.mark_stopped_turns();
             self.inner.cancel_keeping_slots();
-            self.inner.wait_stopped_turns().await;
+            self.inner.wait_stopped_turns(&running).await;
             self.inner.store_lost_status().await;
         }
         self.inner.stopping.store(true, Ordering::Release);
