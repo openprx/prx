@@ -544,7 +544,11 @@ domain, and reuses the logical/segment replay verifier. A valid committed result
 takes precedence over a late termination or lost stdout; absent journals fall
 back to partial usage recovery. Without a journal, restart recovery trusts the
 run's `worker:<run>:result` row only when its `result_seal` (an HMAC with the
-run key, written by the worker and by the parent monitor) verifies; an unsealed
+run key, written by the worker and by the parent monitor) verifies. The monitor
+derives the run key from the same transport secret the launch uses, creating
+that secret on a fresh state's first launch, so a row it writes for a kill or a
+crash is sealed from the first launch on; only a secret that cannot be read or
+created leaves its rows unsealed, with one warning per run. An unsealed
 row, including one written before the seal existed, reads as unconfirmed, and
 the seal guards against store writers that cannot read the transport secret,
 not against processes of the same OS user. The owner-loss marker uses its own

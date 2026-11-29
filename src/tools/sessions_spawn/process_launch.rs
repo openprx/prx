@@ -342,9 +342,13 @@ impl SessionsSpawnTool {
         };
         // The run key the worker seals its result row with, so the monitor's row
         // verifies at restart recovery too. Without it the monitor's row is
-        // written unsealed and reads as unconfirmed after a restart.
+        // written unsealed and reads as unconfirmed after a restart. Taken with
+        // the launch's own `for_launch`, so a fresh state's first launch creates
+        // the secret here and the worker launch below reads that same file;
+        // concurrent first launches converge on one file (`persist_noclobber`).
+        // The key is computed on this spawning task and moved into the monitor.
         let process_result_seal_key = if is_ordinary_process || is_operator_process {
-            match crate::session_worker::transport_key::TransportSecret::existing()
+            match crate::session_worker::transport_key::TransportSecret::for_launch()
                 .map_err(anyhow::Error::from)
                 .and_then(|secret| {
                     crate::security::runtime_key::DecisionKey::from_worker_channel(
