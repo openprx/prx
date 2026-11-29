@@ -207,18 +207,55 @@ impl CleanupTracker {
         Ok(ticket)
     }
 
-    pub(crate) async fn drain(&self, deadline: tokio::time::Instant) -> anyhow::Result<()> {
+    /// Close admission and cancel every pending ticket, as a drain starts.
+    fn close_and_cancel_pending(&self) {
         let cancellations = {
             let mut state = self.state.lock();
             state.closed = true;
-            #[cfg(test)]
-            self.diagnostic
-                .record("drain_started", 0, state.pending.len(), state.failed, None);
             state.pending.values().cloned().collect::<Vec<_>>()
         };
         for cancel in cancellations {
             cancel.cancel();
         }
+    }
+
+    /// Close admission, cancel the pending tickets and wait, with no deadline,
+    /// until every one of them is released. Time alone never ends this wait:
+    /// after [`CHILD_CLEANUP_NOTICE`] it logs once and keeps waiting. It ends
+    /// early only when `stop` is cancelled (the owner is cancelled or shut
+    /// down); the caller's bounded [`Self::drain`] then applies as before.
+    async fn settle_pending(&self, stop: &CancellationToken) {
+        self.close_and_cancel_pending();
+        let notice = tokio::time::sleep(CHILD_CLEANUP_NOTICE);
+        tokio::pin!(notice);
+        let mut warned = false;
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.state.lock().pending.is_empty() {
+                return;
+            }
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => return,
+                () = &mut changed => {}
+                () = &mut notice, if !warned => {
+                    warned = true;
+                    tracing::warn!("turn child cleanup is not finished yet; still waiting");
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn drain(&self, deadline: tokio::time::Instant) -> anyhow::Result<()> {
+        #[cfg(test)]
+        {
+            let state = self.state.lock();
+            self.diagnostic
+                .record("drain_started", 0, state.pending.len(), state.failed, None);
+        }
+        self.close_and_cancel_pending();
         let (services, failed) = loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
@@ -462,16 +499,21 @@ impl CleanupScope {
         mut self,
         work: impl std::future::Future<Output = anyhow::Result<T>>,
     ) -> anyhow::Result<T> {
-        let result = {
+        let (result, cancelled) = {
             let work = CURRENT_CLEANUP.scope(Arc::clone(&self.tracker), work);
             tokio::select! {
                 biased;
-                () = self.cancellation.cancelled() => Err(anyhow::anyhow!("runtime work cancelled")),
-                result = work => result,
+                () = self.cancellation.cancelled() => (Err(anyhow::anyhow!("runtime work cancelled")), true),
+                result = work => (result, false),
             }
         };
         // The work future has been dropped before closing admission and waiting
         // for its terminal guards. Never drain while still owning such a guard.
+        // Work that ended on its own waits for its children however long they
+        // take; a cancelled or shut-down owner keeps the bounded drain.
+        if !cancelled {
+            self.tracker.settle_pending(&self.cancellation).await;
+        }
         let cleanup = self.tracker.drain(cleanup_deadline()).await;
         if let Some(ticket) = self.parent_ticket.take() {
             ticket.finish(cleanup.is_ok());
@@ -507,6 +549,11 @@ impl CleanupScope {
     }
 }
 
+/// How long a child cleanup wait runs before it logs that it is still
+/// waiting. It is a notice, never a deadline.
+const CHILD_CLEANUP_NOTICE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Bound of a drain whose owner was cancelled, shut down or dropped.
 fn cleanup_deadline() -> tokio::time::Instant {
     tokio::time::Instant::now() + std::time::Duration::from_secs(15)
 }
