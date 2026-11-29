@@ -283,6 +283,49 @@ the replay reader.
   compaction state lives there), child continuation keeps its text-only seed
   history, and the 500-turn bound is still a count, not the budget.
 
+### Workflow lineage
+
+A run made for one step of a Xin goal carries the goal id as its workflow id
+and the step id (`RuntimeEnvelope.workflow`, `src/runtime/workflow_lineage.rs`).
+The ids are attribution data; nothing allows or refuses anything by them.
+
+- Every row the run writes stores the workflow id in the
+  `message_events.goal_id` column, through `RuntimeEnvelope::message_scope`.
+- The `tool.call.recorded`, `tool.result.recorded`, `tool.execution.*`,
+  `llm.request.context.compiled`, `schedule.result.recorded` and
+  `worker.result.created` rows also carry the payload keys `workflow_id` and
+  `step_id`.
+- A turn outside any workflow leaves the column NULL and the payload keys out.
+  It never writes them as empty strings.
+- Children inherit both ids: task-mode and process-mode `sessions_spawn`
+  children (the process child through its sealed manifest), `delegate`, child
+  segment runs, and a mailbox-woken continuation, which reads them from the
+  child session record (`workflow`).
+- A child refuses to start when its input receipt states another workflow id
+  than its durable input row (an integrity check).
+- A row rebuilt from a stored event after a restart (a process child's
+  terminal row) keeps the workflow id but has no step id. Its step is found
+  through `parent_run_id` = `xin:{step_id}:{epoch}`.
+
+All tool calls of workflow `W`, in order (index `idx_message_events_goal`):
+
+```sql
+SELECT id, created_at, session_key, run_id, parent_run_id,
+       json_extract(raw_payload_json, '$.step_id') AS step_id,
+       json_extract(raw_payload_json, '$.round')   AS round,
+       json_extract(raw_payload_json, '$.index')   AS call_index,
+       json_extract(raw_payload_json, '$.call_id') AS call_id,
+       json_extract(raw_payload_json, '$.tool')    AS tool
+  FROM message_events
+ WHERE workspace_id = ?1 AND goal_id = ?2 AND event_type = 'tool.call.recorded'
+ ORDER BY id;
+```
+
+Add `AND json_extract(raw_payload_json, '$.step_id') = ?3` for one step and its
+children, and `AND owner_id = ?` for an owner-scoped read. With an encrypted
+conversation scope the payload is sealed, so the query can filter by `goal_id`
+only: the step id, round, call id and tool are not readable by SQL there.
+
 ## System prompt layout and sources
 
 Every surface builds its system prompt through one builder,

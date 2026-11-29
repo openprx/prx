@@ -192,6 +192,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adapter builds its ATIF trajectory from it and takes a killed trial's token
   counts from it. See [docs/chat-transcript-export.md](docs/chat-transcript-export.md).
 
+- Workflow lineage on the transcript: a run made for a Xin goal step, and every
+  child it starts, writes the goal id into `message_events.goal_id` and the
+  `workflow_id` / `step_id` payload keys on its tool, request, result and
+  worker rows, so all tool calls of one workflow can be listed in order
+  (new index `idx_message_events_goal`). Rows outside any workflow are
+  unchanged. See [workflow lineage](docs/unified-turn-context.md#workflow-lineage).
+
 ### Security
 
 - BREAKING (operators behind a mandatory proxy): the `web_fetch` and
