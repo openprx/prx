@@ -416,6 +416,55 @@ answer on a connection without `object_dir`, is a failed fetch
 the model as an inline one is; a larger one is stored and verified, and the
 model sees only `[attachment <name> type=<mime> size=<size> sha256=<digest>]`.
 
+### Attachments in the workspace
+
+Every inbound attachment that was fetched and verified, inline or by
+`object_name`, of any size, is also written as a plain file in the agent's
+workspace, so the file tools can read it:
+
+```text
+<workspace>/ramflux-inbox/<account>/<conversation>/<message>/<name>
+```
+
+`<account>`, `<conversation>` and `<message>` are the first 16 hex characters
+of the SHA-256 of the account id, the conversation id and the turn's source
+message id; no id is written as given. `<name>` is the attachment name (else
+its object id) through the same function as an outbound name (path
+separators and control characters become `_`, at most 255 bytes, extension
+kept), with any media marker in it made inert, and `attachment` for a name
+that is still not one plain file name (`.`, `..`). When an earlier attachment
+of the same message already has that name, compared ignoring case, the file
+gets ` (2)`, ` (3)`, … before its extension, the lowest number not taken.
+
+Directories are created `0700` and never through a symlink; the file is
+created new, `0600`, without following a symlink, and synced. An inline
+attachment is written from the bytes already in memory; a file by
+`object_name` is copied in the same pass that hashes and seals it, so it is
+read once and never held in memory. The copy is kept only when size and
+digest match: a mismatch, a failed fetch or a cancelled turn leaves no file
+(a copy left by an earlier run of the same message is removed then, and a
+later run replaces it). A message whose erase has begun gets no file. prx
+sets no size, count or type limit; `attachment_fetch.max_bytes` keeps its
+meaning.
+
+The model sees one more line directly after the attachment's usual rendering
+(the image part, the text, or the stub of a file over 50 MiB):
+
+```text
+[attachment <name> saved at ramflux-inbox/<account>/<conversation>/<message>/<name>]
+```
+
+The path is relative to the workspace and is the path the file tools take as
+given; it is made inert like the name.
+
+The copy is NOT sealed: it is plaintext at rest by design, because the
+agent's tools must read it. It is recorded in the erase index of its message
+before it exists. Deleting the message, erasing the conversation
+(`agent_revoked`), erasing the account (`agent_removed`) and purging the
+agent's account data remove it, overwritten with zeros and unlinked, as other
+files; the walk never follows a symlink. The sealed media-cache copy is kept
+as well (rendering and replays read it).
+
 ## Ordering
 
 One turn runs per `conversation_id` (`max_in_flight_per_conversation`, default

@@ -25,13 +25,19 @@ pub(super) async fn enrich_inbound(
     }
     let cap = channel.config().attachment_fetch.max_bytes;
     let cancelled = turn_token(&channel.inner);
+    let names = super::inbox::file_names(&attachments);
     let mut parts = vec![content.to_string()];
     // Every attachment, in list order, one fetch at a time. A cancelled turn
     // (`turn.cancel`, its budget) ends a pending fetch at once; nothing of a
     // fetch that did not finish reaches the turn.
-    for attachment in attachments {
+    for (attachment, file_name) in attachments.iter().zip(&names) {
         let max_bytes = cap.unwrap_or(attachment.size);
-        let fetch = channel.fetch_attachment(&attachment.object_id, max_bytes, Some(&attachment));
+        let fetch = channel.fetch_and_save(
+            &attachment.object_id,
+            max_bytes,
+            Some(attachment),
+            Some(file_name.as_str()),
+        );
         let fetched = match &cancelled {
             Some(token) => tokio::select! {
                 biased;
@@ -40,10 +46,14 @@ pub(super) async fn enrich_inbound(
             },
             None => fetch.await,
         };
-        match fetched {
-            Ok(super::FetchedAttachment::Bytes(bytes)) => parts.push(render_attachment(&attachment, &bytes)),
-            Ok(super::FetchedAttachment::Stored { size, sha256 }) => {
-                parts.push(render_stored(&attachment, size, &sha256));
+        let saved = match fetched {
+            Ok((super::FetchedAttachment::Bytes(bytes), saved)) => {
+                parts.push(render_attachment(attachment, &bytes));
+                saved
+            }
+            Ok((super::FetchedAttachment::Stored { size, sha256 }, saved)) => {
+                parts.push(render_stored(attachment, size, &sha256));
+                saved
             }
             Err(error) if error.is::<NotUsed>() => {
                 let code = error
@@ -54,6 +64,7 @@ pub(super) async fn enrich_inbound(
                     attachment.name.as_deref().unwrap_or(attachment.object_id.as_str()),
                 );
                 parts.push(format!("[attachment {name} was not used: {code}]"));
+                None
             }
             Err(error) => {
                 tracing::debug!(
@@ -63,7 +74,13 @@ pub(super) async fn enrich_inbound(
                 );
                 let object_id = crate::multimodal::make_media_markers_inert(&attachment.object_id);
                 parts.push(format!("[attachment {object_id} was not fetched]"));
+                None
             }
+        };
+        match saved {
+            Some(path) => parts.push(render_saved(attachment, &path)),
+            // No copy this time: none from an earlier run stays either.
+            None => super::inbox::forget(&channel.inner, conversation_id, file_name),
         }
     }
     parts.join("\n")
@@ -113,6 +130,18 @@ fn render_stored(attachment: &crate::channels::rich::AttachmentRef, size: u64, s
     );
     let mime = crate::multimodal::make_media_markers_inert(attachment.mime.as_str());
     format!("[attachment {name} type={mime} size={size} sha256={sha256}]")
+}
+
+/// The line naming the plain copy of a verified attachment, by its path
+/// relative to the workspace (the path the file tools take as given). The
+/// path is built from hashes and an inert file name; it is made inert again
+/// here like every other host-derived text.
+fn render_saved(attachment: &crate::channels::rich::AttachmentRef, path: &str) -> String {
+    let name = crate::multimodal::make_media_markers_inert(
+        attachment.name.as_deref().unwrap_or(attachment.object_id.as_str()),
+    );
+    let path = crate::multimodal::make_media_markers_inert(path);
+    format!("[attachment {name} saved at {path}]")
 }
 
 /// Fetched bytes that did not match the inbound declaration, with the code.
@@ -216,12 +245,21 @@ pub(super) async fn erase_local(
     let scope = super::accounts::memory_scope(persona.as_ref(), account_id, conversation_id);
     let entry = super::erase_index::load(&inner.store, &inner.crypto, account_id, conversation_id, message_id)?;
     super::erase::erase_message(&inner.store, account_id, &scope, message_id).map_err(|error| error.to_string())?;
-    if let Some(entry) = entry {
+    if let Some(entry) = &entry {
         for object_id in &entry.media_ids {
             super::erase::erase_media(&inner.store, account_id, conversation_id, object_id)
                 .map_err(|error| error.to_string())?;
         }
     }
+    // The plain copies: those the index names, then the message's whole
+    // inbox directory (it holds nothing else).
+    let inbox_files: Vec<&str> = entry
+        .iter()
+        .flat_map(|entry| entry.media_ids.iter())
+        .filter_map(|media_id| super::inbox::file_of_media_id(media_id))
+        .collect();
+    super::erase::erase_inbox_message(&inner.store, account_id, conversation_id, message_id, &inbox_files)
+        .map_err(|error| error.to_string())?;
     if let Some(tracked) = inner.take_tracked(conversation_id, message_id) {
         for object_id in &tracked.objects {
             super::erase::erase_media(&inner.store, account_id, conversation_id, object_id)

@@ -73,7 +73,7 @@ fn own_uid() -> u32 {
 }
 
 /// Whether `name` is exactly one normal path component.
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
@@ -305,20 +305,23 @@ fn restore_one(inner: &Inner, account: &str, dir: &Path, attachment: &super::out
 /// Read the host's answer `object_name` to an `attachment.fetch`: stream it
 /// through SHA-256 and a size count into the media cache (sealed), check it
 /// against `declared`, then unlink it. Its bytes come back only when it is
-/// within [`INLINE_MAX_BYTES`].
+/// within [`INLINE_MAX_BYTES`]. With `save_as`, the same pass also writes the
+/// plain workspace copy of that name (see [`super::inbox`]), kept only when
+/// the file matched; its path relative to the workspace comes back.
 ///
 /// # Errors
 ///
 /// Returns an error when the connection has no `object_dir` or the file is
 /// refused, a [`super::hooks::NotUsed`] error on a size or digest mismatch
-/// (nothing stays cached then), or an error when caching fails.
+/// (nothing stays cached or copied then), or an error when caching fails.
 pub(super) async fn read_fetched(
     inner: &std::sync::Arc<Inner>,
     conversation_id: &str,
     object_id: &str,
     name: &str,
     declared: Option<&crate::channels::rich::AttachmentRef>,
-) -> anyhow::Result<super::FetchedAttachment> {
+    save_as: Option<&str>,
+) -> anyhow::Result<(super::FetchedAttachment, Option<String>)> {
     let dir = current_dir(inner)
         .ok_or_else(|| anyhow::anyhow!("attachment fetch answered a file, but this connection has no object_dir"))?;
     let owner = media_owner(inner);
@@ -326,6 +329,11 @@ pub(super) async fn read_fetched(
     let conversation = conversation_id.to_owned();
     let object = object_id.to_owned();
     let name = name.to_owned();
+    // Dropping this future (a cancelled turn) cancels the token; the blocking
+    // read goes on, but its copy is then never kept.
+    let abandoned = tokio_util::sync::CancellationToken::new();
+    let _abandon_on_drop = abandoned.clone().drop_guard();
+    let save_as = save_as.map(|file_name| (file_name.to_owned(), abandoned));
     let expected = declared.map(|declared| (declared.size, declared.sha256.trim().to_owned()));
     crate::runtime::blocking::spawn_blocking(move || {
         let read = read_object(
@@ -336,6 +344,7 @@ pub(super) async fn read_fetched(
             &object,
             owner.as_ref(),
             expected.as_ref(),
+            save_as.as_ref(),
         );
         remove_object(&dir, &name);
         read
@@ -345,7 +354,7 @@ pub(super) async fn read_fetched(
 }
 
 /// Account and source message the active turn caches media under.
-fn media_owner(inner: &Inner) -> Option<(String, String)> {
+pub(super) fn media_owner(inner: &Inner) -> Option<(String, String)> {
     let account = inner.account_id.lock().clone()?;
     let active = crate::channels::rich_turn::active_turn()?;
     let source = inner.slot_turns.lock().get(&active.turn_id)?.source.clone();
@@ -360,9 +369,19 @@ fn read_object(
     object_id: &str,
     owner: Option<&(String, String)>,
     expected: Option<&(u64, String)>,
-) -> anyhow::Result<super::FetchedAttachment> {
+    save_as: Option<&(String, tokio_util::sync::CancellationToken)>,
+) -> anyhow::Result<(super::FetchedAttachment, Option<String>)> {
     let file = open_object(dir, name).map_err(anyhow::Error::msg)?;
-    let mut reader = DigestReader::new(std::io::BufReader::new(file), INLINE_MAX_BYTES);
+    let digest = DigestReader::new(std::io::BufReader::new(file), INLINE_MAX_BYTES);
+    // The plain copy is written in the same pass as the cache and dropped
+    // (removed) unless the file matched.
+    let plain = owner
+        .zip(save_as)
+        .and_then(|((account, source), (file_name, abandoned))| {
+            super::inbox::PlainFile::create(inner, account, conversation_id, source, file_name)
+                .map(|plain| plain.abandoned_by(abandoned.clone()))
+        });
+    let mut reader = super::inbox::Tee::new(digest, plain);
     let cached = match owner {
         Some((account, source)) => {
             // The erase index entry exists before the file does.
@@ -389,7 +408,8 @@ fn read_object(
             None
         }
     };
-    let (size, sha256, kept) = reader.finish();
+    let (digest, plain) = reader.into_parts();
+    let (size, sha256, kept) = digest.finish();
     if let Some((declared_size, declared_sha)) = expected {
         let code = if size != *declared_size {
             Some("attachment_size_mismatch")
@@ -399,6 +419,7 @@ fn read_object(
             None
         };
         if let Some(code) = code {
+            drop(plain);
             if let Some(account) = cached
                 && let Err(error) = super::erase::erase_media(&inner.store, account, conversation_id, object_id)
             {
@@ -407,8 +428,12 @@ fn read_object(
             return Err(super::hooks::NotUsed(code).into());
         }
     }
-    Ok(match kept {
+    let saved = plain
+        .zip(owner)
+        .and_then(|(plain, (account, source))| plain.commit(&inner.store, account, conversation_id, source));
+    let fetched = match kept {
         Some(bytes) => super::FetchedAttachment::Bytes(bytes),
         None => super::FetchedAttachment::Stored { size, sha256 },
-    })
+    };
+    Ok((fetched, saved))
 }

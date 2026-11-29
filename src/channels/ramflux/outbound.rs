@@ -700,7 +700,7 @@ fn remove_output(inner: &Inner, account: &str, conversation_id: &str, key: &str)
 /// A display name safe for the frame: path separators and control
 /// characters become `_`, and at most [`MAX_NAME_BYTES`] bytes remain, the
 /// extension kept.
-fn wire_name(raw: &str) -> String {
+pub(super) fn wire_name(raw: &str) -> String {
     let cleaned: String = raw
         .trim()
         .chars()

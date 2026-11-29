@@ -12,6 +12,7 @@ mod erase_index;
 mod eraser;
 mod hooks;
 mod inbound;
+mod inbox;
 mod instances;
 mod object_ref;
 mod outbound;
@@ -1370,6 +1371,27 @@ impl RamfluxChannel {
         max_bytes: u64,
         declared: Option<&super::rich::AttachmentRef>,
     ) -> anyhow::Result<FetchedAttachment> {
+        self.fetch_and_save(object_id, max_bytes, declared, None)
+            .await
+            .map(|(fetched, _)| fetched)
+    }
+
+    /// [`Self::fetch_attachment`]; with `save_as`, the verified attachment is
+    /// also written as the plain workspace file of that name in the active
+    /// turn's message inbox (see [`inbox`]), and its path relative to the
+    /// workspace comes back. A mismatch or failure leaves no file.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::fetch_attachment`]; a copy that cannot be written is
+    /// logged and gives no path, not an error.
+    pub(super) async fn fetch_and_save(
+        &self,
+        object_id: &str,
+        max_bytes: u64,
+        declared: Option<&super::rich::AttachmentRef>,
+        save_as: Option<&str>,
+    ) -> anyhow::Result<(FetchedAttachment, Option<String>)> {
         let turn = crate::channels::rich_turn::active_turn()
             .ok_or_else(|| anyhow::anyhow!("ramflux attachment fetch has no active turn"))?;
         let fetched = outbound::fetch_attachment(
@@ -1391,10 +1413,17 @@ impl RamfluxChannel {
                     hooks::verify_fetched(declared, &bytes)?;
                 }
                 self.inner.store_media(&turn.conversation_id, object_id, &bytes);
-                Ok(FetchedAttachment::Bytes(bytes))
+                // The bytes are already in memory (an inline frame), so the
+                // copy is one write of them.
+                let saved = save_as
+                    .zip(object_ref::media_owner(&self.inner))
+                    .and_then(|(name, (account, message))| {
+                        inbox::save_bytes(&self.inner, &account, &turn.conversation_id, &message, name, &bytes)
+                    });
+                Ok((FetchedAttachment::Bytes(bytes), saved))
             }
             (None, Some(name)) => {
-                object_ref::read_fetched(&self.inner, &turn.conversation_id, object_id, &name, declared).await
+                object_ref::read_fetched(&self.inner, &turn.conversation_id, object_id, &name, declared, save_as).await
             }
             _ => anyhow::bail!("attachment fetch answered neither or both of bytes_b64 and object_name"),
         }
