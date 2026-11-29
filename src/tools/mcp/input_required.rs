@@ -19,13 +19,31 @@
 //! - `requestState` may encode server secrets. It is held in a type without
 //!   `Debug` or `Display`, and is never rendered, logged or returned.
 
-use anyhow::bail;
+use super::McpTool;
+use super::resources::{self, AttachedPeer};
+use super::result::render_call_response;
+use super::within;
+use crate::tools::traits::ToolResult;
+use anyhow::{anyhow, bail};
 use parking_lot::Mutex;
-use rmcp::model::{ElicitRequestParams, InputRequest, InputRequests, InputRequiredResult, JsonObject};
+use rmcp::model::{
+    CallToolRequestParams, ElicitRequestParams, ElicitResult, InputRequest, InputRequests, InputRequiredResult,
+    InputResponses, JsonObject, ReadResourceRequestParams,
+};
+use rmcp::service::ServiceError;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use std::time::Duration;
 use uuid::Uuid;
+
+/// The error for a handle that is unknown or was already answered.
+const UNKNOWN_HANDLE: &str = "unknown or already answered input handle";
+
+/// JSON-RPC "method not found", the answer PRX gives for an input request it
+/// does not serve (sampling, roots, or a kind it does not know).
+const METHOD_NOT_FOUND: i64 = -32601;
 
 /// The request a pending handle retries.
 pub(super) enum PendingKind {
@@ -123,6 +141,234 @@ pub(super) fn issue(kind: PendingKind, server: &str, result: InputRequiredResult
         },
     );
     Ok(text)
+}
+
+/// How a retry ended.
+enum Outcome {
+    /// The server answered: the handle is consumed.
+    Answered(anyhow::Result<(bool, String)>),
+    /// The server did not answer: the handle stays valid.
+    Unanswered(anyhow::Error),
+}
+
+impl McpTool {
+    /// Serve `respond` for the root `mcp_call` tool.
+    pub(super) async fn execute_respond_action(&self, args: &Value) -> anyhow::Result<ToolResult> {
+        Ok(match self.respond(args).await {
+            Ok((success, output)) => ToolResult {
+                success,
+                output,
+                error: None,
+            },
+            // A transport error can quote the server URL; redact it as the
+            // call path does.
+            Err(err) => ToolResult {
+                success: false,
+                output: String::new(),
+                error: Some(crate::security::redaction::redact_provider_text(&format!("{err:#}"))),
+            },
+        })
+    }
+
+    async fn respond(&self, args: &Value) -> anyhow::Result<(bool, String)> {
+        let handle = args
+            .get("handle")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("Missing 'handle' parameter"))?;
+        let responses = args
+            .get("responses")
+            .and_then(Value::as_object)
+            .ok_or_else(|| anyhow!("Missing 'responses' parameter"))?;
+        let handle = Uuid::parse_str(handle.trim()).map_err(|_| anyhow!(UNKNOWN_HANDLE))?;
+        // Taking the entry out is what makes a second answer of the same
+        // handle fail, also when both arrive at once.
+        let pending = PENDING.lock().remove(&handle).ok_or_else(|| anyhow!(UNKNOWN_HANDLE))?;
+
+        let input_responses = match answers(&pending.input_requests, responses) {
+            Ok(input_responses) => input_responses,
+            Err(error) => {
+                restore(handle, pending);
+                return Err(error);
+            }
+        };
+        if matches!(pending.kind, PendingKind::Call { .. })
+            && !crate::tools::effective_autonomy::call_policy(&self.security).can_act()
+        {
+            restore(handle, pending);
+            bail!("Action blocked: autonomy is read-only");
+        }
+
+        tracing::debug!(server = pending.server.as_str(), "MCP client input answered; retrying the request");
+        self.refresh_runtime_state(false).await;
+        match self.retry(&pending, input_responses).await {
+            Outcome::Answered(result) => result,
+            Outcome::Unanswered(error) => {
+                restore(handle, pending);
+                Err(error)
+            }
+        }
+    }
+
+    /// Send the original request again with `input_responses` and the
+    /// server's request state.
+    async fn retry(&self, pending: &Pending, input_responses: InputResponses) -> Outcome {
+        let server = pending.server.as_str();
+        let attached = match self.attach_peer(server).await {
+            Ok(attached) => attached,
+            Err(error) => return Outcome::Unanswered(error),
+        };
+        let request_state = pending.request_state.as_ref().map(|state| state.0.clone());
+        match &pending.kind {
+            PendingKind::Call { tool, arguments } => {
+                let request_timeout = match self.retry_call_timeout(server, tool) {
+                    Ok(request_timeout) => request_timeout,
+                    Err(error) => return Outcome::Unanswered(error),
+                };
+                let mut params = CallToolRequestParams::new(tool.clone());
+                if let Some(arguments) = arguments.clone() {
+                    params = params.with_arguments(arguments);
+                }
+                if !input_responses.is_empty() {
+                    params = params.with_input_responses(input_responses);
+                }
+                if let Some(request_state) = request_state {
+                    params = params.with_request_state(request_state);
+                }
+                match send(&attached, server, request_timeout, attached.peer().call_tool_once(params)).await {
+                    Ok(response) => Outcome::Answered(settle_call(
+                        render_call_response(server, response),
+                        server,
+                        tool.clone(),
+                        arguments.clone(),
+                    )),
+                    Err(outcome) => outcome,
+                }
+            }
+            PendingKind::Read { uri } => {
+                let request_timeout = {
+                    let state = self.state.read();
+                    match Self::resolve_server(&state.effective_config, server) {
+                        Ok(config) => Duration::from_millis(config.bounded_request_timeout_ms()),
+                        Err(error) => return Outcome::Unanswered(error),
+                    }
+                };
+                let mut params = ReadResourceRequestParams::new(uri.clone());
+                if !input_responses.is_empty() {
+                    params = params.with_input_responses(input_responses);
+                }
+                if let Some(request_state) = request_state {
+                    params = params.with_request_state(request_state);
+                }
+                match send(&attached, server, Some(request_timeout), attached.peer().read_resource_once(params)).await {
+                    Ok(response) => Outcome::Answered(
+                        resources::render_read_response(server, uri, response).map(|text| (true, text)),
+                    ),
+                    Err(outcome) => outcome,
+                }
+            }
+        }
+    }
+
+    /// The call deadline of `server` (none unless the operator set one), after
+    /// the same allow/deny check a call runs: the configuration may have
+    /// changed since the first round.
+    fn retry_call_timeout(&self, server: &str, tool: &str) -> anyhow::Result<Option<Duration>> {
+        let state = self.state.read();
+        let config = Self::resolve_server(&state.effective_config, server)?;
+        if !self.call_full() && state.tool_full_only(server, config, tool) {
+            bail!("Tool '{tool}' is blocked by allow/deny rules for MCP server '{server}'");
+        }
+        Ok(config.request_timeout_ms.map(Duration::from_millis))
+    }
+}
+
+/// Run one retry request under `limit`. A JSON-RPC error is the server's
+/// answer; any other failure leaves the request unanswered and resets the
+/// session when the transport is gone or stuck, as the call path does.
+async fn send<T, F>(attached: &AttachedPeer<'_>, server: &str, limit: Option<Duration>, request: F) -> Result<T, Outcome>
+where
+    F: std::future::Future<Output = Result<T, ServiceError>>,
+{
+    match within(limit, request).await {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(error)) if matches!(error, ServiceError::McpError(_)) => Err(Outcome::Answered(Err(
+            resources::request_error(server, attached, error.into()),
+        ))),
+        Ok(Err(error)) => {
+            resources::reset_after_failure(attached, &error).await;
+            Err(Outcome::Unanswered(resources::request_error(
+                server,
+                attached,
+                anyhow::Error::from(error).context("the input handle stays valid"),
+            )))
+        }
+        Err(_) => {
+            resources::reset_attached(attached).await;
+            Err(Outcome::Unanswered(anyhow!(
+                "MCP request timed out after {} ms; the session was reset and the input handle stays valid",
+                limit.map_or(0, |limit| limit.as_millis())
+            )))
+        }
+    }
+}
+
+/// Put a pending request back under its handle.
+fn restore(handle: Uuid, pending: Pending) {
+    PENDING.lock().insert(handle, pending);
+}
+
+/// The `inputResponses` of a retry: the model's answer for every elicitation
+/// key, checked to be an elicitation result and sent as the model wrote it,
+/// and an error for every other key. A missing elicitation answer or a key
+/// the server did not ask is refused, and the handle stays valid.
+fn answers(requests: &InputRequests, responses: &Map<String, Value>) -> anyhow::Result<InputResponses> {
+    let unknown = responses
+        .keys()
+        .filter(|key| !requests.contains_key(*key))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    if !unknown.is_empty() {
+        bail!(
+            "responses name keys the server did not ask: {}; the input handle stays valid",
+            unknown.join(", ")
+        );
+    }
+    let mut input_responses = InputResponses::new();
+    let mut missing = Vec::new();
+    for (key, request) in requests {
+        let InputRequest::Elicitation(_) = request else {
+            input_responses.insert(key.clone(), not_served(request));
+            continue;
+        };
+        let Some(answer) = responses.get(key) else {
+            missing.push(key.as_str());
+            continue;
+        };
+        if let Err(error) = ElicitResult::deserialize(answer) {
+            bail!(
+                "response for key '{key}' is not an elicitation result \
+                 ({{\"action\":\"accept\"|\"decline\"|\"cancel\",\"content\":{{...}}}}): {error}; the input handle stays valid"
+            );
+        }
+        input_responses.insert(key.clone(), answer.clone());
+    }
+    if !missing.is_empty() {
+        bail!(
+            "responses missing for keys: {}; the input handle stays valid",
+            missing.join(", ")
+        );
+    }
+    Ok(input_responses)
+}
+
+/// The error PRX answers for an input request it does not serve.
+fn not_served(request: &InputRequest) -> Value {
+    json!({
+        "error": {
+            "code": METHOD_NOT_FOUND,
+            "message": format!("PRX does not serve {} input requests", request_method(request)),
+        }
+    })
 }
 
 const fn request_method(request: &InputRequest) -> &'static str {

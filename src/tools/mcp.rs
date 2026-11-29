@@ -1412,6 +1412,14 @@ impl McpTool {
                     "type": "string",
                     "description": "Resource URI for 'read', 'subscribe' and 'unsubscribe'"
                 });
+                let handle_schema = json!({
+                    "type": "string",
+                    "description": "Input handle from an 'input required' result; required for 'respond'"
+                });
+                let responses_schema = json!({
+                    "type": "object",
+                    "description": "Answers for 'respond', keyed by the request keys of the 'input required' result; each value is {\"action\":\"accept\",\"content\":{...}}, {\"action\":\"decline\"} or {\"action\":\"cancel\"}"
+                });
 
                 crate::tools::schema::with_default_action_requirements(
                     json!({
@@ -1419,13 +1427,15 @@ impl McpTool {
                         "properties": {
                             "action": {
                                 "type": "string",
-                                "enum": ["call", "list", "status", "refresh", "resources", "read", "subscribe", "unsubscribe"],
+                                "enum": ["call", "list", "status", "refresh", "resources", "read", "subscribe", "unsubscribe", "respond"],
                                 "default": "call",
-                                "description": "'call' invokes a remote tool; 'list' and 'status' inspect discovery state and errors; 'refresh' forces rediscovery; 'resources' lists a server's resources and templates; 'read' returns one resource by uri; 'subscribe' and 'unsubscribe' change this session's update subscription to a resource"
+                                "description": "'call' invokes a remote tool; 'list' and 'status' inspect discovery state and errors; 'refresh' forces rediscovery; 'resources' lists a server's resources and templates; 'read' returns one resource by uri; 'subscribe' and 'unsubscribe' change this session's update subscription to a resource; 'respond' answers a server's input request by its handle and retries the original call or read"
                             },
                             "server": server_schema,
                             "tool": tool_schema,
                             "uri": uri_schema,
+                            "handle": handle_schema,
+                            "responses": responses_schema,
                             "arguments": {
                                 "type": "object",
                                 "description": "Arguments object forwarded to MCP call_tool for 'call'",
@@ -1458,6 +1468,10 @@ impl McpTool {
                             action: "unsubscribe",
                             required: &["server", "uri"],
                         },
+                        crate::tools::schema::ActionRequirement {
+                            action: "respond",
+                            required: &["handle", "responses"],
+                        },
                     ],
                 )
             })
@@ -1477,6 +1491,7 @@ impl Tool for McpTool {
          'list' and 'status' report discovery results and errors, 'refresh' forces rediscovery, \
          and 'resources' and 'read' list a server's resources or read one by uri, \
          and 'subscribe' and 'unsubscribe' follow updates of one resource. \
+         When a server asks for input, the result names a handle; 'respond' answers it. \
          Supports hot config reload from workspace/mcp.json and dynamic aliases."
     }
 
@@ -1575,6 +1590,9 @@ impl Tool for McpTool {
         }
         if name == MCP_ROOT_NAME && matches!(action, "subscribe" | "unsubscribe") {
             return self.execute_subscription_action(action, &args).await;
+        }
+        if name == MCP_ROOT_NAME && action == "respond" {
+            return self.execute_respond_action(&args).await;
         }
         if action != "call" {
             return Ok(ToolResult {
