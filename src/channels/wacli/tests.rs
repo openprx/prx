@@ -856,7 +856,10 @@ async fn handler_resolves_legacy_group_title_from_read_only_wacli_store() {
     cfg.store_dir = Some(store.path().display().to_string());
     let (tx, mut rx) = mpsc::channel(4);
     let app = router_for(state_for(cfg, tx));
-    let body = OFFICIAL_PAYLOAD.replace("        \"ChatName\": \"PRX Build Room\",\n", "");
+    // The payload's fields are indented by four spaces since the SP-4 split
+    // (ff8a2767d) moved it out of the inline test module.
+    let body = OFFICIAL_PAYLOAD.replace("    \"ChatName\": \"PRX Build Room\",\n", "");
+    assert!(!body.contains("ChatName"), "test: the payload carries no chat name");
     let sig = sign("topsecret", body.as_bytes());
     let req = Request::builder()
         .method("POST")
