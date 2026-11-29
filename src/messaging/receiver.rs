@@ -77,9 +77,8 @@ pub(crate) fn register_idle(
                             && let Err(error) = callback(input).await
                         {
                             if error.is::<crate::runtime::mailbox_child::ChildBusy>() {
-                                let runtime = Arc::clone(&runtime);
-                                let _ =
-                                    crate::runtime::blocking::spawn_blocking(move || runtime.requeue(retained)).await;
+                                // Release the claim and rewind: retried first, never dropped.
+                                runtime.requeue(&retained);
                                 continue;
                             }
                             tracing::warn!(error=%crate::agent::diagnostics::error_class(&error),"session mailbox turn failed");

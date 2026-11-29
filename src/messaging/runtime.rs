@@ -256,14 +256,13 @@ impl MessagingRuntime {
     }
     /// A turn could not start (`ChildBusy`): release the claim and rewind, so
     /// the message is retried before every later one. Nothing is dropped.
-    pub(crate) fn requeue(&self, input: MessageInput) -> MailboxResult<()> {
+    pub(crate) fn requeue(&self, input: &MessageInput) {
         let target = &input.message.to;
         if let Some(cursor) = self.wake.lock().get_mut(target) {
             cursor.claimed.remove(&input.receipt.row_id);
             cursor.rewind(input.receipt.row_id);
         }
         self.wake(target);
-        Ok(())
     }
 
     pub fn bind(self: &Arc<Self>, source: SessionAddr, event: Option<&str>) -> MailboxResult<RuntimeSender> {
