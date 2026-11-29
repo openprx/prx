@@ -405,7 +405,11 @@ task or worker child) reads the recall with the session copy, and its
 `[Current session context]` quotes the session that issued it
 (`parent_session_key`): the parent's recent rows, under the child task gate
 (a sibling task's rows stay out), the deleted and erased row exclusions and
-the redaction of the recall. A child's later input segments use `enrich_input`
+the redaction of the recall. On every surface, `[Current session context]`
+quotes conversation rows only: the newest 24 user and assistant messages of the
+session. Runtime telemetry rows (role `event`: compiled-request digests, usage
+reports, operation outcomes) are left out in the query, so they are neither
+quoted nor counted toward the 24 rows. A child's later input segments use `enrich_input`
 (`src/runtime/child_turn.rs`), which places the same replayed session recall in
 front of the input and the date line.
 

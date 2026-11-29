@@ -1103,12 +1103,16 @@ async fn build_agent_context(
             .unwrap_or_default(),
         _ => Vec::new(),
     };
+    // The block quotes conversation rows only: runtime telemetry (role `event`:
+    // compiled-request digests, usage reports, operation outcomes) is left out
+    // in the query, so it neither shows up nor fills the row window. A handoff
+    // row is an `assistant` row, so the handoff boundary is unchanged.
     let mut current_session_events = if include_current_session {
         mem.load_recent_session_context(SessionContextQuery {
             principal: MemoryPrincipal::clone(&session_principal),
             since_event_id: None,
             limit: 24,
-            include_roles: vec!["user".to_string(), "assistant".to_string(), "event".to_string()],
+            include_roles: vec!["user".to_string(), "assistant".to_string()],
         })
         .await
         .unwrap_or_default()
