@@ -77,17 +77,17 @@ Models with no declared parameters preserve the adapter's base request.
 Anthropic effort alone does not enable thinking, and Ollama's boolean `think`
 setting remains adapter-owned.
 
-## Embedded release catalog baseline (2026-10-31)
+## Embedded release catalog baseline (2026-11-29)
 
 | PRX provider | Curated default / current IDs | Endpoint and authoritative source | Live discovery |
 |---|---|---|---|
 | `kimi-code` | `k3`; `k3-256k`; `k3.1-pro`; `k3.1-pro-highspeed`; `kimi-for-coding`; `kimi-for-coding-highspeed` | `https://api.kimi.com/coding/v1`; [Kimi Code models](https://www.kimi.com/code/docs/en/kimi-code/models.html) | `GET /models`, bearer token |
 | `openai` | `gpt-5.6-sol` (default); `gpt-5.6` (deprecated); `gpt-6.1-sol`; `gpt-6-astra` | `https://api.openai.com/v1`; [OpenAI models](https://developers.openai.com/api/docs/models) | `GET /models`, bearer token |
-| `openai-codex` | `gpt-5.2-codex`; `gpt-5-codex` | Responses API; [GPT-5.2 Codex](https://developers.openai.com/api/docs/models/gpt-5.2-codex) | OAuth catalog is service-managed |
+| `openai-codex` | `gpt-6.2-sol` (default); `gpt-6.2-astra`; `gpt-6.1-sol`; `gpt-6.1-terra`; `gpt-6-astra`; `gpt-6-luna`; `gpt-5.2-codex` and `gpt-5-codex` (retired) | Responses API; [Codex models](https://learn.chatgpt.com/docs/models); [deprecations](https://developers.openai.com/api/docs/deprecations) | OAuth catalog is service-managed |
 | `anthropic` | `claude-sonnet-5`; `claude-sonnet-5-5`; `claude-opus-5-5`; `claude-haiku-4-5-20251001` | `https://api.anthropic.com`; [Claude models](https://platform.claude.com/docs/en/about-claude/models/overview) | Anthropic models API, `x-api-key` |
 | `gemini` | `gemini-3.8-flash` (default); `gemini-3.5-flash` (deprecated); `gemini-4-argon`; `gemini-3.1-pro-preview`; `gemini-3.1-flash-lite` | Google Generative Language API; [Gemini models](https://ai.google.dev/gemini-api/docs/models) | `v1beta/models?key=...` |
 | `qwen` | `qwen3.7-plus`; `qwen3.8-max`; `qwen3.7-max`; `qwen3.6-flash` | China `dashscope.aliyuncs.com`, international `dashscope-intl.aliyuncs.com`, US `dashscope-us.aliyuncs.com`; [Model Studio models](https://help.aliyun.com/en/model-studio/models) | regional `GET /compatible-mode/v1/models` |
-| `openrouter` | dynamic `vendor/model` IDs | `https://openrouter.ai/api/v1`; [model catalog](https://openrouter.ai/docs/guides/overview/models) | public `GET /models`; response `model` identifies router-selected model |
+| `openrouter` | dynamic `vendor/model` IDs; catalog rows include the `:free` ids `nvidia/nemotron-3-ultra-550b-a55b:free`, `recursive/flint-v1.0:free`, `liquid/lfm-3-1.7b:free`, `nvidia/nemotron-3.5-lightning:free`, `nvidia/nemotron-3.5-super-vl:free` and `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` | `https://openrouter.ai/api/v1`; [model catalog](https://openrouter.ai/docs/guides/overview/models) | public `GET /models`; response `model` identifies router-selected model |
 | `xai` | `grok-4.20-0309-reasoning` (catalog id `xai/grok-4.20`); `grok-4.20-0309-non-reasoning` (catalog id `xai/grok-4.20-non-reasoning-latest`); `grok-4.7` | `https://api.x.ai/v1`; [xAI models](https://docs.x.ai/developers/models) | `GET /models`, API key or Grok subscription OAuth bearer |
 | `glm` / `zai` | `glm-5` (default); `glm-5.3`; `glm-5.2` | global `api.z.ai`, China `open.bigmodel.cn`; [GLM-5](https://docs.z.ai/guides/llm/glm-5), [GLM-5.2](https://docs.bigmodel.cn/cn/guide/models/text/glm-5.2) | regional `GET /models` |
 | `bedrock` | `anthropic.claude-sonnet-5`; `anthropic.claude-opus-4-8`; Haiku 4.5 regional ID | AWS Converse; [model/API compatibility](https://docs.aws.amazon.com/bedrock/latest/userguide/models-api-compatibility.html) | AWS regional catalog; invocation uses Converse/ConverseStream |
@@ -1412,6 +1412,28 @@ at 60% of the token rate are a separate product and are not a catalog tier.
 list. The Moonshot platform list was not available for that id. K2.7 Code and
 K2.7 Code Highspeed are active and unpriced. Their token price was not on the
 fetched pages.
+
+### Codex and OpenRouter free rows (2026-11-29)
+
+Revision `2026-11-29.1` makes `openai-codex/gpt-6.2-sol` the Codex default.
+The Codex rows `gpt-5.2-codex` and `gpt-5-codex` (OpenAI API shutdown
+2026-07-23, notice 2026-04-22) and `gpt-5.1-codex-mini` (same shutdown date)
+are retired with replacement `openai-codex/gpt-6.2-sol`, and the deprecated
+Codex rows point at the same replacement. The six current Codex models
+(`gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`,
+`gpt-6-luna`) come from the [Codex models page](https://learn.chatgpt.com/docs/models).
+Subscription rows carry no price. The context windows are the Codex defaults the
+page states (272,000 for GPT-6.2 Astra, 500,000 for GPT-6.2 Sol and GPT-6.1
+Sol); the other three windows are not stated and stay unknown. Only the generic
+reasoning-effort vocabulary (`low` through `max`) is declared; verbosity and
+output limits are not declared. Image input, tool calling and streaming come from
+each model's [OpenAI model page](https://developers.openai.com/api/docs/models).
+`o4-mini` keeps its row: the Codex page does not state its status.
+
+The six `:free` OpenRouter rows carry the context window, output limit, tool
+support and image input from the public
+[OpenRouter models endpoint](https://openrouter.ai/api/v1/models) (read
+2026-11-29), at a price of zero and with no parameter declarations.
 
 ### Anthropic tool schema restrictions
 
