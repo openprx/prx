@@ -513,7 +513,7 @@ pub(super) fn tools_template(spec: Spec) -> String {
 # allowed_domains = []   # domains the web_fetch tool is allowed to fetch
 
 [http_request]
-timeout_secs = 30
+# timeout_secs = 30   # unset: a request runs until it returns or the turn is cancelled
 max_response_size = 10485760
 
 [web_search]
@@ -537,7 +537,7 @@ provider = "duckduckgo"              # duckduckgo | brave
 # allowed_domains = []   # domains the web_fetch tool is allowed to fetch
 
 [http_request]
-timeout_secs = 30
+# timeout_secs = 30   # unset: a request runs until it returns or the turn is cancelled
 max_response_size = 10485760
 
 [web_search]

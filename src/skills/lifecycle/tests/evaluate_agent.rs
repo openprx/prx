@@ -487,7 +487,7 @@ async fn the_evaluation_config_is_built_from_an_allowlist_and_cannot_reach_the_s
     hostile.autonomy.level = crate::security::AutonomyLevel::Full;
     hostile.autonomy.workspace_only = false;
     hostile.tool_tiering.always_include = vec!["shell".to_string()];
-    hostile.http_request.timeout_secs = 1;
+    hostile.http_request.timeout_secs = Some(1);
     hostile.web_search.max_results = 99;
     hostile.browser.allowed_domains.push("evil.example".to_string());
     let executor = AgentCaseExecutor::new(

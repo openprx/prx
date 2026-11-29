@@ -16,18 +16,38 @@ pub struct WebSearchTool {
     provider: String,
     brave_api_key: Option<String>,
     max_results: usize,
-    timeout_secs: u64,
+    timeout_secs: Option<u64>,
 }
 
+/// Limit on establishing a connection; not a limit on the search itself.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
 impl WebSearchTool {
-    pub fn new(provider: String, brave_api_key: Option<String>, max_results: usize, timeout_secs: u64) -> Self {
+    /// `timeout_secs` is the optional total deadline of a search request; with
+    /// `None` a request runs until it returns, fails or its turn is cancelled.
+    pub fn new(
+        provider: String,
+        brave_api_key: Option<String>,
+        max_results: usize,
+        timeout_secs: impl Into<Option<u64>>,
+    ) -> Self {
         Self {
             provider: provider.trim().to_lowercase(),
             brave_api_key,
             // Behavior-limits Phase 1: ceiling raised 10 -> 20 to leave headroom
             // above the schema default (15). Still a finite clamp (never 0).
             max_results: max_results.clamp(1, 20),
-            timeout_secs: timeout_secs.max(1),
+            timeout_secs: timeout_secs.into().map(|secs| secs.max(1)),
+        }
+    }
+
+    /// A client builder with the connect limit, and the total deadline when
+    /// the operator configured one.
+    fn client_builder(&self) -> reqwest::ClientBuilder {
+        let builder = reqwest::Client::builder().connect_timeout(CONNECT_TIMEOUT);
+        match self.timeout_secs {
+            Some(secs) => builder.timeout(Duration::from_secs(secs)),
+            None => builder,
         }
     }
 
@@ -35,8 +55,8 @@ impl WebSearchTool {
         let encoded_query = urlencoding::encode(query);
         let search_url = format!("https://html.duckduckgo.com/html/?q={}", encoded_query);
 
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(self.timeout_secs))
+        let client = self
+            .client_builder()
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
             .build()?;
 
@@ -118,9 +138,7 @@ impl WebSearchTool {
             encoded_query, self.max_results
         );
 
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(self.timeout_secs))
-            .build()?;
+        let client = self.client_builder().build()?;
 
         let response = client
             .get(&search_url)

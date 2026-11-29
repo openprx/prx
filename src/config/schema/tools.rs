@@ -38,26 +38,24 @@ pub struct HttpRequestConfig {
     /// Maximum response size in bytes (default: 1MB)
     #[serde(default = "default_http_max_response_size")]
     pub max_response_size: usize,
-    /// Request timeout in seconds (default: 30)
-    #[serde(default = "default_http_timeout_secs")]
-    pub timeout_secs: u64,
+    /// Optional total request timeout in seconds. Unset by default: a request
+    /// runs until it returns, fails or the turn is cancelled. Connecting is
+    /// always limited to 10 s.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
 }
 
 impl Default for HttpRequestConfig {
     fn default() -> Self {
         Self {
             max_response_size: default_http_max_response_size(),
-            timeout_secs: default_http_timeout_secs(),
+            timeout_secs: None,
         }
     }
 }
 
 pub(super) const fn default_http_max_response_size() -> usize {
     1_000_000 // 1MB
-}
-
-pub(super) const fn default_http_timeout_secs() -> u64 {
-    30
 }
 
 // ── Web search ───────────────────────────────────────────────────
@@ -74,9 +72,11 @@ pub struct WebSearchConfig {
     /// Maximum results per search (1-20)
     #[serde(default = "default_web_search_max_results")]
     pub max_results: usize,
-    /// Request timeout in seconds
-    #[serde(default = "default_web_search_timeout_secs")]
-    pub timeout_secs: u64,
+    /// Optional total request timeout in seconds, shared by `web_search` and
+    /// `web_fetch`. Unset by default: a request runs until it returns, fails
+    /// or the turn is cancelled. Connecting is always limited to 15 s.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
     /// Maximum characters returned by `web_fetch` (default 10000)
     #[serde(default = "default_web_fetch_max_chars")]
     pub fetch_max_chars: usize,
@@ -88,10 +88,6 @@ pub(super) fn default_web_search_provider() -> String {
 
 pub(super) const fn default_web_search_max_results() -> usize {
     // Behavior-limits Phase 1: raised 5 -> 15 to return more search results.
-    15
-}
-
-pub(super) const fn default_web_search_timeout_secs() -> u64 {
     15
 }
 
@@ -107,7 +103,7 @@ impl Default for WebSearchConfig {
             provider: default_web_search_provider(),
             brave_api_key: None,
             max_results: default_web_search_max_results(),
-            timeout_secs: default_web_search_timeout_secs(),
+            timeout_secs: None,
             fetch_max_chars: default_web_fetch_max_chars(),
         }
     }

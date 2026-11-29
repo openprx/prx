@@ -12,20 +12,22 @@ const PROXY_SERVICE_KEY: &str = "tool.http_request";
 pub struct HttpRequestTool {
     allowed_domains: Vec<String>,
     max_response_size: usize,
-    timeout_secs: u64,
+    timeout_secs: Option<u64>,
 }
 
 impl HttpRequestTool {
+    /// `timeout_secs` is the optional total deadline of a request; with `None`
+    /// a request runs until it returns, fails or its turn is cancelled.
     pub fn new(
         _security: Arc<crate::security::SecurityPolicy>,
         allowed_domains: Vec<String>,
         max_response_size: usize,
-        timeout_secs: u64,
+        timeout_secs: impl Into<Option<u64>>,
     ) -> Self {
         Self {
             allowed_domains: super::web_fetch::normalize_allowed_domains(allowed_domains),
             max_response_size: max_response_size.max(1),
-            timeout_secs: timeout_secs.max(1),
+            timeout_secs: timeout_secs.into().map(|secs| secs.max(1)),
         }
     }
 
@@ -153,13 +155,15 @@ impl HttpRequestTool {
         target: &PinnedTarget,
         proxy: &crate::config::ProxyConfig,
     ) -> reqwest::Result<reqwest::Client> {
-        let builder = target.pin(
-            reqwest::Client::builder()
-                .user_agent(crate::PRX_USER_AGENT)
-                .timeout(Duration::from_secs(self.timeout_secs))
-                .connect_timeout(Duration::from_secs(10))
-                .redirect(reqwest::redirect::Policy::none()),
-        );
+        let builder = reqwest::Client::builder()
+            .user_agent(crate::PRX_USER_AGENT)
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none());
+        let builder = match self.timeout_secs {
+            Some(secs) => builder.timeout(Duration::from_secs(secs)),
+            None => builder,
+        };
+        let builder = target.pin(builder);
         proxy
             .apply_explicit_selection_to_reqwest_builder(builder, PROXY_SERVICE_KEY)
             .build()

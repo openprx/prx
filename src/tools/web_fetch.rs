@@ -39,15 +39,20 @@ const MAX_REDIRECTS: u32 = 5;
 pub struct WebFetchTool {
     allowed_domains: Vec<String>,
     max_chars: usize,
-    timeout_secs: u64,
+    timeout_secs: Option<u64>,
 }
 
+/// Limit on establishing a connection; not a limit on the fetch itself.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
 impl WebFetchTool {
-    pub fn new(allowed_domains: Vec<String>, max_chars: usize, timeout_secs: u64) -> Self {
+    /// `timeout_secs` is the optional total deadline of a fetch hop; with
+    /// `None` a hop runs until it returns, fails or its turn is cancelled.
+    pub fn new(allowed_domains: Vec<String>, max_chars: usize, timeout_secs: impl Into<Option<u64>>) -> Self {
         Self {
             allowed_domains: normalize_allowed_domains(allowed_domains),
             max_chars: max_chars.max(100),
-            timeout_secs: timeout_secs.max(1),
+            timeout_secs: timeout_secs.into().map(|secs| secs.max(1)),
         }
     }
 
@@ -169,15 +174,16 @@ impl WebFetchTool {
     /// a proxy resolves the name itself, so the pin would not bind the
     /// address that is finally connected to (same rule as media downloads).
     fn client_for(&self, target: &super::http_request::PinnedTarget) -> reqwest::Result<reqwest::Client> {
-        target
-            .pin(
-                reqwest::Client::builder()
-                    .timeout(Duration::from_secs(self.timeout_secs))
-                    .user_agent("Mozilla/5.0 (compatible; PRX/1.0; +https://openprx.dev)")
-                    .redirect(reqwest::redirect::Policy::none())
-                    .no_proxy(),
-            )
-            .build()
+        let builder = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .user_agent("Mozilla/5.0 (compatible; PRX/1.0; +https://openprx.dev)")
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy();
+        let builder = match self.timeout_secs {
+            Some(secs) => builder.timeout(Duration::from_secs(secs)),
+            None => builder,
+        };
+        target.pin(builder).build()
     }
 
     /// Fetch `url`, whose host was checked and pinned as `first`, following
