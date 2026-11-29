@@ -77,8 +77,13 @@ The host sends `bridge.hello`:
 
 prx replies `{ok, prx_version, effective_autonomy, capabilities}`.
 `capabilities` is always present; this revision sends
-`["bridge_v1", "bridge_multi_account_v1"]`. `bridge_multi_account_v1` means
-one socket and one instance per configured account (see Trust boundary).
+`["bridge_v1", "bridge_multi_account_v1", "bridge_reply_attachment_v1",
+"bridge_attachment_verify_v1"]`. `bridge_multi_account_v1` means one socket
+and one instance per configured account (see Trust boundary).
+`bridge_reply_attachment_v1` means prx sends files the agent attaches as
+`reply.attachment` frames before the turn's `done` (see Sending files).
+`bridge_attachment_verify_v1` means prx uses fetched attachment bytes only when
+they match the declared `size` and `sha256`, and stores nothing that does not.
 
 The effective mode is the lower of the configured `authorization_mode` and the
 hello's `authorization`:
@@ -227,7 +232,7 @@ turn in the conversation, as before.
 | `reply.typing` | Typing indicator. |
 | `tool.event` | `started`, `progress`, `finished`, or `failed`. |
 | `approval.request` | Redacted arguments plus `args_hash` (SHA-256 of canonical JSON of the full arguments), `risk`, and `expires_at_ms` (`null` unless `approval_wait_secs` is set). |
-| `attachment.fetch` | Host returns `{bytes_b64, mime}` for one object referenced by the current turn. `max_bytes` is the attachment's declared `size`, unless the operator set `attachment_fetch.max_bytes`. Every attachment of a message is fetched, one at a time, in list order. prx waits for the answer without a deadline; the wait ends on the answer, on disconnect, when the message is deleted, or when the turn is cancelled (`turn.cancel` or its budget), and a fetch that did not finish yields `[attachment <id> was not fetched]`. The decoded bytes must have the declared `size` and, when the message declares a non-empty `sha256`, that digest; otherwise they are not used and the model sees `[attachment <name> was not used: attachment_size_mismatch]` or `…: attachment_digest_mismatch]`. |
+| `attachment.fetch` | Host returns `{bytes_b64, mime}` for one object referenced by the current turn. `max_bytes` is the attachment's declared `size`, unless the operator set `attachment_fetch.max_bytes`. Every attachment of a message is fetched, one at a time, in list order. prx waits for the answer without a deadline; the wait ends on the answer, on disconnect, when the message is deleted, or when the turn is cancelled (`turn.cancel` or its budget), and a fetch that did not finish yields `[attachment <id> was not fetched]`. The decoded bytes must have the declared `size` and, when the message declares a non-empty `sha256`, that digest; otherwise they are neither cached nor used and the model sees `[attachment <name> was not used: attachment_size_mismatch]` or `…: attachment_digest_mismatch]`. |
 | `turn.status` | `started`, `thinking`, `tool_running`, `awaiting_approval`, `done`, or `failed`. |
 
 Surface blocks must use an allow-listed kind, must not contain script or HTML,
@@ -274,7 +279,7 @@ called, sealed with the account key, and stored under the erase index of the
 turn's source message; the tool answers with its `attachment_id`, `name`,
 `mime`, `size` and `sha256`. There is no size, count or type limit.
 
-When the turn ends with `done` (or `awaiting_approval`), prx sends one
+When the turn ends with `done`, prx sends one
 `reply.attachment` per file, in the order the tool registered them, after the
 final reply (`reply.text`, the final surface) and before the terminal
 `turn.status`. Each frame waits for its answer and is in the replay set: it
@@ -283,8 +288,10 @@ a prx restart with the same `idempotency_key`. Once the host has answered the
 frame, or the frame is queued for replay, the stored file is removed. A host error for one frame is
 logged and the next file is sent.
 
-A turn that fails or is cancelled sends no `reply.attachment`, and its stored
-files are erased; so are the files of a turn reported `bridge_lost`. A turn
+`awaiting_approval` and the other mid-turn states neither send nor erase: a
+turn that waits at the approval gate keeps its files for as long as it waits
+and sends them at its `done`. A turn that fails (any code) or is cancelled
+sends no `reply.attachment`, and its stored files are erased; so are the files of a turn reported `bridge_lost`. A turn
 cancelled while its files are being sent keeps the frames already written
 (they belong to the host now) and erases the rest. Deleting the source
 message, the conversation or the account erases stored files and the outbox
