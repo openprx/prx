@@ -264,17 +264,94 @@ impl RefusedCandidates {
     }
 }
 
+/// Failed-attempt lines kept per candidate for the final error. A request
+/// that waits out a rate limit for hours makes an attempt a minute; only the
+/// most recent lines of each candidate are kept, and the dropped ones are
+/// counted. This bounds memory, never the wait.
+const KEPT_LINES_PER_CANDIDATE: usize = 16;
+
+/// Push `item` onto `items`, first dropping the oldest item that `same`
+/// matches when [`KEPT_LINES_PER_CANDIDATE`] of them are already kept.
+/// Returns whether an item was dropped.
+fn push_recent<T>(items: &mut Vec<T>, item: T, same: impl Fn(&T) -> bool) -> bool {
+    let kept = items.iter().filter(|kept| same(kept)).count();
+    let dropped = kept >= KEPT_LINES_PER_CANDIDATE
+        && items
+            .iter()
+            .position(|kept| same(kept))
+            .map(|oldest| items.remove(oldest))
+            .is_some();
+    items.push(item);
+    dropped
+}
+
+/// The failed attempts of one request, as listed in its final error: the
+/// most recent lines of each candidate and a count of the dropped ones.
+#[derive(Debug, Default)]
+struct FailureLog {
+    /// `(provider, model, line)`.
+    lines: Vec<(String, String, String)>,
+    dropped: usize,
+}
+
+impl FailureLog {
+    const fn is_empty(&self) -> bool {
+        self.lines.is_empty() && self.dropped == 0
+    }
+
+    fn render(&self) -> String {
+        let mut text = self
+            .lines
+            .iter()
+            .map(|(_, _, line)| line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if self.dropped > 0 {
+            text = format!("{text}\n({} earlier failed attempts not listed)", self.dropped);
+        }
+        text
+    }
+}
+
 fn push_failure(
-    failures: &mut Vec<String>,
+    failures: &mut FailureLog,
     provider_name: &str,
     model: &str,
     attempt: u32,
     reason: &str,
     error_detail: &str,
 ) {
-    failures.push(format!(
-        "provider={provider_name} model={model} attempt {attempt}: {reason}; error={error_detail}"
-    ));
+    let line = format!("provider={provider_name} model={model} attempt {attempt}: {reason}; error={error_detail}");
+    let entry = (provider_name.to_owned(), model.to_owned(), line);
+    if push_recent(&mut failures.lines, entry, |(provider, kept_model, _)| {
+        provider == provider_name && kept_model == model
+    }) {
+        failures.dropped = failures.dropped.saturating_add(1);
+    }
+}
+
+/// Record that `provider_name` could not be tried for `reason`, once per
+/// distinct reason and at most [`KEPT_LINES_PER_CANDIDATE`] reasons per
+/// provider (passes repeat them).
+fn push_unavailable(unavailable: &mut Vec<(String, String)>, (provider_name, reason): (String, String)) {
+    if unavailable
+        .iter()
+        .any(|(name, kept)| *name == provider_name && *kept == reason)
+    {
+        return;
+    }
+    let name = provider_name.clone();
+    push_recent(unavailable, (provider_name, reason), |(kept, _)| *kept == name);
+}
+
+/// Record a failed attempt in the trace, keeping the most recent
+/// [`KEPT_LINES_PER_CANDIDATE`] failed attempts of each candidate; the kept
+/// ones keep their sequence numbers, so a gap shows what was dropped.
+fn push_failed_attempt(attempts: &mut Vec<ProviderAttempt>, attempt: ProviderAttempt) {
+    let (provider, model) = (attempt.provider.clone(), attempt.model.clone());
+    push_recent(attempts, attempt, |kept| {
+        kept.provider == provider && kept.model == model
+    });
 }
 
 /// Build a `ProviderAttempt` record for a single (provider, model) call.
@@ -322,8 +399,9 @@ fn build_attempt(
 //   Middle loop: iterate registered providers in priority order.
 //   Inner loop:  retry the same (provider, model) pair with exponential
 //                backoff, rotating API keys on rate-limit errors.
-// Loop invariant: `failures` accumulates every failed attempt so the final
-// error message gives operators a complete diagnostic trail.
+// Loop invariant: `failures` keeps the most recent failed attempts of every
+// candidate and counts the dropped ones, so the final error message gives
+// operators a diagnostic trail however long the request waited.
 
 /// Provider wrapper with retry, fallback, auth rotation, and model failover.
 pub struct ReliableProvider {
@@ -478,7 +556,7 @@ impl ReliableProvider {
         }
     }
 
-    fn all_failed_message(&self, failures: &[String], runtime_unavailable: &[(String, String)]) -> String {
+    fn all_failed_message(&self, failures: &FailureLog, runtime_unavailable: &[(String, String)]) -> String {
         // Redact labels before adding punctuation and diagnostic reasons: a
         // credential-shaped query value followed by ':' can otherwise consume
         // the reason as another credential pair in the assembled message.
@@ -512,7 +590,7 @@ impl ReliableProvider {
             "All providers/models failed for this model request (earlier requests in the same turn are unaffected). Available providers: [{}]. Unavailable providers: {}. Attempts:\n{}",
             available,
             unavailable_text,
-            failures.join("\n")
+            failures.render()
         );
         if self.circuit_breaker.is_some() {
             crate::security::redaction::redact_provider_text(&message)
@@ -693,7 +771,7 @@ impl Provider for ReliableProvider {
         temperature: f64,
     ) -> anyhow::Result<String> {
         let models = self.model_chain(model);
-        let mut failures = Vec::new();
+        let mut failures = FailureLog::default();
         let mut runtime_unavailable = Vec::new();
 
         // Outer: model fallback chain. Middle: provider priority. Inner: retries.
@@ -717,14 +795,20 @@ impl Provider for ReliableProvider {
                         continue;
                     }
                     if !self.provider_model_compatible(provider_name, current_model, model) {
-                        runtime_unavailable.push((
-                            provider_name.to_string(),
-                            format!("model '{current_model}' not compatible with provider"),
-                        ));
+                        push_unavailable(
+                            &mut runtime_unavailable,
+                            (
+                                provider_name.to_string(),
+                                format!("model '{current_model}' not compatible with provider"),
+                            ),
+                        );
                         continue;
                     }
                     if let Some(refusal) = self.fallback_refusal(provider_id, provider_name, current_model, false) {
-                        runtime_unavailable.push((provider_name.to_string(), refusal.to_string()));
+                        push_unavailable(
+                            &mut runtime_unavailable,
+                            (provider_name.to_string(), refusal.to_string()),
+                        );
                         continue;
                     }
 
@@ -764,7 +848,10 @@ impl Provider for ReliableProvider {
                                 {
                                     continue;
                                 }
-                                runtime_unavailable.push((provider_name.to_string(), circuit_reason(ms)));
+                                push_unavailable(
+                                    &mut runtime_unavailable,
+                                    (provider_name.to_string(), circuit_reason(ms)),
+                                );
                                 break;
                             }
                         };
@@ -820,7 +907,7 @@ impl Provider for ReliableProvider {
                                     if crate::recovery::overflow::is_context_overflow_error(&e) {
                                         anyhow::bail!(
                                             "Request exceeds model context window; retries and fallbacks were skipped. Attempts:\n{}",
-                                            failures.join("\n")
+                                            failures.render()
                                         );
                                     }
 
@@ -882,7 +969,7 @@ impl Provider for ReliableProvider {
         temperature: f64,
     ) -> anyhow::Result<String> {
         let models = self.model_chain(model);
-        let mut failures = Vec::new();
+        let mut failures = FailureLog::default();
         let mut runtime_unavailable = Vec::new();
 
         let mut passes = ChainPasses::default();
@@ -902,14 +989,20 @@ impl Provider for ReliableProvider {
                         continue;
                     }
                     if !self.provider_model_compatible(provider_name, current_model, model) {
-                        runtime_unavailable.push((
-                            provider_name.to_string(),
-                            format!("model '{current_model}' not compatible with provider"),
-                        ));
+                        push_unavailable(
+                            &mut runtime_unavailable,
+                            (
+                                provider_name.to_string(),
+                                format!("model '{current_model}' not compatible with provider"),
+                            ),
+                        );
                         continue;
                     }
                     if let Some(refusal) = self.fallback_refusal(provider_id, provider_name, current_model, false) {
-                        runtime_unavailable.push((provider_name.to_string(), refusal.to_string()));
+                        push_unavailable(
+                            &mut runtime_unavailable,
+                            (provider_name.to_string(), refusal.to_string()),
+                        );
                         continue;
                     }
 
@@ -949,7 +1042,10 @@ impl Provider for ReliableProvider {
                                 {
                                     continue;
                                 }
-                                runtime_unavailable.push((provider_name.to_string(), circuit_reason(ms)));
+                                push_unavailable(
+                                    &mut runtime_unavailable,
+                                    (provider_name.to_string(), circuit_reason(ms)),
+                                );
                                 break;
                             }
                         };
@@ -1005,7 +1101,7 @@ impl Provider for ReliableProvider {
                                     if crate::recovery::overflow::is_context_overflow_error(&e) {
                                         anyhow::bail!(
                                             "Request exceeds model context window; retries and fallbacks were skipped. Attempts:\n{}",
-                                            failures.join("\n")
+                                            failures.render()
                                         );
                                     }
 
@@ -1069,7 +1165,7 @@ impl Provider for ReliableProvider {
     /// request (rather than the routed `decision.selected.model`).
     async fn chat_traced(&self, request: ChatRequest<'_>, model: &str, temperature: f64) -> anyhow::Result<ChatTrace> {
         let models = self.model_chain(model);
-        let mut failures = Vec::new();
+        let mut failures = FailureLog::default();
         let mut runtime_unavailable = Vec::new();
         let mut attempts: Vec<ProviderAttempt> = Vec::new();
         // `seq` counts every recorded attempt (1-based after the first
@@ -1102,10 +1198,13 @@ impl Provider for ReliableProvider {
                         continue;
                     }
                     if !self.provider_model_compatible(provider_name, current_model, model) {
-                        runtime_unavailable.push((
-                            provider_name.to_string(),
-                            format!("model '{current_model}' not compatible with provider"),
-                        ));
+                        push_unavailable(
+                            &mut runtime_unavailable,
+                            (
+                                provider_name.to_string(),
+                                format!("model '{current_model}' not compatible with provider"),
+                            ),
+                        );
                         continue;
                     }
                     if let Some(refusal) = self.fallback_refusal(
@@ -1114,7 +1213,10 @@ impl Provider for ReliableProvider {
                         current_model,
                         request.tools.is_some_and(|tools| !tools.is_empty()),
                     ) {
-                        runtime_unavailable.push((provider_name.to_string(), refusal.to_string()));
+                        push_unavailable(
+                            &mut runtime_unavailable,
+                            (provider_name.to_string(), refusal.to_string()),
+                        );
                         continue;
                     }
                     if refused.contains(member_key, current_model) {
@@ -1158,7 +1260,10 @@ impl Provider for ReliableProvider {
                                 {
                                     continue;
                                 }
-                                runtime_unavailable.push((provider_name.to_string(), circuit_reason(ms)));
+                                push_unavailable(
+                                    &mut runtime_unavailable,
+                                    (provider_name.to_string(), circuit_reason(ms)),
+                                );
                                 break;
                             }
                         };
@@ -1232,14 +1337,17 @@ impl Provider for ReliableProvider {
                                     &error_detail,
                                 );
                                 seq = seq.saturating_add(1);
-                                attempts.push(build_attempt(
-                                    seq,
-                                    provider_name,
-                                    current_model,
-                                    attempt_started_at,
-                                    chrono::Utc::now(),
-                                    Some(&e),
-                                ));
+                                push_failed_attempt(
+                                    &mut attempts,
+                                    build_attempt(
+                                        seq,
+                                        provider_name,
+                                        current_model,
+                                        attempt_started_at,
+                                        chrono::Utc::now(),
+                                        Some(&e),
+                                    ),
+                                );
 
                                 if non_retryable {
                                     tracing::warn!(
@@ -1252,7 +1360,7 @@ impl Provider for ReliableProvider {
                                     if crate::recovery::overflow::is_context_overflow_error(&e) {
                                         anyhow::bail!(
                                             "Request exceeds model context window; retries and fallbacks were skipped. Attempts:\n{}",
-                                            failures.join("\n")
+                                            failures.render()
                                         );
                                     }
 
@@ -1354,7 +1462,7 @@ impl Provider for ReliableProvider {
         temperature: f64,
     ) -> anyhow::Result<ChatResponse> {
         let models = self.model_chain(model);
-        let mut failures = Vec::new();
+        let mut failures = FailureLog::default();
         let mut runtime_unavailable = Vec::new();
 
         let mut passes = ChainPasses::default();
@@ -1374,16 +1482,22 @@ impl Provider for ReliableProvider {
                         continue;
                     }
                     if !self.provider_model_compatible(provider_name, current_model, model) {
-                        runtime_unavailable.push((
-                            provider_name.to_string(),
-                            format!("model '{current_model}' not compatible with provider"),
-                        ));
+                        push_unavailable(
+                            &mut runtime_unavailable,
+                            (
+                                provider_name.to_string(),
+                                format!("model '{current_model}' not compatible with provider"),
+                            ),
+                        );
                         continue;
                     }
                     if let Some(refusal) =
                         self.fallback_refusal(provider_id, provider_name, current_model, !tools.is_empty())
                     {
-                        runtime_unavailable.push((provider_name.to_string(), refusal.to_string()));
+                        push_unavailable(
+                            &mut runtime_unavailable,
+                            (provider_name.to_string(), refusal.to_string()),
+                        );
                         continue;
                     }
 
@@ -1423,7 +1537,10 @@ impl Provider for ReliableProvider {
                                 {
                                     continue;
                                 }
-                                runtime_unavailable.push((provider_name.to_string(), circuit_reason(ms)));
+                                push_unavailable(
+                                    &mut runtime_unavailable,
+                                    (provider_name.to_string(), circuit_reason(ms)),
+                                );
                                 break;
                             }
                         };
@@ -1479,7 +1596,7 @@ impl Provider for ReliableProvider {
                                     if crate::recovery::overflow::is_context_overflow_error(&e) {
                                         anyhow::bail!(
                                             "Request exceeds model context window; retries and fallbacks were skipped. Attempts:\n{}",
-                                            failures.join("\n")
+                                            failures.render()
                                         );
                                     }
 

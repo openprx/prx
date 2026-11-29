@@ -5,12 +5,18 @@ use super::super::rate_limit::{jitter_after_hint_ms, jitter_backoff_ms, retry_af
 use super::retry_policy::wait_schedule_ms;
 use std::time::Duration;
 
-/// The wait before wait-class retry `retry` (1-based): the upstream's
-/// `Retry-After` exactly, floored at the local backoff `base` so a `0` hint
-/// still pauses, else the wait schedule. Both get an additive spread, so the
-/// wait is never shorter than what the server asked for, and no hint is cut.
+/// The wait before wait-class retry `retry` (1-based): a positive upstream
+/// `Retry-After` exactly, floored at the local backoff `base`; a `0` or
+/// absent one follows the wait schedule, so a provider that keeps answering
+/// `Retry-After: 0` is not asked again at the backoff floor. Both get an
+/// additive spread, so the wait is never shorter than what the server asked
+/// for, and no hint is cut.
 pub(super) fn wait_class_wait_ms(retry: u32, base: u64, hint_ms: Option<u64>) -> u64 {
-    jitter_after_hint_ms(hint_ms.map_or_else(|| wait_schedule_ms(retry), |hint| hint.max(base)))
+    jitter_after_hint_ms(
+        hint_ms
+            .filter(|hint| *hint > 0)
+            .map_or_else(|| wait_schedule_ms(retry), |hint| hint.max(base)),
+    )
 }
 
 /// Extract a `Retry-After` value (in milliseconds) from a non-streaming error.
