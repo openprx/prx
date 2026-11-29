@@ -11,11 +11,22 @@ nodes, gateways, or custody. The agent-host owns those. The socket file is
 mode `0600`, owned by the same Unix user as prx. prx refuses to listen when
 the path is a symlink, the owner uid differs, or the mode is not `0600`.
 
-Default path: `<workspace>/ramflux/run/ramflux.sock`. The channel creates
-`ramflux` and `run` at mode `0700` and leaves the workspace mode alone.
-Override with `socket_path`. The socket's parent must be mode `0700` and owned
-by this user. prx refuses an existing parent that is looser. Accept uses
-`UnixStream::peer_cred` and refuses a different user.
+Each account listed under `[channels_config.ramflux.accounts]` gets its own
+channel instance and its own socket,
+`<workspace>/ramflux/run/<id_hash(account)>.sock`, where `id_hash` is the
+lower-case hex SHA-256 of the account id's UTF-8 bytes. With no account
+configured the daemon opens no socket. At start prx removes this user's own
+`0600` `*.sock` files in that directory that no configured account owns; it
+leaves anything else alone. The instance is registered as
+`ramflux:<id_hash(account)>`: turns, queue, replay, waiting rows, erase and
+health are per account, and a frame of one account is only ever written to
+that account's socket. A host that is not connected only delays its own
+account's frames. The channel creates `ramflux` and `run` at mode `0700` and
+leaves the workspace mode alone. The socket's parent must be mode `0700` and
+owned by this user. prx refuses an existing parent that is looser. Accept uses
+`UnixStream::peer_cred` and refuses a different user. (`socket_path` names the
+socket of an instance built without an account, for library and test use; the
+daemon does not use it.)
 
 The account data key is a 32-byte DEK wrapped by the prx secret store's file
 key (`.secret_key`). It is not stored in the OS keychain or Secret Service.
@@ -23,8 +34,8 @@ That file key is the current custody boundary. Overwriting a file with zeros
 cannot promise erasure on a copy-on-write filesystem such as APFS or btrfs;
 destroying the DEK is what makes a leftover ciphertext unreadable.
 
-A channel instance remains bound to its first account; changing accounts
-requires a new instance. This also keeps queued work and replay in that account.
+An account instance accepts `bridge.hello` only for its own account; a hello
+for any other account is refused with `-32003` (not authorized).
 One connection is active. A second connection is rejected. After a disconnect
 the host handshakes again. A turn that had already handed its final
 `reply.text` (or its terminal `turn.status`) to the bridge is not cancelled:
@@ -120,7 +131,8 @@ Bridge errors:
 | -32602 | Missing or invalid method parameters. |
 | -32603 | Internal storage, eraser, or transport failure; no successful erase is acknowledged. |
 
-`prx channel doctor` prints the socket path, the permission check, and the
+`prx channel doctor` prints one line per configured account: the hashed
+account id, its socket path, the permission check, and the
 effective mode: `full`, or `supervised` with what lowered it,
 `supervised (config)` or `supervised (host)`.
 
