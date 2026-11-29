@@ -32,8 +32,26 @@ it finishes, and its frames, including its terminal `turn.status`, reach the
 host by replay. Every other running turn is cancelled and reported once as
 `failed` with code `bridge_lost`; its own terminal status is not sent, so no
 turn gets two terminal statuses. After the hello prx first sends the replayed
-frames in their original order, then the `bridge_lost` statuses. Replay is in
-memory only: a prx restart loses it.
+frames in their original order, then the `bridge_lost` statuses.
+
+Replay survives a prx restart. Each replayable frame is sealed with the
+account key and stored in the channel store before it is written to the
+socket, indexed for erase under the source message of its turn (a frame
+without a turn under its conversation). The row is deleted when the host
+answers the frame, also when the answer comes after a restart. After the next
+`bridge.hello` the stored frames are sent first, with their original JSON-RPC
+id and `idempotency_key`, in their original order, then the frames produced
+since, then the `bridge_lost` statuses. prx ids keep growing across restarts:
+an id is never reused. A turn whose final `reply.text` is stored without a
+terminal status (prx stopped between the two) gets `turn.status done` after
+its replayed frames. A turn that was still running when prx stopped is not run
+again and gets no status. A frame of an erased message, conversation or
+account is deleted with it and never sent again. A frame produced while the
+account key is locked (`agent_offline`) stays in memory and is stored when the
+key is available again. If storing fails, the frame is still sent and kept in
+memory only. There is no limit on the number, size or age of stored frames;
+with `encrypt_at_rest = false` they are stored unsealed, like all other
+channel data.
 
 ## Handshake and authorization
 
@@ -510,7 +528,6 @@ backend produce a JSON-RPC error instead of `{erased:true}`.
 | --- | --- | --- |
 | Runtime `reply.task_propose` producer | Deferred | Wire encoding exists; the turn loop does not autonomously propose tasks. |
 | Runtime `reply.attachment` producer | Deferred | Wire encoding exists; generated attachments are not sent by the turn loop. |
-| Replay across process restart | Deferred | Unacknowledged replay is currently process-local. |
 | Remaining low-priority review findings | Deferred | Cursor/action deduplication, metadata hardening, and bounded-resource refinements remain separate followups. |
 
 ### Admission recovery and snapshots
