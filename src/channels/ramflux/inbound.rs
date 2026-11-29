@@ -801,14 +801,18 @@ fn on_cancel(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     let cancel: TurnCancelParams = parse(params)?;
     tracing::info!(
         conversation_id = %cancel.conversation_id,
-        turn_id = %cancel.turn_id,
+        turn_id = %cancel.turn_id.as_deref().unwrap_or(""),
         "ramflux turn cancel"
     );
-    super::turn_ids::TurnIds::validate(Some(&cancel.turn_id)).map_err(InboundError::TurnId)?;
+    let Some(turn_id) = cancel.turn_id else {
+        // Without a turn id the running turns go; waiting messages stay.
+        return Ok(json!({"ok": inner.cancel_running(&cancel.conversation_id)}));
+    };
+    super::turn_ids::TurnIds::validate(Some(&turn_id)).map_err(InboundError::TurnId)?;
     let cancelled = inner
         .rpc
         .turn_ids
-        .resolve(&cancel.conversation_id, &cancel.turn_id)
+        .resolve(&cancel.conversation_id, &turn_id)
         .is_some_and(|run| inner.cancel_turn(&cancel.conversation_id, &run));
     Ok(json!({"ok": cancelled}))
 }

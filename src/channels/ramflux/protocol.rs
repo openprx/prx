@@ -364,7 +364,10 @@ pub struct ApprovalDecisionParams {
 #[serde(deny_unknown_fields)]
 pub struct TurnCancelParams {
     pub conversation_id: String,
-    pub turn_id: String,
+    /// Absent: cancel the running turns of the conversation.
+    #[serde(default)]
+    pub turn_id: Option<String>,
+    #[serde(default)]
     pub reason: String,
     #[serde(default)]
     pub idempotency_key: Option<String>,

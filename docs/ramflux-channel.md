@@ -148,9 +148,14 @@ is a new message even with the same text. A failed receipt or row lookup is
 not taken as a duplicate: the message is admitted and the turn's own receipt
 check stops a second run without sending the user any text.
 
-`turn.cancel` always targets the current live, bound holder of the host ID in
-that conversation. A delayed cancel after accepted reuse cancels the new
+`turn.cancel` takes `conversation_id` and optional `turn_id` and `reason`.
+With `turn_id` it always targets the current live, bound holder of the host ID
+in that conversation. A delayed cancel after accepted reuse cancels the new
 holder. Unknown, retired, and queued but unbound IDs return `ok:false`.
+Without `turn_id` it cancels every running (bound) turn of the conversation and
+returns `ok:true`, or `ok:false` when none is running. Waiting messages are not
+cancelled and start afterwards. A cancelled turn ends with `turn.status failed`
+code `cancelled`.
 Surface actions reserve their host ID before `ok:true`, then pass it to the
 derived turn; asynchronous admission failure releases it. Task events do not
 start a turn and ignore their optional `turn_id`: they target the latest bound
@@ -168,7 +173,7 @@ turn in the conversation, as before.
 | `inbound.control` | Membership and presence. `agent_revoked` erases that conversation and keeps the account key. `agent_removed` erases the account, destroys the data key, and leaves a removal marker until `agent_added`. `agent_offline` pauses the account. `agent_online` resumes it. |
 | `inbound.message_deleted` | Hard-delete that message's stored bytes. Reply `{erased: true}`. |
 | `approval.decision` | `approved`, `denied`, or `expired`. |
-| `turn.cancel` | Cancel one turn. |
+| `turn.cancel` | Cancel one turn by `turn_id`, or the running turns of the conversation when `turn_id` is absent. |
 
 ### prx to host
 

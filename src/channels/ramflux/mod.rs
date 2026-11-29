@@ -336,6 +336,19 @@ impl Inner {
             .retain(|key| key.conversation != conversation_id);
     }
 
+    /// Cancel every running (bound) turn of the conversation. Waiting
+    /// messages keep their place. `false` when none is running.
+    fn cancel_running(&self, conversation_id: &str) -> bool {
+        let turns = self.turns.lock();
+        let Some(slots) = turns.get(conversation_id).filter(|slots| !slots.is_empty()) else {
+            return false;
+        };
+        for slot in slots {
+            slot.token.cancel();
+        }
+        true
+    }
+
     fn cancel_turn(&self, conversation_id: &str, turn_id: &str) -> bool {
         let turns = self.turns.lock();
         let Some(slot) = turns
