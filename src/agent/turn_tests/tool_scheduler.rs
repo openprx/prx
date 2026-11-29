@@ -117,13 +117,6 @@ fn classify_tool_call_marks_mutating_or_unknown_tools_as_stateful() {
     );
 }
 
-#[test]
-fn tool_barrier_groups_memory_reindex_with_memory_writes() {
-    assert_eq!(tool_barrier_key("memory_store"), Some("memory_write"));
-    assert_eq!(tool_barrier_key("memory_forget"), Some("memory_write"));
-    assert_eq!(tool_barrier_key("memory_reindex"), Some("memory_write"));
-}
-
 #[tokio::test]
 async fn production_scheduler_prioritizes_foreground_tools() {
     let _test_guard = TOOL_SCHEDULER_TEST_LOCK.lock().await;
@@ -717,105 +710,6 @@ async fn read_only_calls_still_run_concurrently_without_any_rollout_gate() {
         max_active.load(Ordering::SeqCst),
         2,
         "both read-only calls must be in flight at the same time"
-    );
-}
-
-#[tokio::test]
-async fn production_scheduler_applies_barrier_for_shared_resource_tools() {
-    let _test_guard = TOOL_SCHEDULER_TEST_LOCK.lock().await;
-    let active = Arc::new(AtomicUsize::new(0));
-    let max_active = Arc::new(AtomicUsize::new(0));
-    let tools_registry: Vec<Box<dyn Tool>> = vec![Box::new(DelayTool::new(
-        "file_write",
-        120,
-        Arc::clone(&active),
-        Arc::clone(&max_active),
-    ))];
-    let ledger_dir = TempDir::new().expect("test: temp dir should be creatable");
-    let adapter = scheduler_test_adapter(tools_registry, &ledger_dir);
-    let first_calls = single_call("file_write", serde_json::json!({"value":"A"}));
-    let second_calls = single_call("file_write", serde_json::json!({"value":"B"}));
-
-    let (first, second) = tokio::join!(
-        run_through_production_scheduler(&first_calls, &adapter, unlimited_schedule(1), ChatMode::default()),
-        run_through_production_scheduler(&second_calls, &adapter, unlimited_schedule(1), ChatMode::default()),
-    );
-    assert_eq!(
-        first.iter().map(|result| result.content.as_str()).collect::<Vec<_>>(),
-        vec!["ok:A"]
-    );
-    assert_eq!(
-        second.iter().map(|result| result.content.as_str()).collect::<Vec<_>>(),
-        vec!["ok:B"]
-    );
-    assert_eq!(
-        max_active.load(Ordering::SeqCst),
-        1,
-        "barrier should serialize concurrent file_write calls"
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn production_scheduler_refuses_a_tool_when_its_shared_resource_barrier_times_out() {
-    let _test_guard = TOOL_SCHEDULER_TEST_LOCK.lock().await;
-    let barrier = {
-        let mut barriers = TOOL_BARRIERS.lock();
-        barriers
-            .entry("runtime_config")
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
-    };
-    let held = barrier.lock_owned().await;
-    let execution_order = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let ledger_dir = TempDir::new().expect("test: temp dir should be creatable");
-    let adapter = scheduler_test_adapter(
-        vec![Box::new(RecordingTool {
-            name: "proxy_config".to_string(),
-            execution_order: Arc::clone(&execution_order),
-        })],
-        &ledger_dir,
-    );
-    let calls = vec![ParsedToolCall {
-        name: "proxy_config".to_string(),
-        arguments: serde_json::json!({}),
-    }];
-
-    let task = tokio::spawn(async move {
-        let recorder = ToolResultRecorder::new(calls.len());
-        execute_tools_with_service(
-            &calls,
-            &[],
-            &adapter,
-            unlimited_schedule(1),
-            None,
-            ChatMode::default(),
-            &NoopObserver,
-            &recorder,
-        )
-        .await
-    });
-    tokio::task::yield_now().await;
-    tokio::time::advance(Duration::from_secs(TOOL_BARRIER_TIMEOUT_SECS + 1)).await;
-    let results = task
-        .await
-        .expect("test: scheduler task must join")
-        .expect("test: barrier timeout is a failed tool result, not a scheduler failure");
-    drop(held);
-
-    assert_eq!(results.len(), 1);
-    assert!(
-        results[0]
-            .content
-            .contains("could not acquire shared-resource barrier 'runtime_config' within 60s; tool was not executed"),
-        "result: {}",
-        results[0].content
-    );
-    assert!(
-        execution_order
-            .lock()
-            .expect("execution order lock should be valid")
-            .is_empty(),
-        "a timed-out shared-resource call must not reach its backend"
     );
 }
 

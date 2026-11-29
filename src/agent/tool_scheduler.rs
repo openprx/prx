@@ -9,79 +9,19 @@ use crate::observability::{Observer, ObserverEvent};
 use crate::providers::ToolCall;
 use crate::tools::ToolExecutionStatus;
 use anyhow::Result;
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use tracing::instrument::WithSubscriber as _;
 use uuid::Uuid;
 
-static TOOL_BARRIERS: LazyLock<parking_lot::Mutex<HashMap<&'static str, Arc<tokio::sync::Mutex<()>>>>> =
-    LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
-
-fn tool_barrier_key(name: &str) -> Option<&'static str> {
-    match name {
-        // Workspace mutations / command execution.
-        "file_write" | "shell" => Some("workspace_write"),
-        // Shared runtime configuration / scheduler state.
-        "config_reload" | "cron" | "proxy_config" => Some("runtime_config"),
-        // Shared long-term memory writes.
-        "memory_store" | "memory_forget" | "memory_reindex" => Some("memory_write"),
-        // Background session lifecycle operations.
-        "sessions_spawn" | "sessions_send" | "delegate" | "subagents" => Some("session_lifecycle"),
-        _ => None,
-    }
-}
-
-/// Timeout for acquiring a tool barrier lock. A timed-out mutation is refused:
-/// running it without the shared-resource barrier would defeat the scheduler's
-/// serialization guarantee.
-const TOOL_BARRIER_TIMEOUT_SECS: u64 = 60;
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error(
-    "tool '{tool_name}' could not acquire shared-resource barrier '{barrier_key}' within {timeout_secs}s; tool was not executed"
-)]
-struct ToolBarrierTimeout {
-    tool_name: String,
-    barrier_key: &'static str,
-    timeout_secs: u64,
-}
-
-async fn acquire_tool_barrier(
-    key: &'static str,
-    tool_name: &str,
-) -> Result<tokio::sync::OwnedMutexGuard<()>, ToolBarrierTimeout> {
-    let barrier = {
-        let mut barriers = TOOL_BARRIERS.lock();
-        barriers
-            .entry(key)
-            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-            .clone()
-    };
-
-    tokio::time::timeout(
-        std::time::Duration::from_secs(TOOL_BARRIER_TIMEOUT_SECS),
-        barrier.lock_owned(),
-    )
-    .await
-    .map_err(|_| {
-        tracing::warn!(
-            tool = %crate::agent::diagnostics::text_class(tool_name),
-            barrier_key = %crate::agent::diagnostics::text_class(key),
-            "Tool barrier lock timed out after {TOOL_BARRIER_TIMEOUT_SECS}s; refusing tool execution",
-        );
-        ToolBarrierTimeout {
-            tool_name: tool_name.to_string(),
-            barrier_key: key,
-            timeout_secs: TOOL_BARRIER_TIMEOUT_SECS,
-        }
-    })
-}
-
 /// Conservative scheduler policy:
 /// - only known read-only tools can run concurrently;
-/// - all stateful tools execute strictly serially;
+/// - all stateful tools of one model reply execute strictly serially;
 /// - read-only batches use a bounded concurrency window.
+///
+/// The ordering is per reply only. No lock is shared across sessions or the
+/// process: a call starts as soon as the scheduler reaches it, and a tool of
+/// another session never makes it wait.
 ///
 /// Tool execution is never time-bounded. A long-running tool is normal agent
 /// business, so both the parallel read-only lane and the serial lane run tools
@@ -300,33 +240,6 @@ async fn execute_one_unrecorded(
         return Ok(ObservedToolResult::not_executed(result, ToolExecutionStatus::Succeeded));
     }
 
-    let _barrier = match tool_barrier_key(&call.name) {
-        Some(key) => match acquire_tool_barrier(key, &call.name).await {
-            Ok(guard) => Some(guard),
-            Err(error) => {
-                let result = format!("Error: {error}");
-                emit_tool_outcome(
-                    adapter,
-                    call,
-                    ToolLoopEvent::ToolFinished {
-                        tool_call_id,
-                        name: call.name.clone(),
-                        success: false,
-                        duration_ms: 0,
-                        result: result.clone(),
-                        outcome: ToolCallOutcome::Refused,
-                        refusal_cause: Some(crate::tools::execution::ToolCallRefusalReason::BarrierTimeout),
-                    },
-                )
-                .await?;
-                return Ok(ObservedToolResult::not_executed(
-                    result,
-                    ToolExecutionStatus::Indeterminate,
-                ));
-            }
-        },
-        None => None,
-    };
     let execution_context = adapter.tool_execution_context.clone();
     let cancellation = cancellation.cloned();
     // Every memory or document write of this call is attributed to the
