@@ -101,7 +101,8 @@ of the bytes). A path that does not resolve or a file that cannot be read
 returns a tool error, and the turn continues.
 
 The tool works on Ramflux bridge turns, which send the file as
-`reply.attachment` after the final reply when the turn succeeds and erase it
+`reply.attachment` after the final reply when the turn ends `done` (an
+approval wait keeps it) and erase it
 when the turn fails or is cancelled (see
 [Sending files](ramflux-channel.md#sending-files)). On every other surface, and
 in a child session, it answers that attachments are not available on this

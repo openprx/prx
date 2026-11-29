@@ -52,9 +52,11 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
             match status.state {
                 // The turn's reply is complete: its files follow the final
                 // output and precede the terminal status.
-                TurnState::Done | TurnState::AwaitingApproval => settle_outputs(inner, &status.turn_id, true).await,
+                TurnState::Done => settle_outputs(inner, &status.turn_id, true).await,
                 TurnState::Failed => settle_outputs(inner, &status.turn_id, false).await,
-                TurnState::Started | TurnState::Thinking | TurnState::ToolRunning => {}
+                // Mid-turn states, `awaiting_approval` included (the turn
+                // waits at the bridge gate and continues): outputs stay.
+                TurnState::Started | TurnState::Thinking | TurnState::ToolRunning | TurnState::AwaitingApproval => {}
             }
             send_status(&inner.rpc, status).await
         }
@@ -263,11 +265,17 @@ async fn request_value(rpc: &RpcHub, method: &str, value: &Value) -> anyhow::Res
 //
 // Each live turn has one output list, keyed by the internal turn id and kept
 // here rather than on the turn slot. The list is opened when the turn reports
-// `started`, bound to the tool through `tools::reply_attach`, and settled by
-// the turn's terminal status: sent before `done` (or `awaiting_approval`),
-// erased on `failed`, on a `bridge_lost` turn, and on cancellation. The bytes
-// live sealed in the channel store under the erase index of the turn's source
-// message; the list holds only their metadata.
+// `started`, bound to the tool through `tools::reply_attach`, and settled only
+// by the turn's terminal status: sent before `done`, erased on `failed`, on a
+// `bridge_lost` turn, and on cancellation. Nothing is time-based: a list
+// outlives an approval wait of any length. The bytes live sealed in the
+// channel store under the erase index of the turn's source message; the list
+// holds only their metadata.
+//
+// Several account instances share this process and this map. Keys cannot
+// collide: every turn id is a fresh v4 UUID minted by the turn loop, and each
+// list also records its instance, so an instance settles only its own lists.
+// The leftover sweep runs per account and lists only that account's rows.
 
 /// Live output lists by internal turn id. An entry stays until its turn is
 /// settled, so a sweep never removes the bytes of a turn being settled.
@@ -418,7 +426,12 @@ fn sweep_leftovers(inner: &Inner, turns: &HashMap<String, Arc<TurnOutputs>>) {
 /// then remove the stored bytes. A cancelled or erased turn sends nothing
 /// more; what was already sent stays sent.
 async fn settle_outputs(inner: &Inner, turn_id: &str, send: bool) {
-    let Some(outputs) = TURN_OUTPUTS.lock().get(turn_id).cloned() else {
+    let Some(outputs) = TURN_OUTPUTS
+        .lock()
+        .get(turn_id)
+        .filter(|outputs| Weak::ptr_eq(&outputs.inner, &inner.self_weak))
+        .cloned()
+    else {
         return;
     };
     crate::tools::reply_attach::unbind_turn_sink(turn_id);
