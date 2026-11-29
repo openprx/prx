@@ -188,8 +188,7 @@ fn process(
                 serde_json::json!({"message_id":receipt.message_id,"state":receipt.state,"auto_start":receipt.chain.depth<8}),
             )
         }
-        Err(MailboxError::BodyTooLarge) => refused(StatusCode::PAYLOAD_TOO_LARGE, "message_too_large"),
-        Err(MailboxError::QueueFull | MailboxError::Quota(_) | MailboxError::RateLimited) => {
+        Err(MailboxError::Quota(_)) => {
             let mut result = refused(StatusCode::TOO_MANY_REQUESTS, "inbox_full");
             result
                 .headers_mut()

@@ -18,20 +18,20 @@ type InboxLedger = Arc<parking_lot::Mutex<HashMap<LedgerKey, InboxReceipt>>>;
 pub struct WorkerMailboxSender {
     address: SessionAddr,
     run: String,
-    sender: mpsc::Sender<PrxMessage>,
+    sender: mpsc::UnboundedSender<PrxMessage>,
     seen: InboxLedger,
 }
+/// Unbounded on this side: what is in flight is bounded by the parent's
+/// delivery window, so the stdin reader never parks on a mailbox frame.
 pub struct WorkerMailboxInbox {
-    receiver: mpsc::Receiver<PrxMessage>,
+    receiver: mpsc::UnboundedReceiver<PrxMessage>,
     seen: InboxLedger,
 }
 
 pub fn worker_mailbox(address: SessionAddr, run: String) -> MailboxResult<(WorkerMailboxSender, WorkerMailboxInbox)> {
     validate_address(&address)?;
     crate::messaging::mailbox::bounded(&run, 512)?;
-    let (sender, receiver) = mpsc::channel(
-        usize::try_from(crate::messaging::mailbox::MAX_QUEUE).map_err(|_| MailboxError::InvalidMetadata)?,
-    );
+    let (sender, receiver) = mpsc::unbounded_channel();
     let seen = Arc::new(parking_lot::Mutex::new(HashMap::new()));
     Ok((
         WorkerMailboxSender {
@@ -52,7 +52,7 @@ impl WorkerMailboxSender {
             ));
         }
         validate_address(&message.from)?;
-        validate_body(&message.body.mime, &message.body.bytes)?;
+        validate_body(&message.body.mime)?;
         if message.stream_id.is_none() {
             return Err(MailboxError::StreamIdRequired);
         }
@@ -94,14 +94,9 @@ impl WorkerMailboxSender {
                     state: saved.state,
                 });
             }
-            if i64::try_from(seen.len()).map_err(|_| MailboxError::CorruptState)?
-                >= crate::messaging::mailbox::MAX_QUEUE
-            {
-                return Err(MailboxError::Quota("rows"));
-            }
         }
         // Reserve before enqueue: a fast async consumer can remove the entry
-        // before blocking_send returns. Never recreate that entry afterwards.
+        // before send returns. Never recreate that entry afterwards.
         self.seen.lock().insert(
             identity.clone(),
             InboxReceipt {
@@ -110,7 +105,7 @@ impl WorkerMailboxSender {
                 state: DeliveryState::Delivered,
             },
         );
-        if self.sender.blocking_send(message).is_err() {
+        if self.sender.send(message).is_err() {
             self.seen.lock().remove(&identity);
             return Err(MailboxError::StaleRun);
         }
@@ -144,7 +139,7 @@ impl WorkerMailboxInbox {
 
 /// Match the parent's transcript projection without interpreting slash commands.
 pub fn user_text(message: &PrxMessage) -> MailboxResult<String> {
-    validate_body(&message.body.mime, &message.body.bytes)?;
+    validate_body(&message.body.mime)?;
     if matches!(message.body.mime.as_str(), "text/plain" | "text/markdown")
         && let Ok(text) = std::str::from_utf8(&message.body.bytes)
     {

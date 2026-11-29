@@ -10,8 +10,8 @@ use super::{
     stream::{self, Role},
 };
 use crate::messaging::mailbox::{
-    MAX_BYTES, MAX_HOLES, MAX_QUEUE, MAX_RECEIPTS, MAX_ROWS, MailboxAuthority, MailboxError, MailboxReceipt,
-    MailboxResult, MailboxScope, REPLAY_SECONDS, ledger_key, validate_address, validate_body,
+    MAX_HOLES, MailboxAuthority, MailboxError, MailboxReceipt, MailboxResult, REPLAY_SECONDS, ledger_key,
+    validate_address, validate_body,
 };
 use crate::messaging::{DeliveryState, MessageKind, MessageOrigin, PrxMessage, RemotePeerAttr};
 
@@ -76,7 +76,7 @@ impl SqliteMailbox {
         if message.stream_id.is_none() {
             return Err(MailboxError::StreamIdRequired);
         }
-        validate_body(&message.body.mime, &message.body.bytes)?;
+        validate_body(&message.body.mime)?;
         message.validate().map_err(|_| MailboxError::InvalidMetadata)?;
         if message.seq == 0 {
             return Err(MailboxError::InvalidMetadata);
@@ -105,7 +105,10 @@ impl SqliteMailbox {
         {
             return Err(MailboxError::StaleRun);
         }
-        let mut stream = self.ensure_stream(&tx, &message, &claims.scope, Role::Recipient)?;
+        // Interval retention; it may retire an idle stream, so it runs before
+        // the stream is loaded.
+        let gc = self.gc_owner_if_due(&tx, &claims.scope.workspace_id, &claims.scope.owner_id, now)?;
+        let stream = self.ensure_stream(&tx, &message, &claims.scope, Role::Recipient)?;
         if stream.retired {
             // A rebind refusal may have just retired it. Persist that terminal
             // transition, but never insert/charge the refused Data.
@@ -126,19 +129,6 @@ impl SqliteMailbox {
             .map_err(storage_error)?;
         if slot {
             return Err(MailboxError::SeqConflict);
-        }
-        self.memory.mailbox_runtime.check_rate(authority, now)?;
-        match incoming_quota(&tx, &claims.scope, &message, now) {
-            Err(MailboxError::Quota(_)) => {
-                self.gc_owner_rows(&tx, &claims.scope.workspace_id, &claims.scope.owner_id)?;
-                stream = stream::load(&tx, stream.id)?;
-                if stream.retired {
-                    tx.commit().map_err(storage_error)?;
-                    return Err(MailboxError::SeqStreamRetired);
-                }
-                incoming_quota(&tx, &claims.scope, &message, now)?;
-            }
-            result => result?,
         }
         reserve_gaps(&tx, &stream, &message)?;
         receipt::derive_chain(&tx, &authority.workspace_id, &claims.scope.owner_id, &mut message)?;
@@ -181,39 +171,14 @@ impl SqliteMailbox {
         stream::save_progress(&tx, &stream, now)?;
         let result = receipt::load(&tx, id)?.result(&tx)?;
         tx.commit().map_err(storage_error)?;
-        self.memory.mailbox_runtime.record_rate(authority, now)?;
+        if gc {
+            self.memory
+                .mailbox_runtime
+                .gc_done(&claims.scope.workspace_id, &claims.scope.owner_id, now);
+        }
         super::crash_barrier("after_accept_commit")?;
         Ok(result)
     }
-}
-
-fn incoming_quota(conn: &Connection, scope: &MailboxScope, message: &PrxMessage, now: i64) -> MailboxResult<()> {
-    let (rows,bytes):(i64,i64)=conn.query_row("SELECT count(*),coalesce(sum(length(body_bytes)+length(CAST(body_mime AS BLOB))),0) FROM prx_mailbox_messages WHERE ma_scope_id IN(SELECT scope_id FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2)",params![scope.workspace_id,scope.owner_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(storage_error)?;
-    if rows >= MAX_ROWS {
-        return Err(MailboxError::Quota("rows"));
-    }
-    let added = i64::try_from(message.body.bytes.len().saturating_add(message.body.mime.len()))
-        .map_err(|_| MailboxError::BodyTooLarge)?;
-    if bytes.saturating_add(added) > MAX_BYTES {
-        return Err(MailboxError::Quota("bodies"));
-    }
-    let receipts:i64=conn.query_row("SELECT count(*) FROM prx_mailbox_receipts WHERE ma_scope_id IN(SELECT scope_id FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2)",params![scope.workspace_id,scope.owner_id],|r|r.get(0)).map_err(storage_error)?;
-    if receipts >= MAX_RECEIPTS {
-        return Err(MailboxError::Quota("receipts"));
-    }
-    let target = encode(&message.to)?;
-    let pending:i64=conn.query_row("SELECT count(*) FROM prx_mailbox_messages WHERE ma_scope_id IN(SELECT scope_id FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2) AND state IN(0,1) AND stream_id IN(SELECT stream_id FROM prx_mailbox_seq WHERE workspace_id=?1 AND owner_id=?2 AND to_addr=?3)",params![scope.workspace_id,scope.owner_id,target],|r|r.get(0)).map_err(storage_error)?;
-    if pending >= MAX_QUEUE {
-        return Err(MailboxError::QueueFull);
-    }
-    // The expiry suffix is accepted_at + the fixed replay window. This
-    // injected-clock bucket reads only recent scope-index entries.
-    let threshold = now.checked_add(REPLAY_SECONDS).ok_or(MailboxError::InvalidMetadata)?;
-    let rate:i64=conn.query_row("SELECT count(*) FROM prx_mailbox_receipts WHERE ma_scope_id IN(SELECT scope_id FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2) AND expires_at>=?3 AND stream_id IN(SELECT stream_id FROM prx_mailbox_seq WHERE workspace_id=?1 AND owner_id=?2 AND to_addr=?4)",params![scope.workspace_id,scope.owner_id,threshold,target],|r|r.get(0)).map_err(storage_error)?;
-    if rate >= 10 {
-        return Err(MailboxError::RateLimited);
-    }
-    Ok(())
 }
 
 fn reserve_gaps(conn: &Connection, stream: &stream::Stream, message: &PrxMessage) -> MailboxResult<()> {

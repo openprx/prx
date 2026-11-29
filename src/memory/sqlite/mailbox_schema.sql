@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS prx_mailbox_messages (
   generation INTEGER NOT NULL CHECK(generation >= 1),
   state INTEGER NOT NULL CHECK(state IN (0,1,2)),
   body_mime TEXT NOT NULL,
-  body_bytes BLOB NOT NULL CHECK(length(body_bytes) <= 262144),
+  body_bytes BLOB NOT NULL,
   delivery_meta TEXT NOT NULL,
   FOREIGN KEY(ma_scope_id,workspace_id,owner_id,incarnation,generation)
     REFERENCES agent_scopes(scope_id,workspace_id,owner_id,incarnation,generation)
@@ -86,7 +86,7 @@ CREATE TABLE IF NOT EXISTS prx_mailbox_outbox (
   message_id BLOB NOT NULL,
   state INTEGER NOT NULL CHECK(state IN (0,1,2,3)),
   expires_at INTEGER CHECK(expires_at >= 0),
-  body_bytes BLOB CHECK(length(body_bytes) <= 262144),
+  body_bytes BLOB,
   envelope_meta TEXT NOT NULL,
   sender_run_id TEXT,
   FOREIGN KEY(ma_scope_id,workspace_id,owner_id,incarnation,generation)

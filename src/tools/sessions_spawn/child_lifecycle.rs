@@ -215,11 +215,13 @@ pub(super) async fn run_spawned_child_lifecycle(
         .take()
         .ok_or_else(|| anyhow::anyhow!("session-worker stderr pipe was not configured"))?;
 
+    // No per-line cap: a mailbox frame carries a body of any size, and the
+    // only writer of this pipe is the worker this parent spawned.
     let stdout_task = tokio::spawn(crate::session_worker::frames::read_worker_frames_authenticated(
         stdout_stream,
         frame_outputs,
         progress.as_ref().map(Arc::clone),
-        MAX_SUBPROCESS_OUTPUT,
+        u64::MAX,
         frame_auth,
     ));
     let stderr_task = tokio::spawn(drain_worker_stream(

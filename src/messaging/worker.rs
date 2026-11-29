@@ -203,22 +203,36 @@ pub(crate) struct WorkerSender {
     pub(crate) address: super::SessionAddr,
 }
 type PublicationResult = Result<super::mailbox::MailboxPublished, String>;
-type Publications = parking_lot::Mutex<HashMap<uuid::Uuid, tokio::sync::oneshot::Sender<PublicationResult>>>;
-fn publications() -> &'static Publications {
-    static PENDING: std::sync::OnceLock<Publications> = std::sync::OnceLock::new();
+/// Publications waiting for the parent's `MessageResult`, one oneshot per id
+/// (no payload). `closed` is set once the parent's pipe ended.
+#[derive(Default)]
+struct Publications {
+    closed: bool,
+    waiting: HashMap<uuid::Uuid, tokio::sync::oneshot::Sender<PublicationResult>>,
+}
+fn publications() -> &'static parking_lot::Mutex<Publications> {
+    static PENDING: std::sync::OnceLock<parking_lot::Mutex<Publications>> = std::sync::OnceLock::new();
     PENDING.get_or_init(Default::default)
 }
 struct PendingPublication(uuid::Uuid);
 impl Drop for PendingPublication {
     fn drop(&mut self) {
-        publications().lock().remove(&self.0);
+        publications().lock().waiting.remove(&self.0);
     }
 }
 pub(crate) fn resolve_publication(id: uuid::Uuid, result: PublicationResult) {
-    let sender = publications().lock().remove(&id);
+    let sender = publications().lock().waiting.remove(&id);
     if let Some(sender) = sender {
         let _ = sender.send(result);
     }
+}
+/// The parent's pipe ended: no `MessageResult` can arrive any more. Every
+/// waiting publication resolves with `mailbox_storage_error` (its oneshot is
+/// dropped) and later ones fail at once, so a dead parent never hangs a send.
+pub(crate) fn close_publications() {
+    let mut pending = publications().lock();
+    pending.closed = true;
+    pending.waiting.clear();
 }
 #[async_trait::async_trait]
 impl MailboxSender for WorkerSender {
@@ -232,15 +246,15 @@ impl MailboxSender for WorkerSender {
         mime: String,
     ) -> super::mailbox::MailboxResult<super::mailbox::MailboxPublished> {
         use super::{IdempotencyKey, MessageBody, MessageKind, PrxMessage, RecipientPin, mailbox::MailboxError};
-        super::mailbox::validate_body(&mime, text.as_bytes())?;
+        super::mailbox::validate_body(&mime)?;
         let id = uuid::Uuid::new_v4();
         let (reply, received) = tokio::sync::oneshot::channel();
         {
             let mut pending = publications().lock();
-            if pending.len() >= 64 {
-                return Err(MailboxError::QueueFull);
+            if pending.closed {
+                return Err(MailboxError::Storage);
             }
-            pending.insert(id, reply);
+            pending.waiting.insert(id, reply);
         }
         let _pending = PendingPublication(id);
         let message = PrxMessage {
@@ -273,9 +287,10 @@ impl MailboxSender for WorkerSender {
             envelope: Box::new(message),
         })
         .map_err(|_| MailboxError::Storage)?;
-        tokio::time::timeout(std::time::Duration::from_secs(30), received)
+        // No deadline: the parent answers once the message is durable, and a
+        // closed pipe resolves the wait through `close_publications`.
+        received
             .await
-            .map_err(|_| MailboxError::Storage)?
             .map_err(|_| MailboxError::Storage)?
             .map_err(MailboxError::PublicationRefused)
     }

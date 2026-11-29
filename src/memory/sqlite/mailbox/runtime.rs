@@ -1,6 +1,6 @@
 //! Receiver-owned live execution/lease state, shared by every memory clone.
 use crate::messaging::SessionAddr;
-use crate::messaging::mailbox::{MailboxAuthority, MailboxError, MailboxResult, MailboxScope, natural_key};
+use crate::messaging::mailbox::MailboxScope;
 use parking_lot::{Condvar, Mutex};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -34,9 +34,13 @@ pub(in crate::memory::sqlite) struct Runtime {
 struct State {
     leases: BTreeMap<Uuid, (usize, usize)>,
     executions: HashMap<SessionAddr, (MailboxScope, String)>,
-    rate: HashMap<Vec<u8>, (i64, u8)>,
-    swept_at: Option<i64>,
+    /// `(workspace, owner)` -> clock second of its last committed retention pass.
+    gc_at: HashMap<(String, String), i64>,
 }
+
+/// Seconds between two retention passes of one owner, run by its next accept or
+/// publish. Housekeeping only: nothing waits for it and nothing is refused.
+const GC_INTERVAL_SECONDS: i64 = 300;
 
 pub(in crate::memory::sqlite) struct Lease {
     runtime: Arc<Runtime>,
@@ -137,51 +141,19 @@ impl Runtime {
         }
         true
     }
-    pub fn check_rate(&self, authority: &MailboxAuthority, now: i64) -> MailboxResult<()> {
-        let mut state = self.state.lock();
-        if state.swept_at.is_none_or(|last| now > last) {
-            state.rate.retain(|_, (second, _)| *second >= now);
-            state.swept_at = Some(now);
-        }
-        for key in rate_keys(authority)? {
-            if state
-                .rate
-                .get(&key)
-                .is_some_and(|(second, count)| *second >= now && *count >= 10)
-            {
-                return Err(MailboxError::RateLimited);
-            }
-        }
-        Ok(())
+    /// Whether the owner's retention pass is due at `now`.
+    pub fn gc_due(&self, workspace: &str, owner: &str, now: i64) -> bool {
+        self.state
+            .lock()
+            .gc_at
+            .get(&(workspace.to_owned(), owner.to_owned()))
+            .is_none_or(|last| now.saturating_sub(*last) >= GC_INTERVAL_SECONDS)
     }
-    /// Called after COMMIT while still holding the shared writer guard.
-    pub fn record_rate(&self, authority: &MailboxAuthority, now: i64) -> MailboxResult<()> {
-        let mut state = self.state.lock();
-        for key in rate_keys(authority)? {
-            let bucket = state.rate.entry(key).or_insert((now, 0));
-            if now > bucket.0 {
-                *bucket = (now, 0);
-            }
-            bucket.1 = bucket.1.saturating_add(1);
-        }
-        Ok(())
+    /// Record a pass whose transaction committed.
+    pub fn gc_done(&self, workspace: &str, owner: &str, now: i64) {
+        self.state
+            .lock()
+            .gc_at
+            .insert((workspace.to_owned(), owner.to_owned()), now);
     }
-}
-fn rate_keys(authority: &MailboxAuthority) -> MailboxResult<[Vec<u8>; 2]> {
-    let peer = authority.auth.as_ref().map_or(
-        [authority.source.instance.as_str(), authority.source.owner.as_str()],
-        |auth| [auth.issuer.as_str(), auth.subject.as_str()],
-    );
-    Ok([
-        natural_key(b"prx-mailbox-rate-peer", &peer)?,
-        natural_key(
-            b"prx-mailbox-rate-session",
-            &[
-                &authority.workspace_id,
-                &authority.destination.owner,
-                &authority.destination.session,
-                &authority.destination.agent,
-            ],
-        )?,
-    ])
 }

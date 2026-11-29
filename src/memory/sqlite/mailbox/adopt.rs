@@ -96,7 +96,7 @@ impl SqliteMailbox {
             return Err(MailboxError::SeqConflict);
         }
         let (mime,bytes,delivery_json):(String,Vec<u8>,String)=tx.query_row("SELECT body_mime,body_bytes,delivery_meta FROM prx_mailbox_messages WHERE id=?1 AND stream_id=?2 AND state=1 AND ma_scope_id=?3 AND seq=?4",params![row_id,stream.id,scope.scope_id.to_string(),saved.seq.to_be_bytes().as_slice()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(storage_error)?;
-        validate_body(&mime, &bytes)?;
+        validate_body(&mime)?;
         if mime != delivery.message().body.mime || bytes != delivery.message().body.bytes {
             return Err(MailboxError::IdentityImmutable);
         }

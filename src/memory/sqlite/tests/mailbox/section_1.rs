@@ -978,13 +978,6 @@ fn mailbox_mime_and_payload_have_separate_byte_limits() {
             "mailbox mime and payload share byte limits: expected messaging contract changed"
         );
     }
-    let mut too_large = f.message(1, 1);
-    too_large.body.bytes = vec![0; crate::messaging::MAX_BODY_BYTES + 1];
-    assert_eq!(
-        f.store.accept(&f.authority, too_large).unwrap_err(),
-        MailboxError::BodyTooLarge,
-        "mailbox mime and payload share byte limits: expected messaging contract changed"
-    );
     let mut fits = f.message(1, 1);
     fits.body.mime = "x".repeat(255);
     fits.body.bytes = vec![0; crate::messaging::MAX_BODY_BYTES];
@@ -1537,73 +1530,6 @@ fn mailbox_accept_nacks_while_fenced() {
         f.scalar("SELECT count(*) FROM prx_mailbox_messages"),
         0,
         "mailbox accept nacks while fenced: expected messaging contract changed"
-    );
-}
-
-#[test]
-fn full_queue_nacks_without_drop() {
-    let f = Fixture::new();
-    for n in 1..=64 {
-        f.clock.advance(1);
-        f.receive(n, n);
-    }
-    f.clock.advance(1);
-    assert_eq!(
-        f.store.accept(&f.authority, f.message(65, 65)).unwrap_err(),
-        MailboxError::QueueFull,
-        "full queue nacks without drop: capacity enforcement or bounded delivery changed"
-    );
-    assert_eq!(
-        f.scalar("SELECT count(*) FROM prx_mailbox_messages"),
-        64,
-        "full queue nacks without drop: capacity enforcement or bounded delivery changed"
-    );
-    assert_eq!(
-        f.deliver().message().seq,
-        1,
-        "full queue nacks without drop: capacity enforcement or bounded delivery changed"
-    );
-}
-
-#[test]
-fn fast_consumer_hits_retained_body_quota() {
-    let f = Fixture::new();
-    // 257 near-limit bodies exceed 64 MiB even though every row is consumed.
-    for n in 1..=256 {
-        f.clock.advance(1);
-        let mut message = f.message(n, n);
-        message.body.bytes = vec![b'x'; crate::messaging::MAX_BODY_BYTES - 10];
-        f.store
-            .accept(&f.authority, message)
-            .expect("test: fast_consumer_hits_retained_body_quota: accept succeeds");
-        let selected = f.deliver();
-        f.store
-            .adopt(&selected)
-            .expect("test: fast_consumer_hits_retained_body_quota: adopt succeeds");
-    }
-    f.clock.advance(1);
-    let mut over = f.message(257, 257);
-    over.body.bytes = vec![b'x'; crate::messaging::MAX_BODY_BYTES - 10];
-    assert_eq!(
-        f.store.accept(&f.authority, over).unwrap_err(),
-        MailboxError::Quota("bodies"),
-        "fast consumer hits retained body quota: payload retention and erasure boundary changed"
-    );
-    assert_eq!(
-        f.scalar("SELECT count(*) FROM prx_mailbox_messages"),
-        256,
-        "fast consumer hits retained body quota: payload retention and erasure boundary changed"
-    );
-    f.clock.advance(604801);
-    let mut fresh = f.message(258, 1);
-    fresh.stream_id = Some(Uuid::from_u128(501));
-    f.store
-        .accept(&f.authority, fresh)
-        .expect("test: fast_consumer_hits_retained_body_quota: accept succeeds");
-    assert_eq!(
-        f.scalar("SELECT count(*) FROM prx_mailbox_messages"),
-        1,
-        "expired consumed bodies must be GCed before quota refusal"
     );
 }
 

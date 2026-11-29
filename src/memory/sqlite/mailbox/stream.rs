@@ -8,7 +8,7 @@ use super::{
     pin::{check_scope, scope_from_row},
     storage_error,
 };
-use crate::messaging::mailbox::{MAX_ROWS, MailboxError, MailboxResult, MailboxScope, validate_address};
+use crate::messaging::mailbox::{MailboxError, MailboxResult, MailboxScope, validate_address};
 use crate::messaging::{PrxMessage, SessionAddr};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -126,15 +126,6 @@ impl SqliteMailbox {
         let id = if let Some(id) = found {
             id
         } else {
-            let count_rows = || -> MailboxResult<i64> {
-                conn.query_row("SELECT (SELECT count(*) FROM prx_mailbox_seq WHERE workspace_id=?1 AND owner_id=?2)+(SELECT count(*) FROM prx_mailbox_parents WHERE workspace_id=?1 AND owner_id=?2)",params![scope.workspace_id,scope.owner_id],|r|r.get(0)).map_err(storage_error)
-            };
-            if count_rows()? >= MAX_ROWS {
-                self.gc_owner_rows(conn, &scope.workspace_id, &scope.owner_id)?;
-            }
-            if count_rows()? >= MAX_ROWS {
-                return Err(MailboxError::Quota("streams"));
-            }
             let sender = (role == Role::Sender).then_some(scope);
             let recipient = (role == Role::Recipient).then_some(scope);
             conn.execute(

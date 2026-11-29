@@ -4,7 +4,9 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
-/// Maximum Data body size: 256 KiB.
+/// Largest Data body a remote peer may send to the a2a listener: 256 KiB. It is
+/// the admission bound of that external socket only; local sends, stored rows
+/// and the worker pipe carry bodies of any size.
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
 
 /// Logical session address. No execution-run field.
@@ -144,7 +146,7 @@ pub struct MessageAuth {
     pub method: String,
 }
 
-/// Envelope body. Bytes are capped at [`MAX_BODY_BYTES`].
+/// Envelope body. Bytes are not size-capped here (see [`MAX_BODY_BYTES`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub struct MessageBody {
     /// MIME type (`text/plain`, `text/markdown`, …).
@@ -206,16 +208,10 @@ pub struct PrxMessage {
 }
 
 impl PrxMessage {
-    /// Grammar and size checks for a new accept. Does not look up parents.
+    /// Grammar checks for a new accept. Does not look up parents.
     pub fn validate(&self) -> Result<()> {
         if self.kind == MessageKind::Data && self.stream_id.is_none() {
             bail!("stream_id_required");
-        }
-        if self.body.bytes.len() > MAX_BODY_BYTES {
-            bail!(
-                "envelope body exceeds {MAX_BODY_BYTES} bytes (got {})",
-                self.body.bytes.len()
-            );
         }
         Ok(())
     }
@@ -280,15 +276,6 @@ mod tests {
     }
 
     #[test]
-    fn envelope_rejects_oversize_body() {
-        let message = data_message(Some(Uuid::nil()), vec![0; MAX_BODY_BYTES + 1]);
-        let error = message.validate().expect_err("test: oversize");
-        assert!(error.to_string().contains("exceeds"), "{error}");
-        let ok = data_message(Some(Uuid::nil()), vec![0; MAX_BODY_BYTES]);
-        ok.validate().expect("test: max body is accepted");
-    }
-
-    #[test]
     fn idempotency_key_rejects_non_printable() {
         let err = IdempotencyKey::parse("0123456789abcde\n").expect_err("test: control char");
         assert!(err.to_string().contains("non-printable"), "{err}");
@@ -336,9 +323,6 @@ mod body_base64 {
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
         let text = String::deserialize(deserializer)?;
-        if text.len() > 352 * 1024 {
-            return Err(serde::de::Error::custom("message_too_large"));
-        }
         base64::engine::general_purpose::STANDARD
             .decode(text)
             .map_err(serde::de::Error::custom)

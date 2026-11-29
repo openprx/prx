@@ -175,7 +175,7 @@ impl SqliteMailbox {
                     continue;
                 }
                 let body:(String,Vec<u8>,String)=tx.query_row("SELECT body_mime,body_bytes,delivery_meta FROM prx_mailbox_messages WHERE id=?1 AND ma_scope_id=?2",params![row_id,scope.scope_id.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(storage_error)?;
-                validate_body(&body.0, &body.1)?;
+                validate_body(&body.0)?;
                 let pin: DeliveryMeta = decode(&body.2)?;
                 if pin.to_pin_token.is_empty() || pin.pin_expires_at < 0 {
                     return Err(MailboxError::CorruptState);

@@ -26,10 +26,27 @@ pub(super) fn require_scope(conn: &Connection, scope: &MailboxScope) -> MailboxR
 }
 
 impl SqliteMailbox {
-    /// Called only under quota pressure, inside the caller's one transaction.
-    /// Historical scopes are retained; enumerate them with the existing MA
-    /// owner prefix and let each scope/expiry index identify eligible rows.
-    pub(super) fn gc_owner_rows(&self, tx: &Connection, workspace: &str, owner: &str) -> MailboxResult<()> {
+    /// Run the owner's retention pass inside the caller's transaction when its
+    /// last committed pass is older than the interval. Returns whether it ran;
+    /// the caller records it with `gc_done` once its transaction committed.
+    pub(super) fn gc_owner_if_due(
+        &self,
+        tx: &Connection,
+        workspace: &str,
+        owner: &str,
+        now: i64,
+    ) -> MailboxResult<bool> {
+        if !self.memory.mailbox_runtime.gc_due(workspace, owner, now) {
+            return Ok(false);
+        }
+        self.gc_owner_rows(tx, workspace, owner)?;
+        Ok(true)
+    }
+
+    /// Inside the caller's one transaction. Historical scopes are retained;
+    /// enumerate them with the existing MA owner prefix and let each
+    /// scope/expiry index identify eligible rows.
+    fn gc_owner_rows(&self, tx: &Connection, workspace: &str, owner: &str) -> MailboxResult<()> {
         let mut query = tx
             .prepare("SELECT scope_id,incarnation,generation FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2")
             .map_err(storage_error)?;
@@ -45,7 +62,7 @@ impl SqliteMailbox {
             let scope = super::pin::scope_from_row(workspace.to_owned(), owner.to_owned(), id, inc, generation)?;
             self.gc_scope_rows(tx, &scope)?;
             // The first pass can drop terminal outboxes; the next can release
-            // their expired parents without rolling both back on quota refusal.
+            // their expired parents in the same transaction.
             self.gc_scope_rows(tx, &scope)?;
         }
         Ok(())

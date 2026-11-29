@@ -467,50 +467,6 @@ fn mailbox_progress_and_gap_transitions_are_checked() {
     );
 }
 
-#[test]
-fn fresh_sender_session_labels_after_receipt_gc_hit_stream_quota() {
-    let f = Fixture::new();
-    f.receive(1, 1);
-    let delivery = f.deliver();
-    f.store
-        .adopt(&delivery)
-        .expect("test: fresh_sender_session_labels_after_receipt_gc_hit_stream_quota: adopt succeeds");
-    drop(delivery);
-    f.clock.advance(604801);
-    f.store
-        .gc_scope(&f.recipient)
-        .expect("test: fresh_sender_session_labels_after_receipt_gc_hit_stream_quota: gc_scope succeeds");
-    assert_eq!(
-        f.scalar("SELECT count(*) FROM prx_mailbox_receipts"),
-        0,
-        "fresh sender session labels after receipt gc hit stream quota: capacity enforcement or bounded delivery changed"
-    );
-    // Populate the remaining bounded tombstone inventory from the real retired
-    // row; no messages/receipts remain to provide accidental quota coverage.
-    f.memory.pool.write().execute_batch("WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v<4095) INSERT INTO prx_mailbox_seq(workspace_id,owner_id,sender_ma_scope_id,sender_incarnation,sender_generation,recipient_ma_scope_id,recipient_incarnation,recipient_generation,from_addr,to_addr,wire_stream_id,state,progress,updated_at) SELECT workspace_id,owner_id,sender_ma_scope_id,sender_incarnation,sender_generation,recipient_ma_scope_id,recipient_incarnation,recipient_generation,json_set(from_addr,'$.session','retired-'||v),to_addr,randomblob(16),state,progress,updated_at FROM prx_mailbox_seq,n WHERE stream_id=1;").expect("test: fresh_sender_session_labels_after_receipt_gc_hit_stream_quota: fixture setup succeeds");
-    let mut source = f.source.clone();
-    source.session = "fresh-sender-label".into();
-    let authority = MailboxAuthority::local(W.into(), source, f.target.clone()).expect(
-        "test: fresh_sender_session_labels_after_receipt_gc_hit_stream_quota: MailboxAuthority::local succeeds",
-    );
-    let mut message = f.message(2, 1);
-    message.stream_id = Some(Uuid::new_v4());
-    message.to_pin = f
-        .store
-        .recipient_pin(&authority, &f.recipient, "canonical-target")
-        .expect("test: fresh_sender_session_labels_after_receipt_gc_hit_stream_quota: recipient_pin succeeds");
-    assert_eq!(
-        f.store.accept(&authority, message).unwrap_err(),
-        MailboxError::Quota("streams"),
-        "fresh sender session labels after receipt gc hit stream quota: capacity enforcement or bounded delivery changed"
-    );
-    assert_eq!(
-        f.scalar("SELECT count(*) FROM prx_mailbox_seq"),
-        4096,
-        "fresh sender session labels after receipt gc hit stream quota: capacity enforcement or bounded delivery changed"
-    );
-}
-
 #[tokio::test]
 async fn child_message_reaches_main_mailbox() {
     use crate::chat::sessions::child::{ChildSession, ChildSessionRegistry};
@@ -1622,7 +1578,7 @@ fn stale_run_during_adopt_is_nacked_and_later_unpinned_slots_still_deliver() {
 #[test]
 fn worker_run_and_parent_binding_survive_more_than_max_rows_frames() {
     use crate::session_worker::protocol::{WorkerControlFrame, WorkerOutputFrame};
-    const FRAMES: i64 = crate::messaging::mailbox::MAX_ROWS + 1;
+    const FRAMES: i64 = 4097;
     let f = Fixture::new();
     let mut parent = crate::session_worker::mailbox_parent::WorkerMailboxParent::new(
         f.store.clone(),

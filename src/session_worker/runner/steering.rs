@@ -3,7 +3,7 @@ use crate::session_worker::protocol::WorkerControlFrame;
 use crate::tools::sessions_spawn::steering_instruction;
 use anyhow::Result;
 use std::future::Future;
-use std::io::{BufRead, Read};
+use std::io::BufRead;
 use tokio_util::sync::CancellationToken;
 
 /// Start the stdin control-frame reader for a running worker.
@@ -38,30 +38,28 @@ use tokio_util::sync::CancellationToken;
 ///   read from, so bytes the manifest read buffered past its newline — a steer
 ///   frame that arrived in the same write — are not lost.
 ///
-/// Back-pressure, not loss: `blocking_send` parks this thread while the queue is
-/// full, which stops draining the pipe, which parks the parent's writer, which
-/// fills the parent's bounded queue and finally slows the steering caller down.
-/// There is deliberately no wall-clock deadline anywhere on that chain: a worker
-/// too busy to accept a frame is the idle detector's business, not a timeout's.
+/// Back-pressure, not loss: a steer `blocking_send` parks this thread while the
+/// steer queue is full, which stops draining the pipe, which parks the parent's
+/// writer, which fills the parent's bounded queue and finally slows the steering
+/// caller down. There is deliberately no wall-clock deadline anywhere on that
+/// chain: a worker too busy to accept a frame is the idle detector's business,
+/// not a timeout's. Mailbox frames never park this thread (their inbox is
+/// unbounded; the parent's delivery window bounds what is in flight), and a
+/// line has no length cap: its only writer is the authenticated spawning parent.
 pub(super) fn spawn_stdin_control_reader(
     steer_tx: tokio::sync::mpsc::Sender<String>,
     mut mailbox: Option<super::super::mailbox::WorkerMailboxSender>,
     auth: Option<crate::session_worker::frame_auth::FrameAuth>,
 ) {
-    const MAX_CONTROL_LINE: u64 = 2 * 1024 * 1024;
     std::thread::spawn(move || {
         let stdin = std::io::stdin();
         let mut reader = stdin.lock();
         loop {
             let mut line = String::new();
-            match (&mut reader).take(MAX_CONTROL_LINE + 1).read_line(&mut line) {
+            match reader.read_line(&mut line) {
                 // Parent closed the pipe: no further steering is possible.
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
-            }
-            if line.len() as u64 > MAX_CONTROL_LINE {
-                tracing::warn!("session-worker control frame exceeded line limit");
-                break;
             }
             let line = line.trim();
             if line.is_empty() {
@@ -145,8 +143,9 @@ pub(super) fn spawn_stdin_control_reader(
             }
         }
         // Stdin ended (parent gone or pipe closed): nobody can answer an
-        // outstanding approval any more.
+        // outstanding approval or publication any more.
         crate::session_worker::approval::waiters::close_all();
+        crate::messaging::worker::close_publications();
     });
 }
 

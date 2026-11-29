@@ -82,7 +82,7 @@ impl SqliteMailboxSender {
         mime: String,
         id: Uuid,
     ) -> MailboxResult<MailboxPublished> {
-        crate::messaging::mailbox::validate_body(&mime, text.as_bytes())?;
+        crate::messaging::mailbox::validate_body(&mime)?;
         if text.is_empty() {
             return Err(MailboxError::InvalidMetadata);
         }

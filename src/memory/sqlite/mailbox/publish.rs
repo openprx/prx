@@ -9,8 +9,8 @@ use super::{
     stream::{self, Role},
 };
 use crate::messaging::mailbox::{
-    MAX_BYTES, MAX_ROWS, MailboxAuthority, MailboxError, MailboxPublished, MailboxResult, MailboxScope,
-    MailboxSendState, outbox_key, validate_address, validate_body,
+    MailboxAuthority, MailboxError, MailboxPublished, MailboxResult, MailboxScope, MailboxSendState, outbox_key,
+    validate_address, validate_body,
 };
 use crate::messaging::{InheritedProvenance, MessageKind, MessageOrigin, PrxMessage, stamp_outbound};
 
@@ -91,7 +91,7 @@ impl SqliteMailbox {
         message.auth = None;
         validate_address(&message.from)?;
         validate_address(&message.to)?;
-        validate_body(&message.body.mime, &message.body.bytes)?;
+        validate_body(&message.body.mime)?;
         if message.kind != MessageKind::Data {
             return Err(MailboxError::InvalidMetadata);
         }
@@ -177,6 +177,9 @@ impl SqliteMailbox {
                     .unwrap_or_else(uuid::Uuid::new_v4),
             );
         }
+        // Interval retention; it may retire an idle stream, so it runs before
+        // the stream is loaded.
+        let gc = self.gc_owner_if_due(&tx, &sender.workspace_id, &sender.owner_id, now)?;
         let mut stream = self.ensure_stream(&tx, &message, sender, Role::Sender)?;
         if stream.retired {
             tx.commit().map_err(storage_error)?;
@@ -184,27 +187,6 @@ impl SqliteMailbox {
         }
         if stream.progress.allocation_exhausted {
             return Err(MailboxError::Quota("seq"));
-        }
-        let occupancy = || -> MailboxResult<(i64, i64)> {
-            tx.query_row("SELECT (SELECT count(*) FROM prx_mailbox_seq WHERE workspace_id=?1 AND owner_id=?2)+(SELECT count(*) FROM prx_mailbox_parents WHERE workspace_id=?1 AND owner_id=?2),coalesce((SELECT sum(length(body_bytes)+length(CAST(json_extract(envelope_meta,'$.body_mime') AS BLOB))) FROM prx_mailbox_outbox WHERE ma_scope_id IN(SELECT scope_id FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2)),0)",params![sender.workspace_id,sender.owner_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(storage_error)
-        };
-        let added = i64::try_from(message.body.bytes.len().saturating_add(message.body.mime.len()))
-            .map_err(|_| MailboxError::BodyTooLarge)?;
-        let (mut metadata, mut bytes) = occupancy()?;
-        if metadata >= MAX_ROWS || bytes.saturating_add(added) > MAX_BYTES {
-            self.gc_owner_rows(&tx, &sender.workspace_id, &sender.owner_id)?;
-            stream = stream::load(&tx, stream.id)?;
-            if stream.retired {
-                tx.commit().map_err(storage_error)?;
-                return Err(MailboxError::SeqStreamRetired);
-            }
-            (metadata, bytes) = occupancy()?;
-        }
-        if metadata >= MAX_ROWS {
-            return Err(MailboxError::Quota("streams"));
-        }
-        if bytes.saturating_add(added) > MAX_BYTES {
-            return Err(MailboxError::Quota("outbox"));
         }
         message.seq = stream.progress.next_seq;
         receipt::derive_chain(&tx, &sender.workspace_id, &sender.owner_id, &mut message)?;
@@ -251,6 +233,11 @@ impl SqliteMailbox {
         }
         stream::save_progress(&tx, &stream, now)?;
         tx.commit().map_err(storage_error)?;
+        if gc {
+            self.memory
+                .mailbox_runtime
+                .gc_done(&sender.workspace_id, &sender.owner_id, now);
+        }
         Ok(MailboxPublished {
             row_id: id,
             message_id: message.id,

@@ -14,10 +14,6 @@ use crate::config::agent_name::AgentName;
 pub const REPLAY_SECONDS: i64 = 604_800;
 pub const GAP_SECONDS: i64 = 30;
 pub const MAX_HOLES: usize = 1024;
-pub const MAX_QUEUE: i64 = 64;
-pub const MAX_ROWS: i64 = 4096;
-pub const MAX_RECEIPTS: i64 = 16_384;
-pub const MAX_BYTES: i64 = 64 * 1024 * 1024;
 
 /// The fixed opening of a sub-agent completion notice, up to the outcome.
 /// The announcer writes it (`tools/sessions_spawn/mailbox_announce.rs`) and the
@@ -50,8 +46,6 @@ pub enum MailboxError {
     InvalidMetadata,
     #[error("invalid_mime")]
     InvalidMime,
-    #[error("body_too_large")]
-    BodyTooLarge,
     #[error("natural_key_collision")]
     NaturalKeyCollision,
     #[error("idempotency_conflict")]
@@ -84,10 +78,10 @@ pub enum MailboxError {
     ChainDepth,
     #[error("queue_full")]
     QueueFull,
+    /// Integrity bounds of an ordered stream only (`quota_seq`): open sequence
+    /// holes above the consume cursor, or an exhausted sequence counter.
     #[error("quota_{0}")]
     Quota(&'static str),
-    #[error("rate_limited")]
-    RateLimited,
     #[error("remote_tree_closed")]
     RemoteTreeClosed,
     #[error("remote_tree_resource_exhausted: send")]
@@ -284,12 +278,11 @@ pub(crate) fn validate_address(address: &SessionAddr) -> MailboxResult<()> {
     Ok(())
 }
 
-pub(crate) fn validate_body(mime: &str, bytes: &[u8]) -> MailboxResult<()> {
+/// MIME checks only: a body has no size cap on the mailbox path. A remote
+/// peer's request is bounded by the a2a listener's own network read.
+pub(crate) fn validate_body(mime: &str) -> MailboxResult<()> {
     if mime.is_empty() || mime.len() > 255 || !mime.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
         return Err(MailboxError::InvalidMime);
-    }
-    if bytes.len() > super::MAX_BODY_BYTES {
-        return Err(MailboxError::BodyTooLarge);
     }
     Ok(())
 }

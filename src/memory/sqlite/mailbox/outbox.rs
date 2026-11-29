@@ -88,7 +88,7 @@ impl SqliteMailbox {
                 continue;
             }
             let mime = meta.body_mime.ok_or(MailboxError::CorruptState)?;
-            validate_body(&mime, &bytes)?;
+            validate_body(&mime)?;
             let token = meta.to_pin_token.ok_or(MailboxError::CorruptState)?;
             if token.is_empty() || meta.to_pin.generation < 1 {
                 return Err(MailboxError::CorruptState);
