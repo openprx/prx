@@ -1,13 +1,14 @@
 //! Supervised approval over the bridge.
 //!
-//! `full` autonomy returns a grant and puts nothing on the wire. Supervised
-//! mode sends `approval.request` with redacted arguments and the SHA-256 of
-//! the canonical full arguments, then waits for `approval.decision`: until
-//! `expires_at_ms` when an expiry is set, otherwise without expiry. The wait
+//! Every ask of a bridge turn comes here, whether the host's `supervised`
+//! hello or PRX's own supervised level raised it; a call at Full never asks
+//! and puts nothing on the wire. The gate sends `approval.request` with
+//! redacted arguments and the SHA-256 of the canonical full arguments, then
+//! waits for `approval.decision`: until `expires_at_ms` when an expiry is
+//! set, otherwise without expiry. The wait
 //! also ends when the turn is cancelled or the bridge connection is lost.
 //! Chat text is never a decision.
 
-use super::authorization::{Authority, EffectiveAutonomy};
 use super::protocol::{self, ApprovalDecisionKind, ApprovalRequestParams};
 use super::rpc::RpcHub;
 use super::socket::unix_ms;
@@ -38,7 +39,6 @@ struct Pending {
 
 pub struct ApprovalGate {
     rpc: Arc<RpcHub>,
-    auth: Arc<Authority>,
     /// Operator expiry of a pending decision. `None` waits without expiry.
     wait_ms: Option<u64>,
     waiters: Mutex<HashMap<String, Pending>>,
@@ -47,10 +47,9 @@ pub struct ApprovalGate {
 
 impl ApprovalGate {
     #[must_use]
-    pub fn new(rpc: Arc<RpcHub>, auth: Arc<Authority>, wait_ms: Option<u64>) -> Arc<Self> {
+    pub fn new(rpc: Arc<RpcHub>, wait_ms: Option<u64>) -> Arc<Self> {
         Arc::new(Self {
             rpc,
-            auth,
             wait_ms: wait_ms.map(|ms| ms.max(1)),
             waiters: Mutex::new(HashMap::new()),
             senders: Mutex::new(HashMap::new()),
@@ -64,8 +63,9 @@ impl ApprovalGate {
         self.senders.lock().remove(turn);
     }
 
-    /// Only the host's explicit decision from the initiating principal/device
-    /// in this conversation can resolve the outstanding request.
+    /// Only the host's explicit decision from the initiating principal in this
+    /// conversation can resolve the outstanding request. The deciding device
+    /// may differ from the one that started the turn.
     pub fn decide(
         &self,
         approval_id: &str,
@@ -79,7 +79,6 @@ impl ApprovalGate {
         };
         if pending.conversation != conversation
             || pending.sender.principal_id != sender.principal_id
-            || pending.sender.device_id != sender.device_id
             || sender.kind != super::super::rich::SenderKind::Human
             || sender.trust != super::super::rich::Trust::Verified
         {
@@ -98,10 +97,12 @@ impl ApprovalGate {
     }
 
     /// Resolve one tool call to the three-way bridge outcome.
+    ///
+    /// Tool dispatch reaches this only for a real ask: a call at Full never
+    /// asks, so nothing is put on the wire. An ask that PRX's own supervised
+    /// level raises while the host says `full` is asked here too; answering
+    /// it from the host's mode would grant what the operator asked to review.
     pub async fn resolve_outcome(&self, request: &ApprovalRequest) -> ApprovalOutcome {
-        if self.auth.effective() == EffectiveAutonomy::Full {
-            return ApprovalOutcome::Approved;
-        }
         let Some(active) = rich_turn::active_turn() else {
             tracing::warn!("ramflux approval refused because no turn is active");
             return ApprovalOutcome::Cancelled;

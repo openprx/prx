@@ -125,7 +125,7 @@ async fn supervised_approved_denied_and_expired() {
 }
 
 #[tokio::test]
-async fn chat_text_is_not_approval_and_full_mode_skips_the_wire() {
+async fn chat_text_is_not_approval() {
     let mut host = supervised_host().await;
     let mut pending = spawn_outcome(host.channel.approval_gate(), "conv-1", "turn-4", request());
     let frame = approval_frame(&mut host).await;
@@ -153,18 +153,6 @@ async fn chat_text_is_not_approval_and_full_mode_skips_the_wire() {
         .expect("test: join")
         .expect("test: task");
     assert_eq!(outcome, ApprovalOutcome::Denied);
-
-    let config = RamfluxConfig::default();
-    let mut host = Host::connect(config).await;
-    host.hello("full").await;
-    let pending = spawn_outcome(host.channel.approval_gate(), "conv-1", "turn-5", request());
-    let outcome = tokio::time::timeout(Duration::from_secs(2), pending)
-        .await
-        .expect("test: join")
-        .expect("test: task");
-    assert_eq!(outcome, ApprovalOutcome::Approved);
-    let extra = tokio::time::timeout(Duration::from_millis(100), host.recv()).await;
-    assert!(extra.is_err(), "test: full mode put an approval on the wire");
 }
 
 #[tokio::test]

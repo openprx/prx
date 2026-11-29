@@ -781,7 +781,7 @@ impl RamfluxChannel {
         let auth = Authority::from_config(&config);
         let rpc = Arc::new(RpcHub::new());
         let approval_wait_ms = config.approval_wait_secs.map(|secs| secs.saturating_mul(1000));
-        let approvals = ApprovalGate::new(Arc::clone(&rpc), Arc::clone(&auth), approval_wait_ms);
+        let approvals = ApprovalGate::new(Arc::clone(&rpc), approval_wait_ms);
         let max_in_flight = usize::from(config.max_in_flight_per_conversation.max(1));
         let queue = turn_queue::TurnQueue::new(config.on_new_message, max_in_flight);
         let inner = Arc::new_cyclic(|self_weak| Inner {

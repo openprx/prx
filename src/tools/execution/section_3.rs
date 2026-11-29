@@ -538,13 +538,11 @@ impl ToolExecutionService {
             outcome.approval_denial_cause = Some(ApprovalDenialCause::NoResolver);
             return outcome;
         }
-        // A supervised bridge owns its approval UI even when PRX also asks.
-        // A bridge that does not force approval keeps the durable PRX route.
-        if decision == ToolExecutionDecision::Ask
-            && channel_gate
-                .as_ref()
-                .is_some_and(|gate| !prx_operator_ask || gate.force_ask)
-        {
+        // A turn with a channel approval gate asks that gate for every ask,
+        // whether the channel forced it or PRX's own level asks: the turn
+        // waits in place for the decision. Turns without a gate keep the
+        // durable route below.
+        if decision == ToolExecutionDecision::Ask && channel_gate.is_some() {
             let approval_resolution: std::pin::Pin<
                 Box<
                     dyn std::future::Future<Output = Option<crate::agent::turn_contracts::ApprovalDecision>>

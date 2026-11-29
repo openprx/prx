@@ -78,11 +78,18 @@ hello's `authorization`:
 
 Before the first hello, and after a disconnect until the next one, only the
 configured mode applies. `follow_rf` is not a value: a config that sets it
-fails to load. Chat text is never an approval. A supervised decision waits
-without expiry unless the operator sets `approval_wait_secs`; then
-`approval.request` carries that `expires_at_ms` and a decision that does not
-arrive by then is cancelled. Without it `expires_at_ms` is `null`. A pending
-decision also ends when its turn is cancelled or the bridge disconnects.
+fails to load. Chat text is never an approval. Every approval ask of a
+bridge turn goes to the bridge, whether the host's `supervised` hello or prx's
+own supervised autonomy raised it: prx sends `turn.status` `awaiting_approval`
+and `approval.request` with the same `approval_id`, and the turn waits in
+place for `approval.decision`. A decision waits without expiry unless the
+operator sets `approval_wait_secs`; then `approval.request` carries that
+`expires_at_ms` and a decision that does not arrive by then is refused.
+Without it `expires_at_ms` is `null`. A pending decision also ends when its
+turn is cancelled or the bridge disconnects (the turn is reported
+`bridge_lost`). The ask lives only as long as its turn: it is not stored, is
+not offered again after a reconnect or a restart, and the gateway's HTTP
+approval route does not decide it.
 
 Approval matrix:
 
@@ -90,7 +97,7 @@ Approval matrix:
 | --- | --- | --- |
 | Allow | full | The tool runs. Nothing is put on the wire. |
 | Allow | supervised | The channel asks. prx sends `approval.request` and waits. |
-| Ask from prx autonomy, `requires_explicit_grant`, or a decision binding | full or supervised | The durable prx approval path records the ask. prx sends `turn.status` `awaiting_approval` with the prx approval id. The bridge does not grant it. |
+| Ask from prx autonomy, `requires_explicit_grant`, or a decision binding | full or supervised | The channel asks. prx sends `approval.request` and waits; nothing is stored. |
 | Deny | either | The tool does not run. |
 
 A delegated tool uses the same gate as its parent run. In supervised mode it
@@ -515,7 +522,9 @@ Surface actions retain their structured `values` and original conversation
 kind, including after a turn has closed, and enter the normal input queue.
 They never grant tool authority. The host validates ramflux grants and sends
 the dedicated `approval.decision`; its pending conversation and initiating
-principal/device must match. A forged `approval_id` in surface values cannot
+principal must match, and the decider must be a verified human. The device
+may differ: a decision from another device of the same principal is
+accepted. A second decision for the same `approval_id` answers `{ok:false}`. A forged `approval_id` in surface values cannot
 approve anything. Delegated tasks carry the explicit active-turn context.
 
 Deletion requires a completed hello and an unpaused, unlocked account. Invalid
