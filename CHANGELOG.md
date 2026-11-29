@@ -389,6 +389,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   creator with an unreadable spelling runs at Main's level instead of being
   capped at Supervised. The retired `xin:memory_evolution` and
   `xin:fitness_report` handlers are removed.
+- Session messages are no longer capped: the per-target queue of 64, the
+  per-owner row (4,096), body byte (64 MiB) and receipt (16,384) quotas, the
+  10 per second accept rates, the 256 KiB body limit, the process child's 64
+  pending sends and its 30 s wait, and the worker's 2 MiB control line are
+  gone, so `sessions_send` no longer answers `queue_full`, `rate_limited`,
+  `quota_rows|bodies|receipts|streams|outbox` or `body_too_large`. Messages
+  that wait for an idle target stay in the store (memory keeps a cursor and
+  claimed ids only) and start one turn each, oldest first; restart recovery
+  wakes every adopted message, not the newest 64. A process child's pending
+  send fails with `mailbox_storage_error` when the parent's pipe closes.
+  Retention runs every 5 minutes per active owner. Kept: the wake depth 8, the
+  1,024 open sequence gaps of a stream (gaps below the consume cursor no longer
+  count), and the a2a listener's per-peer rate and 256 KiB request bound. A
+  worker's `Consumed` ack is no longer skipped while the parent is busy, and a
+  busy child's requeued message is no longer dropped. Fresh installs only: an
+  existing database keeps its 256 KiB body column check. See
+  [tools](docs/tools.md#messages-between-sessions).
 
 ### Fixed
 

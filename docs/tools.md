@@ -2322,6 +2322,19 @@ absent instance/owner default to the admitted caller. For a paired remote
 instance, specify its full pinned SPIFFE ID and session; omit owner, which
 the receiver supplies through its authenticated pins response.
 
+Sends are not capped, rate-limited or size-limited: there is no per-target
+queue length, per-owner row, byte or receipt quota, per-second rate and no
+body size limit, and a process child's send waits for the parent's receipt
+without a deadline (it fails with `mailbox_storage_error` only when the
+parent's pipe closes). Every accepted message is stored, and the target runs
+one turn per message in acceptance order once it is idle; messages that wait
+stay in the store, not in memory. A message whose reply chain is 8 or more
+messages deep (wake depth 8) is accepted and adopted but does not start a
+turn by itself; the session's next turn sees it. A remote peer is still bound
+by the a2a listener: 10 requests per second per peer (`429 inbox_full`), a
+256 KiB body (`413 message_too_large`), and `quota_seq` (`429`) for a stream
+with more than 1,024 open sequence gaps.
+
 In interactive chat, `/msg <target> <text>` uses the focused child's identity
 when attached. Incoming data appears as `[message from <session>/<agent>]`.
 Messages never approve tools, execute slash commands, or publish into an rf
