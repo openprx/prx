@@ -223,13 +223,44 @@ async fn issued_turn_context_cancelled_with_engine_off_returns_cancelled() {
 }
 
 /// Disabled `open_turn_context` plus `run_turn` stamps a finite call budget.
-/// Answer estimate is 128; the live cap is 128 so the send is admitted and
-/// `project_tool` (schema bytes > 0) is Denied. Skip-stamping `call_budget`
-/// lets the tool run. `open_turn_context` and `run_turn` add 0 prediction-port
-/// calls.
+/// Answer estimate is 128; the live cap is 128 so the send is admitted. The
+/// estimate of `project_tool` (schema bytes > 0) exceeds the 128 that remain,
+/// which the stamped budget reports with its warning; since 6d4d1a85e the call
+/// then runs (a full window is the reducer's job). Skip-stamping `call_budget`
+/// runs it without the warning. `open_turn_context` and `run_turn` add 0
+/// prediction-port calls.
 #[tokio::test]
 async fn disabled_entry_turn_has_finite_call_budget() {
     use crate::agent::send_admission::{HookReset, TEST_TOKEN_CAP};
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("test: log buffer").extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+    // A second, never-dropped dispatcher keeps callsite interest computed
+    // from every dispatcher, so a sibling test cannot cache "never" here.
+    static PLURAL_DISPATCHERS: std::sync::LazyLock<tracing::Dispatch> =
+        std::sync::LazyLock::new(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+    std::sync::LazyLock::force(&PLURAL_DISPATCHERS);
+    let captured = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(captured.clone())
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .finish();
+    let _log_guard = tracing::subscriber::set_default(subscriber);
     let reset = HookReset;
     TEST_TOKEN_CAP.set(128);
     let workspace = tempfile::tempdir().expect("call-budget workspace");
@@ -343,17 +374,28 @@ async fn disabled_entry_turn_has_finite_call_budget() {
         "project_tool was not published: {:?}",
         published.lock().expect("published tools")
     );
-    assert!(
-        dispatches.lock().expect("dispatch log").is_empty(),
-        "project_tool ran without a call budget: {:?}",
-        dispatches.lock().expect("dispatch log")
+    assert_eq!(
+        *dispatches.lock().expect("dispatch log"),
+        vec!["project_tool".to_owned()],
+        "a call over the remaining call budget runs exactly once (6d4d1a85e)"
     );
-    let denied = history
-        .iter()
-        .any(|message| message.role == "tool" && message.content.contains("but 128 remain"));
     assert!(
-        denied,
-        "engine-off dispatch was not Denied at the call budget: {history:?}"
+        !history.iter().any(|message| message.content.contains("but 128 remain")),
+        "the call budget no longer denies the call: {history:?}"
+    );
+    let log = String::from_utf8(captured.0.lock().expect("test: log buffer").clone()).expect("test: utf-8 log");
+    // The call budget is checked at admission and rechecked before the backend
+    // runs (`admission::admit`, then the recheck in `ToolExecutionService`), so
+    // one call over the budget warns twice.
+    assert_eq!(
+        log.matches("tool call estimate exceeds the remaining call budget; running it")
+            .count(),
+        2,
+        "the engine-off turn measured the call against a finite budget of 128 at admission and before invocation: {log}"
+    );
+    assert!(
+        log.contains("remaining=128"),
+        "the stamped budget is the live cap: {log}"
     );
     assert_eq!(decision.service.prediction_port_calls(), before);
 }

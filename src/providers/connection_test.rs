@@ -518,6 +518,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut unpriced = config_for(dir.path(), "openrouter");
         unpriced.default_model = Some("deepseek/deepseek-v3.2".into());
+        // No spend ceiling (the default): the model runs untracked (36e1c8f71).
+        let report = test_connection(&unpriced, None, None, ProbeMode::Local).await;
+        assert!(report.local.resolved);
+        assert!(report.live.is_none());
+        let shown = report.to_string();
+        assert!(
+            shown.contains(
+                "cost of this model is not tracked: no price configured for 'openrouter/deepseek/deepseek-v3.2'"
+            ),
+            "{shown}"
+        );
+        assert!(shown.contains(r#"[cost.prices."deepseek/deepseek-v3.2"]"#), "{shown}");
+        assert!(!shown.contains("G6"), "no ceiling, no refusal: {shown}");
+        // Under a configured ceiling G6 refuses it and the probe says so.
+        unpriced.cost.daily_limit_usd = Some(10.0);
         let report = test_connection(&unpriced, None, None, ProbeMode::Local).await;
         assert!(report.local.resolved);
         assert!(report.live.is_none());

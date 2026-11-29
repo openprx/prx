@@ -1232,11 +1232,20 @@ mod tests {
         dir: &Path,
         engine_enabled: bool,
     ) -> (CausalConfigService, crate::config::SharedConfig) {
+        service_at_level(dir, engine_enabled, crate::security::AutonomyLevel::default()).await
+    }
+
+    async fn service_at_level(
+        dir: &Path,
+        engine_enabled: bool,
+        level: crate::security::AutonomyLevel,
+    ) -> (CausalConfigService, crate::config::SharedConfig) {
         let mut config = Config {
             config_path: dir.join("config.toml"),
             workspace_dir: dir.join("workspace"),
             ..Config::default()
         };
+        config.autonomy.level = level;
         config.secrets.encrypt = false;
         config.decision_engine.enabled = engine_enabled;
         crate::config::files::write_split_config(&config, false)
@@ -1369,8 +1378,11 @@ mod tests {
     /// configuration.
     #[tokio::test]
     async fn a_refused_plan_removes_the_credential_it_stored() {
+        // At Full (the default) no high-risk confirmation is demanded
+        // (010c1a8e3), so the refusal runs below Full.
+        let supervised = crate::security::AutonomyLevel::Supervised;
         let temp = tempfile::TempDir::new().unwrap();
-        let (service, shared) = service_with_backend(temp.path()).await;
+        let (service, shared) = service_with_backend_at(temp.path(), supervised).await;
         let references = CredentialReferences::for_config(&shared.load_full()).unwrap();
         let revision = ConfigTransactions::base_revision(&shared.desired());
         // Refused: a credential change is high risk and this one is not
@@ -1395,7 +1407,7 @@ mod tests {
             CredentialRefSetting::Unset
         );
 
-        let (service, shared) = service_with_backend(temp.path()).await;
+        let (service, shared) = service_with_backend_at(temp.path(), supervised).await;
         // A credential change is high risk: it is confirmed against the
         // revision the caller saw.
         let revision = ConfigTransactions::base_revision(&shared.desired());
@@ -1563,9 +1575,16 @@ mod tests {
     /// A service whose stored configuration already selects a declared
     /// loopback backend.
     async fn service_with_backend(dir: &Path) -> (CausalConfigService, crate::config::SharedConfig) {
+        service_with_backend_at(dir, crate::security::AutonomyLevel::default()).await
+    }
+
+    async fn service_with_backend_at(
+        dir: &Path,
+        level: crate::security::AutonomyLevel,
+    ) -> (CausalConfigService, crate::config::SharedConfig) {
         let fresh = dir.join("with-backend");
         std::fs::create_dir_all(&fresh).unwrap();
-        let (service, shared) = service(&fresh).await;
+        let (service, shared) = service_at_level(&fresh, false, level).await;
         apply(&service, &[loopback_backend("decider-1")])
             .await
             .expect("test: backend");

@@ -57,7 +57,10 @@ async fn agent_budget_uses_pinned_route_and_read_only_spend_snapshot() {
     assert!(!workspace.path().join("self/causal_tree/.decision_key").exists());
 
     let mut other_config = config;
-    other_config.agent.compaction.max_context_tokens = 15;
+    // The reply reserve is capped at a quarter of the window (901237ae3), so
+    // a 15-token window now funds a decision slice; 8 tokens leave 6 after the
+    // capped reserve of 2, and 6 / 8 rounds the slice to zero.
+    other_config.agent.compaction.max_context_tokens = 8;
     let other_generation = crate::config::new_shared(other_config.clone()).pin();
     let other_service =
         disabled_agent_service(&other_generation, &ProviderCatalogView::from_config(&other_config)).await;

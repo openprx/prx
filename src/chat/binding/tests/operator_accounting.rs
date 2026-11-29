@@ -258,7 +258,18 @@ async fn run_operator_case(process: bool) -> anyhow::Result<()> {
                         service.execution_approval_ledger(),
                         Some(&authority),
                     );
-                    assert!(source.1.approval_ledger.is_some(), "operator task child must opt in");
+                    // Since c8b0126c5 the task service owns an unrecorded
+                    // recovery scope: it has no deferred execution ledger to
+                    // opt into, and its approvals go to the run's live
+                    // resolver (the adapter's ledger, asserted below).
+                    assert!(
+                        service.execution_approval_ledger().is_none(),
+                        "an operator task service records no deferred ledger"
+                    );
+                    assert!(
+                        source.1.approval_ledger.is_none(),
+                        "operator task child has no deferred ledger to opt into"
+                    );
                     _task_lifetime = Some(lifetime);
                     _process_lifetime = None;
                     (service, source)
@@ -273,9 +284,14 @@ async fn run_operator_case(process: bool) -> anyhow::Result<()> {
                     None,
                 )
                 .await?;
-                assert!(
+                // A restored process child keeps its builder ledger. A task
+                // child has none since c8b0126c5: its service is unrecorded
+                // and a `/bg` source carries no live turn, so its run's live
+                // approval resolver owns Ask suspension.
+                assert_eq!(
                     turn.adapter().tool_execution_context.approval_ledger.is_some(),
-                    "admitted operator child adapter must retain its builder ledger"
+                    process,
+                    "admitted operator child adapter ledger (process={process})"
                 );
                 assert_eq!(
                     calls.load(Ordering::SeqCst),

@@ -59,7 +59,10 @@ fn serve_loopback(listener: TcpListener, chat_hits: Arc<AtomicUsize>) {
 }
 
 /// An isolated `config/` (with `workspace/`) and `home/`; `priced` adds a
-/// zero tariff for the model so the send is admitted.
+/// zero tariff for the model so the send is admitted. Unpriced, a daily spend
+/// ceiling is configured: without one an unpriced model is admitted and its
+/// cost is not tracked. The ceiling is not 10 USD: the defaults migration
+/// removes a file value equal to the old default.
 fn sandbox(provider: &str, priced: bool) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let root = tempfile::tempdir().expect("isolated root");
     let home = root.path().join("home");
@@ -76,6 +79,9 @@ fn sandbox(provider: &str, priced: bool) -> (tempfile::TempDir, std::path::PathB
     config.reliability.provider_retries = 0;
     config.reliability.fallback_providers.clear();
     config.cost.prices.clear();
+    if !priced {
+        config.cost.daily_limit_usd = Some(5.0);
+    }
     if priced {
         config.cost.prices.insert(
             format!("{provider}/{MODEL}"),

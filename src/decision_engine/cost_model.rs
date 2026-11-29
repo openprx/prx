@@ -411,7 +411,9 @@ mod tests {
             .with_max_level(tracing::Level::WARN)
             .with_writer(std::fs::File::create(&path).unwrap())
             .finish();
-        let config = crate::config::Config::default();
+        // An unpriced model is refused only while a spend ceiling applies (36e1c8f71).
+        let mut config = crate::config::Config::default();
+        config.cost.daily_limit_usd = Some(10.0);
         let selected = model(&config, "openrouter", "deepseek/deepseek-v3.2");
         tracing::subscriber::with_default(subscriber, || {
             let observed = BTreeMap::new();
@@ -463,7 +465,9 @@ mod tests {
             .with_max_level(tracing::Level::WARN)
             .with_writer(std::fs::File::create(&path).unwrap())
             .finish();
-        let config = Config::default();
+        // An unpriced model is refused only while a spend ceiling applies (36e1c8f71).
+        let mut config = Config::default();
+        config.cost.daily_limit_usd = Some(10.0);
         let selected = model(&config, "openrouter", "deepseek/deepseek-v3.2");
         let tools: Vec<Box<dyn Tool>> = vec![Box::new(SizedSchemaTool {
             name: "prx_probe",
@@ -591,7 +595,10 @@ mod tests {
 
     #[test]
     fn an_unknown_price_cannot_become_a_free_candidate() {
-        let config = crate::config::Config::default();
+        // Under a spend ceiling (36e1c8f71: without one an unpriced model is
+        // admitted at zero estimated money and its cost is not tracked).
+        let mut config = crate::config::Config::default();
+        config.cost.daily_limit_usd = Some(10.0);
         let model = model(&config, "openai", "prx-unlisted-model");
         let catalog = empty_catalog();
         let view = catalog.view(&Default::default());
@@ -606,6 +613,11 @@ mod tests {
                 .estimate_terminal()
                 .is_none()
         );
+        let unlimited = crate::config::Config::default();
+        let (admitted, _) = RuntimeCostModel::new(&model, &unlimited, &BTreeMap::new())
+            .estimate_terminal()
+            .expect("test: without a spend ceiling an unpriced model is admitted");
+        assert_eq!(admitted.micro_usd, 0, "an untracked cost is estimated at zero money");
     }
 
     #[test]

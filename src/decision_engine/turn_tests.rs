@@ -1225,9 +1225,10 @@ impl Provider for MeteredThenEnds {
             };
         }
         if matches!(self.ending, TurnEnding::SendRefusal) {
-            // Drain the live G6 tokens after the metered round, so the next
-            // send is refused at admission.
-            crate::agent::send_admission::TEST_TOKEN_CAP.set(0);
+            // A spend ceiling of zero after the metered round, so the next
+            // send is refused at admission (an exhausted default-derived token
+            // slice only warns and sends since b84d56a68).
+            crate::agent::send_admission::TEST_MONEY_CEILING.set(Some(0));
         }
         let now = chrono::Utc::now();
         Ok(crate::providers::traits::ChatTrace {

@@ -375,7 +375,9 @@ async fn send_once(
     .map(|_| ())
 }
 
-/// An unpriced remote model is not zero-price exempt. The decision gate already
+/// An unpriced remote model is not zero-price exempt: under a configured spend
+/// ceiling it is refused; without one it is admitted and its cost is not
+/// tracked (36e1c8f71). Under the ceiling the decision gate already
 /// leaves it without an executable selection, so `run_turn` sends 0 on both
 /// transports; the send guard itself is driven on the admitted turn directly
 /// and refuses with its own cost error. The gate's refusal carries a different
@@ -384,12 +386,31 @@ async fn send_once(
 /// `send_time_money_ceiling_refuses_ordinary_round_send`.
 #[tokio::test]
 async fn unpriced_model_refuses_provider_send() {
+    let ceiling_config = |workspace: &std::path::Path| {
+        let mut config = workspace_config(workspace);
+        config.cost.daily_limit_usd = Some(1.0);
+        config
+    };
     for streaming in [false, true] {
+        let workspace = tempfile::tempdir().expect("test workspace");
+        let spy = SendSpy::new();
+        send_once(
+            workspace_config(workspace.path()),
+            project_tool_registry(&Arc::new(Mutex::new(Vec::new())), &[]),
+            ("openai", "prx-unpriced-model"),
+            "reply",
+            &spy,
+            streaming,
+        )
+        .await
+        .expect("without a spend ceiling an unpriced model is admitted");
+        assert_eq!(spy.sends(), 1, "streaming={streaming}: no ceiling sends once");
+
         let workspace = tempfile::tempdir().expect("test workspace");
         let spy = SendSpy::new();
         let registry = project_tool_registry(&Arc::new(Mutex::new(Vec::new())), &[]);
         let result = send_once(
-            workspace_config(workspace.path()),
+            ceiling_config(workspace.path()),
             registry,
             ("openai", "prx-unpriced-model"),
             "reply",
@@ -404,7 +425,7 @@ async fn unpriced_model_refuses_provider_send() {
     let registry = project_tool_registry(&Arc::new(Mutex::new(Vec::new())), &[]);
     let memory: Arc<dyn Memory> = Arc::new(SqliteMemory::new(workspace.path()).expect("test memory"));
     let admitted = AdmittedTurn::with_model(
-        workspace_config(workspace.path()),
+        ceiling_config(workspace.path()),
         "reply",
         registry,
         memory,
@@ -543,19 +564,40 @@ impl Tool for TokenHeavyTool {
 }
 
 /// Answer 128 against live remaining G6 tokens, narrowed after the decision was
-/// admitted: 127 remain is refused with the specific budget error and 0 sends;
-/// 128 remain is admitted with exactly 1 send, also when an oversized tool is
-/// published but unused.
+/// admitted, under an operator-configured `decision_engine.token_ratio_limit`
+/// (58119457b: with the default-derived slice the send only warns, b84d56a68):
+/// 127 remain is refused with the specific budget error and 0 sends; 128 remain
+/// is admitted with exactly 1 send, also when an oversized tool is published
+/// but unused. With the default ratio the 127 case sends once.
 #[tokio::test]
 async fn estimate_tokens_above_turn_budget_refuses_send() {
     let _reset = crate::agent::send_admission::HookReset;
+    let ratio_config = |workspace: &std::path::Path| {
+        let mut config = workspace_config(workspace);
+        config.decision_engine.token_ratio_limit = 0.3;
+        config
+    };
     for streaming in [false, true] {
         let workspace = tempfile::tempdir().expect("test workspace");
         let spy = SendSpy::new();
-        let registry = project_tool_registry(&Arc::new(Mutex::new(Vec::new())), &[]);
         crate::agent::send_admission::TEST_TOKEN_CAP.set(127);
-        let error = send_once(
+        send_once(
             workspace_config(workspace.path()),
+            project_tool_registry(&Arc::new(Mutex::new(Vec::new())), &[]),
+            ("ollama", "prx-local-model"),
+            "reply",
+            &spy,
+            streaming,
+        )
+        .await
+        .expect("the default-derived slice only warns and sends");
+        assert_eq!(spy.sends(), 1, "streaming={streaming}: default ratio sends once");
+
+        let workspace = tempfile::tempdir().expect("test workspace");
+        let spy = SendSpy::new();
+        let registry = project_tool_registry(&Arc::new(Mutex::new(Vec::new())), &[]);
+        let error = send_once(
+            ratio_config(workspace.path()),
             registry,
             ("ollama", "prx-local-model"),
             "reply",
@@ -575,7 +617,7 @@ async fn estimate_tokens_above_turn_budget_refuses_send() {
             let workspace = tempfile::tempdir().expect("test workspace");
             let spy = SendSpy::new();
             send_once(
-                workspace_config(workspace.path()),
+                ratio_config(workspace.path()),
                 Arc::new(tools),
                 ("ollama", "prx-local-model"),
                 "reply",

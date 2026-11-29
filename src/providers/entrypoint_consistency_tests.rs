@@ -129,6 +129,8 @@ async fn chat_and_cli_keep_fallback_admission_after_primary_429() {
     config.reliability.provider_retries = 0;
     config.reliability.provider_backoff_ms = 0;
     config.reliability.fallback_providers = vec![unpriced_name.clone(), tool_less_name.clone()];
+    // An unpriced fallback is refused only under a spend ceiling (36e1c8f71).
+    config.cost.daily_limit_usd = Some(10.0);
     for (provider, native_tools) in [(&primary_name, true), (&unpriced_name, true), (&tool_less_name, false)] {
         config.providers.models.push(
             serde_json::from_value(serde_json::json!({

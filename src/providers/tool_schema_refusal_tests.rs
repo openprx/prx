@@ -147,9 +147,11 @@ async fn a_refusal_is_not_retried_against_the_same_provider() {
         .await
         .expect_err("test: the tool cannot be lowered");
     let text = format!("{error:#}");
-    assert!(text.contains("attempt 1/3"), "{text}");
+    // The bound counts the first attempt plus each failure kind's retry budget
+    // (5337d3942): 10 for `provider_retries = 2` on the last candidate.
+    assert!(text.contains("attempt 1/10"), "{text}");
     assert!(
-        !text.contains("attempt 2/3"),
+        !text.contains("attempt 2/"),
         "the refusal was retried against the same provider: {text}"
     );
     assert!(stub.bodies().is_empty(), "a refused request reached the endpoint");

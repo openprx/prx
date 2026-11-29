@@ -142,6 +142,10 @@ async fn cancelled_reservation_handoff_releases_only_the_unclaimed_attempt() -> 
         workspace_dir: workspace.path().to_path_buf(),
         ..Config::default()
     };
+    // Money held by a reservation is visible only under a spend ceiling;
+    // PRX sets none by default (6ce30e7db), so the fixture configures one.
+    config.cost.daily_limit_usd = Some(10.0);
+    config.cost.monthly_limit_usd = Some(100.0);
     config.cost.prices.insert(
         "openrouter/prx-unclaimed".into(),
         crate::config::schema::ModelPricing {
@@ -437,6 +441,10 @@ async fn run_case(case: Case) -> anyhow::Result<()> {
         let label = format!("custom:{base_url}");
         let mut config = Config::default();
         config.workspace_dir = workspace.path().to_path_buf();
+        // Money held by a reservation is visible only under a spend ceiling;
+        // PRX sets none by default (6ce30e7db), so the fixture configures one.
+        config.cost.daily_limit_usd = Some(10.0);
+        config.cost.monthly_limit_usd = Some(100.0);
         config.providers.models.push(serde_json::from_value(json!({
             "provider":label,"model":"prx-accounted","operations":["chat"],"native_tools":false
         }))?);
@@ -667,6 +675,10 @@ async fn recursive_parent_child_and_leaf_reservations_share_the_original_money()
     let workspace = tempfile::tempdir()?;
     let mut config = Config::default();
     config.workspace_dir = workspace.path().to_owned();
+    // Money held by a reservation is visible only under a spend ceiling;
+    // PRX sets none by default (6ce30e7db), so the fixture configures one.
+    config.cost.daily_limit_usd = Some(10.0);
+    config.cost.monthly_limit_usd = Some(100.0);
     config.cost.prices.insert(
         "openrouter/prx-recursive-money".to_owned(),
         crate::config::schema::ModelPricing {

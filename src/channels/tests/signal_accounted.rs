@@ -172,6 +172,11 @@ async fn exercise_work(scenario: ReportScenario, priced: bool) {
             }))
             .unwrap(),
         );
+        if !priced {
+            // G6 refuses an unpriced model only under a spend ceiling
+            // (36e1c8f71); the unpriced scenario configures one.
+            config.cost.daily_limit_usd = Some(10.0);
+        }
         if priced {
             config.cost.prices.insert(
                 format!("{PROVIDER}/{MODEL}"),

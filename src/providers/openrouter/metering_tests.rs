@@ -30,6 +30,8 @@ async fn refused_unpriced_turn_logs_once_and_never_calls_the_provider() -> anyho
     config.default_model = Some("deepseek/deepseek-v3.2".into());
     config.api_key = Some("prx-test-credential".into());
     config.auth.codex_auth_json_auto_import = false;
+    // An unpriced model is refused only under a spend ceiling (36e1c8f71).
+    config.cost.daily_limit_usd = Some(10.0);
     let mut agent = Agent::builder()
         .runtime_config(config, "openrouter")
         .provider(Box::new(provider))
