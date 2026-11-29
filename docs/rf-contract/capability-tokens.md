@@ -666,6 +666,49 @@ touched by this match.
 lives in the message's idempotency record and is kept as long as the record
 (at least 7 days, the same purge). A reply delete leaves the key replayable.
 
+## Run readback (`run_readback_v1`)
+
+Owner-authenticated (paired bearer), coded errors, no query parameter. The
+answer is read from PRX's durable records of the run only (the message key's
+record, the run's terminal record, its approval records and the session
+history); it never depends on `GET /api/jobs`, so it is the same after the job
+record is evicted and after a PRX restart.
+
+| Route | Answer |
+|---|---|
+| `GET /api/sessions/{session_id}/runs/{run_id}` | `200 {"run_id","client_message_id","agent","attempt","status","code","reply","attachments","input_attachments","deleted"}`. No such run of this owner in this session: `404 run_unknown` |
+
+Fields (every field is always present; a nullable field is `null`, never
+omitted):
+
+- `client_message_id`: the `client_message_id` of the message that started the
+  run. The route answers for the runs of rf messages (`message_idempotency_v1`),
+  so it is a string.
+- `agent`: `"main"` for Main, else the agent name.
+- `attempt`: the attempt number of the run under its key (1 for the first
+  admission; see the restart rule).
+- `status`: `running`, `awaiting_approval` (no terminal yet and an rf tool
+  approval of this run has no decision), `succeeded`, `failed` or `cancelled`.
+  A run whose process died reads `running` until PRX's next start gives it its
+  `interrupted` terminal, then `failed`.
+- `code`: `"interrupted"` when the run was ended by interruption (the same
+  closed value the replay and cancel answers carry); `null` for every other
+  outcome, including other failures, which carry no code.
+- `reply`: the final reply text of this run (never another run's, never the
+  latest message of the session) when the run stored one; `null` while the run
+  is running or awaiting approval, for a run that ended without a reply (a
+  failure, a cancel, a silent completion) and for a deleted run.
+- `attachments`, `input_attachments`: arrays of objects; `[]` until the
+  attachment feature fills them.
+- `deleted`: `true` when the run's message or its reply was deleted (message
+  delete, reply delete, history erase); the answer is still `200`, with
+  `reply` `null`, and no deleted text appears in the body.
+
+A run of another session, a session of another owner and an unknown run id
+get the same `404 run_unknown` body, so the answer does not reveal whether the
+run exists. A run whose record is gone (the purge of its agent incarnation, or
+message retention) is unknown too.
+
 ## Partition and history labels (`targeted_agents_v1`)
 
 **Invariant.** Every read made by a gateway turn on behalf of an agent (Main
@@ -727,6 +770,7 @@ before the one-time defaults reset (a config directory with no
 | `message_idempotency_v1` | The message route deduplicates by an idempotency key, with the replay response, the restart rule and 7-day key retention; cancel by run id; job cancel of an rf run's job answers a coded `404 job_unknown` once PRX no longer knows the job, while a job id PRX never issued keeps the legacy uncoded `404` (see Cancel under Message idempotency) | advertised (AC-1b2a) |
 | `message_delete_v1` | A message, one run's reply, or a batch of messages can be deleted as tombstones; a deleted key replays `409 message_deleted` (see Message delete) | advertised (AC-1b2b) |
 | `message_forget_writes_v1` | The three delete routes take `"forget_writes": true` and also forget the memories and documents the deleted runs wrote, with counts (see Message delete) | advertised (W2) |
+| `run_readback_v1` | `GET /api/sessions/{session_id}/runs/{run_id}` reads back one rf run from durable records (status, coded failure, the run's own reply, attempt, delete mark), also after its job record is gone or PRX restarted (see Run readback) | advertised (RF-R2) |
 | `sync_snapshot_v1` | `GET /api/sync/snapshot` returns a consistent paged inventory; expired page tokens get `410 snapshot_expired` | advertised (SQLite) |
 | `sync_ws_v1` | `GET /api/sync/ws` carries the durable journal kinds with hello, welcome, ack and cursor resume, the root and parent link fields, `turn.failed{prx_restart,retryable:true}` journaled at start, the config-changed startup check and every C§4 close | advertised (SQLite) |
 | `stream_frames_v1` | Turns stream `stream` frames with `delta`, `tool_status` and `typing`, a per-run index and `stream_gap` | advertised (SQLite, B2) |
