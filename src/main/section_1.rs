@@ -31,6 +31,7 @@ const fn cli_tracing_command(command: &Commands) -> cli_tracing::CliCommand {
         Commands::Init { .. } | Commands::Token { .. } => cli_tracing::CliCommand::Init,
         Commands::Go { .. } => cli_tracing::CliCommand::Go,
         Commands::Chat { message: Some(_), .. } => cli_tracing::CliCommand::ChatMessage,
+        Commands::Chat { transcript: Some(_), .. } => cli_tracing::CliCommand::ChatMessage,
         Commands::Chat { .. } => cli_tracing::CliCommand::Chat,
         Commands::Gateway { .. } => cli_tracing::CliCommand::Gateway,
         Commands::Daemon { .. } => cli_tracing::CliCommand::Daemon,
@@ -461,6 +462,7 @@ Examples:
   prx chat --message 'What is 2+2?'     # one turn: the reply on stdout, then exit
   prx chat -q 'Summarize x' --save      # one turn, saved as a resumable session
   prx chat --session abc123 -q 'More?'  # one turn in a saved session
+  prx chat --transcript last            # stored transcript of the newest session as JSON
 
 With --message (-q) chat runs exactly one turn and prints only the reply on \
 stdout. The message is literal model input; slash text is not a command. \
@@ -469,7 +471,12 @@ printed), 1 any other failure (`Error: ...` on stderr). The turn is not saved \
 as a session unless --save, --session or --continue is given; --session or \
 --continue naming no saved session is an error. In Supervised mode tool \
 approvals are asked on the terminal ([y/N/a]); without a terminal only \
-OPENPRX_APPROVAL_OVERRIDE can allow.")]
+OPENPRX_APPROVAL_OVERRIDE can allow.
+
+With --transcript chat prints the stored record of one session (its runs, \
+messages, tool calls with their full stored output, and usage) as one JSON \
+document on stdout and exits; no provider is contacted. `last` names the \
+session of the newest stored row, so a turn that was killed is found too.")]
     Chat {
         /// Controlled H2 root ceilings JSON (aggregate resources, per-root time/concurrency).
         #[arg(long = "h2-controlled-limits", requires = "h2_authority_seconds",
@@ -507,6 +514,16 @@ OPENPRX_APPROVAL_OVERRIDE can allow.")]
         /// List all saved sessions and exit
         #[arg(long)]
         list_sessions: bool,
+
+        /// Print the stored transcript of a chat session (its id, "last", or a child's spawn:<run id>) as JSON and exit
+        #[arg(long, value_name = "SESSION",
+            conflicts_with_all = ["message", "list_sessions", "session", "continue_last", "plain",
+                "h2_limits", "h2_authority_seconds"])]
+        transcript: Option<String>,
+
+        /// With --transcript: only the newest run of the session
+        #[arg(long, requires = "transcript")]
+        last_run: bool,
 
         /// Run one turn with this message, print only the reply and exit
         #[arg(short = 'q', long, conflicts_with_all = ["list_sessions", "h2_limits", "h2_authority_seconds"])]

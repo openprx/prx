@@ -104,15 +104,27 @@ pub(crate) struct ReplayLog {
     window_full: bool,
 }
 
-fn payload_of(event: &MessageEvent) -> Option<serde_json::Value> {
+pub(super) fn payload_of(event: &MessageEvent) -> Option<serde_json::Value> {
     event
         .raw_payload_json
         .as_deref()
         .and_then(|raw| serde_json::from_str(raw).ok())
 }
 
-fn text(value: &serde_json::Value, key: &str) -> Option<String> {
+pub(super) fn text(value: &serde_json::Value, key: &str) -> Option<String> {
     value.get(key).and_then(serde_json::Value::as_str).map(str::to_owned)
+}
+
+/// The task run a model segment's input row names (`task_run_id` of its
+/// payload), when it names one other than the row's own run `run_id`.
+pub(super) fn segment_task_run(event: &MessageEvent, run_id: &str) -> Option<String> {
+    event
+        .raw_payload_json
+        .as_deref()
+        .filter(|raw| raw.contains("task_run_id"))
+        .and_then(|_| payload_of(event))
+        .and_then(|payload| text(&payload, "task_run_id"))
+        .filter(|task_run| task_run != run_id)
 }
 
 /// A call id as every provider accepts it: ASCII letters, digits, `_` and `-`.
@@ -306,14 +318,7 @@ impl ReplayLog {
     /// Record `run_id` as a model segment of the task run its input row names
     /// (`task_run_id` of the payload), once, in row order.
     fn add_segment(&mut self, event: &MessageEvent, run_id: &str) {
-        let Some(task_run) = event
-            .raw_payload_json
-            .as_deref()
-            .filter(|raw| raw.contains("task_run_id"))
-            .and_then(|_| payload_of(event))
-            .and_then(|payload| text(&payload, "task_run_id"))
-            .filter(|task_run| task_run != run_id)
-        else {
+        let Some(task_run) = segment_task_run(event, run_id) else {
             return;
         };
         if self.task_of_segment.contains_key(run_id) {

@@ -141,10 +141,12 @@ use tokio_util::sync::CancellationToken;
 mod entry;
 mod one_shot;
 mod startup;
+mod transcript;
 pub use entry::{run, run_controlled};
 pub use one_shot::{ChatMessageRequest, ONE_SHOT_REFUSAL_EXIT_CODE, OneShotRefused, one_shot_exit_code, run_message};
 #[cfg(test)]
 pub(in crate::chat) use startup::resume_session;
+pub use transcript::print_transcript;
 
 /// Run the interactive chat session with rich terminal UI.
 #[allow(clippy::too_many_lines)]

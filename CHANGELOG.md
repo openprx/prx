@@ -182,6 +182,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Each attempt is recorded in `xin_step_runs`. The store validates keys,
   unknown and self dependencies and cycles in the insert transaction.
 
+- `prx chat --transcript <SESSION|last> [--last-run]` prints the stored record
+  of a chat session as one JSON document: runs with their status (`interrupted`
+  when the turn was killed), user and assistant steps, tool calls with their
+  stored arguments, tool results with the full stored output (read back from the
+  tool-output document when the row holds a preview), and per-request usage. It
+  reads only the state directory. The per-request usage row
+  (`llm.request.usage.reported`) gains `usage_source`. The Harbor benchmark
+  adapter builds its ATIF trajectory from it and takes a killed trial's token
+  counts from it. See [docs/chat-transcript-export.md](docs/chat-transcript-export.md).
+
 ### Security
 
 - BREAKING (operators behind a mandatory proxy): the `web_fetch` and

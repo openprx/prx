@@ -786,11 +786,13 @@ messages finally prepared):
 
 | Field | Kind |
 | --- | --- |
+| `iteration` | the provider round of the turn, as in the tool rows' `round` |
 | `provider`, `model` | the requested ones (URL userinfo redacted) |
 | `request_ordinal`, `anchor_request` | ordinals |
 | `reported_input_tokens` | provider, of this request |
 | `ratio` | provider over local, of this request, kept or refused |
 | `completion_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` | provider |
+| `usage_source` | `reported` (the provider's counts) or `estimated` (local counts for a provider that reports none) |
 | `local_estimate_tokens` | local, history plus tools |
 | `anchored_estimate_tokens` | calibrated; `null` without an anchor |
 | `local_error_tokens`, `anchored_error_tokens` | estimate minus reported |

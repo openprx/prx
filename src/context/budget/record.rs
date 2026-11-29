@@ -204,6 +204,8 @@ fn reported_json(
         "reported_input_tokens": reported.reported_input_tokens,
         "ratio": ratio_json(reported.ratio_milli),
         "completion_tokens": usage.completion_tokens,
+        // Whether the counts came from the provider or from the local estimate.
+        "usage_source": usage.source,
         "cache_read_input_tokens": usage.cache_read_input_tokens,
         "cache_creation_input_tokens": usage.cache_creation_input_tokens,
         "local_estimate_tokens": reported.local_tokens,

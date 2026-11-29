@@ -10,6 +10,7 @@
 //! `conversation_turns` stays a display projection; it is only an input to
 //! [`Transcript::expand_turns`] until the loader reads the log itself.
 
+mod export;
 mod handoff;
 mod hook_rows;
 mod prefix_rows;
@@ -202,6 +203,13 @@ impl<'a> Transcript<'a> {
         let log = self.replay_log().await;
         let full = log.window_full();
         (log.expand_turns(turns), full)
+    }
+
+    /// The stored record of the session as one JSON document (`prx chat
+    /// --transcript`): every run of it, or only the newest when
+    /// `last_run_only`. See [`export`] for what it holds.
+    pub(crate) async fn export(&self, last_run_only: bool) -> anyhow::Result<serde_json::Value> {
+        export::export_session(self.memory, &self.principal, last_run_only).await
     }
 
     /// The stored `turns` as history without any tool rows.

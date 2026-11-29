@@ -111,7 +111,7 @@ async fn async_main(cli: Cli) -> Result<()> {
     // Fatal startup errors are still returned through anyhow and printed by
     // main after this guard restores stderr; routine tracing stays in chat.log.
     // `prx chat --message` keeps warn-level tracing on stderr instead.
-    let _chat_tracing_guard = if matches!(&cli.command, Commands::Chat { message: None, .. }) {
+    let _chat_tracing_guard = if matches!(&cli.command, Commands::Chat { message: None, transcript: None, .. }) {
         match chat::setup_chat_tracing_to_file() {
             Ok(guard) => Some(guard),
             Err(error) => {
@@ -264,7 +264,7 @@ async fn async_main(cli: Cli) -> Result<()> {
     // chat.log by this point, so for the one interactive entry point the
     // warning went somewhere nobody looks. The process stderr is untouched by
     // that redirect and the TUI has not taken the screen yet.
-    if matches!(&cli.command, Commands::Chat { message: None, .. }) {
+    if matches!(&cli.command, Commands::Chat { message: None, transcript: None, .. }) {
         chat::print_embedding_upgrade_notice_to_stderr(&config);
     }
 

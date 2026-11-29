@@ -82,12 +82,19 @@ pub struct ChatRunner {
     pub message: Option<String>,
     /// `--save`: keep the one-shot turn as a resumable session.
     pub save: bool,
+    /// `--transcript`: print the stored transcript of this session and exit.
+    pub transcript: Option<String>,
+    /// `--last-run`: only the newest run of the `--transcript` session.
+    pub last_run: bool,
 }
 
 #[async_trait::async_trait]
 impl ModeRunner for ChatRunner {
     async fn run(self: Box<Self>, shutdown: CancellationToken) -> Result<()> {
         let me = *self;
+        if let Some(session) = me.transcript {
+            return chat::print_transcript(me.config, &session, me.last_run).await;
+        }
         if let Some(message) = me.message {
             return chat::run_message(
                 me.config,
@@ -239,8 +246,11 @@ pub const fn should_bind_signal(command: &Commands) -> bool {
 pub const fn starts_agent_runtime(command: &Commands) -> bool {
     matches!(
         command,
-        Commands::Chat { message: None, .. }
-            | Commands::Gateway { .. }
+        Commands::Chat {
+            message: None,
+            transcript: None,
+            ..
+        } | Commands::Gateway { .. }
             | Commands::Daemon { .. }
             | Commands::Channel {
                 channel_command: ChannelCommands::Start
@@ -348,6 +358,8 @@ pub async fn dispatch(command: Commands, config: Config) -> Result<()> {
             list_sessions,
             message,
             save,
+            transcript,
+            last_run,
             workdir: _,
         } => {
             // D5/D9 (A6): drive via ModeRunner with the dispatch root token. chat
@@ -368,6 +380,8 @@ pub async fn dispatch(command: Commands, config: Config) -> Result<()> {
                 list_sessions,
                 message,
                 save,
+                transcript,
+                last_run,
             })
             .run(root_shutdown.clone())
             .await
@@ -822,6 +836,8 @@ mod tests {
             list_sessions: false,
             message: None,
             save: false,
+            transcript: None,
+            last_run: false,
             workdir: None,
         }
     }
@@ -842,6 +858,8 @@ mod tests {
             list_sessions: false,
             message: None,
             save: false,
+            transcript: None,
+            last_run: false,
             workdir: None,
         }));
     }
