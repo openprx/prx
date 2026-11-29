@@ -98,7 +98,9 @@ The host sends `bridge.hello`:
 prx replies `{ok, prx_version, effective_autonomy, capabilities}`.
 `capabilities` is always present; this revision sends
 `["bridge_v1", "bridge_multi_account_v1", "bridge_reply_attachment_v1",
-"bridge_attachment_verify_v1"]`. `bridge_multi_account_v1` means one socket
+"bridge_attachment_verify_v1", "bridge_named_agent_v1"]`.
+`bridge_named_agent_v1` means every socket belongs to a named agent whose
+record (`rf_account_id`) defines the account, persona and autonomy. `bridge_multi_account_v1` means one socket
 and one instance per configured account (see Trust boundary).
 `bridge_reply_attachment_v1` means prx sends files the agent attaches as
 `reply.attachment` frames before the turn's `done` (see Sending files).

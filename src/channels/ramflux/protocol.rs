@@ -20,6 +20,7 @@ pub const BRIDGE_CAPABILITIES: &[&str] = &[
     "bridge_multi_account_v1",
     "bridge_reply_attachment_v1",
     "bridge_attachment_verify_v1",
+    "bridge_named_agent_v1",
 ];
 
 pub const METHOD_HELLO: &str = "bridge.hello";
