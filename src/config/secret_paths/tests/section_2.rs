@@ -232,7 +232,10 @@ output = 1.0
             "web_search" => d(&c.web_search),
             "storage.provider.config" => d(&c.storage.provider.config),
             "gateway" | "gateway.paired_tokens" => d(&c.gateway),
-            "mcp.servers.local" | "mcp.servers.local.env" => d(c.mcp.servers.get("local")?),
+            "mcp.servers.local" | "mcp.servers.local.env" | "mcp.servers.local.headers" => {
+                d(c.mcp.servers.get("local")?)
+            }
+            "skills" => d(&c.skills),
             "mcp.servers.remote" => d(c.mcp.servers.get("remote")?),
             "channels_config.telegram" => d(channels.telegram.as_ref()?),
             "channels_config.discord" => d(channels.discord.as_ref()?),

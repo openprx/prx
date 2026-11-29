@@ -361,8 +361,9 @@ impl Default for AgentConfig {
     }
 }
 
-/// Skills loading configuration (`[skills]` section).
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+/// Skills loading configuration (`[skills]` section). `Debug` masks the
+/// GitHub token (`redacted_debug!` in `config::schema`).
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SkillsConfig {
     /// Optional path to a local open-skills repository.
     /// If unset, defaults to `$HOME/open-skills` when enabled.

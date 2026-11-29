@@ -395,6 +395,7 @@ redacted_debug! {
     MemoryConfig => "memory",
     SmartGroupConfig => "smart_group",
     CostConfig => "cost",
+    SkillsConfig => "skills",
 }
 
 // ── Config impl ──────────────────────────────────────────────────
