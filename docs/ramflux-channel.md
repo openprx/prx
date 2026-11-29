@@ -26,8 +26,14 @@ destroying the DEK is what makes a leftover ciphertext unreadable.
 A channel instance remains bound to its first account; changing accounts
 requires a new instance. This also keeps queued work and replay in that account.
 One connection is active. A second connection is rejected. After a disconnect
-the host handshakes again. prx replays unacknowledged `reply.*` frames and
-marks turns that were still running as `failed` with code `bridge_lost`.
+the host handshakes again. A turn that had already handed its final
+`reply.text` (or its terminal `turn.status`) to the bridge is not cancelled:
+it finishes, and its frames, including its terminal `turn.status`, reach the
+host by replay. Every other running turn is cancelled and reported once as
+`failed` with code `bridge_lost`; its own terminal status is not sent, so no
+turn gets two terminal statuses. After the hello prx first sends the replayed
+frames in their original order, then the `bridge_lost` statuses. Replay is in
+memory only: a prx restart loses it.
 
 ## Handshake and authorization
 
@@ -180,8 +186,14 @@ deadline. The wait ends on the answer, on a disconnect, or when the frame's
 turn is cancelled (`turn.cancel`, `inbound.control`, a newer interrupting
 message, or the operator's wall clock): a cancelled turn's frames are still
 written, and it does not wait for their answers. Every unacknowledged
-`reply.*` frame, with no count limit, is sent again in order after the next
-`bridge.hello`.
+replayable frame, with no count limit, is sent again in order after the next
+`bridge.hello`: every `reply.*` except `reply.typing`, and a terminal
+`turn.status` (`done` or `failed`). A replayable frame produced while no host
+is connected is queued for that replay. `reply.typing`, other `turn.status`
+states and `tool.event` are not replayed. Any answer acknowledges a frame. A
+`reply.task_update` that projects a host `inbound.task_event` is sent from its
+own task, so a host that does not answer it does not hold up later inbound
+frames.
 
 Text the host sends is data. Media markers such as `[IMAGE:/path]` or
 `[IMAGE:https://...]` in the `text`, `sender.display_name` or `chat.title` of
@@ -189,7 +201,12 @@ an `inbound.message` (and in the values of a surface action) are made inert
 when the message is admitted, before it is stored: a zero-width space follows
 their `[`, so prx never reads a file or fetches a URL for them, and the model
 sees the text as written. Images the host delivers as attachments reach the
-model as before.
+model as before. The same applies to fetched attachments: the text of a text
+attachment, the attachment name, its media type in a stub, and the object id
+of a `[attachment <id> was not fetched]` line are made inert; an image
+attachment becomes a live `[IMAGE:data:…]` part only when its media type is a
+plain type (letters, digits, `/`, `.`, `+`, `-`), otherwise it is described as
+a stub.
 
 ## Ordering
 
