@@ -245,12 +245,14 @@ async fn root_pwd(worker: bool, override_root: bool) {
             .filter(|path| path.is_dir())
             .take(MAX_WORKER_DIRECTORIES)
             .collect();
-        assert_eq!(directories.len(), 1, "test: exactly one real worker workspace");
-        let expected = directories.first().expect("test: worker workspace");
+        assert_eq!(directories.len(), 1, "test: exactly one real worker state directory");
+        // a9fbb699a: the worker directory is only the child's state directory;
+        // with no workdir set, its tools are rooted at the parent workspace.
         assert_eq!(
             std::path::Path::new(actual.trim()),
-            expected,
-            "test: unset workdir retains the exact worker workspace"
+            workspace.as_path(),
+            "test: unset workdir roots the worker's shell at the parent workspace, not its state directory {:?}",
+            directories.first()
         );
     } else {
         assert_eq!(

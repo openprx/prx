@@ -407,14 +407,16 @@ async fn root_pwd(override_root: bool) -> anyhow::Result<()> {
     let expected = if override_root {
         workdir
     } else {
+        // a9fbb699a: the worker directory is only the child's state directory;
+        // with no workdir set, its tools are rooted at the parent workspace.
         let directories: Vec<_> = std::fs::read_dir(&workers)?.take(2).collect::<Result<Vec<_>, _>>()?;
-        anyhow::ensure!(directories.len() == 1, "test: exactly one worker workspace");
-        directories.first().context("test: worker workspace")?.path()
+        anyhow::ensure!(directories.len() == 1, "test: exactly one worker state directory");
+        workspace
     };
     assert_eq!(
         std::path::Path::new(actual),
         expected,
-        "test: root must come only from signed carry or default worker workspace"
+        "test: root must come only from signed carry or the parent workspace"
     );
     Ok(())
 }
