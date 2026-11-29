@@ -8,7 +8,7 @@ use super::*;
 fn default_model_for_provider_uses_latest_defaults() {
     assert_eq!(default_model_for_provider("openrouter"), "anthropic/claude-sonnet-5");
     assert_eq!(default_model_for_provider("openai"), "gpt-5.6-sol");
-    assert_eq!(default_model_for_provider("openai-codex"), "gpt-5.2-codex");
+    assert_eq!(default_model_for_provider("openai-codex"), "gpt-6.2-sol");
     assert_eq!(default_model_for_provider("anthropic"), "claude-sonnet-5");
     assert_eq!(default_model_for_provider("qwen"), "qwen3.7-plus");
     assert_eq!(default_model_for_provider("qwen-intl"), "qwen3.7-plus");
@@ -85,8 +85,9 @@ fn catalog_models_for_openai_codex_include_codex_family() {
         .map(|(id, _)| id)
         .collect();
 
-    assert!(ids.contains(&"gpt-5-codex".to_string()));
-    assert!(ids.contains(&"gpt-5.2-codex".to_string()));
+    assert!(ids.contains(&"gpt-6.2-sol".to_string()));
+    assert!(ids.contains(&"gpt-6.2-astra".to_string()));
+    assert!(!ids.contains(&"gpt-5.2-codex".to_string()));
 }
 
 #[test]

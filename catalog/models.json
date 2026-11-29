@@ -1,8 +1,8 @@
 {
   "$schema": "./models.schema.json",
   "schema_version": "1.0",
-  "revision": "2026-10-31.3",
-  "published_at": "2026-11-01T00:00:00Z",
+  "revision": "2026-11-29.1",
+  "published_at": "2026-11-29T00:00:00Z",
   "providers": {
     "anthropic": {
       "default_model": "anthropic/claude-sonnet-5",
@@ -89,7 +89,7 @@
       "display_name": "OpenAI"
     },
     "openai-codex": {
-      "default_model": "openai-codex/gpt-5.2-codex",
+      "default_model": "openai-codex/gpt-6.2-sol",
       "display_name": "OpenAI Codex"
     },
     "openrouter": {
@@ -4490,7 +4490,10 @@
       "aliases": [],
       "billing": "subscription",
       "lifecycle": {
-        "status": "active"
+        "status": "retired",
+        "deprecated_at": "2026-04-22T00:00:00Z",
+        "retire_at": "2026-07-23T00:00:00Z",
+        "replacement": "openai-codex/gpt-6.2-sol"
       },
       "operations": [
         "chat"
@@ -4545,7 +4548,10 @@
       "aliases": [],
       "billing": "subscription",
       "lifecycle": {
-        "status": "active"
+        "status": "retired",
+        "deprecated_at": "2026-04-22T00:00:00Z",
+        "retire_at": "2026-07-23T00:00:00Z",
+        "replacement": "openai-codex/gpt-6.2-sol"
       },
       "operations": [
         "chat"
@@ -4604,7 +4610,7 @@
         "status": "retired",
         "deprecated_at": "2026-10-16T00:00:00Z",
         "retire_at": "2026-10-16T00:00:00Z",
-        "replacement": "openai-codex/gpt-5.2-codex"
+        "replacement": "openai-codex/gpt-6.2-sol"
       },
       "operations": [
         "chat"
@@ -6984,6 +6990,222 @@
       }
     },
     {
+      "id": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+      "provider": "openrouter",
+      "api_model": "nvidia/nemotron-3-ultra-550b-a55b:free",
+      "display_name": "NVIDIA Nemotron 3 Ultra (free)",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": false,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1000000,
+        "max_output_tokens": 65536
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0,
+        "output": 0,
+        "cache_write": 0,
+        "cache_read": 0
+      }
+    },
+    {
+      "id": "openrouter/recursive/flint-v1.0:free",
+      "provider": "openrouter",
+      "api_model": "recursive/flint-v1.0:free",
+      "display_name": "Recursive Flint (free)",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": false,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 262144,
+        "max_output_tokens": 235929
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0,
+        "output": 0,
+        "cache_write": 0,
+        "cache_read": 0
+      }
+    },
+    {
+      "id": "openrouter/liquid/lfm-3-1.7b:free",
+      "provider": "openrouter",
+      "api_model": "liquid/lfm-3-1.7b:free",
+      "display_name": "LiquidAI LFM3 1.7B (free)",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": false,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 262144,
+        "max_output_tokens": 8192
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0,
+        "output": 0,
+        "cache_write": 0,
+        "cache_read": 0
+      }
+    },
+    {
+      "id": "openrouter/nvidia/nemotron-3.5-lightning:free",
+      "provider": "openrouter",
+      "api_model": "nvidia/nemotron-3.5-lightning:free",
+      "display_name": "NVIDIA Nemotron 3.5 Lightning (free)",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": false,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1000000,
+        "max_output_tokens": 65536
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0,
+        "output": 0,
+        "cache_write": 0,
+        "cache_read": 0
+      }
+    },
+    {
+      "id": "openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "provider": "openrouter",
+      "api_model": "nvidia/nemotron-3.5-super-vl:free",
+      "display_name": "NVIDIA Nemotron 3.5 Super VL (free)",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1000000,
+        "max_output_tokens": 131072
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0,
+        "output": 0,
+        "cache_write": 0,
+        "cache_read": 0
+      }
+    },
+    {
+      "id": "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+      "provider": "openrouter",
+      "api_model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+      "display_name": "NVIDIA Nemotron 3 Nano Omni (free)",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 256000,
+        "max_output_tokens": 65536
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0,
+        "output": 0,
+        "cache_write": 0,
+        "cache_read": 0
+      }
+    },
+    {
       "id": "perplexity/sonar",
       "provider": "perplexity",
       "api_model": "sonar",
@@ -8775,7 +8997,7 @@
       "lifecycle": {
         "status": "deprecated",
         "deprecated_at": "2026-10-19T00:00:00Z",
-        "replacement": "openai-codex/gpt-5.2-codex"
+        "replacement": "openai-codex/gpt-6.2-sol"
       },
       "operations": [
         "chat"
@@ -8829,7 +9051,7 @@
       "lifecycle": {
         "status": "deprecated",
         "deprecated_at": "2026-10-19T00:00:00Z",
-        "replacement": "openai-codex/gpt-5.2-codex"
+        "replacement": "openai-codex/gpt-6.2-sol"
       },
       "operations": [
         "chat"
@@ -8881,9 +9103,10 @@
       "aliases": [],
       "billing": "subscription",
       "lifecycle": {
-        "status": "deprecated",
-        "deprecated_at": "2026-10-19T00:00:00Z",
-        "replacement": "openai-codex/gpt-5.2-codex"
+        "status": "retired",
+        "deprecated_at": "2026-04-22T00:00:00Z",
+        "retire_at": "2026-07-23T00:00:00Z",
+        "replacement": "openai-codex/gpt-6.2-sol"
       },
       "operations": [
         "chat"
@@ -8921,6 +9144,282 @@
         },
         "high": {
           "reasoning_effort": "high"
+        }
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "openai-codex/gpt-6.2-astra",
+      "provider": "openai-codex",
+      "api_model": "gpt-6.2-astra",
+      "display_name": "GPT-6.2 Astra",
+      "aliases": [],
+      "billing": "subscription",
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 272000
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "openai-codex/gpt-6.2-sol",
+      "provider": "openai-codex",
+      "api_model": "gpt-6.2-sol",
+      "display_name": "GPT-6.2 Sol",
+      "aliases": [],
+      "billing": "subscription",
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 500000
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "openai-codex/gpt-6-astra",
+      "provider": "openai-codex",
+      "api_model": "gpt-6-astra",
+      "display_name": "GPT-6 Astra",
+      "aliases": [],
+      "billing": "subscription",
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {},
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "openai-codex/gpt-6.1-sol",
+      "provider": "openai-codex",
+      "api_model": "gpt-6.1-sol",
+      "display_name": "GPT-6.1 Sol",
+      "aliases": [],
+      "billing": "subscription",
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 500000
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "openai-codex/gpt-6.1-terra",
+      "provider": "openai-codex",
+      "api_model": "gpt-6.1-terra",
+      "display_name": "GPT-6.1 Terra",
+      "aliases": [],
+      "billing": "subscription",
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {},
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "openai-codex/gpt-6-luna",
+      "provider": "openai-codex",
+      "api_model": "gpt-6-luna",
+      "display_name": "GPT-6 Luna",
+      "aliases": [],
+      "billing": "subscription",
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {},
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
         }
       },
       "default_level": "medium"

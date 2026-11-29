@@ -179,6 +179,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Refresh the embedded release catalog to revision `2026-11-29.1`: the Codex
+  default is `gpt-6.2-sol`, retired Codex rows point at it, and six
+  OpenRouter `:free` rows are added.
 - BREAKING (operators): the general proxy scope value (`proxy.scope`) is now
   `"prx"`; the previous value is no longer accepted and a configuration that
   still has it fails to load.

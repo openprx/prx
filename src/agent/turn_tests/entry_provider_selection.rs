@@ -504,7 +504,7 @@ fn openai_codex_ignores_root_key_url_and_rotation_material() {
     let temp = tempfile::tempdir().expect("test workspace");
     let mut config = isolated_config(&temp);
     config.default_provider = Some("openai-codex".to_string());
-    config.default_model = Some("gpt-5.2-codex".to_string());
+    config.default_model = Some("gpt-6.2-sol".to_string());
     config.api_key = Some("PRX-IGNORED-CODEX-ROOT".to_string());
     config.api_url = Some("https://ignored.example.invalid/v1".to_string());
     config.reliability.api_keys = vec!["PRX-IGNORED-CODEX-ROTATION".to_string()];

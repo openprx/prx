@@ -1598,7 +1598,7 @@ mod tests {
         for (provider, model) in [
             ("kimi-code", "kimi-for-coding"),
             ("kimi-code", "k3.1-pro"),
-            ("openai-codex", "gpt-5.2-codex"),
+            ("openai-codex", "gpt-6.2-sol"),
             ("copilot", "gpt-5.4"),
         ] {
             assert_eq!(
