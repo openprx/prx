@@ -862,6 +862,19 @@ impl Inner {
         }
     }
 
+    /// Cancel every bound turn and drop the waiting input, as
+    /// [`Self::cancel_all`] does, but keep the turn slots: a stopped turn
+    /// still finds its own token (an attachment fetch in progress then ends
+    /// at once and keeps no copy) and unbinds as usual.
+    fn cancel_keeping_slots(&self) {
+        for slot in self.turns.lock().values().flatten() {
+            slot.token.cancel();
+        }
+        self.queue.drain_all();
+        self.rpc.turn_ids.release_unbound(None);
+        self.slot_messages.lock().clear();
+    }
+
     /// Wait until every stopped turn's terminal status left this instance.
     async fn wait_stopped_turns(&self) {
         loop {
@@ -907,7 +920,7 @@ impl RamfluxChannel {
     pub(crate) async fn stop(&self, reason: StopReason) {
         if reason == StopReason::AgentUpdated {
             self.inner.mark_stopped_turns();
-            self.inner.cancel_all();
+            self.inner.cancel_keeping_slots();
             self.inner.wait_stopped_turns().await;
             self.inner.store_lost_status().await;
         }
