@@ -2,6 +2,42 @@
 //!
 //! This module contains reusable helper functions used across the codebase.
 
+/// Throttled "still waiting" notice for a lock acquired without a deadline.
+///
+/// `tick` logs one warning once the wait passed five seconds and then at most
+/// once every thirty seconds. It carries only the static lock name and the
+/// seconds waited, never a path or a payload.
+pub(crate) struct LockWaitNotice {
+    name: &'static str,
+    start: std::time::Instant,
+    next_notice: std::time::Duration,
+}
+
+impl LockWaitNotice {
+    const FIRST: std::time::Duration = std::time::Duration::from_secs(5);
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+    pub(crate) fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            start: std::time::Instant::now(),
+            next_notice: Self::FIRST,
+        }
+    }
+
+    pub(crate) fn tick(&mut self) {
+        let waited = self.start.elapsed();
+        if waited >= self.next_notice {
+            tracing::warn!(
+                lock = self.name,
+                waited_secs = waited.as_secs(),
+                "still waiting for a lock"
+            );
+            self.next_notice = waited.saturating_add(Self::EVERY);
+        }
+    }
+}
+
 /// Create missing parents normally and only the leaf with owner-only permissions.
 /// Existing entries are left untouched; callers validate opened handles.
 pub(crate) fn create_private_dir_all(path: &std::path::Path) -> std::io::Result<()> {

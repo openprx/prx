@@ -237,8 +237,27 @@ pub struct FileLockGuard {
     _file: std::fs::File,
 }
 
-/// Acquire an exclusive lock-file beside `path` with bounded wait.
+/// How long [`acquire_file_lock`] waits before it gives up.
+const FILE_LOCK_BOUND: Duration = Duration::from_secs(5);
+
+/// Acquire an exclusive lock-file beside `path`, waiting at most five seconds.
+///
+/// For start-up recovery and background passes, where a lock held by a live
+/// process must not stall the caller for good. A caller reached from a tool
+/// call, the gateway or a running session uses [`acquire_file_lock_waiting`].
 pub async fn acquire_file_lock(path: &Path) -> Result<FileLockGuard> {
+    acquire_lock(path, None).await
+}
+
+/// Acquire an exclusive lock-file beside `path`, waiting until it is free.
+///
+/// There is no deadline. After five seconds a warning naming `lock` is logged,
+/// then at most one every thirty seconds. Dropping the future ends the wait.
+pub async fn acquire_file_lock_waiting(path: &Path, lock: &'static str) -> Result<FileLockGuard> {
+    acquire_lock(path, Some(lock)).await
+}
+
+async fn acquire_lock(path: &Path, unbounded: Option<&'static str>) -> Result<FileLockGuard> {
     let parent = path.parent().context("lock target has no parent directory")?;
     fs::create_dir_all(parent).await?;
     let lock_path = path.with_extension(format!(
@@ -254,12 +273,17 @@ pub async fn acquire_file_lock(path: &Path) -> Result<FileLockGuard> {
         .with_context(|| format!("failed to open file lock: {}", lock_path.display()))?;
 
     let start = Instant::now();
+    let mut notice = unbounded.map(crate::util::LockWaitNotice::new);
     loop {
         match lock_file.try_lock() {
             Ok(()) => return Ok(FileLockGuard { _file: lock_file }),
             Err(std::fs::TryLockError::WouldBlock) => {
-                if start.elapsed() > Duration::from_secs(5) {
-                    bail!("timed out waiting for file lock: {}", path.display());
+                match notice.as_mut() {
+                    Some(notice) => notice.tick(),
+                    None if start.elapsed() > FILE_LOCK_BOUND => {
+                        bail!("timed out waiting for file lock: {}", path.display());
+                    }
+                    None => {}
                 }
                 sleep(Duration::from_millis(20)).await;
             }

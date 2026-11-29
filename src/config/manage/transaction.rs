@@ -489,9 +489,10 @@ impl ConfigTransactions {
         let config_path = self.shared.desired().config.config_path.clone();
         let lock = transaction_lock(&config_path);
         let _serialized = lock.lock().await;
-        let _writer = crate::self_system::evolution::safety_utils::acquire_file_lock(&config_path)
-            .await
-            .map_err(ConfigTransactionError::Failed)?;
+        let _writer =
+            crate::self_system::evolution::safety_utils::acquire_file_lock_waiting(&config_path, "config_writer")
+                .await
+                .map_err(ConfigTransactionError::Failed)?;
         let history = ConfigHistory::for_config(&config_path).map_err(ConfigTransactionError::Failed)?;
         blocking(move || history.purge().map_err(ConfigTransactionError::Failed)).await
     }
@@ -516,9 +517,10 @@ impl ConfigTransactions {
         let config_path = self.shared.desired().config.config_path.clone();
         let lock = transaction_lock(&config_path);
         let _serialized = lock.lock().await;
-        let _writer = crate::self_system::evolution::safety_utils::acquire_file_lock(&config_path)
-            .await
-            .map_err(|error| E::from(ConfigTransactionError::Failed(error)))?;
+        let _writer =
+            crate::self_system::evolution::safety_utils::acquire_file_lock_waiting(&config_path, "config_writer")
+                .await
+                .map_err(|error| E::from(ConfigTransactionError::Failed(error)))?;
         let dispatch = tracing::dispatcher::get_default(Clone::clone);
         crate::runtime::blocking::spawn_blocking(move || {
             let _logs = tracing::dispatcher::set_default(&dispatch);

@@ -1355,7 +1355,9 @@ async fn commit_mutation_locked(
     // Owner-only whatever the umask (see `Config::load_or_init_with_config_dir`).
     crate::util::create_private_dir_all(parent)
         .with_context(|| format!("Failed to create config directory: {}", parent.display()))?;
-    let _transaction_lock = crate::self_system::evolution::safety_utils::acquire_file_lock(&plan.config_path).await?;
+    let _transaction_lock =
+        crate::self_system::evolution::safety_utils::acquire_file_lock_waiting(&plan.config_path, "config_writer")
+            .await?;
 
     reconcile_unfinished_generation_locked(&plan.config_path, &plan.workspace_dir).await?;
     if let Some(expected) = expected_revision {
