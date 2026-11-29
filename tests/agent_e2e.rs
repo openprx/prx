@@ -28,8 +28,8 @@ mod embedded_agent;
 mod native_agent;
 #[path = "support/plain_chat.rs"]
 mod plain_chat;
-use plain_chat::without_time_tail;
 use embedded_agent::EmbeddedAgentFixture;
+use plain_chat::without_time_tail;
 #[path = "support/selected_memory.rs"]
 mod selected_memory;
 use openprx::agent::dispatcher::{NativeToolDispatcher, XmlToolDispatcher};
