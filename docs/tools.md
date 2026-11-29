@@ -553,7 +553,11 @@ row, including one written before the seal existed, reads as unconfirmed, and
 the seal guards against store writers that cannot read the transport secret,
 not against processes of the same OS user. The owner-loss marker uses its own
 key, `worker:<run>:owner-loss`, and is written only when no result row exists,
-so a late worker result still lands. Ordinary stdout signatures cannot authorize a
+so a late worker result still lands. The marker owes exactly one `task.failed`
+task event, stored under the fixed event id `worker:<run>:owner-loss:task.failed`
+and stating the marker's reason; it is written right after the marker, and
+restart recovery writes it when the owner exited between the two writes.
+Ordinary stdout signatures cannot authorize a
 cleanup journal. Daemon restart discovery and unconfirmed-state repair remain
 part of the unfinished migration.
 The external observer retains the logical recovery context and an in-memory

@@ -75,6 +75,14 @@ impl OwnerLossReason {
             Self::OwnerGone => "owner_gone",
         }
     }
+
+    /// The reason whose [`Self::code`] is `code`, read back from a stored
+    /// owner-loss marker; `None` for any other text.
+    pub(crate) fn from_code(code: &str) -> Option<Self> {
+        [Self::OwnerExited, Self::OwnerGone]
+            .into_iter()
+            .find(|reason| reason.code() == code)
+    }
 }
 
 /// Process-mode runs owned by this process, so an exiting owner can stop

@@ -557,17 +557,50 @@ impl MemoryFabric {
         event_type: impl Into<String>,
         payload_json: Option<String>,
     ) -> anyhow::Result<MemoryEvent> {
+        self.append_task_event(scope, task_id.into(), event_type.into(), payload_json, None)
+            .await
+    }
+
+    /// [`Self::record_task_event`] under the caller's stable `event_id`: the
+    /// store keeps the first row with that id, so a writer that may run again
+    /// (an owner-loss terminal finished at restart) records the event once.
+    pub async fn record_task_event_once(
+        &self,
+        scope: MessageEventScope,
+        task_id: impl Into<String>,
+        event_type: impl Into<String>,
+        payload_json: Option<String>,
+        event_id: impl Into<String>,
+    ) -> anyhow::Result<MemoryEvent> {
+        self.append_task_event(
+            scope,
+            task_id.into(),
+            event_type.into(),
+            payload_json,
+            Some(event_id.into()),
+        )
+        .await
+    }
+
+    async fn append_task_event(
+        &self,
+        scope: MessageEventScope,
+        task_id: String,
+        event_type: String,
+        payload_json: Option<String>,
+        event_id: Option<String>,
+    ) -> anyhow::Result<MemoryEvent> {
         self.memory
             .append_memory_event(MemoryEventInput {
                 agent_partition: scope.agent_partition.clone(),
-                event_id: None,
+                event_id,
                 workspace_id: self.workspace_id.clone(),
                 // C03: task lifecycle events inherit the writing scope's owner so
                 // an owner-isolated reader can be told them apart.
                 owner_id: scope.owner_id.clone(),
-                event_type: event_type.into(),
+                event_type,
                 subject_table: "tasks".to_string(),
-                subject_id: task_id.into(),
+                subject_id: task_id,
                 session_key: scope.session_key,
                 // FIX-P1-16 (#60): thread task lineage through dedicated columns so
                 // child runs are queryable by parent_run_id without parsing payload_json.

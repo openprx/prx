@@ -58,6 +58,9 @@ pub(super) async fn run_restart_recovery(
     // An unconfirmed reconciliation is reported once per launch per process,
     // not again on every sweep; the set is bounded and never cleared.
     let mut warned = std::collections::HashSet::new();
+    // Launches whose owner-loss task event was completed in this process; the
+    // write is idempotent, so a full set only repeats it.
+    let mut owner_loss_checked = std::collections::HashSet::new();
     let mut cursor = 0;
     loop {
         let delay = match recover_restart_page(&fabric, &workspace, cursor, 128).await {
@@ -66,6 +69,12 @@ pub(super) async fn run_restart_recovery(
                 for outcome in page.outcomes {
                     match outcome.result {
                         Ok(Some(recovered)) => {
+                            if recovered.is_unconfirmed() && !owner_loss_checked.contains(&outcome.launch_event_id) {
+                                if owner_loss_checked.len() < MAX_WARNED_LAUNCHES {
+                                    owner_loss_checked.insert(outcome.launch_event_id);
+                                }
+                                recovered.complete_owner_loss(&fabric).await;
+                            }
                             if recovered.restore(&runs).await.is_err() {
                                 match admit_unconfirmed_warning(
                                     &mut warned,
@@ -125,6 +134,31 @@ pub(super) enum RecoveredProcessOutcome {
 }
 
 impl RecoveredProcessRun {
+    /// Recovery found neither a signed journal nor a sealed result row.
+    fn is_unconfirmed(&self) -> bool {
+        matches!(
+            self.outcome,
+            RecoveredProcessOutcome::OrdinaryUnconfirmed(_) | RecoveredProcessOutcome::OperatorUnconfirmed(_)
+        )
+    }
+
+    /// An unconfirmed run whose owner exited between its owner-loss marker and
+    /// that marker's `task.failed` row gets the row here, under the same scope
+    /// the start-up folder sweep uses.
+    async fn complete_owner_loss(&self, fabric: &MemoryFabric) {
+        let Some(run) = self.source.run_id.as_deref() else {
+            return;
+        };
+        let mut scope = retained::terminal_scope(&self.source);
+        scope.agent_partition.clone_from(&self.agent_partition);
+        if let Err(error) = super::complete_owner_loss_task_event(fabric, scope, run).await {
+            tracing::warn!(
+                error = %crate::agent::diagnostics::error_class(&error),
+                "owner-loss task event remains unrecorded"
+            );
+        }
+    }
+
     /// Only rows created by this recovery path may later be upgraded. Live
     /// monitor rows keep their sole owner, including on unconfirmed outcomes.
     pub(super) async fn restore(

@@ -2,6 +2,7 @@ use super::delegation;
 use super::{SpawnLineage, SpawnScope, SubAgentStatus};
 use crate::memory::{MemoryFabric, MessageEventScope};
 use crate::runtime::envelope::RuntimeEnvelope;
+use anyhow::Context as _;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -146,6 +147,12 @@ pub(super) async fn record_spawn_request_event(
 ///
 /// A run whose rf attempt family was deleted writes neither row: the deleted
 /// turn owes no outcome, and returns `Ok(false)`.
+///
+/// The marker owes exactly one `task.failed` row, stored under a fixed event id
+/// ([`owner_loss_task_event_id`]) and stating the stored marker's reason. It is
+/// written right after the marker by whichever call finds the marker, and by
+/// restart recovery ([`complete_owner_loss_task_event`]) when the process ended
+/// between the two writes.
 pub(super) async fn record_owner_loss_terminal(
     fabric: &MemoryFabric,
     scope: MessageEventScope,
@@ -157,32 +164,24 @@ pub(super) async fn record_owner_loss_terminal(
         tracing::debug!(run_id = %run_id, "owner-loss terminal skipped: run family deleted");
         return Ok(false);
     }
-    if let Some(owner) = scope.owner_id.as_deref() {
-        let result_key = crate::session_worker::protocol::worker_result_key(run_id);
-        if fabric
-            .memory()
-            .find_owned_message_event_by_idempotency_key(fabric.workspace_id(), owner, &result_key)
-            .await?
-            .is_some()
-        {
-            return Ok(false);
-        }
+    if result_row_exists(fabric, &scope, run_id).await? {
+        return Ok(false);
     }
     let key = crate::session_worker::protocol::worker_owner_loss_key(run_id);
     let code = reason.code();
     let task_scope = scope.clone();
-    let payload = json!({
+    let payload_value = json!({
         "success": false,
         "error": code,
         "reason": code,
         "unconfirmed": true,
-    })
-    .to_string();
+    });
+    let payload = payload_value.to_string();
     let event = fabric
         .record_worker_result_idempotent(
             scope,
             format!("Sub-agent process ended without a result: {code}; cleanup and provider usage remain unconfirmed"),
-            Some(payload.clone()),
+            Some(payload),
             key.clone(),
         )
         .await?;
@@ -192,32 +191,122 @@ pub(super) async fn record_owner_loss_terminal(
             || (event.idempotency_key.as_deref() == Some(key.as_str()) && event.run_id.as_deref() == Some(run_id)),
         "process worker owner-loss row differs from its run"
     );
-    let created = event.id > 0 && event.raw_payload_json.as_deref() == Some(payload.as_str());
-    if created {
+    // Compared as JSON values, not bytes: key order and spacing do not matter.
+    let created = event.id > 0
+        && event
+            .raw_payload_json
+            .as_deref()
+            .and_then(|stored| serde_json::from_str::<serde_json::Value>(stored).ok())
+            .is_some_and(|stored| stored == payload_value);
+    if event.id > 0 {
         // Nobody requested this stop and no writer is left: the child ended
-        // failed, and clients read that from the task event. Only the writer
-        // of the marker records it, and only when no result row existed, so a
-        // result the worker wrote first (and the turn terminal it came with)
-        // stays the outcome.
-        let message = format!(
-            "Sub-agent process ended without a result: its owner went away ({code}); cleanup and provider usage remain unconfirmed"
-        );
-        let task_payload = json!({
-            "success": false,
-            "error": message,
-            "result_preview": message,
-            "owner_id": task_scope.owner_id,
-            "reason": code,
-        })
-        .to_string();
-        if let Err(error) = fabric
-            .record_task_event(task_scope, run_id.to_owned(), "task.failed", Some(task_payload))
-            .await
-        {
+        // failed, and clients read that from the task event. Only when no
+        // result row existed, so a result the worker wrote first (and the turn
+        // terminal it came with) stays the outcome. A marker an earlier call
+        // wrote keeps its own reason.
+        let stored = stored_owner_loss_reason(&event).unwrap_or(reason);
+        if let Err(error) = record_owner_loss_task_event(fabric, task_scope, run_id, stored).await {
             tracing::warn!("failed to record owner-loss task.failed event: {error}");
         }
     }
     Ok(created)
+}
+
+/// Restart recovery of a run that ended unconfirmed: when its owner-loss
+/// marker exists and no result row does, record the marker's `task.failed`
+/// row, once (the owner may have exited between the marker and that row).
+/// Returns whether a marker was found.
+pub(super) async fn complete_owner_loss_task_event(
+    fabric: &MemoryFabric,
+    scope: MessageEventScope,
+    run_id: &str,
+) -> anyhow::Result<bool> {
+    let Some(owner) = scope.owner_id.as_deref() else {
+        return Ok(false);
+    };
+    if result_row_exists(fabric, &scope, run_id).await? {
+        return Ok(false);
+    }
+    let key = crate::session_worker::protocol::worker_owner_loss_key(run_id);
+    let Some(marker) = fabric
+        .memory()
+        .find_owned_message_event_by_idempotency_key(fabric.workspace_id(), owner, &key)
+        .await?
+    else {
+        return Ok(false);
+    };
+    anyhow::ensure!(
+        marker.id > 0
+            && marker.workspace_id == fabric.workspace_id()
+            && marker.owner_id.as_deref() == Some(owner)
+            && marker.run_id.as_deref() == Some(run_id)
+            && marker.role == "event"
+            && marker.event_type == "worker.result.created"
+            && marker.idempotency_key.as_deref() == Some(key.as_str()),
+        "process worker owner-loss row differs from its run"
+    );
+    let reason = stored_owner_loss_reason(&marker).context("owner-loss marker reason unknown")?;
+    record_owner_loss_task_event(fabric, scope, run_id, reason).await?;
+    Ok(true)
+}
+
+/// Fixed event id of the `task.failed` row an owner-loss marker owes.
+fn owner_loss_task_event_id(run_id: &str) -> String {
+    format!(
+        "{}:task.failed",
+        crate::session_worker::protocol::worker_owner_loss_key(run_id)
+    )
+}
+
+/// The reason a stored owner-loss marker states, if it is one of the closed set.
+fn stored_owner_loss_reason(marker: &crate::memory::MessageEvent) -> Option<super::OwnerLossReason> {
+    let payload: serde_json::Value = serde_json::from_str(marker.raw_payload_json.as_deref()?).ok()?;
+    super::OwnerLossReason::from_code(payload.get("reason")?.as_str()?)
+}
+
+/// Whether the run's own result row exists; it then stays the outcome.
+async fn result_row_exists(fabric: &MemoryFabric, scope: &MessageEventScope, run_id: &str) -> anyhow::Result<bool> {
+    let Some(owner) = scope.owner_id.as_deref() else {
+        return Ok(false);
+    };
+    let result_key = crate::session_worker::protocol::worker_result_key(run_id);
+    Ok(fabric
+        .memory()
+        .find_owned_message_event_by_idempotency_key(fabric.workspace_id(), owner, &result_key)
+        .await?
+        .is_some())
+}
+
+/// The `task.failed` row of an owner-loss marker, under its fixed event id, so
+/// a repeated call keeps the first row.
+async fn record_owner_loss_task_event(
+    fabric: &MemoryFabric,
+    scope: MessageEventScope,
+    run_id: &str,
+    reason: super::OwnerLossReason,
+) -> anyhow::Result<()> {
+    let code = reason.code();
+    let message = format!(
+        "Sub-agent process ended without a result: its owner went away ({code}); cleanup and provider usage remain unconfirmed"
+    );
+    let task_payload = json!({
+        "success": false,
+        "error": message,
+        "result_preview": message,
+        "owner_id": scope.owner_id,
+        "reason": code,
+    })
+    .to_string();
+    fabric
+        .record_task_event_once(
+            scope,
+            run_id.to_owned(),
+            "task.failed",
+            Some(task_payload),
+            owner_loss_task_event_id(run_id),
+        )
+        .await?;
+    Ok(())
 }
 
 /// The family check of `MailboxAnnouncement::family_deleted`: an open or
