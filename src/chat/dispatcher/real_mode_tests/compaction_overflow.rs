@@ -297,10 +297,9 @@ async fn redux_driver_preflight_uses_provider_summary_before_first_stream_reques
         }
         async fn chat_with_system(&self, _: Option<&str>, _: &str, _: &str, _: f64) -> anyhow::Result<String> {
             self.summary_calls.fetch_add(1, AtomicOrdering::SeqCst);
-            Ok(
-                    "PROVIDER_SUMMARY_MARKER\n## Decisions\n- keep decision\n## Open TODOs\n- keep todo\n## Constraints\n- keep rule"
-                        .to_string(),
-                )
+            Ok(crate::chat::tests::switch_fixture::handoff_summary(
+                "PROVIDER_SUMMARY_MARKER",
+            ))
         }
         async fn chat(&self, _: ChatRequest<'_>, _: &str, _: f64) -> anyhow::Result<ChatResponse> {
             Ok(ChatResponse {
@@ -345,9 +344,13 @@ async fn redux_driver_preflight_uses_provider_summary_before_first_stream_reques
     let first_tokens = Arc::new(AtomicUsize::new(0));
     let summary_calls = Arc::new(AtomicUsize::new(0));
     let first_history = Arc::new(Mutex::new(None));
-    let memory: Arc<dyn Memory> = Arc::new(NoneMemory::new());
+    // The switch references the turn's stored transcript, so the fixture
+    // records it in a real store.
+    let memory_dir = TempDir::new().expect("test: memory dir");
+    let memory: Arc<dyn Memory> =
+        Arc::new(crate::memory::SqliteMemory::new(memory_dir.path()).expect("test: sqlite memory"));
     let shutdown = CancellationToken::new();
-    let (mut deps, mut action_rx, _hooks, _temp) = build_deps(memory, shutdown);
+    let (mut deps, mut action_rx, _hooks, _temp) = build_deps(Arc::clone(&memory), shutdown);
     deps.provider = Arc::new(BudgetCaptureProvider {
         first_tokens: Arc::clone(&first_tokens),
         summary_calls: Arc::clone(&summary_calls),
@@ -363,7 +366,9 @@ async fn redux_driver_preflight_uses_provider_summary_before_first_stream_reques
                 mode: crate::config::AgentCompactionMode::Switch,
                 reserve_tokens: 10,
                 keep_recent_messages: 2,
-                max_context_tokens: 160,
+                // Over the window before the switch; the handoff note (its
+                // compact rendering, with the summary) and the request fit after it.
+                max_context_tokens: 600,
                 max_context_tokens_explicit: true,
                 ..crate::config::AgentCompactionConfig::default()
             };
@@ -388,6 +393,13 @@ async fn redux_driver_preflight_uses_provider_summary_before_first_stream_reques
             )
             .await
             .expect("Q42 genuine admission prerequisite");
+            crate::chat::tests::switch_fixture::record_transcript(
+                &memory,
+                binding.envelope(),
+                &history,
+                "draft-budget-preflight",
+            )
+            .await;
             executor
                 .execute(Effect::StartTurn {
                     provider_turn_task_id: None,
@@ -420,7 +432,7 @@ async fn redux_driver_preflight_uses_provider_summary_before_first_stream_reques
                                 .replacement
                                 .iter()
                                 .any(|message| message.content.contains("PROVIDER_SUMMARY_MARKER")),
-                            "summary patch must carry provider summary marker"
+                            "the switch patch's handoff note must carry the provider summary"
                         );
                     }
                     Action::ContextWindowUpdated {
@@ -428,9 +440,9 @@ async fn redux_driver_preflight_uses_provider_summary_before_first_stream_reques
                         max_context_tokens: Some(max),
                     } => {
                         saw_context_update = true;
-                        assert_eq!(max, 160);
+                        assert_eq!(max, 600);
                         assert!(
-                            used <= 150,
+                            used <= 590,
                             "context window update must reflect compacted budget: {used}"
                         );
                     }
@@ -470,8 +482,8 @@ async fn redux_driver_preflight_uses_provider_summary_before_first_stream_reques
                 "first stream request must not contain old lossy compact marker"
             );
             assert!(
-                first_tokens.load(AtomicOrdering::SeqCst) <= 150,
-                "redux first provider call must be below literal hard limit 150 tokens"
+                first_tokens.load(AtomicOrdering::SeqCst) <= 590,
+                "redux first provider call must be below literal hard limit 590 tokens"
             );
             Ok::<_, anyhow::Error>(())
         })
@@ -741,7 +753,9 @@ async fn redux_driver_preflight_provider_history_keeps_real_user_question_last_a
         }
 
         async fn chat_with_system(&self, _: Option<&str>, _: &str, _: &str, _: f64) -> anyhow::Result<String> {
-            Ok("## Decisions\n- preserve Redux compacted context\n## Open TODOs\n- answer the latest user question\n## Critical Context\n- ISS-037 Redux capture test".to_string())
+            Ok(crate::chat::tests::switch_fixture::handoff_summary(
+                "ISS-037 Redux capture test",
+            ))
         }
 
         async fn chat(&self, _: ChatRequest<'_>, _: &str, _: f64) -> anyhow::Result<ChatResponse> {
@@ -783,9 +797,13 @@ async fn redux_driver_preflight_provider_history_keeps_real_user_question_last_a
 
     let current_question = "What should ISS-037 answer now?";
     let captured_history = Arc::new(Mutex::new(None));
-    let memory: Arc<dyn Memory> = Arc::new(NoneMemory::new());
+    // The switch references the turn's stored transcript, so the fixture
+    // records it in a real store.
+    let memory_dir = TempDir::new().expect("test: memory dir");
+    let memory: Arc<dyn Memory> =
+        Arc::new(crate::memory::SqliteMemory::new(memory_dir.path()).expect("test: sqlite memory"));
     let shutdown = CancellationToken::new();
-    let (mut deps, mut action_rx, _hooks, _temp) = build_deps(memory, shutdown);
+    let (mut deps, mut action_rx, _hooks, _temp) = build_deps(Arc::clone(&memory), shutdown);
     deps.provider = Arc::new(CaptureStreamProvider {
         captured_history: Arc::clone(&captured_history),
     });
@@ -799,7 +817,9 @@ async fn redux_driver_preflight_provider_history_keeps_real_user_question_last_a
                 mode: crate::config::AgentCompactionMode::Switch,
                 reserve_tokens: 10,
                 keep_recent_messages: 1,
-                max_context_tokens: 180,
+                // Over the window before the switch; the handoff note and the
+                // question fit after it.
+                max_context_tokens: 600,
                 max_context_tokens_explicit: true,
                 ..crate::config::AgentCompactionConfig::default()
             };
@@ -823,6 +843,13 @@ async fn redux_driver_preflight_provider_history_keeps_real_user_question_last_a
             )
             .await
             .expect("Q42 genuine admission prerequisite");
+            crate::chat::tests::switch_fixture::record_transcript(
+                &memory,
+                binding.envelope(),
+                &history,
+                "draft-iss-037-redux",
+            )
+            .await;
             executor
                 .execute(Effect::StartTurn {
                     provider_turn_task_id: None,
@@ -872,13 +899,21 @@ async fn redux_driver_preflight_provider_history_keeps_real_user_question_last_a
             let last = captured.last().expect("provider-bound history should not be empty");
             assert_eq!(last.role, "user");
             assert_eq!(last.content, current_question);
-            let refresh_index = captured
-                .iter()
-                .position(|message| message.content.starts_with("[Post-compaction context refresh]"))
-                .expect("refresh marker should be present");
+            // A switch writes no refresh aside (58cc67aae removed the summary
+            // modes that did); the handoff note stands before the question.
             assert!(
-                refresh_index + 1 < captured.len(),
-                "refresh marker must not be the trailing provider-bound message"
+                captured
+                    .iter()
+                    .all(|message| !message.content.starts_with("[Post-compaction context refresh]")),
+                "a switch adds no refresh aside"
+            );
+            let handoff_index = captured
+                .iter()
+                .position(crate::agent::compaction::is_validated_context_handoff_message)
+                .expect("the handoff note should be present");
+            assert!(
+                handoff_index + 1 < captured.len(),
+                "the handoff note must not be the trailing provider-bound message"
             );
             Ok::<_, anyhow::Error>(())
         })
@@ -966,10 +1001,9 @@ async fn redux_compaction_guard_uses_persisted_source_when_provider_history_is_e
                 !prompt.contains("HIDDEN_FILE_SENTINEL"),
                 "persisted-source compaction must not summarize hidden enrichment"
             );
-            Ok(
-                "PERSISTED_SOURCE_SUMMARY\n## Decisions\n- original transcript only\n## Open TODOs\n- continue"
-                    .to_string(),
-            )
+            Ok(crate::chat::tests::switch_fixture::handoff_summary(
+                "PERSISTED_SOURCE_SUMMARY",
+            ))
         }
 
         async fn chat(&self, _: ChatRequest<'_>, _: &str, _: f64) -> anyhow::Result<ChatResponse> {
@@ -1001,10 +1035,10 @@ async fn redux_compaction_guard_uses_persisted_source_when_provider_history_is_e
 
     let original_history = vec![
         PMsg::system("sys"),
-        PMsg::user(format!("old visible user @file.txt {}", "visible ".repeat(60))),
-        PMsg::assistant(format!("old assistant {}", "visible ".repeat(60))),
-        PMsg::user(format!("another old user {}", "visible ".repeat(60))),
-        PMsg::assistant(format!("another old assistant {}", "visible ".repeat(60))),
+        PMsg::user(format!("old visible user @file.txt {}", "visible ".repeat(240))),
+        PMsg::assistant(format!("old assistant {}", "visible ".repeat(240))),
+        PMsg::user(format!("another old user {}", "visible ".repeat(240))),
+        PMsg::assistant(format!("another old assistant {}", "visible ".repeat(240))),
         PMsg::user("current visible user"),
     ];
     let mut driver_history = original_history.clone();
@@ -1022,10 +1056,14 @@ async fn redux_compaction_guard_uses_persisted_source_when_provider_history_is_e
         mode: crate::config::AgentCompactionMode::Switch,
         reserve_tokens: 5,
         keep_recent_messages: 1,
-        max_context_tokens: 220,
+        // Over the window before the switch; the handoff note and the request
+        // fit after it, so the provider view is not trimmed.
+        max_context_tokens: 700,
         max_context_tokens_explicit: true,
         ..crate::config::AgentCompactionConfig::default()
     };
+    let transcript =
+        crate::chat::tests::switch_fixture::switch_store("persisted-guard-source", &original_history).await;
     let (action_tx, mut action_rx) = mpsc::channel::<Action>(4);
 
     let replacement_len = apply_redux_context_rollover(
@@ -1034,7 +1072,7 @@ async fn redux_compaction_guard_uses_persisted_source_when_provider_history_is_e
         &mut compaction_guard_history,
         "model",
         &config,
-        None,
+        Some(&transcript.audit),
         &action_tx,
         crate::chat::action::CompactReason::ContextOverflow,
         "test_persisted_guard_source",
@@ -1042,12 +1080,12 @@ async fn redux_compaction_guard_uses_persisted_source_when_provider_history_is_e
     .await
     .unwrap()
     .replacement_len
-    .expect("summary patch must apply");
+    .expect("switch patch must apply");
     assert_eq!(replacement_len, 1);
 
     let patch = match action_rx.recv().await.expect("patch action") {
         Action::HistoryCompactionPatchApplied { patch, .. } => patch,
-        other => panic!("expected summary patch action, got {other:?}"),
+        other => panic!("expected switch patch action, got {other:?}"),
     };
     let reducer_history = original_history
         .get(..original_history.len() - 1)
@@ -1086,20 +1124,20 @@ async fn redux_compaction_guard_uses_persisted_source_when_provider_history_is_e
         "persisted guard source must not log a guard mismatch"
     );
     let _ = reducer_state.reduce(Action::RecordUserTurn("current visible user".to_string(), None));
-    // The refresh aside lives only in the driver's provider projection.
+    // The driver's provider view is the reducer history as the provider
+    // receives it: the handoff note in its compact rendering.
     assert_eq!(
         driver_history
             .iter()
-            .filter(|message| !crate::agent::turn_contracts::is_loop_written_user_note(&message.content))
             .map(|message| (message.role.clone(), message.content.clone()))
             .collect::<Vec<_>>(),
-        reducer_state
-            .session
-            .history
-            .iter()
-            .map(|message| (message.role.clone(), message.content.clone()))
-            .collect::<Vec<_>>(),
+        crate::chat::tests::switch_fixture::provider_rendering(&reducer_state.session.history),
         "GP-6: driver history must match reducer history after persisted-source patch"
+    );
+    assert!(
+        crate::chat::tests::switch_fixture::handoff_in(&reducer_state.session.history)
+            .is_some_and(|handoff| handoff.content.contains("PERSISTED_SOURCE_SUMMARY")),
+        "the reducer holds the handoff note with the summary of the persisted source"
     );
     assert!(
         reducer_state
@@ -1129,7 +1167,9 @@ async fn redux_compaction_guard_source_is_inert_when_provider_history_is_not_enr
         }
 
         async fn chat_with_system(&self, _: Option<&str>, _: &str, _: &str, _: f64) -> anyhow::Result<String> {
-            Ok("EMPTY_ENRICHMENT_SUMMARY\n## Decisions\n- unchanged".to_string())
+            Ok(crate::chat::tests::switch_fixture::handoff_summary(
+                "EMPTY_ENRICHMENT_SUMMARY",
+            ))
         }
 
         async fn chat(&self, _: ChatRequest<'_>, _: &str, _: f64) -> anyhow::Result<ChatResponse> {
@@ -1161,8 +1201,8 @@ async fn redux_compaction_guard_source_is_inert_when_provider_history_is_not_enr
 
     let original_history = vec![
         PMsg::system("sys"),
-        PMsg::user(format!("old user {}", "visible ".repeat(60))),
-        PMsg::assistant(format!("old assistant {}", "visible ".repeat(60))),
+        PMsg::user(format!("old user {}", "visible ".repeat(400))),
+        PMsg::assistant(format!("old assistant {}", "visible ".repeat(400))),
         PMsg::user("current user"),
     ];
     let mut driver_history = original_history.clone();
@@ -1172,10 +1212,13 @@ async fn redux_compaction_guard_source_is_inert_when_provider_history_is_not_enr
         mode: crate::config::AgentCompactionMode::Switch,
         reserve_tokens: 5,
         keep_recent_messages: 1,
-        max_context_tokens: 120,
+        // Over the window before the switch; the handoff note and the request
+        // fit after it, so the provider view is not trimmed.
+        max_context_tokens: 600,
         max_context_tokens_explicit: true,
         ..crate::config::AgentCompactionConfig::default()
     };
+    let transcript = crate::chat::tests::switch_fixture::switch_store("inert-guard-source", &original_history).await;
     let (action_tx, mut action_rx) = mpsc::channel::<Action>(4);
 
     let replacement_len = apply_redux_context_rollover(
@@ -1184,7 +1227,7 @@ async fn redux_compaction_guard_source_is_inert_when_provider_history_is_not_enr
         &mut compaction_guard_history,
         "model",
         &config,
-        None,
+        Some(&transcript.audit),
         &action_tx,
         crate::chat::action::CompactReason::ContextOverflow,
         "test_empty_enrichment_guard_source",
@@ -1192,11 +1235,11 @@ async fn redux_compaction_guard_source_is_inert_when_provider_history_is_not_enr
     .await
     .unwrap()
     .replacement_len
-    .expect("summary patch must apply");
+    .expect("switch patch must apply");
     assert_eq!(replacement_len, 1);
     let patch = match action_rx.recv().await.expect("patch action") {
         Action::HistoryCompactionPatchApplied { patch, .. } => patch,
-        other => panic!("expected summary patch action, got {other:?}"),
+        other => panic!("expected switch patch action, got {other:?}"),
     };
     let reducer_history = original_history
         .get(..original_history.len() - 1)
@@ -1216,19 +1259,14 @@ async fn redux_compaction_guard_source_is_inert_when_provider_history_is_not_enr
     });
     assert!(effects.iter().any(|effect| matches!(effect, Effect::SaveSession(_))));
     let _ = reducer_state.reduce(Action::RecordUserTurn("current user".to_string(), None));
-    // The refresh aside lives only in the driver's provider projection.
+    // The driver's provider view is the reducer history as the provider
+    // receives it: the handoff note in its compact rendering.
     assert_eq!(
         driver_history
             .iter()
-            .filter(|message| !crate::agent::turn_contracts::is_loop_written_user_note(&message.content))
             .map(|message| (message.role.clone(), message.content.clone()))
             .collect::<Vec<_>>(),
-        reducer_state
-            .session
-            .history
-            .iter()
-            .map(|message| (message.role.clone(), message.content.clone()))
-            .collect::<Vec<_>>(),
+        crate::chat::tests::switch_fixture::provider_rendering(&reducer_state.session.history),
         "empty-enrichment path should remain byte-for-byte aligned"
     );
 }

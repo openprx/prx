@@ -23,7 +23,8 @@ const SYSTEM: &str = "sys";
 /// Upper bound for one test and its real SQLite work.
 const TEST_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// The handoff builder needs a provider; switch mode never calls it.
+/// The switch asks this provider for the handoff summary; it fails, so the
+/// note carries no summary (`summary_status` `failed`).
 struct UnusedProvider;
 
 #[async_trait]
@@ -110,8 +111,9 @@ fn stored_handoff(session: &session::ChatSession) -> String {
     session.turns.first().expect("test: the handoff turn").content.clone()
 }
 
-/// The compact rendering of a note with `id`, `events` referenced events and
-/// `folded` tool round-trips, as the design spells it.
+/// The compact rendering of a note without a summary, with `id`, `events`
+/// referenced events and `folded` tool round-trips, as the design spells it
+/// (cc2f0d1e9: a note without a written summary says so on its own line).
 fn expected_rendering(id: &str, events: usize, folded: usize) -> String {
     let mut text = format!(
         "[context_handoff] handoff_event_id={id} — {events} earlier user and assistant messages were moved out of this window. \
@@ -121,7 +123,7 @@ fn expected_rendering(id: &str, events: usize, folded: usize) -> String {
     if folded > 0 {
         text = format!("{text} {folded} tool round-trips were folded.");
     }
-    text
+    format!("{text}\nNo summary was written for these turns.")
 }
 
 /// The first non-system message of each provider-view path over `session`:
@@ -154,6 +156,10 @@ async fn handoff_note_renders_compactly_and_identically_on_every_view_path() {
         let (_temp, session) = switched_session().await;
         let stored = stored_handoff(&session);
         let note = validated_context_handoff(&stored).expect("test: the stored note validates");
+        assert!(
+            note.summary().is_none(),
+            "premise: the failing summary provider leaves the note without a summary"
+        );
         let expected = expected_rendering(&note.handoff_event_id, note.event_ids.len(), 0);
 
         let paths = handoff_on_every_view_path(&session);

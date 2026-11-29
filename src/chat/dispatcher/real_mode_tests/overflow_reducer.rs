@@ -99,7 +99,12 @@ impl Provider for OverflowProvider {
 #[tokio::test]
 async fn overflow_patch_and_ordered_commit_preserve_one_pending_request() {
     Box::pin(async {
-        let (mut deps, mut actions, _hooks, temp) = build_deps(Arc::new(NoneMemory::new()), CancellationToken::new());
+        // The overflow switch references the turn's stored transcript, so the
+        // fixture records it in a real store.
+        let memory_dir = tempfile::TempDir::new().expect("memory temp dir");
+        let memory: Arc<dyn Memory> =
+            Arc::new(crate::memory::SqliteMemory::new(memory_dir.path()).expect("sqlite memory"));
+        let (mut deps, mut actions, _hooks, temp) = build_deps(Arc::clone(&memory), CancellationToken::new());
         std::fs::write(temp.path().join("overflow-probe.txt"), CONTENT).expect("real read fixture");
         let security = Arc::new(crate::security::SecurityPolicy {
             autonomy: crate::security::AutonomyLevel::Full,
@@ -107,7 +112,12 @@ async fn overflow_patch_and_ordered_commit_preserve_one_pending_request() {
             ..crate::security::SecurityPolicy::default()
         });
         deps.tool_security_policy = security.clone();
-        deps.tools_registry = Some(Arc::new(vec![Box::new(crate::tools::FileReadTool::new(security, false))]));
+        // As in the one-switch test below: the handoff names the transcript
+        // lookup tool, so it is registered.
+        deps.tools_registry = Some(Arc::new(vec![
+            Box::new(crate::tools::FileReadTool::new(security, false)) as Box<dyn crate::tools::Tool>,
+            Box::new(crate::tools::TranscriptHistoryLookupTool::new(Arc::clone(&memory))),
+        ]));
         let provider = Arc::new(OverflowProvider { calls: AtomicUsize::new(0), rounds: 9, always_overflow: false, requests: Mutex::new(Vec::new()) });
         deps.provider = provider.clone();
         let fixture_deps = deps.clone();
@@ -127,6 +137,7 @@ async fn overflow_patch_and_ordered_commit_preserve_one_pending_request() {
             let base = state.session.history.clone();
             let mut worker = base.clone();
             worker.push(ChatMessage::user(REQUEST));
+            crate::chat::tests::switch_fixture::record_transcript(&memory, binding.envelope(), &worker, "overflow-reducer").await;
             let mut scheduler = crate::chat::turn_scheduler::TurnScheduler::new();
             let task = scheduler.enqueue(REQUEST, crate::chat::turn_scheduler::TurnPriority::Normal, base.len());
             let config = crate::config::AgentCompactionConfig {
@@ -174,14 +185,23 @@ async fn overflow_patch_and_ordered_commit_preserve_one_pending_request() {
             assert_eq!(before.iter().filter(|message| message.role == "tool" && message.content.contains(CONTENT)).count(), 9);
             let retry = requests.get(10).expect("recovered provider request");
             assert_eq!(retry.iter().filter(|message| message.content == REQUEST).count(), 1);
-            let summary = retry.iter().find(|message| message.role == "assistant"
-                && message.content.starts_with("[Context compacted at ")).expect("worker summary").clone();
-            let expected = vec![
-                ChatMessage::system("sys"), summary,
-                ChatMessage::user(REQUEST), ChatMessage::assistant(final_text),
-            ];
+            // The overflow switch (58cc67aae: the only compaction) replaced the
+            // oldest messages before Q with its handoff note; the retry shows
+            // the note in its compact rendering.
+            assert!(
+                retry.iter().any(crate::agent::compaction::is_validated_context_handoff_message),
+                "the recovered request carries the handoff note"
+            );
+            let handoff = state.session.history.get(1).expect("saved view holds the handoff note").clone();
+            let note = crate::agent::compaction::validated_context_handoff(&handoff.content)
+                .expect("the saved view's second message is the stored handoff note");
+            let folded = note.event_ids.len();
+            assert!(folded > 0, "the switch folded at least one old message");
+            let mut expected = vec![ChatMessage::system("sys"), handoff];
+            expected.extend(base.iter().skip(1 + folded).cloned());
+            expected.extend([ChatMessage::user(REQUEST), ChatMessage::assistant(final_text)]);
             let pairs = |messages: &[ChatMessage]| messages.iter().map(|message| (message.role.clone(), message.content.clone())).collect::<Vec<_>>();
-            assert_eq!(pairs(&state.session.history), pairs(&expected), "saved view keeps the worker summary and commits Q once without native frames");
+            assert_eq!(pairs(&state.session.history), pairs(&expected), "saved view keeps the handoff note and the unfolded turns, and commits Q once without native frames");
             Ok::<_, anyhow::Error>(())
         }).await.expect("actual turn cleanup");
     }).await;

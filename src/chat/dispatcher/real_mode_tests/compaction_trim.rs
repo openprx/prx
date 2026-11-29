@@ -19,7 +19,9 @@ async fn redux_compaction_keeps_enrichment_only_trim_fallback() {
         }
 
         async fn chat_with_system(&self, _: Option<&str>, _: &str, _: &str, _: f64) -> anyhow::Result<String> {
-            Ok("ENRICHMENT_ONLY_SUMMARY\n## Decisions\n- fallback remains".to_string())
+            Ok(crate::chat::tests::switch_fixture::handoff_summary(
+                "ENRICHMENT_ONLY_SUMMARY",
+            ))
         }
 
         async fn chat(&self, _: ChatRequest<'_>, _: &str, _: f64) -> anyhow::Result<ChatResponse> {
@@ -73,6 +75,7 @@ async fn redux_compaction_keeps_enrichment_only_trim_fallback() {
         max_context_tokens_explicit: true,
         ..crate::config::AgentCompactionConfig::default()
     };
+    let transcript = crate::chat::tests::switch_fixture::switch_store("enrichment-only", &original_history).await;
     let (action_tx, mut action_rx) = mpsc::channel::<Action>(4);
 
     let replacement_len = apply_redux_context_rollover(
@@ -81,7 +84,7 @@ async fn redux_compaction_keeps_enrichment_only_trim_fallback() {
         &mut compaction_guard_history,
         "model",
         &config,
-        None,
+        Some(&transcript.audit),
         &action_tx,
         crate::chat::action::CompactReason::ContextOverflow,
         "test_enrichment_only_fallback",
@@ -93,7 +96,7 @@ async fn redux_compaction_keeps_enrichment_only_trim_fallback() {
     assert_eq!(replacement_len, 1);
     let patch = match action_rx.recv().await.expect("patch action") {
         Action::HistoryCompactionPatchApplied { patch, .. } => patch,
-        other => panic!("expected summary patch action, got {other:?}"),
+        other => panic!("expected switch patch action, got {other:?}"),
     };
     let reducer_history = original_history
         .get(..original_history.len() - 1)
@@ -135,15 +138,11 @@ async fn redux_driver_preserve_trim_floor_preserves_fitting_summary_and_matches_
             ProviderCapabilities::default()
         }
         async fn chat_with_system(&self, _: Option<&str>, _: &str, _: &str, _: f64) -> anyhow::Result<String> {
-            let call = self.calls.fetch_add(1, AtomicOrdering::SeqCst);
-            if call == 0 {
-                Ok(format!("FLUSH_MARKER {}", "flush-context ".repeat(12)))
-            } else {
-                Ok(format!(
-                    "SUMMARY_MARKER\n## Decisions\n- keep\n## Open TODOs\n- keep\n## Critical Context\n- keep\n{}",
-                    "summary-context ".repeat(12)
-                ))
-            }
+            self.calls.fetch_add(1, AtomicOrdering::SeqCst);
+            Ok(crate::chat::tests::switch_fixture::handoff_summary(&format!(
+                "SUMMARY_MARKER {}",
+                "summary-context ".repeat(12)
+            )))
         }
         async fn chat(&self, _: ChatRequest<'_>, _: &str, _: f64) -> anyhow::Result<ChatResponse> {
             Ok(ChatResponse {
@@ -169,13 +168,15 @@ async fn redux_driver_preserve_trim_floor_preserves_fitting_summary_and_matches_
         }
     }
 
+    // Over the window before the switch; the handoff note (in its compact
+    // rendering, with the summary) and the request fit after it.
     let original_history = vec![
         PMsg::system("sys"),
-        PMsg::user("old user ".repeat(40)),
-        PMsg::assistant("old assistant ".repeat(40)),
-        PMsg::user("older user ".repeat(40)),
-        PMsg::assistant("older assistant ".repeat(40)),
-        PMsg::user("recent bulk ".repeat(40)),
+        PMsg::user("old user ".repeat(160)),
+        PMsg::assistant("old assistant ".repeat(160)),
+        PMsg::user("older user ".repeat(160)),
+        PMsg::assistant("older assistant ".repeat(160)),
+        PMsg::user("recent bulk ".repeat(160)),
     ];
     let mut driver_history = original_history.clone();
     let mut compaction_guard_history =
@@ -184,13 +185,15 @@ async fn redux_driver_preserve_trim_floor_preserves_fitting_summary_and_matches_
         mode: crate::config::AgentCompactionMode::Switch,
         reserve_tokens: 5,
         keep_recent_messages: 1,
-        max_context_tokens: 300,
+        max_context_tokens: 900,
         max_context_tokens_explicit: true,
         ..crate::config::AgentCompactionConfig::default()
     };
+    let calls = Arc::new(AtomicUsize::new(0));
     let provider = OversizedSummaryProvider {
-        calls: Arc::new(AtomicUsize::new(0)),
+        calls: Arc::clone(&calls),
     };
+    let transcript = crate::chat::tests::switch_fixture::switch_store("preserve-fitting", &original_history).await;
     let (action_tx, mut action_rx) = mpsc::channel::<Action>(4);
 
     let replacement_len = apply_redux_context_rollover(
@@ -199,7 +202,7 @@ async fn redux_driver_preserve_trim_floor_preserves_fitting_summary_and_matches_
         &mut compaction_guard_history,
         "model",
         &config,
-        None,
+        Some(&transcript.audit),
         &action_tx,
         crate::chat::action::CompactReason::ContextOverflow,
         "test_second_trim",
@@ -207,8 +210,11 @@ async fn redux_driver_preserve_trim_floor_preserves_fitting_summary_and_matches_
     .await
     .unwrap()
     .replacement_len
-    .expect("summary patch must apply");
-    assert_eq!(replacement_len, 2, "memory flush plus summary must both be protected");
+    .expect("switch patch must apply");
+    // The switch replaces the cold window with its one handoff note; the
+    // memory flush message went with the summary modes (58cc67aae).
+    assert_eq!(replacement_len, 1, "the handoff note is the one protected replacement");
+    assert_eq!(calls.load(AtomicOrdering::SeqCst), 1, "the switch asks for one summary");
     let after_compact = crate::agent::context_budget::plan_context_budget(
         &driver_history,
         &config,
@@ -230,7 +236,7 @@ async fn redux_driver_preserve_trim_floor_preserves_fitting_summary_and_matches_
 
     let patch = match action_rx.recv().await.expect("patch action") {
         Action::HistoryCompactionPatchApplied { patch, .. } => patch,
-        other => panic!("expected summary patch action, got {other:?}"),
+        other => panic!("expected switch patch action, got {other:?}"),
     };
     let mut reducer_state =
         crate::chat::state::ChatState::new(Arc::from("p"), Arc::from("m"), CancellationToken::new());
@@ -288,8 +294,11 @@ async fn redux_driver_preserve_trim_floor_drops_unfit_summary_and_matches_reduce
             ProviderCapabilities::default()
         }
         async fn chat_with_system(&self, _: Option<&str>, _: &str, _: &str, _: f64) -> anyhow::Result<String> {
+            // All six headings first, so the summary keeps its shape when it
+            // is cut at its byte bound and is written into the note.
             Ok(format!(
-                "SUMMARY_TOO_LARGE\n## Decisions\n- {}",
+                "{}\n- {}",
+                crate::chat::tests::switch_fixture::handoff_summary("SUMMARY_TOO_LARGE"),
                 "summary-over-budget ".repeat(800)
             ))
         }
@@ -336,6 +345,7 @@ async fn redux_driver_preserve_trim_floor_drops_unfit_summary_and_matches_reduce
         max_context_tokens_explicit: true,
         ..crate::config::AgentCompactionConfig::default()
     };
+    let transcript = crate::chat::tests::switch_fixture::switch_store("drops-unfit", &original_history).await;
     let (action_tx, mut action_rx) = mpsc::channel::<Action>(4);
 
     let replacement_len = apply_redux_context_rollover(
@@ -344,7 +354,7 @@ async fn redux_driver_preserve_trim_floor_drops_unfit_summary_and_matches_reduce
         &mut compaction_guard_history,
         "model",
         &config,
-        None,
+        Some(&transcript.audit),
         &action_tx,
         crate::chat::action::CompactReason::ContextOverflow,
         "test_floor_drops_unfit_summary",
@@ -352,7 +362,7 @@ async fn redux_driver_preserve_trim_floor_drops_unfit_summary_and_matches_reduce
     .await
     .unwrap()
     .replacement_len
-    .expect("summary patch must apply");
+    .expect("switch patch must apply");
     assert_eq!(replacement_len, 1);
 
     let driver_budget = crate::agent::context_budget::plan_context_budget(
@@ -373,8 +383,15 @@ async fn redux_driver_preserve_trim_floor_drops_unfit_summary_and_matches_reduce
 
     let patch = match action_rx.recv().await.expect("patch action") {
         Action::HistoryCompactionPatchApplied { patch, .. } => patch,
-        other => panic!("expected summary patch action, got {other:?}"),
+        other => panic!("expected switch patch action, got {other:?}"),
     };
+    assert!(
+        patch
+            .replacement
+            .iter()
+            .any(|message| message.content.contains("SUMMARY_TOO_LARGE")),
+        "premise: the session's handoff note keeps the summary the provider view dropped"
+    );
     let mut reducer_state =
         crate::chat::state::ChatState::new(Arc::from("p"), Arc::from("m"), CancellationToken::new());
     reducer_state.session.history = original_history
@@ -629,9 +646,13 @@ async fn redux_driver_summarizer_failure_uses_local_guard_before_stream() {
 
     let first_tokens = Arc::new(AtomicUsize::new(0));
     let summary_calls = Arc::new(AtomicUsize::new(0));
-    let memory: Arc<dyn Memory> = Arc::new(NoneMemory::new());
+    // The switch references the turn's stored transcript, so the fixture
+    // records it in a real store.
+    let memory_dir = TempDir::new().expect("test: memory dir");
+    let memory: Arc<dyn Memory> =
+        Arc::new(crate::memory::SqliteMemory::new(memory_dir.path()).expect("test: sqlite memory"));
     let shutdown = CancellationToken::new();
-    let (mut deps, mut action_rx, _hooks, _temp) = build_deps(memory, shutdown);
+    let (mut deps, mut action_rx, _hooks, _temp) = build_deps(Arc::clone(&memory), shutdown);
     deps.provider = Arc::new(FailingSummaryProvider {
         first_tokens: Arc::clone(&first_tokens),
         summary_calls: Arc::clone(&summary_calls),
@@ -669,6 +690,13 @@ async fn redux_driver_summarizer_failure_uses_local_guard_before_stream() {
             )
             .await
             .expect("Q42 genuine admission prerequisite");
+            crate::chat::tests::switch_fixture::record_transcript(
+                &memory,
+                binding.envelope(),
+                &history,
+                "draft-summary-failure",
+            )
+            .await;
             executor
                 .execute(Effect::StartTurn {
                     provider_turn_task_id: None,
@@ -685,7 +713,7 @@ async fn redux_driver_summarizer_failure_uses_local_guard_before_stream() {
                 })
                 .await;
 
-            let mut saw_local_guard_patch = false;
+            let mut saw_handoff_without_summary = false;
             let mut saw_completion = false;
             for _ in 0..16 {
                 let action = tokio::time::timeout(Duration::from_secs(2), action_rx.recv())
@@ -694,11 +722,18 @@ async fn redux_driver_summarizer_failure_uses_local_guard_before_stream() {
                     .expect("must arrive");
                 match action {
                     Action::HistoryCompactionPatchApplied { patch, .. } => {
-                        saw_local_guard_patch = patch.replacement.iter().any(|message| {
-                            message
-                                .content
-                                .contains("Summary unavailable; compacted conservatively.")
-                        });
+                        // The local guard summary went with the summary modes
+                        // (58cc67aae): a failed summary leaves the switch's
+                        // handoff note without one. The reducer patch carries
+                        // the whole compacted reducer history; it holds exactly
+                        // one handoff note.
+                        let notes: Vec<_> = patch
+                            .replacement
+                            .iter()
+                            .filter_map(|message| crate::agent::compaction::validated_context_handoff(&message.content))
+                            .collect();
+                        saw_handoff_without_summary |=
+                            matches!(notes.as_slice(), [handoff] if handoff.summary().is_none());
                     }
                     Action::StreamCompleted { final_text, .. } => {
                         assert!(final_text.contains("trim-fallback-ok"));
@@ -714,13 +749,13 @@ async fn redux_driver_summarizer_failure_uses_local_guard_before_stream() {
 
             assert!(saw_completion, "driver must complete after summary failure trim");
             assert!(
-                saw_local_guard_patch,
-                "summary failure must dispatch the deterministic local guard patch"
+                saw_handoff_without_summary,
+                "summary failure must still dispatch the switch's handoff note, without a summary"
             );
             assert_eq!(
                 summary_calls.load(AtomicOrdering::SeqCst),
-                2,
-                "Safeguard mode must stop requesting summaries once compaction cannot progress"
+                1,
+                "the turn's one automatic switch asks for one summary"
             );
             assert!(
                 first_tokens.load(AtomicOrdering::SeqCst) <= 110,
@@ -755,10 +790,9 @@ async fn redux_driver_overflow_retry_uses_provider_summary_patch() {
         }
         async fn chat_with_system(&self, _: Option<&str>, _: &str, _: &str, _: f64) -> anyhow::Result<String> {
             self.summary_calls.fetch_add(1, AtomicOrdering::SeqCst);
-            Ok(
-                    "OVERFLOW_PROVIDER_SUMMARY\n## Decisions\n- recovered\n## Open TODOs\n- retry\n## Constraints\n- no duplicate tools"
-                        .to_string(),
-                )
+            Ok(crate::chat::tests::switch_fixture::handoff_summary(
+                "OVERFLOW_PROVIDER_SUMMARY",
+            ))
         }
         async fn chat(&self, _: ChatRequest<'_>, _: &str, _: f64) -> anyhow::Result<ChatResponse> {
             Ok(ChatResponse {
@@ -803,9 +837,13 @@ async fn redux_driver_overflow_retry_uses_provider_summary_patch() {
     let stream_calls = Arc::new(AtomicUsize::new(0));
     let summary_calls = Arc::new(AtomicUsize::new(0));
     let retry_history = Arc::new(Mutex::new(None));
-    let memory: Arc<dyn Memory> = Arc::new(NoneMemory::new());
+    // The switch references the turn's stored transcript, so the fixture
+    // records it in a real store.
+    let memory_dir = TempDir::new().expect("test: memory dir");
+    let memory: Arc<dyn Memory> =
+        Arc::new(crate::memory::SqliteMemory::new(memory_dir.path()).expect("test: sqlite memory"));
     let shutdown = CancellationToken::new();
-    let (mut deps, mut action_rx, _hooks, _temp) = build_deps(memory, shutdown);
+    let (mut deps, mut action_rx, _hooks, _temp) = build_deps(Arc::clone(&memory), shutdown);
     deps.provider = Arc::new(OverflowThenSuccessProvider {
         stream_calls: Arc::clone(&stream_calls),
         summary_calls: Arc::clone(&summary_calls),
@@ -844,6 +882,13 @@ async fn redux_driver_overflow_retry_uses_provider_summary_patch() {
             )
             .await
             .expect("Q42 genuine admission prerequisite");
+            crate::chat::tests::switch_fixture::record_transcript(
+                &memory,
+                binding.envelope(),
+                &history,
+                "draft-overflow-summary",
+            )
+            .await;
             executor
                 .execute(Effect::StartTurn {
                     provider_turn_task_id: None,
@@ -1197,7 +1242,7 @@ async fn redux_rollover_compacts_the_source_and_rebuilds_a_shorter_provider_view
             }
 
             async fn chat_with_system(&self, _: Option<&str>, _: &str, _: &str, _: f64) -> anyhow::Result<String> {
-                Ok("ROLLOVER_SUMMARY\n## Decisions\n- d\n## Open TODOs\n- t\n## Constraints\n- c".to_string())
+                Ok(crate::chat::tests::switch_fixture::handoff_summary("ROLLOVER_SUMMARY"))
             }
 
             async fn chat(&self, _: ChatRequest<'_>, _: &str, _: f64) -> anyhow::Result<ChatResponse> {
@@ -1261,6 +1306,7 @@ async fn redux_rollover_compacts_the_source_and_rebuilds_a_shorter_provider_view
             max_context_tokens_explicit: true,
             ..crate::config::AgentCompactionConfig::default()
         };
+        let transcript = crate::chat::tests::switch_fixture::switch_store("rollover-shorter-view", &source).await;
         let (action_tx, mut action_rx) = mpsc::channel::<Action>(4);
 
         let outcome = apply_redux_context_rollover(
@@ -1269,7 +1315,7 @@ async fn redux_rollover_compacts_the_source_and_rebuilds_a_shorter_provider_view
             &mut guard_history,
             "model",
             &config,
-            None,
+            Some(&transcript.audit),
             &action_tx,
             crate::chat::action::CompactReason::ContextOverflow,
             "test_rollover_shorter_provider_view",

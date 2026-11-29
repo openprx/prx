@@ -25,7 +25,7 @@ const SYSTEM: &str = "acked-reads system prompt";
 /// Larger than the 10 KiB persistence cap, so the stored copy is truncated.
 const OVERSIZED_BYTES: usize = 12 * 1024;
 
-/// A summarizer that always answers with a well-formed safeguard summary.
+/// A summarizer that always answers with a well-formed handoff summary.
 struct SectionSummaryProvider;
 
 #[async_trait::async_trait]
@@ -37,7 +37,7 @@ impl Provider for SectionSummaryProvider {
         _model: &str,
         _temperature: f64,
     ) -> anyhow::Result<String> {
-        Ok("## Decisions\n- ACKED_READS_SUMMARY\n## Open TODOs\n- continue\n## Critical Context\n- none".to_owned())
+        Ok(super::switch_fixture::handoff_summary("ACKED_READS_SUMMARY"))
     }
 }
 
@@ -160,17 +160,18 @@ async fn manual_compaction_over_sanitized_past_turns_is_acknowledged_in_the_runt
         let saved = publish_saved_revision(&harness).await;
         let mut source = vec![ChatMessage::system(SYSTEM)];
         source.extend(session_turns_to_history(&saved.session));
+        let transcript = super::switch_fixture::switch_store("acked-reads-manual", &source).await;
         let patch = build_chat_compaction_patch(
             &source,
             &crate::agent::turn_history::CanonicalHistory::from_test_messages(source.clone()),
             &SectionSummaryProvider,
             "summary-model",
             &config,
-            None,
+            Some(&transcript.audit),
             crate::agent::compaction::MANUAL_COMPACT_TRIGGER,
         )
         .await
-        .expect("test: the oversized history yields a summary patch");
+        .expect("test: the oversized history yields a switch patch");
         let mut provider_view = source.clone();
 
         let outcome = apply_chat_compaction_patch_and_sync(
@@ -208,27 +209,27 @@ async fn manual_compaction_over_sanitized_past_turns_is_acknowledged_in_the_runt
             turn_pairs(&reference.build_session_snapshot()),
             "the published turns are the reducer's turns byte for byte"
         );
-        // The summary's refresh aside lives only in the provider projection.
-        let view: Vec<(&str, &str)> = provider_view
+        // A switch writes no refresh aside; the provider view is the compacted
+        // source the reducer holds, its handoff note in the compact rendering.
+        let view: Vec<(String, String)> = provider_view
             .iter()
-            .filter(|m| !crate::agent::turn_contracts::is_loop_written_user_note(&m.content))
-            .map(|m| (m.role.as_str(), m.content.as_str()))
-            .collect();
-        let reducer_history: Vec<(&str, &str)> = reference
-            .session
-            .history
-            .iter()
-            .map(|m| (m.role.as_str(), m.content.as_str()))
+            .map(|m| (m.role.clone(), m.content.clone()))
             .collect();
         assert_eq!(
-            view, reducer_history,
-            "the provider view without its loop notes is the compacted source the reducer holds"
+            view,
+            super::switch_fixture::provider_rendering(&reference.session.history),
+            "the provider view is the compacted source the reducer holds, as the provider receives it"
         );
         assert!(
-            provider_view.iter().any(|m| m
+            super::switch_fixture::handoff_in(&reference.session.history)
+                .is_some_and(|handoff| handoff.content.contains("ACKED_READS_SUMMARY")),
+            "the reducer holds the handoff note with the model's summary"
+        );
+        assert!(
+            provider_view.iter().all(|m| !m
                 .content
                 .starts_with(crate::agent::turn_contracts::POST_COMPACTION_REFRESH_MARKER)),
-            "the provider projection carries the refresh aside"
+            "a switch adds no refresh aside to the provider projection"
         );
         assert_runtime_form_published_and_row_sanitized(
             &published.session,
@@ -245,6 +246,7 @@ async fn summary_compaction_of_acknowledged_turns(
     harness: &TestSessionDispatcher,
     config: &crate::config::AgentCompactionConfig,
     provider_view: &mut Vec<ChatMessage>,
+    transcript: &super::switch_fixture::SwitchStore,
 ) -> ManualCompactOutcome {
     let acked = harness.dispatcher.session_reader().acked();
     let mut source = vec![ChatMessage::system(SYSTEM)];
@@ -255,11 +257,11 @@ async fn summary_compaction_of_acknowledged_turns(
         &SectionSummaryProvider,
         "summary-model",
         config,
-        None,
+        Some(&transcript.audit),
         crate::agent::compaction::MANUAL_COMPACT_TRIGGER,
     )
     .await
-    .expect("test: the history yields a summary patch");
+    .expect("test: the history yields a switch patch");
     apply_chat_compaction_patch_and_sync(
         provider_view,
         &crate::agent::turn_history::CanonicalHistory::from_test_messages(source.clone()),
@@ -287,8 +289,13 @@ async fn two_summary_compactions_in_a_row_are_both_compacted() {
         let harness = TestSessionDispatcher::spawn(Arc::clone(&memory), state);
         let mut provider_view = vec![ChatMessage::system(SYSTEM)];
         let epoch_before = harness.dispatcher.session_reader().acked().compaction_epoch;
+        let transcript = super::switch_fixture::switch_store(
+            "acked-reads-twice",
+            &session_turns_to_history(&harness.dispatcher.session_reader().acked().session),
+        )
+        .await;
 
-        let first = summary_compaction_of_acknowledged_turns(&harness, &config, &mut provider_view).await;
+        let first = summary_compaction_of_acknowledged_turns(&harness, &config, &mut provider_view, &transcript).await;
         let mut scheduler = crate::chat::turn_scheduler::TurnScheduler::new();
         for (question, answer) in [("q4", "a4"), ("q5", "a5"), ("q6", "a6")] {
             let _ = harness
@@ -322,7 +329,17 @@ async fn two_summary_compactions_in_a_row_are_both_compacted() {
                 .await
                 .expect("test: exchange committed");
         }
-        let second = summary_compaction_of_acknowledged_turns(&harness, &config, &mut provider_view).await;
+        // The transcript stores the new exchanges as their turns did.
+        transcript
+            .record(
+                &[("q4", "a4"), ("q5", "a5"), ("q6", "a6")]
+                    .iter()
+                    .flat_map(|(question, answer)| [ChatMessage::user(*question), ChatMessage::assistant(*answer)])
+                    .collect::<Vec<_>>(),
+                "acked-reads-twice-new",
+            )
+            .await;
+        let second = summary_compaction_of_acknowledged_turns(&harness, &config, &mut provider_view, &transcript).await;
         let published = harness.dispatcher.session_publisher().current();
         let row = stored_row(memory.as_ref(), &session_id).await;
         let healthy = harness.commits.ensure_history_commits_healthy();
@@ -330,11 +347,11 @@ async fn two_summary_compactions_in_a_row_are_both_compacted() {
 
         assert!(
             matches!(first, ManualCompactOutcome::Compacted { .. }),
-            "the first summary compaction is compacted: {first:?}"
+            "the first switch compaction is compacted: {first:?}"
         );
         assert!(
             matches!(second, ManualCompactOutcome::Compacted { .. }),
-            "the second summary compaction is compacted: {second:?}"
+            "the second switch compaction is compacted: {second:?}"
         );
         assert_eq!(
             published.compaction_epoch,
@@ -378,17 +395,18 @@ async fn preflight_compaction_over_sanitized_past_turns_is_acknowledged_with_the
         if let Some(last) = provider_view.last_mut() {
             *last = enriched.clone();
         }
+        let transcript = super::switch_fixture::switch_store("acked-reads-preflight", source.messages()).await;
         let patch = build_chat_compaction_patch(
             &provider_view,
             &source,
             &SectionSummaryProvider,
             "summary-model",
             &config,
-            None,
+            Some(&transcript.audit),
             "chat_preflight",
         )
         .await
-        .expect("test: the oversized history yields a summary patch");
+        .expect("test: the oversized history yields a switch patch");
 
         let outcome = apply_chat_compaction_patch_and_sync(
             &mut provider_view,
@@ -431,9 +449,25 @@ async fn preflight_compaction_over_sanitized_past_turns_is_acknowledged_with_the
             .filter(|m| m.role == "user" && m.content.ends_with(request))
             .count();
         assert_eq!(request_count, 1, "the request occurs exactly once");
-        assert_runtime_form_published_and_row_sanitized(
-            &published.session,
-            &stored_row(memory.as_ref(), &session_id).await,
+        // An automatic switch keeps recent messages only within a quarter of
+        // the window (2b1b92201), so it folds both oversized replies: every
+        // past turn, sanitized in the stored row, is moved into the handoff
+        // note, and the acknowledged session is the note and the request.
+        let note = published
+            .session
+            .turns
+            .first()
+            .and_then(|turn| crate::agent::compaction::validated_context_handoff(&turn.content))
+            .expect("the first published turn is the stored handoff note");
+        assert_eq!(note.event_ids.len(), 6, "the note references the six past turns");
+        assert_eq!(
+            turn_pairs(&published.session).get(1..).map(<[_]>::to_vec),
+            Some(vec![("user".to_owned(), request.to_owned())]),
+            "the request follows the note"
+        );
+        assert!(
+            !stored_row(memory.as_ref(), &session_id).await.contains(SECRET),
+            "the stored row holds no secret"
         );
     })
     .await
@@ -761,17 +795,18 @@ async fn assert_compact_right_after_the_load_is_compacted(kind: LoadBeforeCompac
     };
     let mut provider_view = crate::chat::session_store::provider_view_for_session(&acked.session, Some(SYSTEM));
     let source = provider_view.clone();
+    let transcript = super::switch_fixture::switch_store("acked-reads-after-load", &source).await;
     let patch = build_chat_compaction_patch(
         &provider_view,
         &crate::agent::turn_history::CanonicalHistory::from_test_messages(source.clone()),
         &SectionSummaryProvider,
         "summary-model",
         &config,
-        None,
+        Some(&transcript.audit),
         crate::agent::compaction::MANUAL_COMPACT_TRIGGER,
     )
     .await
-    .expect("test: a forced compaction yields a summary patch");
+    .expect("test: a forced compaction yields a switch patch");
 
     let outcome = apply_chat_compaction_patch_and_sync(
         &mut provider_view,
@@ -796,21 +831,24 @@ async fn assert_compact_right_after_the_load_is_compacted(kind: LoadBeforeCompac
         acked.revision + 1,
         "{kind:?}: the compaction is the next saved revision of the load"
     );
-    let view_turns: Vec<(&str, &str)> = provider_view
+    let view_turns: Vec<(String, String)> = provider_view
         .iter()
         .skip(1)
-        .filter(|message| !crate::agent::turn_contracts::is_loop_written_user_note(&message.content))
-        .map(|message| (message.role.as_str(), message.content.as_str()))
+        .map(|message| (message.role.clone(), message.content.clone()))
         .collect();
-    let published_turns: Vec<(&str, &str)> = published
-        .session
-        .turns
-        .iter()
-        .map(|turn| (turn.role.as_str(), turn.content.as_str()))
-        .collect();
+    let published_turns = super::switch_fixture::provider_rendering(&session_turns_to_history(&published.session));
     assert_eq!(
         view_turns, published_turns,
-        "{kind:?}: the provider view holds the acknowledged turns after the compaction"
+        "{kind:?}: the provider view holds the acknowledged turns after the compaction, the handoff note rendered compactly"
+    );
+    assert!(
+        published
+            .session
+            .turns
+            .first()
+            .is_some_and(|turn| turn.context_handoff
+                && crate::agent::compaction::validated_context_handoff(&turn.content).is_some()),
+        "{kind:?}: the first published turn is the stored handoff note"
     );
 }
 

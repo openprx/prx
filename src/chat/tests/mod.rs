@@ -87,6 +87,9 @@ mod branch_copy_tests;
 mod handoff_view_tests;
 
 #[cfg(test)]
+pub(crate) mod switch_fixture;
+
+#[cfg(test)]
 mod file_mention_tests;
 
 #[cfg(test)]

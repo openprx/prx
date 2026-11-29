@@ -377,10 +377,12 @@ impl Provider for SentinelSummaryProvider {
     }
 }
 
-/// An actual compaction (agent summary compaction, then the chat
-/// compaction's audit) over a real SQLite store whose triggers refuse every
-/// audit write with the sentinel in the database error: the compaction still
-/// succeeds, and its failure lines carry the error's length and digest only.
+/// The chat compaction's audit over a real SQLite store whose triggers refuse
+/// every audit write with the sentinel in the database error: its failure line
+/// carries the error's length and digest only. The agent-side summary
+/// compaction and its summary-memory write were removed with the summary
+/// modes (58cc67aae); the switch's refused handoff insert is pinned by
+/// `a_switch_rollover_whose_handoff_insert_fails_logs_no_stored_content`.
 #[tokio::test]
 async fn a_compaction_whose_audit_storage_fails_logs_no_stored_content() {
     tokio::time::timeout(DEADLINE, async {
@@ -397,7 +399,6 @@ async fn a_compaction_whose_audit_storage_fails_logs_no_stored_content() {
             ))
             .expect("test: install the refusing triggers");
         let envelope = crate::runtime::envelope::RuntimeEnvelope::agent("workspace-sentinel", "run-sentinel");
-        let audit = crate::agent::document_ingest::DocumentIngestRuntime::from_envelope(Arc::clone(&memory), &envelope);
         let history = vec![
             ChatMessage::system("sys"),
             crate::agent::turn_contracts::inbound_user_message(&format!("old user {SENTINEL} ").repeat(60)),
@@ -405,24 +406,7 @@ async fn a_compaction_whose_audit_storage_fails_logs_no_stored_content() {
             crate::agent::turn_contracts::inbound_user_message(&format!("pending user {SENTINEL} ").repeat(60)),
             ChatMessage::assistant("recent assistant"),
         ];
-        let config = crate::config::AgentCompactionConfig {
-            mode: crate::config::AgentCompactionMode::Switch,
-            reserve_tokens: 1,
-            keep_recent_messages: 1,
-            max_context_tokens: 50,
-            max_context_tokens_explicit: true,
-        };
 
-        let patch = crate::agent::compaction::build_configurable_compaction_patch(
-            &history,
-            &SentinelSummaryProvider,
-            "model",
-            &config,
-            Some(&audit),
-            "sentinel",
-        )
-        .await
-        .expect("a refused audit write does not fail the compaction");
         crate::chat::compaction::persist_legacy_chat_compaction_audit(
             memory.as_ref(),
             &envelope,
@@ -438,14 +422,9 @@ async fn a_compaction_whose_audit_storage_fails_logs_no_stored_content() {
         .await;
         let text = logs.text();
 
-        assert!(patch.is_some(), "the summary compaction produced its patch");
         assert!(
-            text.contains("failed to persist compaction summary memory") && text.contains("error_sha256"),
-            "the agent compaction's refused audit write is logged by length and digest:\n{text}"
-        );
-        assert!(
-            text.contains("failed to persist legacy chat compaction summary memory"),
-            "the chat compaction's refused audit write is logged:\n{text}"
+            text.contains("failed to persist legacy chat compaction summary memory") && text.contains("error_sha256"),
+            "the chat compaction's refused audit write is logged by length and digest:\n{text}"
         );
         assert_no_sentinel(&text, "compaction audit storage failure");
     })

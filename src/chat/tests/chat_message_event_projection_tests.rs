@@ -85,10 +85,44 @@ async fn equivalent_events_drive_resume_export_and_cost_without_output_drift() {
         projected.usage_from_events,
         "equivalent usage must use provider outcome events"
     );
+    // Since 6e39bccb2 each projected turn carries the id of the stored
+    // `message.created` row it was paired with (exact switch provenance);
+    // nothing else of the export changes.
+    let stored = memory
+        .list_message_events_recent(&binding.envelope().memory_principal(), 50)
+        .await
+        .expect("test: read the session's stored rows");
+    let stored_id = |role: &str, content: &str| -> String {
+        let ids: Vec<&String> = stored
+            .iter()
+            .filter(|event| event.event_type == "message.created" && event.role == role && event.content == content)
+            .map(|event| &event.event_id)
+            .collect();
+        assert_eq!(ids.len(), 1, "test: exactly one stored {role} row holds `{content}`");
+        ids.first().map(|id| (*id).clone()).expect("test: the stored row id")
+    };
+    let mut expected = snapshot.clone();
+    let expected_ids = [
+        stored_id("user", "hello from the blob"),
+        stored_id("assistant", "hello from the event log"),
+    ];
+    for (turn, id) in expected.turns.iter_mut().zip(&expected_ids) {
+        turn.event_id = Some(id.clone());
+    }
+    let expected_json = expected.to_json().unwrap();
+    assert_ne!(
+        expected_json, before_json,
+        "premise: the snapshot itself carries no event ids"
+    );
+    assert_eq!(
+        projected.turn_event_ids,
+        expected_ids.iter().cloned().map(Some).collect::<Vec<_>>(),
+        "each turn is paired with its own stored row"
+    );
     assert_eq!(
         projected.session.to_json().unwrap(),
-        before_json,
-        "export projection drifted"
+        expected_json,
+        "export projection drifted beyond the stored event ids"
     );
     assert_eq!(commands::format_cost_feedback(&projected.session), before_cost);
 
@@ -96,7 +130,11 @@ async fn equivalent_events_drive_resume_export_and_cost_without_output_drift() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(resumed.to_json().unwrap(), before_json, "resume projection drifted");
+    assert_eq!(
+        resumed.to_json().unwrap(),
+        expected_json,
+        "resume projection drifted beyond the stored event ids"
+    );
 }
 
 #[tokio::test]
