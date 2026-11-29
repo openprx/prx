@@ -109,7 +109,7 @@ async fn record_tool_calls(
     for (index, call) in calls.iter().enumerate() {
         let call_id = call_id_for(&call.name, index, native);
         let arguments = crate::agent::terminal::redact_persisted_json(call.arguments.clone());
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "schema_version": 1,
             "run_id": scope.run_id,
             "round": round,
@@ -118,6 +118,7 @@ async fn record_tool_calls(
             "tool": call.name,
             "arguments": arguments,
         });
+        crate::runtime::workflow_lineage::insert_payload_keys(&mut payload, scope);
         let content = bounded(arguments.to_string(), MAX_TOOL_RESULT_INLINE_CHARS);
         append(
             fabric,
@@ -146,7 +147,7 @@ async fn record_tool_result(
         let (document_id, sha256) = crate::agent::document_ingest::tool_output_document_id(tool, &outcome.content);
         serde_json::json!({ "document_id": document_id, "content_sha256": sha256, "source": "tool_output" })
     });
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "schema_version": 1,
         "run_id": scope.run_id,
         "round": round,
@@ -158,6 +159,7 @@ async fn record_tool_result(
         "inline_bytes": inline_text.len(),
         "document": document,
     });
+    crate::runtime::workflow_lineage::insert_payload_keys(&mut payload, scope);
     let content = crate::security::redaction::redact_secrets(inline_text);
     append(fabric, scope, TOOL_RESULT_EVENT_TYPE, content, payload).await;
 }

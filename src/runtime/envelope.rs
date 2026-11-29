@@ -54,6 +54,11 @@ pub struct RuntimeEnvelope {
     /// Agent partition the turn runs under (MA-01b3). Set only by the console
     /// submit path; `None` for every other origin.
     pub agent_partition: Option<crate::memory::AgentPartition>,
+    /// The workflow (Xin goal) and step this run works for. Attribution only:
+    /// written on every row as `message_events.goal_id` and, on the row types
+    /// that carry it, as the `workflow_id` / `step_id` payload keys. `None`
+    /// outside any workflow.
+    pub workflow: Option<crate::runtime::workflow_lineage::WorkflowLineage>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +131,7 @@ impl RuntimeEnvelope {
             recipient: None,
             visibility,
             agent_partition: None,
+            workflow: None,
         }
     }
 
@@ -729,7 +735,16 @@ impl RuntimeEnvelope {
             });
         scope.causation_event_id = self.source_message_event_id.clone();
         scope.agent_partition = self.agent_partition.clone();
+        crate::runtime::workflow_lineage::WorkflowLineage::apply_to_scope(self.workflow.as_ref(), &mut scope);
         scope
+    }
+
+    /// Bind the workflow lineage of this run; `None` leaves the run outside
+    /// any workflow.
+    #[must_use]
+    pub fn with_workflow(mut self, workflow: Option<crate::runtime::workflow_lineage::WorkflowLineage>) -> Self {
+        self.workflow = workflow;
+        self
     }
 
     /// Bind the agent partition the turn runs under (MA-01b3).

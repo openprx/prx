@@ -1290,7 +1290,7 @@ fn tool_execution_event_input(
         role: "event".to_string(),
         event_type: event_type.to_string(),
         subject: None,
-        goal_id: None,
+        goal_id: context.envelope.workflow.as_ref().map(|workflow| workflow.workflow_id.clone()),
         causation_event_id: context.envelope.source_message_event_id.clone(),
         correlation_id: context.envelope.run_id.clone(),
         attempt_id: context.envelope.attempt_id.clone(),
@@ -1298,7 +1298,10 @@ fn tool_execution_event_input(
         config_generation_id: context.envelope.config_generation_id,
         config_source_revision: context.envelope.config_source_revision.clone(),
         content,
-        raw_payload_json: Some(raw_payload_json),
+        raw_payload_json: Some(crate::runtime::workflow_lineage::payload_with_lineage(
+            raw_payload_json,
+            context.envelope.workflow.as_ref(),
+        )),
         visibility: context.envelope.visibility.clone(),
     }
 }

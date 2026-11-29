@@ -177,6 +177,8 @@ pub(super) fn build_session_worker_manifest(
         topic_id: lineage.topic_id.clone(),
         parent_task_id: lineage.parent_task_id.clone(),
         source_message_event_id: lineage.source_message_event_id.clone(),
+        workflow_id: lineage.workflow.as_ref().map(|workflow| workflow.workflow_id.clone()),
+        workflow_step_id: lineage.workflow.as_ref().map(|workflow| workflow.step_id.clone()),
         spawn_depth,
         session_scope_key: session_scope_key.to_string(),
         parent_run_id: parent_run_id.map(str::to_string),

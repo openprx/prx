@@ -146,7 +146,13 @@ pub struct MessageEventScope {
     pub sender: Option<String>,
     pub recipient: Option<String>,
     pub subject: Option<crate::memory::MessageEventSubject>,
+    /// The workflow (Xin goal) id of the writing run, stored in the
+    /// `message_events.goal_id` column. `None` outside any workflow.
     pub goal_id: Option<String>,
+    /// The workflow step of the writing run. Not a column: the row types that
+    /// carry it write it as the `step_id` payload key. `None` outside any
+    /// workflow.
+    pub workflow_step_id: Option<String>,
     pub causation_event_id: Option<String>,
     pub correlation_id: Option<String>,
     pub attempt_id: Option<String>,
@@ -194,6 +200,7 @@ impl MessageEventScope {
             recipient: None,
             subject: None,
             goal_id: None,
+            workflow_step_id: None,
             causation_event_id: None,
             correlation_id: None,
             attempt_id: None,

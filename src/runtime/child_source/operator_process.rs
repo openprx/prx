@@ -85,7 +85,7 @@ impl OperatorProcessSnapshots {
         initial_scope.config_generation_id = Some(self.generation.id.0);
         initial_scope.config_source_revision = Some(self.generation.source_revision.fingerprint_sha256.clone());
         if let Some(receipt) = &input {
-            initial_scope.goal_id = receipt.event().goal_id.clone();
+            crate::runtime::workflow_lineage::WorkflowLineage::apply_to_scope(receipt.workflow(), &mut initial_scope);
             initial_scope.correlation_id = receipt
                 .event()
                 .correlation_id

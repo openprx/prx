@@ -983,6 +983,8 @@ impl SqliteMemory {
                 ON message_events(workspace_id, event_type, id);
              CREATE INDEX IF NOT EXISTS idx_message_events_correlation
                 ON message_events(workspace_id, correlation_id, id);
+             CREATE INDEX IF NOT EXISTS idx_message_events_goal
+                ON message_events(workspace_id, goal_id, id) WHERE goal_id IS NOT NULL;
              CREATE INDEX IF NOT EXISTS idx_message_events_config_generation
                 ON message_events(workspace_id, config_generation_id, id);",
         )?;

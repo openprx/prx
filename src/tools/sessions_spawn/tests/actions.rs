@@ -457,6 +457,7 @@ async fn process_mode_run_is_steerable_and_not_reported_as_legacy() {
         topic_id: None,
         parent_task_id: None,
         source_message_event_id: None,
+        workflow: None,
     };
     let run = new_process_mode_run(ProcessModeRunSeed {
         progress: crate::agent::idle::child_beat(),

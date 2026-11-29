@@ -119,7 +119,7 @@ pub(super) async fn record_request_context(
         crate::agent::idle::beat(crate::agent::idle::ProgressKind::RequestPrepared);
 
         if let Some(fabric) = event_fabric.as_ref() {
-            let request_context_payload = serde_json::json!({
+            let mut request_context_payload = serde_json::json!({
                 "schema_version": 1,
                 "iteration": state.iteration,
                 // Durable: a `custom:` URL may carry `user:password@`.
@@ -171,6 +171,7 @@ pub(super) async fn record_request_context(
                 .clone()
                 .unwrap_or_else(|| round.execution_adapter.tool_execution_context.envelope.message_scope());
             let scope = scope.with_recipient(format!("{provider_name}/{model}"));
+            crate::runtime::workflow_lineage::insert_payload_keys(&mut request_context_payload, &scope);
             let content = format!(
                 "system_prompt_sha256={} tool_snapshot_sha256={} iteration={iteration}",
                 round.system_prompt_sha256.as_deref().unwrap_or("none"),

@@ -143,6 +143,9 @@ pub(super) fn terminal_scope(event: &MessageEvent) -> MessageEventScope {
     scope.persona_id.clone_from(&event.persona_id);
     scope.config_generation_id = event.config_generation_id;
     scope.config_source_revision.clone_from(&event.config_source_revision);
+    // The workflow id survives in its column; the step id is not stored there,
+    // so a rebuilt row carries `workflow_id` only.
+    scope.goal_id.clone_from(&event.goal_id);
     scope
 }
 

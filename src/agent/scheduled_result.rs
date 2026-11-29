@@ -72,7 +72,7 @@ pub(crate) async fn record(
         }
         _ => false,
     };
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "schema_version": SCHEMA_VERSION,
         "kind": envelope.source.as_str(),
         "id": meta.task_id,
@@ -85,6 +85,7 @@ pub(crate) async fn record(
         "deliver": meta.deliver.as_str(),
         "delivered": delivered,
     });
+    crate::runtime::workflow_lineage::insert_payload_keys(&mut payload, &scope);
     let fabric = MemoryFabric::new(Arc::clone(memory), envelope.workspace_id.clone())
         .with_event_recording(config.memory.event_recording_config());
     if let Err(error) = fabric

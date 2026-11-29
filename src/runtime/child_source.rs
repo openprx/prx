@@ -74,6 +74,9 @@ pub(crate) struct ChildInputReceipt {
     event: MessageEvent,
     // Process-local authority cannot be reconstructed from durable event fields.
     authority_guard: Option<crate::memory::RuntimeAuthorityGuard>,
+    /// The workflow lineage of the input scope. Its workflow id equals the
+    /// event's `goal_id`; the step id is not a column.
+    workflow: Option<crate::runtime::workflow_lineage::WorkflowLineage>,
 }
 
 /// A process-local sequence marker from an actual source receipt. Its digest
@@ -204,6 +207,9 @@ impl ChildInputReceipt {
     pub(crate) const fn event(&self) -> &MessageEvent {
         &self.event
     }
+    pub(crate) const fn workflow(&self) -> Option<&crate::runtime::workflow_lineage::WorkflowLineage> {
+        self.workflow.as_ref()
+    }
 
     pub(crate) fn verify_backend(&self, memory: &Arc<dyn crate::memory::Memory>) -> anyhow::Result<()> {
         anyhow::ensure!(
@@ -228,6 +234,11 @@ impl ChildInputReceipt {
                 && Some(proof.run_id()) == event.run_id.as_deref()
                 && proof.routing_input() == self.input(),
             "child execution context differs from its source proof"
+        );
+        // Integrity only: the lineage must be the one the durable input states.
+        anyhow::ensure!(
+            self.workflow.as_ref().map(|workflow| workflow.workflow_id.as_str()) == event.goal_id.as_deref(),
+            "child input workflow differs from its durable record"
         );
         let mut envelope = match event.source {
             MessageEventSource::SessionsSpawn => super::envelope::RuntimeEnvelope::sessions_spawn(
@@ -270,6 +281,7 @@ impl ChildInputReceipt {
         envelope.config_source_revision = Some(proof.config_source_revision().to_owned());
         // MA-01b5: every row the child writes carries its root agent's partition.
         envelope.agent_partition = inherited_partition(proof.memory_scope().agent_partition.as_ref());
+        let envelope = envelope.with_workflow(self.workflow.clone());
         crate::tools::ToolExecutionContext::new(envelope, proof.policy_chat_type())
             .with_dispatch_origin(crate::tools::DispatchOrigin::ModelTurn)
             .with_incoming_child(proof)
@@ -343,6 +355,7 @@ pub(crate) async fn record_child_input(
         serde_json::to_value(&durable)? == serde_json::to_value(&event)?,
         "child input receipt differs from durable record"
     );
+    let workflow = crate::runtime::workflow_lineage::WorkflowLineage::from_scope(&scope);
     let receipt = Arc::new(ChildInputReceipt {
         previous_segment_input: None,
         segment_issued: false,
@@ -350,6 +363,7 @@ pub(crate) async fn record_child_input(
         input: Arc::from(input),
         event,
         authority_guard: scope.authority_guard,
+        workflow,
     });
     Ok(Some(receipt))
 }
@@ -658,6 +672,8 @@ impl ChildProviderBinding {
             scope.authority_guard = envelope.authority_guard.clone();
             scope.persona_id = envelope.persona_id.clone();
             scope.agent_partition = caller_root_partition(caller.context())?;
+            // The child works for the caller's workflow step, if any.
+            crate::runtime::workflow_lineage::WorkflowLineage::apply_to_scope(envelope.workflow.as_ref(), scope);
         }
         scope.config_generation_id = Some(self.generation.id.0);
         scope.config_source_revision = Some(self.generation.source_revision.fingerprint_sha256.clone());
@@ -780,6 +796,7 @@ impl ChildProviderBinding {
             ),
             _ => anyhow::bail!("unsupported ordinary child execution source"),
         };
+        envelope.workflow = crate::runtime::workflow_lineage::WorkflowLineage::from_scope(&bound);
         envelope.owner_id = Some(proof.owner_id().to_owned());
         envelope.owner_isolated = proof.owner_isolated();
         envelope.task_id = proof.task_id().map(str::to_owned);

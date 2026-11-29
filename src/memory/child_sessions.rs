@@ -83,6 +83,10 @@ pub struct ChildSessionRecord {
     pub runs: Vec<String>,
     pub context_after: i64,
     pub context: Vec<ChildTurn>,
+    /// The workflow and step the child was created for; absent outside any
+    /// workflow. A mailbox-woken continuation carries it into its turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<crate::runtime::workflow_lineage::WorkflowLineage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

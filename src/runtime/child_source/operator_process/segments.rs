@@ -92,6 +92,7 @@ impl OperatorProcessSegments {
             );
         let mut envelope =
             crate::runtime::envelope::RuntimeEnvelope::session_worker(proof.workspace_id(), proof.session_key(), &run);
+        envelope.workflow = crate::runtime::workflow_lineage::WorkflowLineage::from_scope(&scope);
         envelope.owner_id = Some(proof.owner_id().to_owned());
         envelope.owner_isolated = proof.owner_isolated();
         envelope.task_id = Some(self.authority.run_id().to_owned());

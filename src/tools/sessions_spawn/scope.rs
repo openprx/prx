@@ -216,6 +216,9 @@ pub(super) struct SpawnLineage {
     pub(super) topic_id: Option<String>,
     pub(super) parent_task_id: Option<String>,
     pub(super) source_message_event_id: Option<String>,
+    /// The workflow lineage of the child's bound input scope; a process child
+    /// carries it in its sealed manifest.
+    pub(super) workflow: Option<crate::runtime::workflow_lineage::WorkflowLineage>,
 }
 
 pub(super) fn spawn_lineage(
@@ -239,5 +242,6 @@ pub(super) fn spawn_lineage(
         source_message_event_id: scope
             .and_then(|scope| scope.source_message_event_id.clone())
             .or_else(|| parent_ctx.and_then(|ctx| ctx.source_message_event_id.clone())),
+        workflow: crate::runtime::workflow_lineage::WorkflowLineage::from_scope(event_scope),
     }
 }

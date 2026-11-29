@@ -235,6 +235,13 @@ pub struct WorkerManifest {
     pub parent_task_id: Option<String>,
     #[serde(default)]
     pub source_message_event_id: Option<String>,
+    /// The workflow (Xin goal) id the child works for; `None` outside any
+    /// workflow. Sealed with the rest of the manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<String>,
+    /// The workflow step the child works for; `None` outside any workflow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_step_id: Option<String>,
     #[serde(default)]
     pub spawn_depth: usize,
     #[serde(default)]
@@ -264,6 +271,15 @@ pub struct WorkerManifest {
 }
 
 impl WorkerManifest {
+    /// The workflow lineage this sealed manifest carries; `None` unless both
+    /// ids are present and non-empty.
+    pub(crate) fn workflow(&self) -> Option<crate::runtime::workflow_lineage::WorkflowLineage> {
+        crate::runtime::workflow_lineage::WorkflowLineage::new(
+            self.workflow_id.clone()?,
+            self.workflow_step_id.clone()?,
+        )
+    }
+
     /// Seal remote provenance into this manifest. FOUNDATION API; spawn sites
     /// still pass `None` until MSG-CORE / CHILD-CAP wire a chained turn.
     pub fn seal_inherited_provenance(&mut self, provenance: crate::messaging::InheritedProvenance) {
@@ -594,6 +610,8 @@ mod tests {
             topic_id: Some("topic-1".into()),
             parent_task_id: Some("run-0".into()),
             source_message_event_id: Some("msg-1".into()),
+            workflow_id: None,
+            workflow_step_id: None,
             spawn_depth: 1,
             session_scope_key: "telegram:chat-1:openprx_user".into(),
             parent_run_id: Some("run-0".into()),
@@ -780,6 +798,8 @@ mod tests {
             topic_id: None,
             parent_task_id: None,
             source_message_event_id: None,
+            workflow_id: None,
+            workflow_step_id: None,
             spawn_depth: 0,
             session_scope_key: "s".into(),
             parent_run_id: None,

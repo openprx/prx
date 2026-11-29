@@ -250,6 +250,12 @@ impl ChildLaunchSource {
             .or_else(|| self.proof.source_event_id().map(str::to_owned));
         scope.config_generation_id = Some(self.generation.id.0);
         scope.config_source_revision = Some(self.generation.source_revision.fingerprint_sha256.clone());
+        // A continuation keeps the workflow its child was created for; an
+        // operator's own new child is outside any workflow.
+        crate::runtime::workflow_lineage::WorkflowLineage::apply_to_scope(
+            self.continuation.as_ref().and_then(|record| record.workflow.as_ref()),
+            scope,
+        );
         Ok(())
     }
 

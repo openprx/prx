@@ -93,7 +93,7 @@ impl SegmentObservation {
                 && event.visibility == envelope.visibility
                 && event.parent_session_key == envelope.parent_session_key
                 && event.correlation_id.is_none()
-                && event.goal_id.is_none()
+                && event.goal_id.as_deref() == envelope.workflow.as_ref().map(|workflow| workflow.workflow_id.as_str())
                 && event.recipient.as_deref() == envelope.recipient.as_deref().filter(|value| !value.is_empty())
                 && event.channel == envelope.channel
                 && event.sender == envelope.sender

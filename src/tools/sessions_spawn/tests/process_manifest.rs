@@ -193,6 +193,8 @@ fn process_mode_task_arg_is_not_json_encoded() {
         topic_id: None,
         parent_task_id: None,
         source_message_event_id: None,
+        workflow_id: None,
+        workflow_step_id: None,
         spawn_depth: 0,
         session_scope_key: "sessions_spawn:global".to_string(),
         parent_run_id: None,

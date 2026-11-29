@@ -100,7 +100,8 @@ pub(crate) async fn restore_input(
             && event.lease_epoch == source.lease_epoch
             && event.recipient == worker.scope_chat_id
             && event.agent_id == worker.agent_id
-            && event.persona_id == worker.persona_id,
+            && event.persona_id == worker.persona_id
+            && event.goal_id == worker.workflow_id,
         "ordinary worker input differs from authenticated lineage"
     );
     Ok(Some(Arc::new(ChildInputReceipt {
@@ -110,6 +111,7 @@ pub(crate) async fn restore_input(
         input: Arc::from(worker.task.as_str()),
         event,
         authority_guard: None,
+        workflow: worker.workflow(),
     })))
 }
 
@@ -214,7 +216,7 @@ impl OrdinaryProcessSnapshots {
         // MA-01b5: the root partition comes from the sealed parent source only.
         initial_scope.agent_partition = self.parent.memory_scope().agent_partition.clone();
         if let Some(receipt) = &input {
-            initial_scope.goal_id = receipt.event().goal_id.clone();
+            crate::runtime::workflow_lineage::WorkflowLineage::apply_to_scope(receipt.workflow(), &mut initial_scope);
             initial_scope.correlation_id = receipt
                 .event()
                 .correlation_id

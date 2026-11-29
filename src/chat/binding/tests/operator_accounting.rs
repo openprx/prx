@@ -410,6 +410,8 @@ async fn restore_operator_process(
         topic_id: None,
         parent_task_id: None,
         source_message_event_id: source.proof().source_event_id().map(str::to_owned),
+        workflow_id: None,
+        workflow_step_id: None,
         spawn_depth: 0,
         session_scope_key: scope
             .session_key

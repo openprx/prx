@@ -71,6 +71,7 @@ impl OperatorTaskSegments {
             receipt.as_deref(),
         )?);
         let mut envelope = RuntimeEnvelope::sessions_spawn(proof.workspace_id(), proof.session_key(), &run);
+        envelope.workflow = crate::runtime::workflow_lineage::WorkflowLineage::from_scope(&scope);
         envelope.owner_id = Some(proof.owner_id().to_owned());
         envelope.owner_isolated = proof.owner_isolated();
         envelope.task_id = Some(authority.run_id.clone());

@@ -1457,6 +1457,7 @@ async fn run_owned_manifest(
         "parent_task_id": manifest.parent_task_id.as_deref(),
         "source_message_event_id": manifest.source_message_event_id.as_deref()
     }));
+    crate::runtime::workflow_lineage::insert_payload_keys(&mut result_payload, &worker_event_scope);
     let result_seal_key = ordinary_authority
         .as_ref()
         .map(|authority| authority.snapshots().scope.gate_inputs().1.key.as_ref())

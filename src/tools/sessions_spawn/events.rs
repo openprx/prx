@@ -108,6 +108,7 @@ pub(super) async fn record_spawn_request_event(
         runs,
         context_after: 0,
         context: Vec::new(),
+        workflow: crate::runtime::workflow_lineage::WorkflowLineage::from_scope(&scope),
     })?;
     metadata
         .as_object_mut()
@@ -405,6 +406,7 @@ pub(super) async fn record_spawn_result_event_keyed(
             object.insert("cancelled".to_owned(), json!(true));
         }
     }
+    crate::runtime::workflow_lineage::insert_payload_keys(&mut result_payload, &scope);
     let mut result_payload = crate::agent::terminal::redact_persisted_json(result_payload);
     // Sealed after the cancelled flag and the redaction, over the stored content.
     if let (Some(key), Some(owner), Some(run)) = (seal_key, scope.owner_id.as_deref(), scope.run_id.as_deref()) {

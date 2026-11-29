@@ -36,6 +36,7 @@ pub(crate) mod turn_model;
 pub(crate) mod turn_publication;
 pub(crate) mod turn_source;
 pub(crate) mod turn_terminal;
+pub mod workflow_lineage;
 
 pub use docker::DockerRuntime;
 pub use native::NativeRuntime;

@@ -848,14 +848,13 @@ async fn record_delegate_result_event(
     };
     // The result record carries the delegate's reply or error text: redacted
     // like the terminal commit (D-053).
+    let mut payload = json!({ "success": success, "error": error });
+    crate::runtime::workflow_lineage::insert_payload_keys(&mut payload, &scope);
     if let Err(error) = fabric
         .record_worker_result(
             scope,
             crate::agent::terminal::redact_persisted_text(&content),
-            Some(
-                crate::agent::terminal::redact_persisted_json(json!({ "success": success, "error": error }))
-                    .to_string(),
-            ),
+            Some(crate::agent::terminal::redact_persisted_json(payload).to_string()),
         )
         .await
     {

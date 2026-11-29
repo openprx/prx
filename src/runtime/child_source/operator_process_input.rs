@@ -142,7 +142,8 @@ pub(crate) async fn restore_input(
             && event.recipient == worker.scope_chat_id
             && event.agent_id == worker.agent_id
             && event.persona_id == worker.persona_id
-            && event.subject == Some(crate::memory::MessageEventSubject::Task(worker.run_id.clone())),
+            && event.subject == Some(crate::memory::MessageEventSubject::Task(worker.run_id.clone()))
+            && event.goal_id == worker.workflow_id,
         "operator worker input differs from authenticated lineage"
     );
     Ok(Some(Arc::new(ChildInputReceipt {
@@ -152,5 +153,6 @@ pub(crate) async fn restore_input(
         input: Arc::from(worker.task.as_str()),
         event,
         authority_guard: None,
+        workflow: worker.workflow(),
     })))
 }

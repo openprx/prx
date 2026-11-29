@@ -158,7 +158,7 @@ fn worker_runtime_envelope_for_workspace(manifest: &WorkerManifest, workspace_id
     }
     envelope.config_generation_id = manifest.runtime_config_generation_id;
     envelope.config_source_revision = manifest.runtime_config_source_revision.clone();
-    envelope
+    envelope.with_workflow(manifest.workflow())
 }
 
 pub(super) fn worker_message_event_scope(manifest: &WorkerManifest) -> MessageEventScope {
