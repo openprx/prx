@@ -110,8 +110,8 @@ async fn run_tool_call_loop_rejects_oversized_image_payload() {
     let tools_registry: Vec<Box<dyn Tool>> = Vec::new();
     let observer = NoopObserver;
     let multimodal = crate::config::MultimodalConfig {
-        max_images: 4,
-        max_image_size_mb: 1,
+        max_images: Some(4),
+        max_image_size_mb: Some(1),
         allow_remote_fetch: false,
     };
 

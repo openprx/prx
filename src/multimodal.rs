@@ -322,11 +322,12 @@ pub async fn prepare_messages_for_provider(
     config: &MultimodalConfig,
     artifacts: &MediaArtifactOwner,
 ) -> anyhow::Result<PreparedMessages> {
-    let (max_images, max_image_size_mb) = config.effective_limits();
-    let max_bytes = max_image_size_mb.saturating_mul(1024 * 1024);
+    let max_bytes = config.max_image_bytes();
 
     let found_images = count_image_markers(messages);
-    if found_images > max_images {
+    if let Some(max_images) = config.max_images
+        && found_images > max_images
+    {
         return Err(MultimodalError::TooManyImages {
             max_images,
             found: found_images,
@@ -626,8 +627,8 @@ mod tests {
         let messages = vec![ChatMessage::user("[IMAGE:/tmp/1.png]\n[IMAGE:/tmp/2.png]".to_string())];
 
         let config = MultimodalConfig {
-            max_images: 1,
-            max_image_size_mb: 5,
+            max_images: Some(1),
+            max_image_size_mb: Some(5),
             allow_remote_fetch: false,
         };
         let temp = tempfile::tempdir().unwrap();
@@ -674,8 +675,8 @@ mod tests {
 
         let messages = vec![ChatMessage::user(format!("[IMAGE:{}]", image_path.display()))];
         let config = MultimodalConfig {
-            max_images: 4,
-            max_image_size_mb: 1,
+            max_images: Some(4),
+            max_image_size_mb: Some(1),
             allow_remote_fetch: false,
         };
         let artifacts = MediaArtifactOwner::for_workspace(temp.path());

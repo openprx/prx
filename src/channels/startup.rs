@@ -330,7 +330,6 @@ pub async fn start_channels_with_config(
     }
 
     if let Some(ref wc) = config.channels_config.wacli {
-        let (_, max_image_size_mb) = config.multimodal.effective_limits();
         channels.push(Arc::new(
             WacliChannel::new(wacli::WacliChannelConfig {
                 webhook_listen: wc.webhook_listen.clone(),
@@ -348,7 +347,7 @@ pub async fn start_channels_with_config(
             })
             .with_media_artifacts(
                 crate::media::MediaArtifactOwner::for_workspace(&config.workspace_dir),
-                max_image_size_mb.saturating_mul(1024 * 1024),
+                config.multimodal.max_image_bytes(),
             ),
         ));
     }

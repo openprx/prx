@@ -416,23 +416,17 @@ pub struct SkillRagConfig {}
 /// Multimodal (image) handling configuration (`[multimodal]` section).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MultimodalConfig {
-    /// Maximum number of image attachments accepted per request.
-    #[serde(default = "default_multimodal_max_images")]
-    pub max_images: usize,
-    /// Maximum image payload size in MiB before base64 encoding.
-    #[serde(default = "default_multimodal_max_image_size_mb")]
-    pub max_image_size_mb: usize,
+    /// Operator limit on image attachments per request. Unset (the default)
+    /// means no limit; only the provider's own request limit applies.
+    #[serde(default)]
+    pub max_images: Option<usize>,
+    /// Operator limit on one image's size in MiB before base64 encoding.
+    /// Unset (the default) means no limit.
+    #[serde(default)]
+    pub max_image_size_mb: Option<usize>,
     /// Allow fetching remote image URLs (http/https). Enabled by default.
     #[serde(default = "default_multimodal_allow_remote_fetch")]
     pub allow_remote_fetch: bool,
-}
-
-pub(super) const fn default_multimodal_max_images() -> usize {
-    4
-}
-
-pub(super) const fn default_multimodal_max_image_size_mb() -> usize {
-    5
 }
 
 pub(super) const fn default_multimodal_allow_remote_fetch() -> bool {
@@ -440,19 +434,18 @@ pub(super) const fn default_multimodal_allow_remote_fetch() -> bool {
 }
 
 impl MultimodalConfig {
-    /// Clamp configured values to safe runtime bounds.
-    pub fn effective_limits(&self) -> (usize, usize) {
-        let max_images = self.max_images.clamp(1, 16);
-        let max_image_size_mb = self.max_image_size_mb.clamp(1, 20);
-        (max_images, max_image_size_mb)
+    /// The per-image byte limit; `usize::MAX` when no limit is set.
+    pub fn max_image_bytes(&self) -> usize {
+        self.max_image_size_mb
+            .map_or(usize::MAX, |mb| mb.saturating_mul(1024 * 1024))
     }
 }
 
 impl Default for MultimodalConfig {
     fn default() -> Self {
         Self {
-            max_images: default_multimodal_max_images(),
-            max_image_size_mb: default_multimodal_max_image_size_mb(),
+            max_images: None,
+            max_image_size_mb: None,
             allow_remote_fetch: default_multimodal_allow_remote_fetch(),
         }
     }
