@@ -5,7 +5,8 @@
 //! be this process, mode must be `0600`, and the path must not be a symlink.
 //! Accept checks the peer uid and refuses a mismatch. `fstat` confirms the
 //! listener fd is a socket. A second concurrent connection is rejected.
-//! Frames are newline-delimited and capped.
+//! Frames are newline-delimited and read at any size: the only peer is the
+//! same-uid, single, accepted connection.
 
 #[cfg(unix)]
 use super::protocol::{self, RpcErrorBody, RpcId};
@@ -43,8 +44,6 @@ pub enum SocketError {
     Owner { path: PathBuf, owner: u32, own: u32 },
     #[error("socket path is not a unix socket: {0}")]
     NotSocket(PathBuf),
-    #[error("frame exceeds {max} bytes")]
-    FrameTooLarge { max: usize },
     #[error("frame ended before a newline")]
     Truncated,
     #[error("directory mode is {mode:o}, expected 0700: {path}")]
@@ -187,7 +186,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream) -> Result<(), SocketE
     loop {
         tokio::select! {
             () = inner.shutdown.cancelled() => break,
-            frame = read_frame(&mut reader, protocol::MAX_FRAME_BYTES) => {
+            frame = read_frame(&mut reader) => {
                 match frame {
                     Ok(Some(bytes)) => {
                         if let Err(error) = inbound::on_frame(&inner, &bytes).await {
@@ -197,7 +196,6 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream) -> Result<(), SocketE
                     Ok(None) => break,
                     Err(error) => {
                         let (code, message) = match &error {
-                            SocketError::FrameTooLarge { .. } => (-32600, "frame too large"),
                             SocketError::Truncated => (-32700, "truncated frame"),
                             _ => (-32700, "frame read failed"),
                         };
@@ -214,7 +212,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream) -> Result<(), SocketE
     inner.on_bridge_lost();
     inner.rpc.clear_writer();
     inner.writer_ready.store(false, Ordering::Release);
-    // Queued frames, including the error for an oversize or truncated read,
+    // Queued frames, including the error for a truncated read,
     // have to reach the socket before this task ends. Abort only if the peer
     // never accepts them.
     let abort = writer.abort_handle();
@@ -228,7 +226,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream) -> Result<(), SocketE
 }
 
 #[cfg(unix)]
-async fn read_frame<R>(read: &mut R, max: usize) -> Result<Option<Vec<u8>>, SocketError>
+async fn read_frame<R>(read: &mut R) -> Result<Option<Vec<u8>>, SocketError>
 where
     R: tokio::io::AsyncBufRead + Unpin,
 {
@@ -245,18 +243,12 @@ where
             let line = available
                 .get(..pos)
                 .ok_or_else(|| SocketError::Invalid("frame split failed".to_string()))?;
-            if buf.len().saturating_add(line.len()) > max {
-                return Err(SocketError::FrameTooLarge { max });
-            }
             buf.extend_from_slice(line);
             read.consume(pos.saturating_add(1));
             if buf.last() == Some(&b'\r') {
                 buf.pop();
             }
             return Ok(Some(buf));
-        }
-        if buf.len().saturating_add(available.len()) > max {
-            return Err(SocketError::FrameTooLarge { max });
         }
         let n = available.len();
         buf.extend_from_slice(available);

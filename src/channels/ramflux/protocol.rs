@@ -13,7 +13,6 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 
 pub const PROTOCOL_VERSION: &str = "1";
-pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
 pub const METHOD_HELLO: &str = "bridge.hello";
 pub const METHOD_PING: &str = "bridge.ping";
