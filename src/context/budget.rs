@@ -414,6 +414,20 @@ pub(crate) fn plan_context_budget_local(
     plan_context_budget_with(history, config, warning_ratio, anchor::Planning::NONE)
 }
 
+/// The tokens a reduction step compares with its limit for a history whose
+/// local measurement is `measured`, under `planning`: the one formula
+/// [`plan_context_budget`] plans with. With an anchor in force the estimate is
+/// the local count planned under the ratio the provider's last count showed,
+/// and the heuristic's safety factor does not apply on top of it (an anchor is
+/// never formed from a heuristic measurement).
+pub(crate) fn planned_tokens(measured: TokenMeasurement, planning: anchor::Planning) -> usize {
+    if planning.is_anchored() {
+        planning.history_tokens(measured.tokens)
+    } else {
+        budgeted_tokens(measured)
+    }
+}
+
 fn plan_context_budget_with(
     history: &[ChatMessage],
     config: &crate::config::AgentCompactionConfig,
@@ -421,15 +435,7 @@ fn plan_context_budget_with(
     planning: anchor::Planning,
 ) -> ContextBudgetSnapshot {
     let measured = estimate_history_tokens_with_source(history);
-    // With an anchor in force the estimate is the local count planned under
-    // the ratio the provider's last count showed, and the heuristic's safety
-    // factor does not apply on top of it (an anchor is never formed from a
-    // heuristic measurement).
-    let used_tokens = if planning.is_anchored() {
-        planning.history_tokens(measured.tokens)
-    } else {
-        budgeted_tokens(measured)
-    };
+    let used_tokens = planned_tokens(measured, planning);
     let available_input_tokens = config.max_context_tokens.saturating_sub(config.reserve_tokens);
     let warning_ratio = warning_ratio.clamp(0.0, 1.0);
     // Apply warning ratios to the usable input window. Reserve tokens belong to
