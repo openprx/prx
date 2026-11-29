@@ -19,6 +19,10 @@ struct McpServerInfo {
     tools: Vec<McpToolInfo>,
     last_error: Option<String>,
     last_refresh_at: Option<String>,
+    /// In-memory usage counters since the process started; absent until the
+    /// server's first connection. Payload-free: ids, names, counts, durations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage: Option<serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -91,6 +95,7 @@ pub async fn get_mcp_servers(State(state): State<AppState>) -> Json<McpServersRe
                     .map(|error| crate::security::redaction::redact_url_components(error).into_owned())
             }),
             last_refresh_at: info.and_then(|info| info.last_refresh_at.clone()),
+            usage: crate::tools::mcp::McpTool::server_usage(name),
         });
     }
 

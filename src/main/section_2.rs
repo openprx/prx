@@ -79,10 +79,12 @@ async fn async_main(cli: Cli) -> Result<()> {
     // commands (chat, go, ...) default to warn on stderr so a scripted
     // `prx chat --message 'What is 2+2?'` prints only the reply on stdout. Long-running
     // services (daemon, gateway, channel start) keep info on the process
-    // default writer. Chat still uses a reloadable stderr subscriber so
+    // default writer. Without RUST_LOG the rmcp crate logs at warn only, so
+    // MCP notification contents never reach the log. Chat still uses a reloadable stderr subscriber so
     // tracing can move to chat.log before configuration is loaded.
     let tracing_defaults = cli_tracing_command(&cli.command).defaults();
-    let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(tracing_defaults.filter));
+    let env_filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new(format!("{},rmcp=warn", tracing_defaults.filter)));
     if tracing_defaults.write_stderr {
         use tracing_subscriber::layer::SubscriberExt as _;
         use tracing_subscriber::util::SubscriberInitExt as _;

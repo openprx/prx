@@ -159,7 +159,7 @@ fn parse_worker_manifest_line(raw: &str) -> Result<WorkerManifest> {
 /// subscriber at all and every event was dropped.
 fn install_worker_tracing() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,rmcp=warn"));
     let subscriber = tracing_subscriber::fmt::Subscriber::builder()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)

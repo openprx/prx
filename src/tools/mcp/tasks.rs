@@ -386,6 +386,7 @@ impl McpTool {
                 WatchStep::Released
             };
         };
+        super::usage::note_background_poll(server);
         match self.poll_claimed(server, task_id, limit, None, true, true).await {
             (Ok(Polled::Working { poll_interval_ms, .. }), _) => WatchStep::Working(poll_interval(poll_interval_ms)),
             (Ok(Polled::Input(text)), _) => WatchStep::Input(text),

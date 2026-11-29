@@ -1037,18 +1037,6 @@ impl McpTool {
             .filter(|v| !v.is_empty())
             .ok_or_else(|| anyhow::anyhow!("MCP server '{server_name}' uses stdio but command is missing"))?;
 
-        {
-            let redacted_args = arguments
-                .as_ref()
-                .map(|a| crate::agent::diagnostics::redact_sensitive_json_keys(&serde_json::Value::Object(a.clone())));
-            tracing::debug!(
-                server = server_name,
-                tool = tool_name,
-                args = ?redacted_args,
-                "MCP call_stdio: invoking tool"
-            );
-        }
-
         let startup_timeout = Duration::from_millis(server.startup_timeout_ms);
         let request_timeout = server.request_timeout_ms.map(Duration::from_millis);
 
@@ -1371,7 +1359,8 @@ impl McpTool {
             (server.clone(), state.server_eras.get(&server_name).copied())
         };
 
-        match server.transport {
+        let started = std::time::Instant::now();
+        let result = match server.transport {
             McpTransport::Stdio => self.call_stdio(&server_name, &server, &tool_name, arguments).await,
             McpTransport::Http => {
                 let slot = http_session::slot_for(&self.http_sessions, &server_name);
@@ -1390,7 +1379,9 @@ impl McpTool {
                 self.record_server_era(&server_name, era);
                 result
             }
-        }
+        };
+        usage::log_call(&server_name, &tool_name, started.elapsed(), usage::call_class(&result));
+        result
     }
 }
 
@@ -1588,6 +1579,9 @@ impl Tool for McpTool {
             });
             if let (Some(subscriptions), Some(object)) = (self.subscriptions_view(), output.as_object_mut()) {
                 object.insert("subscriptions".to_owned(), subscriptions);
+            }
+            if let (true, Some(object)) = (action == "status", output.as_object_mut()) {
+                object.insert("usage".to_owned(), usage::snapshot());
             }
             return Ok(ToolResult {
                 success: true,
