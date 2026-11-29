@@ -7,13 +7,13 @@ use crate::config::Config;
 use crate::cron::{JobCreator, ScheduledContext, ScheduledDeliver};
 use crate::security::agent_level::CreatorStamp;
 use crate::tools::execution::JobOrigin;
-use crate::xin::types::{NewXinTask, XinRun, XinTask, XinTaskEvent, XinTaskPatch};
+use crate::xin::types::{NewXinTask, XinRun, XinTask, XinTaskEvent, XinTaskPatch, XinWorkLink};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use connection::{authoritative_now, with_connection, with_immediate_connection};
 use rows::{
-    SELECT_ALL_COLUMNS, TaskLineage, insert_task_event, load_task_lineage, map_task_event_row, map_task_row,
-    parse_rfc3339, sql_err, stored_task_output, workspace_id,
+    SELECT_ALL_COLUMNS, SELECT_TASK_COLUMNS, TaskLineage, insert_task_event, load_task_lineage, map_task_event_row,
+    map_task_row, parse_rfc3339, sql_err, stored_task_output, workspace_id,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
@@ -21,21 +21,29 @@ use uuid::Uuid;
 
 mod connection;
 mod goals;
+mod graph;
 mod rows;
+mod step_runs;
+mod steps;
 
-pub(crate) use goals::{
-    XinStepLease, adopt_legacy_task, claim_step_with_lease, complete_step_with_lease, fail_step_with_lease,
-    mark_step_running_with_lease, record_retired_goal, renew_step_lease_generation, save_step_checkpoint_with_lease,
+pub(crate) use connection::xin_db_path;
+pub(crate) use goals::record_retired_goal;
+#[cfg(test)]
+pub use goals::{add_goal, add_goal_with_origin};
+pub use goals::{
+    add_goal_with_creator_stamp, cancel_goal, get_goal, list_goals, pause_goal, remove_goal, resume_goal, task_revision,
+};
+pub(crate) use steps::{
+    XinStepLease, claim_step_with_lease, complete_step_with_lease, fail_step_with_lease, mark_step_running_with_lease,
+    renew_step_lease_generation, save_step_checkpoint_with_lease,
+};
+pub use steps::{
+    add_step, add_step_with_creator_stamp, expired_step_leases, get_step, list_steps, mark_steps_stale, ready_steps,
+    retry_step,
 };
 #[cfg(test)]
-pub use goals::{
-    add_goal, add_goal_with_origin, claim_step, complete_step, fail_step, mark_step_running, migrate_task_to_goal,
-    renew_step_lease, renew_step_lease_with_expiry,
-};
-pub use goals::{
-    add_goal_with_creator_stamp, add_step, add_step_with_creator_stamp, cancel_goal, expired_step_leases, get_goal,
-    get_step, list_goals, list_steps, mark_steps_stale, next_runnable_step, pause_goal, remove_goal, resume_goal,
-    retry_step, task_revision,
+pub use steps::{
+    claim_step, complete_step, fail_step, mark_step_running, renew_step_lease, renew_step_lease_with_expiry,
 };
 
 const MAX_OUTPUT_BYTES: usize = 16 * 1024;
@@ -47,6 +55,8 @@ pub(crate) enum JobLookupError {
     Task(String),
     #[error("Xin goal '{0}' not found")]
     Goal(String),
+    #[error("Xin step '{0}' not found")]
+    Step(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,11 +113,13 @@ pub fn add_task_with_creator_stamp(
         creator,
         ScheduledContext::default(),
         ScheduledDeliver::default(),
+        &XinWorkLink::default(),
     )
 }
 
-/// [`add_task_with_creator_stamp`] storing the task's `context` and `deliver` in the
-/// same insert, so no task is written without the options it was created with.
+/// [`add_task_with_creator_stamp`] storing the task's `context`, `deliver` and
+/// the creating session and run (`link`, attribution only) in the same insert,
+/// so no task is written without the options it was created with.
 pub fn add_task_with_stored_options(
     config: &Config,
     new: &NewXinTask,
@@ -116,6 +128,7 @@ pub fn add_task_with_stored_options(
     creator: &CreatorStamp,
     context: ScheduledContext,
     deliver: ScheduledDeliver,
+    link: &XinWorkLink,
 ) -> Result<XinTask> {
     let origin = origin.to_stored()?;
     let id = Uuid::new_v4().to_string();
@@ -133,14 +146,14 @@ pub fn add_task_with_stored_options(
                 name, description, kind, status, priority, execution_mode,
                 payload, recurring, interval_secs, created_at, updated_at,
                 last_run_at, next_run_at, last_status, last_output,
-                run_count, fail_count, max_failures, enabled, approval_grant_json, origin, created_via,
-                creator_level, creator_agent, context, deliver
+                run_count, fail_count, origin_session_key, enabled, approval_grant_json, origin, created_via,
+                creator_level, creator_agent, context, deliver, origin_run_id
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
                 ?6, ?7, ?8, 'pending', ?9, ?10,
                 ?11, ?12, ?13, ?14, ?15,
                 NULL, ?16, NULL, NULL,
-                0, 0, ?17, 1, ?18, ?19, ?20, ?21, ?22, ?23, ?24
+                0, 0, ?17, 1, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
              )",
             params![
                 id,
@@ -159,7 +172,7 @@ pub fn add_task_with_stored_options(
                 now.to_rfc3339(),
                 now.to_rfc3339(),
                 next_run.to_rfc3339(),
-                i64::from(new.max_failures),
+                link.session_key,
                 new.approval_grant_json,
                 origin,
                 created_via.as_str(),
@@ -167,6 +180,7 @@ pub fn add_task_with_stored_options(
                 creator.agent.as_deref(),
                 context.as_str(),
                 deliver.as_str(),
+                link.run_id,
             ],
         )
         .context("Failed to insert xin task")?;
@@ -215,15 +229,8 @@ pub fn get_task(config: &Config, task_id: &str) -> Result<XinTask> {
 /// List all tasks, ordered by priority DESC then next_run ASC.
 pub fn list_tasks(config: &Config) -> Result<Vec<XinTask>> {
     with_connection(config, |conn| {
-        let mut stmt = conn.prepare(
-            "SELECT id, owner_id, topic_id, parent_task_id, source_message_event_id,
-                    name, description, kind, status, priority, execution_mode,
-                    payload, recurring, interval_secs, created_at, updated_at,
-                    last_run_at, next_run_at, last_status, last_output,
-                    run_count, fail_count, max_failures, enabled, approval_grant_json, origin, context, deliver
-             FROM xin_tasks
-             ORDER BY priority DESC, next_run_at ASC",
-        )?;
+        let sql = format!("{SELECT_TASK_COLUMNS} ORDER BY priority DESC, next_run_at ASC");
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], map_task_row)?;
         let mut tasks = Vec::new();
         for row in rows {
@@ -238,18 +245,14 @@ pub fn list_tasks(config: &Config) -> Result<Vec<XinTask>> {
 /// claiming and leases provide ownership without silently deferring due work.
 pub fn due_tasks(config: &Config, now: DateTime<Utc>) -> Result<Vec<XinTask>> {
     with_connection(config, |conn| {
-        let mut stmt = conn.prepare(
-            "SELECT id, owner_id, topic_id, parent_task_id, source_message_event_id,
-                    name, description, kind, status, priority, execution_mode,
-                    payload, recurring, interval_secs, created_at, updated_at,
-                    last_run_at, next_run_at, last_status, last_output,
-                    run_count, fail_count, max_failures, enabled, approval_grant_json, origin, context, deliver
-             FROM xin_tasks
+        let sql = format!(
+            "{SELECT_TASK_COLUMNS}
              WHERE enabled = 1
                AND status IN ('pending', 'stale')
                AND next_run_at <= ?1
-             ORDER BY priority DESC, next_run_at ASC",
-        )?;
+             ORDER BY priority DESC, next_run_at ASC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params![now.to_rfc3339()], map_task_row)?;
         let mut tasks = Vec::new();
         for row in rows {
@@ -265,7 +268,7 @@ pub fn due_tasks(config: &Config, now: DateTime<Utc>) -> Result<Vec<XinTask>> {
 pub fn task_creator(config: &Config, task_or_step_id: &str) -> Result<(JobCreator, CreatorStamp)> {
     // No task store means no stored creator: the run is capped, and looking
     // it up creates nothing.
-    if !config.workspace_dir.join("xin").join("tasks.db").exists() {
+    if !xin_db_path(config).exists() {
         return Ok((JobCreator::AgentTool, CreatorStamp::default()));
     }
     with_connection(config, |conn| stored_creator(conn, task_or_step_id))
@@ -336,9 +339,6 @@ pub fn update_task(config: &Config, task_id: &str, patch: &XinTaskPatch) -> Resu
     if let Some(enabled) = patch.enabled {
         task.enabled = enabled;
     }
-    if let Some(max_failures) = patch.max_failures {
-        task.max_failures = max_failures;
-    }
     if let Some(context) = patch.context {
         task.context = context;
     }
@@ -358,13 +358,13 @@ pub fn update_task(config: &Config, task_id: &str, patch: &XinTaskPatch) -> Resu
             .execute(
                 "UPDATE xin_tasks
              SET version = version + 1, name = ?1, description = ?2, priority = ?3, payload = ?4,
-                 interval_secs = ?5, enabled = ?6, max_failures = ?7, updated_at = ?8,
-                 approval_grant_json = ?9,
-                 created_via = COALESCE(?12, created_via),
-                 creator_level = CASE WHEN ?13 AND COALESCE(substr(creator_agent,1,2),'')<>'n:' THEN ?14 ELSE creator_level END,
-                 creator_agent = CASE WHEN ?13 AND COALESCE(substr(creator_agent,1,2),'')<>'n:' THEN ?15 ELSE creator_agent END,
-                 context = ?16, deliver = ?17
-             WHERE id = ?10 AND updated_at = ?11",
+                 interval_secs = ?5, enabled = ?6, updated_at = ?7,
+                 approval_grant_json = ?8,
+                 created_via = COALESCE(?11, created_via),
+                 creator_level = CASE WHEN ?12 AND COALESCE(substr(creator_agent,1,2),'')<>'n:' THEN ?13 ELSE creator_level END,
+                 creator_agent = CASE WHEN ?12 AND COALESCE(substr(creator_agent,1,2),'')<>'n:' THEN ?14 ELSE creator_agent END,
+                 context = ?15, deliver = ?16
+             WHERE id = ?9 AND updated_at = ?10",
                 params![
                     task.name,
                     task.description,
@@ -372,7 +372,6 @@ pub fn update_task(config: &Config, task_id: &str, patch: &XinTaskPatch) -> Resu
                     task.payload,
                     i64::try_from(task.interval_secs).unwrap_or(i64::MAX),
                     if task.enabled { 1 } else { 0 },
-                    i64::from(task.max_failures),
                     now.to_rfc3339(),
                     task.approval_grant_json,
                     task_id,
@@ -826,8 +825,27 @@ pub fn remove_completed(config: &Config) -> Result<usize> {
     })
 }
 
-/// Mark running tasks as stale if they exceeded `stale_timeout_minutes`.
+/// Mark running tasks as stale if they exceeded `stale_timeout_minutes`. A
+/// read-only check runs first, so a pass with nothing to mark takes no write
+/// lock.
 pub fn mark_stale(config: &Config, stale_timeout_minutes: u32) -> Result<usize> {
+    let any_stale = with_connection(config, |conn| {
+        let now = authoritative_now(conn)?;
+        let cutoff = now - chrono::Duration::minutes(i64::from(stale_timeout_minutes));
+        Ok(conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM xin_tasks
+             WHERE status = 'running'
+               AND (
+                    (lease_expires_at IS NOT NULL AND lease_expires_at <= ?1)
+                    OR (lease_expires_at IS NULL AND updated_at < ?2)
+               ))",
+            params![now.to_rfc3339(), cutoff.to_rfc3339()],
+            |row| row.get::<_, bool>(0),
+        )?)
+    })?;
+    if !any_stale {
+        return Ok(0);
+    }
     with_immediate_connection(config, |conn| {
         let now = authoritative_now(conn)?;
         let cutoff = now - chrono::Duration::minutes(i64::from(stale_timeout_minutes));
@@ -903,21 +921,18 @@ pub fn ensure_system_task(config: &Config, new: &NewXinTask) -> Result<XinTask> 
                 &CreatorStamp::default(),
                 ScheduledContext::default(),
                 ScheduledDeliver::None,
+                &XinWorkLink::default(),
             )
         },
         |id| {
             let current = get_task(config, &id)?;
-            if current.payload == new.payload
-                && current.interval_secs == new.interval_secs
-                && current.max_failures == new.max_failures
-            {
+            if current.payload == new.payload && current.interval_secs == new.interval_secs {
                 return Ok(current);
             }
             // Update payload and interval if changed
             let patch = XinTaskPatch {
                 payload: Some(new.payload.clone()),
                 interval_secs: Some(new.interval_secs),
-                max_failures: Some(new.max_failures),
                 ..XinTaskPatch::default()
             };
             update_task(config, &id, &patch)

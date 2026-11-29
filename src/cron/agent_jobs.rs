@@ -106,7 +106,6 @@ const XIN_STORES: &[(&str, &str)] = &[
     ("xin_event_outbox", "task_id"),
     ("xin_task_events", "task_id"),
     ("xin_runs", "task_id"),
-    ("xin_task_adoptions", "legacy_task_id"),
     ("xin_steps", "id"),
     ("xin_tasks", "id"),
     ("xin_goals", "id"),

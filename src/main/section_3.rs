@@ -1284,15 +1284,13 @@ mod tests {
             "goal-1",
             "verify",
             "verify artifacts",
-            "--sequence",
-            "2",
         ])
         .expect("xin steps add should parse");
         assert!(matches!(
             cli.command,
             Commands::Xin {
                 xin_command: XinCommands::Steps {
-                    step_command: openprx::XinStepCommands::Add { sequence: Some(2), .. }
+                    step_command: openprx::XinStepCommands::Add { .. }
                 }
             }
         ));

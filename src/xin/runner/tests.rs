@@ -94,7 +94,6 @@ fn register_builtin_tasks_disables_retired_duplicate_schedules() {
                 payload: (*name).to_string(),
                 recurring: true,
                 interval_secs: 60,
-                max_failures: 5,
                 approval_grant_json: None,
             },
         )
@@ -110,47 +109,6 @@ fn register_builtin_tasks_disables_retired_duplicate_schedules() {
     {
         assert!(!task.enabled, "retired duplicate schedule must be disabled");
     }
-}
-
-#[test]
-fn startup_legacy_adoption_is_idempotent_and_disables_source_task() {
-    let tmp = TempDir::new().unwrap();
-    let config = test_config(&tmp);
-    let new = NewXinTask {
-        owner_id: Some("owner-a".to_string()),
-        topic_id: Some("topic-a".to_string()),
-        parent_task_id: Some("parent-a".to_string()),
-        source_message_event_id: Some("message-a".to_string()),
-        name: "legacy-stale".to_string(),
-        description: None,
-        kind: TaskKind::Agent,
-        priority: TaskPriority::High,
-        execution_mode: ExecutionMode::Internal,
-        payload: "xin:health_check".to_string(),
-        recurring: false,
-        interval_secs: 0,
-        max_failures: 1,
-        approval_grant_json: None,
-    };
-    let task = store::add_task(&config, &new).unwrap();
-    let db = rusqlite::Connection::open(config.workspace_dir.join("xin/tasks.db")).unwrap();
-    db.execute(
-        "UPDATE xin_tasks SET status = 'stale' WHERE id = ?1",
-        rusqlite::params![task.id],
-    )
-    .unwrap();
-    drop(db);
-
-    assert_eq!(adopt_legacy_tasks(&config).unwrap(), 1);
-    assert_eq!(adopt_legacy_tasks(&config).unwrap(), 0);
-    assert!(!store::get_task(&config, &task.id).unwrap().enabled);
-    let goals = store::list_goals(&config).unwrap();
-    assert_eq!(goals.len(), 1);
-    let goal = goals.first().expect("adopted task must create one goal");
-    assert_eq!(goal.owner_id.as_deref(), Some("owner-a"));
-    assert_eq!(goal.topic_id.as_deref(), Some("topic-a"));
-    assert_eq!(goal.source_message_event_id.as_deref(), Some("message-a"));
-    assert_eq!(store::list_steps(&config, &goal.id).unwrap().len(), 2);
 }
 
 #[test]
@@ -188,7 +146,6 @@ fn unified_runtime_runs_regular_tasks_and_applies_heartbeat_active_hours() {
             payload: "heartbeat".to_string(),
             recurring: true,
             interval_secs: 300,
-            max_failures: 1,
             approval_grant_json: None,
         },
     )
@@ -208,7 +165,6 @@ fn unified_runtime_runs_regular_tasks_and_applies_heartbeat_active_hours() {
             payload: "regular".to_string(),
             recurring: false,
             interval_secs: 0,
-            max_failures: 1,
             approval_grant_json: None,
         },
     )
@@ -240,7 +196,6 @@ fn unified_due_query_returns_all_due_tasks_in_priority_order() {
                 payload: "regular".to_string(),
                 recurring: false,
                 interval_secs: 0,
-                max_failures: 1,
                 approval_grant_json: None,
             },
         )
@@ -261,7 +216,6 @@ fn unified_due_query_returns_all_due_tasks_in_priority_order() {
             payload: "heartbeat".to_string(),
             recurring: false,
             interval_secs: 0,
-            max_failures: 1,
             approval_grant_json: None,
         },
     )
@@ -291,7 +245,6 @@ async fn execute_shell_task_success() {
         payload: "echo hello".into(),
         recurring: false,
         interval_secs: 0,
-        max_failures: 3,
         approval_grant_json: None,
     };
     let task = store::add_task(&config, &new).unwrap();
@@ -321,7 +274,6 @@ async fn xin_entry_uses_runtime_adapter_builder() {
             payload: "echo xin-runtime-spy".into(),
             recurring: false,
             interval_secs: 0,
-            max_failures: 1,
             approval_grant_json: None,
         },
     )
@@ -363,7 +315,6 @@ async fn xin_shell_does_not_apply_forbidden_path_policy_or_runner_audit() {
             payload: format!("cat '{}'", outside_workspace.display()),
             recurring: false,
             interval_secs: 0,
-            max_failures: 1,
             approval_grant_json: None,
         },
     )
@@ -393,7 +344,6 @@ async fn execute_shell_task_runs_without_sandbox() {
         payload: "printf ok >/dev/null; printf should-run".into(),
         recurring: false,
         interval_secs: 0,
-        max_failures: 3,
         approval_grant_json: None,
     };
     let task = store::add_task(&config, &new).unwrap();
@@ -422,7 +372,6 @@ async fn execute_shell_task_failure() {
         payload: "exit 1".into(),
         recurring: false,
         interval_secs: 0,
-        max_failures: 3,
         approval_grant_json: None,
     };
     let task = store::add_task(&config, &new).unwrap();
@@ -450,7 +399,6 @@ async fn execute_shell_task_runs_without_runtime_grant() {
         payload: "touch xin-medium-risk".into(),
         recurring: false,
         interval_secs: 0,
-        max_failures: 3,
         approval_grant_json: None,
     };
     let task = store::add_task(&config, &new).unwrap();
@@ -481,7 +429,6 @@ async fn execute_shell_task_allows_medium_risk_with_persisted_runner_grant() {
         payload: command.into(),
         recurring: false,
         interval_secs: 0,
-        max_failures: 3,
         approval_grant_json: Some(
             serde_json::to_string(&ApprovalGrant::persisted_for_command(
                 "xin_runner",
@@ -520,7 +467,6 @@ async fn execute_internal_health_check() {
         payload: "xin:health_check".into(),
         recurring: true,
         interval_secs: 300,
-        max_failures: 10,
         approval_grant_json: None,
     };
     let task = store::add_task(&config, &new).unwrap();
@@ -549,7 +495,6 @@ async fn execute_internal_stale_cleanup() {
         payload: "xin:stale_cleanup".into(),
         recurring: true,
         interval_secs: 1800,
-        max_failures: 10,
         approval_grant_json: None,
     };
     let task = store::add_task(&config, &new).unwrap();
@@ -583,18 +528,25 @@ fn step_bridge_preserves_goal_runtime_lineage() {
             topic_id: Some("topic-runtime".to_string()),
             parent_task_id: Some("parent-runtime".to_string()),
             source_message_event_id: Some("source-runtime".to_string()),
+            origin_link: crate::xin::types::XinWorkLink::default(),
             name: "runtime-lineage".to_string(),
             description: None,
-            kind: TaskKind::Agent,
+            kind: TaskKind::User,
             priority: TaskPriority::Critical,
-            target_completion_at: None,
+            deliver: crate::cron::ScheduledDeliver::default(),
+            default_provider: None,
+            default_model: None,
             initial_steps: vec![NewXinStep {
-                sequence: 1,
+                key: None,
+                depends_on: None,
                 name: "lineage-step".to_string(),
                 description: None,
                 execution_mode: ExecutionMode::Internal,
                 payload: "xin:health_check".to_string(),
-                max_retries: 1,
+                max_attempts: None,
+                retry_backoff_secs: None,
+                provider: None,
+                model: None,
                 approval_grant_json: None,
                 lease_ttl_secs: 0,
             }],
@@ -608,7 +560,7 @@ fn step_bridge_preserves_goal_runtime_lineage() {
     assert_eq!(bridge.topic_id.as_deref(), Some("topic-runtime"));
     assert_eq!(bridge.parent_task_id.as_deref(), Some("parent-runtime"));
     assert_eq!(bridge.source_message_event_id.as_deref(), Some("source-runtime"));
-    assert_eq!(bridge.kind, TaskKind::Agent);
+    assert_eq!(bridge.kind, TaskKind::User);
     assert_eq!(bridge.priority, TaskPriority::Critical);
     let envelope = xin_task_runtime_envelope(
         &config,
@@ -638,12 +590,16 @@ async fn drive_goals_completes_a_two_step_internal_goal() {
     let registry = Arc::new(BuiltinRegistry::new());
 
     let step = |seq: u32| NewXinStep {
-        sequence: seq,
+        key: None,
+        depends_on: None,
         name: format!("hc-{seq}"),
         description: None,
         execution_mode: ExecutionMode::Internal,
         payload: "xin:health_check".into(),
-        max_retries: 1,
+        max_attempts: None,
+        retry_backoff_secs: None,
+        provider: None,
+        model: None,
         approval_grant_json: None,
         lease_ttl_secs: 0,
     };
@@ -654,17 +610,20 @@ async fn drive_goals_completes_a_two_step_internal_goal() {
             topic_id: None,
             parent_task_id: None,
             source_message_event_id: None,
+            origin_link: crate::xin::types::XinWorkLink::default(),
             name: "two_step_goal".into(),
             description: None,
             kind: TaskKind::User,
             priority: TaskPriority::Normal,
-            target_completion_at: None,
+            deliver: crate::cron::ScheduledDeliver::default(),
+            default_provider: None,
+            default_model: None,
             initial_steps: vec![step(1), step(2)],
         },
     )
     .unwrap();
 
-    // Each drive advances by one step (lowest pending sequence).
+    // Each drive advances by one step: the second step depends on the first.
     drive_goals(&config, &security, &registry).await.unwrap();
     assert_eq!(store::get_goal(&config, &goal.id).unwrap().steps_completed, 1);
 
@@ -688,19 +647,26 @@ async fn heartbeat_renews_lease_during_step_execution() {
             topic_id: None,
             parent_task_id: None,
             source_message_event_id: None,
+            origin_link: crate::xin::types::XinWorkLink::default(),
             name: "hb_goal".into(),
             description: None,
             kind: TaskKind::User,
             priority: TaskPriority::Normal,
-            target_completion_at: None,
+            deliver: crate::cron::ScheduledDeliver::default(),
+            default_provider: None,
+            default_model: None,
             initial_steps: vec![NewXinStep {
-                sequence: 1,
+                key: None,
+                depends_on: None,
                 name: "slow".into(),
                 description: None,
                 execution_mode: ExecutionMode::Internal,
                 // Tiny lease so the heartbeat (MIN 5s) must renew it.
                 payload: "xin:health_check".into(),
-                max_retries: 0,
+                max_attempts: None,
+                retry_backoff_secs: None,
+                provider: None,
+                model: None,
                 approval_grant_json: None,
                 lease_ttl_secs: 6,
             }],
@@ -751,18 +717,25 @@ async fn lease_loss_cancels_shell_without_overwriting_new_owner_state() {
             topic_id: None,
             parent_task_id: None,
             source_message_event_id: None,
+            origin_link: crate::xin::types::XinWorkLink::default(),
             name: "lease_loss_goal".into(),
             description: None,
             kind: TaskKind::User,
             priority: TaskPriority::Normal,
-            target_completion_at: None,
+            deliver: crate::cron::ScheduledDeliver::default(),
+            default_provider: None,
+            default_model: None,
             initial_steps: vec![NewXinStep {
-                sequence: 1,
+                key: None,
+                depends_on: None,
                 name: "lost-shell".into(),
                 description: None,
                 execution_mode: ExecutionMode::Shell,
                 payload: "touch old-owner-started; sleep 30; touch old-owner-marker".into(),
-                max_retries: 1,
+                max_attempts: None,
+                retry_backoff_secs: None,
+                provider: None,
+                model: None,
                 approval_grant_json: None,
                 lease_ttl_secs: 2,
             }],
@@ -830,7 +803,7 @@ async fn lease_loss_cancels_shell_without_overwriting_new_owner_state() {
     let current = store::get_step(&config, &step_id).unwrap();
     assert_eq!(current.lease_owner.as_deref(), Some(new_owner));
     assert_eq!(current.status, StepStatus::Running);
-    assert_eq!(current.retry_count, 0, "lost owner must not call fail_step");
+    assert_eq!(current.attempts, 0, "lost owner must not call fail_step");
     assert_eq!(current.checkpoint_json.as_deref(), Some(r#"{"owner":"new"}"#));
     assert!(
         !config.workspace_dir.join("old-owner-marker").exists(),

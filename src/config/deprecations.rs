@@ -54,6 +54,10 @@ pub(crate) struct DeprecatedKey {
 const REASON_UNCAPPED: &str =
     "prx no longer caps how much work runs at once; live work is listed and ended with `prx tasks` instead";
 
+/// Xin no longer converts old tasks into goals.
+const REASON_XIN_ADOPTION_REMOVED: &str =
+    "Xin no longer adopts legacy tasks into goals: the store has no legacy schema, so there is nothing to adopt";
+
 /// The runtime stopped imposing deadlines on work it started.
 const REASON_NO_TIMEOUT: &str =
     "prx no longer imposes timeouts on agent work; slow work is waited on and reported, not cancelled";
@@ -210,6 +214,11 @@ pub(crate) const DEPRECATED_CONFIG_KEYS: &[DeprecatedKey] = &[
         path: &["xin", "max_tasks"],
         shape: DeprecatedShape::Field,
         reason: REASON_UNCAPPED,
+    },
+    DeprecatedKey {
+        path: &["xin", "adopt_legacy_tasks"],
+        shape: DeprecatedShape::Field,
+        reason: REASON_XIN_ADOPTION_REMOVED,
     },
     // ── [autonomy]: the hourly action budget ──────────────────────────────
     DeprecatedKey {

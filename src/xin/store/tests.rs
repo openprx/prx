@@ -45,7 +45,6 @@ fn sample_task() -> NewXinTask {
         payload: "hello world".into(),
         recurring: false,
         interval_secs: 0,
-        max_failures: 3,
         approval_grant_json: None,
     }
 }
@@ -64,7 +63,6 @@ fn recurring_task() -> NewXinTask {
         payload: "health_check".into(),
         recurring: true,
         interval_secs: 300,
-        max_failures: 5,
         approval_grant_json: None,
     }
 }
@@ -132,92 +130,6 @@ fn add_task_persists_owner_topic_lineage_and_event() {
     assert_eq!(payload["parent_task_id"].as_str(), Some("run-parent"));
     assert_eq!(payload["source_message_event_id"].as_str(), Some("msg-1"));
     assert_eq!(payload["task"].as_str(), Some("test_task"));
-}
-
-#[test]
-fn legacy_xin_tasks_schema_migrates_lineage_columns_and_events_table() {
-    let tmp = TempDir::new().unwrap();
-    let config = test_config(&tmp);
-    let db_dir = config.workspace_dir.join("xin");
-    std::fs::create_dir_all(&db_dir).unwrap();
-    let db_path = db_dir.join("tasks.db");
-    let conn = Connection::open(&db_path).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE xin_tasks (
-            version INTEGER NOT NULL DEFAULT 1,
-            id               TEXT PRIMARY KEY,
-            name             TEXT NOT NULL,
-            description      TEXT,
-            kind             TEXT NOT NULL DEFAULT 'user',
-            status           TEXT NOT NULL DEFAULT 'pending',
-            priority         INTEGER NOT NULL DEFAULT 1,
-            execution_mode   TEXT NOT NULL DEFAULT 'agent_session',
-            payload          TEXT NOT NULL DEFAULT '',
-            recurring        INTEGER NOT NULL DEFAULT 0,
-            interval_secs    INTEGER NOT NULL DEFAULT 0,
-            created_at       TEXT NOT NULL,
-            updated_at       TEXT NOT NULL,
-            last_run_at      TEXT,
-            next_run_at      TEXT NOT NULL,
-            last_status      TEXT,
-            last_output      TEXT,
-            run_count        INTEGER NOT NULL DEFAULT 0,
-            fail_count       INTEGER NOT NULL DEFAULT 0,
-            max_failures     INTEGER NOT NULL DEFAULT 0,
-            enabled          INTEGER NOT NULL DEFAULT 1
-         );",
-    )
-    .unwrap();
-    drop(conn);
-
-    let tasks = list_tasks(&config).unwrap();
-    assert!(tasks.is_empty());
-
-    with_connection(&config, |conn| {
-        let mut stmt = conn.prepare("PRAGMA table_info(xin_tasks)")?;
-        let names = stmt
-            .query_map([], |row| row.get::<_, String>(1))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for name in [
-            "owner_id",
-            "topic_id",
-            "parent_task_id",
-            "source_message_event_id",
-            "approval_grant_json",
-        ] {
-            assert!(names.iter().any(|existing| existing == name), "missing {name}");
-        }
-        let event_tables: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'xin_task_events'",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(event_tables, 1);
-        let mut event_stmt = conn.prepare("PRAGMA table_info(xin_task_events)")?;
-        let event_names = event_stmt
-            .query_map([], |row| row.get::<_, String>(1))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        assert!(
-            event_names.iter().any(|existing| existing == "source_message_event_id"),
-            "missing xin_task_events.source_message_event_id"
-        );
-        let mut step_stmt = conn.prepare("PRAGMA table_info(xin_steps)")?;
-        let step_names = step_stmt
-            .query_map([], |row| row.get::<_, String>(1))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        assert!(
-            step_names.iter().any(|existing| existing == "lease_epoch"),
-            "missing xin_steps.lease_epoch"
-        );
-        let adoption_tables: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'xin_task_adoptions'",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(adoption_tables, 1);
-        Ok(())
-    })
-    .unwrap();
 }
 
 #[test]
@@ -318,9 +230,7 @@ fn recurring_execution_commits_result_run_reschedule_and_events_together() {
 fn recurring_failures_beyond_legacy_cap_remain_enabled_and_scheduled() {
     let tmp = TempDir::new().unwrap();
     let config = test_config(&tmp);
-    let mut new = recurring_task();
-    new.max_failures = 1;
-    let task = add_task(&config, &new).unwrap();
+    let task = add_task(&config, &recurring_task()).unwrap();
 
     for attempt in 1..=2 {
         let lease = claim_task_with_lease(&config, &task.id, "test-worker", 60)
@@ -347,9 +257,6 @@ fn recurring_failures_beyond_legacy_cap_remain_enabled_and_scheduled() {
         assert_eq!(current.status, TaskStatus::Pending);
         assert_eq!(current.fail_count, attempt);
     }
-
-    let current = get_task(&config, &task.id).unwrap();
-    assert!(current.fail_count > u64::from(current.max_failures));
 }
 
 #[test]
@@ -611,9 +518,7 @@ fn mark_failed_never_auto_disables() {
     let tmp = TempDir::new().unwrap();
     let config = test_config(&tmp);
 
-    let mut new = sample_task();
-    new.max_failures = 2;
-    let task = add_task(&config, &new).unwrap();
+    let task = add_task(&config, &sample_task()).unwrap();
 
     mark_failed(&config, &task.id, "err 1").unwrap();
     let t1 = get_task(&config, &task.id).unwrap();
@@ -888,12 +793,16 @@ fn list_runs_returns_newest_first_and_honors_limit() {
 
 fn sample_step(seq: u32) -> NewXinStep {
     NewXinStep {
-        sequence: seq,
+        key: None,
+        depends_on: None,
         name: format!("step-{seq}"),
         description: Some(format!("step {seq} desc")),
         execution_mode: ExecutionMode::Internal,
         payload: "noop".into(),
-        max_retries: 2,
+        max_attempts: None,
+        retry_backoff_secs: None,
+        provider: None,
+        model: None,
         approval_grant_json: None,
         lease_ttl_secs: 0,
     }
@@ -905,11 +814,14 @@ fn sample_goal(steps: Vec<NewXinStep>) -> NewXinGoal {
         topic_id: Some("topic-7".into()),
         parent_task_id: None,
         source_message_event_id: Some("msg-9".into()),
+        origin_link: crate::xin::types::XinWorkLink::default(),
         name: "ship_feature".into(),
         description: Some("multi-step goal".into()),
         kind: TaskKind::User,
         priority: TaskPriority::High,
-        target_completion_at: Some(Utc::now() + chrono::Duration::hours(2)),
+        deliver: crate::cron::ScheduledDeliver::default(),
+        default_provider: None,
+        default_model: None,
         initial_steps: steps,
     }
 }
@@ -924,7 +836,6 @@ fn add_goal_with_steps_roundtrip() {
     assert_eq!(goal.status, GoalStatus::Pending);
     assert_eq!(goal.steps_total, 2);
     assert_eq!(goal.steps_completed, 0);
-    assert!(goal.target_completion_at.is_some());
     assert_eq!(goal.owner_id.as_deref(), Some("owner:ws:tg:alice"));
 
     let fetched = get_goal(&config, &goal.id).unwrap();
@@ -932,8 +843,8 @@ fn add_goal_with_steps_roundtrip() {
 
     let steps = list_steps(&config, &goal.id).unwrap();
     assert_eq!(steps.len(), 2);
-    assert_eq!(steps[0].sequence, 1);
-    assert_eq!(steps[1].sequence, 2);
+    assert_eq!(steps[0].position, 1);
+    assert_eq!(steps[1].position, 2);
     assert_eq!(steps[0].status, StepStatus::Pending);
     assert_eq!(steps[0].lease_epoch, 0);
 
@@ -952,7 +863,7 @@ fn add_step_bumps_total() {
     let config = test_config(&tmp);
     let goal = add_goal(&config, &sample_goal(vec![sample_step(1)])).unwrap();
     let added = add_step(&config, &goal.id, &sample_step(2)).unwrap();
-    assert_eq!(added.sequence, 2);
+    assert_eq!(added.position, 2);
     assert_eq!(get_goal(&config, &goal.id).unwrap().steps_total, 2);
 }
 
@@ -1087,7 +998,7 @@ fn old_epoch_fence_rejects_same_worker_reclaim_generation() {
     assert!(
         events.iter().all(|event| !matches!(
             event.event_type.as_str(),
-            "xin.step.completed" | "xin.step.failed" | "xin.step.retry"
+            "xin.step.completed" | "xin.step.failed" | "xin.step.attempt_failed"
         )),
         "stale epoch must not append a terminal/retry event: {events:?}"
     );
@@ -1342,20 +1253,21 @@ fn fail_step_retries_without_a_terminal_ceiling() {
     fail_step(&config, &step.id, "boom-3").unwrap();
     let retried = get_step(&config, &step.id).unwrap();
     assert_eq!(retried.status, StepStatus::Pending);
-    assert_eq!(retried.retry_count, 3);
+    assert_eq!(retried.attempts, 3);
     assert_ne!(get_goal(&config, &goal.id).unwrap().status, GoalStatus::Failed);
 }
 
 #[test]
-fn next_runnable_step_returns_lowest_sequence() {
+fn ready_steps_follow_the_default_dependency_on_the_previous_step() {
     let tmp = TempDir::new().unwrap();
     let config = test_config(&tmp);
     let goal = add_goal(&config, &sample_goal(vec![sample_step(1), sample_step(2)])).unwrap();
-    let first = next_runnable_step(&config, &goal.id).unwrap().unwrap();
-    assert_eq!(first.sequence, 1);
+    let first = ready_steps(&config, Utc::now()).unwrap().remove(0);
+    assert_eq!(first.position, 1);
     complete_step(&config, &first.id, "ok").unwrap();
-    let second = next_runnable_step(&config, &goal.id).unwrap().unwrap();
-    assert_eq!(second.sequence, 2);
+    let second = ready_steps(&config, Utc::now()).unwrap().remove(0);
+    assert_eq!(second.position, 2);
+    assert_eq!(second.goal_id, goal.id);
 }
 
 #[test]
@@ -1366,7 +1278,7 @@ fn ordered_prerequisite_blocks_selection_and_direct_claim() {
     let steps = list_steps(&config, &goal.id).unwrap();
 
     assert!(!claim_step(&config, &steps[1].id, "prx:1:early", 60).unwrap());
-    assert_eq!(next_runnable_step(&config, &goal.id).unwrap().unwrap().id, steps[0].id);
+    assert_eq!(ready_steps(&config, Utc::now()).unwrap().remove(0).id, steps[0].id);
 
     complete_step(&config, &steps[0].id, "first done").unwrap();
     assert!(claim_step(&config, &steps[1].id, "prx:1:ordered", 60).unwrap());
@@ -1376,123 +1288,13 @@ fn ordered_prerequisite_blocks_selection_and_direct_claim() {
 fn retrying_prior_step_blocks_all_later_steps() {
     let tmp = TempDir::new().unwrap();
     let config = test_config(&tmp);
-    let mut first = sample_step(1);
-    first.max_retries = 0;
-    let goal = add_goal(&config, &sample_goal(vec![first, sample_step(2)])).unwrap();
+    let goal = add_goal(&config, &sample_goal(vec![sample_step(1), sample_step(2)])).unwrap();
     let steps = list_steps(&config, &goal.id).unwrap();
 
     fail_step(&config, &steps[0].id, "retryable failure").unwrap();
     assert_eq!(get_step(&config, &steps[0].id).unwrap().status, StepStatus::Pending);
-    assert_eq!(next_runnable_step(&config, &goal.id).unwrap().unwrap().id, steps[0].id);
+    assert_eq!(ready_steps(&config, Utc::now()).unwrap().remove(0).id, steps[0].id);
     assert!(!claim_step(&config, &steps[1].id, "prx:1:bypass", 60).unwrap());
-}
-
-#[test]
-fn legacy_task_adoption_is_atomic_linked_disabled_and_idempotent() {
-    let tmp = TempDir::new().unwrap();
-    let config = test_config(&tmp);
-    let mut new = sample_task();
-    new.owner_id = Some("owner:workspace:telegram:alice".to_string());
-    new.topic_id = Some("topic-adoption".to_string());
-    new.parent_task_id = Some("parent-task".to_string());
-    new.source_message_event_id = Some("source-message".to_string());
-    let task = add_task(&config, &new).unwrap();
-    assert!(claim_task(&config, &task.id).unwrap());
-    let conn = open_xin_test_connection(&config);
-    conn.execute(
-        "UPDATE xin_tasks SET lease_expires_at = ?1 WHERE id = ?2",
-        params![(Utc::now() - chrono::Duration::hours(2)).to_rfc3339(), task.id],
-    )
-    .unwrap();
-    drop(conn);
-    assert_eq!(mark_stale(&config, 60).unwrap(), 1);
-
-    let first = adopt_legacy_task(&config, &task.id).unwrap().expect("adopted");
-    assert!(first.newly_adopted);
-    let replay = adopt_legacy_task(&config, &task.id)
-        .unwrap()
-        .expect("existing adoption");
-    assert!(!replay.newly_adopted);
-    assert_eq!(replay.goal.id, first.goal.id);
-    assert_eq!(list_goals(&config).unwrap().len(), 1);
-
-    let disabled = get_task(&config, &task.id).unwrap();
-    assert!(!disabled.enabled);
-    let steps = list_steps(&config, &first.goal.id).unwrap();
-    assert_eq!(steps.len(), 2);
-    assert_eq!(steps[0].payload, task.payload);
-    assert_eq!(steps[1].payload, "xin:health_check");
-    assert_eq!(first.goal.owner_id, task.owner_id);
-    assert_eq!(first.goal.topic_id, task.topic_id);
-    assert_eq!(first.goal.parent_task_id, task.parent_task_id);
-    assert_eq!(first.goal.source_message_event_id, task.source_message_event_id);
-
-    let conn = open_xin_test_connection(&config);
-    let linked_goal: String = conn
-        .query_row(
-            "SELECT goal_id FROM xin_task_adoptions WHERE legacy_task_id = ?1",
-            params![task.id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(linked_goal, first.goal.id);
-    let adoption_events = list_task_events(&config, &task.id)
-        .unwrap()
-        .into_iter()
-        .filter(|event| event.event_type == "xin.task.adopted")
-        .count();
-    assert_eq!(adoption_events, 1);
-}
-
-#[test]
-fn legacy_task_adoption_rolls_back_when_link_write_fails() {
-    let tmp = TempDir::new().unwrap();
-    let config = test_config(&tmp);
-    let task = add_task(&config, &sample_task()).unwrap();
-    let conn = open_xin_test_connection(&config);
-    conn.execute("UPDATE xin_tasks SET status = 'stale' WHERE id = ?1", params![task.id])
-        .unwrap();
-    conn.execute_batch(
-        "CREATE TRIGGER fail_xin_adoption_link
-         BEFORE INSERT ON xin_task_adoptions
-         BEGIN SELECT RAISE(ABORT, 'injected adoption link failure'); END;",
-    )
-    .unwrap();
-    drop(conn);
-
-    assert!(adopt_legacy_task(&config, &task.id).is_err());
-    assert!(get_task(&config, &task.id).unwrap().enabled);
-    assert!(list_goals(&config).unwrap().is_empty());
-    assert!(
-        list_task_events(&config, &task.id)
-            .unwrap()
-            .iter()
-            .all(|event| event.event_type != "xin.task.adopted")
-    );
-}
-
-#[test]
-fn migrate_non_recurring_task_to_single_step_goal() {
-    let tmp = TempDir::new().unwrap();
-    let config = test_config(&tmp);
-    let task = add_task(&config, &sample_task()).unwrap();
-    let goal = migrate_task_to_goal(&config, &task.id).unwrap();
-
-    assert_eq!(goal.name, task.name);
-    assert_eq!(goal.steps_total, 1);
-    let steps = list_steps(&config, &goal.id).unwrap();
-    assert_eq!(steps.len(), 1);
-    assert_eq!(steps[0].payload, task.payload);
-    // Original task left intact (zero-breakage).
-    assert!(get_task(&config, &task.id).is_ok());
-}
-
-#[test]
-fn migrate_recurring_task_is_rejected() {
-    let tmp = TempDir::new().unwrap();
-    let config = test_config(&tmp);
-    let task = add_task(&config, &recurring_task()).unwrap();
-    assert!(migrate_task_to_goal(&config, &task.id).is_err());
 }
 
 #[test]
@@ -1551,7 +1353,7 @@ fn goal_cancel_revokes_step_lease_and_resume_requeues_it() {
     assert_eq!(resumed.status, GoalStatus::Pending);
     assert!(resumed.enabled);
     let retried = retry_step(&config, &step.id).unwrap();
-    assert_eq!(retried.status, StepStatus::Pending);
+    assert_eq!(retried.step.status, StepStatus::Pending);
 }
 
 // ── CRON-ORIGIN ──
@@ -1616,11 +1418,10 @@ fn legacy_rows_without_an_origin_are_the_operator_s_only_when_they_are_system_ro
     );
 }
 
-/// The origin is recorded at creation, survives updates unchanged, and an
-/// adopted goal keeps its task's origin. `add_task` / `add_goal` without an
-/// origin never grant the operator's.
+/// The origin is recorded at creation and survives updates unchanged.
+/// `add_task` / `add_goal` without an origin never grant the operator's.
 #[test]
-fn origins_are_fixed_at_creation_and_carried_into_adopted_goals() {
+fn origins_are_fixed_at_creation() {
     let tmp = TempDir::new().unwrap();
     let config = test_config(&tmp);
 
@@ -1649,9 +1450,6 @@ fn origins_are_fixed_at_creation_and_carried_into_adopted_goals() {
     )
     .unwrap();
     assert_eq!(updated.origin, telegram_origin(), "an update never changes the origin");
-
-    let goal = migrate_task_to_goal(&config, &task.id).unwrap();
-    assert_eq!(goal.origin, telegram_origin(), "the goal runs as the task's creator");
 }
 
 #[test]

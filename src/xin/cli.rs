@@ -131,7 +131,6 @@ pub async fn handle_command(command: XinCommands, config: &Config) -> Result<()>
                     payload,
                     recurring,
                     interval_secs,
-                    max_failures: 0,
                 },
                 &JobOrigin::LocalOperator,
                 crate::cron::JobCreator::OperatorCli,
@@ -265,15 +264,7 @@ fn handle_goal_command(command: XinGoalCommands, config: &Config) -> Result<()> 
             name,
             description,
             priority,
-            target_completion_at,
         } => {
-            let target_completion_at = target_completion_at
-                .map(|value| {
-                    chrono::DateTime::parse_from_rfc3339(&value)
-                        .map(|time| time.with_timezone(&chrono::Utc))
-                        .map_err(anyhow::Error::new)
-                })
-                .transpose()?;
             let goal = store::add_goal_with_creator_stamp(
                 config,
                 &NewXinGoal {
@@ -281,11 +272,14 @@ fn handle_goal_command(command: XinGoalCommands, config: &Config) -> Result<()> 
                     topic_id: None,
                     parent_task_id: None,
                     source_message_event_id: None,
+                    origin_link: crate::xin::types::XinWorkLink::default(),
                     name,
                     description,
                     kind: TaskKind::User,
                     priority: TaskPriority::from_str_lossy(&priority),
-                    target_completion_at,
+                    deliver: crate::cron::ScheduledDeliver::default(),
+                    default_provider: None,
+                    default_model: None,
                     initial_steps: Vec::new(),
                 },
                 &JobOrigin::LocalOperator,
@@ -331,41 +325,38 @@ fn handle_step_command(command: XinStepCommands, config: &Config) -> Result<()> 
             name,
             payload,
             description,
-            sequence,
             execution_mode: mode,
             lease_ttl_secs,
         } => {
-            let sequence = sequence.unwrap_or(
-                store::list_steps(config, &goal_id)?
-                    .iter()
-                    .map(|step| step.sequence)
-                    .max()
-                    .unwrap_or(0)
-                    .saturating_add(1),
-            );
             let mode = execution_mode(&mode);
             let step = store::add_step(
                 config,
                 &goal_id,
                 &NewXinStep {
-                    sequence,
+                    // No key and no `depends_on`: the step depends on the
+                    // goal's previous step.
+                    key: None,
+                    depends_on: None,
                     name,
                     description,
                     execution_mode: mode.clone(),
                     approval_grant_json: cli_shell_grant(&mode, &payload)?,
                     payload,
-                    max_retries: 0,
+                    max_attempts: None,
+                    retry_backoff_secs: None,
+                    provider: None,
+                    model: None,
                     lease_ttl_secs,
                 },
             )?;
             println!(
-                "Created xin step {} (goal {}, sequence {})",
-                step.id, step.goal_id, step.sequence
+                "Created xin step {} (goal {}, key {}, position {})",
+                step.id, step.goal_id, step.key, step.position
             );
         }
         XinStepCommands::Retry { id } => {
-            let step = store::retry_step(config, &id)?;
-            println!("Retry queued for xin step {}", step.id);
+            let retry = store::retry_step(config, &id)?;
+            println!("Retry queued for xin step {}", retry.step.id);
         }
     }
     Ok(())

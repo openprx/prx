@@ -9,6 +9,12 @@ const fn default_interval_minutes() -> u32 {
 const fn default_stale_timeout_minutes() -> u32 {
     60
 }
+const fn default_step_retry_backoff_secs() -> u64 {
+    10
+}
+const fn default_step_retry_backoff_max_secs() -> u64 {
+    900
+}
 /// Configuration for the xin autonomous task engine (`[xin]`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -21,10 +27,16 @@ pub struct XinConfig {
     #[serde(default = "default_stale_timeout_minutes")]
     pub stale_timeout_minutes: u32,
 
-    /// Adopt orphaned, stale, non-recurring legacy tasks into lease-managed
-    /// goal/step records on startup (FIX-P2-16). Default: false (zero-breakage).
-    #[serde(default)]
-    pub adopt_legacy_tasks: bool,
+    /// Wait in seconds before the first retry of a failed goal step that sets
+    /// no `retry_backoff_secs` of its own; each further failure doubles it.
+    /// 0 retries at once. Pacing only: the step is never refused. Default: 10.
+    #[serde(default = "default_step_retry_backoff_secs")]
+    pub step_retry_backoff_secs: u64,
+
+    /// Longest wait in seconds between retries of a failed goal step.
+    /// Default: 900.
+    #[serde(default = "default_step_retry_backoff_max_secs")]
+    pub step_retry_backoff_max_secs: u64,
 }
 
 impl Default for XinConfig {
@@ -32,7 +44,8 @@ impl Default for XinConfig {
         Self {
             interval_minutes: default_interval_minutes(),
             stale_timeout_minutes: default_stale_timeout_minutes(),
-            adopt_legacy_tasks: false,
+            step_retry_backoff_secs: default_step_retry_backoff_secs(),
+            step_retry_backoff_max_secs: default_step_retry_backoff_max_secs(),
         }
     }
 }
@@ -46,7 +59,8 @@ mod tests {
         let cfg = XinConfig::default();
         assert_eq!(cfg.interval_minutes, 5);
         assert_eq!(cfg.stale_timeout_minutes, 60);
-        assert!(!cfg.adopt_legacy_tasks);
+        assert_eq!(cfg.step_retry_backoff_secs, 10);
+        assert_eq!(cfg.step_retry_backoff_max_secs, 900);
     }
 
     #[test]

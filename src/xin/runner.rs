@@ -102,15 +102,6 @@ async fn run_loop(config: Config) -> Result<()> {
         Err(e) => tracing::warn!(target: "xin", "startup expired-lease scan failed: {e}"),
     }
 
-    // Optionally adopt orphaned legacy tasks into lease-managed goals.
-    if config.xin.adopt_legacy_tasks {
-        match adopt_legacy_tasks(&config) {
-            Ok(0) => {}
-            Ok(n) => tracing::info!(target: "xin", count = n, "adopted legacy tasks into goals"),
-            Err(e) => tracing::warn!(target: "xin", "legacy task adoption failed: {e}"),
-        }
-    }
-
     crate::health::mark_component_ok(XIN_COMPONENT);
     tracing::info!(
         target: "xin",
@@ -517,27 +508,32 @@ pub async fn run_task_now(config: &Config, security: &SecurityPolicy, task_id: &
 
 // ── Goal / Step execution (FIX-P2-16, d09) ──────────────────────────────
 
-/// Scan all goals and advance each one by its next runnable step.
+/// Start every ready step of every goal (all dependencies satisfied) and wait
+/// for them.
 ///
 /// Each step runs under a lease that is renewed by a background heartbeat, so a
 /// long-running AgentSession is never falsely reaped while it is still working.
 async fn drive_goals(config: &Config, security: &Arc<SecurityPolicy>, registry: &Arc<BuiltinRegistry>) -> Result<()> {
-    let goals = store::list_goals(config)?;
-    let runnable: Vec<XinGoal> = goals
-        .into_iter()
-        .filter(|g| g.enabled && matches!(g.status, GoalStatus::Pending | GoalStatus::Running))
-        .collect();
-    if runnable.is_empty() {
+    let ready = store::ready_steps(config, Utc::now())?;
+    if ready.is_empty() {
         return Ok(());
     }
+    let goals: std::collections::HashMap<String, XinGoal> = store::list_goals(config)?
+        .into_iter()
+        .map(|goal| (goal.id.clone(), goal))
+        .collect();
+    let runnable: Vec<(XinStep, XinGoal)> = ready
+        .into_iter()
+        .filter_map(|step| goals.get(&step.goal_id).cloned().map(|goal| (step, goal)))
+        .collect();
 
-    let concurrency = runnable.len();
-    let mut stream = stream::iter(runnable.into_iter().map(|goal| {
+    let concurrency = runnable.len().max(1);
+    let mut stream = stream::iter(runnable.into_iter().map(|(step, goal)| {
         let config = config.clone();
         let security = Arc::clone(security);
         let registry = Arc::clone(registry);
         async move {
-            if let Err(e) = advance_goal(&config, &security, &registry, &goal).await {
+            if let Err(e) = advance_goal(&config, &security, &registry, &goal, &step).await {
                 tracing::warn!(target: "xin", goal_id = %goal.id, "failed to advance goal: {e}");
             }
         }
@@ -582,47 +578,16 @@ fn report_goal_progress(config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Adopt orphaned, stale, non-recurring legacy `XinTask`s into goal/step
-/// records so they gain lease-based retry + crash recovery. Adoption and the
-/// legacy-task disable/link transition are atomic and idempotent.
-fn adopt_legacy_tasks(config: &Config) -> Result<usize> {
-    let tasks = store::list_tasks(config)?;
-    let mut adopted = 0usize;
-    for task in tasks {
-        // Only adopt stale, non-recurring tasks (the ones at risk of being
-        // orphaned across a daemon restart). Recurring tasks stay legacy.
-        if task.recurring || !task.enabled || task.status != crate::xin::types::TaskStatus::Stale {
-            continue;
-        }
-        let adoption = match store::adopt_legacy_task(config, &task.id) {
-            Ok(Some(adoption)) => adoption,
-            Ok(None) => continue,
-            Err(e) => {
-                tracing::warn!(target: "xin", task_id = %task.id, "failed to adopt legacy task: {e}");
-                continue;
-            }
-        };
-        if adoption.newly_adopted {
-            tracing::info!(target: "xin", task_id = %task.id, goal_id = %adoption.goal.id, "legacy task linked to goal");
-            adopted += 1;
-        }
-    }
-    Ok(adopted)
-}
-
-/// Advance a single goal by claiming and executing its next runnable step.
+/// Advance a goal by claiming and executing one of its ready steps.
 async fn advance_goal(
     config: &Config,
     security: &SecurityPolicy,
     registry: &BuiltinRegistry,
     goal: &XinGoal,
+    step: &XinStep,
 ) -> Result<()> {
-    let Some(step) = store::next_runnable_step(config, &goal.id)? else {
-        return Ok(());
-    };
-
     let worker = worker_id();
-    let lease_ttl = lease_ttl_for(&step);
+    let lease_ttl = lease_ttl_for(step);
 
     // Atomically claim the step; if another worker won, bail out quietly.
     let Some(lease) = store::claim_step_with_lease(config, &step.id, &worker, lease_ttl)? else {
@@ -853,8 +818,8 @@ fn save_step_checkpoint(config: &Config, step: &XinStep, lease: &store::XinStepL
     // Persist only while the heartbeat still confirms our authority. A lost
     // lease may already belong to another worker, whose checkpoint must win.
     let checkpoint = serde_json::json!({
-        "sequence": step.sequence,
-        "attempt": step.retry_count + 1,
+        "position": step.position,
+        "attempt": step.attempts.saturating_add(1),
         "lease_owner": lease.worker_id,
         "lease_epoch": lease.epoch,
         "succeeded": succeeded,
@@ -878,6 +843,8 @@ fn step_as_task(step: &XinStep, goal: &XinGoal) -> XinTask {
         topic_id: goal.topic_id.clone(),
         parent_task_id: goal.parent_task_id.clone().or_else(|| Some(step.goal_id.clone())),
         source_message_event_id: goal.source_message_event_id.clone(),
+        origin_session_key: goal.origin_session_key.clone(),
+        origin_run_id: goal.origin_run_id.clone(),
         name: step.name.clone(),
         description: step.description.clone(),
         kind: goal.kind.clone(),
@@ -893,9 +860,8 @@ fn step_as_task(step: &XinStep, goal: &XinGoal) -> XinTask {
         next_run_at: step.created_at,
         last_status: None,
         last_output: step.last_output.clone(),
-        run_count: u64::from(step.retry_count),
-        fail_count: u64::from(step.retry_count),
-        max_failures: 0,
+        run_count: u64::from(step.attempts),
+        fail_count: u64::from(step.attempts),
         enabled: true,
         approval_grant_json: step.approval_grant_json.clone(),
         origin: goal.origin.clone(),

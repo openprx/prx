@@ -63,7 +63,6 @@ impl HeartbeatEngine {
                 || existing.priority != definition.priority
                 || existing.payload != definition.payload
                 || existing.interval_secs != definition.interval_secs
-                || existing.max_failures != definition.max_failures
                 || !existing.enabled;
             let task = if needs_update {
                 crate::xin::store::update_task(
@@ -75,7 +74,6 @@ impl HeartbeatEngine {
                         payload: Some(definition.payload.clone()),
                         interval_secs: Some(definition.interval_secs),
                         enabled: Some(true),
-                        max_failures: Some(definition.max_failures),
                         approval_grant_json: definition.approval_grant_json.clone(),
                         ..XinTaskPatch::default()
                     },
@@ -105,7 +103,6 @@ impl HeartbeatEngine {
             payload: self.task_prompt(task),
             recurring: true,
             interval_secs,
-            max_failures: 10,
             approval_grant_json: None,
         }
     }

@@ -10,11 +10,19 @@ use uuid::Uuid;
 
 // ── Helpers ─────────────────────────────────────────────────────────────
 
-pub(super) const SELECT_ALL_COLUMNS: &str = "SELECT id, owner_id, topic_id, parent_task_id, source_message_event_id,
-            name, description, kind, status, priority, execution_mode,
+/// Every column `map_task_row` reads, in its order.
+pub(super) const SELECT_TASK_COLUMNS: &str = "SELECT id, owner_id, topic_id, parent_task_id, source_message_event_id,
+            origin_session_key, origin_run_id, name, description, kind, status, priority, execution_mode,
             payload, recurring, interval_secs, created_at, updated_at,
             last_run_at, next_run_at, last_status, last_output,
-            run_count, fail_count, max_failures, enabled, approval_grant_json, origin, context, deliver
+            run_count, fail_count, enabled, approval_grant_json, origin, context, deliver
+     FROM xin_tasks";
+
+pub(super) const SELECT_ALL_COLUMNS: &str = "SELECT id, owner_id, topic_id, parent_task_id, source_message_event_id,
+            origin_session_key, origin_run_id, name, description, kind, status, priority, execution_mode,
+            payload, recurring, interval_secs, created_at, updated_at,
+            last_run_at, next_run_at, last_status, last_output,
+            run_count, fail_count, enabled, approval_grant_json, origin, context, deliver
      FROM xin_tasks WHERE id = ?1";
 
 /// Redact and bound a task's output before the store persists it.
@@ -254,11 +262,11 @@ pub(super) fn map_task_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Xi
 }
 
 pub(super) fn map_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<XinTask> {
-    let kind = TaskKind::from_str_lossy(&row.get::<_, String>(7)?);
-    let created_at_raw: String = row.get(14)?;
-    let updated_at_raw: String = row.get(15)?;
-    let last_run_raw: Option<String> = row.get(16)?;
-    let next_run_raw: String = row.get(17)?;
+    let kind = TaskKind::from_str_lossy(&row.get::<_, String>(9)?);
+    let created_at_raw: String = row.get(16)?;
+    let updated_at_raw: String = row.get(17)?;
+    let last_run_raw: Option<String> = row.get(18)?;
+    let next_run_raw: String = row.get(19)?;
 
     Ok(XinTask {
         id: row.get(0)?,
@@ -266,15 +274,17 @@ pub(super) fn map_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<XinTask>
         topic_id: row.get(2)?,
         parent_task_id: row.get(3)?,
         source_message_event_id: row.get(4)?,
-        name: row.get(5)?,
-        description: row.get(6)?,
+        origin_session_key: row.get(5)?,
+        origin_run_id: row.get(6)?,
+        name: row.get(7)?,
+        description: row.get(8)?,
         kind: kind.clone(),
-        status: TaskStatus::from_str_lossy(&row.get::<_, String>(8)?),
-        priority: TaskPriority::from_i32(row.get(9)?),
-        execution_mode: ExecutionMode::from_str_lossy(&row.get::<_, String>(10)?),
-        payload: row.get(11)?,
-        recurring: row.get::<_, i64>(12)? != 0,
-        interval_secs: u64::try_from(row.get::<_, i64>(13)?).unwrap_or(0),
+        status: TaskStatus::from_str_lossy(&row.get::<_, String>(10)?),
+        priority: TaskPriority::from_i32(row.get(11)?),
+        execution_mode: ExecutionMode::from_str_lossy(&row.get::<_, String>(12)?),
+        payload: row.get(13)?,
+        recurring: row.get::<_, i64>(14)? != 0,
+        interval_secs: u64::try_from(row.get::<_, i64>(15)?).unwrap_or(0),
         created_at: parse_rfc3339(&created_at_raw).map_err(sql_err)?,
         updated_at: parse_rfc3339(&updated_at_raw).map_err(sql_err)?,
         last_run_at: match last_run_raw {
@@ -282,16 +292,15 @@ pub(super) fn map_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<XinTask>
             None => None,
         },
         next_run_at: parse_rfc3339(&next_run_raw).map_err(sql_err)?,
-        last_status: row.get(18)?,
-        last_output: row.get(19)?,
-        run_count: u64::try_from(row.get::<_, i64>(20)?).unwrap_or(0),
-        fail_count: u64::try_from(row.get::<_, i64>(21)?).unwrap_or(0),
-        max_failures: u32::try_from(row.get::<_, i64>(22)?).unwrap_or(0),
-        enabled: row.get::<_, i64>(23)? != 0,
-        approval_grant_json: row.get(24)?,
-        origin: stored_origin(row.get::<_, Option<String>>(25)?.as_deref(), &kind),
-        context: ScheduledContext::parse(&row.get::<_, String>(26)?),
-        deliver: crate::cron::ScheduledDeliver::parse(&row.get::<_, String>(27)?),
+        last_status: row.get(20)?,
+        last_output: row.get(21)?,
+        run_count: u64::try_from(row.get::<_, i64>(22)?).unwrap_or(0),
+        fail_count: u64::try_from(row.get::<_, i64>(23)?).unwrap_or(0),
+        enabled: row.get::<_, i64>(24)? != 0,
+        approval_grant_json: row.get(25)?,
+        origin: stored_origin(row.get::<_, Option<String>>(26)?.as_deref(), &kind),
+        context: ScheduledContext::parse(&row.get::<_, String>(27)?),
+        deliver: crate::cron::ScheduledDeliver::parse(&row.get::<_, String>(28)?),
     })
 }
 

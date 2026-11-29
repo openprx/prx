@@ -13,6 +13,7 @@ mod run_envelope;
 pub(crate) mod runner;
 pub(crate) mod store;
 pub(crate) mod types;
+pub(crate) mod wake;
 
 pub use cli::handle_command;
 pub use config::XinConfig;

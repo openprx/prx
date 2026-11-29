@@ -124,9 +124,9 @@ pub(crate) fn for_xin_step(config: &Config, step: &XinStep, goal: &XinGoal) -> S
     }
     lines.push((
         "Step",
-        format!("{} of {total}: {} (id {})", step.sequence, step.name, step.id),
+        format!("{} of {total}: {} (id {})", step.position, step.name, step.id),
     ));
-    lines.push(("Attempt", step.retry_count.saturating_add(1).to_string()));
+    lines.push(("Attempt", step.attempts.saturating_add(1).to_string()));
     let mut sections = Vec::new();
     if !steps.is_empty() {
         let mut list = String::from("Steps in order:\n");
@@ -135,7 +135,7 @@ pub(crate) fn for_xin_step(config: &Config, step: &XinStep, goal: &XinGoal) -> S
             let _ = writeln!(
                 list,
                 "  {}. {} [{}]{marker}",
-                other.sequence,
+                other.position,
                 one_line(&other.name),
                 other.status.as_str()
             );
@@ -144,7 +144,7 @@ pub(crate) fn for_xin_step(config: &Config, step: &XinStep, goal: &XinGoal) -> S
         sections.push(earlier_step_outputs(&steps, step));
     }
     // A retry of this step: what the failed attempt left.
-    let previous = (step.retry_count > 0).then(|| PreviousRun {
+    let previous = (step.attempts > 0).then(|| PreviousRun {
         at: step.started_at,
         status: Some("earlier attempt of this step".to_owned()),
         output: step.last_output.clone(),
@@ -201,7 +201,7 @@ pub(crate) fn for_cron_job(config: &Config, job: &CronJob) -> String {
 fn earlier_step_outputs(steps: &[XinStep], current: &XinStep) -> String {
     let mut done: Vec<&XinStep> = steps
         .iter()
-        .filter(|s| s.sequence < current.sequence && s.status == StepStatus::Completed)
+        .filter(|s| s.position < current.position && s.status == StepStatus::Completed)
         .collect();
     if done.is_empty() {
         return "Earlier steps: none completed yet\n".to_owned();
@@ -210,7 +210,7 @@ fn earlier_step_outputs(steps: &[XinStep], current: &XinStep) -> String {
     let mut blocks = Vec::with_capacity(done.len());
     done.reverse();
     for earlier in done {
-        let label = format!("Output of step {} ({})", earlier.sequence, one_line(&earlier.name));
+        let label = format!("Output of step {} ({})", earlier.position, one_line(&earlier.name));
         let output = earlier.last_output.as_deref().filter(|o| !o.trim().is_empty());
         let block = match output {
             None => format!("{label}: (empty)\n"),

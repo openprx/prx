@@ -348,7 +348,6 @@ interval_minutes = 5
 [xin]
 interval_minutes = 5
 stale_timeout_minutes = 60
-adopt_legacy_tasks = false
 "#
         .into(),
     }

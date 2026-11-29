@@ -671,8 +671,6 @@ pub enum XinGoalCommands {
         description: Option<String>,
         #[arg(long, default_value = "normal", value_parser = ["low", "normal", "high", "critical"])]
         priority: String,
-        #[arg(long)]
-        target_completion_at: Option<String>,
     },
     Pause {
         id: String,
@@ -702,8 +700,6 @@ pub enum XinStepCommands {
         payload: String,
         #[arg(long)]
         description: Option<String>,
-        #[arg(long)]
-        sequence: Option<u32>,
         #[arg(long, default_value = "agent_session", value_parser = ["agent_session", "shell"])]
         execution_mode: String,
         #[arg(long, default_value_t = 0)]

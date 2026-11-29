@@ -506,10 +506,6 @@
       "description": "Repeat the task (default false).",
       "type": "boolean"
     },
-    "sequence": {
-      "description": "One-based step sequence for 'step_add'.",
-      "type": "integer"
-    },
     "step_id": {
       "description": "Step ID for 'step_get'/'step_retry'.",
       "minLength": 1,
@@ -537,9 +533,6 @@
           },
           "payload": {
             "type": "string"
-          },
-          "sequence": {
-            "type": "integer"
           }
         },
         "required": [
@@ -549,10 +542,6 @@
         "type": "object"
       },
       "type": "array"
-    },
-    "target_completion_at": {
-      "description": "RFC3339 target time for 'goal_add'.",
-      "type": "string"
     },
     "task_id": {
       "description": "Task ID for 'get'/'runs'/'update'/'run'/'pause'/'resume'/'cancel'/'remove'; the Goal ID when 'events' is called on a goal.",

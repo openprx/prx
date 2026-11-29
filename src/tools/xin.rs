@@ -51,12 +51,7 @@ impl XinTool {
         None
     }
 
-    fn build_step(
-        &self,
-        args: &serde_json::Value,
-        sequence: u32,
-        approval_args: &serde_json::Value,
-    ) -> anyhow::Result<NewXinStep> {
+    fn build_step(&self, args: &serde_json::Value, approval_args: &serde_json::Value) -> anyhow::Result<NewXinStep> {
         let name = args
             .get("name")
             .and_then(serde_json::Value::as_str)
@@ -94,7 +89,10 @@ impl XinTool {
             None
         };
         Ok(NewXinStep {
-            sequence,
+            // No key and no `depends_on`: the step depends on the step created
+            // just before it.
+            key: None,
+            depends_on: None,
             name,
             description: args
                 .get("description")
@@ -102,7 +100,10 @@ impl XinTool {
                 .map(str::to_string),
             execution_mode,
             payload,
-            max_retries: 0,
+            max_attempts: None,
+            retry_backoff_secs: None,
+            provider: None,
+            model: None,
             approval_grant_json,
             lease_ttl_secs: args
                 .get("lease_ttl_secs")
@@ -333,13 +334,14 @@ fn format_goal(goal: &XinGoal) -> String {
 
 fn format_step(step: &XinStep) -> String {
     format!(
-        "{} | seq={} | {} | {} | mode={} | retries={}",
+        "{} | key={} | position={} | {} | {} | mode={} | attempts={}",
         step.id,
-        step.sequence,
+        step.key,
+        step.position,
         step.name,
         step.status.as_str(),
         step.execution_mode.as_str(),
-        step.retry_count
+        step.attempts
     )
 }
 
@@ -502,17 +504,9 @@ impl XinTool {
                                     "type": "integer",
                                     "description": "Max run-history entries (1-50, default 20)."
                                 },
-                                "sequence": {
-                                    "type": "integer",
-                                    "description": "One-based step sequence for 'step_add'."
-                                },
                                 "lease_ttl_secs": {
                                     "type": "integer",
                                     "description": "Per-step lease TTL; 0 uses the execution-mode default."
-                                },
-                                "target_completion_at": {
-                                    "type": "string",
-                                    "description": "RFC3339 target time for 'goal_add'."
                                 },
                                 "steps": {
                                     "type": "array",
@@ -520,7 +514,6 @@ impl XinTool {
                                     "items": {
                                         "type": "object",
                                         "properties": {
-                                            "sequence": {"type": "integer"},
                                             "name": {"type": "string"},
                                             "description": {"type": "string"},
                                             "payload": {"type": "string"},
@@ -942,7 +935,6 @@ impl Tool for XinTool {
                     .count();
                 let system = tasks.iter().filter(|t| t.kind == TaskKind::System).count();
                 let user = tasks.iter().filter(|t| t.kind == TaskKind::User).count();
-                let agent = tasks.iter().filter(|t| t.kind == TaskKind::Agent).count();
                 let goals = match store::list_goals(&cfg) {
                     Ok(goals) => goals
                         .into_iter()
@@ -990,7 +982,7 @@ impl Tool for XinTool {
                         match step.status {
                             StepStatus::Pending | StepStatus::Stale => steps_waiting += 1,
                             StepStatus::Claimed | StepStatus::Running => steps_running += 1,
-                            StepStatus::Completed => steps_completed += 1,
+                            StepStatus::Completed | StepStatus::Skipped => steps_completed += 1,
                             StepStatus::Failed => steps_failed += 1,
                         }
                     }
@@ -1003,7 +995,7 @@ impl Tool for XinTool {
                          ──────────\n\
                          Interval:    {} min\n\
                          Tasks:       {} total ({active} active, {paused} paused, {cancelled} cancelled)\n\
-                         By kind:     {system} system, {user} user, {agent} agent\n\
+                         By kind:     {system} system, {user} user\n\
                          Goals:       {} total ({goals_active} active, {goals_completed} completed, {goals_failed} legacy-failed, {goals_cancelled} cancelled, {goals_paused} paused)\n\
                          Steps:       {steps_total} total ({steps_waiting} waiting, {steps_running} running, {steps_completed} completed, {steps_failed} legacy-failed)\n\
                          Concurrency: unbounded\n\
@@ -1110,7 +1102,6 @@ impl Tool for XinTool {
                     payload,
                     recurring,
                     interval_secs,
-                    max_failures: 0,
                     approval_grant_json,
                 };
 
@@ -1123,6 +1114,7 @@ impl Tool for XinTool {
                     &creator,
                     context,
                     deliver,
+                    &crate::xin::types::XinWorkLink::default(),
                 ) {
                     Ok(task) => {
                         let mut context_note = String::new();
@@ -1374,25 +1366,10 @@ impl Tool for XinTool {
                 };
                 let mut initial_steps = Vec::new();
                 if let Some(steps) = args.get("steps").and_then(serde_json::Value::as_array) {
-                    for (index, step) in steps.iter().enumerate() {
-                        let sequence = step
-                            .get("sequence")
-                            .and_then(serde_json::Value::as_u64)
-                            .unwrap_or((index + 1) as u64);
-                        let sequence =
-                            u32::try_from(sequence).map_err(|_| anyhow::anyhow!("step sequence exceeds u32"))?;
-                        initial_steps.push(self.build_step(step, sequence, &args)?);
+                    for step in steps {
+                        initial_steps.push(self.build_step(step, &args)?);
                     }
                 }
-                let target_completion_at = args
-                    .get("target_completion_at")
-                    .and_then(serde_json::Value::as_str)
-                    .map(|value| {
-                        chrono::DateTime::parse_from_rfc3339(value)
-                            .map(|time| time.with_timezone(&chrono::Utc))
-                            .map_err(|error| anyhow::anyhow!("Invalid target_completion_at: {error}"))
-                    })
-                    .transpose()?;
                 let lineage = parse_xin_lineage_scope(&cfg, &args);
                 let origin = JobOrigin::from_trusted_args(&args, lineage.owner_id.as_deref());
                 let new = NewXinGoal {
@@ -1400,6 +1377,7 @@ impl Tool for XinTool {
                     topic_id: lineage.topic_id,
                     parent_task_id: lineage.parent_task_id,
                     source_message_event_id: lineage.source_message_event_id,
+                    origin_link: crate::xin::types::XinWorkLink::default(),
                     name: name.to_string(),
                     description: args
                         .get("description")
@@ -1411,7 +1389,9 @@ impl Tool for XinTool {
                             .and_then(serde_json::Value::as_str)
                             .unwrap_or("normal"),
                     ),
-                    target_completion_at,
+                    deliver: ScheduledDeliver::default(),
+                    default_provider: None,
+                    default_model: None,
                     initial_steps,
                 };
                 let creator = crate::tools::execution::creator_stamp_from_trusted_args(&args);
@@ -1470,16 +1450,7 @@ impl Tool for XinTool {
                 else {
                     return Ok(tool_error("Missing 'goal_id' parameter"));
                 };
-                let sequence = match args.get("sequence").and_then(serde_json::Value::as_u64) {
-                    Some(value) => u32::try_from(value).map_err(|_| anyhow::anyhow!("sequence exceeds u32"))?,
-                    None => store::list_steps(&cfg, goal_id)?
-                        .iter()
-                        .map(|step| step.sequence)
-                        .max()
-                        .unwrap_or(0)
-                        .saturating_add(1),
-                };
-                let step = self.build_step(&args, sequence, &args)?;
+                let step = self.build_step(&args, &args)?;
                 let creator = crate::tools::execution::creator_stamp_from_trusted_args(&args);
                 match store::add_step_with_creator_stamp(
                     &cfg,
@@ -1509,9 +1480,9 @@ impl Tool for XinTool {
                     return Ok(tool_error("Missing 'step_id' parameter"));
                 };
                 match store::retry_step(&cfg, step_id) {
-                    Ok(step) => Ok(ToolResult {
+                    Ok(retry) => Ok(ToolResult {
                         success: true,
-                        output: serde_json::to_string_pretty(&step)?,
+                        output: serde_json::to_string_pretty(&retry.step)?,
                         error: None,
                     }),
                     Err(error) => Ok(tool_error(error.to_string())),

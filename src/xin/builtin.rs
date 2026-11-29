@@ -67,7 +67,6 @@ pub fn builtin_task_definitions() -> Vec<NewXinTask> {
             payload: "xin:health_check".into(),
             recurring: true,
             interval_secs: 300, // 5 minutes
-            max_failures: 0,
             approval_grant_json: None,
         },
         NewXinTask {
@@ -83,7 +82,6 @@ pub fn builtin_task_definitions() -> Vec<NewXinTask> {
             payload: "xin:stale_cleanup".into(),
             recurring: true,
             interval_secs: 1800, // 30 minutes
-            max_failures: 0,
             approval_grant_json: None,
         },
         NewXinTask {
@@ -99,7 +97,6 @@ pub fn builtin_task_definitions() -> Vec<NewXinTask> {
             payload: "xin:memory_hygiene".into(),
             recurring: true,
             interval_secs: 43200, // 12 hours
-            max_failures: 0,
             approval_grant_json: None,
         },
     ]
