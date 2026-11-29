@@ -76,8 +76,6 @@ pub enum MailboxError {
     UnknownParent,
     #[error("chain_too_deep")]
     ChainDepth,
-    #[error("queue_full")]
-    QueueFull,
     /// Integrity bounds of an ordered stream only (`quota_seq`): open sequence
     /// holes above the consume cursor, or an exhausted sequence counter.
     #[error("quota_{0}")]

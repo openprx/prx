@@ -7,7 +7,7 @@ use crate::memory::sqlite::mailbox::{SqliteMailbox, SqliteMailboxSender};
 use async_trait::async_trait;
 use parking_lot::{Mutex, RwLock};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::PathBuf,
     sync::{Arc, OnceLock, Weak},
 };
@@ -25,7 +25,38 @@ pub struct MessagingRuntime {
     pub(crate) instance: String,
     config: RwLock<Arc<crate::config::Config>>,
     inboxes: Mutex<HashMap<SessionAddr, (uuid::Uuid, uuid::Uuid, mpsc::Sender<()>)>>,
-    ready: Mutex<HashMap<SessionAddr, std::collections::VecDeque<MessageInput>>>,
+    /// The store is the wake queue (`SqliteMailbox::next_unwoken`); memory keeps
+    /// only a row-id cursor and the claimed ids per session, never a payload.
+    /// Never held across a store call (the store's writer lock comes first).
+    wake: Mutex<HashMap<SessionAddr, WakeCursor>>,
+}
+
+/// Wake position of one session. `after`: every waiting row at or below it is
+/// claimed or unusable. `claimed`: ids handed to a turn whose first row is not
+/// written yet (in practice 0 or 1). `rescan`: the store may hold a waiting row
+/// above `after`. `epoch` counts rewinds, so a scan that raced one keeps it.
+struct WakeCursor {
+    scope: uuid::Uuid,
+    after: i64,
+    claimed: BTreeSet<i64>,
+    rescan: bool,
+    epoch: u64,
+}
+impl WakeCursor {
+    const fn new(scope: uuid::Uuid) -> Self {
+        Self {
+            scope,
+            after: 0,
+            claimed: BTreeSet::new(),
+            rescan: true,
+            epoch: 0,
+        }
+    }
+    fn rewind(&mut self, row: i64) {
+        self.after = self.after.min(row.saturating_sub(1));
+        self.rescan = true;
+        self.epoch = self.epoch.wrapping_add(1);
+    }
 }
 
 #[derive(Clone)]
@@ -72,6 +103,11 @@ impl Drop for SessionInbox {
             .is_some_and(|(_, registration, _)| *registration == self.registration)
         {
             inboxes.remove(&self.address);
+            drop(inboxes);
+            let mut wake = self.runtime.wake.lock();
+            if wake.get(&self.address).is_some_and(|cursor| cursor.claimed.is_empty()) {
+                wake.remove(&self.address);
+            }
         }
     }
 }
@@ -114,7 +150,7 @@ impl MessagingRuntime {
             instance,
             config: RwLock::new(Arc::new(config.clone())),
             inboxes: Mutex::new(HashMap::new()),
-            ready: Mutex::new(HashMap::new()),
+            wake: Mutex::new(HashMap::new()),
         });
         let drainer: Arc<dyn super::mailbox::MailboxCacheDrainer> = runtime.clone();
         runtime.store.register_drainer(&drainer);
@@ -145,6 +181,17 @@ impl MessagingRuntime {
             }
             std::collections::hash_map::Entry::Occupied(_) => return Err(MailboxError::IdentityImmutable),
         }
+        // A new registration pages through every waiting adoption from the
+        // start (restart recovery). Claims of an earlier registration stay, so
+        // its turns that are still starting are not handed out twice.
+        self.wake
+            .lock()
+            .entry(address.clone())
+            .and_modify(|cursor| {
+                cursor.scope = scope.scope_id;
+                cursor.rewind(1);
+            })
+            .or_insert_with(|| WakeCursor::new(scope.scope_id));
         Ok(SessionInbox {
             registration,
             runtime: Arc::clone(self),
@@ -194,62 +241,32 @@ impl MessagingRuntime {
     }
 
     pub(crate) fn ready_capacity(&self, target: &SessionAddr) -> bool {
-        self.ready.lock().get(target).is_none_or(|queue| queue.len() < 64)
+        self.wake.lock().get(target).is_none_or(|cursor| cursor.claimed.len() < 64)
     }
-    pub(crate) fn adopted(&self, message: PrxMessage, receipt: MailboxReceipt) -> MailboxResult<()> {
-        let text = crate::session_worker::mailbox::user_text(&message)?;
-        let target = message.to.clone();
-        let scope = self.store.session_scope(&self.workspace, &target, false)?;
-        let lease = self.store.hold_input(&scope, &target)?;
-        let input = MessageInput {
-            _lease: lease,
-            scope: scope.scope_id,
-            message,
-            receipt,
-            text,
-        };
-        self.requeue_back(input)?;
-        self.wake(&target);
-        Ok(())
-    }
-    fn requeue_back(&self, input: MessageInput) -> MailboxResult<()> {
-        self.queue_input(input, false)
-    }
-    fn queue_input(&self, input: MessageInput, front: bool) -> MailboxResult<()> {
-        let target = input.message.to.clone();
-        let event = input
-            .receipt
-            .adopted_message_event_id
-            .ok_or(MailboxError::CorruptState)?;
-        self.store.with_input(
-            &self.workspace,
-            &target,
-            event,
-            &input.text,
-            input.message.id,
-            &input.receipt,
-            || {
-                let mut ready = self.ready.lock();
-                let queue = ready.entry(target.clone()).or_default();
-                if queue.len() >= 64 {
-                    return Err(MailboxError::QueueFull);
-                }
-                if front {
-                    queue.push_front(input.clone());
-                } else {
-                    queue.push_back(input.clone());
-                }
-                Ok(())
-            },
-        )?
+    /// A message of `target` was adopted outside its inbox poll (a process
+    /// worker's `Consumed` ack): rewind the cursor to its row and wake the
+    /// receiver, which reads the message from the store.
+    pub(crate) fn adopted(&self, target: &SessionAddr, row: i64) {
+        if let Some(cursor) = self.wake.lock().get_mut(target) {
+            cursor.rewind(row);
+        }
+        self.wake(target);
     }
     pub fn wake(&self, target: &SessionAddr) {
         if let Some((_, _, sender)) = self.inboxes.lock().get(target) {
             let _ = sender.try_send(());
         }
     }
+    /// A turn could not start (`ChildBusy`): release the claim and rewind, so
+    /// the message is retried before every later one. Nothing is dropped.
     pub(crate) fn requeue(&self, input: MessageInput) -> MailboxResult<()> {
-        self.queue_input(input, true)
+        let target = &input.message.to;
+        if let Some(cursor) = self.wake.lock().get_mut(target) {
+            cursor.claimed.remove(&input.receipt.row_id);
+            cursor.rewind(input.receipt.row_id);
+        }
+        self.wake(target);
+        Ok(())
     }
 
     pub fn bind(self: &Arc<Self>, source: SessionAddr, event: Option<&str>) -> MailboxResult<RuntimeSender> {
@@ -422,79 +439,15 @@ impl SessionInbox {
     pub async fn notified(&mut self) {
         let _ = self.receiver.recv().await;
     }
-    /// Queue adopted messages whose waking turn never started, e.g. the
-    /// process stopped between the adoption commit and the wake. Run once,
-    /// right after registration and before the first poll. A message whose
-    /// continuation input exists is not returned by the store, so a turn that
-    /// started is never repeated.
-    pub(crate) fn recover(&self) -> MailboxResult<usize> {
-        let mut queued = 0;
-        for (message, receipt) in self.runtime.store.unwoken_adopted(&self.scope, &self.address)? {
-            let input = MessageInput {
-                _lease: self.runtime.store.hold_input(&self.scope, &self.address)?,
-                scope: self.scope.scope_id,
-                text: crate::session_worker::mailbox::user_text(&message)?,
-                message,
-                receipt,
-            };
-            let pending = self
-                .runtime
-                .ready
-                .lock()
-                .get(&self.address)
-                .is_some_and(|queue| queue.iter().any(|held| held.message.id == input.message.id));
-            if !input.auto_start() || pending {
-                continue;
-            }
-            match self.runtime.requeue_back(input) {
-                Ok(()) => queued += 1,
-                Err(MailboxError::QueueFull) => break,
-                Err(_) => {}
-            }
-        }
-        Ok(queued)
-    }
     pub fn poll(&mut self) -> MailboxResult<Vec<MessageInput>> {
         self.runtime.store.validate_scope(&self.scope, &self.address)?;
+        if let Some(input) = self.take_waiting()? {
+            return Ok(vec![input]);
+        }
         let execution =
             self.runtime
                 .store
                 .execution_guard(&self.scope, &self.address, uuid::Uuid::new_v4().to_string())?;
-        let queued = {
-            let mut ready = self.runtime.ready.lock();
-            let value = ready
-                .get_mut(&self.address)
-                .and_then(std::collections::VecDeque::pop_front);
-            if ready
-                .get(&self.address)
-                .is_some_and(std::collections::VecDeque::is_empty)
-            {
-                ready.remove(&self.address);
-            }
-            value
-        };
-        if let Some(input) = queued {
-            drop(execution);
-            // An rf delete can tombstone the adopted row while its input waits in
-            // the queue: the row then no longer matches and the input is dropped.
-            let event = input
-                .receipt
-                .adopted_message_event_id
-                .ok_or(MailboxError::CorruptState)?;
-            return match self.runtime.store.with_input(
-                &self.runtime.workspace,
-                &self.address,
-                event,
-                &input.text,
-                input.message.id,
-                &input.receipt,
-                || (),
-            ) {
-                Ok(()) => Ok(vec![input]),
-                Err(MailboxError::Fenced | MailboxError::IdentityImmutable) => Ok(Vec::new()),
-                Err(error) => Err(error),
-            };
-        }
         let mut inputs = Vec::new();
         for _ in 0..1 {
             let Some(delivery) = self.runtime.store.deliver(&self.scope, &self.address)? else {
@@ -505,26 +458,117 @@ impl SessionInbox {
                 continue;
             };
             let text = crate::session_worker::mailbox::user_text(&message)?;
-            inputs.push(MessageInput {
+            let input = MessageInput {
                 _lease: self.runtime.store.hold_input(&self.scope, &self.address)?,
                 scope: self.scope.scope_id,
                 text,
                 message,
                 receipt,
+            };
+            self.cursor(|cursor| {
+                cursor.claimed.insert(input.receipt.row_id);
             });
+            inputs.push(input);
         }
         drop(execution);
         Ok(inputs)
+    }
+
+    /// Apply `change` to this session's cursor, creating it when an erase
+    /// drained it meanwhile.
+    fn cursor(&self, change: impl FnOnce(&mut WakeCursor)) {
+        let mut wake = self.runtime.wake.lock();
+        change(
+            wake.entry(self.address.clone())
+                .or_insert_with(|| WakeCursor::new(self.scope.scope_id)),
+        );
+    }
+
+    /// The oldest adopted message whose waking turn never started (adopted by a
+    /// process worker, requeued, or left by a stopped process), claimed for this
+    /// poll. Claimed ids whose turn has written its first row are released.
+    fn take_waiting(&self) -> MailboxResult<Option<MessageInput>> {
+        let (mut after, claimed, rescan, epoch) = {
+            let mut wake = self.runtime.wake.lock();
+            let cursor = wake
+                .entry(self.address.clone())
+                .or_insert_with(|| WakeCursor::new(self.scope.scope_id));
+            (cursor.after, cursor.claimed.clone(), cursor.rescan, cursor.epoch)
+        };
+        if !claimed.is_empty() {
+            let settled = self
+                .runtime
+                .store
+                .settled_claims(&self.scope, &self.address, &claimed)?;
+            if !settled.is_empty() {
+                self.cursor(|cursor| {
+                    for id in &settled {
+                        cursor.claimed.remove(id);
+                    }
+                });
+            }
+        }
+        if !rescan {
+            return Ok(None);
+        }
+        loop {
+            let scan = self
+                .runtime
+                .store
+                .next_unwoken(&self.scope, &self.address, after, &claimed)?;
+            let Some((message, receipt)) = scan.found else {
+                self.cursor(|cursor| {
+                    if cursor.epoch == epoch {
+                        cursor.after = cursor.after.max(scan.cursor);
+                        cursor.rescan = false;
+                    }
+                });
+                return Ok(None);
+            };
+            after = scan.cursor;
+            let input = MessageInput {
+                _lease: self.runtime.store.hold_input(&self.scope, &self.address)?,
+                scope: self.scope.scope_id,
+                text: crate::session_worker::mailbox::user_text(&message)?,
+                message,
+                receipt,
+            };
+            // An rf delete can tombstone the adopted row while it waits: the row
+            // then no longer matches and the message is passed.
+            let event = input
+                .receipt
+                .adopted_message_event_id
+                .ok_or(MailboxError::CorruptState)?;
+            match self.runtime.store.validate_input(
+                &self.runtime.workspace,
+                &self.address,
+                event,
+                &input.text,
+                input.message.id,
+                &input.receipt,
+            ) {
+                Ok(()) => {
+                    self.cursor(|cursor| {
+                        cursor.claimed.insert(input.receipt.row_id);
+                        if cursor.epoch == epoch {
+                            cursor.after = cursor.after.max(after);
+                        }
+                    });
+                    // More may wait: a receiver that polls on notification polls again.
+                    self.runtime.wake(&self.address);
+                    return Ok(Some(input));
+                }
+                Err(MailboxError::Fenced | MailboxError::IdentityImmutable) => {}
+                Err(error) => return Err(error),
+            }
+        }
     }
 }
 
 impl super::mailbox::MailboxCacheDrainer for MessagingRuntime {
     fn drain(&self, scope: uuid::Uuid) {
         self.stop_scope(scope);
-        self.ready.lock().retain(|_, inputs| {
-            inputs.retain(|input| input.scope != scope);
-            !inputs.is_empty()
-        });
+        self.wake.lock().retain(|_, cursor| cursor.scope != scope);
         self.inboxes.lock().retain(|_, (registered, _, sender)| {
             if *registered == scope {
                 let _ = sender.try_send(());

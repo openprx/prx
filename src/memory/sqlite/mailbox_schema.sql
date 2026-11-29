@@ -97,6 +97,7 @@ CREATE INDEX IF NOT EXISTS mailbox_seq_recipient ON prx_mailbox_seq(recipient_ma
 CREATE INDEX IF NOT EXISTS mailbox_receipt_scope_expiry ON prx_mailbox_receipts(ma_scope_id,expires_at,message_id);
 CREATE INDEX IF NOT EXISTS mailbox_message_delivery ON prx_mailbox_messages(stream_id,state,seq);
 CREATE INDEX IF NOT EXISTS mailbox_message_scope ON prx_mailbox_messages(ma_scope_id);
+CREATE INDEX IF NOT EXISTS prx_mailbox_messages_scope_state_id ON prx_mailbox_messages(ma_scope_id,state,id);
 CREATE INDEX IF NOT EXISTS mailbox_outbox_delivery ON prx_mailbox_outbox(stream_id,state,seq);
 CREATE INDEX IF NOT EXISTS mailbox_outbox_scope_expiry ON prx_mailbox_outbox(ma_scope_id,expires_at);
 CREATE INDEX IF NOT EXISTS mailbox_parent_scope_expiry ON prx_mailbox_parents(ma_scope_id,expires_at);
