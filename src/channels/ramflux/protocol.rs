@@ -15,7 +15,7 @@ use std::fmt;
 pub const PROTOCOL_VERSION: &str = "1";
 
 /// Capabilities prx announces in every `bridge.hello` acknowledgement.
-pub const BRIDGE_CAPABILITIES: &[&str] = &["bridge_v1"];
+pub const BRIDGE_CAPABILITIES: &[&str] = &["bridge_v1", "bridge_multi_account_v1"];
 
 pub const METHOD_HELLO: &str = "bridge.hello";
 pub const METHOD_PING: &str = "bridge.ping";

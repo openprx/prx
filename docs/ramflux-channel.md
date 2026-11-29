@@ -76,7 +76,9 @@ The host sends `bridge.hello`:
 | `authorization` | Optional. `full` or `supervised`, from the host's full-authorization switch. Absent means `full`. |
 
 prx replies `{ok, prx_version, effective_autonomy, capabilities}`.
-`capabilities` is always present; this revision sends `["bridge_v1"]`.
+`capabilities` is always present; this revision sends
+`["bridge_v1", "bridge_multi_account_v1"]`. `bridge_multi_account_v1` means
+one socket and one instance per configured account (see Trust boundary).
 
 The effective mode is the lower of the configured `authorization_mode` and the
 hello's `authorization`:
