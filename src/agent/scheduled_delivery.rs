@@ -44,36 +44,61 @@ pub(crate) async fn deliver_message(
     meta: &ScheduledResultMeta,
     reply: &str,
 ) -> Delivered {
-    // An owner-less task (a local operator's CLI job) has no creating session.
-    if !meta.has_owner {
-        return Delivered::NoTarget;
-    }
-    let (Some(source_event_id), Some(run_id)) = (meta.source_event_id.as_deref(), envelope.run_id.as_deref()) else {
+    deliver_reply(memory, config, envelope, meta, None, reply).await
+}
+
+/// [`deliver_message`] for work that recorded the session that created it
+/// (`origin_session`, a Xin goal's `origin_session_key`): owner-less work of
+/// the local operator created in a terminal chat is then delivered into that
+/// terminal session.
+pub(crate) async fn deliver_reply(
+    memory: &Arc<dyn Memory>,
+    config: &Config,
+    envelope: &RuntimeEnvelope,
+    meta: &ScheduledResultMeta,
+    origin_session: Option<&str>,
+    reply: &str,
+) -> Delivered {
+    let text = message_text(meta, envelope, reply);
+    deliver_text(memory, config, envelope, meta, origin_session, text).await
+}
+
+/// Sends `text` as one mailbox message from the run's session into the
+/// session that created its job, with a message id derived from the job and
+/// the envelope's run, so a repeated delivery of the same run sends once.
+///
+/// Owned work is delivered to the session of its creating message event.
+/// Owner-less work has no owner to look that event up under: it is delivered
+/// only when the local operator created it in a terminal chat session, named
+/// by `origin_session`, under the terminal owner. Every other case reports a
+/// non-delivery. Only the outcome class is logged, never the text or the ids.
+pub(crate) async fn deliver_text(
+    memory: &Arc<dyn Memory>,
+    config: &Config,
+    envelope: &RuntimeEnvelope,
+    meta: &ScheduledResultMeta,
+    origin_session: Option<&str>,
+    text: String,
+) -> Delivered {
+    let Some(run_id) = envelope.run_id.as_deref() else {
         return Delivered::NoTarget;
     };
-    let owner = envelope.resolved_owner_id();
-    let event = match memory
-        .find_owned_message_event(&envelope.workspace_id, &owner, source_event_id)
-        .await
-    {
-        Ok(Some(event)) => event,
-        Ok(None) => return Delivered::NoTarget,
-        Err(error) => {
-            tracing::warn!(error = %error_class(&error), "Scheduled result creator lookup failed");
-            return Delivered::NoTarget;
+    let (owner, session, agent) = if meta.has_owner {
+        match creating_session(memory, envelope, meta).await {
+            Some(target) => target,
+            None => return Delivered::NoTarget,
+        }
+    } else {
+        let terminal_prefix = RuntimeEnvelope::chat_canonical_session_key("");
+        match origin_session.filter(|session| meta.local_operator && session.starts_with(&terminal_prefix)) {
+            Some(session) => (
+                RuntimeEnvelope::terminal_owner_id(&envelope.workspace_id),
+                session.to_owned(),
+                "main".to_owned(),
+            ),
+            None => return Delivered::NoTarget,
         }
     };
-    let Some(session) = event.session_key.as_deref() else {
-        return Delivered::NoTarget;
-    };
-    // A job created by a scheduled run, a heartbeat or inside a child session
-    // carries that run's own inbound event. Its session is one nobody reads, so
-    // the result keeps its note for the task owner instead of a message into
-    // it. A delegate that copies its caller's creating event id leaves the
-    // caller's event here, whose source is the caller's, so delivery stays.
-    if is_non_interactive_creator(session, &event.source) {
-        return Delivered::NoTarget;
-    }
     let runtime = match MessagingRuntime::for_config(config) {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -86,12 +111,11 @@ pub(crate) async fn deliver_message(
         &envelope.session_key,
         envelope.agent_id.as_deref().unwrap_or("main"),
     );
-    let target = runtime.address(&owner, session, event.agent_id.as_deref().unwrap_or("main"));
-    let text = message_text(meta, envelope, reply);
+    let target = runtime.address(&owner, &session, &agent);
     // The message continues the creating turn's mailbox chain under the same
     // owner, so a turn woken by a delivered result keeps its wake depth. A
     // creating turn not woken by a mailbox message has no chain and starts one.
-    let sender = match runtime.bind(source, Some(source_event_id)) {
+    let sender = match runtime.bind(source, meta.source_event_id.as_deref()) {
         Ok(sender) => sender,
         Err(error) => {
             tracing::warn!(error = %error_class(&error), "Scheduled result sender refused");
@@ -113,6 +137,39 @@ pub(crate) async fn deliver_message(
             Delivered::Failed
         }
     }
+}
+
+/// The owner, session and agent of the message event that created owned
+/// work, or `None` when it cannot be resolved or is a session nobody reads.
+async fn creating_session(
+    memory: &Arc<dyn Memory>,
+    envelope: &RuntimeEnvelope,
+    meta: &ScheduledResultMeta,
+) -> Option<(String, String, String)> {
+    let source_event_id = meta.source_event_id.as_deref()?;
+    let owner = envelope.resolved_owner_id();
+    let event = match memory
+        .find_owned_message_event(&envelope.workspace_id, &owner, source_event_id)
+        .await
+    {
+        Ok(Some(event)) => event,
+        Ok(None) => return None,
+        Err(error) => {
+            tracing::warn!(error = %error_class(&error), "Scheduled result creator lookup failed");
+            return None;
+        }
+    };
+    let session = event.session_key.as_deref()?;
+    // A job created by a scheduled run, a heartbeat or inside a child session
+    // carries that run's own inbound event. Its session is one nobody reads, so
+    // the result keeps its note for the task owner instead of a message into
+    // it. A delegate that copies its caller's creating event id leaves the
+    // caller's event here, whose source is the caller's, so delivery stays.
+    if is_non_interactive_creator(session, &event.source) {
+        return None;
+    }
+    let agent = event.agent_id.as_deref().unwrap_or("main").to_owned();
+    Some((owner, session.to_owned(), agent))
 }
 
 /// Whether the creating event belongs to a scheduled run, a heartbeat or a

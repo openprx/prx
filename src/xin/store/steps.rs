@@ -826,7 +826,7 @@ pub fn retry_step(config: &Config, step_id: &str) -> Result<XinStepRetry> {
                 "UPDATE xin_steps
                  SET status = 'pending', attempts = 0, not_before = NULL, lease_owner = NULL,
                      lease_expires_at = NULL, last_heartbeat_at = NULL, checkpoint_json = NULL,
-                     completed_at = NULL, updated_at = ?1
+                     completed_at = NULL, failure_reported_at = NULL, updated_at = ?1
                  WHERE id = ?2",
                 params![now.to_rfc3339(), node.id],
             )?;
@@ -986,24 +986,83 @@ pub fn mark_steps_stale(config: &Config, now: DateTime<Utc>) -> Result<Vec<Strin
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(stmt);
         for id in &ids {
-            conn.execute(
-                "UPDATE xin_steps
-                 SET status = 'stale', lease_owner = NULL, lease_expires_at = NULL, updated_at = ?1
-                 WHERE id = ?2",
-                params![now.to_rfc3339(), id],
-            )
-            .context("Failed to mark xin step stale")?;
-            close_running_step_runs(conn, id, StepRunEnd::Lost, now)?;
-            emit_step_event(
-                conn,
-                config,
-                id,
-                "xin.step.stale",
-                Some("stale"),
-                &serde_json::json!({ "step_id": id }),
-            )?;
+            mark_step_stale(conn, config, id, now, &serde_json::json!({ "step_id": id }))?;
         }
         Ok(ids)
+    })
+}
+
+/// Put one claimed or running step back to `stale` with its lease cleared,
+/// close its open run row as `lost` and emit `xin.step.stale` with `payload`.
+fn mark_step_stale(
+    conn: &Connection,
+    config: &Config,
+    step_id: &str,
+    now: DateTime<Utc>,
+    payload: &serde_json::Value,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE xin_steps
+         SET status = 'stale', lease_owner = NULL, lease_expires_at = NULL, updated_at = ?1
+         WHERE id = ?2",
+        params![now.to_rfc3339(), step_id],
+    )
+    .context("Failed to mark xin step stale")?;
+    close_running_step_runs(conn, step_id, StepRunEnd::Lost, now)?;
+    emit_step_event(conn, config, step_id, "xin.step.stale", Some("stale"), payload)
+}
+
+/// Release every claimed or running step whose lease `worker_id` holds,
+/// inside the caller's transaction: each one becomes `stale` with its lease
+/// cleared and its run row `lost`, so any dispatcher claims it again at once.
+/// Returns how many steps were released.
+pub(super) fn release_worker_steps(
+    conn: &Connection,
+    config: &Config,
+    worker_id: &str,
+    now: DateTime<Utc>,
+) -> Result<usize> {
+    let mut stmt =
+        conn.prepare("SELECT id FROM xin_steps WHERE lease_owner = ?1 AND status IN ('claimed', 'running')")?;
+    let ids = stmt
+        .query_map(params![worker_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    for id in &ids {
+        mark_step_stale(
+            conn,
+            config,
+            id,
+            now,
+            &serde_json::json!({ "step_id": id, "released_from": worker_id }),
+        )?;
+    }
+    Ok(ids.len())
+}
+
+/// Terminally failed steps whose failure has not been reported yet
+/// (`failure_reported_at IS NULL`), oldest first.
+pub(crate) fn unreported_step_failures(config: &Config) -> Result<Vec<XinStep>> {
+    with_connection(config, |conn| {
+        let sql = format!(
+            "{SELECT_STEP_COLUMNS} WHERE status = 'failed' AND failure_reported_at IS NULL ORDER BY updated_at ASC"
+        );
+        query_steps(conn, &sql, [])
+    })
+}
+
+/// Mark the terminal failure of `step_id` after `attempts` attempts as
+/// reported. Returns `false` when the step is gone, no longer failed, failed
+/// again with another attempt count, or was already marked.
+pub(crate) fn mark_step_failure_reported(config: &Config, step_id: &str, attempts: u32) -> Result<bool> {
+    with_immediate_connection(config, |conn| {
+        let now = authoritative_now(conn)?;
+        let changed = conn.execute(
+            "UPDATE xin_steps SET failure_reported_at = ?1
+             WHERE id = ?2 AND status = 'failed' AND failure_reported_at IS NULL AND attempts = ?3",
+            params![now.to_rfc3339(), step_id, i64::from(attempts)],
+        )?;
+        Ok(changed > 0)
     })
 }
 

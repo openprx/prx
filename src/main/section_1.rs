@@ -469,7 +469,11 @@ stdout. The message is literal model input; slash text is not a command. \
 Exit status: 0 answered, 2 refused by policy (the refusal reply is still \
 printed), 1 any other failure (`Error: ...` on stderr). The turn is not saved \
 as a session unless --save, --session or --continue is given; --session or \
---continue naming no saved session is an error. In Supervised mode tool \
+--continue naming no saved session is an error. When the turn created Xin \
+goals or one-off tasks, chat waits after the reply until they are finished \
+(one line per finished goal on stderr; Ctrl-C stops waiting) and runs them \
+itself unless a daemon serves the workspace; --detach exits at once and \
+leaves them to the next process. In Supervised mode tool \
 approvals are asked on the terminal ([y/N/a]); without a terminal only \
 OPENPRX_APPROVAL_OVERRIDE can allow.
 
@@ -532,6 +536,10 @@ session of the newest stored row, so a turn that was killed is found too.")]
         /// Save the --message turn as a resumable chat session
         #[arg(long, requires = "message")]
         save: bool,
+
+        /// With --message: exit right after the reply instead of waiting for the Xin work the turn created
+        #[arg(long, requires = "message")]
+        detach: bool,
 
         /// Absolute existing working directory for shell, file tools and git.
         #[arg(long, value_parser = parse_workdir)]

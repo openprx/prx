@@ -793,6 +793,7 @@ async fn run_internal(
                     &mut input_backlog,
                     &mut turn_scheduler,
                     chat_session.session().turns.len(),
+                    &chat_session_key,
                 );
             }
 

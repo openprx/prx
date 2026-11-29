@@ -160,6 +160,7 @@ pub mod webhook;
 pub(crate) mod xin;
 
 pub use xin::handle_command as handle_xin_command;
+pub use xin::runner::{XinChatHost, XinHostReport};
 
 /// Subscriber stack wrapped by the reloadable chat tracing layer.
 pub type ChatSubscriber =

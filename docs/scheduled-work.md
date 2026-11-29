@@ -14,7 +14,8 @@ floor. Due jobs are spawned and the poll loop continues; a long job does not
 block the next due scan. `[cron] max_run_history` (default `50`) bounds retained
 run rows.
 
-Xin starts with the daemon as an event-driven dispatcher. It runs a dispatch
+Xin starts with the daemon, and with `prx chat` while no daemon runs, as an
+event-driven dispatcher. It runs a dispatch
 pass after every committed write to the Xin store made in the same process,
 and otherwise once a second, so writes from another process (the CLI) are
 seen within a second. A pass expires lapsed leases, claims every ready goal
@@ -25,7 +26,8 @@ task runs at its `next_run_at` give or take one second. There is no
 concurrency cap, batch limit or queue: everything ready in a pass starts in
 that pass. When the dispatcher stops (daemon shutdown or a config generation
 change), its running work is aborted; the leases lapse and the work is
-claimed again. A separate maintenance timer, at the shorter of the Xin
+claimed again (a stopping dispatcher releases its work at once; see
+"Scheduling inside `prx chat`"). A separate maintenance timer, at the shorter of the Xin
 interval (minimum one minute) and the Heartbeat interval (minimum five
 minutes), reconciles `HEARTBEAT.md`, removes completed one-shot tasks and logs
 goal progress; it starts no work. Task execution modes are `internal`
@@ -51,6 +53,63 @@ are `interval_minutes = 30`, `active_hours = []` (always active; a configured
 `prompt = "Check HEARTBEAT.md and follow instructions."`. The daemon creates
 `HEARTBEAT.md` in the workspace if it is missing. Heartbeat health is an
 optional component owned by Xin.
+
+## Scheduling inside `prx chat`
+
+`prx chat` (fullscreen, `--plain` and `--message`) runs the same Xin dispatcher
+while no live daemon serves the workspace, so a goal or task created from a
+chat starts at once without a daemon. `[xin] in_process_scheduler = false`
+turns this off. `--list-sessions`, `--transcript` and controlled experiment
+sessions never host it.
+
+Every scheduler process keeps one row in the store's `xin_workers` table
+(`worker_id`, `kind` = `daemon` or `chat`, `started_at`, `heartbeat_at`) and
+renews its heartbeat every 5 seconds. A row whose heartbeat is 20 seconds old
+or older belongs to a dead process. Both values are liveness detection, not
+limits. Times are taken from the store's clock.
+
+- A daemon always dispatches. A chat dispatches only while no live `daemon`
+  row exists, checked on every pass; when a daemon appears the chat stops
+  claiming within one pass, and its running steps finish and commit under its
+  own leases. When the daemon's row lapses, the chat dispatches again.
+- Two chats with no daemon both dispatch. Each claim is one immediate
+  transaction with the full readiness predicate and a new lease epoch, so a
+  step or task is claimed by exactly one process.
+- Each dispatching pass releases the work of dead workers: their claimed and
+  running steps become `stale` with the lease cleared and the run row `lost`,
+  their running tasks become `stale`, and the row is deleted. The work is
+  claimed again in the same or the next pass. Leases held by a process without
+  a row (`prx xin run`) lapse by their expiry as before.
+- On exit (`/quit`, end of input, a double Ctrl-C, SIGTERM, the end of a one-shot run)
+  a scheduler process stops dispatching, aborts its runs, releases its own
+  claimed and running work the same way and deletes its row, so the next
+  process continues at once. A daemon does the same when its dispatcher stops.
+  After a crash the next live process releases the work within 20 seconds.
+  A process that was frozen longer than that finds its leases gone: its
+  heartbeat drops the execution and its commits fail the epoch fence.
+
+The fullscreen chat and `--plain` print `Xin: scheduling in this session (no
+daemon)` when the chat starts dispatching, `Xin: the daemon has taken over
+scheduling` when a daemon takes over, and on exit, when work was released,
+`Xin: N running steps released for the next process` on stderr.
+
+A goal created in a terminal chat with `deliver = message` sends its one result
+into that chat session, which wakes a turn there; a terminal step failure
+(`max_attempts` reached) while other steps of the goal still run sends one
+`[Scheduled result] goal {name}: step {key} failed after {n} attempts; other
+steps continue` message. With `deliver = note` nobody is woken; the result is
+shown at the next turn. While a chat hosts the dispatcher it reads its inbox on
+every one-second tick, so results delivered by another process arrive too.
+
+`prx chat --message` waits after printing its reply when its turn created Xin
+goals or one-off tasks and this process dispatches or a daemon is live. It
+exits once every goal is completed or failed with its result recorded,
+cancelled or removed, and every task is completed, failed, cancelled or
+removed. Recurring tasks are never waited on. There is no deadline: Ctrl-C or
+SIGTERM ends the wait and leaves the work to the next process. Each finished
+member writes one line to stderr (`xin goal {name} {status} ({completed}/{total}
+steps)`); stdout keeps the reply alone and the exit code is unchanged.
+`--detach` exits right after the reply.
 
 ## What a scheduled agent run is told
 
@@ -216,7 +275,9 @@ worker, increments the epoch. Checkpoint, running, complete, and fail writes
 require the current owner, epoch, and a live lease. The runner heartbeat
 renews that generation; a lost renewal or an elapsed deadline cancels the
 in-flight execution so it cannot overwrite a newer owner. The Xin worker
-identity is `prx:{pid}:{host_hash}`.
+identity is `prx:{pid}:{host_hash}:{instance}`, where `instance` is eight
+random hex digits chosen at process start, so a reused pid never aliases the
+worker of a dead process.
 
 A step is claimable when it is `pending` or `stale` and past its retry
 backoff, or when it is `claimed` or `running` with an expired lease. The same

@@ -19,11 +19,18 @@ use tokio_util::sync::CancellationToken;
 mod dispatch;
 mod execute;
 mod goal_result;
+mod host;
 mod lease_watch;
 mod maintenance;
+mod origin_wait;
 mod spawn;
 mod step_run;
 mod task_run;
+mod workers;
+
+pub(crate) use host::chat_host_notices;
+pub use host::{XinChatHost, XinHostReport};
+pub(crate) use origin_wait::wait_for_origin_work;
 
 const XIN_COMPONENT: &str = "xin";
 
@@ -39,11 +46,20 @@ tokio::task_local! {
     static CONFIG_MANAGER: crate::config::SharedConfig;
 }
 
-/// Stable per-process worker identity used for step lease ownership.
+/// Stable per-process worker identity used for lease ownership and the
+/// `xin_workers` row: `prx:{pid}:{host_hash}:{instance}`. The random instance
+/// part keeps a reused pid from aliasing the row of a dead process.
 fn worker_id() -> String {
-    let pid = std::process::id();
-    let host = hostname_hash();
-    format!("prx:{pid}:{host}")
+    static WORKER_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    WORKER_ID
+        .get_or_init(|| {
+            let pid = std::process::id();
+            let host = hostname_hash();
+            let instance = uuid::Uuid::new_v4().simple().to_string();
+            let instance = instance.get(..8).unwrap_or(instance.as_str());
+            format!("prx:{pid}:{host}:{instance}")
+        })
+        .clone()
 }
 
 /// Short, stable hash of the host name (avoids leaking the raw hostname).
@@ -78,21 +94,32 @@ pub async fn run_with_config_generation_manager(
     CONFIG_MANAGER
         .scope(
             manager,
-            CONFIG_GENERATION.scope(generation, run_dispatcher(config, shutdown)),
+            CONFIG_GENERATION.scope(
+                generation,
+                run_dispatcher(config, store::WorkerKind::Daemon, false, shutdown),
+            ),
         )
         .await
+        .map(drop)
 }
 
 /// Run the xin dispatcher in the calling task until `shutdown` fires.
 ///
-/// It needs no daemon state: a host without a config generation (for example
-/// an interactive `prx chat` process) calls it directly and its runs use the
-/// plain `config`; a host with a turn-cleanup tracker in scope has every run
-/// owned by that tracker. On return every run it started has been aborted;
-/// their leases expire and the work is claimed again by the next pass of any
-/// dispatcher on the same store.
-pub(crate) async fn run_dispatcher(config: Config, shutdown: CancellationToken) -> Result<()> {
-    dispatch::run(config, shutdown).await
+/// It needs no daemon state: a host without a config generation (an
+/// interactive or one-shot `prx chat` process) calls it directly and its runs
+/// use the plain `config`; a host with a turn-cleanup tracker in scope has
+/// every run owned by that tracker. `kind` decides when it claims work (a
+/// chat only while no live daemon serves the store); `announce` publishes the
+/// chat notices of [`chat_host_notices`]. On return every run it started has
+/// been aborted and the work this process held has been released for the
+/// next dispatcher on the same store.
+async fn run_dispatcher(
+    config: Config,
+    kind: store::WorkerKind,
+    announce: bool,
+    shutdown: CancellationToken,
+) -> Result<store::WorkerRelease> {
+    dispatch::run(config, kind, announce, shutdown).await
 }
 
 async fn wait_for_generation_activation() {

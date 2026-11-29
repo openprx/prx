@@ -22,9 +22,11 @@ use uuid::Uuid;
 mod connection;
 mod goals;
 mod graph;
+mod origin_work;
 mod rows;
 mod step_runs;
 mod steps;
+mod workers;
 
 pub(crate) use connection::xin_db_path;
 pub(crate) use goals::record_retired_goal;
@@ -36,6 +38,7 @@ pub use goals::{
 pub(crate) use goals::{goals_with_pending_result, mark_goal_result_recorded};
 pub(crate) use graph::StepGraphError;
 pub(crate) use graph::blocked_step_ids;
+pub(crate) use origin_work::{OriginWork, OriginWorkKind, origin_work};
 pub(crate) use step_runs::{list_goal_step_runs, list_step_runs, step_session_key};
 pub(crate) use steps::{
     XinStepLease, claim_step_with_lease, complete_step_with_lease, fail_step_with_lease, mark_step_running_with_lease,
@@ -50,6 +53,8 @@ pub use steps::{
     renew_step_lease_with_expiry,
 };
 pub(crate) use steps::{clear_goal_backoff, remove_step, skip_step};
+pub(crate) use steps::{mark_step_failure_reported, unreported_step_failures};
+pub(crate) use workers::{WorkerKind, WorkerRelease, live_daemon, release_dead_workers, release_worker, upsert_worker};
 
 const MAX_OUTPUT_BYTES: usize = 16 * 1024;
 const TRUNCATED_MARKER: &str = "\n...[truncated]";

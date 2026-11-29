@@ -529,6 +529,17 @@ loop {
                 if let Some(inbox) = message_inbox.as_mut() {
                     inbox.wake_from_daemon(&config).await;
                 }
+                // While this process hosts the Xin dispatcher, results delivered by
+                // another scheduler process (a daemon, a second chat) are read on
+                // every tick; the host's notices are shown as session lines.
+                if let Some(notices) = crate::xin::runner::chat_host_notices(&config) {
+                    if let Some(inbox) = message_inbox.as_mut() {
+                        inbox.wake();
+                    }
+                    for notice in &notices {
+                        surface_session_message(&chat_dispatcher, sessions_redraw_handle.as_ref(), notice);
+                    }
+                }
                 // 1) Summary reflow: surface each newly-finished session once,
                 //    carrying its `#N` + status (plan §v1b). No auto-focus.
                 let finished = chat_sessions.poll_finished(&mut reported_sessions).await;

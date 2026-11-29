@@ -82,6 +82,9 @@ pub struct ChatRunner {
     pub message: Option<String>,
     /// `--save`: keep the one-shot turn as a resumable session.
     pub save: bool,
+    /// `--detach`: the one-shot exits after its reply instead of waiting for
+    /// the Xin work its turn created.
+    pub detach: bool,
     /// `--transcript`: print the stored transcript of this session and exit.
     pub transcript: Option<String>,
     /// `--last-run`: only the newest run of the `--transcript` session.
@@ -95,6 +98,30 @@ impl ModeRunner for ChatRunner {
         if let Some(session) = me.transcript {
             return chat::print_transcript(me.config, &session, me.last_run).await;
         }
+        // The fullscreen, `--plain` and `--message` sessions host the Xin
+        // dispatcher; a listing or a controlled experiment session does not.
+        if me.list_sessions || me.h2_limits.is_some() || me.h2_authority_seconds.is_some() {
+            return me.run_session(shutdown).await;
+        }
+        let interactive = me.message.is_none();
+        let host = openprx::XinChatHost::start(&me.config, interactive);
+        let result = me.run_session(shutdown).await;
+        if let Some(host) = host {
+            // Every exit path of the session returns here: stop dispatching,
+            // abort the runs and hand what was still running to the next process.
+            let report = host.stop().await;
+            let released = report.released_steps + report.released_tasks;
+            if interactive && released > 0 {
+                eprintln!("Xin: {released} running steps released for the next process");
+            }
+        }
+        result
+    }
+}
+
+impl ChatRunner {
+    async fn run_session(self, shutdown: CancellationToken) -> Result<()> {
+        let me = self;
         if let Some(message) = me.message {
             return chat::run_message(
                 me.config,
@@ -105,6 +132,7 @@ impl ModeRunner for ChatRunner {
                     message,
                     save: me.save,
                     session: me.session.or_else(|| me.continue_last.then(|| "last".to_string())),
+                    detach: me.detach,
                 },
                 shutdown,
             )
@@ -358,6 +386,7 @@ pub async fn dispatch(command: Commands, config: Config) -> Result<()> {
             list_sessions,
             message,
             save,
+            detach,
             transcript,
             last_run,
             workdir: _,
@@ -380,6 +409,7 @@ pub async fn dispatch(command: Commands, config: Config) -> Result<()> {
                 list_sessions,
                 message,
                 save,
+                detach,
                 transcript,
                 last_run,
             })

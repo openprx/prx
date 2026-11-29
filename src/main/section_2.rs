@@ -171,6 +171,9 @@ async fn async_main(cli: Cli) -> Result<()> {
                     message: msg.clone(),
                     save: false,
                     session: None,
+                    // The temporary workspace is deleted when the turn ends, and
+                    // `prx go` hosts no Xin dispatcher: there is nothing to wait for.
+                    detach: true,
                 },
                 crate::runtime::shutdown::never_cancelled_shutdown(),
             )

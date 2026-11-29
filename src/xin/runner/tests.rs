@@ -485,7 +485,7 @@ fn worker_id_is_stable_and_formatted() {
     let b = worker_id();
     assert_eq!(a, b);
     assert!(a.starts_with("prx:"), "{a}");
-    assert_eq!(a.split(':').count(), 3, "{a}");
+    assert_eq!(a.split(':').count(), 4, "{a}");
 }
 
 #[test]

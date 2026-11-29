@@ -48,12 +48,18 @@ pub struct ChatMessageRequest {
     /// `--session <id>`, or `last` for `--continue` (D3). Implies `save`; an
     /// unknown session is an error, never a fresh session (D2).
     pub session: Option<String>,
+    /// `--detach`: exit right after the reply. Without it the run waits for
+    /// the Xin goals and one-off tasks its turn created, while this process
+    /// hosts a dispatcher or a daemon serves the workspace.
+    pub detach: bool,
 }
 
 /// The one input a one-shot `run_internal` runs.
 pub(super) struct OneShotTurn {
     message: String,
     persist: bool,
+    /// The chat session key the turn ran under, recorded when it is queued.
+    session_key: std::sync::Arc<std::sync::OnceLock<String>>,
 }
 
 impl OneShotTurn {
@@ -63,13 +69,17 @@ impl OneShotTurn {
     }
 
     /// Queue the message as an ordinary local operator input, without the
-    /// priority-prefix rewrite typed input gets.
+    /// priority-prefix rewrite typed input gets, and record the session key
+    /// it runs under (the origin session of the Xin work it creates).
     pub(super) fn enqueue(
         &self,
         backlog: &mut std::collections::VecDeque<QueuedInputMessage>,
         scheduler: &mut crate::chat::turn_scheduler::TurnScheduler,
         history_base_len: usize,
+        session_key: &str,
     ) {
+        // The one-shot queues its message once; a second record is ignored.
+        let _ = self.session_key.set(session_key.to_owned());
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_secs());
@@ -164,10 +174,15 @@ pub async fn run_message(
 ) -> anyhow::Result<()> {
     anyhow::ensure!(!request.message.trim().is_empty(), "the message is empty");
     crate::channels::terminal::reserve_stdout_for_reply();
+    // Xin work this run waits for was created from now on.
+    let started_at = chrono::Utc::now();
+    let session_key = std::sync::Arc::new(std::sync::OnceLock::new());
     let turn = OneShotTurn {
         persist: request.save || request.session.is_some(),
         message: request.message,
+        session_key: std::sync::Arc::clone(&session_key),
     };
+    let wait_config = (!request.detach).then(|| config.clone());
     let result = super::run_internal(
         config,
         provider,
@@ -191,12 +206,15 @@ pub async fn run_message(
             TurnFailureNote::Failed { .. } => return Err(error),
         },
     };
+    match &reply {
+        OneShotReply::Answered(text) | OneShotReply::Refused(text) => write_reply(text)?,
+    }
+    if let (Some(config), Some(session_key)) = (wait_config.as_ref(), session_key.get()) {
+        crate::xin::runner::wait_for_origin_work(config, session_key, started_at).await;
+    }
     match reply {
-        OneShotReply::Answered(text) => write_reply(&text),
-        OneShotReply::Refused(reply) => {
-            write_reply(&reply)?;
-            Err(OneShotRefused { reply }.into())
-        }
+        OneShotReply::Answered(_) => Ok(()),
+        OneShotReply::Refused(reply) => Err(OneShotRefused { reply }.into()),
     }
 }
 

@@ -15,6 +15,9 @@ const fn default_step_retry_backoff_secs() -> u64 {
 const fn default_step_retry_backoff_max_secs() -> u64 {
     900
 }
+const fn default_in_process_scheduler() -> bool {
+    true
+}
 /// Configuration for the xin autonomous task engine (`[xin]`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -37,6 +40,13 @@ pub struct XinConfig {
     /// Default: 900.
     #[serde(default = "default_step_retry_backoff_max_secs")]
     pub step_retry_backoff_max_secs: u64,
+
+    /// Whether `prx chat` (fullscreen, `--plain` and `--message`) runs the Xin
+    /// dispatcher itself while no live `prx daemon` serves the workspace, so
+    /// goals and tasks created from a chat run without a daemon. `false`
+    /// leaves all Xin work to a daemon. Default: true.
+    #[serde(default = "default_in_process_scheduler")]
+    pub in_process_scheduler: bool,
 }
 
 impl Default for XinConfig {
@@ -46,6 +56,7 @@ impl Default for XinConfig {
             stale_timeout_minutes: default_stale_timeout_minutes(),
             step_retry_backoff_secs: default_step_retry_backoff_secs(),
             step_retry_backoff_max_secs: default_step_retry_backoff_max_secs(),
+            in_process_scheduler: default_in_process_scheduler(),
         }
     }
 }

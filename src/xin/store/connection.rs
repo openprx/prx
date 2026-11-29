@@ -56,7 +56,7 @@ fn warn_wal_once(db_path: &Path, reason: &str) {
 }
 
 /// Schema version of the Xin store (`PRAGMA user_version`).
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Create the schema on a fresh file, accept the current version, and refuse
 /// anything else: an older development store has no migration path and must
@@ -274,6 +274,7 @@ const SCHEMA_SQL: &str =
             completed_at         TEXT,
             last_output          TEXT,
             approval_grant_json  TEXT,
+            failure_reported_at  TEXT,
             UNIQUE (goal_id, key),
             UNIQUE (goal_id, position)
          );
@@ -308,7 +309,14 @@ const SCHEMA_SQL: &str =
             output_excerpt TEXT,
             UNIQUE (step_id, lease_epoch)
          );
-         CREATE INDEX idx_xin_step_runs_goal ON xin_step_runs(goal_id, id);";
+         CREATE INDEX idx_xin_step_runs_goal ON xin_step_runs(goal_id, id);
+
+         CREATE TABLE xin_workers (
+            worker_id    TEXT PRIMARY KEY,
+            kind         TEXT NOT NULL CHECK(kind IN ('daemon', 'chat')),
+            started_at   TEXT NOT NULL,
+            heartbeat_at TEXT NOT NULL
+         );";
 
 /// Path of the Xin store of `config`'s workspace (`{workspace}/xin/tasks.db`).
 pub(crate) fn xin_db_path(config: &Config) -> PathBuf {

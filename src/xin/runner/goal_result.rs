@@ -5,13 +5,14 @@
 //! message`) is written first and the goal's marker after it, so a crash in
 //! between writes the result again on the next pass; the mailbox message id
 //! is derived from the goal and its completion, so the message is sent once.
+use crate::agent::scheduled_delivery::deliver_text;
 use crate::agent::scheduled_result::{GoalResultMeta, record_goal};
 use crate::agent::scheduled_source::ScheduledResultMeta;
 use crate::config::Config;
 use crate::memory::Memory;
 use crate::runtime::envelope::RuntimeEnvelope;
 use crate::xin::store;
-use crate::xin::types::{GoalStatus, XinGoal};
+use crate::xin::types::{GoalStatus, XinGoal, XinStep};
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -65,9 +66,13 @@ fn open_memory(config: &Config) -> anyhow::Result<Arc<dyn Memory>> {
 /// The envelope the goal result is written under: the goal's own Xin session
 /// and lineage, with a run id per completion of the goal.
 fn result_envelope(config: &Config, goal: &XinGoal, finished_at: &str) -> RuntimeEnvelope {
+    goal_envelope(config, goal, format!("xin:goal:{}:result:{finished_at}", goal.id))
+}
+
+/// The goal's own Xin session and lineage under `run_id`.
+fn goal_envelope(config: &Config, goal: &XinGoal, run_id: String) -> RuntimeEnvelope {
     let workspace = config.workspace_dir.to_string_lossy().to_string();
-    let mut envelope = RuntimeEnvelope::xin(workspace, goal.id.clone(), 0)
-        .with_run_id(format!("xin:goal:{}:result:{finished_at}", goal.id));
+    let mut envelope = RuntimeEnvelope::xin(workspace, goal.id.clone(), 0).with_run_id(run_id);
     if let Some(owner_id) = goal.owner_id.as_deref() {
         envelope = envelope.with_owner_id(owner_id);
     }
@@ -101,6 +106,7 @@ pub(super) async fn deliver(config: &Config, warnings: &WarningThrottle, goal: &
         steps_completed: goal.steps_completed,
         steps_failed: goal.steps_failed,
         steps_total: goal.steps_total,
+        origin_session_key: goal.origin_session_key.clone(),
     };
     let delivered = if goal.deliver == crate::cron::ScheduledDeliver::None {
         false
@@ -131,5 +137,77 @@ pub(super) async fn deliver(config: &Config, warnings: &WarningThrottle, goal: &
             tracing::debug!(target: "xin", goal_id = %goal.id, "goal result already recorded or goal reopened")
         }
         Err(e) => tracing::warn!(target: "xin", goal_id = %goal.id, "failed to mark goal result recorded: {e}"),
+    }
+}
+
+/// Report the terminal failure of `step` once. When its goal delivers by
+/// message and still has live steps (the goal is not finished, so its own
+/// result does not cover the failure yet), one mailbox message goes into the
+/// session that created the goal; otherwise the `xin.step.failed` event is
+/// the record. The step is then marked reported, as a goal result is whether
+/// or not its message was accepted; only an unavailable memory store leaves
+/// the mark unset for the next pass. The message id is derived from the step
+/// and its attempt count, so a repeated report sends once.
+pub(super) async fn report_step_failure(config: &Config, warnings: &WarningThrottle, step: &XinStep) {
+    let goal = match store::get_goal(config, &step.goal_id) {
+        Ok(goal) => goal,
+        Err(e) => {
+            tracing::debug!(target: "xin", step_id = %step.id, "failed step's goal unavailable: {e}");
+            return;
+        }
+    };
+    let live = matches!(goal.status, GoalStatus::Pending | GoalStatus::Running);
+    if live && goal.deliver == crate::cron::ScheduledDeliver::Message {
+        let memory = match open_memory(config) {
+            Ok(memory) => {
+                warnings.clear(&step.id);
+                memory
+            }
+            Err(error) => {
+                if warnings.due(&step.id) {
+                    tracing::warn!(
+                        target: "xin",
+                        step_id = %step.id,
+                        error = %crate::agent::diagnostics::error_class(&error),
+                        "step failure report memory unavailable"
+                    );
+                }
+                return;
+            }
+        };
+        let finished_at = step.updated_at.to_rfc3339();
+        let envelope = goal_envelope(
+            config,
+            &goal,
+            format!("xin:goal:{}:step:{}:failed:{}", goal.id, step.id, step.attempts),
+        );
+        let meta = ScheduledResultMeta {
+            task_id: step.id.clone(),
+            name: Some(goal.name.clone()),
+            deliver: goal.deliver,
+            local_operator: goal.origin.is_local_operator(),
+            has_owner: goal.owner_id.as_deref().is_some_and(|owner| !owner.trim().is_empty()),
+            source_event_id: goal.source_message_event_id.clone(),
+            finished_at,
+        };
+        let text = format!(
+            "[Scheduled result] goal {}: step {} failed after {} attempts; other steps continue",
+            goal.name, step.key, step.attempts
+        );
+        let delivered = deliver_text(
+            &memory,
+            config,
+            &envelope,
+            &meta,
+            goal.origin_session_key.as_deref(),
+            text,
+        )
+        .await;
+        tracing::debug!(target: "xin", step_id = %step.id, sent = delivered.is_sent(), "step failure message");
+    }
+    match store::mark_step_failure_reported(config, &step.id, step.attempts) {
+        Ok(true) => tracing::info!(target: "xin", step_id = %step.id, "step failure reported"),
+        Ok(false) => tracing::debug!(target: "xin", step_id = %step.id, "step failure already reported or step reset"),
+        Err(e) => tracing::warn!(target: "xin", step_id = %step.id, "failed to mark step failure reported: {e}"),
     }
 }

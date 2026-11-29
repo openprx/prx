@@ -4,7 +4,7 @@
 //! and agent partition, so the agent erasure and purge passes cover it. A
 //! failure to write it is logged by its error class and never fails the run.
 use crate::agent::diagnostics::error_class;
-use crate::agent::scheduled_delivery::deliver_message;
+use crate::agent::scheduled_delivery::{deliver_message, deliver_reply};
 use crate::config::Config;
 use crate::cron::ScheduledDeliver;
 use crate::memory::{Memory, MemoryFabric};
@@ -141,6 +141,9 @@ pub(crate) struct GoalResultMeta {
     pub(crate) steps_completed: u32,
     pub(crate) steps_failed: u32,
     pub(crate) steps_total: u32,
+    /// The session whose turn created the goal (`origin_session_key`): the
+    /// delivery target of owner-less goals of the local operator.
+    pub(crate) origin_session_key: Option<String>,
 }
 
 /// Writes the one result row of a finished Xin goal, and with `deliver =
@@ -167,9 +170,16 @@ pub(crate) async fn record_goal(
             "goal {status} ({}/{} steps, {} failed)\n\n{}",
             meta.steps_completed, meta.steps_total, meta.steps_failed, meta.final_output
         );
-        deliver_message(memory, config, envelope, result, &reply)
-            .await
-            .is_sent()
+        deliver_reply(
+            memory,
+            config,
+            envelope,
+            result,
+            meta.origin_session_key.as_deref(),
+            &reply,
+        )
+        .await
+        .is_sent()
     } else {
         false
     };

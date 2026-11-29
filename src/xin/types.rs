@@ -422,7 +422,7 @@ pub struct XinStep {
     pub provider: Option<String>,
     /// Requested model (`None`: the goal's default).
     pub model: Option<String>,
-    /// Worker holding the current lease (format: `prx:{pid}:{host_hash}`).
+    /// Worker holding the current lease (format: `prx:{pid}:{host_hash}:{instance}`).
     pub lease_owner: Option<String>,
     /// Monotonic claim generation. Incremented on every successful claim and
     /// unchanged by renewal, so a stale same-owner execution cannot commit.
