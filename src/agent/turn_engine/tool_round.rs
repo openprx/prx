@@ -22,11 +22,12 @@ use crate::agent::turn_contracts::{ToolCallNotification, ToolLoopCancelled, Tool
 use crate::agent::turn_history::TurnHistory;
 use crate::context::api::hook_points;
 use crate::context::budget::anchor::{self};
-use crate::context::reduce::engine::AfterTools;
+use crate::context::reduce::engine::{AfterTools, Services};
 use crate::context::transcript::{RoundLog, append_hook_contributions, call_id_for};
 use crate::providers::ToolCall;
 
 use super::batch_forget::{forgotten_in_batch, masked_for_forget};
+use super::rederive_boxed;
 use super::state::{PreparedRound, RoundBudget, TurnInputs, TurnState};
 use crate::agent::tool_call_parser::ParsedToolCall;
 
@@ -166,12 +167,15 @@ pub(super) async fn run_tools(
         native_tool_calls,
     } = calls;
     let TurnInputs {
+        channel_name,
         chat_mode,
         compaction_config,
+        provider,
         provider_name,
         model,
         observer,
         hooks,
+        ref runtime_adapter,
         ref document_ingest,
         ref event_fabric,
         ref request_event_scope,
@@ -538,28 +542,29 @@ pub(super) async fn run_tools(
     }
     executed.commit(result_messages);
 
-    // P1-4: Token-aware mid-turn trim (primary) + count-based safety net (secondary).
-    //
-    // Against the same reserved window the preflight uses: the schemas and
-    // the appended prompt sections of this turn occupy it too, so trimming
-    // to the unreserved limit here would hand the next iteration's
-    // preflight history it has to compact when a trim would have done.
-    //
-    // Under the same request floor the preflight has. This trim removes the
-    // oldest non-system message until the history fits, and the turn's own
-    // request is the oldest thing in it: on a saturated window it goes
-    // first, *before* the next iteration's preflight can capture it, after
-    // which that preflight has nothing to put back and the turn runs on
-    // without the question it was asked. Captured inside the branch, so a
-    // round that needs no trim still clones nothing.
-    if let Some(reserved_config) = reserved_config.as_ref() {
+    // P1-4: the reduction after the tool results, against the same reserved
+    // window and the same estimate the preflight uses: the schemas and the
+    // appended prompt sections of this turn occupy it too. Handoff first,
+    // lossy trim after it (`MidTurnTrim`), under the same request floor the
+    // preflight has.
+    if let Some(config) = compaction_config {
         let planning = usage_anchors
             .probe(history, budget.tool_hash, provider_name, model)
             .planning(round.tool_surface);
         let mut after_tools = AfterTools {
             history: &mut *history,
             turn_history,
-            reserved_config,
+            config,
+            tool_surface: round.tool_surface,
+            services: Services {
+                provider,
+                model,
+                audit: document_ingest.as_ref(),
+                runtime_adapter,
+                hooks,
+                channel_name,
+                rederive: rederive_boxed,
+            },
         };
         anchor::scoped(
             planning,

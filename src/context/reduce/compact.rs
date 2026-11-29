@@ -1,8 +1,8 @@
 //! The summary or handoff steps of the agent loop: the reducers that move old
 //! turns out of the window when the request is over its limit.
 
-use super::engine::{PreTurn, Round, history_before_change, report_durable_compaction};
-use super::preflight::{preflight_config, preflight_durable_compaction};
+use super::engine::{PreTurn, Round, Services, history_before_change, report_durable_compaction};
+use super::preflight::{PreflightCompaction, preflight_config, preflight_durable_compaction};
 use super::{Outcome, Reason, Reducer, Removed, Tier};
 use crate::agent::compaction::{CompactionApply, apply_configurable_compaction_over_view};
 use crate::agent::context_budget::{PRE_TURN_FLUSH_THRESHOLD, plan_context_budget};
@@ -103,14 +103,10 @@ impl<'a> Reducer<Round<'a>> for RoundCompact {
     async fn apply(&self, state: &mut Round<'a>) -> Result<Outcome> {
         let messages_before = state.history.len();
         let services = state.services;
-        // A summary or handoff applied here (typically after tool output
-        // grew the history mid-turn) is reported to the session authority
-        // like every durable in-turn compaction; a trim after it is this
-        // request's projection.
         // The summary or handoff is built from the canonical history, so a
         // trim that ran earlier in this turn cannot cost it any turn.
         let reserved_config = preflight_config(state.config, state.tool_surface);
-        let mut compaction = preflight_durable_compaction(
+        let compaction = preflight_durable_compaction(
             state.history,
             state.turn_history,
             services.provider,
@@ -121,17 +117,8 @@ impl<'a> Reducer<Round<'a>> for RoundCompact {
             "pre_provider_call",
         )
         .await?;
-        if let Some(before) = compaction.source.take() {
-            report_durable_compaction(
-                services.runtime_adapter,
-                Some(before),
-                state.turn_history.finish_durable_compaction(state.history),
-                state.config,
-            )
-            .await?;
-            (services.rederive)(state.turn_history, state.history, services.hooks, services.channel_name).await;
-        }
-        state.compaction = compaction;
+        state.compaction =
+            adopt_preflight_compaction(state.history, state.turn_history, state.config, services, compaction).await?;
         Ok(Outcome {
             reason: Reason::OverHardLimit,
             removed: Removed {
@@ -140,4 +127,30 @@ impl<'a> Reducer<Round<'a>> for RoundCompact {
             },
         })
     }
+}
+
+/// Adopt what the durable phase of the preflight
+/// ([`preflight_durable_compaction`]) did: a summary or handoff it applied is
+/// reported to the session authority like every durable in-turn compaction,
+/// and the provider view is re-derived from the compacted canonical history.
+/// Shared by [`RoundCompact`] and the mid-turn trim, so both run one durable
+/// path. A trim after it is the request's projection.
+pub(crate) async fn adopt_preflight_compaction(
+    history: &mut Vec<crate::providers::ChatMessage>,
+    turn_history: &mut crate::agent::turn_history::TurnHistory,
+    config: &crate::config::AgentCompactionConfig,
+    services: Services<'_>,
+    mut compaction: PreflightCompaction,
+) -> Result<PreflightCompaction> {
+    if let Some(before) = compaction.source.take() {
+        report_durable_compaction(
+            services.runtime_adapter,
+            Some(before),
+            turn_history.finish_durable_compaction(history),
+            config,
+        )
+        .await?;
+        (services.rederive)(turn_history, history, services.hooks, services.channel_name).await;
+    }
+    Ok(compaction)
 }

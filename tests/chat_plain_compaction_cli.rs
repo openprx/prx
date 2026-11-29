@@ -1496,6 +1496,9 @@ fn script_json_answer_then_handoff() -> Script {
 
 /// What one JSON-answer run left behind.
 struct JsonAnswerRun {
+    /// The `message.created` event ids of the older turn ahead of the
+    /// question, when the run had one (empty otherwise).
+    older_turn_events: Vec<String>,
     /// The `message.created` event ids of the question and the answer.
     answer_turn_events: Vec<String>,
     /// The saved session once the tool turn committed.
@@ -1506,22 +1509,32 @@ struct JsonAnswerRun {
     refused: Vec<String>,
 }
 
-/// One held chat over real HTTP/SSE and real SQLite in `switch` mode keeping
-/// `keep_recent` messages: the [`JSON_QUESTION`] turn commits
+/// The window, the kept messages and the optional older turn of one
+/// JSON-answer run.
+struct JsonAnswerFixture {
+    window: usize,
+    keep_recent: usize,
+    /// A user line committed before the [`JSON_QUESTION`] turn.
+    older_turn: Option<String>,
+}
+
+/// One held chat over real HTTP/SSE and real SQLite in `switch` mode with the
+/// `fixture`'s window and kept messages: the fixture's older turn (when it has
+/// one) and the [`JSON_QUESTION`] turn commit, the latter with
 /// [`JSON_ANSWER`], then the [`READ_UNTIL_HANDOFF`] tool turn hands off in
 /// the middle of the turn. A TUI build runs the turn on a detached provider
 /// worker, whose sink reports the compaction; a non-TUI build runs the inline
 /// loop, whose inline sink reports it.
-fn run_json_answer_then_handoff(keep_recent: usize) -> JsonAnswerRun {
+fn run_json_answer_then_handoff(fixture: &JsonAnswerFixture) -> JsonAnswerRun {
     let sandbox = Sandbox::new();
     write_filler_files(&sandbox.workspace, SWITCH_FILLERS);
     let server = LoopbackOpenAi::start(MODEL, Some((11, 7)), script_json_answer_then_handoff());
     write_config(&sandbox.config_dir, &server.provider(), MODEL, |config| {
         config.autonomy.level = openprx::security::AutonomyLevel::Full;
         config.agent.compaction.mode = openprx::config::schema::AgentCompactionMode::Switch;
-        config.agent.compaction.max_context_tokens = compaction_script::SMALL_WINDOW_TOKENS;
+        config.agent.compaction.max_context_tokens = fixture.window;
         config.agent.compaction.reserve_tokens = RESERVE_TOKENS;
-        config.agent.compaction.keep_recent_messages = keep_recent;
+        config.agent.compaction.keep_recent_messages = fixture.keep_recent;
         config.memory.auto_save = false;
     });
     let mut command = sandbox.command(&["chat", "--plain"]);
@@ -1530,15 +1543,25 @@ fn run_json_answer_then_handoff(keep_recent: usize) -> JsonAnswerRun {
         sandbox: &sandbox,
         running: Running::spawn(command),
     };
-    chat.turn(JSON_QUESTION, 1);
+    let mut replies = 0;
+    if let Some(older_turn) = fixture.older_turn.as_deref() {
+        replies += 1;
+        chat.turn(older_turn, replies);
+        wait_for_saved_reply_to(&sandbox, older_turn);
+    }
+    let older_turn_events = first_message_event_ids(&sandbox, i64::try_from(2 * replies).expect("test: count"));
+    replies += 1;
+    chat.turn(JSON_QUESTION, replies);
     let committed = wait_for_saved_reply_to(&sandbox, JSON_QUESTION);
     assert_eq!(
         committed.last().map(|(_, content)| content.as_str()),
         Some(JSON_ANSWER),
         "the envelope-shaped answer was committed as the turn's text: {committed:?}"
     );
-    let answer_turn_events = first_message_event_ids(&sandbox, 2);
-    chat.turn(READ_UNTIL_HANDOFF, 2);
+    let answer_turn_events = first_message_event_ids(&sandbox, i64::try_from(2 * replies).expect("test: count"))
+        .split_off(older_turn_events.len());
+    replies += 1;
+    chat.turn(READ_UNTIL_HANDOFF, replies);
     let saved = wait_for_saved_reply_to(&sandbox, READ_UNTIL_HANDOFF);
     let output = chat.exit();
     assert_clean(&output, "a JSON-shaped answer, then an in-turn handoff");
@@ -1550,6 +1573,7 @@ fn run_json_answer_then_handoff(keep_recent: usize) -> JsonAnswerRun {
         })
         .collect();
     JsonAnswerRun {
+        older_turn_events,
         answer_turn_events,
         saved,
         handoff_requests,
@@ -1557,22 +1581,50 @@ fn run_json_answer_then_handoff(keep_recent: usize) -> JsonAnswerRun {
     }
 }
 
-/// Messages kept verbatim when the answer must sit in the hot tail. Even, so
-/// the first handoff the tool turn can make (the history outgrows it by one
-/// message: the question) leaves exactly the question in the cold window.
+/// Messages kept verbatim when the answer must sit in the hot tail: more than
+/// the history holds when the tool turn crosses the window, so the fold is
+/// sized by what the request must shed alone.
 const JSON_ANSWER_HOT_KEEP: usize = 16;
 /// Messages kept verbatim when the answer must fall into the cold window: the
 /// first possible handoff leaves the question and the answer cold.
 const JSON_ANSWER_COLD_KEEP: usize = 15;
+/// Bytes of the older user line of the hot-tail case, about 1,500 tokens.
+///
+/// An automatic switch folds the oldest messages before the live request
+/// until they cover what the request is over the limit by plus the 600-token
+/// handoff note allowance; when the messages before the live request cannot
+/// cover that, all of them fold. The tool turn crosses the limit by at most
+/// one filler result (about 500 tokens), so this line alone covers the fold
+/// and the answer behind it stays in the retained tail.
+const JSON_ANSWER_OLDER_TURN_BYTES: usize = 6_000;
+/// The window of the hot-tail case: [`compaction_script::SMALL_WINDOW_TOKENS`]
+/// plus room for the older line and its quote in the session-context preamble
+/// (at most 3,072 bytes), so the turns before the tool turn stay under the
+/// warning threshold and the tool turn still crosses the limit after a few
+/// of its [`SWITCH_FILLERS`] reads.
+const JSON_ANSWER_HOT_WINDOW_TOKENS: usize = compaction_script::SMALL_WINDOW_TOKENS + 2_000;
+
+/// The older user line of the hot-tail case.
+fn json_answer_older_turn() -> String {
+    let head = "OLDER-TURN keep this note ";
+    let filler = "lorem ipsum dolor sit amet ".repeat(JSON_ANSWER_OLDER_TURN_BYTES / 27 + 1);
+    format!("{head}{}", &filler[..JSON_ANSWER_OLDER_TURN_BYTES - head.len()])
+}
 
 /// A committed answer that reads like a tool-call envelope sits in the hot
 /// tail an in-turn handoff retains: the session accepts the compaction (no
-/// refused patch, no guard mismatch), the handoff references only the
-/// question (the answer is retained, not handed off), and the saved session
-/// keeps the answer as bytes.
+/// refused patch, no guard mismatch), the handoff references only messages
+/// stored before the answer (the answer is retained, not handed off), and
+/// the saved session keeps the answer as bytes. An older turn ahead of the
+/// question gives the fold what it must cover, since an automatic switch
+/// folds everything before the live request when that is not enough.
 #[test]
 fn a_committed_json_answer_in_the_hot_tail_survives_an_in_turn_handoff() {
-    let run = run_json_answer_then_handoff(JSON_ANSWER_HOT_KEEP);
+    let run = run_json_answer_then_handoff(&JsonAnswerFixture {
+        window: JSON_ANSWER_HOT_WINDOW_TOKENS,
+        keep_recent: JSON_ANSWER_HOT_KEEP,
+        older_turn: Some(json_answer_older_turn()),
+    });
 
     assert!(
         run.refused.is_empty(),
@@ -1592,9 +1644,25 @@ fn a_committed_json_answer_in_the_hot_tail_survives_an_in_turn_handoff() {
         run.answer_turn_events
     );
     assert_eq!(
-        saved_handoff_refs,
-        run.answer_turn_events[..1].to_vec(),
-        "the saved handoff references the question only: the answer sits in the retained hot tail; saved: {:?}",
+        run.older_turn_events.len(),
+        2,
+        "the older turn was stored: {:?}",
+        run.older_turn_events
+    );
+    // The messages stored before the answer, oldest first: the older turn,
+    // then the question.
+    let before_answer: Vec<String> = run
+        .older_turn_events
+        .iter()
+        .chain(&run.answer_turn_events[..1])
+        .cloned()
+        .collect();
+    assert!(
+        !saved_handoff_refs.is_empty() && before_answer.starts_with(&saved_handoff_refs),
+        "the saved handoff references only messages stored before the answer, oldest first: the answer sits in \
+         the retained hot tail; references {saved_handoff_refs:?}, before the answer {before_answer:?}, answer \
+         {:?}; saved: {:?}",
+        run.answer_turn_events[1],
         run.saved
     );
     assert!(
@@ -1613,7 +1681,11 @@ fn a_committed_json_answer_in_the_hot_tail_survives_an_in_turn_handoff() {
 /// through the handoff's references.
 #[test]
 fn a_committed_json_answer_in_the_cold_window_is_referenced_by_the_handoff() {
-    let run = run_json_answer_then_handoff(JSON_ANSWER_COLD_KEEP);
+    let run = run_json_answer_then_handoff(&JsonAnswerFixture {
+        window: compaction_script::SMALL_WINDOW_TOKENS,
+        keep_recent: JSON_ANSWER_COLD_KEEP,
+        older_turn: None,
+    });
 
     assert!(
         run.refused.is_empty(),

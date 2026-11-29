@@ -55,7 +55,9 @@ pub(crate) struct PreflightCompaction {
 /// the view may hold this turn's earlier trims, and a replacement built over
 /// them would drop the turns they left out for good. The caller reports an
 /// applied compaction to its session authority and re-derives the view from
-/// the canonical history before [`preflight_trim_projection`].
+/// the canonical history before [`preflight_trim_projection`]. Both phases run
+/// at the start of a provider round and after a round's tool results, in this
+/// order at both points.
 pub(crate) async fn preflight_durable_compaction(
     view: &[ChatMessage],
     turn_history: &mut TurnHistory,

@@ -64,8 +64,11 @@ pub(crate) struct Round<'a> {
 pub(crate) struct AfterTools<'a> {
     pub(crate) history: &'a mut Vec<ChatMessage>,
     pub(crate) turn_history: &'a mut TurnHistory,
-    /// The config reserved for this turn's tool surface.
-    pub(crate) reserved_config: &'a crate::config::AgentCompactionConfig,
+    /// The configured compaction config; the point budgets with it reduced by
+    /// the round's measured tool surface, as the round preflight does.
+    pub(crate) config: &'a crate::config::AgentCompactionConfig,
+    pub(crate) tool_surface: RequestToolMeasurement,
+    pub(crate) services: Services<'a>,
 }
 
 /// The loop's history before a step that may compact it durably, kept only

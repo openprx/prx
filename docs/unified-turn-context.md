@@ -424,6 +424,22 @@ steps (`src/context/api/round.rs`):
 | `next_round`, at the start of each provider round | `ClearOldResults`, `RoundCompact`, `RoundTrim` |
 | `after_tools`, after a round's tool results are appended | `MidTurnTrim` |
 
+`MidTurnTrim` keeps the documented order, handoff first and lossy trim after
+it. It enters when the view is over the hard limit by the estimate the round
+preflight uses (`plan_context_budget` over the reserved config, under the
+planning `anchor::scoped` sets for the step). It then runs the durable phase
+of the preflight (`preflight_durable_compaction`, adopted through
+`adopt_preflight_compaction` exactly as `RoundCompact` adopts it: reported to
+the session authority, view re-derived), so a long tool turn hands off as soon
+as it crosses the limit instead of trimming earlier turns out of the view.
+Only what is still over afterwards, or a view no durable compaction can
+shorten (no durable scope, nothing foldable, a spent or failed switch), is
+trimmed, by the preflight's projection phase (`preflight_trim_projection`),
+which keeps the replacement and records a `switch` that degraded to the trim
+as a `context.compaction.degraded` row. A failed summary never fails the turn:
+the step falls through to the trim. The trigger recorded on these is
+`after_tools`.
+
 The turn ends through `commit`, which is the turn finalizer
 (`agent::terminal::finalize_turn`): it commits the outcome, prices the turn and
 records the receipt.
@@ -442,7 +458,7 @@ each surface lists the reducers it runs.
 |---|---|---|
 | `Clear` | replace old tool results in the view by a stub; the log is untouched | `StubReplayed` (terminal line mode, replayed results), `ClearOldResults` (every surface that runs the engine) |
 | `Handoff` | move old turns out of the window behind a handoff note or summary | `PreTurnCompact`, `RoundCompact` |
-| `Trim` | drop messages from this request's view; the last resort | `RoundTrim`, `MidTurnTrim` |
+| `Trim` | drop messages from this request's view; the last resort | `RoundTrim`, `MidTurnTrim` (which first runs the durable phase of the preflight) |
 
 Offloading an oversized tool result to a stored document happens once, when the
 result is recorded (`src/agent/tool_result_recording.rs`), and is not a step of
@@ -589,8 +605,8 @@ a high ratio only trims earlier.
 
 Which quantities are scaled. Multiplied by `k`: the local history plus the
 local tool surface, in every comparison a reduction step makes
-(`plan_context_budget`, the token-aware trims, the mid-turn trim test and the
-compaction trigger, all through `planning_history_tokens` or
+(`plan_context_budget`, the token-aware trims, the mid-turn step's test (the
+preflight's `plan_context_budget`) and the compaction trigger, all through `planning_history_tokens` or
 `plan_context_budget` under `anchor::scoped`), and in the window check of the
 whole request. Not multiplied: the reply reserve, the window, the limit, the
 threshold and the caps on them (the window/2 cap on reply plus tools, the
