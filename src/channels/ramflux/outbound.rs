@@ -12,7 +12,7 @@ use super::protocol::{
 use super::rpc::{RpcFailure, RpcHub};
 use crate::channels::rich::{
     AttachmentReply, RichReply, SurfaceReply, TaskProposeReply, TaskStep, TaskUpdateReply, TextReply, ToolEvent,
-    TurnStatus, TypingReply,
+    TurnState, TurnStatus, TypingReply,
 };
 use serde::Serialize;
 
@@ -25,6 +25,9 @@ use serde::Serialize;
 pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> {
     match reply {
         RichReply::Text(text) => {
+            if text.is_final {
+                inner.note_final_output(&text.conversation_id, &text.turn_id, false);
+            }
             let mut text = text.clone();
             if text.reply_target.is_none() {
                 text.reply_target = inner.reply_target_for(&text.conversation_id);
@@ -32,7 +35,14 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
             send_text(&inner.rpc, &text).await
         }
         RichReply::Typing(typing) => send_typing(&inner.rpc, typing).await,
-        RichReply::Status(status) => send_status(&inner.rpc, status).await,
+        RichReply::Status(status) => {
+            let terminal = matches!(status.state, TurnState::Done | TurnState::Failed);
+            if terminal && !inner.note_final_output(&status.conversation_id, &status.turn_id, true) {
+                // The turn was reported `bridge_lost`; that is its terminal status.
+                return Ok(());
+            }
+            send_status(&inner.rpc, status).await
+        }
         RichReply::Surface(surface) => send_surface(inner, surface).await,
         RichReply::TaskUpdate(update) => send_task_update(&inner.rpc, update).await,
         RichReply::TaskPropose(propose) => send_task_propose(&inner.rpc, propose).await,

@@ -49,6 +49,10 @@ struct TurnSlot {
     conversation_id: String,
     turn_id: String,
     token: CancellationToken,
+    /// The turn's final `reply.text` or its terminal `turn.status` was handed
+    /// to the RPC hub. A disconnect then neither cancels the turn nor reports
+    /// it `bridge_lost`: it finishes, and replay delivers what it produced.
+    final_output: bool,
 }
 
 struct LostTurn {
@@ -155,6 +159,9 @@ pub(crate) struct Inner {
     eraser: Mutex<Option<tokio::task::JoinHandle<()>>>,
     eraser_started: AtomicBool,
     lost_status: Mutex<Vec<LostTurn>>,
+    /// Turns reported (or to be reported) `bridge_lost`. Their own terminal
+    /// status is not sent, so a turn never gets two terminal statuses.
+    lost_turns: Mutex<std::collections::HashSet<String>>,
     crypto: Arc<crypto::AccountCrypto>,
     store: storage::ChannelStore,
     queue: turn_queue::TurnQueue,
@@ -270,7 +277,26 @@ impl Inner {
             conversation_id: conversation_id.to_string(),
             turn_id: turn_id.to_string(),
             token,
+            final_output: false,
         });
+    }
+
+    /// Note that a final reply (or, with `terminal`, a terminal status) of
+    /// `turn_id` is being handed to the RPC hub. Returns false for a terminal
+    /// status of a turn already reported `bridge_lost`: that status is not
+    /// sent. The turn slots' lock orders this against [`Self::on_bridge_lost`].
+    fn note_final_output(&self, conversation_id: &str, turn_id: &str, terminal: bool) -> bool {
+        let mut turns = self.turns.lock();
+        if terminal && self.lost_turns.lock().remove(turn_id) {
+            return false;
+        }
+        if let Some(slot) = turns
+            .get_mut(conversation_id)
+            .and_then(|slots| slots.iter_mut().find(|slot| slot.turn_id == turn_id))
+        {
+            slot.final_output = true;
+        }
+        true
     }
 
     fn unbind_turn(&self, conversation_id: &str, turn_id: &str) {
@@ -457,15 +483,29 @@ impl Inner {
         slots
     }
 
+    /// A turn that already handed over its final output keeps running and
+    /// stays bound, so it ends and releases its slot as usual. Every other
+    /// turn is cancelled and reported `bridge_lost` after the next hello.
     fn on_bridge_lost(&self) {
-        let slots = self.drain_turns();
-        let mut lost = self.lost_status.lock();
-        for slot in slots {
-            slot.token.cancel();
-            lost.push(LostTurn {
-                conversation_id: slot.conversation_id,
-                turn_id: slot.turn_id,
-            });
+        {
+            let mut turns = self.turns.lock();
+            let mut lost_turns = self.lost_turns.lock();
+            let mut lost = self.lost_status.lock();
+            for slots in turns.values_mut() {
+                slots.retain(|slot| {
+                    if slot.final_output {
+                        return true;
+                    }
+                    slot.token.cancel();
+                    lost_turns.insert(slot.turn_id.clone());
+                    lost.push(LostTurn {
+                        conversation_id: slot.conversation_id.clone(),
+                        turn_id: slot.turn_id.clone(),
+                    });
+                    false
+                });
+            }
+            turns.retain(|_, slots| !slots.is_empty());
         }
         self.hello_done.store(false, Ordering::Release);
         self.auth.clear_hello();
@@ -599,7 +639,9 @@ impl Inner {
             .clone()
     }
 
-    async fn project_task_event(&self, event: &super::rich::TaskEventInbound) {
+    /// Project host task intent. The update is sent from its own task, so an
+    /// unanswered ack never holds up inbound forwarding.
+    fn project_task_event(&self, event: &super::rich::TaskEventInbound) {
         let (state, cancel) = match event.kind.as_str() {
             "start" | "accept" => ("running", false),
             "decline" => ("rejected", true),
@@ -634,9 +676,12 @@ impl Inner {
             result_ref: None,
             result_summary: None,
         };
-        if let Err(error) = outbound::send_task_update(&self.rpc, &update).await {
-            tracing::warn!(%error, "ramflux task intent was not projected");
-        }
+        let rpc = Arc::clone(&self.rpc);
+        tokio::spawn(async move {
+            if let Err(error) = outbound::send_task_update(&rpc, &update).await {
+                tracing::warn!(%error, "ramflux task intent was not projected");
+            }
+        });
         // Host intent does not manufacture parent turn lifecycle transitions.
     }
 
@@ -653,6 +698,7 @@ impl Inner {
                 }),
                 approval_id: None,
             };
+            // A direct send: this is the turn's one terminal status.
             if let Err(error) = outbound::send_status(&self.rpc, &status).await {
                 tracing::warn!(error = %error, "ramflux could not report bridge_lost");
             }
@@ -753,6 +799,7 @@ impl RamfluxChannel {
                 eraser: Mutex::new(None),
                 eraser_started: AtomicBool::new(false),
                 lost_status: Mutex::new(Vec::new()),
+                lost_turns: Mutex::new(std::collections::HashSet::new()),
                 crypto,
                 store,
                 queue,
@@ -995,7 +1042,7 @@ impl Channel for RamfluxChannel {
                         (admitted.to_channel_message(), admitted.reservation.clone())
                     }
                     RichInbound::TaskEvent(event) => {
-                        self.inner.project_task_event(&event).await;
+                        self.inner.project_task_event(&event);
                         continue;
                     }
                     RichInbound::Control(_) | RichInbound::MessageDeleted(_) => continue,

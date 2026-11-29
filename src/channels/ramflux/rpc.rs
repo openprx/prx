@@ -1,7 +1,9 @@
 //! Bidirectional JSON-RPC correlation.
 //!
 //! Outgoing request ids are `prx-N` so they do not collide with agent-host ids.
-//! `reply.*` frames stay in the replay buffer until the host acks them.
+//! Replayable frames (every `reply.*` except `reply.typing`, and a terminal
+//! `turn.status`) stay in the replay buffer until the host acks them, also
+//! when they were produced while no host was connected.
 //! Inbound `idempotency_key` values are remembered for ten minutes.
 //!
 //! An outgoing request has no deadline. Its wait ends on the answer, on a
@@ -36,7 +38,8 @@ pub enum RpcFailure {
 }
 
 struct Pending {
-    method: String,
+    /// Kept across a disconnect and sent again after the next hello.
+    replayable: bool,
     turn_id: String,
     body: Vec<u8>,
     waiter: Option<oneshot::Sender<Result<Value, RpcFailure>>>,
@@ -140,7 +143,7 @@ impl RpcHub {
         let mut pending = self.pending.lock();
         let mut replay = self.replay.lock();
         pending.retain(|id, entry| {
-            if is_reply_method(&entry.method) {
+            if entry.replayable {
                 if let Some(waiter) = entry.waiter.take() {
                     let _ = waiter.send(Err(RpcFailure::ConnectionLost));
                 }
@@ -170,13 +173,12 @@ impl RpcHub {
         struct Detach<'a> {
             hub: &'a RpcHub,
             key: String,
-            method: &'a str,
         }
         impl Drop for Detach<'_> {
             fn drop(&mut self) {
                 // A completed request is already gone; this only drops the
                 // waiter of an abandoned one.
-                self.hub.detach_waiter(&self.key, self.method);
+                self.hub.detach_waiter(&self.key);
             }
         }
         let cancelled = params
@@ -184,7 +186,7 @@ impl RpcHub {
             .and_then(Value::as_str)
             .and_then(|turn| self.turn_tokens.lock().get(turn).cloned());
         let (key, rx) = self.send_request(method, params).await?;
-        let _detach = Detach { hub: self, key, method };
+        let _detach = Detach { hub: self, key };
         let Some(cancelled) = cancelled else {
             return rx.await.unwrap_or(Err(RpcFailure::ConnectionLost));
         };
@@ -208,6 +210,7 @@ impl RpcHub {
         let mut params = reply_params_with_key(method, params, &idempotency);
         self.turn_ids.translate(&mut params);
         let key = rpc_id;
+        let replayable = replays(method, &params);
         let body = encode_bridge_call(&id, method, &params)?;
         let (tx, rx) = oneshot::channel();
         {
@@ -219,18 +222,19 @@ impl RpcHub {
             pending.insert(
                 key.clone(),
                 Pending {
-                    method: method.to_string(),
+                    replayable,
                     turn_id: turn_id.to_owned(),
                     body: body.clone(),
                     waiter: Some(tx),
                 },
             );
-            if is_reply_method(method) {
+            if replayable {
                 push_replay(&mut self.replay.lock(), key.clone());
             }
         }
+        // Without a writer a replayable frame stays queued for the next hello.
         if let Err(error) = self.emit(body).await {
-            self.fail_emit(&key, method);
+            self.fail_emit(&key);
             return Err(error);
         }
         #[cfg(test)]
@@ -384,16 +388,16 @@ impl RpcHub {
         Ok(())
     }
 
-    fn fail_emit(&self, key: &str, method: &str) {
-        if is_reply_method(method) {
-            if let Some(entry) = self.pending.lock().get_mut(key) {
-                if let Some(waiter) = entry.waiter.take() {
-                    let _ = waiter.send(Err(RpcFailure::ConnectionLost));
-                }
+    fn fail_emit(&self, key: &str) {
+        let mut pending = self.pending.lock();
+        if let Some(entry) = pending.get_mut(key).filter(|entry| entry.replayable) {
+            if let Some(waiter) = entry.waiter.take() {
+                let _ = waiter.send(Err(RpcFailure::ConnectionLost));
             }
             return;
         }
-        let removed = self.pending.lock().remove(key);
+        let removed = pending.remove(key);
+        drop(pending);
         if let Some(entry) = removed {
             if let Some(waiter) = entry.waiter {
                 let _ = waiter.send(Err(RpcFailure::ConnectionLost));
@@ -401,12 +405,10 @@ impl RpcHub {
         }
     }
 
-    fn detach_waiter(&self, key: &str, method: &str) {
+    fn detach_waiter(&self, key: &str) {
         let mut pending = self.pending.lock();
-        if is_reply_method(method) {
-            if let Some(entry) = pending.get_mut(key) {
-                entry.waiter = None;
-            }
+        if let Some(entry) = pending.get_mut(key).filter(|entry| entry.replayable) {
+            entry.waiter = None;
             return;
         }
         pending.remove(key);
@@ -426,10 +428,20 @@ fn reply_params_with_key(method: &str, params: &Value, key: &str) -> Value {
     owned
 }
 
+/// Whether a frame survives a disconnect: every `reply.*` except typing, and
+/// a terminal `turn.status` (`done` or `failed`). Other statuses, typing and
+/// `tool.event` describe a moment and are not sent again.
+fn replays(method: &str, params: &Value) -> bool {
+    if method == protocol::METHOD_TURN_STATUS {
+        return matches!(params.get("state").and_then(Value::as_str), Some("done" | "failed"));
+    }
+    is_reply_method(method) && method != protocol::METHOD_REPLY_TYPING
+}
+
 fn push_replay(replay: &mut VecDeque<String>, id: String) {
     if replay.iter().any(|queued| queued == &id) {
         return;
     }
-    // Every unacknowledged reply stays, in order, until its ack or a fence.
+    // Every unacknowledged replayable frame stays, in order, until its ack or a fence.
     replay.push_back(id);
 }
