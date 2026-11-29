@@ -107,7 +107,7 @@ and the module-gate family are absorbed on load; they are not live switches.
 | `[router]` | `alpha = 0.0`; `beta = 0.5`; `gamma = 0.3`; `delta = 0.1`; `epsilon = 0.1`; `knn_min_records = 10`; `knn_k = 7`; `models = []`. A model: `model_id`/`provider` required; `cost_per_million_tokens = 0`; `max_context = 1000000`; `reserved_output_tokens` unset; `latency_ms = 2000`; `categories = []`; `elo_rating = 1000`. See [router.md](router.md) |
 | `[smart_group]` | `classifier_provider = ""`; `classifier_model = ""`; `classifier_timeout_secs = 5`; `classifier_temperature = 0.0`; `classifier_max_context_messages = 3` |
 | `[heartbeat]` | `interval_minutes = 30`; `active_hours = [8, 23]`; `prompt = "Check HEARTBEAT.md and follow instructions."` |
-| `[xin]` | `interval_minutes = 5`; `stale_timeout_minutes = 60`; `adopt_legacy_tasks = false` |
+| `[xin]` | `interval_minutes = 5`; `stale_timeout_minutes = 60`; `step_retry_backoff_secs = 10` (first wait before a failed goal step is retried, doubling per failure; `0` retries at once); `step_retry_backoff_max_secs = 900` (longest wait). `adopt_legacy_tasks` is removed |
 | `[cron]` | `max_run_history = 50` |
 | `[channels_config]` | `cli = true`. Optional tables below. `[channels_config.matrix]` is removed. Channel credentials have no safe default |
 | `[channels_config.telegram]` | `bot_token` and `allowed_users` required; `stream_mode = "off"` (`"partial"` to edit a draft); `draft_update_interval_ms = 1000`; `interrupt_on_new_message = false`; `mention_only = false`; `group_reply_mode` unset (derived from `mention_only`: `true` → `"mention-only"`, `false` → `"off"`; set `"smart"` for model-decided group replies) |

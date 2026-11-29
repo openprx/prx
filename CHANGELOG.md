@@ -97,6 +97,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a premium continuation. Authenticated historical v1 replies remain readable.
 - SkillForge (unused auto-integration pipeline); skill discovery moved to skills::discovery.
   Failed integrations already cleaned staging; successful integrations had no rollback.
+- BREAKING (operators): the Xin store has a new schema (version 2) with no
+  migration. Opening a `{workspace}/xin/tasks.db` written by an earlier build
+  fails with `xin_store_schema_outdated: remove {path} and restart (no
+  migration exists)`. Legacy-task adoption and the `xin.adopt_legacy_tasks`
+  key are removed (a configured key loads with a warning); the stored
+  `max_failures`, `target_completion_at`, step `sequence` and the `agent` task
+  kind are gone, and the `xin` tool parameters `sequence` and
+  `target_completion_at` and the `prx xin` flags `--sequence` and
+  `--target-completion-at` with them.
 
 ### Fixed
 
@@ -141,6 +150,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Recovery failures retain the run and store filenames in the chat reply and
   the full redacted error chain in `chat.log`. Unauthenticated quarantine
   markers warn once per marker per run with recovery guidance.
+- A recurring Xin task paused while it ran is rescheduled as `pending` when
+  the run commits, so it runs again once resumed instead of staying
+  `completed` or `failed` until a manual run.
 
 ### Added
 
@@ -160,6 +172,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add a local `ramflux` channel: a same-user `0600` Unix socket bridge with
   typed rich turns, supervised or host-declared full autonomy, and at-rest
   encryption for that channel's memory. prx does not hold ramflux keys.
+- Xin goal steps form a dependency graph: a step names its dependencies by
+  key (`depends_on`); without one it depends on the step created just before
+  it. Every step whose dependencies are completed or skipped is ready at
+  once. A failing step is retried without a ceiling after a growing wait
+  (`[xin] step_retry_backoff_secs = 10`, doubling, at most
+  `step_retry_backoff_max_secs = 900`); an optional per-step `max_attempts`
+  makes the failure terminal and the goal `failed` once nothing else can run.
+  Each attempt is recorded in `xin_step_runs`. The store validates keys,
+  unknown and self dependencies and cycles in the insert transaction.
 
 ### Security
 

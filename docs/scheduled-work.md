@@ -212,21 +212,13 @@ sequence in the goal is `completed`.
 
 Legacy Xin tasks use the same owner/epoch/expiry fencing on `xin_tasks`.
 
-## Ordering and adoption
+## Ordering
 
 `next_runnable_step` returns the lowest-sequence `pending` or `stale` step
 whose earlier sequences are all `completed`. A prior pending, claimed,
 running, stale, or failed step blocks later steps. The claim write uses the
 same prerequisite, so a stale read cannot take a later step after an earlier
 step changes.
-
-Legacy-task adoption is opt-in (`xin.adopt_legacy_tasks`, default `false`) and
-one immediate transaction. It accepts only an enabled, stale, non-recurring
-task, creates a goal whose first step is the migrated work and whose second
-step is a verification marker, records a unique `xin_task_adoptions` link,
-disables the source task, and appends the matching events. A repeated adoption
-returns the linked goal. Recurring tasks are not adopted; heartbeat bullets
-stay recurring Xin tasks.
 
 Adopted steps copy the source task's owner, topic, parent, source-message,
 kind, and priority into the shared runtime envelope.
@@ -314,7 +306,8 @@ prompt = "Check HEARTBEAT.md and follow instructions."
 [xin]
 interval_minutes = 5
 stale_timeout_minutes = 60
-adopt_legacy_tasks = false
+step_retry_backoff_secs = 10
+step_retry_backoff_max_secs = 900
 
 [cron]
 max_run_history = 50
