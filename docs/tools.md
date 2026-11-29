@@ -2258,7 +2258,8 @@ A completed child's notice to a Console, rf or webhook parent ends with a
 ```
 
 Each document the run stored is listed as a `- document <id>` line after it (at
-most 20, then `+N more`), read from the run's tool results.
+most 20, then `+N more`), read from the run's tool results, those stored under
+the run's model segments included.
 
 ## Messages between sessions
 

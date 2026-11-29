@@ -165,10 +165,11 @@ impl<'a> Transcript<'a> {
     }
 
     /// The document ids that the tool results of `run_id` in this session's
-    /// log point at, in call order. Read from the tool rows only; a failed read
-    /// gives none.
+    /// log point at, in call order, those of a child task run's model segments
+    /// included (the message rows map each segment to its task run). A failed
+    /// read gives none.
     pub(crate) async fn run_document_ids(&self, run_id: &str) -> Vec<String> {
-        self.tool_log().await.document_ids_of_run(run_id)
+        self.replay_log().await.document_ids_of_run(run_id)
     }
 
     /// The stored `turns` as model-facing history: each user message with its

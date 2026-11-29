@@ -382,22 +382,26 @@ impl ReplayLog {
     }
 
     /// The document ids the tool results of `run_id` point at (a result that
-    /// was stored as a document), in call order and without repeats.
+    /// was stored as a document), in call order and without repeats. For a
+    /// child task run the results of its model segments count as its own, in
+    /// input order, before those stored under the task run itself; that needs a
+    /// log read with its message rows ([`Self::load`]).
     pub(crate) fn document_ids_of_run(&self, run_id: &str) -> Vec<String> {
         let mut ids: Vec<String> = Vec::new();
-        let Some(rounds) = self.rounds.get(run_id) else {
-            return ids;
-        };
-        for round in rounds.values() {
-            for call in round.calls.values() {
-                let document = round
-                    .results
-                    .get(&call.call_id)
-                    .and_then(|result| result.document_id.as_ref());
-                if let Some(id) = document
-                    && !ids.contains(id)
-                {
-                    ids.push(id.clone());
+        let segments = self.task_segments.get(run_id).map_or(&[][..], Vec::as_slice);
+        let runs = segments.iter().map(String::as_str).chain(std::iter::once(run_id));
+        for rounds in runs.filter_map(|run| self.rounds.get(run)) {
+            for round in rounds.values() {
+                for call in round.calls.values() {
+                    let document = round
+                        .results
+                        .get(&call.call_id)
+                        .and_then(|result| result.document_id.as_ref());
+                    if let Some(id) = document
+                        && !ids.contains(id)
+                    {
+                        ids.push(id.clone());
+                    }
                 }
             }
         }
