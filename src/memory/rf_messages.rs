@@ -98,6 +98,26 @@ pub struct RfAttempt {
     pub reply_deleted: bool,
 }
 
+/// One rf run as `GET /api/sessions/{s}/runs/{r}` reports it
+/// (`run_readback_v1`), read from durable rows only, in one statement.
+#[derive(Debug, Clone)]
+pub struct RfRunReadback {
+    /// `main` or the agent name: the wire label.
+    pub agent_key: String,
+    pub client_message_id: String,
+    pub attempt: i64,
+    /// The run's durable terminal, as [`run_terminal`] reads it.
+    pub terminal: Option<RfRunTerminal>,
+    /// No terminal yet and an rf approval of the run has no decision.
+    pub awaiting_approval: bool,
+    /// The message or the reply of the run was deleted, or the run's reply
+    /// row is a tombstone.
+    pub deleted: bool,
+    /// The run's own final reply text: `None` when the run stored none or
+    /// when it is deleted.
+    pub reply: Option<String>,
+}
+
 /// Delete one rf message (AC-1b2b, `message_delete_v1`): every attempt of
 /// `client_message_id` in the session, for one agent or for every agent.
 #[derive(Debug, Clone)]

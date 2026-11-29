@@ -1005,6 +1005,26 @@ impl Memory for SqliteMemory {
         .await?
     }
 
+    async fn rf_run_readback(
+        &self,
+        workspace_id: &str,
+        owner_id: &str,
+        session_key: &str,
+        run_id: &str,
+    ) -> anyhow::Result<Option<crate::memory::rf_messages::RfRunReadback>> {
+        let pool = self.pool.clone();
+        let key = [workspace_id, owner_id, session_key, run_id].map(str::to_owned);
+        crate::runtime::blocking::spawn_blocking(
+            move || -> anyhow::Result<Option<crate::memory::rf_messages::RfRunReadback>> {
+                let reader = pool.read()?;
+                let conn = reader.connection()?;
+                let [workspace_id, owner_id, session_key, run_id] = &key;
+                super::rf_messages::readback(conn, workspace_id, owner_id, session_key, run_id)
+            },
+        )
+        .await?
+    }
+
     async fn interrupt_rf_run(
         &self,
         workspace_id: &str,

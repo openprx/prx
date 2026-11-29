@@ -7,7 +7,9 @@
 //! the idempotency record. Growth is one small row per rf message attempt.
 
 use crate::memory::MessageEvent;
-use crate::memory::rf_messages::{RfAdmission, RfAdmissionRefused, RfAttempt, RfAttemptLookup, RfRun, run_terminal};
+use crate::memory::rf_messages::{
+    RfAdmission, RfAdmissionRefused, RfAttempt, RfAttemptLookup, RfRun, RfRunReadback, run_terminal,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 const INTERRUPTED: i64 = 1;
@@ -283,6 +285,108 @@ pub(super) fn read(
             interrupted == RESTART_INTERRUPTED && final_payload.is_none() && admission_failure.is_none();
     }
     Ok(Some(attempt))
+}
+
+/// The run readback (`run_readback_v1`) of one attempt's run, in one
+/// statement on durable rows only. The attempt row is found by its owner,
+/// session and run (unique index `idx_rf_message_attempts_run`), so a run of
+/// another session or another owner is `None` like an unknown one. The
+/// reply is the history row the run's `turn:{run}:final` names
+/// (`assistant_event_id`) in the attempt's session; it is served only while
+/// neither delete mark is set and that row is not a tombstone, the same
+/// `conversation_turns.deleted_at` filter the history listing applies. An
+/// rf approval of the run waits while it has fewer `rf-decision:` rows than
+/// `approval.call.pending` rows carrying an rf record; the unary `+` keeps
+/// both counts on the run index (`idx_message_events_retention_run`) instead
+/// of an owner or type index that spans every run.
+pub(super) fn readback(
+    conn: &Connection,
+    workspace_id: &str,
+    owner_id: &str,
+    session_key: &str,
+    run_id: &str,
+) -> anyhow::Result<Option<RfRunReadback>> {
+    type Row = (
+        String,
+        String,
+        i64,
+        i64,
+        bool,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+        i64,
+        i64,
+    );
+    let row: Option<Row> = conn
+        .query_row(
+            "SELECT a.agent_key, a.client_message_id, a.attempt, a.interrupted,
+                    a.deleted_at IS NOT NULL OR a.reply_deleted_at IS NOT NULL,
+                    f.raw_payload_json,
+                    (SELECT x.raw_payload_json FROM message_events x WHERE x.workspace_id = a.workspace_id
+                        AND x.owner_id = a.owner_id AND x.idempotency_key = 'turn:' || a.run_id || ':admission-failed'),
+                    c.content, c.deleted_at IS NOT NULL,
+                    (SELECT COUNT(*) FROM message_events p WHERE p.workspace_id = a.workspace_id
+                        AND p.run_id = a.run_id AND +p.owner_id = a.owner_id AND +p.event_type = 'approval.call.pending'
+                        AND (CASE WHEN json_valid(p.raw_payload_json)
+                            THEN json_extract(p.raw_payload_json, '$.record.rf') END) IS NOT NULL),
+                    (SELECT COUNT(*) FROM message_events d WHERE d.workspace_id = a.workspace_id
+                        AND d.run_id = a.run_id AND +d.owner_id = a.owner_id AND +d.event_type = 'tool.approval.resolved'
+                        AND d.idempotency_key LIKE 'rf-decision:%')
+             FROM rf_message_attempts a
+             LEFT JOIN message_events f ON f.workspace_id = a.workspace_id AND f.owner_id = a.owner_id
+                 AND f.idempotency_key = 'turn:' || a.run_id || ':final'
+             LEFT JOIN conversation_turns c ON c.message_event_id = (CASE WHEN json_valid(f.raw_payload_json)
+                     THEN json_extract(f.raw_payload_json, '$.assistant_event_id') END)
+                 AND c.session_key = a.session_key AND c.role = 'assistant'
+             WHERE a.workspace_id = ?1 AND a.owner_id = ?2 AND a.session_key = ?3 AND a.run_id = ?4
+             LIMIT 1",
+            params![workspace_id, owner_id, session_key, run_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
+                    row.get(10)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((
+        agent_key,
+        client_message_id,
+        attempt,
+        interrupted,
+        marked,
+        final_payload,
+        admission_failure,
+        reply,
+        reply_tombstoned,
+        pending,
+        decided,
+    )) = row
+    else {
+        return Ok(None);
+    };
+    let terminal = run_terminal(final_payload.as_deref(), admission_failure.as_deref(), interrupted != 0)?;
+    let deleted = marked || reply_tombstoned;
+    Ok(Some(RfRunReadback {
+        agent_key,
+        client_message_id,
+        attempt,
+        terminal,
+        awaiting_approval: terminal.is_none() && pending > decided,
+        deleted,
+        reply: reply.filter(|_| !deleted),
+    }))
 }
 
 /// [`interrupt`] in its own IMMEDIATE transaction.

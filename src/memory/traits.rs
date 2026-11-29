@@ -977,6 +977,21 @@ pub trait Memory: Send + Sync {
         Err(crate::memory::fabric::fail_fast(self.name(), "rf_message_attempt"))
     }
 
+    /// The durable readback of one rf run of an owner's session
+    /// (`run_readback_v1`): its attempt, terminal, pending approval, delete
+    /// marks and reply text in one statement. `None` when no attempt of this
+    /// owner's session holds the run.
+    async fn rf_run_readback(
+        &self,
+        workspace_id: &str,
+        owner_id: &str,
+        session_key: &str,
+        run_id: &str,
+    ) -> anyhow::Result<Option<super::rf_messages::RfRunReadback>> {
+        let _ = (workspace_id, owner_id, session_key, run_id);
+        Err(crate::memory::fabric::fail_fast(self.name(), "rf_run_readback"))
+    }
+
     /// Give an rf run its terminal `interrupted` in one transaction, only
     /// while it has no terminal row; `false` when it has one.
     /// Startup uses `restartable` to preserve the key's restart rule; a
