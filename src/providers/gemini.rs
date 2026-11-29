@@ -1100,16 +1100,20 @@ impl Provider for GeminiProvider {
             }
 
             let mut tool_call_order: usize = 0;
-            let mut byte_stream = response.bytes_stream();
+            let mut byte_stream = super::liveness::watch(response, STREAM_DECODER_LABEL, super::liveness::Framing::Sse);
             let mut buf = String::new();
             // Byte-level decoder; `buf` above stays the SSE record accumulator.
             let mut decoder = SseTextDecoder::new(STREAM_DECODER_LABEL);
 
-            'outer: while let Some(bytes_res) = byte_stream.next().await {
+            // Stop reading as soon as nobody consumes the stream.
+            'outer: while let Some(bytes_res) = tokio::select! {
+                () = tx.closed() => return,
+                next = byte_stream.next() => next,
+            } {
                 let bytes = match bytes_res {
                     Ok(b) => b,
                     Err(e) => {
-                        let _ = tx.send(Err(StreamError::from(e))).await;
+                        let _ = tx.send(Err(e)).await;
                         return;
                     }
                 };

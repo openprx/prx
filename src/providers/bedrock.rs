@@ -1405,15 +1405,19 @@ impl Provider for BedrockProvider {
                 return;
             }
 
-            let mut bytes_stream = response.bytes_stream();
+            let mut bytes_stream = super::liveness::watch(response, "Bedrock", super::liveness::Framing::Opaque);
             let mut buffer = Vec::<u8>::new();
             let mut state = BedrockStreamState::default();
 
-            while let Some(item) = bytes_stream.next().await {
+            // Stop reading as soon as nobody consumes the stream.
+            while let Some(item) = tokio::select! {
+                () = tx.closed() => return,
+                next = bytes_stream.next() => next,
+            } {
                 let bytes = match item {
                     Ok(bytes) => bytes,
                     Err(err) => {
-                        let _ = tx.send(Err(StreamError::from(err))).await;
+                        let _ = tx.send(Err(err)).await;
                         return;
                     }
                 };

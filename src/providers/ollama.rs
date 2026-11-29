@@ -1041,12 +1041,17 @@ impl Provider for OllamaProvider {
             let mut buffer = String::new();
             // Byte-level decoder; `buffer` above stays the NDJSON line accumulator.
             let mut decoder = SseTextDecoder::new(STREAM_DECODER_LABEL);
-            let mut bytes_stream = response.bytes_stream();
-            while let Some(item) = bytes_stream.next().await {
+            let mut bytes_stream =
+                super::liveness::watch(response, STREAM_DECODER_LABEL, super::liveness::Framing::Opaque);
+            // Stop reading as soon as nobody consumes the stream.
+            while let Some(item) = tokio::select! {
+                () = tx.closed() => return,
+                next = bytes_stream.next() => next,
+            } {
                 let bytes = match item {
                     Ok(bytes) => bytes,
                     Err(err) => {
-                        let _ = tx.send(Err(StreamError::from(err))).await;
+                        let _ = tx.send(Err(err)).await;
                         return;
                     }
                 };

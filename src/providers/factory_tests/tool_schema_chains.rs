@@ -517,6 +517,7 @@ fn resolved_provider_refuses_an_invalid_fallback() {
         channel_max_backoff_secs: 60,
         scheduler_poll_secs: 15,
         scheduler_retries: 2,
+        ..crate::config::ReliabilityConfig::default()
     };
 
     let config = factory_config(
@@ -568,6 +569,7 @@ fn summarize_provider_availability_marks_degraded_when_only_primary_has_credenti
         channel_max_backoff_secs: 60,
         scheduler_poll_secs: 15,
         scheduler_retries: 2,
+        ..crate::config::ReliabilityConfig::default()
     };
 
     let summary = summarize_provider_availability(
@@ -634,6 +636,7 @@ fn summarize_provider_availability_marks_openai_codex_available_with_auth_profil
             channel_max_backoff_secs: 60,
             scheduler_poll_secs: 15,
             scheduler_retries: 2,
+            ..crate::config::ReliabilityConfig::default()
         },
         &ProviderRuntimeOptions::default(),
     );
@@ -673,6 +676,7 @@ fn summarize_provider_availability_marks_openai_codex_unavailable_without_auth_p
             channel_max_backoff_secs: 60,
             scheduler_poll_secs: 15,
             scheduler_retries: 2,
+            ..crate::config::ReliabilityConfig::default()
         },
         &ProviderRuntimeOptions::default(),
     );
@@ -849,6 +853,7 @@ fn resilient_fallback_resolves_own_credential() {
         channel_max_backoff_secs: 60,
         scheduler_poll_secs: 15,
         scheduler_retries: 2,
+        ..crate::config::ReliabilityConfig::default()
     };
 
     // Primary uses a ZAI key; fallbacks (lmstudio, ollama) should NOT
@@ -874,6 +879,7 @@ fn resilient_fallback_supports_custom_url() {
         channel_max_backoff_secs: 60,
         scheduler_poll_secs: 15,
         scheduler_retries: 2,
+        ..crate::config::ReliabilityConfig::default()
     };
 
     let config = factory_config("openai", "gpt-4o", Some("openai-test-key"), None, reliability);
@@ -902,6 +908,7 @@ fn resolved_provider_refuses_a_mixed_chain_with_an_invalid_member() {
         channel_max_backoff_secs: 60,
         scheduler_poll_secs: 15,
         scheduler_retries: 2,
+        ..crate::config::ReliabilityConfig::default()
     };
 
     let config = factory_config("zai", "glm-4.7", Some("zai-test-key"), None, reliability);

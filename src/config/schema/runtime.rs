@@ -265,6 +265,39 @@ pub struct ReliabilityConfig {
     /// remain controlled by `provider_retries`.
     #[serde(default = "default_scheduler_retries")]
     pub scheduler_retries: u32,
+    /// Silence in seconds after which a provider response that has already
+    /// sent at least two keep-alives is ended and retried as a timeout. The
+    /// limit grows to four times the longest pause seen in that response.
+    /// A response without keep-alives is never ended. `0` turns it off;
+    /// otherwise at least 30.
+    #[serde(default = "default_provider_stall_secs")]
+    pub provider_stall_secs: u64,
+    /// Read timeout in seconds for provider clients: the wait for headers and
+    /// for each body read. Unset or `0` (the default) sets none.
+    #[serde(default)]
+    pub provider_read_timeout_secs: Option<u64>,
+    /// Silence in seconds after which the operator is told PRX is still
+    /// waiting for a provider, repeated at doubling intervals. It ends
+    /// nothing. `0` turns it off.
+    #[serde(default = "default_provider_silence_notice_secs")]
+    pub provider_silence_notice_secs: u64,
+}
+
+/// Default of `reliability.provider_stall_secs`.
+pub const DEFAULT_PROVIDER_STALL_SECS: u64 = 120;
+
+/// Smallest `reliability.provider_stall_secs` other than `0`.
+pub const MIN_PROVIDER_STALL_SECS: u64 = 30;
+
+/// Default of `reliability.provider_silence_notice_secs`.
+pub const DEFAULT_PROVIDER_SILENCE_NOTICE_SECS: u64 = 60;
+
+pub(super) const fn default_provider_stall_secs() -> u64 {
+    DEFAULT_PROVIDER_STALL_SECS
+}
+
+pub(super) const fn default_provider_silence_notice_secs() -> u64 {
+    DEFAULT_PROVIDER_SILENCE_NOTICE_SECS
 }
 
 pub(super) const fn default_provider_retries() -> u32 {
@@ -309,7 +342,22 @@ impl Default for ReliabilityConfig {
             channel_max_backoff_secs: default_channel_backoff_max_secs(),
             scheduler_poll_secs: default_scheduler_poll_secs(),
             scheduler_retries: default_scheduler_retries(),
+            provider_stall_secs: default_provider_stall_secs(),
+            provider_read_timeout_secs: None,
+            provider_silence_notice_secs: default_provider_silence_notice_secs(),
         }
+    }
+}
+
+impl ReliabilityConfig {
+    /// Reject a provider stall limit too short to tell a stall from a pause.
+    pub fn validate_liveness(&self) -> anyhow::Result<()> {
+        if self.provider_stall_secs != 0 && self.provider_stall_secs < MIN_PROVIDER_STALL_SECS {
+            anyhow::bail!(
+                "reliability.provider_stall_secs must be 0 (off) or at least {MIN_PROVIDER_STALL_SECS}; fix the key or delete it to restore the default"
+            );
+        }
+        Ok(())
     }
 }
 

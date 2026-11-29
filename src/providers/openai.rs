@@ -1049,7 +1049,7 @@ impl Provider for OpenAiProvider {
 
             let mut tool_buf: Vec<ToolCallBuffer> = Vec::new();
             let mut usage_seen = false;
-            let mut byte_stream = response.bytes_stream();
+            let mut byte_stream = super::liveness::watch(response, STREAM_DECODER_LABEL, super::liveness::Framing::Sse);
             let mut text_buf = String::new();
             // Byte-level decoder; `text_buf` above stays the SSE line accumulator.
             let mut decoder = SseTextDecoder::new(STREAM_DECODER_LABEL);
@@ -1073,7 +1073,7 @@ impl Provider for OpenAiProvider {
                 let bytes = match bytes_res {
                     Ok(b) => b,
                     Err(e) => {
-                        let _ = tx.send(Err(StreamError::from(e))).await;
+                        let _ = tx.send(Err(e)).await;
                         return;
                     }
                 };

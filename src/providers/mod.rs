@@ -33,6 +33,7 @@ pub mod credentials;
 pub mod gemini;
 pub(crate) mod generation;
 mod identity;
+pub(crate) mod liveness;
 pub mod loopback;
 pub mod model_discovery;
 pub mod model_pin;

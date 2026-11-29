@@ -123,7 +123,9 @@ pub(crate) struct ProcessWorkingRootMismatch;
 /// activated in the parent yet). The worker never runs under a seal its own
 /// configuration does not reproduce.
 #[derive(Debug, thiserror::Error)]
-#[error("config_changed: the configuration on disk differs from the effective configuration this parent turn runs on; restart the parent chat and retry the process child")]
+#[error(
+    "config_changed: the configuration on disk differs from the effective configuration this parent turn runs on; restart the parent chat and retry the process child"
+)]
 pub(crate) struct ProcessConfigurationChanged;
 
 /// Metadata, a working root override and a keyed effective snapshot digest.
@@ -485,6 +487,9 @@ impl ConfigGenerationManager {
         let model_allowlist = crate::observability::labels::ModelAllowlist::global();
         // Preserve standalone startup setup, but take every value from the
         // supplied effective snapshot rather than loading a new revision.
+        crate::providers::liveness::set_policy(crate::providers::liveness::LivenessPolicy::from_reliability(
+            &generation.effective.reliability,
+        ));
         crate::config::set_runtime_proxy_config(generation.effective.proxy.clone());
         crate::context::sources::set_share_host_identity(generation.effective.agent.prompt.share_host_identity);
         if let Some(warning) = crate::config::manage::validate::decision_startup_check(&generation.effective) {
@@ -525,6 +530,9 @@ impl ConfigGenerationManager {
         initial: Config,
         model_allowlist: Arc<crate::observability::labels::ModelAllowlist>,
     ) -> Self {
+        crate::providers::liveness::set_policy(crate::providers::liveness::LivenessPolicy::from_reliability(
+            &initial.reliability,
+        ));
         crate::config::set_runtime_proxy_config(initial.proxy.clone());
         crate::context::sources::set_share_host_identity(initial.agent.prompt.share_host_identity);
         // Startup never fails for the decision plane: a refused backend
@@ -897,6 +905,12 @@ impl ConfigGenerationManager {
                 }),
             });
             crate::context::sources::set_share_host_identity(generation.effective.agent.prompt.share_host_identity);
+            // Every reload publishes the liveness policy, so a changed
+            // `[reliability]` key applies without a proxy change.
+            let previous_liveness = crate::providers::liveness::current_policy();
+            crate::providers::liveness::set_policy(crate::providers::liveness::LivenessPolicy::from_reliability(
+                &generation.effective.reliability,
+            ));
             let previous_runtime_proxy = effective_changed
                 .iter()
                 .any(|field| field == "proxy")
@@ -928,6 +942,7 @@ impl ConfigGenerationManager {
                         for update in prepared.iter_mut().rev() {
                             update.rollback();
                         }
+                        crate::providers::liveness::set_policy(previous_liveness);
                         if let Some(previous_proxy) = previous_runtime_proxy.as_ref() {
                             crate::config::set_runtime_proxy_config(previous_proxy.clone());
                         }
@@ -955,6 +970,7 @@ impl ConfigGenerationManager {
                 for update in prepared.iter_mut().rev() {
                     update.rollback();
                 }
+                crate::providers::liveness::set_policy(previous_liveness);
                 if let Some(previous_proxy) = previous_runtime_proxy.as_ref() {
                     crate::config::set_runtime_proxy_config(previous_proxy.clone());
                 }

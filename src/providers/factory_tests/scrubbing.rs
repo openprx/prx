@@ -182,6 +182,7 @@ fn byo_reliability_without_fallbacks() -> crate::config::ReliabilityConfig {
         channel_max_backoff_secs: 60,
         scheduler_poll_secs: 15,
         scheduler_retries: 2,
+        ..crate::config::ReliabilityConfig::default()
     }
 }
 

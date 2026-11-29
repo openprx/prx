@@ -5,6 +5,7 @@ use super::wire::{
     ApiChatResponse, ResponsesInput, ResponsesResponse, SseEvent, StreamChunkResponse, StreamSseToolCall,
 };
 use super::{MAX_STREAMED_TOOL_CALL_INDEX, STREAM_DECODER_LABEL};
+use crate::providers::liveness;
 use crate::providers::traits::{
     ChatMessage, StreamChunk, StreamError, StreamResult, ToolCallChunk, ToolCallChunkStatus,
 };
@@ -288,7 +289,7 @@ pub(crate) fn sse_bytes_to_chunks(
             }
         }
 
-        let mut bytes_stream = response.bytes_stream();
+        let mut bytes_stream = liveness::watch(response, STREAM_DECODER_LABEL, liveness::Framing::Sse);
 
         loop {
             // Stop reading as soon as nobody consumes the stream (the turn
@@ -436,7 +437,7 @@ pub(crate) fn sse_bytes_to_chunks(
                     }
                 }
                 Err(e) => {
-                    let _ = tx.send(Err(StreamError::from(e))).await;
+                    let _ = tx.send(Err(e)).await;
                     break;
                 }
             }

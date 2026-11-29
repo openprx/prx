@@ -436,7 +436,7 @@ pub(super) fn runtime_proxy_client_cache() -> &'static RwLock<HashMap<String, re
     RUNTIME_PROXY_CLIENT_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-pub(super) fn clear_runtime_proxy_client_cache() {
+pub(crate) fn clear_runtime_proxy_client_cache() {
     runtime_proxy_client_cache().write().clear();
 }
 
@@ -485,6 +485,12 @@ pub fn runtime_proxy_config() -> ProxyConfig {
 }
 
 pub fn apply_runtime_proxy_to_builder(builder: reqwest::ClientBuilder, service_key: &str) -> reqwest::ClientBuilder {
+    // Provider clients take the operator's read timeout, when one is set.
+    let builder = if service_key.starts_with("provider.") {
+        crate::providers::liveness::apply_client_policy(builder)
+    } else {
+        builder
+    };
     runtime_proxy_config().apply_to_reqwest_builder(builder.user_agent(crate::PRX_USER_AGENT), service_key)
 }
 

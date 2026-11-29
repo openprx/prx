@@ -851,7 +851,7 @@ fn golden_constraints_and_effective_config_payloads() {
     let zeta = literal.find(r#""zeta/model":{"#).expect("test: zeta price");
     assert!(alpha < zeta, "the literal holds the nested maps sorted");
     // The seal is recomputed with `ring` over the literal and pinned.
-    const EFFECTIVE_CONFIG_SEAL: &str = "8b5010353846aafb6f60abd807d8792df284b4f893518fb6c09b82d523fce8d7";
+    const EFFECTIVE_CONFIG_SEAL: &str = "df55a3d7a0ffaf712ec81ef9bb516d68a8cd8db658e4b5193bd7ef329337cf3d";
     assert_eq!(
         golden_state_fingerprint(&k_child, &[b"process-effective-config-v1", &expected]),
         EFFECTIVE_CONFIG_SEAL

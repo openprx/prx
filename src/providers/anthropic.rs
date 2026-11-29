@@ -1510,7 +1510,7 @@ impl Provider for AnthropicProvider {
             let mut usage_state = AnthropicUsage::default();
             let mut usage_seen = false;
             let mut stop_reason_seen = false;
-            let mut byte_stream = response.bytes_stream();
+            let mut byte_stream = super::liveness::watch(response, STREAM_DECODER_LABEL, super::liveness::Framing::Sse);
             let mut buf = String::new();
             // Byte-level decoder; `buf` above stays the SSE record accumulator.
             let mut decoder = SseTextDecoder::new(STREAM_DECODER_LABEL);
@@ -1532,7 +1532,7 @@ impl Provider for AnthropicProvider {
                 let bytes = match bytes_res {
                     Ok(b) => b,
                     Err(e) => {
-                        let _ = tx.send(Err(StreamError::from(e))).await;
+                        let _ = tx.send(Err(e)).await;
                         return;
                     }
                 };
