@@ -273,7 +273,11 @@ answers. Erasure also rebuilds the remaining FTS index to discard obsolete segme
 `secure_delete` overwrites freed pages;
 a TRUNCATE checkpoint empties the WAL, so VACUUM is unnecessary.
 
-A row is owned by the message whose turn wrote it last. The conversation's
+A row is owned by the message whose turn wrote it last. A cached attachment
+is the exception: it is owned by the first message whose turn cached it. A
+later message that carries the same object neither rewrites nor takes the
+cached bytes, so deleting that later message leaves them and deleting the
+first message removes them. The conversation's
 chat profile (`chat_kind`, the platform chat title, `purpose`, `notes`, `tags`)
 is rewritten by every turn, so it is owned by the conversation instead: no
 message delete removes it, and a conversation erase (`agent_revoked`) or an

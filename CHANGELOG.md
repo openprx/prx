@@ -163,6 +163,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prints the divider and the network retry lines; other surfaces print what
   they printed before. What is sent to the model, what is stored and the retry
   policy are unchanged.
+- A ramflux attachment cached by one message and carried again by a later
+  message of the same conversation stays owned by the first message: deleting
+  the first message removes the sealed cached bytes, and deleting the later
+  message no longer removes them. In file mode the erase index entry is written
+  before the cached file.
 
 ### Added
 

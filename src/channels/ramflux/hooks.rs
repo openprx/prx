@@ -31,10 +31,7 @@ pub(super) async fn enrich_inbound(
         }
         fetched = fetched.saturating_add(1);
         match channel.fetch_attachment(&attachment.object_id, limits.max_bytes).await {
-            Ok(bytes) => {
-                channel.note_media(conversation_id, message_id, &attachment.object_id);
-                parts.push(render_attachment(&attachment, &bytes));
-            }
+            Ok(bytes) => parts.push(render_attachment(&attachment, &bytes)),
             Err(error) => {
                 tracing::debug!(
                     error = %error,

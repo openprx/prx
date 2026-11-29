@@ -510,6 +510,18 @@ impl Inner {
         let Some(message_id) = self.slot_turns.lock().get(&active.turn_id).cloned() else {
             return;
         };
+        // File mode: record the erase index entry before the file exists, so a
+        // crash leaves an entry without a file, never a file without an entry.
+        erase_index::note(
+            &self.store,
+            &self.crypto,
+            &account_id,
+            conversation_id,
+            &message_id.source,
+            None,
+            Some(object_id),
+            None,
+        );
         if let Err(error) = self.store.put_media(
             &self.crypto,
             &account_id,
@@ -768,22 +780,6 @@ impl RamfluxChannel {
             .lock()
             .remove(&MessageKey::new(conversation_id, message_id))
             .unwrap_or_default()
-    }
-
-    pub(crate) fn note_media(&self, conversation_id: &str, message_id: &str, object_id: &str) {
-        let Some(account_id) = self.inner.account_id.lock().clone() else {
-            return;
-        };
-        erase_index::note(
-            &self.inner.store,
-            &self.inner.crypto,
-            &account_id,
-            &conversation_id,
-            &self.inner.source_message_id(conversation_id, message_id),
-            None,
-            Some(object_id),
-            None,
-        );
     }
 
     #[cfg(test)]

@@ -306,6 +306,19 @@ impl ErasureStore for MemoryPool {
         )?;
         Ok(())
     }
+    fn put_blob_if_absent(&self, origin: &ErasureOrigin, kind: &str, key: &str, bytes: &[u8]) -> anyhow::Result<bool> {
+        let view = self.with_origin(origin.clone());
+        let guard = view.write();
+        let conn: &rusqlite::Connection = &guard;
+        // DO NOTHING runs no UPDATE, so the index trigger never moves the
+        // owner; the INSERT trigger indexes the first owner in this statement.
+        let inserted = conn.execute(
+            "INSERT INTO ramflux_blobs(account,conversation,kind,object_key,bytes) VALUES(?1,?2,?3,?4,?5)
+                      ON CONFLICT(account,conversation,kind,object_key) DO NOTHING",
+            params![origin.account, origin.conversation, kind, key, bytes],
+        )?;
+        Ok(inserted > 0)
+    }
     fn get_blob(&self, account: &str, conversation: &str, kind: &str, key: &str) -> anyhow::Result<Option<Vec<u8>>> {
         Ok(self
             .read()?

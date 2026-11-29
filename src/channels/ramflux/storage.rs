@@ -161,13 +161,20 @@ impl ChannelStore {
     ) -> Result<PathBuf, StorageError> {
         let blob = crypto.seal(account_id, conversation_id, object_id, plaintext)?;
         let path = self.media_path(account_id, conversation_id, object_id);
-        self.put_content(
-            crate::memory::erasure::ErasureOrigin::new(account_id, conversation_id, message_id),
-            "media",
-            object_id,
-            &path,
-            &blob,
-        )?;
+        let backend = self.backend.lock().clone();
+        let Some(backend) = backend else {
+            write_file(&path, &blob)?;
+            return Ok(path);
+        };
+        // The first message that cached the object owns it; a later message
+        // carrying the same object never moves ownership.
+        let origin = crate::memory::erasure::ErasureOrigin::new(account_id, conversation_id, message_id);
+        let inserted = backend
+            .put_blob_if_absent(&origin, "media", &name(object_id), &blob)
+            .map_err(|error| StorageError::Io(error.to_string()))?;
+        if !inserted {
+            tracing::debug!("ramflux attachment already cached; owner unchanged");
+        }
         Ok(path)
     }
 

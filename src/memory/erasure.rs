@@ -52,6 +52,10 @@ pub struct Unsupported(pub &'static str);
 /// unindexed object. Channel callers already perform synchronous local IO.
 pub trait ErasureStore: Send + Sync {
     fn put_blob(&self, origin: &ErasureOrigin, kind: &str, key: &str, bytes: &[u8]) -> anyhow::Result<()>;
+    /// Insert a blob only when no row exists for its key. The first writer
+    /// stays the owner: a later origin never takes the erase index entry.
+    /// Returns whether a row was inserted.
+    fn put_blob_if_absent(&self, origin: &ErasureOrigin, kind: &str, key: &str, bytes: &[u8]) -> anyhow::Result<bool>;
     fn get_blob(&self, account: &str, conversation: &str, kind: &str, key: &str) -> anyhow::Result<Option<Vec<u8>>>;
     fn list_blobs(&self, account: &str, conversation: &str, kind: &str) -> anyhow::Result<Vec<(String, Vec<u8>)>>;
     fn remove_blob(&self, account: &str, conversation: &str, kind: &str, key: &str) -> anyhow::Result<()>;
