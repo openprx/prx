@@ -263,7 +263,36 @@ The model receives every block of an MCP `tools/call` result, rendered as text i
 - Resource links render as `[resource link] <name> <uri>`, with the MIME type when present.
 - Embedded text resources render as `[resource <uri>]` followed by the text; embedded blobs, images and audio render as placeholders giving their type and size, never their base64 data.
 - A result with no content and no structured content renders as `(empty result)`. `isError: true` marks the call as failed and keeps its text.
-- A server reply that asks for client input (MRTR) or returns a task is a tool error; the session (stdio or HTTP) stays up. Output schemas are not validated, and tool annotations are display-only metadata.
+- A server reply that asks for client input (MRTR) becomes an input handle (see [MCP input requests](#mcp-input-requests)). A reply that returns a task is a tool error; the session (stdio or HTTP) stays up. Output schemas are not validated, and tool annotations are display-only metadata.
+
+## MCP input requests
+
+PRX declares elicitation (form and URL modes) in its client capabilities. When a server answers
+`tools/call` or `resources/read` with `input_required` (protocol 2026-07-28), the model receives a
+result that starts with `input required: handle <uuid>; server asks: ...`, followed by one block per
+request key (the form fields and schema, or the URL to give the user) and the exact reply shape.
+The model answers with `mcp_call` `{"action":"respond","handle":"<uuid>","responses":{"<key>":{"action":"accept","content":{...}}}}`;
+`"decline"` or `"cancel"` (no content) refuses a key, and a URL request is answered with
+`{"action":"accept"}` once the user finished there. PRX then retries the original request (same server, tool and
+arguments, or same URI) with the responses and the server's `requestState` exactly as received, and returns
+the server's answer. A retry that is answered with `input_required` again gets a new handle; there is no
+round limit. No PRX prompt or confirmation is added.
+
+- A handle lives in memory until it is answered or the process ends; there is no expiry and no cap. It is
+  not bound to the session that made the call. A second answer, or an unknown handle, is the tool error
+  `unknown or already answered input handle`, and nothing is sent.
+- The handle is consumed once the server answers the retry. A reply with a missing key, a key the server did
+  not ask or a value that is not an elicitation result is refused before anything is sent, and the handle
+  stays valid; so does a retry that gets no answer (connect or transport failure, operator-set timeout).
+- Sampling (`sampling/createMessage`) and roots (`roots/list`) requests, both deprecated, are answered by PRX
+  with a JSON-RPC method-not-found error for their key; the model answers only the elicitation keys.
+- The retry of a call has no deadline unless `request_timeout_ms` is set; the retry of a read uses the
+  bounded request timeout of `read`. A read-only autonomy level refuses the retry of a call, as it refuses
+  the call itself.
+- `requestState` never reaches the model, a log line or a transcript.
+- Servers that speak the legacy revision (2025-11-25) never answer with `input_required`. They also see the
+  elicitation capability; an `elicitation/create` request they send during a call is declined by the MCP
+  client library.
 
 ## Tool behavior
 

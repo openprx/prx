@@ -86,12 +86,30 @@
           "uri"
         ]
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "respond"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "handle",
+          "responses"
+        ]
+      }
     }
   ],
   "properties": {
     "action": {
       "default": "call",
-      "description": "'call' invokes a remote tool; 'list' and 'status' inspect discovery state and errors; 'refresh' forces rediscovery; 'resources' lists a server's resources and templates; 'read' returns one resource by uri; 'subscribe' and 'unsubscribe' change this session's update subscription to a resource Defaults to 'call' when omitted.",
+      "description": "'call' invokes a remote tool; 'list' and 'status' inspect discovery state and errors; 'refresh' forces rediscovery; 'resources' lists a server's resources and templates; 'read' returns one resource by uri; 'subscribe' and 'unsubscribe' change this session's update subscription to a resource; 'respond' answers a server's input request by its handle and retries the original call or read Defaults to 'call' when omitted.",
       "enum": [
         "call",
         "list",
@@ -100,13 +118,23 @@
         "resources",
         "read",
         "subscribe",
-        "unsubscribe"
+        "unsubscribe",
+        "respond"
       ],
       "type": "string"
     },
     "arguments": {
       "default": {},
       "description": "Arguments object forwarded to MCP call_tool for 'call'",
+      "type": "object"
+    },
+    "handle": {
+      "description": "Input handle from an 'input required' result; required for 'respond'",
+      "minLength": 1,
+      "type": "string"
+    },
+    "responses": {
+      "description": "Answers for 'respond', keyed by the request keys of the 'input required' result; each value is {\"action\":\"accept\",\"content\":{...}}, {\"action\":\"decline\"} or {\"action\":\"cancel\"}",
       "type": "object"
     },
     "server": {

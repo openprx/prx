@@ -198,7 +198,10 @@ impl McpTool {
             bail!("Action blocked: autonomy is read-only");
         }
 
-        tracing::debug!(server = pending.server.as_str(), "MCP client input answered; retrying the request");
+        tracing::debug!(
+            server = pending.server.as_str(),
+            "MCP client input answered; retrying the request"
+        );
         self.refresh_runtime_state(false).await;
         match self.retry(&pending, input_responses).await {
             Outcome::Answered(result) => result,
@@ -234,7 +237,14 @@ impl McpTool {
                 if let Some(request_state) = request_state {
                     params = params.with_request_state(request_state);
                 }
-                match send(&attached, server, request_timeout, attached.peer().call_tool_once(params)).await {
+                match send(
+                    &attached,
+                    server,
+                    request_timeout,
+                    attached.peer().call_tool_once(params),
+                )
+                .await
+                {
                     Ok(response) => Outcome::Answered(settle_call(
                         render_call_response(server, response),
                         server,
@@ -259,7 +269,14 @@ impl McpTool {
                 if let Some(request_state) = request_state {
                     params = params.with_request_state(request_state);
                 }
-                match send(&attached, server, Some(request_timeout), attached.peer().read_resource_once(params)).await {
+                match send(
+                    &attached,
+                    server,
+                    Some(request_timeout),
+                    attached.peer().read_resource_once(params),
+                )
+                .await
+                {
                     Ok(response) => Outcome::Answered(
                         resources::render_read_response(server, uri, response).map(|text| (true, text)),
                     ),
@@ -285,7 +302,12 @@ impl McpTool {
 /// Run one retry request under `limit`. A JSON-RPC error is the server's
 /// answer; any other failure leaves the request unanswered and resets the
 /// session when the transport is gone or stuck, as the call path does.
-async fn send<T, F>(attached: &AttachedPeer<'_>, server: &str, limit: Option<Duration>, request: F) -> Result<T, Outcome>
+async fn send<T, F>(
+    attached: &AttachedPeer<'_>,
+    server: &str,
+    limit: Option<Duration>,
+    request: F,
+) -> Result<T, Outcome>
 where
     F: std::future::Future<Output = Result<T, ServiceError>>,
 {
@@ -399,7 +421,11 @@ fn render(handle: Uuid, server: &str, requests: &InputRequests) -> String {
                     let (fields, content) = form_fields(&schema, order);
                     details.push(format!(
                         "- key \"{key}\" (form): {message}\n  fields: {}\n  schema: {schema}",
-                        if fields.is_empty() { "none".to_owned() } else { fields.join(", ") }
+                        if fields.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            fields.join(", ")
+                        }
                     ));
                     asks.extend(fields);
                     example.insert(key.clone(), json!({"action": "accept", "content": content}));
