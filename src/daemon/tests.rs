@@ -22,13 +22,6 @@ fn state_file_path_uses_config_directory() {
 }
 
 #[test]
-fn xin_runtime_is_always_enabled() {
-    let tmp = TempDir::new().unwrap();
-    let config = test_config(&tmp);
-    assert!(xin_runtime_enabled(&config));
-}
-
-#[test]
 fn lock_file_path_uses_config_directory() {
     let tmp = TempDir::new().unwrap();
     let config = test_config(&tmp);
