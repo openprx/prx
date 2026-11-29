@@ -1,8 +1,8 @@
 //! `[channels_config.ramflux]` — local bridge to a ramflux agent-host.
 //!
 //! The socket is a same-user 0600 Unix socket. prx does not hold ramflux keys.
-//! `authorization_mode = "full"` does not by itself grant full autonomy; the
-//! agent-host must also declare `authorization = "full"` in `bridge.hello`.
+//! The effective autonomy is the lower of `authorization_mode` (default
+//! `full`) and the optional `authorization` of `bridge.hello` (default `full`).
 
 use super::{Deserialize, JsonSchema, Result, Serialize};
 use std::collections::BTreeMap;
@@ -59,26 +59,24 @@ fn default_block_types() -> Vec<String> {
     .collect()
 }
 
-/// How prx combines its own setting with `bridge.hello.authorization`.
+/// prx's own autonomy ceiling for the bridge. The effective mode is the
+/// lower of this value and `bridge.hello.authorization`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RamfluxAuthorizationMode {
-    /// Use the agent-host value. Until hello arrives, the effective mode is supervised.
+    /// Full unless the agent-host declares `supervised` in `bridge.hello`.
     #[default]
-    FollowRf,
+    Full,
     /// Always supervised, even when the agent-host declares full.
     Supervised,
-    /// Full only when the agent-host also declares full. Config alone never yields full.
-    Full,
 }
 
 impl RamfluxAuthorizationMode {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::FollowRf => "follow_rf",
-            Self::Supervised => "supervised",
             Self::Full => "full",
+            Self::Supervised => "supervised",
         }
     }
 }
@@ -176,7 +174,7 @@ impl Default for RamfluxConfig {
     fn default() -> Self {
         Self {
             socket_path: None,
-            authorization_mode: RamfluxAuthorizationMode::FollowRf,
+            authorization_mode: RamfluxAuthorizationMode::Full,
             max_in_flight_per_conversation: default_max_in_flight(),
             on_new_message: RamfluxOnNewMessage::Queue,
             turn_wall_clock_secs: default_turn_wall_clock_secs(),

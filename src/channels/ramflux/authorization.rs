@@ -1,8 +1,9 @@
 //! Effective autonomy for the ramflux channel.
 //!
-//! prx config alone never produces `full`. `follow_rf` and `full` both stay
-//! supervised until `bridge.hello` declares `authorization = full`, and a
-//! configured `supervised` mode ignores a host declaration of `full`.
+//! The effective mode is the lower of the configured `authorization_mode`
+//! (default `full`) and the `authorization` the agent-host declares in
+//! `bridge.hello` (default `full` when the field is absent). Before a hello
+//! only the configured mode applies.
 
 use super::protocol::HelloAuthorization;
 use crate::config::{RamfluxAuthorizationMode, RamfluxConfig};
@@ -26,20 +27,28 @@ impl EffectiveAutonomy {
     }
 }
 
-/// Combine the operator's mode with the latest hello.
+/// Combine the operator's mode with the latest hello: the lower of the two.
 #[must_use]
 pub const fn resolve(mode: RamfluxAuthorizationMode, hello: Option<HelloAuthorization>) -> EffectiveAutonomy {
     match (mode, hello) {
-        (RamfluxAuthorizationMode::Supervised, _) => EffectiveAutonomy::Supervised,
-        (_, Some(HelloAuthorization::Full)) => EffectiveAutonomy::Full,
-        (_, Some(HelloAuthorization::Supervised) | None) => EffectiveAutonomy::Supervised,
+        (RamfluxAuthorizationMode::Supervised, _) | (_, Some(HelloAuthorization::Supervised)) => {
+            EffectiveAutonomy::Supervised
+        }
+        (RamfluxAuthorizationMode::Full, Some(HelloAuthorization::Full) | None) => EffectiveAutonomy::Full,
     }
 }
 
-/// Label shown by `prx doctor`, for example `follow_rf→supervised`.
+/// Label shown by `prx channel doctor`: `full`, or `supervised` with the side
+/// that lowered it (`supervised (config)` or `supervised (host)`).
 #[must_use]
 pub fn doctor_label(mode: RamfluxAuthorizationMode, hello: Option<HelloAuthorization>) -> String {
-    format!("{}→{}", mode.as_str(), resolve(mode, hello).as_str())
+    match (mode, hello) {
+        (RamfluxAuthorizationMode::Supervised, _) => "supervised (config)".to_owned(),
+        (RamfluxAuthorizationMode::Full, Some(HelloAuthorization::Supervised)) => "supervised (host)".to_owned(),
+        (RamfluxAuthorizationMode::Full, Some(HelloAuthorization::Full) | None) => {
+            EffectiveAutonomy::Full.as_str().to_owned()
+        }
+    }
 }
 
 /// Atomic view of the configured mode and the latest handshake.
@@ -67,7 +76,7 @@ impl Authority {
         *self.hello.lock() = Some(hello);
     }
 
-    /// Forget the host's authorization. Effective mode falls back until the next hello.
+    /// Forget the host's authorization. Only the configured mode applies until the next hello.
     pub fn clear_hello(&self) {
         *self.hello.lock() = None;
     }

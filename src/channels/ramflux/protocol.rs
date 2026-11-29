@@ -244,7 +244,9 @@ pub struct BridgeHello {
     pub agent_account_id: String,
     #[serde(default)]
     pub capabilities: Vec<String>,
-    pub authorization: HelloAuthorization,
+    /// The host's autonomy ceiling. Absent means `full`.
+    #[serde(default)]
+    pub authorization: Option<HelloAuthorization>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

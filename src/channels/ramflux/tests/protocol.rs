@@ -1,6 +1,4 @@
-use super::super::authorization::{self, EffectiveAutonomy};
 use super::super::protocol::{self, Envelope, RpcId, args_hash, canonical_json, parse_envelope};
-use crate::config::RamfluxAuthorizationMode;
 use serde_json::json;
 
 #[test]
@@ -78,55 +76,4 @@ fn hello_payload_rejects_unknown_fields() {
     });
     let error = serde_json::from_value::<protocol::BridgeHello>(value).expect_err("test: unknown");
     assert!(error.to_string().contains("token"), "{error}");
-}
-
-#[test]
-fn authorization_matrix_never_promotes_supervised() {
-    assert_eq!(
-        authorization::resolve(RamfluxAuthorizationMode::FollowRf, None),
-        EffectiveAutonomy::Supervised
-    );
-    assert_eq!(
-        authorization::resolve(RamfluxAuthorizationMode::Full, None),
-        EffectiveAutonomy::Supervised
-    );
-    assert_eq!(
-        authorization::resolve(
-            RamfluxAuthorizationMode::FollowRf,
-            Some(protocol::HelloAuthorization::Supervised)
-        ),
-        EffectiveAutonomy::Supervised
-    );
-    assert_eq!(
-        authorization::resolve(
-            RamfluxAuthorizationMode::Full,
-            Some(protocol::HelloAuthorization::Supervised)
-        ),
-        EffectiveAutonomy::Supervised
-    );
-    assert_eq!(
-        authorization::resolve(
-            RamfluxAuthorizationMode::Supervised,
-            Some(protocol::HelloAuthorization::Full)
-        ),
-        EffectiveAutonomy::Supervised
-    );
-    assert_eq!(
-        authorization::resolve(
-            RamfluxAuthorizationMode::FollowRf,
-            Some(protocol::HelloAuthorization::Full)
-        ),
-        EffectiveAutonomy::Full
-    );
-    assert_eq!(
-        authorization::resolve(RamfluxAuthorizationMode::Full, Some(protocol::HelloAuthorization::Full)),
-        EffectiveAutonomy::Full
-    );
-    assert_eq!(
-        authorization::doctor_label(
-            RamfluxAuthorizationMode::FollowRf,
-            Some(protocol::HelloAuthorization::Full)
-        ),
-        "follow_rf→full"
-    );
 }

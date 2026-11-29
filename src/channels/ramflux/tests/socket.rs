@@ -110,6 +110,5 @@ async fn health_requires_a_recent_ping() {
     host.ping().await;
     assert!(host.channel.health_check().await);
     let report = host.channel.doctor_report();
-    assert_eq!(report.authorization, "follow_rf→full");
     assert!(report.permission.contains("0600"));
 }

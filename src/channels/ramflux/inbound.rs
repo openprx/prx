@@ -7,8 +7,8 @@
 
 use super::Inner;
 use super::protocol::{
-    self, ApprovalDecisionParams, BridgeHello, BridgeHelloAck, ControlParams, Envelope, InboundMessageParams,
-    MessageDeletedParams, RpcErrorBody, SurfaceActionParams, TaskEventParams, TurnCancelParams,
+    self, ApprovalDecisionParams, BridgeHello, BridgeHelloAck, ControlParams, Envelope, HelloAuthorization,
+    InboundMessageParams, MessageDeletedParams, RpcErrorBody, SurfaceActionParams, TaskEventParams, TurnCancelParams,
 };
 use super::socket::unix_ms;
 use crate::channels::rich::{
@@ -230,7 +230,8 @@ fn on_hello(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
         }
         return Err(InboundError::Failed(error.to_string()));
     }
-    inner.auth.set_hello(hello.authorization);
+    let authorization = hello.authorization.unwrap_or(HelloAuthorization::Full);
+    inner.auth.set_hello(authorization);
     inner.set_account(&hello.agent_account_id);
     let persona = super::accounts::resolve(&inner.config, &hello.agent_account_id, &inner.workspace);
     let prompt_bytes = persona.system_prompt.as_ref().map(String::len).unwrap_or(0);
@@ -238,7 +239,7 @@ fn on_hello(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     let provider = persona.provider.clone();
     tracing::info!(
         account_len = hello.agent_account_id.len(),
-        authorization = hello.authorization.as_str(),
+        authorization = authorization.as_str(),
         effective = inner.auth.effective().as_str(),
         prompt_bytes,
         model = %crate::security::redaction::redact_provider_text(model.as_deref().unwrap_or("")),

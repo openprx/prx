@@ -2,7 +2,7 @@ use super::super::approval::ApprovalOutcome;
 use super::Host;
 use crate::approval::{ApprovalRequest, ApprovalRisk};
 use crate::channels::rich_turn;
-use crate::config::{RamfluxAuthorizationMode, RamfluxConfig};
+use crate::config::RamfluxConfig;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -24,7 +24,6 @@ fn human() -> Value {
 
 async fn supervised_host() -> Host {
     let mut config = RamfluxConfig::default();
-    config.authorization_mode = RamfluxAuthorizationMode::FollowRf;
     config.turn_wall_clock_secs = 2;
     let mut host = Host::connect(config).await;
     let ack = host.hello("supervised").await;
@@ -155,8 +154,7 @@ async fn chat_text_is_not_approval_and_full_mode_skips_the_wire() {
         .expect("test: task");
     assert_eq!(outcome, ApprovalOutcome::Denied);
 
-    let mut config = RamfluxConfig::default();
-    config.authorization_mode = RamfluxAuthorizationMode::FollowRf;
+    let config = RamfluxConfig::default();
     let mut host = Host::connect(config).await;
     host.hello("full").await;
     let pending = spawn_outcome(host.channel.approval_gate(), "conv-1", "turn-5", request());
