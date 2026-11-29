@@ -35,8 +35,9 @@ const EVIDENCE: &str = "[tool evidence:";
 
 /// The first turn's reply, after its real `shell` call.
 const EV_1: &str = "EV-1";
-/// The replayed first reply.
-const EV_1_REPLAYED: &str = "EV-1\n\n[tool evidence: shell ok]";
+/// The replayed first reply: its `shell` round is replayed before it, so it
+/// carries no evidence line (43097edb2).
+const EV_1_REPLAYED: &str = "EV-1";
 /// The second turn's reply (no tool).
 const EV_2: &str = "EV-2";
 /// The replayed second reply.
@@ -52,6 +53,14 @@ fn newest_user_text(request: &serde_json::Value) -> String {
         .to_owned()
 }
 
+/// The live input of a user message: the text before the date and time line
+/// the runtime appends to the live user message (018613e10).
+fn live_input(text: &str) -> &str {
+    text.rfind(plain_chat::TIME_TAIL_OPENING)
+        .map_or(text, |start| &text[..start])
+        .trim_end()
+}
+
 /// `run echo ev-1` calls `shell` and answers `EV-1` after its result; every
 /// other `say ev-N` line is answered `EV-N` without a tool. The newest user
 /// message may open with a recall preamble quoting earlier lines, so a line
@@ -63,7 +72,7 @@ fn script() -> Script {
             .and_then(|messages| messages.last())
             .is_some_and(|message| message["role"] == "tool");
         let user = newest_user_text(request);
-        let line = user.trim_end();
+        let line = live_input(&user);
         if line.ends_with("run echo ev-1") {
             return if last_is_tool {
                 Scripted::text(EV_1)
@@ -153,11 +162,32 @@ fn assistant_texts(request: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether `request` replays the first turn's `shell` round: the assistant
+/// call `shell` and its tool result, before the reply.
+fn replays_shell_round(request: &serde_json::Value) -> bool {
+    let messages = request["messages"].as_array().cloned().unwrap_or_default();
+    let call = messages.iter().position(|message| {
+        message["role"] == "assistant"
+            && message["tool_calls"]
+                .as_array()
+                .is_some_and(|calls| calls.iter().any(|call| call["function"]["name"] == "shell"))
+    });
+    let reply = messages
+        .iter()
+        .position(|message| message["role"] == "assistant" && message["content"] == EV_1);
+    match (call, reply) {
+        (Some(call), Some(reply)) => messages
+            .get(call..reply)
+            .is_some_and(|round| round.iter().any(|message| message["role"] == "tool")),
+        _ => false,
+    }
+}
+
 /// The first request whose newest user line contains `marker`.
 fn request_for<'a>(requests: &'a [serde_json::Value], marker: &str) -> &'a serde_json::Value {
     requests
         .iter()
-        .find(|request| newest_user_text(request).trim_end().ends_with(marker))
+        .find(|request| live_input(&newest_user_text(request)).ends_with(marker))
         .unwrap_or_else(|| panic!("no request for {marker}"))
 }
 
@@ -204,7 +234,11 @@ fn next_turn_request_carries_evidence_of_the_previous_reply() {
     assert_eq!(
         assistant_texts(request_for(&requests, "say ev-2")),
         vec![EV_1_REPLAYED.to_owned()],
-        "the second turn's request replays the shell reply with its evidence"
+        "the second turn's request replays the shell reply without an evidence line"
+    );
+    assert!(
+        replays_shell_round(request_for(&requests, "say ev-2")),
+        "the second turn's request replays the shell round before its reply"
     );
     assert_eq!(
         assistant_texts(request_for(&requests, "say ev-3")),
@@ -299,7 +333,11 @@ fn one_shot_message_with_session_replays_evidence() {
     assert_eq!(
         one_shot.first().map(String::as_str),
         Some(EV_1_REPLAYED),
-        "the one-shot resume replays the shell reply with its evidence: {one_shot:?}"
+        "the one-shot resume replays the shell reply without an evidence line: {one_shot:?}"
+    );
+    assert!(
+        replays_shell_round(request_for(&requests, "say ev-4")),
+        "the one-shot resume replays the shell round before its reply"
     );
     assert_eq!(
         one_shot.get(1).map(String::as_str),

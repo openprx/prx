@@ -344,9 +344,17 @@ fn denied_shell_is_replayed_as_denied_evidence() {
 
     let requests = server.requests();
     assert_eq!(requests.len(), 3, "the tool call, the denied reply and the next turn");
+    // 43097edb2: the earlier turn's tool round is replayed before its reply,
+    // so the reply carries no evidence line and the denial travels as the
+    // replayed tool result.
     assert_eq!(
         assistant_texts(&requests[2]),
-        ["SHELL-DENIED\n\n[tool evidence: shell denied(user_rejected)]"],
-        "the next request replays the reply with the denial the runtime recorded"
+        ["SHELL-DENIED"],
+        "the next request replays the reply without an evidence line"
+    );
+    assert_eq!(
+        tool_result_text(&requests[2], "call-shell").as_deref(),
+        Some("Denied: User rejected tool approval. The shell call did not run and produced no output."),
+        "the next request replays the denied shell round the runtime recorded"
     );
 }
