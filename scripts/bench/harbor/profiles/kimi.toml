@@ -1,0 +1,16 @@
+# Kimi Code subscription route. The provider key stays on the host behind the
+# per-trial key proxy (--key-file); the container only gets a throwaway token.
+provider = "kimi-code"
+model = "kimi-for-coding"
+native_tools = false       # a catalog model; set true for ids outside the release catalog
+context_window = 262144    # PLACEHOLDER: set the real window of the model you run
+proxy = "key"
+# temperature = 0.6        # optional; unset means no temperature argument is sent
+# [model_settings]         # optional; copied as [model_settings."<provider>/<model>"]
+# level = "high"
+
+[prices]                   # PLACEHOLDERS: operator budget tariff, USD per million tokens
+input = 0.0
+output = 0.0
+cache_read = 0.0
+cache_write = 0.0

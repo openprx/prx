@@ -1,4 +1,4 @@
-"""Harbor 0.25.0 installed-agent adapter; all accounting lives in record.py.
+"""Harbor installed-agent adapter (version pinned in pins.py); accounting lives in record.py.
 
 The provider key never enters the task container. The adapter runs
 key_proxy.KeyProxy on the host for one trial and the container profile holds
@@ -7,6 +7,11 @@ to the proxy URL, and a built-in provider in BUILTIN_UPSTREAMS keeps its name
 (and so its catalog entry) and gets the proxy URL as the root `api_url`. A
 plain `custom:http://` provider is the unpaid smoke endpoint: it is reached
 directly and also receives a throwaway token, never the key file content.
+
+PRX is configured in the container by `prx init ... --from-env`: the
+credential (the per-trial proxy token, or nothing for a login-based or mock
+provider) travels only in the environment of that one exec. The rest of the
+profile is a credential-free `config.d` fragment.
 """
 import asyncio
 import logging
@@ -22,10 +27,13 @@ import tempfile
 from harbor.agents.installed.base import BaseInstalledAgent
 
 from key_proxy import CONTAINER_HOST, holds_key, open_proxy, primary_ipv4
-from profile import PRICES, check, identity, read_bounded, render
+from profile import check, identity, load_profile, read_bounded, render
+import pins
+import trajectory
 from record import AGENT_KEYS, agent_metadata, build_agent, endpoint, sha256, unavailable, per_attempt_models
 
 CONFIG_DIR = "/opt/prx-bench"
+CRED_ENV = "PRX_BENCH_CRED"
 TASK_WORKDIR = "/app"
 LOG_DIR = "/logs/agent"
 # Freeze parents before discovery so children cannot escape by reparenting.
@@ -105,26 +113,30 @@ def require_proxy_route(provider):
 
 
 class PrxAgent(BaseInstalledAgent):
-    def __init__(self, *args, binary_path, binary_sha256, git_sha,
-                 agent_timeout_sec, key_file, temperature=0.0, provider=None, proxy_bind=None, proxy_peers=None, **kwargs):
-        self.key_file = Path(key_file)
+    def __init__(self, *args, binary_path, binary_sha256, git_sha, agent_timeout_sec, key_file=None,
+                 profile, proxy_bind=None, proxy_peers=None, block_hosts="", **kwargs):
+        self.key_file = Path(key_file) if key_file else None
         self.binary_path = Path(binary_path)
         self.binary_sha256 = str(binary_sha256)
         self.git_sha = str(git_sha)
         self.agent_timeout_sec = float(agent_timeout_sec)
-        self.temperature = float(temperature)
         if not math.isfinite(self.agent_timeout_sec) or self.agent_timeout_sec <= 50:
             raise ValueError("agent_timeout_sec must exceed the 50 second cleanup reserve")
-        if not math.isfinite(self.temperature):
-            raise ValueError("temperature must be finite")
-        self.prices = {key: float(kwargs.pop("price_" + key)) for key in PRICES}
-        self.provider_override = provider
+        self.profile = load_profile(profile)
+        self.temperature = self.profile.get("temperature")
+        self.prices = self.profile["prices"]
+        self.provider_override = None
         self.proxy_bind = proxy_bind
         # Optional comma-separated source networks; unset leaves the token as the only gate.
         self.proxy_peers = proxy_peers
+        self.block_hosts = [h for h in str(block_hosts).split(",") if h]
         super().__init__(*args, **kwargs)
-        self.provider, self.model = identity(self.model_name or "", provider)
-        require_proxy_route(self.provider)
+        self.provider, self.model = self.profile["provider"], self.profile["model"]
+        self.model_name = f"{self.provider}/{self.model}"
+        if self.profile["proxy"] == "key":
+            if self.key_file is None:
+                raise ValueError("this profile needs a key_file")
+            require_proxy_route(self.provider)
         self._metadata = {key: unavailable("agent did not produce metadata") for key in AGENT_KEYS}
 
     @staticmethod
@@ -145,16 +157,29 @@ class PrxAgent(BaseInstalledAgent):
         if version.return_code != 0 or not version.stdout:
             raise RuntimeError("cannot read installed PRX version")
         self._version = version.stdout.strip()
+        await self._block_hosts(environment)
+
+    async def _block_hosts(self, environment):
+        """Best-effort name block: map each listed host to an unroutable address in /etc/hosts."""
+        if not self.block_hosts:
+            return
+        lines = "".join(f"0.0.0.0 {h}\n::  {h}\n" for h in self.block_hosts)
+        result = await environment.exec(command=f"printf '%s' {shlex.quote(lines)} >> /etc/hosts",
+                                        user="root", timeout_sec=30)
+        if result.return_code != 0:
+            raise RuntimeError("cannot apply the host block")
 
     async def run(self, instruction, environment, context):
         # Keep context empty: Harbor invokes populate_context_post_run after log download.
         del context
-        key = read_key_file(self.key_file)
-        require_proxy_route(self.provider)
+        self._instruction = instruction
+        key = read_key_file(self.key_file) if self.profile["proxy"] == "key" else None
         proxy = None
         api_url = None
         container_provider = self.provider
-        if self.provider in BUILTIN_UPSTREAMS:
+        if key is None:
+            pass
+        elif self.provider in BUILTIN_UPSTREAMS:
             proxy = await self._proxy(BUILTIN_UPSTREAMS[self.provider], key)
             api_url = proxy.container_base_url()
         elif self.provider.startswith("custom:https://"):
@@ -177,18 +202,24 @@ class PrxAgent(BaseInstalledAgent):
         return await open_proxy(upstream, key, self.proxy_bind or primary_ipv4(), allowed_peers=peers)
 
     async def _trial(self, instruction, environment, key, proxy, container_provider, api_url):
-        credential = proxy.token if proxy is not None else secrets.token_urlsafe(32)
+        # Only the proxy token (or a throwaway for a plain smoke endpoint) ever reaches the container.
+        if proxy is not None:
+            credential = proxy.token
+        elif self.profile["proxy"] == "key" or container_provider.startswith("custom:"):
+            credential = secrets.token_urlsafe(32)
+        else:
+            credential = None   # login-based or mock provider: no credential is passed
         with tempfile.TemporaryDirectory(prefix="prx-bench-profile-") as directory:
-            path = Path(directory) / "config.toml"
+            path = Path(directory) / "bench.toml"
             override = container_provider if container_provider.startswith("custom:") else None
-            profile_text = render(path, self.model_name, credential, self.prices, override, api_url)
+            profile_text = render(path, self.profile, self.prices, override, api_url)
             values = check(path)
         # The per-trial proxy URL is covered by the canonical hash, not the record.
         values.pop("api_url", None)
-        if holds_key(profile_text.encode(), key):
+        if key is not None and holds_key(profile_text.encode(), key):
             raise RuntimeError("refusing to upload a profile that contains the provider key")
-        # Hash a canonical profile: the token and proxy port change every trial.
-        canonical = profile_text.replace(credential, "<per-trial-credential>")
+        # Hash a canonical profile: the port changes every trial.
+        canonical = profile_text
         if proxy is not None:
             canonical = canonical.replace(f"{CONTAINER_HOST}:{proxy.address[1]}", f"{CONTAINER_HOST}:<per-trial-port>")
         self._metadata = agent_metadata(values, self.provider, self.model, self.prices,
@@ -202,18 +233,30 @@ class PrxAgent(BaseInstalledAgent):
         if setup.return_code != 0:
             raise RuntimeError("cannot create private config directory")
         try:
+            init = (f"env -u PRX_BENCH_API_KEY prx --config-dir {CONFIG_DIR} init --force "
+                    f"--provider {shlex.quote(container_provider)} --model {shlex.quote(self.model)}"
+                    + (" --native-tools" if self.profile["native_tools"] else "")
+                    + (f" --from-env {CRED_ENV}" if credential is not None else "")
+                    + " >/dev/null 2>&1")
+            made = await environment.exec(command=init, user="root", timeout_sec=60,
+                                          **({"env": {CRED_ENV: credential}} if credential is not None else {}))
+            if made.return_code != 0:
+                raise RuntimeError("cannot initialise PRX in the container")
+            await environment.exec(command=f"mkdir -p {CONFIG_DIR}/config.d", user="root", timeout_sec=10)
             await self._upload_config_text(environment, content=profile_text,
-                                           remote_path=CONFIG_DIR + "/config.toml", filename="config.toml")
+                                           remote_path=CONFIG_DIR + "/config.d/bench.toml", filename="bench.toml")
+            await self._upload_auth_files(environment)
             locked = await environment.exec(
-                command="chown root:root /opt/prx-bench/config.toml && chmod 0600 /opt/prx-bench/config.toml",
+                command=f"chown -R root:root {CONFIG_DIR} && chmod -R go-rwx {CONFIG_DIR}",
                 user="root", timeout_sec=30)
             if locked.return_code != 0:
                 raise RuntimeError("cannot secure private config")
             seconds = self.agent_timeout_sec - 50
             host = shlex.quote(CONTAINER_HOST if proxy is not None else endpoint(container_provider))
             no_proxy = f"NO_PROXY={host} no_proxy={host} "
+            temperature = "" if self.temperature is None else f"-t {self.temperature:g} "
             command = (f"env -u PRX_BENCH_API_KEY {no_proxy}prx --config-dir {CONFIG_DIR} "
-                       f"chat -t {self.temperature:g} --workdir {TASK_WORKDIR} --message {shlex.quote(instruction)} "
+                       f"chat {temperature}--save --workdir {TASK_WORKDIR} --message {shlex.quote(instruction)} "
                        f">{LOG_DIR}/prx-stdout.txt 2>{LOG_DIR}/prx-stderr.txt; "
                        f"code=$?; printf '%s\\n' \"$code\" >{LOG_DIR}/prx-exit-code")
             try:
@@ -233,7 +276,7 @@ class PrxAgent(BaseInstalledAgent):
             try:
                 await environment.exec(command=KILL_PRX, user="root", timeout_sec=10)
                 try:
-                    leaked = await asyncio.wait_for(self._config_holds_key(environment, key), timeout=15)
+                    leaked = key is not None and await asyncio.wait_for(self._config_holds_key(environment, key), timeout=15)
                     self._metadata["container_config_key_scan"] = "leak" if leaked else "clean"
                 except (ValueError, OSError, asyncio.TimeoutError, RuntimeError, sqlite3.Error) as error:
                     self._metadata["container_config_key_scan"] = unavailable(f"config unreadable: {type(error).__name__}")
@@ -247,6 +290,14 @@ class PrxAgent(BaseInstalledAgent):
                 raise RuntimeError("key proxy did not stop cleanly")
             if leaked:
                 raise RuntimeError("credential leak in container config")
+
+    async def _upload_auth_files(self, environment):
+        """Hand over the operator's existing login store (named in the profile); never read here."""
+        source = self.profile.get("auth_source_dir")
+        for name in self.profile.get("auth_files", []) if source else []:
+            if Path(name).name != name:
+                raise ValueError("auth_files must be plain file names")
+            await environment.upload_file(Path(source) / name, f"{CONFIG_DIR}/{name}")
 
     async def _config_holds_key(self, environment, key):
         """Download the container-side config after the trial and scan it on the host."""
@@ -270,9 +321,24 @@ class PrxAgent(BaseInstalledAgent):
                 if exists.return_code == 0:
                     await asyncio.wait_for(environment.download_file(remote, str(database) + suffix), timeout=10)
             self._metadata["per_attempt_models"] = per_attempt_models(database, self.git_sha)
+            self._session = trajectory.read_session(database)
+
+    def write_trajectory(self, agent):
+        logs = Path(self.logs_dir)
+        stdout = (logs / "prx-stdout.txt").read_text(errors="replace") if (logs / "prx-stdout.txt").is_file() else ""
+        rows = agent.get("costs_rows")
+        document = trajectory.build(getattr(self, "_session", None), agent_name="prx",
+                                    version=str(agent.get("version") or ""), model=self.model,
+                                    instruction=getattr(self, "_instruction", ""), stdout=stdout,
+                                    costs_rows=rows, session_id=logs.parent.name)
+        trajectory.write(logs / "trajectory.json", document)
 
     def populate_context_post_run(self, context):
         agent = build_agent(self.logs_dir, self._metadata)
+        try:
+            self.write_trajectory(agent)
+        except (ValueError, OSError, KeyError, TypeError):
+            logging.getLogger("prx_bench.adapter").warning("trajectory not written")
         totals = agent["usage"]
         if totals.get("status") != "unavailable":
             context.n_input_tokens = totals["uncached_input"] + totals["cache_read"] + totals["cache_write"]

@@ -54,7 +54,8 @@ class RecordTests(unittest.TestCase):
                       'attempt_status', 'usage', 'cost', 'timings', 'trajectory', 'diff', 'artifacts'):
             self.assertIn(field, record, f'handbook field missing: {field}')
         self.assertEqual(record['attempt_status'], 'pass')
-        self.assertEqual(record['dataset_tag'], 'terminal-bench@2.0')
+        self.assertEqual(record['trajectory']['atif'], 'agent/trajectory.json')
+        self.assertEqual(record['dataset_tag'], 'terminal-bench/terminal-bench@4.1.0')
         self.assertEqual(record['task_id'], 'task')
         self.assertEqual(record['usage']['uncached_input'], 15)
         self.assertEqual(record['usage']['cache_write'], 2)
@@ -62,7 +63,7 @@ class RecordTests(unittest.TestCase):
         self.assertEqual(record['resource_limits']['memory_mb'], 4096)
         self.assertEqual(record['resource_limits']['storage_mb'], 10240)
         for value in (record['usage']['reasoning'], record['timings']['queue'], record['diff'],
-                      record['resource_limits']['gpu'], record['trajectory']['commands'],
+                      record['resource_limits']['gpu'],
                       record['harness_prompt_sha256'], record['image_digest']):
             self.assertEqual(value['status'], 'unavailable')
             self.assertTrue(value['reason'])
@@ -199,7 +200,8 @@ class RecordTests(unittest.TestCase):
         provider = f'custom:http://u:{self.secret}@Host:80/v1'
         prices = dict.fromkeys(PRICES, 0)
         path = self.root / 'config.toml'
-        profile_text = render(path, 'prx/model', self.secret, prices, provider)
+        profile = {'provider': 'prx', 'model': 'model', 'context_window': 1000, 'prices': prices}
+        profile_text = render(path, profile, prices, provider)
         values = check(path)
         metadata = agent_metadata(values, provider, 'model', prices, 0, 'sha', 'binary',
                                   profile_text, 'instruction', 'prx test', 900)

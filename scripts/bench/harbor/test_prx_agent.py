@@ -39,6 +39,11 @@ def deadline(seconds):
     return wrap
 
 
+def profile_for(agent, proxy):
+    return {'provider': agent.provider, 'model': agent.model, 'native_tools': True, 'context_window': 64000,
+            'prices': dict.fromkeys(('input', 'output', 'cache_read', 'cache_write'), 0), 'proxy': proxy}
+
+
 class FakeEnvironment:
     def __init__(self, mode):
         self.calls = []
@@ -48,7 +53,7 @@ class FakeEnvironment:
     async def exec(self, **kwargs):
         self.calls.append(kwargs)
         command = kwargs['command']
-        if 'chat -t' in command:
+        if ' chat ' in command:
             if self.mode == 'timeout':
                 raise asyncio.TimeoutError()
             if self.mode == 'runtime_timeout':
@@ -77,7 +82,9 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 agent.proxy_peers = None
                 agent.model = 'model'
                 agent.prices = dict.fromkeys(('input', 'output', 'cache_read', 'cache_write'), 0)
-                agent.temperature = 0
+                agent.profile = profile_for(agent, 'none')
+                agent.block_hosts = []
+                agent.temperature = None
                 agent.git_sha = 'sha'
                 agent.binary_sha256 = 'binary'
                 agent.agent_timeout_sec = 120
@@ -94,18 +101,24 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 calls = json.dumps(environment.calls)
                 self.assertNotIn(secret, calls)
                 self.assertNotIn(secret[:8], calls)
-                self.assertNotIn('env', {k for call in environment.calls for k in call})
+                envs = [call['env'] for call in environment.calls if 'env' in call]
+                self.assertEqual([list(e) for e in envs], [['PRX_BENCH_CRED']], 'only the init exec carries a credential')
+                self.assertNotIn(secret, json.dumps(envs))
+                init = next(c['command'] for c in environment.calls if ' init ' in c['command'])
+                self.assertIn('--from-env PRX_BENCH_CRED', init)
+                self.assertIn('--native-tools', init)
+                self.assertNotIn(envs[0]['PRX_BENCH_CRED'], json.dumps([c['command'] for c in environment.calls]))
                 self.assertNotIn(secret, environment.uploads[0]['content'])
                 self.assertNotIn(secret[:8], environment.uploads[0]['content'])
                 self.assertEqual(environment.calls[-1]['command'], 'rm -rf /opt/prx-bench')
                 commands = [call['command'] for call in environment.calls]
                 self.assertIn(adapter.KILL_PRX, commands)
                 self.assertEqual(agent._metadata['per_attempt_models']['status'], 'unavailable')
-                invocation = next(c for c in commands if 'chat -t' in c)
+                invocation = next(c for c in commands if ' chat ' in c)
                 self.assertEqual(invocation,
                     "env -u PRX_BENCH_API_KEY NO_PROXY=host.containers.internal "
                     "no_proxy=host.containers.internal prx --config-dir /opt/prx-bench "
-                    "chat -t 0 --workdir /app --message 'fixture instruction' "
+                    "chat --save --workdir /app --message 'fixture instruction' "
                     ">/logs/agent/prx-stdout.txt 2>/logs/agent/prx-stderr.txt; "
                     "code=$?; printf '%s\\n' \"$code\" >/logs/agent/prx-exit-code",
                     'adapter must launch the task in /app with the expected arguments')
@@ -123,7 +136,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                                      'trial record must preserve the workdir used by the adapter')
                 self.assertNotIn('timeout -k', invocation)
                 self.assertNotIn('command -v timeout', commands)
-                execution = next(c for c in environment.calls if 'chat -t' in c['command'])
+                execution = next(c for c in environment.calls if ' chat ' in c['command'])
                 self.assertEqual(execution['timeout_sec'], 70)
                 self.assertEqual(agent._metadata['agent_exec_timeout_sec'], 70)
                 self.assertTrue(all(c['timeout_sec'] == 10 for c in environment.calls if c['command'] == adapter.KILL_PRX))
@@ -138,7 +151,9 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         agent.proxy_peers = '127.0.0.0/8'
         agent.model = 'model'
         agent.prices = dict.fromkeys(('input', 'output', 'cache_read', 'cache_write'), 0)
-        agent.temperature = 0
+        agent.profile = profile_for(agent, 'key')
+        agent.block_hosts = []
+        agent.temperature = None
         agent.git_sha = 'sha'
         agent.binary_sha256 = 'binary'
         agent.agent_timeout_sec = 120
@@ -167,7 +182,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 plain_exec = environment.exec
 
                 async def exec_and_probe(plain_exec=plain_exec, environment=environment, reachable=reachable, **kwargs):
-                    if 'chat -t' in kwargs['command']:
+                    if ' chat ' in kwargs['command']:
                         port = int(environment.uploads[0]['content'].split('host.containers.internal:')[1].split('/')[0])
                         socket.create_connection(('127.0.0.1', port), timeout=2).close()
                         reachable.append(port)
@@ -249,6 +264,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 agent.provider_override = None
                 agent.provider = 'kimi-code'
                 agent.model = 'kimi-for-coding'
+                agent.profile = profile_for(agent, 'key')
                 environment = FakeEnvironment(mode)
                 with patch.object(adapter, 'read_key_file', return_value=secret):
                     await agent.run('fixture instruction', environment, None)
@@ -264,9 +280,40 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(agent._metadata['provider'], 'kimi-code')
                 self.assertEqual(agent._metadata['settlement_provider'], 'kimi-code')
                 self.assertNotIn('api_url', agent._metadata['profile_values'])
-                invocation = next(c['command'] for c in environment.calls if 'chat -t' in c['command'])
+                invocation = next(c['command'] for c in environment.calls if ' chat ' in c['command'])
                 self.assertIn('NO_PROXY=host.containers.internal', invocation)
                 self.assertEqual(environment.calls[-1]['command'], 'rm -rf /opt/prx-bench')
+
+
+    async def test_host_block_is_written_to_etc_hosts(self):
+        agent = object.__new__(adapter.PrxAgent)
+        agent.block_hosts = ['tbench.ai', 'github.com']
+        environment = FakeEnvironment('normal')
+        await agent._block_hosts(environment)
+        command = environment.calls[0]['command']
+        self.assertIn('0.0.0.0 tbench.ai', command)
+        self.assertIn('github.com', command)
+        self.assertTrue(command.endswith('>> /etc/hosts'))
+
+    async def test_login_provider_passes_no_credential_and_uploads_named_auth_files(self):
+        agent = self.proxied_agent()
+        agent.provider, agent.model = 'openai-codex', 'gpt-5.2-codex'
+        agent.model_name = 'openai-codex/gpt-5.2-codex'
+        agent.provider_override = None
+        agent.profile = {**profile_for(agent, 'none'), 'native_tools': False,
+                         'auth_source_dir': '/operator/cfg', 'auth_files': ['auth-profiles.json']}
+        environment = FakeEnvironment('normal')
+        environment.upload_file = lambda src, dst: self._record(environment, src, dst)
+        self.sent = []
+        await agent.run('fixture instruction', environment, None)
+        init = next(c for c in environment.calls if ' init ' in c['command'])
+        self.assertNotIn('env', init)
+        self.assertNotIn('--from-env', init['command'])
+        self.assertNotIn('--native-tools', init['command'])
+        self.assertEqual(self.sent, [('/operator/cfg/auth-profiles.json', '/opt/prx-bench/auth-profiles.json')])
+
+    async def _record(self, environment, src, dst):
+        self.sent.append((str(src), dst))
 
     async def test_key_file_rejects_wrong_path_and_mode(self):
         with self.assertRaises(ValueError):

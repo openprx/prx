@@ -11,6 +11,7 @@ import time
 import tomllib
 from urllib.parse import urlsplit
 from profile import read_bounded
+import pins
 
 MAX_ARTIFACT = 16 * 1024 * 1024
 AGENT_KEYS = ("git_sha", "binary_sha256", "profile_sha256", "instruction_sha256", "version",
@@ -75,7 +76,7 @@ def agent_metadata(values, provider, model, prices, temperature, git_sha,
         "instruction_sha256": sha256(instruction.encode()), "version": version,
         "model_id": model, "provider": endpoint(provider),
         "settlement_provider": serving_provider(settlement or provider),
-        "sampling": {"temperature": temperature}, "profile_values": safe_values,
+        "sampling": {"temperature": "unset (PRX default)" if temperature is None else temperature}, "profile_values": safe_values,
         "agent_timeout_sec": agent_timeout_sec,
         "agent_exec_timeout_sec": agent_timeout_sec - 50,
         "per_attempt_models": unavailable(f"no per-attempt ledger at {git_sha}"),
@@ -267,7 +268,7 @@ def finalize(trial):
     record = {
         "schema_version": 1, "run_id": config.get("job_id") or unavailable("job ID missing"),
         "trial_id": result["id"], "created_at": result["started_at"],
-        "benchmark": "terminal-bench", "dataset_tag": "terminal-bench@2.0", "task_id": task_path.name,
+        "benchmark": "terminal-bench", "dataset_tag": f"{pins.DATASET_NAME}@{pins.DATASET_VERSION}", "task_id": task_path.name,
         "repo_revision": config["task"].get("git_commit_id") or unavailable("local task has no git revision"),
         "task_checksum": result.get("task_checksum") or unavailable("task checksum missing"),
         "dataset_provenance": optional(task_path.parent / "prx-dataset.json"),
@@ -295,7 +296,7 @@ def finalize(trial):
         "usage": agent["usage"], "cost": agent["usage"].get("cost_usd", agent["usage"]),
         "unsettled_dispatched_requests": (agent["cost_report"].get("unsettled_dispatched_requests", unavailable("cost report missing")) if isinstance(agent["cost_report"], dict) else unavailable("cost report unreadable")),
         "per_attempt_models": agent["per_attempt_models"], "timings": {"queue": unavailable("not exported"), **phases},
-        "trajectory": {"stdout": "agent/prx-stdout.txt", "log": "trial.log", "commands": unavailable("not exported")},
+        "trajectory": {"atif": "agent/trajectory.json", "stdout": "agent/prx-stdout.txt", "log": "trial.log"},
         "diff": unavailable("not exported"), "artifacts": artifacts,
         "harness_limits": ["shell_git_refused", "cwd_not_task_workdir"],
     }

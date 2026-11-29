@@ -3,11 +3,10 @@
 fallback_providers = []
 model_fallbacks = {}
 api_keys = []
-provider_retries = 1
 [decision_engine]
 enabled = false
 [agent.compaction]
-mode = "off"
+mode = "switch"
 memory_flush = false
 [memory]
 backend = "sqlite"
