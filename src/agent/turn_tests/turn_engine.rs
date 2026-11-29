@@ -1468,6 +1468,8 @@ async fn compiled_request_event_breaks_the_tool_surface_down_by_root_and_adapter
     config.workspace_dir = tmp.path().to_path_buf();
     // Prediction-free opening (R9, R28): the fixture tool is configured Direct.
     config.tool_tiering.always_include.push("plain_probe".to_owned());
+    // A default install publishes every tool; discovery needs the deferred surface.
+    config.tool_tiering.defer_unlisted = Some(true);
     let discovered = std::iter::once("mcp_call".to_owned())
         .chain((0..MCP_ALIAS_FIXTURE_ALIASES).map(|index| format!("mcp__fixture__alias_{index}")))
         .collect::<Vec<_>>();
@@ -1636,6 +1638,8 @@ async fn a_capability_search_hit_is_declared_on_the_next_request_and_not_the_cur
     config.workspace_dir = tmp.path().to_path_buf();
     // Prediction-free opening (R9, R28): the fixture tool is configured Direct.
     config.tool_tiering.always_include.push("plain_probe".to_owned());
+    // A default install publishes every tool; discovery needs the deferred surface.
+    config.tool_tiering.defer_unlisted = Some(true);
     let rounds = vec![
         ChatResponse {
             text: None,
@@ -1825,6 +1829,8 @@ async fn compiled_tool_snapshot_is_rendered_once_per_turn_with_a_stable_system_p
     config.workspace_dir = tmp.path().to_path_buf();
     // Prediction-free opening (R9, R28): the fixture tool is configured Direct.
     config.tool_tiering.always_include.push("delay_progress".to_owned());
+    // A default install publishes every tool; discovery needs the deferred surface.
+    config.tool_tiering.defer_unlisted = Some(true);
     let discovered = ["mcp_probe", "automation_probe", "extra_probe"]
         .into_iter()
         .map(str::to_owned)

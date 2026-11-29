@@ -50,7 +50,24 @@ where
     F: FnOnce(AgentBuilder, tempfile::TempDir) -> Fut,
     Fut: std::future::Future<Output = T>,
 {
-    Box::pin(run_mode(provider, primary_tool, None, case))
+    Box::pin(run_mode(provider, primary_tool, None, false, case))
+}
+
+/// [`run`] on the deferred surface (`tool_tiering.defer_unlisted = true`):
+/// every tool but `primary_tool` is reached through `capability_search`. A
+/// default install publishes every tool directly (06d6e349f).
+// Used only by the search round-trip integration case.
+#[allow(dead_code)]
+pub fn run_deferred<T, F, Fut>(
+    provider: Box<dyn Provider>,
+    primary_tool: &'static str,
+    case: F,
+) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<T>>>>
+where
+    F: FnOnce(AgentBuilder, tempfile::TempDir) -> Fut,
+    Fut: std::future::Future<Output = T>,
+{
+    Box::pin(run_mode(provider, primary_tool, None, true, case))
 }
 
 // This entry is used only by the max-depth positive integration case.
@@ -64,13 +81,14 @@ where
     F: FnOnce(AgentBuilder, tempfile::TempDir) -> Fut,
     Fut: std::future::Future<Output = T>,
 {
-    Box::pin(run_mode(provider, "delegate", Some(agents), case))
+    Box::pin(run_mode(provider, "delegate", Some(agents), false, case))
 }
 
 async fn run_mode<T, F, Fut>(
     provider: Box<dyn Provider>,
     primary_tool: &'static str,
     agents: Option<std::collections::HashMap<String, openprx::config::DelegateAgentConfig>>,
+    defer_unlisted: bool,
     case: F,
 ) -> Result<T>
 where
@@ -105,6 +123,9 @@ where
         },
     );
     config.tool_tiering.always_include = vec![primary_tool.to_owned()];
+    if defer_unlisted {
+        config.tool_tiering.defer_unlisted = Some(true);
+    }
     // Only this positive fixture publishes an actual structured tool provider.
     config.providers.models.push(serde_json::from_value(json!({
         "provider":"ollama", "model":"prx-local-model", "operations":["chat"], "native_tools":true

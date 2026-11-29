@@ -480,9 +480,27 @@ async fn admitted_with_direct(
     registry: &Arc<Vec<Box<dyn Tool>>>,
     direct: &str,
 ) -> crate::agent::turn_tests::admission::AdmittedTurn {
+    admitted_with_direct_excluding(workspace, input, registry, direct, &[]).await
+}
+
+/// [`admitted_with_direct`] with `excluded` tools that stay registered but
+/// cannot be published or discovered this turn.
+async fn admitted_with_direct_excluding(
+    workspace: &std::path::Path,
+    input: &str,
+    registry: &Arc<Vec<Box<dyn Tool>>>,
+    direct: &str,
+    excluded: &[&str],
+) -> crate::agent::turn_tests::admission::AdmittedTurn {
     let mut config = crate::config::Config::default();
     config.workspace_dir = workspace.to_path_buf();
     config.tool_tiering.always_include.push(direct.to_owned());
+    config
+        .tool_tiering
+        .always_exclude
+        .extend(excluded.iter().map(|name| (*name).to_owned()));
+    // A default install publishes every tool; these fixtures pin the deferred surface.
+    config.tool_tiering.defer_unlisted = Some(true);
     let memory: Arc<dyn Memory> = Arc::new(SqliteMemory::new(workspace).expect("test: Direct fixture memory"));
     crate::agent::turn_tests::admission::AdmittedTurn::with_prediction_memory(
         config,
@@ -803,7 +821,17 @@ async fn tool_loop_rejects_a_registered_tool_not_exposed_for_the_turn() {
             "configured Direct fixture capability must be registered"
         );
         let tools_registry = crate::agent::turn_tests::admission::registry_with_search(tools_registry);
-        let admission = admitted_with_direct(workspace.path(), routing_input, &tools_registry, "pdf_probe").await;
+        // A deferred tool called by its exact name is admitted like a search
+        // hit (5a32825d0), so the guard is pinned on a registered tool this
+        // turn can neither publish nor discover.
+        let admission = admitted_with_direct_excluding(
+            workspace.path(),
+            routing_input,
+            &tools_registry,
+            "pdf_probe",
+            &["mcp_status"],
+        )
+        .await;
         admission.assert_selected_specs(&expected_specs);
 
         let result = run_turn(

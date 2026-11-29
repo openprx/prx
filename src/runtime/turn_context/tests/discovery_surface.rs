@@ -280,24 +280,49 @@ async fn default_greeting_exposes_search_without_pre_admitting_hits() {
             .is_some()
     );
     assert!(service.capability_search_port(&proof, &context).is_ok());
-    assert!(
-        service
-            .prepare_discovered_tool(&proof, &context, "skills_list")
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        service
-            .admit_discovered_tool(&proof, &context, "skills_list")
-            .unwrap()
-            .is_none()
-    );
+    // Nothing deferred is published before the model asks for it.
     assert!(
         service
             .agent_appended_execution_specs(&proof, &context)
             .unwrap()
             .specs
             .is_empty()
+    );
+    // A deferred tool is reachable by its exact name without a prior search
+    // (5a32825d0), and only a call by that name appends it.
+    assert!(
+        service
+            .prepare_discovered_tool(&proof, &context, "skills_list")
+            .unwrap()
+            .is_some(),
+        "a deferred tool called by its exact name needs no prior search"
+    );
+    assert!(
+        service
+            .agent_appended_execution_specs(&proof, &context)
+            .unwrap()
+            .specs
+            .is_empty(),
+        "preparing an exact-name call publishes nothing"
+    );
+    let proposal = service
+        .admit_discovered_tool(&proof, &context, "skills_list")
+        .unwrap()
+        .expect("test: exact-name call admits the deferred tool");
+    assert_eq!(
+        proposal.admission,
+        crate::tools::surface_owner::publication::PublicationAdmission::Passed
+    );
+    assert_eq!(
+        service
+            .agent_appended_execution_specs(&proof, &context)
+            .unwrap()
+            .specs
+            .iter()
+            .map(|spec| spec.name.as_str())
+            .collect::<Vec<_>>(),
+        ["skills_list"],
+        "the exact-name admission appends exactly the named tool"
     );
     assert_eq!(dispatches.load(Ordering::SeqCst), 0);
     assert_eq!(transports.0.load(Ordering::SeqCst), 0);
@@ -656,11 +681,15 @@ async fn non_english_discovery_reaches_admitted_family_without_full_registry() {
             let core: Vec<_> = selected.specs.iter().map(|spec| spec.name.clone()).collect();
             assert_eq!(core, ["file_read"]);
             let original_refs = context.execution_refs().clone();
-            assert!(
+            // A deferred tool is reachable by its exact name without a search
+            // (5a32825d0) unless it is excluded or Plan intercepts it.
+            assert_eq!(
                 service
                     .prepare_discovered_tool(proof, context, "skills_list")
                     .unwrap()
-                    .is_none()
+                    .is_some(),
+                !exclude_target && !plan,
+                "{input}: exact-name reach exclude={exclude_target} plan={plan}"
             );
             assert_eq!(appended_names(&turn), Vec::<String>::new());
             if plan {

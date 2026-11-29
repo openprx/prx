@@ -94,6 +94,9 @@ fn config(workspace: &std::path::Path, probe: &WireProbe, advice: bool, native: 
     config.reliability.scheduler_retries = 0;
     config.decision_engine.enabled = advice;
     config.autonomy.level = crate::security::AutonomyLevel::Full;
+    // A default install publishes every tool directly (06d6e349f); search
+    // reachability is a property of the deferred surface, so pin it.
+    config.tool_tiering.defer_unlisted = Some(true);
     config.providers.models.push(serde_json::from_value(serde_json::json!({
         "provider":probe.provider(),"model":MODEL,"operations":["chat"],"native_tools":native,
     }))?);

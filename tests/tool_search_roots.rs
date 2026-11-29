@@ -57,6 +57,9 @@ fn config(
     config.reliability.scheduler_retries = 0;
     config.decision_engine.enabled = advice;
     config.autonomy.level = openprx::security::AutonomyLevel::Full;
+    // A default install publishes every tool directly (06d6e349f); search
+    // reachability is a property of the deferred surface, so pin it.
+    config.tool_tiering.defer_unlisted = Some(true);
     for (model, native) in std::iter::once((MODEL, native)).chain(child.then_some((PARENT_MODEL, true))) {
         config.providers.models.push(serde_json::from_value(serde_json::json!({
             "provider":probe.provider(),"model":model,"operations":["chat"],"native_tools":native,

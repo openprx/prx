@@ -55,6 +55,9 @@ async fn drive(input: &str, advice: bool, skill: bool, native: bool, deadline: T
     config.reliability.provider_retries = 0;
     config.reliability.scheduler_retries = 0;
     config.autonomy.level = openprx::security::AutonomyLevel::Full;
+    // A default install publishes every tool directly (06d6e349f); search
+    // reachability is a property of the deferred surface, so pin it.
+    config.tool_tiering.defer_unlisted = Some(true);
     config.decision_engine.enabled = advice;
     config.providers.models.push(serde_json::from_value(serde_json::json!({
         "provider":probe.provider(),"model":MODEL,"operations":["chat"],"native_tools":native,

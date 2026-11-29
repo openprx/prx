@@ -612,7 +612,9 @@ async fn int_agent_gateway_ap01_tool_dispatch_round_trip() {
     ]));
 
     let provider = Box::new(PositiveFeedbackProvider::new(provider, true));
-    native_agent::run(provider, "counter", |builder, workspace| async move {
+    // The Echo schema is reached through capability_search, so the surface
+    // must defer unlisted tools (a default install publishes all, 06d6e349f).
+    native_agent::run_deferred(provider, "counter", |builder, workspace| async move {
         let mut agent = EmbeddedAgentFixture::finish(
             builder.tools(vec![Box::new(counting_tool), Box::new(EchoTool)]),
             workspace,

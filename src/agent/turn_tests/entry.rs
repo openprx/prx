@@ -109,6 +109,9 @@ async fn cli_turn_capability_refreshes(raw_turn_text: &str) -> (usize, usize) {
     ];
     let mut config = crate::config::Config::default();
     config.workspace_dir = tmp.path().to_path_buf();
+    // A default install publishes every tool, whatever the input; routing is
+    // observable only on the deferred surface.
+    config.tool_tiering.defer_unlisted = Some(true);
     // Prediction-free opening (R9, R28): neither extended tool is published
     // at opening, whatever the raw text or the recalled preamble names; both
     // are reached only through capability_search.
@@ -669,6 +672,19 @@ impl ScheduledIssuer {
     }
 }
 
+/// The event types of the stored message rows, for a failure message.
+fn message_event_types(workspace: &std::path::Path) -> Vec<String> {
+    let read = || -> rusqlite::Result<Vec<String>> {
+        let db = rusqlite::Connection::open_with_flags(
+            workspace.join("memory/brain.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let mut statement = db.prepare("SELECT event_type FROM message_events ORDER BY rowid")?;
+        statement.query_map([], |row| row.get(0))?.collect()
+    };
+    read().unwrap_or_else(|error| vec![format!("unreadable: {error}")])
+}
+
 /// (i) Plane off, keys present: the erased scheduled key is refused before the provider.
 #[tokio::test]
 async fn scheduled_plane_off_erased_key_retry_is_refused_as_already_accepted() {
@@ -692,7 +708,8 @@ async fn scheduled_plane_off_erased_key_retry_is_refused_as_already_accepted() {
     assert_eq!(
         fixture::row_count(workspace, "message_events"),
         0,
-        "a refusal wrote a row"
+        "a refusal wrote a row: {:?}",
+        message_event_types(workspace)
     );
     assert_eq!(fixture::key_snapshot(workspace), keys, "the fence touched the keys");
 }
@@ -722,7 +739,8 @@ async fn scheduled_plane_off_erased_key_without_key_file_is_a_typed_refusal() {
     assert_eq!(
         fixture::row_count(workspace, "message_events"),
         0,
-        "a refusal wrote a row"
+        "a refusal wrote a row: {:?}",
+        message_event_types(workspace)
     );
     assert_eq!(
         fixture::key_snapshot(workspace).map(|keys| keys.len()),

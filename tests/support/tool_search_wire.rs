@@ -274,10 +274,21 @@ async fn next_message(state: &ProbeState, request: &Value) -> Result<Value> {
             .collect::<Vec<_>>()
     };
     if state.no_tools.load(Ordering::Acquire) {
-        ensure!(offered.is_empty(), "non-tool model received tools");
+        // A `native_tools = false` model is prompt-guided (69b1b50fd): it gets
+        // no native tool wire, but its tools, search included, as prompt text,
+        // and skill metadata only together with a readable `skill_read`.
+        ensure!(offered.is_empty(), "prompt-guided model received native tools");
         ensure!(
-            !system.contains("<available_skills>"),
-            "non-tool model received unreadable skill metadata"
+            system.contains("## Tool Use Protocol") && system.contains("**capability_search**:"),
+            "prompt-guided model lacks search as prompt text"
+        );
+        ensure!(
+            !system.contains("<available_skills>") || system.contains("**skill_read**:"),
+            "prompt-guided model received unreadable skill metadata"
+        );
+        ensure!(
+            state.skill != Some(true) || system.contains("<name>prx_probe</name>"),
+            "prompt-guided model lacks installed skill metadata"
         );
         ensure!(round == 0, "non-tool control unexpectedly retried");
         state.requests.lock().push(request.clone());

@@ -251,6 +251,9 @@ async fn offered_tools_for(
     // genuine admitted capability instead of closing on fixture latency.
     config.decision_engine.latency_budget_ms = 1_000;
     config.tool_tiering = tiering;
+    // A default install publishes every tool (06d6e349f); tiering is the
+    // subject here, so these fixtures run on the deferred surface.
+    config.tool_tiering.defer_unlisted = Some(true);
     let admitted = super::turn_characterization_tests::admit_chat_fixture_with_config(
         provider.clone(),
         Some(probe_registry()),
@@ -332,6 +335,9 @@ async fn plain_answer_offers_for(
     let mut config = crate::config::Config::default();
     config.workspace_dir = workspace.to_owned();
     config.tool_tiering = tiering;
+    // A default install publishes every tool (06d6e349f); tiering is the
+    // subject here, so these fixtures run on the deferred surface.
+    config.tool_tiering.defer_unlisted = Some(true);
     config.autonomy.level = autonomy;
     let admitted = super::turn_characterization_tests::admit_chat_fixture_with_config(
         provider.clone(),
