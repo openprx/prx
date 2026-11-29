@@ -22,11 +22,23 @@ pub(super) async fn enrich_inbound(
         return content.to_string();
     }
     let cap = channel.config().attachment_fetch.max_bytes;
+    let cancelled = turn_token(&channel.inner);
     let mut parts = vec![content.to_string()];
-    // Every attachment, in list order, one fetch at a time.
+    // Every attachment, in list order, one fetch at a time. A cancelled turn
+    // (`turn.cancel`, its budget) ends a pending fetch at once; nothing of a
+    // fetch that did not finish reaches the turn.
     for attachment in attachments {
         let max_bytes = cap.unwrap_or(attachment.size);
-        match channel.fetch_attachment(&attachment.object_id, max_bytes).await {
+        let fetch = channel.fetch_attachment(&attachment.object_id, max_bytes);
+        let fetched = match &cancelled {
+            Some(token) => tokio::select! {
+                biased;
+                () = token.cancelled() => Err(anyhow::anyhow!("turn cancelled")),
+                fetched = fetch => fetched,
+            },
+            None => fetch.await,
+        };
+        match fetched {
             Ok(bytes) => parts.push(render_attachment(&attachment, &bytes)),
             Err(error) => {
                 tracing::debug!(
@@ -39,6 +51,18 @@ pub(super) async fn enrich_inbound(
         }
     }
     parts.join("\n")
+}
+
+/// Cancellation token of the active turn, bound before its input is enriched.
+fn turn_token(inner: &Inner) -> Option<tokio_util::sync::CancellationToken> {
+    let turn = crate::channels::rich_turn::active_turn()?;
+    inner
+        .turns
+        .lock()
+        .get(&turn.conversation_id)?
+        .iter()
+        .find(|slot| slot.turn_id == turn.turn_id)
+        .map(|slot| slot.token.clone())
 }
 
 fn render_attachment(attachment: &crate::channels::rich::AttachmentRef, bytes: &[u8]) -> String {
