@@ -10,9 +10,11 @@ import json
 import math
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 
@@ -42,6 +44,9 @@ def build_parser():
     p.add_argument("--agent-timeout-multiplier", type=float, default=1)
     p.add_argument("--proxy-bind")
     p.add_argument("--proxy-peers")
+    p.add_argument("--image-store", type=Path, default=Path(pins.IMAGE_STORE_DEFAULT),
+                   help="path on the filesystem that holds the container images (disk guard)")
+    p.add_argument("--container-cli", default="podman", help="CLI that lists and removes images and containers")
     p.add_argument("--allow-github", action="store_true",
                    help="do not block github.com (the benchmark repositories become reachable)")
     p.add_argument("--allow-unpinned", action="store_true", help="run although DATASET_DIGEST is empty")
@@ -185,6 +190,160 @@ def run_unit(a, run_dir, task, n, dataset, digest, block_hosts, launch=subproces
     return record
 
 
+def task_images(task_dir):
+    """Every `docker_image` reference named anywhere in the task's task.toml (environment and verifier)."""
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "docker_image" and isinstance(value, str) and value not in found:
+                    found.append(value)
+                else:
+                    walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    walk(tomllib.loads(read_bounded(Path(task_dir) / "task.toml").decode()))
+    return found
+
+
+def cli_run(command):
+    """Run a container CLI command; returns (returncode, stdout). Never raises."""
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=300)
+        return done.returncode, done.stdout
+    except (OSError, subprocess.SubprocessError):
+        return 127, ""
+
+
+def gib(n):
+    return f"{n / 1024 ** 3:.1f}"
+
+
+class DiskGuard:
+    """Per-task disk handling: wait for free space before a task, prune its images after its last trial.
+
+    Only the task's own image references (and containers created from them) are ever removed.
+    """
+
+    def __init__(self, dataset, run_dir, todo, store, cli="podman", floor_gib=pins.DISK_FLOOR_GIB,
+                 free=lambda path: shutil.disk_usage(path).free, run=cli_run, sleep=time.sleep,
+                 clock=time.monotonic, log=print, interval=60.0):
+        self.dataset, self.run_dir, self.store, self.cli = Path(dataset), Path(run_dir), Path(store), cli
+        self.floor, self.free, self.run, self.sleep, self.clock, self.log = floor_gib * 1024 ** 3, free, run, sleep, clock, log
+        self.interval = interval
+        self.left = {}
+        for task, _ in todo:
+            self.left[task] = self.left.get(task, 0) + 1
+        self.state = {}
+        self.lock = threading.Lock()
+
+    def paths(self):
+        return [self.store] if str(self.store) == "/" else [self.store, Path("/")]
+
+    def free_now(self):
+        out = {}
+        for path in self.paths():
+            try:
+                out[str(path)] = self.free(path)
+            except OSError:
+                pass
+        return out
+
+    def wait_for_space(self):
+        """Block until every checked path has at least the floor free; log once per interval."""
+        last = None
+        while True:
+            low = [(path, size) for path, size in self.free_now().items() if size < self.floor]
+            if not low:
+                return
+            if last is None or self.clock() - last >= self.interval:
+                for path, size in low:
+                    self.log(f"pausing: free disk {gib(size)} GB < {self.floor // 1024 ** 3} GB on {path}")
+                last = self.clock()
+            self.sleep(min(self.interval, 5.0))
+
+    def image_size(self, ref):
+        """Bytes of a local image, or None when it is not present."""
+        rc, out = self.run([self.cli, "image", "inspect", "--format", "{{.Size}}", ref])
+        try:
+            return int(out.strip()) if rc == 0 else None
+        except ValueError:
+            return None
+
+    def start(self, task):
+        """Called before each unit; the first unit of a task waits for space and records the starting state."""
+        with self.lock:
+            entry = self.state.get(task)
+            first = entry is None
+            if first:
+                entry = self.state[task] = {"ready": threading.Event()}
+        if not first:
+            entry["ready"].wait()
+            return
+        try:
+            self.wait_for_space()
+            images = task_images(self.dataset / task)
+            entry["images"] = images
+            entry["present_before"] = {ref: self.image_size(ref) for ref in images}
+            entry["free_before"] = self.free_now()
+            entry["started_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        finally:
+            entry["ready"].set()
+
+    def finish(self, task):
+        """Called after each unit; after the task's last unit, record sizes and remove its images and containers."""
+        with self.lock:
+            self.left[task] = self.left.get(task, 1) - 1
+            last = self.left[task] <= 0
+        if last and task in self.state:
+            self.prune(task)
+
+    def prune(self, task):
+        entry = self.state[task]
+        refs = entry.get("images", [])
+        free_after_trials = self.free_now()
+        sizes = {ref: self.image_size(ref) for ref in refs}
+        removed, containers = [], []
+        for ref in refs:
+            rc, out = self.run([self.cli, "ps", "-a", "-q", "--filter", f"ancestor={ref}"])
+            for cid in out.split() if rc == 0 else []:
+                if self.run([self.cli, "rm", "-f", cid])[0] == 0:
+                    containers.append(cid)
+        for ref in refs:
+            if sizes[ref] is not None and self.run([self.cli, "rmi", ref])[0] == 0:
+                removed.append({"ref": ref, "bytes": sizes[ref]})
+        free_after_prune = self.free_now()
+        freed = {p: free_after_prune.get(p, 0) - v for p, v in free_after_trials.items()}
+        pulled = sum(s for ref, s in sizes.items() if s is not None and entry["present_before"].get(ref) is None)
+        record = {"task": task, "images": [{"ref": ref, "present_before": entry["present_before"].get(ref) is not None,
+                                             "bytes": sizes[ref]} for ref in refs],
+                  "image_bytes_pulled": pulled, "free_bytes_before": entry["free_before"],
+                  "free_bytes_after_trials": free_after_trials, "free_bytes_after_prune": free_after_prune,
+                  "removed_images": removed, "removed_containers": containers,
+                  "bytes_freed": sum(r["bytes"] for r in removed), "disk_bytes_freed": freed,
+                  "started_at": entry.get("started_at"),
+                  "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        path = self.run_dir / "results" / f"{task}__images.json"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(record, indent=2) + "\n")
+        except OSError:
+            pass
+        self.log(f"pruned {task}: {len(removed)} image(s), {len(containers)} container(s), "
+                 f"{gib(record['bytes_freed'])} GB of images removed; pulled {gib(pulled)} GB; "
+                 f"free {', '.join(f'{p} {gib(v)} GB' for p, v in free_after_prune.items())}")
+
+    def run_unit(self, a, run_dir, task, n, dataset, digest, block, **kwargs):
+        """run_unit wrapped with the guard: wait before the task's first trial, prune after its last."""
+        self.start(task)
+        try:
+            return run_unit(a, run_dir, task, n, dataset, digest, block, **kwargs)
+        finally:
+            self.finish(task)
+
+
 def main(argv=None):
     p = build_parser()
     a = p.parse_args(argv)
@@ -213,8 +372,29 @@ def main(argv=None):
     for task in tasks:
         print(f"  {task}")
     if a.dry_run:
+        dry_run_report(a, tasks, todo)
         return 0
     return execute(a, run_dir, todo, block)
+
+
+def dry_run_report(a, tasks, todo):
+    """Exercise the digest check and the disk guard's reads without containers or waiting."""
+    if Path(a.dataset_dir).is_dir() and list_tasks(a.dataset_dir):
+        now = dataset_digest(a.dataset_dir)
+        verdict = "match" if now == pins.DATASET_DIGEST else "MISMATCH (a real run would refuse to start)"
+        print(f"dataset digest: pinned {pins.DATASET_DIGEST}, dataset {now}: {verdict}")
+    else:
+        print(f"dataset digest: pinned {pins.DATASET_DIGEST}; dataset not exported, not checked")
+    guard = DiskGuard(a.dataset_dir, Path(a.runs_dir) / a.run_id, todo, a.image_store, a.container_cli)
+    for path, size in guard.free_now().items():
+        state = "ok" if size >= guard.floor else "a real run would pause"
+        print(f"disk guard: {gib(size)} GB free on {path} (floor {pins.DISK_FLOOR_GIB} GB): {state}")
+    for task in tasks:
+        try:
+            refs = task_images(Path(a.dataset_dir) / task)
+        except (OSError, ValueError):
+            refs = []
+        print(f"  {task}: would remove after its last trial: {', '.join(refs) or 'no images named'}")
 
 
 def execute(a, run_dir, todo, block):
@@ -225,7 +405,8 @@ def execute(a, run_dir, todo, block):
         raise SystemExit(f"harbor {pins.HARBOR_VERSION} required, found: {version.strip()[:60]!r}")
     digest_now = dataset_digest(a.dataset_dir)
     if pins.DATASET_DIGEST and digest_now != pins.DATASET_DIGEST:
-        raise SystemExit("dataset digest differs from pins.DATASET_DIGEST")
+        raise SystemExit(f"dataset digest differs from the pin: pinned {pins.DATASET_DIGEST}, dataset {digest_now}")
+    print(f"dataset digest {digest_now} matches the pin" if pins.DATASET_DIGEST else f"dataset digest {digest_now} (unpinned)")
     if not pins.DATASET_DIGEST and not a.allow_unpinned:
         raise SystemExit("pins.DATASET_DIGEST is empty: pin it (--print-digest) or pass --allow-unpinned")
     sha_file = Path(a.binary).with_name(Path(a.binary).name + ".sha256")
@@ -236,11 +417,13 @@ def execute(a, run_dir, todo, block):
         "run_id": a.run_id, "dataset": f"{pins.DATASET_NAME}@{pins.DATASET_VERSION}",
         "dataset_digest": digest_now, "digest_pinned": bool(pins.DATASET_DIGEST),
         "harbor": pins.HARBOR_VERSION, "profile": a.profile, "trials": a.trials,
-        "git_sha": a.git_sha, "binary_sha256": digest, "blocked_hosts": block}, indent=2) + "\n")
+        "git_sha": a.git_sha, "binary_sha256": digest, "blocked_hosts": block,
+        "image_store": str(a.image_store), "disk_floor_gib": pins.DISK_FLOOR_GIB}, indent=2) + "\n")
     scan = (lambda trial: scan_secrets(trial, secret)) if secret else None
+    guard = DiskGuard(a.dataset_dir, run_dir, todo, a.image_store, a.container_cli)
     with ThreadPoolExecutor(max_workers=a.concurrency) as pool:
-        results = list(pool.map(lambda u: run_unit(a, run_dir, *u, a.dataset_dir, digest, block,
-                                                   finalize=finalize, scan=scan), todo))
+        results = list(pool.map(lambda u: guard.run_unit(a, run_dir, *u, a.dataset_dir, digest, block,
+                                                         finalize=finalize, scan=scan), todo))
     failed = [r for r in results if r["status"] != "done"]
     print(f"{len(results) - len(failed)} unit(s) done, {len(failed)} failed; rerun the same command to retry the failed ones")
     return 1 if failed else 0

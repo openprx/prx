@@ -6,12 +6,15 @@ parallel and resumable, and records a trajectory per trial.
 ## What is pinned, and where
 
 `pins.py` is the only place: dataset `terminal-bench/terminal-bench@4.1.0`, its
-digest (`DATASET_DIGEST`, empty until an operator pins it), the Harbor version
+digest (`DATASET_DIGEST`, the value `--print-digest` prints for the exported
+dataset), the Harbor version
 (`HARBOR_VERSION`), trials per task (5, the rules' minimum) and the default
-concurrency (2). A real run refuses a Harbor of another version and refuses an
-empty digest unless `--allow-unpinned` is given. To pin the digest: export the
-dataset once, run `run_tb2.sh --profile mock --run-id x --print-digest`, check
-it against the submission CI, and write it into `pins.py`.
+concurrency (2). A real run refuses a Harbor of another version, refuses to start when the
+dataset's printed digest differs from the pin (both values are printed), and
+refuses an empty pin unless `--allow-unpinned` is given. To change the pin:
+export the dataset once, run `run_tb2.sh --profile mock --run-id x
+--print-digest`, check it against the submission CI, and write it into
+`pins.py`.
 
 ## Prerequisites (QA host)
 
@@ -62,7 +65,8 @@ Options of `run_tb2.sh` (it passes everything to `run_bench.py`):
 `--profile`, `--run-id`, `--binary`, `--git-sha`, `--key-file`, `--trials`
 (default 5), `--concurrency` (default 2), `--subset N`, `--tasks a,b`,
 `--agent-timeout-multiplier`, `--proxy-bind`, `--proxy-peers`, `--allow-github`,
-`--allow-unpinned`, `--dry-run`.
+`--allow-unpinned`, `--image-store` (default `/data`), `--container-cli`
+(default `podman`), `--dry-run`.
 
 ```
 # (a) mock dry run: prints the plan, starts nothing
@@ -85,12 +89,29 @@ failure isolation and resume work per trial. A failed, timed-out or crashing
 trial is recorded and the run goes on. A rerun skips every trial whose marker
 `results/<task>__t<n>.json` says `done` and retries the others.
 
+## Disk guard (per-task prune and pause)
+
+Trials run task-major (all trials of a task, then the next). The first trial of
+a task waits while free space is below 4 GiB on the image store (`--image-store`,
+default `/data`) or on `/`, logging `pausing: free disk X GB < 4 GB on <path>`
+once a minute; it never skips or fails a task for disk reasons, and the operator
+stops the run to stop the wait. After the task's last trial (any outcome) the
+harness removes only that task's `docker_image` references from `task.toml`
+and the containers created from them (`podman rm -f`, `podman rmi`), and logs
+what it removed. Per task it writes `results/<task>__images.json`: image sizes,
+whether each was present before, bytes pulled, free bytes per path before the
+task, after its trials and after the prune, the removed images and containers,
+and the bytes freed. Use these to size the next run (image sizes are not known
+in advance). `--dry-run` prints the digest check, the current free space and the
+images each task would remove, without containers or waiting.
+
 ## Where results land
 
 `/opt/ops/bench/runs/<run-id>/` (`--runs-dir`):
 
 - `run.json`: dataset, digest, Harbor version, profile, binary hash, blocked hosts.
 - `results/<task>__t<n>.json`: per-trial status marker.
+- `results/<task>__images.json`: per-task image sizes, disk free before/after, prune log.
 - `jobs/<run-id>__<task>__t<n>/<trial>/`: Harbor's job output. `agent/` holds the
   raw output (`prx-stdout.txt`, `prx-stderr.txt`, `costs.jsonl`,
   `prx-transcript-stderr.txt`), the step-by-step
