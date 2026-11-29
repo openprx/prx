@@ -380,6 +380,9 @@ pub async fn run(config: Config, host: String, port: u16, shutdown: Cancellation
     for handle in handles {
         let _ = handle.await;
     }
+    // Bridge instances outlive the channels component: stop them for exit,
+    // which keeps their turns' codes (never `agent_updated`).
+    crate::channels::ramflux::stop_all(&config.workspace_dir).await;
     // D-046: an evolution verdict task may still be judging or recording
     // its cycle; the aborts above do not reach it. Cancel it and wait,
     // bounded, so it records the cycle before `main` shuts the runtime down.
@@ -1797,8 +1800,10 @@ fn has_supervised_channels(config: &Config) -> bool {
         || qq.is_some()
         || wacli.is_some()
         // The bridge runs for every enabled agent carrying `rf_account_id`;
-        // its `[channels_config.ramflux]` table is optional.
+        // its `[channels_config.ramflux]` table is optional. A live instance
+        // keeps the component running until a reconcile stops it.
         || crate::channels::ramflux::bridge_wanted(config)
+        || crate::channels::ramflux::any_live(&config.workspace_dir)
 }
 
 mod systemd_notify {

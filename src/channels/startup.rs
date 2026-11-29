@@ -10,7 +10,6 @@ use super::inbound_policy::{
     collect_bot_names, collect_bot_uuids, collect_group_reply_mode_by_channel, collect_mention_only_by_channel,
     normalize_allowlist, normalize_dm_policy, warn_open_policy_allowlist_alignment,
 };
-use super::rich::RichChannel;
 use super::runtime_commands::{build_channel_startup_provider, resolved_default_model, resolved_default_provider};
 use super::supervisor::spawn_supervised_listener;
 use super::{
@@ -18,7 +17,7 @@ use super::{
     DEFAULT_CHANNEL_INITIAL_BACKOFF_SECS, DEFAULT_CHANNEL_MAX_BACKOFF_SECS, DingTalkChannel, DiscordChannel,
     EmailChannel, HashMap, HookManager, IMessageChannel, InboundPolicyConfig, IrcChannel, LarkChannel, LinqChannel,
     MattermostChannel, Memory, Mutex, NextcloudTalkChannel, Observer, Provider, ProviderCacheKey, ProviderCacheMap,
-    QQChannel, RamfluxChannel, Result, SignalChannel, SignalNativeChannel, SlackChannel, TelegramChannel, WacliChannel,
+    QQChannel, Result, SignalChannel, SignalNativeChannel, SlackChannel, TelegramChannel, WacliChannel,
     WhatsAppChannel, irc, memory, observability, outbound_registry, providers, runtime, tools, traits, turn_source,
     wacli,
 };
@@ -41,7 +40,11 @@ pub(super) fn check_channel_startup_default(config: &Config) -> Result<()> {
 pub async fn start_channels(config: Config, shutdown: CancellationToken) -> Result<()> {
     let shared_config = crate::config::new_shared(config.clone());
     let generation = shared_config.pin();
-    start_channels_with_config(config, shared_config, generation, shutdown).await
+    let workspace_dir = config.workspace_dir.clone();
+    let result = start_channels_with_config(config, shared_config, generation, shutdown).await;
+    // The bridge instances outlive a component; this command owns them.
+    super::ramflux::stop_all(&workspace_dir).await;
+    result
 }
 
 #[allow(clippy::too_many_lines)]
@@ -313,14 +316,13 @@ pub async fn start_channels_with_config(
     }
 
     // One bridge instance and socket per enabled agent carrying an
-    // `rf_account_id`. They close their sockets when this component stops,
-    // including when its task is aborted, before the next generation binds.
-    let ramflux_instances = RamfluxChannel::for_agents(&config);
-    for channel in &ramflux_instances {
-        channel.attach_stores(Arc::clone(&mem), Arc::clone(&conversation_histories));
+    // `rf_account_id`. The instances are process-wide: an instance whose
+    // inputs did not change keeps its socket, its connection and its running
+    // turns across this generation swap; the others were stopped and started.
+    let ramflux = super::ramflux::reconcile(&config, &mem, &conversation_histories).await;
+    for channel in &ramflux.channels {
         channels.push(Arc::new(channel.clone()));
     }
-    let _ramflux_shutdown = super::ramflux::ShutdownOnDrop::new(ramflux_instances);
 
     if let Some(ref wc) = config.channels_config.wacli {
         channels.push(Arc::new(
@@ -397,6 +399,13 @@ pub async fn start_channels_with_config(
         channels.extend(runtime.channels());
     }
 
+    if channels.is_empty() && ramflux.wanted == 0 && ramflux.stopped > 0 {
+        // The last bridge instance was just stopped and no other channel is
+        // configured: this generation is valid and has nothing to run.
+        crate::health::mark_component_ok("channels");
+        shutdown.cancelled().await;
+        return Ok(());
+    }
     if channels.is_empty() {
         println!("No channels configured. Run `prx init` to set up channels.");
         return Ok(());

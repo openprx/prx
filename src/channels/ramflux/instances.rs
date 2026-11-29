@@ -5,11 +5,12 @@
 //! `<workspace>/ramflux/run/<id_hash(account)>.sock` and its own registry name
 //! `ramflux:<id_hash(account)>`, so turns, queue, replay, waiting rows, erase
 //! and health are per account and a frame of one account is only ever written
-//! to that account's socket. The set is derived at every start of the channels
-//! component, so the config generation swap that follows an agent write starts
-//! and stops instances without a daemon restart. An instance built without an
-//! account (library and test use) is named `ramflux` and binds to the account
-//! of its first hello, as before.
+//! to that account's socket. The set is reconciled at every start of the
+//! channels component (see `registry`), so the config generation swap that
+//! follows an agent write starts and stops only the instances whose inputs
+//! changed, without a daemon restart. An instance built without an account
+//! (library and test use) is named `ramflux` and binds to the account of its
+//! first hello, as before.
 
 use super::{
     ApprovalGate, Authority, DoctorReport, Inner, RamfluxChannel, RpcHub, authorization, crypto, outbox, socket,
@@ -42,7 +43,7 @@ pub fn is_bridge_channel(name: &str) -> bool {
 }
 
 /// Directory of the per-account sockets.
-fn run_dir(workspace_dir: &Path) -> PathBuf {
+pub(super) fn run_dir(workspace_dir: &Path) -> PathBuf {
     workspace_dir.join("ramflux").join("run")
 }
 
@@ -86,7 +87,7 @@ pub(super) struct Binding<'a> {
 }
 
 /// The binding of an enabled agent carrying an rf account id.
-fn binding<'a>(config: &Config, name: &'a str, agent: &'a DelegateAgentConfig) -> Option<Binding<'a>> {
+pub(super) fn binding<'a>(config: &Config, name: &'a str, agent: &'a DelegateAgentConfig) -> Option<Binding<'a>> {
     let account_id = agent
         .rf_account_id
         .as_deref()
@@ -119,7 +120,7 @@ pub fn bridge_wanted(config: &Config) -> bool {
 /// 16-hex prefix collides) are configuration errors: that instance is not
 /// started, with one error naming the agents, and nothing is retried until
 /// the next start of the channels component.
-fn startable<'a>(bindings: Vec<Binding<'a>>, workspace_dir: &Path) -> Vec<Binding<'a>> {
+pub(super) fn startable<'a>(bindings: Vec<Binding<'a>>, workspace_dir: &Path) -> Vec<Binding<'a>> {
     let mut taken: HashMap<PathBuf, &'a str> = HashMap::new();
     let mut startable = Vec::with_capacity(bindings.len());
     for binding in bindings {
@@ -207,6 +208,10 @@ pub(super) fn build(
         // other account is refused as for a rebinding today.
         account_id: Mutex::new(bound),
         inbound_tx: Mutex::new(None),
+        inbound_changed: tokio::sync::Notify::new(),
+        accept_task: Mutex::new(None),
+        stopping: AtomicBool::new(false),
+        stopped_turns: Mutex::new(HashMap::new()),
         turns: Mutex::new(HashMap::new()),
         turns_changed: tokio::sync::Notify::new(),
         tracked: Mutex::new(HashMap::new()),
@@ -251,46 +256,6 @@ pub(super) fn build(
 }
 
 impl RamfluxChannel {
-    /// One instance per enabled named agent whose record carries an
-    /// `rf_account_id`. None starts nothing. Sockets in the run directory of
-    /// accounts no agent carries any more are removed first; an instance that
-    /// fails to build is skipped with a warning that names no account, and the
-    /// next start of the channels component tries again.
-    #[must_use]
-    pub fn for_agents(config: &Config) -> Vec<Self> {
-        let bridge = config.channels_config.ramflux.clone().unwrap_or_default();
-        let workspace_dir = config.workspace_dir.as_path();
-        let secrets = secrets_dir(config);
-        let mut bindings: Vec<Binding<'_>> = config
-            .agents
-            .iter()
-            .filter_map(|(name, agent)| binding(config, name, agent))
-            .collect();
-        bindings.sort_by(|left, right| left.agent.cmp(right.agent));
-        let keep: Vec<PathBuf> = bindings
-            .iter()
-            .map(|binding| account_socket_path(workspace_dir, binding.account_id))
-            .collect();
-        // The sweep also removes sockets of the earlier 64-hex naming.
-        socket::remove_stale_sockets(&run_dir(workspace_dir), &keep);
-        if bindings.is_empty() {
-            tracing::info!("no enabled agent carries an rf_account_id; no ramflux socket is opened");
-        }
-        let bindings = startable(bindings, workspace_dir);
-        bindings
-            .into_iter()
-            .filter_map(
-                |binding| match build(bridge.clone(), workspace_dir, &secrets, Some(binding)) {
-                    Ok(channel) => Some(channel),
-                    Err(error) => {
-                        tracing::warn!(error = %error, "ramflux account channel was not started");
-                        None
-                    }
-                },
-            )
-            .collect()
-    }
-
     /// What `prx channel doctor` prints per agent with an rf account, without
     /// opening the channel store: the agent name, the hashed account id, its
     /// socket, and whether the agent is enabled (a disabled agent has none).
@@ -377,24 +342,4 @@ pub async fn erase_account_data(
     .await??;
     memory.checkpoint_wal().await?;
     Ok(())
-}
-
-/// Shuts the held instances down when dropped: their accept loops end, their
-/// connections close and their sockets are unlinked. The channels component
-/// holds it for as long as it runs.
-pub struct ShutdownOnDrop(Vec<RamfluxChannel>);
-
-impl ShutdownOnDrop {
-    #[must_use]
-    pub const fn new(instances: Vec<RamfluxChannel>) -> Self {
-        Self(instances)
-    }
-}
-
-impl Drop for ShutdownOnDrop {
-    fn drop(&mut self) {
-        for instance in &self.0 {
-            instance.shutdown();
-        }
-    }
 }

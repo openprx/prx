@@ -42,13 +42,18 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
         RichReply::Typing(typing) => send_typing(&inner.rpc, typing).await,
         RichReply::Status(status) => {
             if matches!(status.state, TurnState::Started) {
+                inner.note_turn_started(&status.conversation_id, &status.turn_id);
                 open_outputs(inner, &status.conversation_id, &status.turn_id);
             }
             let terminal = matches!(status.state, TurnState::Done | TurnState::Failed);
             if terminal && !inner.note_final_output(&status.conversation_id, &status.turn_id, true) {
                 // The turn was reported `bridge_lost`; that is its terminal status.
                 settle_outputs(inner, &status.turn_id, false).await;
+                inner.terminal_left(&status.conversation_id, &status.turn_id);
                 return Ok(());
+            }
+            if terminal && inner.is_stopped_turn(&status.turn_id) {
+                return send_stopped_terminal(inner, status).await;
             }
             match status.state {
                 // The turn's reply is complete: its files follow the final
@@ -59,13 +64,64 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
                 // waits at the bridge gate and continues): outputs stay.
                 TurnState::Started | TurnState::Thinking | TurnState::ToolRunning | TurnState::AwaitingApproval => {}
             }
-            send_status(&inner.rpc, status).await
+            let sent = send_status(&inner.rpc, status).await;
+            if terminal {
+                inner.terminal_left(&status.conversation_id, &status.turn_id);
+            }
+            sent
         }
         RichReply::Surface(surface) => send_surface(inner, surface).await,
         RichReply::TaskUpdate(update) => send_task_update(&inner.rpc, update).await,
         RichReply::TaskPropose(propose) => send_task_propose(&inner.rpc, propose).await,
         RichReply::Attachment(attachment) => send_attachment(&inner.rpc, attachment).await,
     }
+}
+
+/// Error code of a turn stopped because its agent was updated.
+const AGENT_UPDATED_CODE: &str = "agent_updated";
+const AGENT_UPDATED_MESSAGE: &str = "the agent was updated; this turn was stopped";
+
+/// The terminal status of a turn an agent update stopped. Its cancellation
+/// (`cancelled` or `turn_aborted`) is reported as `agent_updated`; any other
+/// outcome keeps its own code. The frame is stored and written without
+/// waiting for the host's answer, and the stop is released however the send
+/// ends.
+async fn send_stopped_terminal(inner: &Inner, status: &TurnStatus) -> anyhow::Result<()> {
+    settle_outputs(inner, &status.turn_id, matches!(status.state, TurnState::Done)).await;
+    let mut status = status.clone();
+    if matches!(status.state, TurnState::Failed)
+        && status
+            .error
+            .as_ref()
+            .is_some_and(|error| matches!(error.code.as_str(), "cancelled" | "turn_aborted"))
+    {
+        status.error = Some(crate::channels::rich::TurnError {
+            code: AGENT_UPDATED_CODE.to_owned(),
+            message: AGENT_UPDATED_MESSAGE.to_owned(),
+        });
+    }
+    let sent = post_status(inner, &status).await;
+    inner.terminal_left(&status.conversation_id, &status.turn_id);
+    sent
+}
+
+/// Store and write one `turn.status` without waiting for its answer. The
+/// frame stays queued for replay until the host acknowledges it.
+pub(super) async fn post_status(inner: &Inner, status: &TurnStatus) -> anyhow::Result<()> {
+    let params = TurnStatusParams {
+        conversation_id: &status.conversation_id,
+        turn_id: &status.turn_id,
+        state: status.state,
+        error: status.error.as_ref(),
+        approval_id: status.approval_id.as_deref(),
+    };
+    let mut value = serde_json::to_value(params)?;
+    inner.rpc.turn_ids.translate(&mut value);
+    inner
+        .rpc
+        .post_as(protocol::METHOD_TURN_STATUS, &value, &status.turn_id)
+        .await
+        .map_err(|error| anyhow::anyhow!(error))
 }
 
 pub async fn send_surface(inner: &super::Inner, surface: &SurfaceReply) -> anyhow::Result<()> {

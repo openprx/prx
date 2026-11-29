@@ -103,10 +103,19 @@ pub(super) async fn run_message_dispatch_loop_with_cleanup(
             None
         };
 
-        let worker_cleanup = crate::runtime::turn_cleanup::CleanupScope::new(Some(&cleanup), CancellationToken::new())?;
+        // A bridge turn runs detached under the bridge's own cleanup owner:
+        // its instance can outlive this component, and the turn finishes on
+        // the generation that admitted it. Every other turn stays here.
+        let bridge_turn = super::ramflux::is_bridge_channel(&msg.channel);
+        let owner = if bridge_turn {
+            super::ramflux::turn_tracker()
+        } else {
+            Arc::clone(&cleanup)
+        };
+        let worker_cleanup = crate::runtime::turn_cleanup::CleanupScope::new(Some(&owner), CancellationToken::new())?;
         let worker_ctx = Arc::clone(&ctx);
         let in_flight = Arc::clone(&in_flight_by_sender);
-        workers.spawn(async move {
+        let worker = async move {
             let _completion_guard = InFlightTaskCompletionGuard(Arc::clone(&completion));
 
             let work = async {
@@ -136,7 +145,12 @@ pub(super) async fn run_message_dispatch_loop_with_cleanup(
                     active.remove(&sender_scope_key);
                 }
             }
-        });
+        };
+        if bridge_turn {
+            drop(tokio::spawn(worker));
+        } else {
+            workers.spawn(worker);
+        }
 
         while let Some(result) = workers.try_join_next() {
             log_worker_join_result(result);

@@ -485,6 +485,9 @@ impl FrameLog for Inner {
                 tracing::warn!(%error, "ramflux open turn row was not removed");
             }
             self.turn_sources.lock().remove(frame.internal_turn);
+            // Stored is enough for a stop by an agent update: the next
+            // instance of the account replays the row.
+            self.terminal_left(frame.conversation_id, frame.internal_turn);
         }
         Recorded::Stored(RowKey {
             account: origin.account,

@@ -18,6 +18,7 @@ mod object_ref;
 mod outbound;
 mod outbox;
 mod protocol;
+mod registry;
 mod rpc;
 mod socket;
 mod storage;
@@ -27,7 +28,8 @@ mod turn_queue;
 mod waiting;
 
 pub(crate) use instances::is_bridge_channel;
-pub use instances::{ShutdownOnDrop, bridge_wanted, erase_account_data};
+pub use instances::{bridge_wanted, erase_account_data};
+pub(crate) use registry::{any_live, reconcile, stop_all, turn_tracker};
 
 #[cfg(test)]
 mod tests;
@@ -60,6 +62,11 @@ struct TurnSlot {
     /// to the RPC hub. A disconnect then neither cancels the turn nor reports
     /// it `bridge_lost`: it finishes, and replay delivers what it produced.
     final_output: bool,
+    /// The turn reported `started`; it ends with a terminal status of its own.
+    started: bool,
+    /// The turn's terminal `turn.status` was stored, written, or replaced by
+    /// its `bridge_lost` status.
+    terminal: bool,
 }
 
 struct LostTurn {
@@ -148,6 +155,15 @@ pub(crate) struct Inner {
     last_ping_ms: AtomicU64,
     account_id: Mutex<Option<String>>,
     inbound_tx: Mutex<Option<mpsc::Sender<RichInbound>>>,
+    /// A listener installed a new `inbound_tx`.
+    inbound_changed: tokio::sync::Notify,
+    /// The accept loop started by [`RamfluxChannel::start`].
+    accept_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// [`RamfluxChannel::stop`] runs: no new turn binds.
+    stopping: AtomicBool,
+    /// Turns that an agent update stopped, with whether each reported
+    /// `started`, until their terminal status is stored or sent.
+    stopped_turns: Mutex<HashMap<String, bool>>,
     turns: Mutex<HashMap<String, Vec<TurnSlot>>>,
     turns_changed: tokio::sync::Notify,
     tracked: Mutex<HashMap<MessageKey, TrackedMessage>>,
@@ -226,16 +242,30 @@ impl Inner {
         socket::ping_is_fresh(last, unix_ms())
     }
 
-    async fn emit_inbound(&self, event: RichInbound) -> Result<(), inbound::InboundError> {
-        let tx = self.inbound_tx.lock().clone();
-        if let Some(tx) = tx {
-            tx.send(event)
-                .await
-                .map_err(|_| inbound::InboundError::Failed("rich listener closed".to_string()))?;
-        } else {
-            return Err(inbound::InboundError::Failed("rich listener unavailable".to_owned()));
+    /// Hand `event` to the listener. A closed listener is waited out: the
+    /// next channels component installs its own (an instance kept across a
+    /// config generation), unless this instance shuts down first.
+    async fn emit_inbound(&self, mut event: RichInbound) -> Result<(), inbound::InboundError> {
+        loop {
+            let changed = self.inbound_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let Some(tx) = self.inbound_tx.lock().clone() else {
+                return Err(inbound::InboundError::Failed("rich listener unavailable".to_owned()));
+            };
+            if tx.is_closed() {
+                tokio::select! {
+                    () = &mut changed => continue,
+                    () = self.shutdown.cancelled() => {
+                        return Err(inbound::InboundError::Failed("rich listener closed".to_string()));
+                    }
+                }
+            }
+            match tx.send(event).await {
+                Ok(()) => return Ok(()),
+                Err(mpsc::error::SendError(returned)) => event = returned,
+            }
         }
-        Ok(())
     }
 
     fn emit_message(
@@ -284,6 +314,10 @@ impl Inner {
     }
 
     fn bind_turn(&self, conversation_id: &str, turn_id: &str, token: CancellationToken) {
+        if self.stopped_turns.lock().contains_key(turn_id) {
+            // Claimed before an agent update stopped this instance.
+            token.cancel();
+        }
         self.rpc.turn_ids.bind_direct(conversation_id, turn_id);
         self.rpc.bind_turn_token(turn_id, token.clone());
         let mut turns = self.turns.lock();
@@ -297,7 +331,23 @@ impl Inner {
             turn_id: turn_id.to_string(),
             token,
             final_output: false,
+            started: false,
+            terminal: false,
         });
+    }
+
+    /// Note that `turn_id` reported `started`.
+    fn note_turn_started(&self, conversation_id: &str, turn_id: &str) {
+        let mut turns = self.turns.lock();
+        if let Some(slot) = turns
+            .get_mut(conversation_id)
+            .and_then(|slots| slots.iter_mut().find(|slot| slot.turn_id == turn_id))
+        {
+            slot.started = true;
+        }
+        if let Some(started) = self.stopped_turns.lock().get_mut(turn_id) {
+            *started = true;
+        }
     }
 
     /// Note that a final reply (or, with `terminal`, a terminal status) of
@@ -330,6 +380,7 @@ impl Inner {
         }
         let message_id = self.slot_turns.lock().remove(turn_id);
         drop(turns);
+        self.note_stopped_unbound(turn_id);
         self.turns_changed.notify_waiters();
         if let Some(message_id) = message_id {
             self.message_memories.lock().remove(&message_id.key);
@@ -748,6 +799,143 @@ impl Inner {
     }
 }
 
+/// Why a bridge instance stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopReason {
+    /// Its agent record or the bridge settings changed, or its account left
+    /// the agent set: every turn it stops ends `failed`, `agent_updated`.
+    AgentUpdated,
+    /// prx exits: turns keep their codes; turns still open are reported
+    /// `prx_restarted` after the next start.
+    Shutdown,
+}
+
+impl Inner {
+    /// Whether an agent update stopped `turn_id` and waits for its terminal status.
+    fn is_stopped_turn(&self, turn_id: &str) -> bool {
+        self.stopped_turns.lock().contains_key(turn_id)
+    }
+
+    /// The terminal status of `turn_id` was stored, written, or replaced by
+    /// its `bridge_lost` status. A stop no longer waits for it, and a stop
+    /// that begins later does not either.
+    fn terminal_left(&self, conversation_id: &str, turn_id: &str) {
+        let mut turns = self.turns.lock();
+        if let Some(slot) = turns
+            .get_mut(conversation_id)
+            .and_then(|slots| slots.iter_mut().find(|slot| slot.turn_id == turn_id))
+        {
+            slot.terminal = true;
+        }
+        let removed = self.stopped_turns.lock().remove(turn_id).is_some();
+        drop(turns);
+        if removed {
+            self.turns_changed.notify_waiters();
+        }
+    }
+
+    /// A stopped turn that unbinds without having reported `started` never
+    /// sends a terminal status: the stop does not wait for one.
+    fn note_stopped_unbound(&self, turn_id: &str) {
+        let mut stopped = self.stopped_turns.lock();
+        if stopped.get(turn_id) == Some(&false) {
+            stopped.remove(turn_id);
+        }
+    }
+
+    /// Mark every turn that has not handed over its terminal status as
+    /// stopped by an agent update: the bound ones, and the ones claimed and
+    /// about to bind (the admission lock orders this against a claim).
+    fn mark_stopped_turns(&self) {
+        let _admission = self.admission.lock();
+        self.stopping.store(true, Ordering::Release);
+        let turns = self.turns.lock();
+        let slot_turns = self.slot_turns.lock();
+        let mut stopped = self.stopped_turns.lock();
+        for slot in turns.values().flatten().filter(|slot| !slot.terminal) {
+            stopped.insert(slot.turn_id.clone(), slot.started);
+        }
+        let bound: std::collections::HashSet<&str> =
+            turns.values().flatten().map(|slot| slot.turn_id.as_str()).collect();
+        for turn_id in slot_turns.keys().filter(|turn| !bound.contains(turn.as_str())) {
+            stopped.entry(turn_id.clone()).or_insert(false);
+        }
+    }
+
+    /// Wait until every stopped turn's terminal status left this instance.
+    async fn wait_stopped_turns(&self) {
+        loop {
+            let changed = self.turns_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.stopped_turns.lock().is_empty() {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// Store the `bridge_lost` statuses of a disconnect that no hello reported
+    /// yet. They are replayed by the instance that follows on this account.
+    async fn store_lost_status(&self) {
+        let lost = std::mem::take(&mut *self.lost_status.lock());
+        for item in lost {
+            let status = TurnStatus {
+                conversation_id: item.conversation_id,
+                turn_id: item.turn_id,
+                state: TurnState::Failed,
+                error: Some(TurnError {
+                    code: "bridge_lost".to_string(),
+                    message: "bridge connection lost".to_string(),
+                }),
+                approval_id: None,
+            };
+            if let Err(error) = outbound::post_status(self, &status).await {
+                tracing::debug!(%error, "ramflux bridge_lost status was not stored");
+            }
+        }
+    }
+}
+
+impl RamfluxChannel {
+    /// Stop this instance for good. For an agent update, every turn it runs
+    /// is cancelled and its terminal status (`agent_updated`) is stored, or
+    /// written to a connected host, before the account key is dropped; the
+    /// host's answer is not waited for. Then the listener and the connection
+    /// close, the socket file is unlinked and the eraser finishes. No new turn
+    /// binds once the stop has begun.
+    pub(crate) async fn stop(&self, reason: StopReason) {
+        if reason == StopReason::AgentUpdated {
+            self.inner.mark_stopped_turns();
+            self.inner.cancel_all();
+            self.inner.wait_stopped_turns().await;
+            self.inner.store_lost_status().await;
+        }
+        self.inner.stopping.store(true, Ordering::Release);
+        self.shutdown();
+        self.inner.cancel_all();
+        let accept = self.inner.accept_task.lock().take();
+        if let Some(accept) = accept {
+            if let Err(error) = accept.await {
+                tracing::warn!(%error, "ramflux accept loop did not end cleanly");
+            }
+        }
+        self.join_eraser().await;
+    }
+
+    /// Admit the stored waiting input again after a new listener replaced a
+    /// closed one, once a hello bound the account.
+    fn resume_after_listener_swap(&self) {
+        if !self.inner.hello_done.load(Ordering::Acquire) {
+            return;
+        }
+        let inner = Arc::clone(&self.inner);
+        tokio::spawn(async move {
+            waiting::resume_waiting(&inner).await;
+        });
+    }
+}
+
 /// What `prx channel doctor` prints for this channel before a peer connects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorReport {
@@ -830,7 +1018,7 @@ impl RamfluxChannel {
 
     pub(crate) fn claim_admitted(&self, conversation_id: &str, message_id: &str, turn_id: &str) -> bool {
         let admission = self.inner.admission.lock();
-        if !self.inner.queue.owns(conversation_id, message_id) {
+        if self.inner.stopping.load(Ordering::Acquire) || !self.inner.queue.owns(conversation_id, message_id) {
             return false;
         }
         if self.inner.claim_slot_message(conversation_id, message_id) {
@@ -917,9 +1105,9 @@ impl RamfluxChannel {
         {
             let listener = socket::bind(&self.inner.socket_path)?;
             let inner = Arc::clone(&self.inner);
-            tokio::spawn(async move {
+            *self.inner.accept_task.lock() = Some(tokio::spawn(async move {
                 socket::accept_loop(inner, listener).await;
-            });
+            }));
             self.inner.started.store(true, Ordering::Release);
             Ok(())
         }
@@ -1091,7 +1279,13 @@ impl Channel for RamfluxChannel {
 impl RichChannel for RamfluxChannel {
     async fn listen_rich(&self, tx: mpsc::Sender<RichInbound>) -> anyhow::Result<()> {
         self.ensure_eraser();
-        *self.inner.inbound_tx.lock() = Some(tx);
+        let previous = self.inner.inbound_tx.lock().replace(tx);
+        self.inner.inbound_changed.notify_waiters();
+        if previous.is_some_and(|previous| previous.is_closed()) {
+            // A kept instance under a new channels component: input the old
+            // component's listener dropped keeps its waiting row; admit it again.
+            self.resume_after_listener_swap();
+        }
         self.start().await?;
         self.inner.shutdown.cancelled().await;
         self.join_eraser().await;
@@ -1250,6 +1444,9 @@ impl RichChannel for RamfluxChannel {
     }
 
     fn accepts_message(&self, conversation_id: &str, message_id: &str) -> bool {
+        if self.inner.stopping.load(Ordering::Acquire) {
+            return false;
+        }
         let Some(account) = self.inner.account_id.lock().clone() else {
             return false;
         };
@@ -1348,6 +1545,11 @@ impl RichChannel for RamfluxChannel {
         }
         *self.inner.attached_memory.lock() = Some(memory);
         *self.inner.histories.lock() = Some(histories);
+        // A kept instance moves to the stores of a new channels component:
+        // the next turn builds its scopes over the new memory and hydrates
+        // its history into the new map. Running turns keep their own views.
+        self.inner.scopes.lock().clear();
+        self.inner.history_sessions.lock().clear();
     }
 }
 
