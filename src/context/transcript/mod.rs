@@ -172,7 +172,9 @@ impl<'a> Transcript<'a> {
     }
 
     /// The stored `turns` as model-facing history: each user message with its
-    /// stored attachment, each reply preceded by the tool rounds of its run.
+    /// stored attachment, each reply preceded by the tool rounds of its run
+    /// (for a child task run, of its model segments; see
+    /// [`ReplayLog::expand_turns`]).
     pub(crate) async fn expand_turns(&self, turns: Vec<ConversationTurn>) -> History {
         // Attachments are read back to the oldest turn replayed, whatever the
         // newest message rows of the session hold (deleted turns, continuation
@@ -192,13 +194,13 @@ impl<'a> Transcript<'a> {
     }
 
     /// The stored turns of a child session with the tool rounds of their runs
-    /// and of the runs' model segments ([`ReplayLog::expand_child_turns`]),
-    /// and whether a read window came back full (older tool rows may then be
-    /// missing). For displays only.
+    /// and of the runs' model segments, as the model replay sends them
+    /// ([`ReplayLog::expand_turns`]), and whether a read window came back full
+    /// (older tool rows may then be missing). For displays.
     pub(crate) async fn expand_child_turns_noted(&self, turns: Vec<ConversationTurn>) -> (History, bool) {
         let log = self.replay_log().await;
         let full = log.window_full();
-        (log.expand_child_turns(turns), full)
+        (log.expand_turns(turns), full)
     }
 
     /// The stored `turns` as history without any tool rows.

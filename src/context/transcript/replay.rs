@@ -16,7 +16,10 @@
 //! one `tool` message per call), between the user message and the assistant
 //! reply of the run that made them. A call without a stored result is paired
 //! with a stub result; a result without a stored call is dropped. A turn that
-//! was interrupted before its reply was stored is never replayed.
+//! was interrupted before its reply was stored is never replayed, except the
+//! rounds of a child task's model segments: they are replayed as the task's
+//! own, in input order, whether or not the task stored a reply
+//! ([`ReplayLog::expand_turns`]).
 //!
 //! When the request would be over its budget, the oldest replayed results are
 //! replaced by a one-line stub before anything else gives way
@@ -447,34 +450,47 @@ impl ReplayLog {
     /// its stored attachment's tail (the prefix is not replayed), each assistant
     /// reply preceded by the tool rounds of its run. Event ids line up with the
     /// messages, `None` for a replayed tool message.
+    ///
+    /// A child task's tool rows are written under its model segment runs, not
+    /// under the task run its reply is stored with; the rounds of a task's
+    /// segments are replayed as the task run's own, in input order: before a
+    /// later segment's input (steering), before the task's reply, and, for a
+    /// task that stored no reply (killed, failed), before the next user turn or
+    /// at the end. A log without segment rows replays exactly the runs' own
+    /// rounds.
     pub(crate) fn expand_turns(&self, turns: Vec<ConversationTurn>) -> History {
-        self.expand_turns_with(turns, false)
-    }
-
-    /// As [`Self::expand_turns`], for the stored turns of a child session as
-    /// the stored-transcript read shows them: a task run's reply is also
-    /// preceded by the tool rounds of its model segments, and a later
-    /// segment's input by the rounds of the segments before it.
-    pub(crate) fn expand_child_turns(&self, turns: Vec<ConversationTurn>) -> History {
-        self.expand_turns_with(turns, true)
-    }
-
-    fn expand_turns_with(&self, turns: Vec<ConversationTurn>, segments: bool) -> History {
         let mut out = History::default();
         let mut replayed_runs: HashSet<&str> = HashSet::new();
+        // The task run of the newest user turn, while its segments may still
+        // hold rounds that were not replayed.
+        let mut open_task: Option<&str> = None;
         for turn in turns {
             let event_id = turn.message_event_id.clone();
             let run = event_id
                 .as_deref()
                 .and_then(|id| self.run_of_event.get(id))
                 .map(String::as_str);
-            if segments && let Some(run_id) = run {
-                if turn.role == "user" {
-                    if let Some(task_run) = self.task_of_segment.get(run_id) {
-                        self.replay_segments(&mut out, &mut replayed_runs, task_run, Some(run_id));
-                    }
-                } else if turn.role == "assistant" {
-                    self.replay_segments(&mut out, &mut replayed_runs, run_id, None);
+            if turn.role == "user" {
+                let task = run.and_then(|run_id| self.task_of_run(run_id));
+                if let Some(previous) = open_task
+                    && task != Some(previous)
+                {
+                    self.replay_segments(&mut out, &mut replayed_runs, previous, None);
+                }
+                // A later segment's input follows the rounds of the segments
+                // before it; the task's own input precedes all of them.
+                if let (Some(task_run), Some(run_id)) = (task, run)
+                    && task_run != run_id
+                {
+                    self.replay_segments(&mut out, &mut replayed_runs, task_run, Some(run_id));
+                }
+                open_task = task;
+            } else if turn.role == "assistant"
+                && let Some(run_id) = run
+            {
+                self.replay_segments(&mut out, &mut replayed_runs, run_id, None);
+                if open_task == Some(run_id) {
+                    open_task = None;
                 }
             }
             // The rows are read newest first up to a cap, so the oldest turn
@@ -504,12 +520,26 @@ impl ReplayLog {
                 .push(crate::agent::turn_contracts::stored_turn_message(turn.role, content));
             out.event_ids.push(event_id);
         }
+        if let Some(task_run) = open_task {
+            self.replay_segments(&mut out, &mut replayed_runs, task_run, None);
+        }
         out
+    }
+
+    /// The task run `run_id` belongs to when it is a model segment of one, or
+    /// `run_id` itself when it is a task run with segments; `None` otherwise.
+    fn task_of_run<'a>(&'a self, run_id: &'a str) -> Option<&'a str> {
+        self.task_of_segment
+            .get(run_id)
+            .map(String::as_str)
+            .or_else(|| self.task_segments.contains_key(run_id).then_some(run_id))
     }
 
     /// Replay the tool rounds of the model segments of `task_run` not yet
     /// replayed, in input order, up to (without) `until`. Marked replayed
-    /// either way, as in [`Self::expand_turns`].
+    /// either way, as in [`Self::expand_turns`]. Each round goes through
+    /// [`TurnReplay::push_round`], so a call without a stored result (an
+    /// interrupted round) is closed by a stub result.
     fn replay_segments<'a>(
         &'a self,
         out: &mut History,

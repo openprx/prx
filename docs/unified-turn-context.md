@@ -400,7 +400,15 @@ by the handoff id.
 A child's first input is opened through `open_turn` (`src/runtime/child_turn.rs`):
 the recall, the fit to the budget and the child-open hook contribution, with no
 card. A continued child replays its stored turns and reads the replayed session
-recall. A child that replays no turn (a delegate, the first input of a fresh
+recall. The tool rounds of a task child are stored under its model segment runs
+(`child-segment:...`, each segment's input row naming the task run as
+`task_run_id`), not under the task run its reply is stored with; the replay
+places them as the task run's own, in segment order: before a later segment's
+input, before the task's reply, and, for a task that stored no reply (killed or
+failed), after its input, before the next user turn. A call without a stored
+result is paired with the stub result, as in any replayed round. The replayed
+rounds are ordinary history for the fit, folding and handoff. A session without
+segment rows replays exactly as before. A child that replays no turn (a delegate, the first input of a fresh
 task or worker child) reads the recall with the session copy, and its
 `[Current session context]` quotes the session that issued it
 (`parent_session_key`): the parent's recent rows, under the child task gate
