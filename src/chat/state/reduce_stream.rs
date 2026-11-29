@@ -620,17 +620,23 @@ impl ChatState {
         true
     }
 
-    /// **S3 T3-1**: `Action::StreamRetryAttempt` — a network retry attempt; trace + redraw only.
+    /// **S3 T3-1**: `Action::StreamRetryAttempt` — a network retry attempt:
+    /// one status line in the transcript (the attempt and the class of its
+    /// reason, never the reason text) plus the trace.
     ///
-    /// Does not mutate state (the driver keeps its own attempt count); the UI can show a "retrying" hint.
-    pub(super) fn reduce_stream_retry_attempt(&self, attempt: u8, reason: &str) -> Vec<Effect> {
-        let _ = &self.ui;
+    /// The driver keeps its own attempt count; the reducer only shows it.
+    pub(super) fn reduce_stream_retry_attempt(&mut self, attempt: u8, reason: &str) -> Vec<Effect> {
+        let text = super::context_view::retry_notice(attempt, reason);
+        self.ui
+            .conversation_lines
+            .push(super::system_conversation_line(text.clone()));
         let (reason_len, reason_sha256) = crate::agent::diagnostics::tool_parse_log_digest(reason);
         vec![
             Effect::LogTrace {
                 level: tracing::Level::INFO,
                 msg: format!("stream_retry_attempt #{attempt} reason_len={reason_len} reason_sha256={reason_sha256}"),
             },
+            Effect::SurfaceNotice { text },
             Effect::RequestRedraw,
         ]
     }

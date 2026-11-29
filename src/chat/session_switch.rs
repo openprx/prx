@@ -417,20 +417,5 @@ pub(super) fn should_ignore_session_event_after_chat_resume(
 
 #[cfg(feature = "terminal-tui")]
 fn conversation_lines_for_resumed_session(session: &session::ChatSession) -> Vec<tui::ConversationLine> {
-    session
-        .turns
-        .iter()
-        .filter_map(|turn| match turn.role.as_str() {
-            "user" => Some(tui::ConversationLine::User {
-                content: turn.content.clone(),
-            }),
-            "assistant" => Some(tui::ConversationLine::Assistant {
-                content: turn.content.clone(),
-            }),
-            "system" => Some(tui::ConversationLine::System {
-                content: turn.content.clone(),
-            }),
-            _ => None,
-        })
-        .collect()
+    crate::chat::state::conversation_lines_from_turns(&session.turns)
 }

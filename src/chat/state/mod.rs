@@ -8,6 +8,7 @@
 //! Design principles:
 //! - `ChatState::reduce` is a pure sync function: no I/O, no await, it only mutates itself
 
+mod context_view;
 mod reduce_input;
 mod reduce_session;
 mod reduce_stream;
@@ -85,32 +86,46 @@ impl StreamingDraft {
     }
 }
 
-#[cfg(feature = "terminal-tui")]
-fn conversation_lines_from_turns(turns: &[ChatTurn]) -> Vec<ConversationLine> {
+/// The transcript lines of stored turns ([`conversation_line_for_turn`]).
+pub(crate) fn conversation_lines_from_turns(turns: &[ChatTurn]) -> Vec<ConversationLine> {
     turns
         .iter()
-        .filter_map(|turn| match turn.role.as_str() {
-            "user" => Some(ConversationLine::User {
-                content: turn.content.clone(),
-            }),
-            "assistant" => Some(ConversationLine::Assistant {
-                content: turn.content.clone(),
-            }),
-            "system" => Some(ConversationLine::System {
-                content: turn.content.clone(),
-            }),
-            _ => None,
-        })
+        .filter_map(|turn| conversation_line_for_turn(&turn.role, &turn.content))
         .collect()
 }
 
+/// The transcript line of one stored turn. A context handoff is shown as its
+/// readable block ([`context_view::handoff_display_text`]), or as stored when
+/// its note does not parse.
+#[cfg(feature = "terminal-tui")]
+fn conversation_line_for_turn(role: &str, content: &str) -> Option<ConversationLine> {
+    if let Some(block) = context_view::handoff_display_text(role, content) {
+        return Some(ConversationLine::System { content: block });
+    }
+    let content = content.to_owned();
+    match role {
+        "user" => Some(ConversationLine::User { content }),
+        "assistant" => Some(ConversationLine::Assistant { content }),
+        "system" => Some(ConversationLine::System { content }),
+        _ => None,
+    }
+}
+
 #[cfg(not(feature = "terminal-tui"))]
-fn conversation_lines_from_turns(turns: &[ChatTurn]) -> Vec<ConversationLine> {
-    turns
-        .iter()
-        .filter(|turn| matches!(turn.role.as_str(), "user" | "assistant" | "system"))
-        .map(|turn| turn.content.clone())
-        .collect()
+fn conversation_line_for_turn(role: &str, content: &str) -> Option<ConversationLine> {
+    matches!(role, "user" | "assistant" | "system")
+        .then(|| context_view::handoff_display_text(role, content).unwrap_or_else(|| content.to_owned()))
+}
+
+/// A system notice line of the transcript.
+#[cfg(feature = "terminal-tui")]
+const fn system_conversation_line(content: String) -> ConversationLine {
+    ConversationLine::System { content }
+}
+
+#[cfg(not(feature = "terminal-tui"))]
+const fn system_conversation_line(content: String) -> ConversationLine {
+    content
 }
 
 /// What a stored turn keeps beyond its text, carried with it through a
@@ -1559,10 +1574,10 @@ const fn ui_dirty_for(action: &Action) -> bool {
         | Action::StreamCancelled { .. }
         | Action::ToolStarted { .. }
         | Action::ToolFinished { .. } => true,
+        // A retry writes its status line into conversation_lines.
+        Action::StreamRetryAttempt { .. } => true,
         // LogTrace only, UI unchanged
-        Action::StreamRetryAttempt { .. }
-        | Action::StreamUsageMetered { .. }
-        | Action::ProviderTurnReadyForCommit { .. } => false,
+        Action::StreamUsageMetered { .. } | Action::ProviderTurnReadyForCommit { .. } => false,
         Action::ToolProgress { .. } => true,
         // Tool evidence is session state the snapshot does not show.
         Action::ToolOutcomeRecorded { .. } => false,
@@ -1578,16 +1593,17 @@ const fn ui_dirty_for(action: &Action) -> bool {
         Action::SessionLoaded { .. } | Action::TurnCommitRequested { .. } | Action::TurnAbortSettled { .. } => true,
         Action::Awaited { action, .. } => ui_dirty_for(action),
         Action::SessionSaved { .. } | Action::SessionSwitched { .. } => false,
-        // Record*/compaction writes session.turns/history only. User-visible
-        // compaction feedback is `SystemMessageAdded`; budget UI refresh is
-        // `ContextWindowUpdated`, so the history patch itself is not snapshot-dirty.
+        // Record* writes session.turns/history only; budget UI refresh is
+        // `ContextWindowUpdated`.
         Action::RecordUserTurn(..)
         | Action::UserTurnAdmitted { .. }
         | Action::TurnRecordsAttached { .. }
         | Action::RecordAssistantTurn { .. }
         | Action::RecordSystemMessage { .. }
-        | Action::SetLeadingSystemPrompt { .. }
-        | Action::HistoryCompactionPatchApplied { .. } => false,
+        | Action::SetLeadingSystemPrompt { .. } => false,
+        // An adopted compaction writes its divider (and handoff block) into
+        // conversation_lines.
+        Action::HistoryCompactionPatchApplied { .. } => true,
         // The degradation notice writes a conversation line of its own.
         Action::HistoryCompactionDegraded { .. } => true,
         // v4: BackgroundSessionRecorded only upserts session.background_sessions

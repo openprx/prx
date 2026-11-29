@@ -153,6 +153,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A recurring Xin task paused while it ran is rescheduled as `pending` when
   the run commits, so it runs again once resumed instead of staying
   `completed` or `failed` until a manual run.
+- `prx chat` keeps every earlier exchange on screen across a context switch or
+  compaction and inserts a divider line at that point naming the kind, the
+  trigger and the generation. The handoff note is shown as a readable
+  `Context handoff` block instead of raw JSON, and each provider network retry
+  shows one status line with the attempt number and the class of its reason.
+  `--plain` prints the divider and the retry lines too. What is sent to the
+  model and what is stored are unchanged.
 
 ### Added
 

@@ -1,8 +1,9 @@
 //! Reducer arms for session load/save/switch, turn recording and history compaction.
 
 use super::{
-    ChatState, Effect, ToolTaskKey, TurnRecord, conversation_lines_from_turns, durable_turns_from_compacted_history,
-    handoff_note_contents, turn_evidence_by_history_index,
+    ChatState, Effect, ToolTaskKey, TurnRecord, context_view, conversation_line_for_turn,
+    conversation_lines_from_turns, durable_turns_from_compacted_history, handoff_note_contents,
+    system_conversation_line, turn_evidence_by_history_index,
 };
 use crate::chat::action::{CompactReason, ProviderUsageRecordKind};
 use crate::chat::session::{ChatSession, MainSessionTokenUsageRecord, MainSessionTokenUsageSummary};
@@ -606,6 +607,15 @@ impl ChatState {
         // Provenance of the handoff notes: those the session already kept
         // and the one this patch (built by the compaction code) brings.
         let mut handoff_notes = handoff_note_contents(&self.session.turns);
+        // The handoff this patch writes (a context switch), shown with the
+        // divider; a worker patch repeats the session's earlier ones.
+        let new_handoff = patch
+            .replacement
+            .iter()
+            .rev()
+            .filter(|message| crate::agent::compaction::is_context_handoff_message(message))
+            .find(|message| !handoff_notes.contains(&message.content))
+            .map(|message| message.content.clone());
         handoff_notes.extend(
             patch
                 .replacement
@@ -636,13 +646,24 @@ impl ChatState {
                     }),
             )
             .collect();
-        self.ui.conversation_lines = conversation_lines_from_turns(&self.session.turns);
+        // The transcript keeps every exchange as it was rendered: the switch
+        // only adds a divider and the handoff block it wrote.
+        let divider = context_view::switch_divider(new_handoff.as_deref(), matches!(reason, CompactReason::Manual));
+        self.ui
+            .conversation_lines
+            .push(system_conversation_line(divider.clone()));
+        if let Some(line) = new_handoff
+            .as_deref()
+            .and_then(|handoff| conversation_line_for_turn("assistant", handoff))
+        {
+            self.ui.conversation_lines.push(line);
+        }
         self.ui.conversation_generation = self.ui.conversation_generation.saturating_add(1);
         self.ui.turn_count = self.session.turns.len();
 
         let range_start_index: usize = patch.range_start();
         let range_end_index: usize = patch.range_end();
-        let mut effects = Vec::with_capacity(4);
+        let mut effects = Vec::with_capacity(5);
         if misaligned_at.is_some() {
             effects.push(Effect::LogTrace {
                 level: tracing::Level::WARN,
@@ -662,6 +683,7 @@ impl ChatState {
             },
             Effect::SaveSession(self.session_commit()),
             Effect::RequestRedraw,
+            Effect::SurfaceNotice { text: divider },
         ]);
         effects
     }
