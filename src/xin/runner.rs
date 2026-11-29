@@ -63,6 +63,8 @@ pub(super) struct RunContext {
     pub(super) config: Config,
     pub(super) security: Arc<SecurityPolicy>,
     pub(super) registry: BuiltinRegistry,
+    /// When each goal whose result cannot be written yet was last warned about.
+    pub(super) result_warnings: goal_result::WarningThrottle,
 }
 
 /// Run the xin dispatcher under the daemon's config generation and manager.

@@ -277,9 +277,11 @@ impl RuntimeEnvelope {
         Self::xin_with_session_key(workspace_id, format!("xin:{task_id}"), task_id, lease_epoch)
     }
 
-    /// `Xin` envelope for one step of a goal. Every step of the goal shares the
-    /// session key `xin:goal:{goal_id}`; run, attempt, lease and recipient stay
-    /// those of the step task, exactly as [`RuntimeEnvelope::xin`] derives them.
+    /// `Xin` envelope for one step of a goal, with the goal-scoped session key
+    /// `xin:goal:{goal_id}`. The Xin runner replaces it with the step's own
+    /// session `xin:goal:{goal_id}:{step_id}` (shared by the step's attempts);
+    /// run, attempt, lease and recipient stay those of the step task, exactly
+    /// as [`RuntimeEnvelope::xin`] derives them.
     #[must_use]
     pub fn xin_goal_step(
         workspace_id: impl Into<String>,

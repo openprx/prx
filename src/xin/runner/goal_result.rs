@@ -12,7 +12,39 @@ use crate::memory::Memory;
 use crate::runtime::envelope::RuntimeEnvelope;
 use crate::xin::store;
 use crate::xin::types::{GoalStatus, XinGoal};
+use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Shortest gap between two warnings about the same goal's unwritable result.
+const WARNING_GAP: Duration = Duration::from_secs(60);
+
+/// Rate of the "goal result memory unavailable" warning: the first failure of
+/// a goal is logged, then at most once a minute. The delivery itself is retried
+/// on every pass regardless.
+#[derive(Default)]
+pub(super) struct WarningThrottle(Mutex<HashMap<String, Instant>>);
+
+impl WarningThrottle {
+    /// Whether a warning about `goal_id` is due now; records it when it is.
+    fn due(&self, goal_id: &str) -> bool {
+        let now = Instant::now();
+        let mut last = self.0.lock();
+        match last.get(goal_id) {
+            Some(at) if now.duration_since(*at) < WARNING_GAP => false,
+            _ => {
+                last.insert(goal_id.to_owned(), now);
+                true
+            }
+        }
+    }
+
+    /// Forget `goal_id` once its result could be written.
+    fn clear(&self, goal_id: &str) {
+        self.0.lock().remove(goal_id);
+    }
+}
 
 /// The workspace memory handle, opened through the factory the agent
 /// runtime bootstrap uses.
@@ -52,7 +84,7 @@ fn result_envelope(config: &Config, goal: &XinGoal, finished_at: &str) -> Runtim
 }
 
 /// Record the result of the finished `goal` and mark it recorded.
-pub(super) async fn deliver(config: &Config, goal: &XinGoal) {
+pub(super) async fn deliver(config: &Config, warnings: &WarningThrottle, goal: &XinGoal) {
     let finished_at = goal.completed_at.unwrap_or(goal.updated_at).to_rfc3339();
     let meta = GoalResultMeta {
         result: ScheduledResultMeta {
@@ -75,17 +107,20 @@ pub(super) async fn deliver(config: &Config, goal: &XinGoal) {
     } else {
         match open_memory(config) {
             Ok(memory) => {
+                warnings.clear(&goal.id);
                 let envelope = result_envelope(config, goal, &finished_at);
                 record_goal(&memory, config, &envelope, &meta).await
             }
             Err(error) => {
                 // The marker stays unset, so the next pass tries again.
-                tracing::warn!(
-                    target: "xin",
-                    goal_id = %goal.id,
-                    error = %crate::agent::diagnostics::error_class(&error),
-                    "goal result memory unavailable"
-                );
+                if warnings.due(&goal.id) {
+                    tracing::warn!(
+                        target: "xin",
+                        goal_id = %goal.id,
+                        error = %crate::agent::diagnostics::error_class(&error),
+                        "goal result memory unavailable"
+                    );
+                }
                 return;
             }
         }

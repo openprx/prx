@@ -45,6 +45,7 @@ pub(super) async fn run(config: Config, shutdown: CancellationToken) -> Result<(
         config,
         security,
         registry: BuiltinRegistry::new(),
+        result_warnings: goal_result::WarningThrottle::default(),
     });
     let mut runs = RunSet::capture(shutdown.clone());
     let mut maintenance_timer = time::interval(Duration::from_secs(u64::from(maintenance_minutes) * 60));
@@ -202,7 +203,7 @@ fn start_goal_results(ctx: &Arc<RunContext>, runs: &mut RunSet) {
         };
         let run_ctx = Arc::clone(ctx);
         runs.spawn(scope, key, async move {
-            goal_result::deliver(&run_ctx.config, &goal).await;
+            goal_result::deliver(&run_ctx.config, &run_ctx.result_warnings, &goal).await;
         });
     }
 }
