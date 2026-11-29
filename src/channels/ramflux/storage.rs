@@ -435,3 +435,98 @@ pub fn secure_remove(path: &Path) -> Result<(), StorageError> {
     }
     crypto::overwrite_and_remove(path).map_err(|error| StorageError::Io(error.to_string()))
 }
+
+/// Blob kind of a sealed reply attachment, kept until its turn ends.
+const REPLY_OUTPUT_KIND: &str = "reply_output";
+
+/// Stored key of one reply attachment of a turn.
+#[must_use]
+pub fn reply_output_key(turn_id: &str, attachment_id: &str) -> String {
+    name(&format!("reply_output:{turn_id}:{attachment_id}"))
+}
+
+impl ChannelStore {
+    /// Seal and store one reply attachment under the erase index of its
+    /// turn's source message, so deleting that message, the conversation or
+    /// the account removes it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] without the transactional store, when the
+    /// account key is locked, when the source message was erased, or when the
+    /// write fails.
+    pub fn put_reply_output(
+        &self,
+        crypto: &AccountCrypto,
+        account_id: &str,
+        conversation_id: &str,
+        source_message_id: &str,
+        key: &str,
+        plaintext: &[u8],
+    ) -> Result<(), StorageError> {
+        let backend = self.backend().map_err(|error| StorageError::Io(error.to_string()))?;
+        let origin = crate::memory::erasure::ErasureOrigin::new(account_id, conversation_id, source_message_id);
+        let blob = crypto.seal(account_id, &origin.conversation, key, plaintext)?;
+        backend
+            .put_blob(&origin, REPLY_OUTPUT_KIND, key, &blob)
+            .map_err(|error| StorageError::Io(error.to_string()))
+    }
+
+    /// Open one reply attachment. `None` when it is gone (sent or erased).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] when the read fails or the row does not open.
+    pub fn load_reply_output(
+        &self,
+        crypto: &AccountCrypto,
+        account_id: &str,
+        conversation_id: &str,
+        key: &str,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let backend = self.backend().map_err(|error| StorageError::Io(error.to_string()))?;
+        let conversation = name(conversation_id);
+        let Some(blob) = backend
+            .get_blob(&name(account_id), &conversation, REPLY_OUTPUT_KIND, key)
+            .map_err(|error| StorageError::Io(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(crypto.open(account_id, &conversation, key, &blob)?))
+    }
+
+    /// Remove one reply attachment. A missing row is success.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] without the transactional store or when the
+    /// delete fails.
+    pub fn remove_reply_output(&self, account_id: &str, conversation_id: &str, key: &str) -> Result<(), StorageError> {
+        let backend = self.backend().map_err(|error| StorageError::Io(error.to_string()))?;
+        backend
+            .remove_blob(&name(account_id), &name(conversation_id), REPLY_OUTPUT_KIND, key)
+            .map_err(|error| StorageError::Io(error.to_string()))
+    }
+
+    /// Remove every reply attachment of the account whose key `live` does not
+    /// claim: the outputs an earlier process left when it stopped mid-turn.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] when the listing or a delete fails.
+    pub fn sweep_reply_outputs(&self, account_id: &str, live: impl Fn(&str) -> bool) -> Result<(), StorageError> {
+        let backend = self.backend().map_err(|error| StorageError::Io(error.to_string()))?;
+        let account = name(account_id);
+        let rows = backend
+            .list_blobs_of_kind(&account, REPLY_OUTPUT_KIND)
+            .map_err(|error| StorageError::Io(error.to_string()))?;
+        for (conversation, key, _) in rows {
+            if !live(&key) {
+                backend
+                    .remove_blob(&account, &conversation, REPLY_OUTPUT_KIND, &key)
+                    .map_err(|error| StorageError::Io(error.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+}

@@ -64,6 +64,7 @@ pub mod nodes;
 pub mod prompt;
 pub mod proxy_config;
 pub mod pushover;
+pub mod reply_attach;
 pub mod schema;
 pub mod session_status;
 pub mod sessions_history;
@@ -121,6 +122,7 @@ pub use message_send::{DaemonMessageSendTool, MessageSendTool};
 pub use nodes::NodesTool;
 pub use proxy_config::ProxyConfigTool;
 pub use pushover::PushoverTool;
+pub use reply_attach::{REPLY_ATTACH_TOOL_NAME, ReplyAttachTool};
 pub use schema::{ToolSchemaDialect, ToolSchemaRefusals};
 pub use session_status::SessionStatusTool;
 pub use sessions_history::SessionsHistoryTool;
@@ -168,6 +170,7 @@ pub const STATIC_PUBLIC_TOOL_NAMES: &[&str] = &[
     "skills_manage",
     "skill_execute",
     "message_send",
+    "reply_attach",
     "stay_silent",
     "sessions_spawn",
     "sessions_send",
@@ -539,6 +542,9 @@ pub fn all_tools_with_runtime_ext_and_extensions(
         ),
         Arc::new(FileWriteTool::new(security.clone()).with_workdir(Some(working_root.to_path_buf()))),
         Arc::new(FileEditTool::new(security.clone()).with_workdir(Some(working_root.to_path_buf()))),
+        // reply_attach hands a file to the current turn's reply where the
+        // surface takes attachments, and answers one sentence elsewhere.
+        Arc::new(ReplyAttachTool::new(security.clone()).with_workdir(Some(working_root.to_path_buf()))),
         Arc::new(ProxyConfigTool::new(shared_config.clone(), security.clone())),
         Arc::new(PushoverTool::new(security.clone(), workspace_dir.to_path_buf())),
         Arc::new(SkillsListTool::new(workspace_dir.to_path_buf(), root_config.clone())),
@@ -760,8 +766,8 @@ mod tests {
 
     #[test]
     fn static_public_tool_inventory_is_complete_unique_and_documented() {
-        // 55 since `transcript_search` (8050357bc).
-        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 55);
+        // 56 since `reply_attach`.
+        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 56);
         let unique = STATIC_PUBLIC_TOOL_NAMES.iter().copied().collect::<HashSet<_>>();
         assert_eq!(unique.len(), STATIC_PUBLIC_TOOL_NAMES.len());
 

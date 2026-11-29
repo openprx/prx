@@ -441,17 +441,19 @@ pub struct ReplyTaskProposeParams<'a> {
     pub steps: &'a [TaskStepWire<'a>],
 }
 
+/// One file sent to the user, inline. `size` and `sha256` (lowercase hex)
+/// describe the plain bytes that `bytes_b64` encodes. `stream_id` stays
+/// reserved and is never sent.
 #[derive(Debug, Clone, Serialize)]
 pub struct ReplyAttachmentParams<'a> {
     pub conversation_id: &'a str,
     pub turn_id: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bytes_b64: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stream_id: Option<&'a str>,
+    pub attachment_id: &'a str,
+    pub name: &'a str,
     pub mime: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<&'a str>,
+    pub size: u64,
+    pub sha256: &'a str,
+    pub bytes_b64: &'a str,
 }
 
 #[derive(Debug, Clone, Serialize)]
