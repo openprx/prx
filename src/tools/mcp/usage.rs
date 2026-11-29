@@ -332,7 +332,11 @@ impl Registry {
             .add(class, duration_ms, now);
         if let Some(tool) = pending.tool.as_deref() {
             if usage.listed.contains(tool) {
-                usage.tools.entry(tool.to_owned()).or_default().add(class, duration_ms, now);
+                usage
+                    .tools
+                    .entry(tool.to_owned())
+                    .or_default()
+                    .add(class, duration_ms, now);
             } else {
                 usage.unlisted.add(class, duration_ms, now);
             }
@@ -484,7 +488,13 @@ pub(super) fn cancelled_out(connection: u64, id: &RequestId) {
 
 /// A response or a JSON-RPC error with an id arrived. `listed` holds the tool
 /// names of a `tools/list` answer; `protocol` the version a start answer named.
-pub(super) fn response_in(connection: u64, id: &RequestId, class: Class, listed: Option<Vec<String>>, protocol: Option<String>) {
+pub(super) fn response_in(
+    connection: u64,
+    id: &RequestId,
+    class: Class,
+    listed: Option<Vec<String>>,
+    protocol: Option<String>,
+) {
     {
         let mut registry = REGISTRY.lock();
         let Some(conn) = registry.connections.get_mut(&connection) else {

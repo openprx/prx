@@ -253,7 +253,8 @@ impl ObservedHttpClient {
 
     fn note_response(&self, response: &PostResult) {
         if let Ok(
-            StreamableHttpPostResponse::Json(_, Some(session_id)) | StreamableHttpPostResponse::Sse(_, Some(session_id)),
+            StreamableHttpPostResponse::Json(_, Some(session_id))
+            | StreamableHttpPostResponse::Sse(_, Some(session_id)),
         ) = response
         {
             self.note(Some(session_id));
