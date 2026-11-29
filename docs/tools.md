@@ -263,7 +263,7 @@ The model receives every block of an MCP `tools/call` result, rendered as text i
 - Resource links render as `[resource link] <name> <uri>`, with the MIME type when present.
 - Embedded text resources render as `[resource <uri>]` followed by the text; embedded blobs, images and audio render as placeholders giving their type and size, never their base64 data.
 - A result with no content and no structured content renders as `(empty result)`. `isError: true` marks the call as failed and keeps its text.
-- A server reply that asks for client input (MRTR) becomes an input handle (see [MCP input requests](#mcp-input-requests)). A reply that returns a task is a tool error; the session (stdio or HTTP) stays up. Output schemas are not validated, and tool annotations are display-only metadata.
+- A server reply that asks for client input (MRTR) becomes an input handle (see [MCP input requests](#mcp-input-requests)). A reply that returns a task is waited for (see [MCP tasks](#mcp-tasks)); the session (stdio or HTTP) stays up. Output schemas are not validated, and tool annotations are display-only metadata.
 
 ## MCP input requests
 
@@ -293,6 +293,34 @@ round limit. No PRX prompt or confirmation is added.
 - Servers that speak the legacy revision (2025-11-25) never answer with `input_required`. They also see the
   elicitation capability; an `elicitation/create` request they send during a call is declined by the MCP
   client library.
+
+## MCP tasks
+
+PRX opts in to the tasks extension (`io.modelcontextprotocol/tasks`, revision 2026-07-28) in its client
+capabilities. A server that supports it may answer `tools/call` with a task instead of a result; a server
+that does not, or a server that chooses not to, answers as before and PRX sends no `tasks/get`.
+
+- Inline (the default): PRX polls `tasks/get` until the task ends and returns its result rendered like any
+  call result. A task that ends `failed` is a tool error with the server's status or error message; one that
+  ends `cancelled` is the tool error `task cancelled by the server`. The wait has no deadline of its own.
+  When the operator set `request_timeout_ms`, the wait ends after that time with
+  `task still working; task_id <id>; ...`, and the task is not cancelled.
+- Polls follow the server's `pollIntervalMs` and are never closer than 500 ms apart. Each `tasks/get` uses the
+  bounded request timeout. Between polls PRX holds no lock and no session; other calls to the same server run.
+- A turn that is stopped while it waits (or a process shutdown) ends the wait at once, and PRX sends one
+  `tasks/cancel` for the task in the background.
+- Background: `mcp_call` `{"action":"call","server":"<name>","tool":"<tool>","arguments":{...},"background":true}`
+  returns `{"server":...,"task_id":"<id>","status":"working",...}` at once when the server starts a task (a
+  server that answers with a result returns the result as usual). The model checks the task with
+  `{"action":"task","server":"<name>","task_id":"<id>","op":"get"}`, which returns the state while it runs and
+  the final result once it ended, and cancels it with `"op":"cancel"`. A read-only autonomy level refuses
+  `cancel`, as it refuses a call.
+- A task that asks for input (`input_required`) gives the model an input handle as described in
+  [MCP input requests](#mcp-input-requests); `respond` sends the answers with `tasks/update`. An inline task
+  is then waited for again; a background task keeps running and is checked with `op=get`.
+- Known tasks are kept in memory only, with the server's `ttlMs`; there is no cap. A task a server no longer
+  knows is reported with the `tasks/get` error, plus a note when its `ttlMs` has passed. Logs name the server
+  and the task status only, never task inputs or results.
 
 ## Tool behavior
 

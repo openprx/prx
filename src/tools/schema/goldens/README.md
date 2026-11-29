@@ -54,3 +54,12 @@ is again the execution golden without its root `allOf`, `anyOf` and `oneOf`:
 - `sessions_spawn`: optional `brief` and `references` for `spawn` and
   `continue` (`31a54044d`), and `transcript` for `history` (`145664dcb`).
 - `subagents`: the `status` filter gains `cancelled` (`e61aaa7e1`).
+
+On 2026-11-30 both `mcp_call` documents were updated again for the MCP client
+modules of protocol 2026-07-28:
+
+- `mcp_call`: action `respond`, the `handle` and `responses` properties and
+  the `respond` requirement (input requests, `eceb374d7`).
+- `mcp_call`: action `task`, the `task_id` and `op` properties, the
+  `background` flag of `call`, the `task` requirement and the `server`
+  description that names it (tasks extension).
