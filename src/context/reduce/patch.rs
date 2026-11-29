@@ -112,7 +112,7 @@ pub(crate) enum CompactionBuild {
 }
 
 /// Tokens a switch leaves room for in the handoff note it writes.
-const HANDOFF_NOTE_ALLOWANCE_TOKENS: usize = 600;
+pub(crate) const HANDOFF_NOTE_ALLOWANCE_TOKENS: usize = 600;
 
 /// The fewest leading weights whose sum reaches `needed`, or `None` when all of
 /// them together fall short. `Some(0)` when nothing is needed.

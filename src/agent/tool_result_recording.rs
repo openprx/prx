@@ -59,11 +59,7 @@ pub(crate) fn tool_result_inline_budget_for_history(
     history: &[ChatMessage],
     config: Option<&crate::config::AgentCompactionConfig>,
 ) -> usize {
-    let absolute_cap = if tool_name == "mcp_call" || tool_name.starts_with("mcp__") {
-        MAX_MCP_TOOL_RESULT_INLINE_CHARS
-    } else {
-        MAX_TOOL_RESULT_INLINE_CHARS
-    };
+    let absolute_cap = tool_result_absolute_cap(tool_name);
     let Some(config) = config else {
         return absolute_cap;
     };
@@ -81,6 +77,70 @@ pub(crate) fn tool_result_inline_budget_for_history(
     let token_derived_chars = remaining_tokens.saturating_mul(3).saturating_div(4);
     token_derived_chars.max(MIN_TOOL_RESULT_INLINE_CHARS).min(absolute_cap)
 }
+
+/// Tokens a cut result's reference block and its framing take, kept out of
+/// the preview a round budget leaves it.
+const ROUND_REFERENCE_TOKENS: usize = 120;
+
+/// The inline cap of each result of one tool round whose results do not fit
+/// together at their own caps.
+///
+/// `budget_tokens` is what the round may take; `demands[i]` the tokens result
+/// `i` takes at its own cap `caps[i]`; `lens[i]` and `toks[i]` the characters
+/// and tokens of its full text. The budget is split by water-filling: results
+/// in ascending demand, each taking at most an equal share of what is left. A
+/// result whose share covers its demand keeps its own cap. Any other result is
+/// cut to its share less the reference block, converted at its own measured
+/// characters per token with a tenth taken off, never below the smallest
+/// useful preview and never above its own cap (so never above the absolute
+/// cap of its tool).
+pub(crate) fn round_inline_caps(
+    budget_tokens: usize,
+    demands: &[usize],
+    lens: &[usize],
+    toks: &[usize],
+    caps: &[usize],
+) -> Vec<usize> {
+    let mut result = caps.to_vec();
+    let mut order: Vec<usize> = (0..demands.len()).collect();
+    order.sort_by_key(|&index| demands.get(index).copied().unwrap_or(0));
+    let mut remaining = budget_tokens;
+    let mut left = order.len();
+    for index in order {
+        let demand = demands.get(index).copied().unwrap_or(0);
+        let share = demand.min(remaining.checked_div(left).unwrap_or(0));
+        remaining = remaining.saturating_sub(share);
+        left = left.saturating_sub(1);
+        if share >= demand {
+            continue;
+        }
+        let len = lens.get(index).copied().unwrap_or(0);
+        let tok = toks.get(index).copied().unwrap_or(0).max(1);
+        let preview_tokens = share.saturating_sub(ROUND_REFERENCE_TOKENS);
+        let chars = u128::from(u64::try_from(preview_tokens).unwrap_or(u64::MAX))
+            * u128::from(u64::try_from(len).unwrap_or(u64::MAX))
+            * 9
+            / (u128::from(u64::try_from(tok).unwrap_or(u64::MAX)) * 10);
+        let chars = usize::try_from(chars).unwrap_or(usize::MAX);
+        if let Some(slot) = result.get_mut(index) {
+            *slot = chars.max(MIN_TOOL_RESULT_INLINE_CHARS).min(*slot);
+        }
+    }
+    result
+}
+
+/// The absolute inline cap of a tool's result, before any window applies.
+fn tool_result_absolute_cap(tool_name: &str) -> usize {
+    if tool_name == "mcp_call" || tool_name.starts_with("mcp__") {
+        MAX_MCP_TOOL_RESULT_INLINE_CHARS
+    } else {
+        MAX_TOOL_RESULT_INLINE_CHARS
+    }
+}
+
+/// The tool that reads a stored document's chunks, named in the reference
+/// block when the turn can call it.
+pub(crate) const DOCUMENT_CHUNK_READER: &str = "document_get_chunk";
 
 /// Status `persist_tool_output_document` reports for a stored document.
 const PERSISTED_DOCUMENT_STATUS: &str = "persisted_document_backend";
@@ -104,12 +164,15 @@ pub(crate) fn neutralise_reference_tags(text: &str) -> String {
 /// required here, but model history receives a stable document/vector anchor
 /// instead of a large raw blob, marked with the document backend's `status`.
 /// Later phases can persist the same `document_id` and `vector_anchor` in the
-/// document/vector layer without changing the history contract.
+/// document/vector layer without changing the history contract. With
+/// `chunk_reader` set (the turn can call [`DOCUMENT_CHUNK_READER`]) the block
+/// also names the chunk ids that tool reads.
 pub(super) fn compact_tool_result_for_history_with_status(
     tool_name: &str,
     content: &str,
     max_inline_chars: usize,
     status: &str,
+    chunk_reader: bool,
 ) -> String {
     // The model reads the masked form (CE-63). The whole output is masked before
     // the cut, so a secret that straddles the cut (a PEM block, a JWT) cannot
@@ -143,6 +206,14 @@ pub(super) fn compact_tool_result_for_history_with_status(
         crate::memory::chunker::chunk_markdown(&stored_text, crate::memory::chunker::DOCUMENT_CHUNK_TOKENS)
             .len()
             .max(1);
+    let read_with = if chunk_reader {
+        format!(
+            "read_with: {DOCUMENT_CHUNK_READER} chunk_id={document_id}:chunk:<0..{}>\n",
+            chunk_count.saturating_sub(1)
+        )
+    } else {
+        String::new()
+    };
     crate::security::redaction::redact_secrets(&format!(
         "{preview}\n\n[document_ingest_ref]\n\
 document_id: {document_id}\n\
@@ -154,7 +225,7 @@ inline_preview_bytes: {boundary}\n\
 chunks: {chunk_count}\n\
 vector_anchor: vector://{document_id}\n\
 status: {status}\n\
-[/document_ingest_ref]",
+{read_with}[/document_ingest_ref]",
         content.len()
     ))
 }

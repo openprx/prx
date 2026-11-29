@@ -16,6 +16,7 @@ mod provider_call;
 mod reply;
 mod request;
 mod request_event;
+mod round_admission;
 mod state;
 mod surface;
 mod tool_round;

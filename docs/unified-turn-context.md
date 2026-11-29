@@ -565,6 +565,27 @@ is written with a space before the bracket, so only PRX's block can be read as
 a reference. A step
 that clears emits `reduction_finished` with `step = "clear_tool_results"`.
 
+Tool results are admitted per round, at write time, before any of these steps
+(`src/agent/turn_engine/round_admission.rs`). Each result has its own cap: the
+characters left in the reserved window before the round, at three characters
+per four tokens, at least 200 and at most 48,000 (16,000 for MCP results). When
+the round's results at those caps fit together into the hard limit under the
+after-tools planning (the usage anchor when one is in force), every result is
+admitted at its own cap. Otherwise the round gets the hard limit less what no
+reduction removes: the system message, the live turn from its request on
+(earlier rounds of the turn and this round's tool-call message included) and,
+when anything older could be folded, the 600-token handoff note allowance. That
+budget is split across the results by water-filling, smallest first. A result
+whose share is below its demand is cut to the share less 120 tokens for the
+reference block, at its own measured characters per token less a tenth, never
+below 200 characters. A cut result is stored as a document exactly as an
+oversized result is; nothing is dropped, every call keeps its one result
+message in call order, and the whole output stays readable through the
+document. When the turn can call `document_get_chunk`, the reference block
+ends with `read_with: document_get_chunk chunk_id=<document_id>:chunk:<0..n-1>`
+before its closing tag (chunk ids are 0-based). A round admitted under a round
+budget logs one info line with counts.
+
 Steps that still run outside the ladder: the overflow retry (compaction, then a
 budget trim or an aggressive trim), the dispatcher rollover, the line-mode chat preflight compaction, the manual `/compact`, and
 the tool-surface deferral at turn opening (`src/runtime/turn_context/tool_fit.rs`).

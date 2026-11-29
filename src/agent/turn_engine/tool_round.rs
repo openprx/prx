@@ -14,8 +14,8 @@ use crate::agent::context_budget::reserve_request_tool_surface;
 use crate::agent::diagnostics::{redact_sensitive_json_keys, scrub_credentials, tool_parse_log_digest};
 use crate::agent::document_ingest::{persist_tool_output_document, persist_untrusted_external_copy};
 use crate::agent::tool_result_recording::{
-    ExecutedToolRecords, ObservedToolResult, ToolResultRecorder, compact_tool_result_for_history_with_status,
-    tool_result_inline_budget_for_history,
+    DOCUMENT_CHUNK_READER, ExecutedToolRecords, ObservedToolResult, ToolResultRecorder,
+    compact_tool_result_for_history_with_status, tool_result_inline_budget_for_history,
 };
 use crate::agent::tool_scheduler::{execute_tools_with_order, shared_unrecoverable_tool_error};
 use crate::agent::turn_contracts::{ToolCallNotification, ToolLoopCancelled, ToolLoopOutcome};
@@ -27,6 +27,7 @@ use crate::context::transcript::{RoundLog, append_hook_contributions, call_id_fo
 use crate::providers::ToolCall;
 
 use super::batch_forget::{forgotten_in_batch, masked_for_forget};
+use super::round_admission::round_admission_caps;
 use super::rederive_boxed;
 use super::state::{PreparedRound, RoundBudget, TurnInputs, TurnState};
 use crate::agent::tool_call_parser::ParsedToolCall;
@@ -183,6 +184,7 @@ pub(super) async fn run_tools(
         ref on_tool_call,
         ref usage_anchors,
         ref read_only_schedule,
+        ref safety_surface,
         ..
     } = *turn;
     // Execute tool calls and build results. `individual_results` tracks per-call output so
@@ -347,6 +349,34 @@ pub(super) async fn run_tools(
     // tool result does. Built once per tool round and shared by the inline
     // caps and the mid-turn trim.
     let reserved_config = compaction_config.map(|config| reserve_request_tool_surface(config, round.tool_surface));
+    // The planning the after-tools check runs under, probed once here so the
+    // round's admission and that check measure the same estimate (the probe
+    // reads only the system message, which the results do not change).
+    let planning = compaction_config.map(|_| {
+        usage_anchors
+            .probe(executed.history(), budget.tool_hash, provider_name, model)
+            .planning(round.tool_surface)
+    });
+    let chunk_reader = safety_surface.contains(DOCUMENT_CHUNK_READER);
+    let admitted_texts: Vec<&str> = individual_results
+        .iter()
+        .enumerate()
+        .map(|(index, outcome)| {
+            effective_texts
+                .get(index)
+                .and_then(Option::as_ref)
+                .map_or(outcome.content.as_str(), String::as_str)
+        })
+        .collect();
+    let inline_caps = round_admission_caps(
+        executed.history(),
+        &tool_calls,
+        &native_tool_calls,
+        &admitted_texts,
+        reserved_config.as_ref(),
+        planning.unwrap_or(anchor::Planning::NONE),
+        chunk_reader,
+    );
     for (index, (call, outcome)) in tool_calls.iter().zip(individual_results.iter()).enumerate() {
         let success = outcome.succeeded();
         let result = &outcome.content;
@@ -425,8 +455,9 @@ pub(super) async fn run_tools(
         let masked = execution_order
             .get(index)
             .and_then(|position| masked_for_forget(*position, &call.name, &observed.content, &forgotten));
-        let max_inline_chars =
-            tool_result_inline_budget_for_history(&call.name, executed.history(), reserved_config.as_ref());
+        let max_inline_chars = inline_caps.get(index).copied().unwrap_or_else(|| {
+            tool_result_inline_budget_for_history(&call.name, executed.history(), reserved_config.as_ref())
+        });
         let document_status = persist_tool_output_document(
             document_ingest.as_ref(),
             &call.name,
@@ -444,6 +475,7 @@ pub(super) async fn run_tools(
             &observed.content,
             max_inline_chars,
             document_status,
+            chunk_reader,
         );
         if let Some(log) = round_log.as_ref() {
             let call_id = call_id_for(&call.name, index, &native_tool_calls);
@@ -521,8 +553,9 @@ pub(super) async fn run_tools(
                 .get(index)
                 .copied()
                 .unwrap_or("pending_document_backend");
-            let max_inline_chars =
-                tool_result_inline_budget_for_history(&native_call.name, executed.history(), reserved_config.as_ref());
+            let max_inline_chars = inline_caps.get(index).copied().unwrap_or_else(|| {
+                tool_result_inline_budget_for_history(&native_call.name, executed.history(), reserved_config.as_ref())
+            });
             let effective = effective_texts
                 .get(index)
                 .and_then(Option::as_ref)
@@ -532,6 +565,7 @@ pub(super) async fn run_tools(
                 effective,
                 max_inline_chars,
                 document_status,
+                chunk_reader,
             );
             let tool_msg = serde_json::json!({
                 "tool_call_id": native_call.id,
@@ -547,10 +581,7 @@ pub(super) async fn run_tools(
     // appended prompt sections of this turn occupy it too. Handoff first,
     // lossy trim after it (`MidTurnTrim`), under the same request floor the
     // preflight has.
-    if let Some(config) = compaction_config {
-        let planning = usage_anchors
-            .probe(history, budget.tool_hash, provider_name, model)
-            .planning(round.tool_surface);
+    if let (Some(config), Some(planning)) = (compaction_config, planning) {
         let mut after_tools = AfterTools {
             history: &mut *history,
             turn_history,

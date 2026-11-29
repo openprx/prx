@@ -28,6 +28,7 @@ fn compact_tool_result_for_history_emits_document_reference_for_large_output() {
         &content,
         MAX_TOOL_RESULT_INLINE_CHARS,
         "persisted_document_backend",
+        false,
     );
 
     assert!(compacted.len() < content.len() + 512);
@@ -47,7 +48,8 @@ fn compact_tool_result_for_history_preserves_small_output() {
             "shell",
             content,
             MAX_TOOL_RESULT_INLINE_CHARS,
-            "pending_document_backend"
+            "pending_document_backend",
+            false
         ),
         content
     );
@@ -107,6 +109,7 @@ fn the_inline_tool_result_budget_keeps_a_preview_when_the_window_is_spent() {
         &"tool-output-byte ".repeat(400),
         cap,
         "pending_document_backend",
+        false,
     );
     assert!(
         compacted.starts_with("tool-output-byte "),
