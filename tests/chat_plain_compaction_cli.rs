@@ -1555,7 +1555,11 @@ fn run_json_answer_then_handoff(fixture: &JsonAnswerFixture) -> JsonAnswerRun {
         wait_for_saved_reply_to(&sandbox, older_turn);
     }
     let mut replies = fixture.older_turns.len();
-    let older_turn_events = first_message_event_ids(&sandbox, i64::try_from(2 * replies).expect("test: count"));
+    let older_turn_events = if replies == 0 {
+        Vec::new()
+    } else {
+        first_message_event_ids(&sandbox, i64::try_from(2 * replies).expect("test: count"))
+    };
     replies += 1;
     chat.turn(JSON_QUESTION, replies);
     let committed = wait_for_saved_reply_to(&sandbox, JSON_QUESTION);
@@ -1596,27 +1600,24 @@ const JSON_ANSWER_HOT_KEEP: usize = 24;
 const JSON_ANSWER_COLD_KEEP: usize = 15;
 /// Older turns committed ahead of the question in the hot-tail case.
 const JSON_ANSWER_OLDER_TURNS: usize = 21;
-/// Bytes of each older user line of the hot-tail case, about 370 tokens (well
-/// under the 10 KiB a stored message keeps).
+/// Bytes of each older user line of the hot-tail case (about 370 tokens).
 const JSON_ANSWER_OLDER_TURN_BYTES: usize = 2_000;
-/// The window of the hot-tail case, in tokens. An automatic switch keeps the
-/// newest messages within a quarter of the window and folds everything before
-/// them up to the live request, so the answer stays kept only when the tool
-/// turn's rounds still fit that quarter when they cross the limit. 16,000
-/// leaves 13,396 tokens after both reserves (warning at about 11,390, kept
-/// share 4,000); the older turns (about 7,900 tokens), the system prompt and
-/// the recalled preamble put the tool turn at about 10,000 to 11,000, so it
-/// crosses after five to eight of its [`SWITCH_FILLERS`] reads, and the older
-/// turns cover the fold plus the 600-token note allowance.
+/// The window of the hot-tail case, in tokens: a switch keeps the newest
+/// messages within a quarter of the window, so the tool turn must cross the
+/// limit while its rounds still fit that share (about 4,000 of the 13,396
+/// tokens left after both reserves), with the older turns filling the rest.
 const JSON_ANSWER_HOT_WINDOW_TOKENS: usize = 16_000;
 
-/// The older user lines of the hot-tail case.
+/// The older user lines of the hot-tail case, without the trailing space a
+/// saved turn drops.
 fn json_answer_older_turns() -> Vec<String> {
     (0..JSON_ANSWER_OLDER_TURNS)
         .map(|index| {
             let head = format!("OLDER-TURN {index} keep this note ");
             let filler = "lorem ipsum dolor sit amet ".repeat(JSON_ANSWER_OLDER_TURN_BYTES / 27 + 1);
             format!("{head}{}", &filler[..JSON_ANSWER_OLDER_TURN_BYTES - head.len()])
+                .trim_end()
+                .to_owned()
         })
         .collect()
 }
