@@ -145,6 +145,76 @@ pub fn neutralize_media_markers(content: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// Every marker kind that some parser in the tree acts on: the inbound image
+/// parser ([`parse_image_markers`] and the providers' own scans), the shared
+/// outbound matcher, Telegram's and the conservative outbound floor
+/// (`crate::channels::traits::ATTACHMENT_MARKER_KINDS`). A superset of each;
+/// widening it can only make more text inert, never less.
+const INERT_MARKER_KINDS: &[&str] = &[
+    "IMAGE",
+    "PHOTO",
+    "PICTURE",
+    "DOCUMENT",
+    "FILE",
+    "ATTACHMENT",
+    "AUDIO",
+    "VOICE",
+    "VIDEO",
+    "GIF",
+    "STICKER",
+];
+
+/// What [`make_media_markers_inert`] inserts after the `[` of a marker opener:
+/// ZERO WIDTH SPACE, which is neither a letter nor Unicode white space, so no
+/// marker parser (exact `[IMAGE:`, the regex, or a trimmed kind) matches it.
+const INERT_MARKER_BREAK: char = '\u{200b}';
+
+/// Whether the text right after a `[` opens a media marker in any parser's
+/// reading: optional white space, a known kind in any ASCII case, optional
+/// white space, then `:`. The closing `]` is not required, because text
+/// appended later (a time tail, a block footer) could supply it.
+fn opens_media_marker(after_bracket: &str) -> bool {
+    let rest = after_bracket.trim_start();
+    let kind_len = rest.find(|ch: char| !ch.is_ascii_alphabetic()).unwrap_or(rest.len());
+    let (Some(kind), Some(tail)) = (rest.get(..kind_len), rest.get(kind_len..)) else {
+        return false;
+    };
+    !kind.is_empty()
+        && INERT_MARKER_KINDS.iter().any(|known| kind.eq_ignore_ascii_case(known))
+        && tail.trim_start().starts_with(':')
+}
+
+/// Rewrite caller-supplied text so no media marker in it is ever resolved.
+///
+/// Text a remote client sends is data, not an instruction to the host: a
+/// `[IMAGE:/path]` or `[IMAGE:https://...]` inside it must not make PRX read a
+/// file or fetch a URL, now or when the stored row is replayed later. Every
+/// marker opener of [`INERT_MARKER_KINDS`] gets [`INERT_MARKER_BREAK`] right
+/// after its `[`; the kind, the payload and every other byte stay as they
+/// were, so the model and the reader still see what was written.
+///
+/// The result contains no marker opener, so applying it again changes
+/// nothing: an inserted break sits only after a `[`, and an opener's reading
+/// (white space, letters, `:`) never spans another `[`.
+pub fn make_media_markers_inert(text: &str) -> Cow<'_, str> {
+    let mut inert = None::<String>;
+    let mut copied_through = 0usize;
+    for (open, _) in text.match_indices('[') {
+        let after_bracket = open + 1;
+        if !text.get(after_bracket..).is_some_and(opens_media_marker) {
+            continue;
+        }
+        let output = inert.get_or_insert_with(|| String::with_capacity(text.len().saturating_add(16)));
+        output.push_str(text.get(copied_through..after_bracket).unwrap_or_default());
+        output.push(INERT_MARKER_BREAK);
+        copied_through = after_bracket;
+    }
+    inert.map_or(Cow::Borrowed(text), |mut output| {
+        output.push_str(text.get(copied_through..).unwrap_or_default());
+        Cow::Owned(output)
+    })
+}
+
 /// Keep live image attachments visible to routing without putting their
 /// path, URL, or base64 payload into the decision request. The original turn
 /// remains authoritative for provider preparation and validation; this is

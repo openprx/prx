@@ -505,6 +505,13 @@ fn defuse(text: &str) -> String {
 
 /// The input a turn or context row records: the caller-context block (one
 /// line of JSON from the validated fields), then the defused message.
+///
+/// Media markers anywhere in it (message, chat title, sender display,
+/// mentions) are made inert here, once, before the input is recorded or run:
+/// caller text never makes PRX read a file or fetch a URL, and every later
+/// reader of the stored row (history, replay, compaction, recall, sync,
+/// export) sees the inert form. The request hash is taken from the text as
+/// sent ([`request_hash`] reads `message.message`), so a resend still replays.
 fn render(message: &RfMessage) -> Result<String, serde_json::Error> {
     let context = serde_json::to_string(&CallerContext {
         chat: &message.chat,
@@ -514,10 +521,14 @@ fn render(message: &RfMessage) -> Result<String, serde_json::Error> {
         client_message_id: &message.client_message_id,
         deliver: message.deliver,
     })?;
-    Ok(format!(
+    let rendered = format!(
         "{CALLER_CONTEXT_HEADER}\n{context}\n{MESSAGE_HEADER}\n{}",
         defuse(&message.message)
-    ))
+    );
+    Ok(match crate::multimodal::make_media_markers_inert(&rendered) {
+        std::borrow::Cow::Borrowed(_) => rendered,
+        std::borrow::Cow::Owned(inert) => inert,
+    })
 }
 
 /// A live rf turn of one (workspace, session, agent): its run, its job once
