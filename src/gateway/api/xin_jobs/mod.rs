@@ -83,10 +83,23 @@ fn field_invalid(message: &str) -> Response {
     coded_error(StatusCode::BAD_REQUEST, "field_invalid", message)
 }
 
+/// A task run that claimed nothing: the task is running or cancelled, or
+/// another claim won.
+#[derive(Debug, thiserror::Error)]
+#[error("xin_task_busy")]
+struct TaskBusy;
+
 /// The response for a failed store call. A rejected step graph answers `400`
 /// with the store's message unchanged and its leading code; an unknown row
 /// answers the `404` of the row it names, or of `subject`.
 fn failure(error: &anyhow::Error, subject: Subject) -> Response {
+    if error.downcast_ref::<TaskBusy>().is_some() {
+        return coded_error(
+            StatusCode::CONFLICT,
+            "xin_task_busy",
+            "the Xin task is running or cancelled",
+        );
+    }
     if let Some(graph) = error.downcast_ref::<store::StepGraphError>() {
         let message = graph.to_string();
         let code = message.split_once(':').map_or(message.as_str(), |(code, _)| code);
@@ -430,6 +443,7 @@ pub(super) fn router(state: AppState) -> Router<AppState> {
     routes = inventory_routes(routes, Kind::XinTask, "/xin/tasks");
     routes = inventory_routes(routes, Kind::XinGoal, "/xin/goals");
     routes = routes
+        .route("/xin/tasks/{id}/run", post(tasks::run))
         .route("/xin/tasks/{id}/cancel", post(tasks::cancel))
         .route("/xin/tasks/{id}/runs", get(tasks::runs))
         .route("/xin/tasks/{id}/events", get(tasks::events))

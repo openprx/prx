@@ -1184,7 +1184,8 @@ Owner-bearer inventory/control routes are:
 - `GET /api/xin/goals?agent=<name>` and `GET /api/xin/goals/{id}`.
 - `POST /api/xin/tasks/{id}/pause` and `/resume`; `DELETE /api/xin/tasks/{id}`.
 - `POST /api/xin/goals/{id}/pause` and `/resume`; `DELETE /api/xin/goals/{id}`.
-- Creation, cancel, runs, events and the goal step routes listed in
+- Creation, run now (`202`, `409 xin_task_busy`), cancel, runs, events and
+  the goal step routes listed in
   `docs/web-console.md` ("Xin tasks and workflows"). Xin work created with
   `prx xin` belongs to the install owner, as cron jobs do.
 

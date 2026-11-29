@@ -514,6 +514,7 @@ must be absent or `{}`.
 | POST | `/api/xin/tasks` | task write | `200` task | `gateway_api:xin:create` (High) |
 | GET | `/api/xin/tasks/{id}` | | task | |
 | POST | `/api/xin/tasks/{id}/pause`, `/resume` | empty | task | `gateway_api:xin:pause` / `:resume` (Medium) |
+| POST | `/api/xin/tasks/{id}/run` | empty | `202` `{"id","run_id","status":"running"}` | `gateway_api:xin:run` (High) |
 | POST | `/api/xin/tasks/{id}/cancel` | empty | task | `gateway_api:xin:cancel` (Medium) |
 | DELETE | `/api/xin/tasks/{id}` | empty | `{"id","removed":true}` | `gateway_api:xin:remove` (Medium) |
 | GET | `/api/xin/tasks/{id}/runs` | | `{"runs":[task run]}` | |
@@ -574,6 +575,11 @@ Responses:
   lists keys. `blocked` is derived: a pending step that waits on a
   terminally failed step. `last_output` is redacted and cut to 400
   characters. A retry adds `reset`, the ids of every step it reset.
+- Run now: the task is claimed as a manual run before the answer, so
+  `run_id` (`xin:{id}:{epoch}`) names a claimed run; the run itself continues
+  in the background, and its row appears under `/runs` when it ends. A paused
+  task may be run this way. A task that is running or cancelled, or that
+  another claim won, is `409 xin_task_busy`.
 - Task run: `{id, started_at, finished_at, status, duration_ms,
   output_excerpt}`, newest first, every row the store keeps.
 - Step run: `{id, step_id, goal_id, lease_epoch, run_id, session_key,

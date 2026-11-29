@@ -1,7 +1,7 @@
-//! Task routes: creation, cancel, runs and lifecycle events.
+//! Task routes: creation, run now, cancel, runs and lifecycle events.
 use super::{
-    ApiPrincipal, AppState, Subject, authorize, creation, ensure_empty_body, field_invalid, parse_body, required_text,
-    respond, shell_grant, views, visible_task,
+    ApiPrincipal, AppState, Subject, TaskBusy, authorize, creation, ensure_empty_body, field_invalid, parse_body,
+    required_text, respond, shell_grant, views, visible_task,
 };
 use crate::{
     cron::{ScheduledContext, ScheduledDeliver},
@@ -113,6 +113,39 @@ pub(super) async fn create(
         )?;
         tracing::info!(task_id = %task.id, "xin task created through the gateway");
         views::task_view(&config, &task).map(Some)
+    })
+    .await
+}
+
+/// `POST /api/xin/tasks/{id}/run`: claim the task as a manual run before
+/// answering, then run it in the background. `202` names the claimed run;
+/// a task that is running or cancelled, or that no claim reached, is
+/// `409 xin_task_busy`.
+pub(super) async fn run(
+    State(state): State<AppState>,
+    Extension(principal): Extension<ApiPrincipal>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    if let Err(response) = ensure_empty_body(&body) {
+        return response;
+    }
+    if let Err(response) = authorize(&state, "gateway_api:xin:run", ResourceRiskLevel::High) {
+        return response;
+    }
+    let config = state.config.load_full();
+    respond(Subject::Task, StatusCode::ACCEPTED, move || {
+        if visible_task(&config, &principal, &id)?.is_none() {
+            return Ok(None);
+        }
+        let security = crate::runtime::bootstrap::build_security_policy(&config);
+        let Some(epoch) = crate::xin::runner::start_task_run((*config).clone(), security, &id)? else {
+            return Err(TaskBusy.into());
+        };
+        tracing::info!(task_id = %id, epoch, "xin task run started through the gateway");
+        Ok(Some(
+            json!({ "id": id, "run_id": format!("xin:{id}:{epoch}"), "status": "running" }),
+        ))
     })
     .await
 }

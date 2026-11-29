@@ -195,8 +195,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `POST /api/xin/goals` create a task, or a goal with its whole step graph
   (`key`, `depends_on`, `max_attempts`, `retry_backoff_secs`, `provider`,
   `model`) in one call; goals gain run, cancel, steps, step add, step runs and
-  events; steps gain read, retry, skip and remove; tasks gain cancel, runs and
-  events. Goal rows show status, step counters, `deliver` and the origin
+  events; steps gain read, retry, skip and remove; tasks gain run now (`202` with
+  the claimed run id, `409 xin_task_busy`), cancel, runs and events. Goal rows show status, step counters, `deliver` and the origin
   session and run. A rejected graph answers `400` with the store's code.
   Work made with `prx xin` is visible to a paired bearer, as cron jobs are.
   See [docs/web-console.md](docs/web-console.md).
