@@ -9,7 +9,10 @@
 use super::McpClient;
 use anyhow::Context;
 use rmcp::RoleClient;
-use rmcp::model::{ClientConfig, Implementation, ProtocolVersion};
+use rmcp::model::{
+    ClientConfig, ElicitationCapability, FormElicitationCapability, Implementation, ProtocolVersion,
+    UrlElicitationCapability,
+};
 use rmcp::service::{ClientInitializeError, ClientLifecycleMode, ClientServiceExt};
 use rmcp::transport::IntoTransport;
 use std::time::Duration;
@@ -93,10 +96,20 @@ pub(super) fn note_retry(server_name: &str, next: Option<McpEra>) {
     }
 }
 
-/// The client identity PRX presents to every MCP server.
+/// The client identity and capabilities PRX presents to every MCP server.
+///
+/// PRX declares elicitation in both modes, form and URL: a server that
+/// answers a request with `input_required` gets its questions handed to the
+/// model, which answers them with `mcp_call action=respond`. Sampling and
+/// roots (both deprecated) are not declared.
 pub(super) fn client_config() -> ClientConfig {
     let mut info = ClientConfig::default();
     info.client_info = Implementation::new("openprx", env!("CARGO_PKG_VERSION"));
+    info.capabilities.elicitation = Some(
+        ElicitationCapability::new()
+            .with_form(FormElicitationCapability::new())
+            .with_url(UrlElicitationCapability::new()),
+    );
     info
 }
 
