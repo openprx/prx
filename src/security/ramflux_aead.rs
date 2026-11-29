@@ -12,12 +12,13 @@
 //! recorded in `docs/ramflux-channel.md`.
 
 use chacha20poly1305::aead::rand_core::RngCore;
+use chacha20poly1305::aead::stream::{self, DecryptorBE32, EncryptorBE32};
 use chacha20poly1305::aead::{Aead, KeyInit, OsRng, Payload};
 use chacha20poly1305::{AeadCore, ChaCha20Poly1305, Key, Nonce};
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
@@ -25,6 +26,16 @@ const DEK_LEN: usize = 32;
 const NONCE_LEN: usize = 12;
 const MAGIC: &[u8] = b"RF1";
 const OVERWRITE_CHUNK: usize = 8192;
+/// Header of a chunked file; distinct from [`MAGIC`] so a one-shot blob and a
+/// chunked file are never taken for each other.
+const STREAM_MAGIC: &[u8] = b"RF2";
+/// Plaintext bytes per sealed chunk.
+const STREAM_CHUNK: usize = 1 << 20;
+/// Poly1305 tag appended to every sealed chunk.
+const STREAM_TAG_LEN: usize = 16;
+
+/// The 7-byte nonce prefix of `StreamBE32` over ChaCha20-Poly1305.
+type StreamNonce = stream::Nonce<ChaCha20Poly1305, stream::StreamBE32<ChaCha20Poly1305>>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CryptoError {
@@ -200,6 +211,135 @@ impl AccountCrypto {
             .map_err(|_| CryptoError::AadMismatch)
     }
 
+    /// Seal everything `input` yields for one record inside `scope` and write
+    /// it to `output`, one [`STREAM_CHUNK`] at a time. Returns the number of
+    /// plaintext bytes sealed.
+    ///
+    /// Layout: [`STREAM_MAGIC`], a fresh random 7-byte nonce prefix, then the
+    /// chunks of the library STREAM construction (`EncryptorBE32` over
+    /// ChaCha20-Poly1305, the account DEK, the record's associated data on
+    /// every chunk). The final chunk is sealed with `encrypt_last`, so a cut
+    /// at a chunk boundary does not open. With encryption off the bytes are
+    /// copied unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::Locked`] when the account DEK is not in memory
+    /// and [`CryptoError::Store`] when reading or writing fails.
+    pub fn seal_stream(
+        &self,
+        account_id: &str,
+        scope: &str,
+        record_id: &str,
+        input: &mut dyn Read,
+        output: &mut dyn Write,
+    ) -> Result<u64, CryptoError> {
+        if !self.enabled {
+            return std::io::copy(input, output).map_err(store_error);
+        }
+        let cipher = {
+            let deks = self.deks.lock();
+            let dek = deks.get(account_id).ok_or(CryptoError::Locked)?;
+            ChaCha20Poly1305::new(Key::from_slice(dek.as_ref()))
+        };
+        let mut prefix = StreamNonce::default();
+        OsRng.fill_bytes(prefix.as_mut_slice());
+        output.write_all(STREAM_MAGIC).map_err(store_error)?;
+        output.write_all(prefix.as_slice()).map_err(store_error)?;
+        let aad = associated_data(account_id, scope, record_id);
+        let mut encryptor = EncryptorBE32::from_aead(cipher, &prefix);
+        let mut current = vec![0u8; STREAM_CHUNK];
+        let mut next = vec![0u8; STREAM_CHUNK];
+        let mut filled = read_full(input, &mut current)?;
+        let mut total = 0u64;
+        loop {
+            // A full chunk may be the last one: look ahead before sealing it.
+            let more = if filled == STREAM_CHUNK {
+                read_full(input, &mut next)?
+            } else {
+                0
+            };
+            let msg = current.get(..filled).ok_or(CryptoError::Truncated)?;
+            total = total.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
+            let payload = Payload { msg, aad: &aad };
+            if more == 0 {
+                let sealed = encryptor.encrypt_last(payload).map_err(|_| CryptoError::AadMismatch)?;
+                output.write_all(&sealed).map_err(store_error)?;
+                return Ok(total);
+            }
+            let sealed = encryptor.encrypt_next(payload).map_err(|_| CryptoError::AadMismatch)?;
+            output.write_all(&sealed).map_err(store_error)?;
+            std::mem::swap(&mut current, &mut next);
+            filled = more;
+        }
+    }
+
+    /// Open what [`Self::seal_stream`] wrote for the same record and write
+    /// the plaintext to `output`, one chunk at a time. Returns the number of
+    /// plaintext bytes written.
+    ///
+    /// Chunks are written as each one opens; on an error the caller discards
+    /// everything written so far. A one-shot [`MAGIC`] blob is refused.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::Truncated`] for a wrong header,
+    /// [`CryptoError::AadMismatch`] for a chunk that does not open (another
+    /// record, tampering, a missing or extra chunk), [`CryptoError::Locked`],
+    /// or [`CryptoError::Store`] when reading or writing fails.
+    pub fn open_stream(
+        &self,
+        account_id: &str,
+        scope: &str,
+        record_id: &str,
+        input: &mut dyn Read,
+        output: &mut dyn Write,
+    ) -> Result<u64, CryptoError> {
+        if !self.enabled {
+            return std::io::copy(input, output).map_err(store_error);
+        }
+        let mut magic = [0u8; 3];
+        input.read_exact(&mut magic).map_err(|_| CryptoError::Truncated)?;
+        if magic.as_slice() != STREAM_MAGIC {
+            return Err(CryptoError::Truncated);
+        }
+        let mut prefix = StreamNonce::default();
+        input
+            .read_exact(prefix.as_mut_slice())
+            .map_err(|_| CryptoError::Truncated)?;
+        let cipher = {
+            let deks = self.deks.lock();
+            let dek = deks.get(account_id).ok_or(CryptoError::Locked)?;
+            ChaCha20Poly1305::new(Key::from_slice(dek.as_ref()))
+        };
+        let aad = associated_data(account_id, scope, record_id);
+        let mut decryptor = DecryptorBE32::from_aead(cipher, &prefix);
+        let sealed_len = STREAM_CHUNK.saturating_add(STREAM_TAG_LEN);
+        let mut current = vec![0u8; sealed_len];
+        let mut next = vec![0u8; sealed_len];
+        let mut filled = read_full(input, &mut current)?;
+        let mut total = 0u64;
+        loop {
+            let more = if filled == sealed_len {
+                read_full(input, &mut next)?
+            } else {
+                0
+            };
+            let msg = current.get(..filled).ok_or(CryptoError::Truncated)?;
+            let payload = Payload { msg, aad: &aad };
+            if more == 0 {
+                let plain = decryptor.decrypt_last(payload).map_err(|_| CryptoError::AadMismatch)?;
+                output.write_all(&plain).map_err(store_error)?;
+                return Ok(total.saturating_add(u64::try_from(plain.len()).unwrap_or(u64::MAX)));
+            }
+            let plain = decryptor.decrypt_next(payload).map_err(|_| CryptoError::AadMismatch)?;
+            output.write_all(&plain).map_err(store_error)?;
+            total = total.saturating_add(u64::try_from(plain.len()).unwrap_or(u64::MAX));
+            std::mem::swap(&mut current, &mut next);
+            filled = more;
+        }
+    }
+
     fn key_path(&self, account_id: &str) -> PathBuf {
         self.key_dir.join(format!("{}.dek", id_hash(account_id)))
     }
@@ -245,6 +385,28 @@ impl AccountCrypto {
 #[must_use]
 pub fn id_hash(id: &str) -> String {
     hex::encode(Sha256::digest(id.as_bytes()))
+}
+
+fn store_error(error: std::io::Error) -> CryptoError {
+    CryptoError::Store(error.to_string())
+}
+
+/// Fill `buf` from `input` until it is full or the input ends; returns the
+/// bytes read.
+fn read_full(input: &mut dyn Read, buf: &mut [u8]) -> Result<usize, CryptoError> {
+    let mut filled = 0usize;
+    while let Some(rest) = buf.get_mut(filled..) {
+        if rest.is_empty() {
+            break;
+        }
+        match input.read(rest) {
+            Ok(0) => break,
+            Ok(read) => filled = filled.saturating_add(read),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(store_error(error)),
+        }
+    }
+    Ok(filled)
 }
 
 fn random_dek() -> Zeroizing<[u8; DEK_LEN]> {
