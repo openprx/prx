@@ -122,6 +122,76 @@ pub(crate) fn bound_agent<'a>(config: &'a Config, channel: &str) -> Option<(&'a 
     })
 }
 
+/// How a bridge turn of a bound agent runs: the agent's own policy (its
+/// level, unset: the main agent's, and its `tool_approvals` preset in place
+/// of the main agent's) and its tool surface. The same rule as the gateway's
+/// targeted turn.
+pub(crate) struct BridgeAgentPlan {
+    pub name: String,
+    pub security: Arc<crate::security::SecurityPolicy>,
+    pub surface: crate::runtime::turn_publication::TargetedSurface,
+}
+
+impl std::fmt::Debug for BridgeAgentPlan {
+    /// The policy came from a configuration that can hold credentials; only
+    /// the agent's name is printed.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BridgeAgentPlan")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The plan of the agent bound to the instance `channel` in `config`, or
+/// `None` when no enabled agent is bound (the turn runs as the main agent).
+pub(crate) fn agent_plan(config: &Config, channel: &str) -> Option<BridgeAgentPlan> {
+    let (name, agent) = bound_agent(config, channel)?;
+    let level = crate::security::agent_level::agent_level(agent.autonomy, config.autonomy.level);
+    let mut own = config.clone();
+    own.autonomy.level = level;
+    // The agent's preset replaces the main agent's (no merge); it is consulted
+    // only where the policy would ask, never at Full.
+    own.agent.tool_approvals.clone_from(&agent.tool_approvals);
+    let security = crate::runtime::bootstrap::build_security_policy(&own);
+    let allowed_tools = if !agent.agentic {
+        // Answer-only: no general tools, at every level.
+        Some(std::collections::BTreeSet::new())
+    } else if level == AutonomyLevel::Full {
+        // At Full the agent's `allowed_tools` never narrows the surface.
+        None
+    } else {
+        allowed_tool_names(agent)
+    };
+    Some(BridgeAgentPlan {
+        name: name.to_owned(),
+        security,
+        surface: crate::runtime::turn_publication::TargetedSurface {
+            allowed_tools,
+            excluded_names: std::collections::BTreeSet::new(),
+        },
+    })
+}
+
+/// `allowed_tools` below Full: `None` (all tools) when empty or `["*"]`,
+/// otherwise the trimmed names. A `"*"` mixed with names is refused when the
+/// record is written; met here, it counts as all tools.
+fn allowed_tool_names(agent: &DelegateAgentConfig) -> Option<std::collections::BTreeSet<String>> {
+    let names: std::collections::BTreeSet<String> = agent
+        .allowed_tools
+        .iter()
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if names.contains("*") {
+        if names.len() != 1 {
+            tracing::warn!("bridge agent allowed_tools mixes the wildcard with names; all tools are offered");
+        }
+        return None;
+    }
+    (!names.is_empty()).then_some(names)
+}
+
 /// Whether the bridge runs: at least one enabled named agent carries an
 /// `rf_account_id`. `[channels_config.ramflux]` is optional and only
 /// overrides the channel defaults.

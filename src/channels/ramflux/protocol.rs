@@ -23,6 +23,7 @@ pub const BRIDGE_CAPABILITIES: &[&str] = &[
     "bridge_named_agent_v1",
     "bridge_object_ref_v1",
     "bridge_approval_outcome_v1",
+    "bridge_agent_runtime_v1",
 ];
 
 pub const METHOD_HELLO: &str = "bridge.hello";

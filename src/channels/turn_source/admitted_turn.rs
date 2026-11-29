@@ -103,9 +103,12 @@ impl ChannelAdmittedTurn {
             .map(|rich| rich.memory_for_message(Arc::clone(&ctx.memory), &conversation_id, &source.message_id))
             .transpose()?
             .unwrap_or_else(|| Arc::clone(&ctx.memory));
+        // The agent bound to this bridge instance in the pinned generation
+        // brings its own policy and tool surface; otherwise the main agent's.
+        let agent = crate::channels::ramflux::agent_plan(&generation.effective, &channel_name);
         let service = ctx
             .publication_slot
-            .publish(ctx, generation, security, Arc::clone(&turn_memory))
+            .publish(ctx, generation, security, Arc::clone(&turn_memory), agent.as_ref())
             .await?;
         let proof = source.bind_model(&route.provider, &route.model)?;
         let model = service.resolve_agent_model(&proof)?;
