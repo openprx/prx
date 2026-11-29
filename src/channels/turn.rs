@@ -1,6 +1,6 @@
 //! Per-message channel turn execution.
 
-use super::history::{append_sender_turn, logged_turns_matching_cache, merged_history, normalize_cached_channel_turns};
+use super::history::{CurrentRow, append_sender_turn, cached_turns, logged_bridge_turns, logged_turns_matching_cache};
 use super::inbound_policy::{
     ConversationKey, authorize_channel_autosave, authorize_channel_inbound, authorize_channel_outbound,
     chat_kind_from_message, conversation_memory_key, group_reply_mode_for, is_bot_mentioned, is_mention_only_enabled,
@@ -845,59 +845,60 @@ pub(super) async fn run_channel_turn(
         }
     }
 
-    // The earlier turns are the conversation cache up to the current message.
-    // Admission pushed that message, so the cache is cut at it (the newest user
-    // entry with its text) and everything after it is dropped too: a message
-    // admitted later in the same chat belongs to its own turn and is never
-    // folded into this one. Cache entries carry no message id, so the match is
-    // by text; when admission was recovered the message is absent and nothing
-    // is cut. The request must alternate, so an earlier user message left
-    // without a reply is folded into this request's text, ahead of it.
+    // The bridge channel reads its earlier turns from the log, as the gateway
+    // does, cut at the current message's own row. Every other channel, and a
+    // bridge turn whose log read fails, replays the conversation cache (CH1),
+    // which the log replaces only when it holds the same turns (CH2).
     let current_text = crate::agent::turn_contracts::inbound_user_message(&msg.content).content;
-    let (previous_turns, request_text, folded) = {
-        let mut cached = merged_history(&ctx.conversation_histories.lock(), &history_key);
-        if let Some(index) = cached
-            .iter()
-            .rposition(|turn| turn.role == "user" && turn.content == current_text)
-        {
-            cached.truncate(index);
+    let bridge_turns = match runtime_envelope
+        .source_message_event_id
+        .as_deref()
+        .filter(|_| super::ramflux::is_bridge_channel(&msg.channel))
+    {
+        Some(event_id) => {
+            logged_bridge_turns(
+                turn_memory.as_ref(),
+                runtime_envelope.memory_principal(),
+                &runtime_envelope.session_key,
+                CurrentRow {
+                    event_id,
+                    row_id: inbound_event
+                        .as_ref()
+                        .filter(|event| event.event_id == event_id && event.id > 0)
+                        .map(|event| event.id),
+                },
+            )
+            .await
         }
-        let mut earlier = normalize_cached_channel_turns(cached);
-        let (request_text, folded) = if earlier.last().is_some_and(|turn| turn.role == "user")
-            && let Some(unanswered) = earlier.pop()
-        {
-            (format!("{}\n\n{}", unanswered.content, msg.content), true)
-        } else {
-            (msg.content.clone(), false)
-        };
-        let previous_turns = earlier
-            .into_iter()
-            .map(|turn| crate::memory::ConversationTurn {
-                id: 0,
-                session_key: runtime_envelope.session_key.clone(),
-                role: turn.role,
-                content: turn.content,
-                timestamp: String::new(),
-                message_id: None,
-                message_event_id: None,
-            })
-            .collect::<Vec<_>>();
-        (previous_turns, request_text, folded)
+        None => None,
     };
-    // CH2: the log replaces the cache only when it holds the same turns one to one.
-    // A folded request (an unanswered earlier message) keeps the cache view.
-    let previous_turns = if folded {
-        previous_turns
-    } else {
-        logged_turns_matching_cache(
-            turn_memory.as_ref(),
-            runtime_envelope.memory_principal(),
-            &runtime_envelope.session_key,
-            &current_text,
-            &previous_turns,
-        )
-        .await
-        .unwrap_or(previous_turns)
+    let (previous_turns, request_text) = match bridge_turns {
+        Some(previous_turns) => (previous_turns, msg.content.clone()),
+        None => {
+            let (previous_turns, request_text, folded) = cached_turns(
+                &ctx.conversation_histories.lock(),
+                &history_key,
+                &runtime_envelope.session_key,
+                &current_text,
+                &msg.content,
+            );
+            // CH2: the log replaces the cache only when it holds the same turns one to one.
+            // A folded request (an unanswered earlier message) keeps the cache view.
+            let previous_turns = if folded {
+                previous_turns
+            } else {
+                logged_turns_matching_cache(
+                    turn_memory.as_ref(),
+                    runtime_envelope.memory_principal(),
+                    &runtime_envelope.session_key,
+                    &current_text,
+                    &previous_turns,
+                )
+                .await
+                .unwrap_or(previous_turns)
+            };
+            (previous_turns, request_text)
+        }
     };
     // The vision card ends with a newline so the user's text does not run on from its closing tag.
     let card_text = signal_vision_context.as_ref().map(|context| format!("{context}\n"));

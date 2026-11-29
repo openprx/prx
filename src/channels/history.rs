@@ -186,6 +186,110 @@ pub(super) async fn logged_turns_matching_cache(
     )
 }
 
+/// The earlier turns of a conversation as its cache holds them (CH1), the
+/// request text, and whether an unanswered earlier message was folded into it.
+///
+/// Admission pushed the current message, so the cache is cut at it (the newest
+/// user entry with its text) and everything after it is dropped too: a message
+/// admitted later in the same chat belongs to its own turn and is never folded
+/// into this one. Cache entries carry no message id, so the match is by text;
+/// when admission was recovered the message is absent and nothing is cut. The
+/// request must alternate, so an earlier user message left without a reply is
+/// folded into the request's text (`content`), ahead of it.
+pub(super) fn cached_turns(
+    map: &HashMap<String, Vec<ChatMessage>>,
+    key: &ConversationKey,
+    session_key: &str,
+    current_text: &str,
+    content: &str,
+) -> (Vec<crate::memory::ConversationTurn>, String, bool) {
+    let mut cached = merged_history(map, key);
+    if let Some(index) = cached
+        .iter()
+        .rposition(|turn| turn.role == "user" && turn.content == current_text)
+    {
+        cached.truncate(index);
+    }
+    let mut earlier = normalize_cached_channel_turns(cached);
+    let (request_text, folded) = if earlier.last().is_some_and(|turn| turn.role == "user")
+        && let Some(unanswered) = earlier.pop()
+    {
+        (format!("{}\n\n{content}", unanswered.content), true)
+    } else {
+        (content.to_owned(), false)
+    };
+    let previous_turns = earlier
+        .into_iter()
+        .map(|turn| crate::memory::ConversationTurn {
+            id: 0,
+            session_key: session_key.to_owned(),
+            role: turn.role,
+            content: turn.content,
+            timestamp: String::new(),
+            message_id: None,
+            message_event_id: None,
+        })
+        .collect();
+    (previous_turns, request_text, folded)
+}
+
+/// The current message's own log row, where a bridge turn's history ends.
+pub(super) struct CurrentRow<'a> {
+    /// The event id admission recorded for the current message.
+    pub(super) event_id: &'a str,
+    /// Its row id, when admission returned the stored row.
+    pub(super) row_id: Option<i64>,
+}
+
+/// The earlier turns of a bridge conversation read from the log, the way the
+/// gateway reads a session: every logged user and assistant turn before the
+/// current message's row, consecutive user rows kept apart, then the model's
+/// view of them (the newest valid handoff first, followed by the turns after
+/// its range). The cache plays no part, so a turn that ended without a reply,
+/// or a cache hydrated in another order, never changes the history.
+///
+/// The cut is the row whose event id is the current message's; when that row
+/// is not in the window read (it was deleted), the rows before the current
+/// row id are kept. `None` (the caller replays the cache) when the read fails,
+/// which is logged without payload, when the backend answers from the display
+/// projection, or when neither the current row nor its row id is known.
+pub(super) async fn logged_bridge_turns(
+    memory: &dyn Memory,
+    principal: MemoryPrincipal,
+    session_key: &str,
+    current: CurrentRow<'_>,
+) -> Option<Vec<crate::memory::ConversationTurn>> {
+    let transcript = Transcript::new(memory, principal);
+    let loaded = match transcript.load_session_turns(session_key, MAX_CHANNEL_HISTORY).await {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            tracing::warn!(
+                error = %crate::agent::diagnostics::error_class(&error),
+                "bridge channel history log unavailable; replaying the cache"
+            );
+            return None;
+        }
+    };
+    if !loaded.is_from_log() {
+        return None;
+    }
+    let mut turns = loaded.turns;
+    let cut = turns
+        .iter()
+        .position(|turn| turn.message_event_id.as_deref() == Some(current.event_id))
+        .or_else(|| {
+            current
+                .row_id
+                .map(|row_id| turns.iter().position(|turn| turn.id >= row_id).unwrap_or(turns.len()))
+        })?;
+    turns.truncate(cut);
+    Some(
+        transcript
+            .model_turns_from(session_key, SessionTurns::logged(turns))
+            .await,
+    )
+}
+
 pub(super) fn clear_sender_history(ctx: &ChannelRuntimeContext, key: &ConversationKey) {
     // Clear ONLY the current (canonical) session. The legacy
     // `{channel}_{sender}` entry is the *immutable, cross-recipient shared*
