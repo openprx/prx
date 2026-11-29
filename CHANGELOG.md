@@ -449,6 +449,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subscription requests of an MCP server keep a 30 s deadline while
   `request_timeout_ms` is unset. Generated config files no longer write
   `http_request.timeout_secs = 30`.
+- BREAKING (rf hosts and operators): the ramflux channel no longer refuses
+  inbound input for capacity. `-32005 queue_full` is retired: a message that
+  waits behind a running turn is stored sealed with the account key, survives
+  a reconnect and a process restart, and starts after the next `bridge.hello`
+  or `agent_online`, oldest first; a started turn is not rerun. Deletes are
+  never refused for depth. An `agent_revoked` erase fences only its own
+  conversation (`-32001` elsewhere means `agent_offline`, or an account-wide
+  erase). prx reads bridge frames of any size. `attachment.fetch` asks for the
+  declared `size` (or the new optional `attachment_fetch.max_bytes`, unset by
+  default), fetches every attachment with no per-turn count, and waits without
+  a deadline; `attachment_fetch.max_per_turn` is removed (a configured key no
+  longer loads). `[multimodal] max_images` and `max_image_size_mb` are
+  unset by default, with no limit; when an operator sets them they apply
+  unclamped. Fresh installs only. See [ramflux channel](docs/ramflux-channel.md).
 
 ### Fixed
 

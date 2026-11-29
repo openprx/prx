@@ -73,11 +73,10 @@ Bridge errors:
 
 | Code | Meaning |
 | --- | --- |
-| -32001 | The account is paused. |
+| -32001 | The account is paused by `agent_offline`, or the frame's conversation is being erased by `agent_revoked` (every conversation during an account-wide erase: `agent_removed`, or a persona with `cross_conversation_retrieval = true`). Other conversations keep running. |
 | -32002 | `bridge.hello` is required. |
 | -32003 | Protocol version mismatch, or the account is not authorized after removal. |
 | -32004 | A second bridge connection was rejected. |
-| -32005 | `queue_full`. The message says `queue_full depth=N`. |
 | -32006 | The peer uid was refused. |
 | -32601 | Unknown method or a backend capability that cannot enforce transactional erasure. |
 | -32602 | Missing or invalid method parameters. |
@@ -91,7 +90,8 @@ was seen in the last 30 seconds.
 
 ## Bridge protocol v1
 
-Newline-delimited JSON-RPC 2.0. Frames larger than 1 MiB are rejected.
+Newline-delimited JSON-RPC 2.0. prx reads frames of any size; a frame cut off
+before its newline is still refused as truncated.
 Requests should carry `idempotency_key` inside `params`. prx deduplicates
 inbound request keys for ten minutes. Durable input receipts use
 `channel:ramflux:{hash(account)}:{hash(conversation)}:{message_id}`, so a
@@ -115,7 +115,12 @@ turn ID remains a no-op; changing its turn ID is rejected within the in-memory
 message replay window (ten minutes, at most 256 messages). Revocation clears
 that conversation's replay checks. Reconnect replay
 keeps the original host ID. Replay and reservations are volatile and empty
-after a process restart; durable UUID records remain readable.
+after a process restart; durable UUID records remain readable. Messages that
+wait behind a running turn are stored sealed with the account key and survive
+a reconnect and a process restart: they start after the next `bridge.hello`
+(or `agent_online`), oldest first, and a turn that had already started is not
+run again. Do not resend messages that received `ok:true`; a resend with the
+same message ID and turn ID stays a no-op.
 
 `turn.cancel` always targets the current live, bound holder of the host ID in
 that conversation. A delayed cancel after accepted reuse cancels the new
@@ -151,7 +156,7 @@ turn in the conversation, as before.
 | `reply.typing` | Typing indicator. |
 | `tool.event` | `started`, `progress`, `finished`, or `failed`. |
 | `approval.request` | Redacted arguments plus `args_hash` (SHA-256 of canonical JSON of the full arguments), `risk`, and `expires_at_ms`. |
-| `attachment.fetch` | Host returns `{bytes_b64, mime}` for one object referenced by the current turn. |
+| `attachment.fetch` | Host returns `{bytes_b64, mime}` for one object referenced by the current turn. `max_bytes` is the attachment's declared `size`, unless the operator set `attachment_fetch.max_bytes`. Every attachment of a message is fetched, one at a time, in list order. prx waits for the answer without a deadline; the wait ends on the answer, on disconnect, or when the message is deleted. |
 | `turn.status` | `started`, `thinking`, `tool_running`, `awaiting_approval`, `done`, or `failed`. |
 
 Surface blocks must use an allow-listed kind, must not contain script or HTML,
@@ -164,7 +169,9 @@ prx emits `turn.status` `failed` with code `surface_rejected`.
 
 One turn runs per `conversation_id` (`max_in_flight_per_conversation`, default
 1). A new message while a turn is running is queued, or interrupts the running
-turn when `on_new_message = "interrupt"`. PRX supplies
+turn when `on_new_message = "interrupt"`. A message, surface action or delete
+is never refused for queue depth: there is no depth limit, and waiting
+messages are kept sealed on disk rather than in memory. PRX supplies
 `turn_wall_clock_secs` (default 120, minimum 1). When that duration elapses,
 PRX marks the turn budget-expired and cancels it. If the turn then returns
 without a terminal status, `turn.status` is `failed` with code `turn_timeout`.
@@ -189,8 +196,8 @@ max_actions = 16
 max_bytes = 65536
 
 [channels_config.ramflux.attachment_fetch]
-max_bytes = 5242880
-max_per_turn = 4
+# Optional operator cap; unset sends each attachment's declared size.
+# max_bytes = 5242880
 
 [channels_config.ramflux.accounts.agent_a]
 system_prompt_file = "personas/agent_a.md"
