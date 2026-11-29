@@ -293,14 +293,7 @@ pub(super) fn authorize_plan(
 ///
 /// The gate's `403`.
 pub(super) fn authorize(state: &AppState, operation: &str, risk: ResourceRiskLevel) -> Result<(), Box<Response>> {
-    let grant = crate::security::policy::ApprovalGrant::for_resource_operation(
-        "gateway_api",
-        operation,
-        "gateway_operator",
-        None,
-    );
-    super::authorize_resource_mutation_with_grant(state, operation, risk, Some(&grant))
-        .map_err(|refused| Box::new(refused.into_response()))
+    super::authorize_operator_mutation(state, operation, risk).map_err(|refused| Box::new(refused.into_response()))
 }
 
 /// `409` when the caller's `If-Match` names another revision than the one

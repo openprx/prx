@@ -2421,8 +2421,9 @@ the side-effect gate applies as for any resource write: `hooks_manage`
 `replace` and `test`, Gateway `POST /api/hooks` and a `PUT /api/hooks/{id}`
 that sets `command`, `args` or `event` are high risk; `hooks_manage` `remove`,
 `DELETE /api/hooks/{id}` and a timeout-only `PUT` are medium risk. At
-`supervised` autonomy a Gateway request carries no approval grant, so these
-Gateway writes need `full` autonomy. Writing `mcp.json` or a file under
+`supervised` autonomy a Gateway hooks write comes from the operator the route
+authenticated and carries the grant an approval would mint, so it is not
+refused for a missing runtime grant; `read_only` refuses it with `403`. Writing `mcp.json` or a file under
 `<workspace>/plugins/` is classified the same way (`write-launch-definition`,
 `edit-launch-definition`); that class is shared with MCP and plugin files.
 

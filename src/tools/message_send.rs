@@ -202,7 +202,7 @@ fn requested_channel(args: &serde_json::Value) -> Option<&str> {
 /// each implementation publishes only the operations it can execute.
 pub(crate) const MESSAGE_SEND_TOOL_NAME: &str = "message_send";
 
-fn message_send_operation(channel: &str, recipient: &str) -> String {
+pub(crate) fn message_send_operation(channel: &str, recipient: &str) -> String {
     let recipient_ref = op_id::ref_for_channel_recipient(channel, recipient);
     op_id::op_id(MESSAGE_SEND_TOOL_NAME, "send", &[channel, &recipient_ref])
 }

@@ -92,22 +92,31 @@ fn tool_error_status(error: &str) -> StatusCode {
     }
 }
 
-/// Admit a console mutation that already passed `authorize_resource_mutation`.
+/// Admit a console mutation that already passed `authorize_operator_mutation`.
 ///
 /// High-risk routes required `confirm_high_risk` below `Full` before this runs;
 /// at `Full` the confirmation is not demanded. The hash review still runs.
-/// This stage does not mint a runtime grant: the manage tool still demands one
-/// for medium and high operations when autonomy is supervised.
+/// The operator the route admitted made this request, so the call carries the
+/// grant an approval would mint (`EffectPolicy::approved_call_grant`): bound to
+/// the exact operation the manage tool resolved, for an install or update the
+/// trust operation of the exact build. The manage tool's gate then does not
+/// refuse it at `supervised` for a missing runtime grant.
 #[cfg(feature = "wasm-plugins")]
-struct ConsolePlaneApproval;
+struct ConsolePlaneApproval {
+    policy: std::sync::Arc<crate::tools::SecurityEffectPolicy>,
+}
 
 #[cfg(feature = "wasm-plugins")]
 #[async_trait::async_trait]
 impl crate::tools::ApprovalStrategy for ConsolePlaneApproval {
-    async fn resolve(&self, _request: crate::tools::ToolApprovalRequest) -> crate::tools::ToolApprovalDecision {
+    async fn resolve(&self, request: crate::tools::ToolApprovalRequest) -> crate::tools::ToolApprovalDecision {
+        use crate::tools::EffectPolicy as _;
+        let runtime_grant =
+            self.policy
+                .approved_call_grant(&request.command, &request.context, request.resolved_operation.as_ref());
         crate::tools::ToolApprovalDecision::Approved {
-            runtime_approval_granted: false,
-            runtime_grant: None,
+            runtime_approval_granted: runtime_grant.is_some(),
+            runtime_grant,
         }
     }
 }
@@ -163,12 +172,13 @@ async fn execute_manage(
     let config = state.config.load_full();
     let security = crate::runtime::bootstrap::build_security_policy(&config);
     let tool = runtime.manage_tool(std::sync::Arc::clone(&security));
+    let policy = std::sync::Arc::new(crate::tools::SecurityEffectPolicy::new(std::sync::Arc::clone(
+        &security,
+    )));
     let service: crate::tools::ToolExecutionService = crate::tools::ToolExecutionService::from_boxed(
         vec![tool],
-        std::sync::Arc::new(crate::tools::SecurityEffectPolicy::new(std::sync::Arc::clone(
-            &security,
-        ))),
-        std::sync::Arc::new(ConsolePlaneApproval),
+        std::sync::Arc::clone(&policy) as std::sync::Arc<dyn crate::tools::EffectPolicy>,
+        std::sync::Arc::new(ConsolePlaneApproval { policy }),
         std::sync::Arc::new(crate::tools::AdapterOwnedPreparation),
         std::sync::Arc::new(crate::tools::TracingToolExecutionAudit),
     );
@@ -235,7 +245,7 @@ pub async fn list_plugins(State(state): State<AppState>) -> impl IntoResponse {
 /// POST /api/plugins/{name}/reload — reload a specific plugin.
 #[cfg_attr(not(feature = "wasm-plugins"), allow(clippy::unused_async))]
 pub async fn reload_plugin(State(state): State<AppState>, Path(name): Path<String>) -> impl IntoResponse {
-    if let Err(error) = super::authorize_resource_mutation(&state, "gateway_api:plugins:reload", ResourceRiskLevel::Low)
+    if let Err(error) = super::authorize_operator_mutation(&state, "gateway_api:plugins:reload", ResourceRiskLevel::Low)
     {
         return error;
     }
@@ -303,7 +313,7 @@ pub async fn disable_plugin(
 #[cfg_attr(not(feature = "wasm-plugins"), allow(clippy::unused_async))]
 pub async fn refresh_plugins(State(state): State<AppState>, Json(_body): Json<EmptyBody>) -> impl IntoResponse {
     if let Err(error) =
-        super::authorize_resource_mutation(&state, "gateway_api:plugins:refresh", ResourceRiskLevel::Low)
+        super::authorize_operator_mutation(&state, "gateway_api:plugins:refresh", ResourceRiskLevel::Low)
     {
         return error;
     }
@@ -370,7 +380,7 @@ async fn mutate_named(
     action: &str,
     name: String,
 ) -> (StatusCode, Json<Value>) {
-    if let Err(error) = super::authorize_resource_mutation(state, operation, risk) {
+    if let Err(error) = super::authorize_operator_mutation(state, operation, risk) {
         return error;
     }
     #[cfg(feature = "wasm-plugins")]
@@ -403,7 +413,7 @@ async fn mutate_named(
 #[cfg_attr(not(feature = "wasm-plugins"), allow(clippy::unused_async))]
 async fn remove_named(state: AppState, name: String, confirmed: bool) -> (StatusCode, Json<Value>) {
     if let Err(error) =
-        super::authorize_resource_mutation(&state, "gateway_api:plugins:remove", ResourceRiskLevel::High)
+        super::authorize_operator_mutation(&state, "gateway_api:plugins:remove", ResourceRiskLevel::High)
     {
         return error;
     }
@@ -438,7 +448,7 @@ async fn install_or_update(
     } else {
         "gateway_api:plugins:install"
     };
-    if let Err(error) = super::authorize_resource_mutation(&state, operation, ResourceRiskLevel::High) {
+    if let Err(error) = super::authorize_operator_mutation(&state, operation, ResourceRiskLevel::High) {
         return error;
     }
     #[cfg(feature = "wasm-plugins")]

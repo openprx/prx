@@ -1,4 +1,4 @@
-use super::{AppState, authorize_resource_mutation};
+use super::{AppState, authorize_operator_mutation};
 use crate::channels::outbound_registry;
 use crate::channels::traits::{Channel, ChannelMessage, SendMessage};
 use crate::security::policy::ResourceRiskLevel;
@@ -175,7 +175,7 @@ pub async fn post_channel_send(
     Path(name): Path<String>,
     Json(request): Json<ChannelSendRequest>,
 ) -> Result<Json<ChannelSendResponse>, (StatusCode, Json<serde_json::Value>)> {
-    authorize_resource_mutation(&state, "channel_send", ResourceRiskLevel::Medium)?;
+    authorize_operator_mutation(&state, "channel_send", ResourceRiskLevel::Medium)?;
 
     let channel_name = bounded(&name, "channel name", MAX_CHANNEL_NAME_LEN)?;
     let recipient = bounded(&request.recipient, "recipient", MAX_RECIPIENT_LEN)?;
@@ -189,12 +189,29 @@ pub async fn post_channel_send(
     // in the body — a `_zc_scope`, a `channel`, a claim of prior approval — is
     // not carried into the tool, so the identity behind this send is always the
     // unknown operator plane and only rules that match it can permit anything.
+    // The one server-authored exception: the operator's own send carries the
+    // grant an approval would mint for exactly this destination, so the
+    // tool's gate does not refuse it at `supervised` for a missing runtime
+    // grant. `read_only` and the outbound scope rules still refuse.
+    let grant = crate::security::policy::ApprovalGrant::for_resource_operation(
+        crate::tools::message_send::MESSAGE_SEND_TOOL_NAME,
+        &crate::tools::message_send::message_send_operation(&channel_name, &recipient),
+        "gateway_operator",
+        None,
+    );
+    let grant = serde_json::to_value(grant).map_err(|_| {
+        refusal(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the operator grant could not be encoded",
+        )
+    })?;
     let args = serde_json::json!({
         "action": "send",
         "channel": channel_name,
         "target": recipient,
         "message": message,
         "as_voice": request.as_voice,
+        crate::security::policy::RUNTIME_APPROVAL_GRANT_ARG: grant,
     });
 
     // Status classification only — see the doc comment.

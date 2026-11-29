@@ -75,6 +75,26 @@ pub(super) fn authorize_resource_mutation_with_grant(
     authorize_resource_mutation_for_config_with_grant(&config, operation_name, risk, grant)
 }
 
+/// [`authorize_resource_mutation`] for a write the operator makes through a
+/// route that admitted it (bearer token or pairing): the request is that
+/// operator's own decision, so it carries the grant an approval would mint
+/// and a Medium or High write is not refused at `supervised` for a missing
+/// runtime grant (owner rule: fewer gates). `read_only` still refuses every
+/// write, and the gate's audit records the operation's real risk.
+pub(super) fn authorize_operator_mutation(
+    state: &AppState,
+    operation_name: &str,
+    risk: ResourceRiskLevel,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let grant = crate::security::policy::ApprovalGrant::for_resource_operation(
+        "gateway_api",
+        operation_name,
+        "gateway_operator",
+        None,
+    );
+    authorize_resource_mutation_with_grant(state, operation_name, risk, Some(&grant))
+}
+
 #[cfg(test)]
 pub(super) fn authorize_resource_mutation_for_config(
     config: &Config,

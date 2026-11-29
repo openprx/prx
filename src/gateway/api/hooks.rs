@@ -255,7 +255,7 @@ pub async fn create_hook(
         headers: std::collections::BTreeMap::new(),
         signing_secret: None,
     };
-    super::authorize_resource_mutation(&state, "gateway_api:hooks:create", HookChange::Command.risk())?;
+    super::authorize_operator_mutation(&state, "gateway_api:hooks:create", HookChange::Command.risk())?;
     file.hooks.entry(event.clone()).or_default().push(action);
     write_hooks_file(&state, &file)?;
 
@@ -313,7 +313,7 @@ pub async fn update_hook(
         }
     }
 
-    super::authorize_resource_mutation(&state, "gateway_api:hooks:update", change.risk())?;
+    super::authorize_operator_mutation(&state, "gateway_api:hooks:update", change.risk())?;
     write_hooks_file(&state, &file)?;
     Ok(Json(serde_json::json!({"status": "updated", "id": id})))
 }
@@ -344,7 +344,7 @@ pub async fn delete_hook(
         file.hooks.remove(&event_key);
     }
 
-    super::authorize_resource_mutation(&state, "gateway_api:hooks:delete", HookChange::Restriction.risk())?;
+    super::authorize_operator_mutation(&state, "gateway_api:hooks:delete", HookChange::Restriction.risk())?;
     write_hooks_file(&state, &file)?;
     Ok(Json(serde_json::json!({"status": "deleted", "id": id})))
 }
@@ -360,7 +360,7 @@ fn parse_hook_id(id: &str) -> (String, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{json, serve_config};
+    use super::super::test_support::serve_config;
     use super::*;
     use crate::security::policy::{AutonomyLevel, ResourceRiskLevel};
 
@@ -403,47 +403,64 @@ mod tests {
         );
     }
 
-    /// At `supervised` autonomy a Gateway request carries no approval grant,
-    /// so every hooks.json change (now Medium or High) is refused and the file
-    /// is left as it was; at `full` it goes through.
+    /// Every hooks.json change (Medium or High) is the authenticated operator's
+    /// own write: at `supervised` it carries the grant an approval would mint
+    /// and goes through; at `read_only` it is refused and the file is left as
+    /// it was; at `full` it goes through.
     #[tokio::test]
     async fn gateway_hook_writes_need_the_hooks_manage_risk() {
-        let served = serve_config(|config| config.autonomy.level = AutonomyLevel::Supervised).await;
-        let workspace = served.state.config.load_full().workspace_dir.clone();
-        let hooks_json = workspace.join(HOOKS_JSON_FILE);
+        let requests = || {
+            [
+                (
+                    reqwest::Method::POST,
+                    "/api/hooks",
+                    Some(serde_json::json!({"event": "turn_complete", "command": "/bin/echo"})),
+                    201,
+                ),
+                (
+                    reqwest::Method::PUT,
+                    "/api/hooks/turn_complete:0",
+                    Some(serde_json::json!({"command": "/bin/echo"})),
+                    200,
+                ),
+                (
+                    reqwest::Method::PUT,
+                    "/api/hooks/turn_complete:0",
+                    Some(serde_json::json!({"timeout_ms": 2_000})),
+                    200,
+                ),
+                (reqwest::Method::DELETE, "/api/hooks/turn_complete:0", None, 200),
+            ]
+        };
+
+        let read_only = serve_config(|config| config.autonomy.level = AutonomyLevel::ReadOnly).await;
+        let hooks_json = read_only.state.config.load_full().workspace_dir.join(HOOKS_JSON_FILE);
         std::fs::write(&hooks_json, EXISTING).expect("test: write hooks.json");
-        for (method, path, body) in [
-            (
-                reqwest::Method::POST,
-                "/api/hooks",
-                Some(serde_json::json!({"event": "turn_complete", "command": "/bin/echo"})),
-            ),
-            (
-                reqwest::Method::PUT,
-                "/api/hooks/turn_complete:0",
-                Some(serde_json::json!({"command": "/bin/echo"})),
-            ),
-            (
-                reqwest::Method::PUT,
-                "/api/hooks/turn_complete:0",
-                Some(serde_json::json!({"timeout_ms": 2_000})),
-            ),
-            (reqwest::Method::DELETE, "/api/hooks/turn_complete:0", None),
-        ] {
-            let (status, body) = served.call(method.clone(), path, body).await;
-            assert_eq!(status, 403, "{method} {path} at supervised: {body}");
-            assert!(
-                json(&body)
-                    .get("error")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .contains("approval"),
-                "{method} {path}: {body}"
-            );
+        for (method, path, body, _) in requests() {
+            let (status, body) = read_only.call(method.clone(), path, body).await;
+            assert_eq!(status, 403, "{method} {path} at read_only: {body}");
             assert_eq!(
                 std::fs::read_to_string(&hooks_json).expect("test: read hooks.json"),
                 EXISTING,
-                "{method} {path} changed hooks.json"
+                "{method} {path} changed hooks.json at read_only"
+            );
+        }
+
+        let supervised = serve_config(|config| config.autonomy.level = AutonomyLevel::Supervised).await;
+        let hooks_json = supervised.state.config.load_full().workspace_dir.join(HOOKS_JSON_FILE);
+        std::fs::write(&hooks_json, EXISTING).expect("test: write hooks.json");
+        for (method, path, body, expected) in requests() {
+            let before = std::fs::read_to_string(&hooks_json).expect("test: read hooks.json");
+            let (status, body) = supervised.call(method.clone(), path, body).await;
+            assert_eq!(status, expected, "{method} {path} at supervised: {body}");
+            assert!(
+                !body.contains("runtime approval grant"),
+                "{method} {path} refused for a missing grant: {body}"
+            );
+            assert_ne!(
+                std::fs::read_to_string(&hooks_json).expect("test: read hooks.json"),
+                before,
+                "{method} {path} left hooks.json unchanged at supervised"
             );
         }
 

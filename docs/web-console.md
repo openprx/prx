@@ -226,7 +226,11 @@ Two ways to collect the result:
 response is `{channel, delivered, detail}`. The Console shows those fields and
 does not treat a missing field as delivered. A client timeout or a dropped
 connection is uncertain delivery: the Console does not send the message again.
-`403` means `send_allow` refused the operator plane. Channel `status` on
+`403` means `send_allow` refused the operator plane, or autonomy is
+`read_only`. At `supervised` the send, like `POST /api/jobs/{job_id}/cancel`,
+comes from the operator the route authenticated and carries the grant an
+approval would mint, so neither is refused for a missing runtime grant.
+Channel `status` on
 `GET /api/channels/status` is the literal `configured`; it is not a health check.
 
 `POST /api/config/reload` returns `{success, message}`. `message` is the reload
@@ -437,7 +441,11 @@ mismatch is HTTP 400, with no trust record and no `plugins/<name>`. That tool
 records trust after a successful compile. A prior `prx plugin trust` record is
 not required, and the handler does not record trust itself. Unknown JSON fields
 are rejected. A missing runtime answers `503`. Read-only autonomy answers `403`
-before that check. A partial enable that rolls back is an error, not success.
+before that check. At `supervised` every plugin route carries the operator's
+grant: the route gate and the manage tool's gate do not refuse it for a missing
+runtime grant. The tool's grant is bound to the operation it resolved, for an
+install or update the trust operation of the exact build; a High route still
+answers `428` until `?confirm_high_risk=true` is sent. A partial enable that rolls back is an error, not success.
 A directory that appears under `plugins/` after the runtime started, and is not
 in the loaded generation, answers 404 from enable: it is not first-discoverable
 by enable or reload. HTTP 409 is reserved for a name the loaded generation
@@ -461,7 +469,7 @@ Overview reads the existing status payload. Generation, the active and desired c
 
 ### Schedules
 
-`GET /api/cron/jobs`, `GET /api/cron/jobs/{id}` (with events), `GET /api/cron/jobs/{id}/runs`, and `GET /api/cron/status` list the jobs whose stored owner is the API token owner. The server scope is `_zc_scope { owner_id, owner_isolated: true }` with `_zc_scope_trusted`. It does not send a channel or a sender. HTTP cron is the restricted subset: `cron` stays off `OWNER_ISOLATION_AWARE_TOOLS`, so an owner-isolated origin cannot run the cron tool. The HTTP routes do not use that list. They call the store and the scheduler directly and keep `visible_job`, the resource gate, and the command policy. `POST /api/cron/jobs` accepts exactly one of `expression`, `at`, `every_ms`, or `delay`, plus `command`. `tz` is only valid with `expression`. `PATCH`, pause, resume, and `DELETE` use the same owner filter. A foreign id on those mutations is the same `404` as a missing id. `POST /api/cron/jobs/{id}/run` claims the existing job and runs it through the scheduler's preauthorized manual path. The response is `{job_id, status, duration_ms, output}` and does not include a run id. The page then reloads the run list once. There is no cron-disabled flag: status reports `enabled: true` and `disabled_state: "not_configured"`. A store that cannot be opened is `503`, not an empty list. Every mutation calls `SideEffectGate::authorize_resource_operation` through `authorize_resource_mutation`, with no browser grant. Create, an update that stores a `command`, and run-now are `ResourceRiskLevel::High` (`gateway_api:cron:create`, `gateway_api:cron:update`, `gateway_api:cron:run`). Pause, resume, remove, and an update that does not change the command are `ResourceRiskLevel::Medium`. Reads are not gated. Under `autonomy = supervised` those Medium and High operations return `403` until a runtime grant exists, the same rule as `POST /api/hooks`. A command that is stored or run is also passed to `SideEffectGate::authorize_command_execution("cron", command, None)`, which is `SecurityPolicy::validate_command_execution`. A forbidden path is `403`. The scheduler's `run_job_command` does not apply that command policy later. `prx cron mark-operator` stays on the CLI.
+`GET /api/cron/jobs`, `GET /api/cron/jobs/{id}` (with events), `GET /api/cron/jobs/{id}/runs`, and `GET /api/cron/status` list the jobs whose stored owner is the API token owner. The server scope is `_zc_scope { owner_id, owner_isolated: true }` with `_zc_scope_trusted`. It does not send a channel or a sender. HTTP cron is the restricted subset: `cron` stays off `OWNER_ISOLATION_AWARE_TOOLS`, so an owner-isolated origin cannot run the cron tool. The HTTP routes do not use that list. They call the store and the scheduler directly and keep `visible_job`, the resource gate, and the command policy. `POST /api/cron/jobs` accepts exactly one of `expression`, `at`, `every_ms`, or `delay`, plus `command`. `tz` is only valid with `expression`. `PATCH`, pause, resume, and `DELETE` use the same owner filter. A foreign id on those mutations is the same `404` as a missing id. `POST /api/cron/jobs/{id}/run` claims the existing job and runs it through the scheduler's preauthorized manual path. The response is `{job_id, status, duration_ms, output}` and does not include a run id. The page then reloads the run list once. There is no cron-disabled flag: status reports `enabled: true` and `disabled_state: "not_configured"`. A store that cannot be opened is `503`, not an empty list. Every mutation calls `SideEffectGate::authorize_resource_operation` through `authorize_resource_mutation`, with no browser grant. Create, an update that stores a `command`, and run-now are `ResourceRiskLevel::High` (`gateway_api:cron:create`, `gateway_api:cron:update`, `gateway_api:cron:run`). Pause, resume, remove, and an update that does not change the command are `ResourceRiskLevel::Medium`. Reads are not gated. Under `autonomy = supervised` those Medium and High operations return `403` until a runtime grant exists. A command that is stored or run is also passed to `SideEffectGate::authorize_command_execution("cron", command, None)`, which is `SecurityPolicy::validate_command_execution`. A forbidden path is `403`. The scheduler's `run_job_command` does not apply that command policy later. `prx cron mark-operator` stays on the CLI.
 
 ### Memory
 
