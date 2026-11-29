@@ -955,7 +955,7 @@ impl McpTool {
             // alternate screen. MCP/transport failures still surface structurally.
             let (transport, _stderr) = TokioChildProcess::builder(cmd).stderr(Stdio::null()).spawn()?;
             let registration = register_mcp_child(server_name, &transport);
-            match lifecycle::start(transport, era, startup_timeout).await {
+            match lifecycle::start(server_name, transport, None, era, startup_timeout).await {
                 Ok((client, learnt)) => break (client, learnt, registration),
                 // At most three attempts, each in a freshly spawned process.
                 Err(error) => {
@@ -1088,7 +1088,7 @@ impl McpTool {
                 // the convenience constructor always inherits stderr.
                 let (transport, _stderr) = TokioChildProcess::builder(cmd).stderr(Stdio::null()).spawn()?;
                 let registration = register_mcp_child(server_name, &transport);
-                match lifecycle::start(transport, era, startup_timeout).await {
+                match lifecycle::start(server_name, transport, None, era, startup_timeout).await {
                     Ok((client, learnt)) => break (client, learnt, registration),
                     // At most three attempts, each in a freshly spawned process.
                     Err(error) => {
@@ -1809,6 +1809,8 @@ pub(super) mod subscription_stream;
 pub(super) mod subscriptions;
 mod task_watch;
 mod tasks;
+mod usage;
+mod usage_transport;
 mod workspace_overlay;
 
 #[cfg(test)]

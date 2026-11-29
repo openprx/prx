@@ -7,6 +7,8 @@
 //! by the caller so later connections to that server skip the probe.
 
 use super::McpClient;
+use super::usage::{self, SessionCell};
+use super::usage_transport::ObservedTransport;
 use anyhow::Context;
 use rmcp::RoleClient;
 use rmcp::model::{
@@ -15,7 +17,7 @@ use rmcp::model::{
 };
 use rmcp::service::{ClientInitializeError, ClientLifecycleMode, ClientServiceExt};
 use rmcp::transport::IntoTransport;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Time the automatic probe may take on top of the startup timeout. rmcp
 /// waits up to this long for `server/discover` before it falls back to the
@@ -121,7 +123,13 @@ pub(super) fn client_config() -> ClientConfig {
     info
 }
 
-/// Start a client over `transport`.
+/// Start a client of `server_name` over `transport`.
+///
+/// The transport is wrapped in an [`ObservedTransport`], so every request of
+/// the connection (start, discovery, calls, listens, task polls) is recorded
+/// and logged under target `mcp_usage`; a started connection logs
+/// `mcp.connect`. `session` is the HTTP session cell of a streamable-HTTP
+/// connection and `None` for stdio.
 ///
 /// `era` is the era learnt for this server earlier, or `None` when unknown:
 /// - `None` probes with `server/discover` and falls back to `initialize`
@@ -131,7 +139,9 @@ pub(super) fn client_config() -> ClientConfig {
 ///
 /// Returns the running client and the era the server answered with.
 pub(super) async fn start<T, E, A>(
+    server_name: &str,
     transport: T,
+    session: Option<SessionCell>,
     era: Option<McpEra>,
     startup_timeout: Duration,
 ) -> anyhow::Result<(McpClient, McpEra)>
@@ -159,7 +169,11 @@ where
         info.protocol_version = ProtocolVersion::V_2025_11_25;
     }
 
-    let client = tokio::time::timeout(budget, info.serve_with_lifecycle(transport, lifecycle))
+    let kind = if session.is_some() { "http" } else { "stdio" };
+    let observed = ObservedTransport::new(transport.into_transport(), server_name, session);
+    let connection = observed.connection();
+    let started = Instant::now();
+    let client = tokio::time::timeout(budget, info.serve_with_lifecycle(observed, lifecycle))
         .await
         .map_err(|_| anyhow::anyhow!("MCP startup timed out after {} ms", budget.as_millis()))??;
 
@@ -172,5 +186,16 @@ where
     } else {
         McpEra::Modern
     };
+    let era_label = match learnt {
+        McpEra::Modern => "modern",
+        McpEra::Legacy => "legacy",
+    };
+    usage::connected(
+        connection,
+        kind,
+        &server_info.protocol_version.to_string(),
+        era_label,
+        started.elapsed(),
+    );
     Ok((client, learnt))
 }

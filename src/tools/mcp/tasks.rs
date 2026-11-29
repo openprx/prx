@@ -93,6 +93,11 @@ pub(super) fn is_live(server: &str, task_id: &str) -> bool {
     TASKS.lock().contains_key(&(server.to_owned(), task_id.to_owned()))
 }
 
+/// How many live tasks of `server` PRX holds a record of (status read-out).
+pub(super) fn live_count(server: &str) -> usize {
+    TASKS.lock().keys().filter(|(owner, _)| owner == server).count()
+}
+
 /// The wait before the next poll of a task, from its last suggested interval.
 pub(super) fn next_interval(server: &str, task_id: &str) -> Duration {
     poll_interval(

@@ -42,6 +42,11 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(60);
 /// The tasks being watched, by server and task id; one watcher per task.
 static WATCHED: LazyLock<Mutex<HashSet<(String, String)>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
+/// How many tasks of `server` a watcher follows (status read-out).
+pub(super) fn watched_count(server: &str) -> usize {
+    WATCHED.lock().iter().filter(|(owner, _)| owner == server).count()
+}
+
 /// Whether a watcher delivers the end of a task.
 pub(super) enum Watch {
     /// A watcher runs for the task (started now or before).

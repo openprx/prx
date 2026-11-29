@@ -6,6 +6,8 @@ use super::http_session::{self, HttpSessionSlot, HttpSessions};
 use super::lifecycle::{self, McpEra};
 use super::listen::StaleSet;
 use super::result::render_call_response;
+use super::usage;
+use super::usage_transport::ObservedHttpClient;
 use super::{DiscoveredToolMeta, McpClient, McpTool, mcp_http_client, within};
 use crate::config::McpServerConfig;
 use anyhow::bail;
@@ -77,19 +79,23 @@ impl McpTool {
     /// with every request.
     ///
     /// Both HTTP entry points (discovery and `call_http`) connect here, so
-    /// the transport's HTTP client is chosen in one place.
+    /// the transport's HTTP client is chosen in one place. The client is
+    /// wrapped so the connection's session id is recorded as a hash only.
     pub(super) async fn connect_http(
+        server_name: &str,
         url: &str,
         headers: HashMap<HeaderName, HeaderValue>,
         startup_timeout_ms: u64,
         full: bool,
         era: Option<McpEra>,
     ) -> anyhow::Result<(McpClient, McpEra)> {
+        let session = usage::session_cell();
         let transport = StreamableHttpClientTransport::with_client(
-            mcp_http_client(full)?,
+            ObservedHttpClient::new(mcp_http_client(full)?, std::sync::Arc::clone(&session)),
             StreamableHttpClientTransportConfig::with_uri(url).custom_headers(headers),
         );
-        lifecycle::start(transport, era, Duration::from_millis(startup_timeout_ms)).await
+        let startup_timeout = Duration::from_millis(startup_timeout_ms);
+        lifecycle::start(server_name, transport, Some(session), era, startup_timeout).await
     }
 
     /// `connect_http` with at most three attempts, as decided by
@@ -105,7 +111,7 @@ impl McpTool {
         let mut era = era;
         let mut attempt: u8 = 0;
         loop {
-            match Self::connect_http(url, headers.clone(), startup_timeout_ms, full, era).await {
+            match Self::connect_http(server_name, url, headers.clone(), startup_timeout_ms, full, era).await {
                 Ok(connected) => return Ok(connected),
                 Err(error) => {
                     let Some(next) = lifecycle::next_attempt_era(attempt, era, &error) else {

@@ -39,7 +39,7 @@ async fn first_bytes_listener() -> (u16, tokio::sync::oneshot::Receiver<Vec<u8>>
 async fn the_mcp_http_transport_speaks_tls_to_an_https_url() {
     let (port, first_bytes) = first_bytes_listener().await;
     let url = format!("https://127.0.0.1:{port}/mcp");
-    let connected = McpTool::connect_http(&url, HashMap::new(), 3_000, false, None).await;
+    let connected = McpTool::connect_http("tls", &url, HashMap::new(), 3_000, false, None).await;
     assert!(connected.is_err(), "the probe never completes a handshake");
     let bytes = tokio::time::timeout(Duration::from_secs(3), first_bytes)
         .await
@@ -104,6 +104,7 @@ async fn the_mcp_http_transport_does_not_follow_a_redirect() {
     });
 
     let connected = McpTool::connect_http(
+        "redirect",
         &format!("http://127.0.0.1:{origin_port}/mcp"),
         HashMap::new(),
         3_000,
