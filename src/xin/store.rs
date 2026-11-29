@@ -1093,15 +1093,15 @@ pub fn commit_task_execution(
             duration_ms,
         )?;
 
-        let enabled = conn.query_row("SELECT enabled FROM xin_tasks WHERE id = ?1", params![task_id], |row| {
-            Ok(row.get::<_, i64>(0)? != 0)
-        })?;
-        if recurring && enabled {
+        // A recurring task is rescheduled whether or not it is paused: a task
+        // paused during its run must come back as `pending`, and `due_tasks`
+        // keeps it out until it is resumed (`enabled = 1`).
+        if recurring {
             let next_run = finished_at + chrono::Duration::seconds(interval_secs.max(0));
             conn.execute(
                 "UPDATE xin_tasks
                  SET status = 'pending', next_run_at = ?1, updated_at = ?2
-                 WHERE id = ?3 AND recurring = 1 AND enabled = 1",
+                 WHERE id = ?3 AND recurring = 1",
                 params![next_run.to_rfc3339(), finished_at.to_rfc3339(), task_id],
             )?;
             if let Some(lineage) = load_task_lineage(conn, task_id)? {
