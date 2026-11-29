@@ -7,7 +7,7 @@
 //! saturation counters that until now had a `snapshot()` but no way out of the
 //! process.
 
-use super::{AppState, authorize_resource_mutation};
+use super::{AppState, authorize_operator_mutation};
 use crate::runtime::registry;
 use crate::security::policy::ResourceRiskLevel;
 use axum::{
@@ -113,7 +113,7 @@ pub async fn post_task_kill(
 ) -> Result<Json<KillResponse>, (StatusCode, Json<serde_json::Value>)> {
     // Ending live work is a high-risk side effect, so it goes through the same
     // gate as every other mutating gateway operation.
-    authorize_resource_mutation(&state, "runtime_task_kill", ResourceRiskLevel::High)?;
+    authorize_operator_mutation(&state, "runtime_task_kill", ResourceRiskLevel::High)?;
 
     // Accept either address space. A `WorkId` is a process-local monotonic
     // counter, so it is only meaningful to an operator on this box; a caller
@@ -256,7 +256,7 @@ pub async fn post_task_message(
     // so the message cannot widen what the run was already allowed to do. It is
     // not Low either: it redirects an autonomous agent that another entry point
     // owns, which is exactly the operator-plane action this gate exists for.
-    authorize_resource_mutation(&state, "runtime_task_message", ResourceRiskLevel::Medium)?;
+    authorize_operator_mutation(&state, "runtime_task_message", ResourceRiskLevel::Medium)?;
 
     let message = request.message.trim();
     if message.is_empty() {

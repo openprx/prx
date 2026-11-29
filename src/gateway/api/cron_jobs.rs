@@ -5,10 +5,11 @@
 //! local-process operator: the owner comes only from
 //! [`crate::cron::lineage_from_trusted_scope`] over a server-built scope whose
 //! `owner_id` is [`ApiPrincipal::owner_id`] and whose `owner_isolated` flag is
-//! set. Mutations go through [`super::authorize_resource_mutation`]. A command
+//! set. Mutations go through [`super::authorize_operator_mutation`]. A command
 //! that is stored or run is also checked with
-//! [`crate::security::SideEffectGate::authorize_command_execution`]. The
-//! scheduler does not apply that command policy when the job later runs.
+//! [`crate::security::SideEffectGate::authorize_command_execution`], carrying
+//! the operator's grant for exactly that command. The scheduler does not apply
+//! that command policy when the job later runs.
 
 use super::{ApiPrincipal, AppState};
 use crate::cron::{
@@ -127,15 +128,20 @@ fn policy(config: &crate::config::Config) -> std::sync::Arc<SecurityPolicy> {
 }
 
 fn authorize_cron(state: &AppState, operation: &str, risk: ResourceRiskLevel) -> Result<(), ApiResponse> {
-    super::authorize_resource_mutation(state, operation, risk)
+    super::authorize_operator_mutation(state, operation, risk)
 }
 
 /// Command policy at the HTTP boundary. `run_job_command` does not call this.
+/// The authenticated operator's request carries the grant an approval would
+/// mint for exactly this command, so a Medium or High command is not refused
+/// at `supervised` for a missing runtime grant; `read_only`, the allowlist and
+/// the forbidden paths still refuse.
 fn authorize_stored_command(config: &crate::config::Config, command: &str) -> Result<(), ApiResponse> {
     let policy = policy(config);
+    let grant = crate::security::policy::ApprovalGrant::for_command("cron", command, "gateway_operator", None);
     // The cron API runs at Main's level; the caller passes it explicitly.
     SideEffectGate::new(policy.as_ref())
-        .authorize_command_execution_at_level(config.autonomy.level, None, "cron", command, None)
+        .authorize_command_execution_at_level(config.autonomy.level, None, "cron", command, Some(&grant))
         .map(|_| ())
         .map_err(|error| error_response(StatusCode::FORBIDDEN, error))
 }
@@ -1042,8 +1048,11 @@ mod tests {
         assert_eq!(at(&json(&body), "/success"), false);
     }
 
+    /// The authenticated operator's create and run-now are not refused at
+    /// `supervised` for a missing runtime grant: the route gate and the
+    /// command policy carry the operator's grant, and the run executes.
     #[tokio::test]
-    async fn supervised_cron_create_and_run_require_a_grant() {
+    async fn supervised_cron_create_and_run_carry_the_operators_grant() {
         let served = serve_config(|config| {
             config.autonomy.level = AutonomyLevel::Supervised;
         })
@@ -1055,9 +1064,8 @@ mod tests {
                 Some(serde_json::json!({ "every_ms": 60_000, "command": "echo hello" })),
             )
             .await;
-        assert_eq!(status, 403, "{body}");
-        let denied = at(&json(&body), "/error").as_str().unwrap_or("").to_string();
-        assert!(denied.contains("approval grant"), "{denied}");
+        assert_eq!(status, 200, "{body}");
+        assert!(!body.contains("approval grant"), "{body}");
 
         let config = served.state.config.load_full();
         let owner = ApiPrincipal::for_tests().owner_id;
@@ -1076,14 +1084,9 @@ mod tests {
         let (status, body) = served
             .call(reqwest::Method::POST, &format!("/api/cron/jobs/{}/run", job.id), None)
             .await;
-        assert_eq!(status, 403, "{body}");
-        let denied = at(&json(&body), "/error").as_str().unwrap_or("").to_string();
-        assert!(denied.contains("approval grant"), "{denied}");
-        let stored = cron::get_job(&config, &job.id).expect("test: seeded job remains");
-        assert!(
-            stored.last_status.is_none(),
-            "a refused run must not execute the command"
-        );
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(at(&json(&body), "/job_id"), job.id.as_str());
+        assert!(!body.contains("approval grant"), "{body}");
     }
 
     fn at_str(value: &Value, pointer: &str) -> String {

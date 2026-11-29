@@ -161,7 +161,7 @@ pub async fn post_config(
     headers: HeaderMap,
     Json(incoming): Json<Value>,
 ) -> Response {
-    if let Err(error) = super::authorize_resource_mutation(
+    if let Err(error) = super::authorize_operator_mutation(
         &state,
         "gateway_api:config:update",
         crate::security::policy::ResourceRiskLevel::Low,
@@ -494,7 +494,9 @@ fn equals_redacted(current: &Value, source: &Value, path: &[secret_paths::PathEl
 /// true`) and activated. No response or log line carries the value.
 ///
 /// The autonomy gate is High (a secret write, like the credential
-/// reference PUT): at `supervised` the request answers `403` (D-099 7a).
+/// reference PUT, D-099 7a); the authenticated operator's write carries its
+/// grant (`manage::authorize`), so `supervised` does not refuse it for a
+/// missing runtime grant and `read_only` answers `403`.
 ///
 /// Rotating a credential at the named slot is confirmed by the request
 /// itself. Every other high-risk reason the plan gives (an MCP server's
@@ -508,7 +510,7 @@ pub async fn put_config_secret(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    if let Err(error) = super::authorize_resource_mutation(
+    if let Err(error) = super::authorize_operator_mutation(
         &state,
         "gateway_api:config:secret_update",
         crate::security::policy::ResourceRiskLevel::Low,
@@ -708,7 +710,7 @@ pub async fn put_config_file(
     // authoritative snapshot (these fields are restart-only, so C and D agree on them).
     let desired = state.config.desired();
     let current = Arc::clone(&desired.config);
-    if let Err(error) = super::authorize_resource_mutation(
+    if let Err(error) = super::authorize_operator_mutation(
         &state,
         "gateway_api:config:file_update",
         crate::security::policy::ResourceRiskLevel::Low,

@@ -15,7 +15,7 @@
 //! token is what stops one such thing from draining a *different* chat session's
 //! mailbox and answering on its behalf.
 
-use super::{AppState, authorize_resource_mutation};
+use super::{AppState, authorize_operator_mutation, authorize_resource_mutation};
 use crate::runtime::chat_sessions::{
     self, AssignPrincipal, AssignmentResult, ChatSessionError, Disposition, ResultStatus,
 };
@@ -207,7 +207,7 @@ pub async fn delete_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<DeregisterResponse>, Refusal> {
-    authorize_resource_mutation(&state, "chat_session_deregister", ResourceRiskLevel::Medium)?;
+    authorize_operator_mutation(&state, "chat_session_deregister", ResourceRiskLevel::Medium)?;
     let discarded = {
         let id = id.clone();
         offload("chat_session_deregister", move || chat_sessions::deregister(&id)).await?
@@ -290,7 +290,7 @@ pub async fn post_assign(
     } else {
         ResourceRiskLevel::High
     };
-    authorize_resource_mutation(&state, "chat_session_assign", risk)?;
+    authorize_operator_mutation(&state, "chat_session_assign", risk)?;
 
     let principal = request
         .on_behalf_of

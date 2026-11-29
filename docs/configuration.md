@@ -3307,9 +3307,12 @@ Rules that hold on every endpoint:
   `/api/defaults` and the decision-engine routes) comes from the operator
   the route authenticated, and that request carries the grant an approval
   would mint, so at `supervised` a Medium or High write is not refused for
-  a missing runtime grant. A high-risk plan still answers `428` until it is
-  confirmed with the revision it names; `read_only` refuses every write
-  with `403`.
+  a missing runtime grant. The same holds for the operator's other Gateway
+  writes: cron jobs (with the job's command), Xin task and goal pause,
+  resume and remove, `/api/runtime/tasks/{id}/kill` and `/message`, and
+  chat-session deregister and assign. A high-risk plan still answers `428`
+  until it is confirmed with the revision it names; `read_only` refuses
+  every write with `403`.
 
 ## Provider Tool Dialects
 

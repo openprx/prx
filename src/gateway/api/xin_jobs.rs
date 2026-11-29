@@ -164,7 +164,7 @@ async fn control(
     {
         return coded_error(StatusCode::BAD_REQUEST, "field_invalid", "request body must be empty");
     }
-    if let Err(response) = super::authorize_resource_mutation(
+    if let Err(response) = super::authorize_operator_mutation(
         &state,
         match operation {
             Control::Pause => "gateway_api:xin:pause",
