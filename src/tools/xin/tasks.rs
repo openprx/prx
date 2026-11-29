@@ -26,15 +26,15 @@ impl XinTool {
         match action {
             // ── Read-only ──────────────────────────────────────────────
             "list" => {
-                if let Some(r) = self.check_enabled(&cfg) {
+                if let Some(r) = self.check_enabled(cfg) {
                     return Ok(r);
                 }
-                match store::list_tasks(&cfg) {
+                match store::list_tasks(cfg) {
                     Ok(tasks) => {
                         let tasks = tasks
                             .into_iter()
                             .filter(|task| {
-                                named_subject_matches(&cfg, &args, &task.id)
+                                named_subject_matches(cfg, args, &task.id)
                                     && caller_scope
                                         .owner_id
                                         .as_deref()
@@ -64,7 +64,7 @@ impl XinTool {
             }
 
             "get" => {
-                if let Some(r) = self.check_enabled(&cfg) {
+                if let Some(r) = self.check_enabled(cfg) {
                     return Ok(r);
                 }
                 let task_id = match args.get("task_id").and_then(|v| v.as_str()) {
@@ -77,7 +77,7 @@ impl XinTool {
                         });
                     }
                 };
-                match store::get_task(&cfg, task_id) {
+                match store::get_task(cfg, task_id) {
                     Ok(task) => Ok(ToolResult {
                         success: true,
                         output: format_task_detail(&task),
@@ -92,7 +92,7 @@ impl XinTool {
             }
 
             "events" => {
-                if let Some(r) = self.check_enabled(&cfg) {
+                if let Some(r) = self.check_enabled(cfg) {
                     return Ok(r);
                 }
                 let task_id = match args.get("task_id").and_then(|v| v.as_str()) {
@@ -105,7 +105,7 @@ impl XinTool {
                         });
                     }
                 };
-                match store::list_task_events(&cfg, task_id) {
+                match store::list_task_events(cfg, task_id) {
                     Ok(events) if events.is_empty() => Ok(ToolResult {
                         success: true,
                         output: format!("No xin task events for {task_id}."),
@@ -128,7 +128,7 @@ impl XinTool {
             }
 
             "runs" => {
-                if let Some(r) = self.check_enabled(&cfg) {
+                if let Some(r) = self.check_enabled(cfg) {
                     return Ok(r);
                 }
                 let Some(task_id) = args
@@ -139,7 +139,7 @@ impl XinTool {
                     return Ok(tool_error("Missing 'task_id' parameter"));
                 };
                 let limit = args.get("limit").and_then(serde_json::Value::as_u64).unwrap_or(20) as usize;
-                match store::list_runs(&cfg, task_id, limit) {
+                match store::list_runs(cfg, task_id, limit) {
                     Ok(runs) if runs.is_empty() => Ok(ToolResult {
                         success: true,
                         output: format!("No xin runs for {task_id}."),
@@ -158,14 +158,14 @@ impl XinTool {
             }
 
             "status" => {
-                if let Some(r) = self.check_enabled(&cfg) {
+                if let Some(r) = self.check_enabled(cfg) {
                     return Ok(r);
                 }
-                let tasks = match store::list_tasks(&cfg) {
+                let tasks = match store::list_tasks(cfg) {
                     Ok(tasks) => tasks
                         .into_iter()
                         .filter(|task| {
-                            named_subject_matches(&cfg, &args, &task.id)
+                            named_subject_matches(cfg, args, &task.id)
                                 && caller_scope
                                     .owner_id
                                     .as_deref()
@@ -188,7 +188,7 @@ impl XinTool {
                     .count();
                 let system = tasks.iter().filter(|t| t.kind == TaskKind::System).count();
                 let user = tasks.iter().filter(|t| t.kind == TaskKind::User).count();
-                let goals = match store::list_goals(&cfg) {
+                let goals = match store::list_goals(cfg) {
                     Ok(goals) => goals
                         .into_iter()
                         .filter(|goal| {
@@ -216,11 +216,12 @@ impl XinTool {
                 let goals_paused = goals.iter().filter(|goal| !goal.enabled).count();
                 let mut steps_total = 0_usize;
                 let mut steps_waiting = 0_usize;
+                let mut steps_blocked = 0_usize;
                 let mut steps_running = 0_usize;
                 let mut steps_completed = 0_usize;
                 let mut steps_failed = 0_usize;
                 for goal in &goals {
-                    let steps = match store::list_steps(&cfg, &goal.id) {
+                    let steps = match store::list_steps(cfg, &goal.id) {
                         Ok(steps) => steps,
                         Err(e) => {
                             return Ok(ToolResult {
@@ -231,8 +232,10 @@ impl XinTool {
                         }
                     };
                     steps_total += steps.len();
-                    for step in steps {
+                    let blocked = store::blocked_step_ids(&steps);
+                    for step in &steps {
                         match step.status {
+                            StepStatus::Pending | StepStatus::Stale if blocked.contains(&step.id) => steps_blocked += 1,
                             StepStatus::Pending | StepStatus::Stale => steps_waiting += 1,
                             StepStatus::Claimed | StepStatus::Running => steps_running += 1,
                             StepStatus::Completed | StepStatus::Skipped => steps_completed += 1,
@@ -249,8 +252,8 @@ impl XinTool {
                          Interval:    {} min\n\
                          Tasks:       {} total ({active} active, {paused} paused, {cancelled} cancelled)\n\
                          By kind:     {system} system, {user} user\n\
-                         Goals:       {} total ({goals_active} active, {goals_completed} completed, {goals_failed} legacy-failed, {goals_cancelled} cancelled, {goals_paused} paused)\n\
-                         Steps:       {steps_total} total ({steps_waiting} waiting, {steps_running} running, {steps_completed} completed, {steps_failed} legacy-failed)\n\
+                         Goals:       {} total ({goals_active} active, {goals_completed} completed, {goals_failed} failed, {goals_cancelled} cancelled, {goals_paused} paused)\n\
+                         Steps:       {steps_total} total ({steps_waiting} waiting, {steps_blocked} blocked, {steps_running} running, {steps_completed} completed, {steps_failed} failed)\n\
                          Concurrency: unbounded\n\
                          Evolution:   integrated",
                         cfg.xin.interval_minutes,
@@ -263,7 +266,7 @@ impl XinTool {
 
             // ── Mutating ──────────────────────────────────────────────
             "add" => {
-                if let Some(r) = self.enforce_mutation(action, &cfg) {
+                if let Some(r) = self.enforce_mutation(action, cfg) {
                     return Ok(r);
                 }
                 let name = match args.get("name").and_then(|v| v.as_str()) {
@@ -295,7 +298,7 @@ impl XinTool {
                     "shell" => ExecutionMode::Shell,
                     _ => ExecutionMode::AgentSession,
                 };
-                let approval_grant = ApprovalGrant::from_runtime_args(self.name(), &args);
+                let approval_grant = ApprovalGrant::from_runtime_args(self.name(), args);
                 let approval_grant_json = if matches!(execution_mode, ExecutionMode::Shell) {
                     ApprovalGrant::persisted_runner_grant(
                         "xin_runner",
@@ -312,14 +315,14 @@ impl XinTool {
                     TaskPriority::from_str_lossy(args.get("priority").and_then(|v| v.as_str()).unwrap_or("normal"));
                 let recurring = args.get("recurring").and_then(|v| v.as_bool()).unwrap_or(false);
                 let interval_secs = args.get("interval_secs").and_then(|v| v.as_u64()).unwrap_or(0);
-                let lineage_scope = parse_xin_lineage_scope(&cfg, &args);
-                let context = match parse_context_arg(&args) {
+                let lineage_scope = parse_xin_lineage_scope(cfg, args);
+                let context = match parse_context_arg(args) {
                     Ok(context) => context.unwrap_or_default(),
                     Err(refused) => return Ok(refused),
                 };
                 // A one-off agent task an agent creates from a session reports back
                 // into that session (K-R3b); every other task defaults to a note.
-                let deliver = match parse_deliver_arg(&args) {
+                let deliver = match parse_deliver_arg(args) {
                     Ok(Some(deliver)) => deliver,
                     Ok(None)
                         if !recurring
@@ -332,16 +335,13 @@ impl XinTool {
                     Err(refused) => return Ok(refused),
                 };
 
-                // Prevent busy-loop: recurring tasks must have ≥60s interval.
-                if recurring && interval_secs < 60 {
-                    return Ok(ToolResult {
-                        success: false,
-                        output: String::new(),
-                        error: Some("Recurring tasks require interval_secs >= 60 to prevent busy-loops".to_string()),
-                    });
+                // 0 means "no interval": a recurring task names one.
+                if recurring && interval_secs == 0 {
+                    return Ok(tool_error("Recurring tasks require interval_secs >= 1"));
                 }
+                let origin_link = lineage_scope.work_link();
 
-                let origin = JobOrigin::from_trusted_args(&args, lineage_scope.owner_id.as_deref());
+                let origin = JobOrigin::from_trusted_args(args, lineage_scope.owner_id.as_deref());
                 let new = NewXinTask {
                     owner_id: lineage_scope.owner_id,
                     topic_id: lineage_scope.topic_id,
@@ -358,16 +358,16 @@ impl XinTool {
                     approval_grant_json,
                 };
 
-                let creator = crate::tools::execution::creator_stamp_from_trusted_args(&args);
+                let creator = crate::tools::execution::creator_stamp_from_trusted_args(args);
                 match store::add_task_with_stored_options(
-                    &cfg,
+                    cfg,
                     &new,
                     &origin,
                     crate::cron::JobCreator::AgentTool,
                     &creator,
                     context,
                     deliver,
-                    &crate::xin::types::XinWorkLink::default(),
+                    &origin_link,
                 ) {
                     Ok(task) => {
                         let mut context_note = String::new();
@@ -393,7 +393,7 @@ impl XinTool {
             }
 
             "update" => {
-                if let Some(r) = self.enforce_mutation(action, &cfg) {
+                if let Some(r) = self.enforce_mutation(action, cfg) {
                     return Ok(r);
                 }
                 let Some(task_id) = args
@@ -403,15 +403,15 @@ impl XinTool {
                 else {
                     return Ok(tool_error("Missing 'task_id' parameter"));
                 };
-                let existing = match store::get_task(&cfg, task_id) {
+                let existing = match store::get_task(cfg, task_id) {
                     Ok(task) => task,
                     Err(error) => return Ok(tool_error(error.to_string())),
                 };
-                let context = match parse_context_arg(&args) {
+                let context = match parse_context_arg(args) {
                     Ok(context) => context,
                     Err(refused) => return Ok(refused),
                 };
-                let deliver = match parse_deliver_arg(&args) {
+                let deliver = match parse_deliver_arg(args) {
                     Ok(deliver) => deliver,
                     Err(refused) => return Ok(refused),
                 };
@@ -420,7 +420,7 @@ impl XinTool {
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_string);
                 let approval_grant_json = if payload.is_some() && existing.execution_mode == ExecutionMode::Shell {
-                    let approval = ApprovalGrant::from_runtime_args(self.name(), &args);
+                    let approval = ApprovalGrant::from_runtime_args(self.name(), args);
                     ApprovalGrant::persisted_runner_grant(
                         "xin_runner",
                         payload.as_deref().unwrap_or_default(),
@@ -448,7 +448,7 @@ impl XinTool {
                     deliver,
                     approval_grant_json,
                     // A payload rewrite re-records this call's level and agent.
-                    creator: Some(crate::tools::execution::creator_stamp_from_trusted_args(&args)),
+                    creator: Some(crate::tools::execution::creator_stamp_from_trusted_args(args)),
                     ..XinTaskPatch::default()
                 };
                 if patch.name.is_none()
@@ -463,10 +463,10 @@ impl XinTool {
                         "At least one of name, description, priority, payload, interval_secs, context, or deliver is required",
                     ));
                 }
-                if existing.recurring && patch.interval_secs.is_some_and(|interval| interval < 60) {
-                    return Ok(tool_error("Recurring tasks require interval_secs >= 60"));
+                if existing.recurring && patch.interval_secs == Some(0) {
+                    return Ok(tool_error("Recurring tasks require interval_secs >= 1"));
                 }
-                match store::update_task(&cfg, task_id, &patch) {
+                match store::update_task(cfg, task_id, &patch) {
                     Ok(task) => Ok(ToolResult {
                         success: true,
                         output: format!("Updated xin task: {} ({})", task.id, task.name),
@@ -477,7 +477,7 @@ impl XinTool {
             }
 
             "run" => {
-                if let Some(r) = self.enforce_mutation(action, &cfg) {
+                if let Some(r) = self.enforce_mutation(action, cfg) {
                     return Ok(r);
                 }
                 let Some(task_id) = args
@@ -487,7 +487,7 @@ impl XinTool {
                 else {
                     return Ok(tool_error("Missing 'task_id' parameter"));
                 };
-                match crate::xin::runner::run_task_now(&cfg, &self.security, task_id).await {
+                match crate::xin::runner::run_task_now(cfg, &self.security, task_id).await {
                     Ok(run) => Ok(ToolResult {
                         success: run.success,
                         output: serde_json::to_string_pretty(&json!({
@@ -502,7 +502,7 @@ impl XinTool {
             }
 
             "remove" => {
-                if let Some(r) = self.enforce_mutation(action, &cfg) {
+                if let Some(r) = self.enforce_mutation(action, cfg) {
                     return Ok(r);
                 }
                 let task_id = match args.get("task_id").and_then(|v| v.as_str()) {
@@ -515,7 +515,7 @@ impl XinTool {
                         });
                     }
                 };
-                match store::remove_task(&cfg, task_id) {
+                match store::remove_task(cfg, task_id) {
                     Ok(()) => Ok(ToolResult {
                         success: true,
                         output: format!("Removed xin task {task_id}"),
@@ -530,7 +530,7 @@ impl XinTool {
             }
 
             "pause" => {
-                if let Some(r) = self.enforce_mutation(action, &cfg) {
+                if let Some(r) = self.enforce_mutation(action, cfg) {
                     return Ok(r);
                 }
                 let task_id = match args.get("task_id").and_then(|v| v.as_str()) {
@@ -543,7 +543,7 @@ impl XinTool {
                         });
                     }
                 };
-                match store::pause_task(&cfg, task_id) {
+                match store::pause_task(cfg, task_id) {
                     Ok(_) => Ok(ToolResult {
                         success: true,
                         output: format!("Paused xin task {task_id}"),
@@ -558,7 +558,7 @@ impl XinTool {
             }
 
             "resume" => {
-                if let Some(r) = self.enforce_mutation(action, &cfg) {
+                if let Some(r) = self.enforce_mutation(action, cfg) {
                     return Ok(r);
                 }
                 let task_id = match args.get("task_id").and_then(|v| v.as_str()) {
@@ -571,7 +571,7 @@ impl XinTool {
                         });
                     }
                 };
-                match store::resume_task(&cfg, task_id) {
+                match store::resume_task(cfg, task_id) {
                     Ok(_) => Ok(ToolResult {
                         success: true,
                         output: format!("Resumed xin task {task_id}"),
@@ -586,7 +586,7 @@ impl XinTool {
             }
 
             "cancel" => {
-                if let Some(r) = self.enforce_mutation(action, &cfg) {
+                if let Some(r) = self.enforce_mutation(action, cfg) {
                     return Ok(r);
                 }
                 let Some(task_id) = args
@@ -596,7 +596,7 @@ impl XinTool {
                 else {
                     return Ok(tool_error("Missing 'task_id' parameter"));
                 };
-                match store::cancel_task(&cfg, task_id) {
+                match store::cancel_task(cfg, task_id) {
                     Ok(_) => Ok(ToolResult {
                         success: true,
                         output: format!("Cancelled xin task {task_id}"),

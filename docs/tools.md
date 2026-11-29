@@ -1454,10 +1454,49 @@ still undergo the private-address/DNS-rebinding check (including redirects).
 `cron` schedules with `kind: "at"` are one-shot regardless of physical retention: after their final success or failure they expose a typed terminal state and are never due again. `delete_after_run` atomically removes the job with its successful terminal commit; failures remain visible for run and event audit. The cron tool's update action can re-arm a retained terminal job with a new future `at` schedule; setting `enabled: true` alone does not, and an in-flight `at` schedule cannot be replaced. Manual `run` remains available for paused or terminal jobs; only a nonterminal `at` is consumed into terminal state. The CLI supports creating and displaying `at` jobs but does not expose an `at`-schedule update flag. Both tools accept `context` (`task` default, `fresh`): cron on `add`/`schedule` and inside the `update` patch, xin on `add` and `update`; see `docs/scheduled-work.md`.
 
 `xin` task actions are `list`, `get`, `add`, `update`, `remove`, `pause`,
-`resume`, `cancel`, `run`, `runs`, `events`, and `status`. Durable workflow
-actions are `goal_list`, `goal_get`, `goal_add`, `goal_pause`, `goal_resume`,
-`goal_cancel`, `goal_remove`, `step_list`, `step_get`, `step_add`, and
-`step_retry`. `pause` prevents future scheduling but lets a currently leased
+`resume`, `cancel`, `run`, `runs`, `events`, and `status`. A recurring task
+needs `interval_secs` of at least 1. Durable workflow actions are
+`goal_list`, `goal_get`, `goal_add`, `goal_pause`, `goal_resume`,
+`goal_cancel`, `goal_remove`, `goal_run`, `step_list`, `step_get`,
+`step_add`, `step_retry`, `step_skip`, and `step_remove`.
+
+A goal is a dependency graph of steps. `goal_add` creates the goal and all of
+its `steps` in one call; each step item takes `name` and `payload`, and
+optionally `key` (`^[a-z0-9][a-z0-9_-]{0,63}$`, unique in the goal; `s{n}`
+when omitted), `depends_on` (a list of keys), `execution_mode`,
+`lease_ttl_secs`, `max_attempts` (at least 1; omitted means unlimited
+retries with backoff), `retry_backoff_secs`, `provider` and `model`.
+`step_add` takes the same fields at the top level. Without `depends_on` a
+step depends on the step created just before it; `depends_on: []` means no
+dependency, so the step runs in parallel with the others. An unknown or
+self dependency, a cycle, a duplicate key or an invalid key fails the whole
+call with nothing written, and the error starts with its code
+(`xin_step_dependency_unknown`, `xin_step_dependency_self`,
+`xin_step_dependency_cycle`, `xin_step_key_duplicate`,
+`xin_step_key_invalid`). There is no limit on the number of steps, goals or
+parallel steps.
+
+`goal_add` also accepts `deliver` (`note`, `message`, `none`); it defaults to
+`message` when the call comes from a session turn with a source message, and
+to `note` otherwise. A goal created by the tool records the creating session
+and run (`origin_session_key`, `origin_run_id`) and takes the calling turn's
+provider and model as the default of steps that name none; a task records the
+same session and run. These are attribution only, never authority.
+
+`goal_add`, `goal_get` and `goal_run` return `{"goal": ..., "steps": [...]}`
+as JSON; `step_list` returns `{"steps": [...]}`, and `step_add`, `step_get`,
+`step_retry` and `step_skip` return one step object. A step object carries
+`key`, `position`, `status`, `blocked` (waiting on a terminally failed step;
+derived, never stored), `depends_on` keys, `attempts`, `max_attempts`,
+`not_before`, `provider` and `model`. `step_retry` resets the step and every
+completed or running step that depends on it and adds `reset` (their ids);
+`step_skip` marks a step satisfied for its dependents; `step_remove` deletes
+a step and joins its dependents to its own dependencies; `goal_run` clears the
+retry wait of every pending step and adds `cleared`. `runs` with `goal_id` or
+`step_id` lists the step attempts (`xin_step_runs`) instead of a task's runs.
+`status` counts failed and blocked steps.
+
+`pause` prevents future scheduling but lets a currently leased
 execution finish; `cancel` revokes the lease and cooperatively stops active
 work. Completed user and agent tasks remain available for `get`, `runs`, and
 `events` until explicitly removed. When a trusted channel owner scope is

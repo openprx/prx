@@ -1,13 +1,23 @@
 //! LLM tool for the Xin autonomous task heartbeat engine.
 //!
-//! Actions:
-//!  - list — list all xin tasks
-//!  - get — get details of a single task
-//!  - add — create a new user task
-//!  - remove — delete a task
-//!  - pause / resume — disable/enable a task
-//!  - events — list lifecycle events for a task
-//!  - status — show xin subsystem status
+//! Task actions:
+//!  - list / get — list the caller's tasks / show one
+//!  - add / update / remove — create, change or delete a user task
+//!  - pause / resume / cancel / run — control a task; `run` executes it now
+//!  - runs — a task's run history, or with `goal_id` / `step_id` the step attempts
+//!  - events — lifecycle events of a task or goal
+//!  - status — tasks, goals and steps by state (including blocked steps)
+//!
+//! Goal actions (a goal is a dependency graph of steps):
+//!  - goal_add — create a goal with all its steps and dependencies in one call
+//!  - goal_list / goal_get — list goals / show one with its steps
+//!  - goal_pause / goal_resume / goal_cancel / goal_remove — control a goal
+//!  - goal_run — clear the retry wait of every pending step
+//!
+//! Step actions:
+//!  - step_add / step_list / step_get — add, list and show steps
+//!  - step_retry — reset a step and everything that depends on it
+//!  - step_skip / step_remove — mark a step satisfied / delete it
 
 mod format;
 mod goals;
@@ -20,6 +30,7 @@ use crate::config::{Config, SharedConfig};
 use crate::cron::{ScheduledContext, ScheduledDeliver};
 use crate::security::SecurityPolicy;
 use crate::xin::store;
+use crate::xin::types::XinWorkLink;
 use async_trait::async_trait;
 use std::sync::Arc;
 
@@ -66,42 +77,27 @@ impl XinTool {
         let Some(expected_owner) = scope.owner_id.as_deref() else {
             return None;
         };
+        let not_owned = |owner_id: Option<&str>| owner_id != Some(expected_owner);
+        let task_denied = |id: &str| store::get_task(cfg, id).map_or(true, |task| not_owned(task.owner_id.as_deref()));
+        let goal_denied = |id: &str| store::get_goal(cfg, id).map_or(true, |goal| not_owned(goal.owner_id.as_deref()));
+        let step_denied = |id: &str| store::get_step(cfg, id).map_or(true, |step| goal_denied(&step.goal_id));
+        let named = |name: &str| args.get(name).and_then(serde_json::Value::as_str);
         let denied = match action {
-            "get" | "runs" | "update" | "remove" | "pause" | "resume" | "cancel" | "run" => args
-                .get("task_id")
-                .and_then(serde_json::Value::as_str)
-                .map(|id| {
-                    store::get_task(cfg, id).map_or(true, |task| task.owner_id.as_deref() != Some(expected_owner))
-                })
-                .unwrap_or(false),
-            "goal_get" | "goal_pause" | "goal_resume" | "goal_cancel" | "goal_remove" | "step_list" | "step_add" => {
-                args.get("goal_id")
-                    .and_then(serde_json::Value::as_str)
-                    .map(|id| {
-                        store::get_goal(cfg, id).map_or(true, |goal| goal.owner_id.as_deref() != Some(expected_owner))
-                    })
-                    .unwrap_or(false)
+            "get" | "update" | "remove" | "pause" | "resume" | "cancel" | "run" => {
+                named("task_id").is_some_and(task_denied)
             }
-            "step_get" | "step_retry" => args
-                .get("step_id")
-                .and_then(serde_json::Value::as_str)
-                .map(|id| {
-                    store::get_step(cfg, id).map_or(true, |step| {
-                        store::get_goal(cfg, &step.goal_id)
-                            .map_or(true, |goal| goal.owner_id.as_deref() != Some(expected_owner))
-                    })
-                })
-                .unwrap_or(false),
-            "events" => args
-                .get("task_id")
-                .and_then(serde_json::Value::as_str)
-                .map(|id| {
-                    if let Ok(task) = store::get_task(cfg, id) {
-                        return task.owner_id.as_deref() != Some(expected_owner);
-                    }
-                    store::get_goal(cfg, id).map_or(true, |goal| goal.owner_id.as_deref() != Some(expected_owner))
-                })
-                .unwrap_or(false),
+            "runs" => {
+                named("task_id").is_some_and(task_denied)
+                    || named("goal_id").is_some_and(goal_denied)
+                    || named("step_id").is_some_and(step_denied)
+            }
+            "goal_get" | "goal_pause" | "goal_resume" | "goal_cancel" | "goal_remove" | "goal_run" | "step_list"
+            | "step_add" => named("goal_id").is_some_and(goal_denied),
+            "step_get" | "step_retry" | "step_skip" | "step_remove" => named("step_id").is_some_and(step_denied),
+            "events" => named("task_id").is_some_and(|id| match store::get_task(cfg, id) {
+                Ok(task) => not_owned(task.owner_id.as_deref()),
+                Err(_) => goal_denied(id),
+            }),
             _ => false,
         };
         denied.then(|| tool_error("Xin subject not found in the caller's owner scope"))
@@ -158,6 +154,29 @@ struct XinLineageScope {
     topic_id: Option<String>,
     parent_task_id: Option<String>,
     source_message_event_id: Option<String>,
+    /// Session and run of the calling turn (runtime-authored `_zc_scope`).
+    session_key: Option<String>,
+    run_id: Option<String>,
+}
+
+impl XinLineageScope {
+    /// The creating session and run recorded on new work: attribution only,
+    /// never authority.
+    fn work_link(&self) -> XinWorkLink {
+        XinWorkLink {
+            session_key: self.session_key.clone(),
+            run_id: self.run_id.clone(),
+        }
+    }
+}
+
+fn scope_text(scope: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<String> {
+    scope
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }
 
 fn parse_xin_lineage_scope(cfg: &Config, args: &serde_json::Value) -> XinLineageScope {
@@ -228,6 +247,8 @@ fn parse_xin_lineage_scope(cfg: &Config, args: &serde_json::Value) -> XinLineage
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string),
+        session_key: scope_text(scope, "session_key"),
+        run_id: scope_text(scope, "run_id"),
     }
 }
 
@@ -240,9 +261,10 @@ impl Tool for XinTool {
     fn description(&self) -> &str {
         "Xin autonomous task heartbeat engine: tasks and durable goal/step workflows, with execution \
          and history. Tasks: 'add', 'list', 'get', 'update', 'remove', 'pause', 'resume', 'cancel', \
-         'run', 'runs', 'events', 'status'. Goals: 'goal_add', 'goal_list', 'goal_get', 'goal_pause', \
-         'goal_resume', 'goal_cancel', 'goal_remove'. Steps: 'step_add', 'step_list', 'step_get', \
-         'step_retry'."
+         'run', 'runs', 'events', 'status'. Goals (dependency graphs of steps, created in one \
+         'goal_add' call): 'goal_add', 'goal_list', 'goal_get', 'goal_pause', 'goal_resume', \
+         'goal_cancel', 'goal_remove', 'goal_run'. Steps: 'step_add', 'step_list', 'step_get', \
+         'step_retry', 'step_skip', 'step_remove'."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -280,12 +302,15 @@ impl Tool for XinTool {
         }
 
         match action {
+            // `runs` without a task lists step attempts (of a step or a goal).
+            "runs" if args.get("task_id").is_none() => self.execute_step_action(action, &cfg, &args),
             "list" | "get" | "events" | "runs" | "status" | "add" | "update" | "run" | "remove" | "pause"
             | "resume" | "cancel" => self.execute_task_action(action, &cfg, &args, &caller_scope).await,
-            "goal_list" | "goal_get" | "goal_add" | "goal_pause" | "goal_resume" | "goal_cancel" | "goal_remove" => {
-                self.execute_goal_action(action, &cfg, &args, &caller_scope)
+            "goal_list" | "goal_get" | "goal_add" | "goal_pause" | "goal_resume" | "goal_cancel" | "goal_remove"
+            | "goal_run" => self.execute_goal_action(action, &cfg, &args, &caller_scope),
+            "step_list" | "step_get" | "step_add" | "step_retry" | "step_skip" | "step_remove" => {
+                self.execute_step_action(action, &cfg, &args)
             }
-            "step_list" | "step_get" | "step_add" | "step_retry" => self.execute_step_action(action, &cfg, &args),
             other => Ok(ToolResult {
                 success: false,
                 output: String::new(),

@@ -181,6 +181,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   makes the failure terminal and the goal `failed` once nothing else can run.
   Each attempt is recorded in `xin_step_runs`. The store validates keys,
   unknown and self dependencies and cycles in the insert transaction.
+- The `xin` tool creates a goal with all its steps and dependencies in one
+  `goal_add` call: each step takes `key`, `depends_on`, `max_attempts`,
+  `retry_backoff_secs`, `provider` and `model` (also accepted by `step_add`).
+  New actions `goal_run` (clear every pending step's retry wait), `step_skip`
+  and `step_remove`; `runs` with `goal_id` or `step_id` lists the step
+  attempts. Goals and steps are returned as JSON with `blocked` and the
+  dependency keys. A goal or task the tool creates records the creating
+  session and run, a goal also the calling turn's provider and model as its
+  default, and `goal_add` accepts `deliver`. A recurring task needs
+  `interval_secs >= 1`; the 60 s floor is gone.
 
 - `prx chat --transcript <SESSION|last> [--last-run]` prints the stored record
   of a chat session as one JSON document: runs with their status (`interrupted`

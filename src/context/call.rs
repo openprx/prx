@@ -119,6 +119,18 @@ pub(crate) fn owner_id() -> Option<Arc<str>> {
         .flatten()
 }
 
+/// The provider and model serving the current call, when a call context is
+/// set.
+pub(crate) fn model() -> Option<(Arc<str>, Arc<str>)> {
+    CURRENT
+        .try_with(|call| {
+            call.as_ref()
+                .map(|call| (Arc::clone(&call.model.provider), Arc::clone(&call.model.model)))
+        })
+        .ok()
+        .flatten()
+}
+
 /// The workspace root of the current call, when a call context is set.
 pub(crate) fn workspace_root() -> Option<PathBuf> {
     CURRENT

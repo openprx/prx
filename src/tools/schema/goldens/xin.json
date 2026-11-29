@@ -38,23 +38,6 @@
       "if": {
         "properties": {
           "action": {
-            "const": "runs"
-          }
-        },
-        "required": [
-          "action"
-        ]
-      },
-      "then": {
-        "required": [
-          "task_id"
-        ]
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "action": {
             "const": "add"
           }
         },
@@ -347,6 +330,57 @@
       "if": {
         "properties": {
           "action": {
+            "const": "goal_run"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "goal_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "step_skip"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "step_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "step_remove"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "step_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
             "const": "update"
           }
         },
@@ -400,11 +434,42 @@
           }
         ]
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "runs"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "anyOf": [
+          {
+            "required": [
+              "task_id"
+            ]
+          },
+          {
+            "required": [
+              "goal_id"
+            ]
+          },
+          {
+            "required": [
+              "step_id"
+            ]
+          }
+        ]
+      }
     }
   ],
   "properties": {
     "action": {
-      "description": "Task actions: create with 'add'; inspect with 'list'/'get'/'runs'/'events'/'status'; change with 'update'; control with 'pause'/'resume'/'cancel'/'run'; delete with 'remove'. Goal-workflow actions: 'goal_add', 'goal_list', 'goal_get', 'goal_pause', 'goal_resume', 'goal_cancel', 'goal_remove'. Step actions within a goal: 'step_add', 'step_list', 'step_get', 'step_retry'.",
+      "description": "Task actions: create with 'add'; inspect with 'list'/'get'/'runs'/'events'/'status'; change with 'update'; control with 'pause'/'resume'/'cancel'/'run'; delete with 'remove'. Goal-workflow actions (a goal is a dependency graph of steps): 'goal_add' creates the goal with all its 'steps' in one call; 'goal_list', 'goal_get'; 'goal_pause', 'goal_resume', 'goal_cancel', 'goal_remove'; 'goal_run' clears the retry wait of every pending step. Step actions within a goal: 'step_add', 'step_list', 'step_get'; 'step_retry' resets a step and every step depending on it; 'step_skip' marks a step satisfied for its dependents; 'step_remove' deletes it. 'runs' with 'goal_id' or 'step_id' lists the step attempts.",
       "enum": [
         "list",
         "get",
@@ -425,10 +490,13 @@
         "goal_resume",
         "goal_cancel",
         "goal_remove",
+        "goal_run",
         "step_list",
         "step_get",
         "step_add",
-        "step_retry"
+        "step_retry",
+        "step_skip",
+        "step_remove"
       ],
       "type": "string"
     },
@@ -442,7 +510,7 @@
       "type": "string"
     },
     "deliver": {
-      "description": "How the owner hears about a finished run: note at the next turn (default), message into the creating session, or none. A one-off agent task created from a session defaults to message. Accepted by 'add' and 'update'.",
+      "description": "How the owner hears about a finished run (a goal: once, when it completes or fails): note at the next turn (default), message into the creating session, or none. A one-off agent task or a goal created from a session defaults to message. Accepted by 'add', 'update' and 'goal_add'.",
       "enum": [
         "note",
         "message",
@@ -450,6 +518,13 @@
       ],
       "minLength": 1,
       "type": "string"
+    },
+    "depends_on": {
+      "description": "Keys of the steps a 'step_add' step waits for. Omitted: the step created just before it; [] runs it without waiting.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "description": {
       "description": "Free-text description for 'add' and 'step_add'; also one of the fields 'update' may change.",
@@ -465,13 +540,17 @@
       "type": "string"
     },
     "goal_id": {
-      "description": "Goal ID for 'goal_get'/'goal_pause'/'goal_resume'/'goal_cancel'/'goal_remove'/'step_list'/'step_add'.",
+      "description": "Goal ID for 'goal_get'/'goal_pause'/'goal_resume'/'goal_cancel'/'goal_remove'/'goal_run'/'step_list'/'step_add'; with 'runs', every step attempt of the goal.",
       "minLength": 1,
       "type": "string"
     },
     "interval_secs": {
-      "description": "Repeat interval in seconds (recurring only); also one of the fields 'update' may change.",
+      "description": "Repeat interval in seconds, at least 1 (recurring only); also one of the fields 'update' may change.",
       "type": "integer"
+    },
+    "key": {
+      "description": "Step key for 'step_add', unique in the goal: lowercase letters, digits, '_' and '-', starting with a letter or digit, at most 64 characters. Omitted: s{position}.",
+      "type": "string"
     },
     "lease_ttl_secs": {
       "description": "Per-step lease TTL; 0 uses the execution-mode default.",
@@ -480,6 +559,15 @@
     "limit": {
       "description": "Max run-history entries (1-50, default 20).",
       "type": "integer"
+    },
+    "max_attempts": {
+      "description": "Attempts after which a failing 'step_add' step stays failed. Omitted: retried without a ceiling, with a growing wait.",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "model": {
+      "description": "Model an agent_session 'step_add' step runs on. Omitted: the goal's default (the creating turn's model).",
+      "type": "string"
     },
     "name": {
       "description": "Name: the task for 'add', the goal for 'goal_add', the step for 'step_add'; also one of the fields 'update' may change.",
@@ -502,19 +590,34 @@
       "minLength": 1,
       "type": "string"
     },
+    "provider": {
+      "description": "Provider an agent_session 'step_add' step runs on. Omitted: the goal's default (the creating turn's provider).",
+      "type": "string"
+    },
     "recurring": {
       "description": "Repeat the task (default false).",
       "type": "boolean"
     },
+    "retry_backoff_secs": {
+      "description": "First retry wait in seconds of a 'step_add' step, doubling per attempt; 0 retries at once. Omitted: the configured default.",
+      "minimum": 0,
+      "type": "integer"
+    },
     "step_id": {
-      "description": "Step ID for 'step_get'/'step_retry'.",
+      "description": "Step ID for 'step_get'/'step_retry'/'step_skip'/'step_remove'; with 'runs', the attempts of this step.",
       "minLength": 1,
       "type": "string"
     },
     "steps": {
-      "description": "Initial ordered steps for 'goal_add'.",
+      "description": "The steps 'goal_add' creates with the goal, in one call. Each item takes the step fields of 'step_add': 'key', 'depends_on' (keys of this call or omitted for the previous item; [] for none), 'max_attempts', 'retry_backoff_secs', 'provider', 'model'. Steps whose dependencies are done run in parallel.",
       "items": {
         "properties": {
+          "depends_on": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "description": {
             "type": "string"
           },
@@ -525,14 +628,31 @@
             ],
             "type": "string"
           },
+          "key": {
+            "type": "string"
+          },
           "lease_ttl_secs": {
             "type": "integer"
+          },
+          "max_attempts": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
           },
           "name": {
             "type": "string"
           },
           "payload": {
             "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "retry_backoff_secs": {
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -544,7 +664,7 @@
       "type": "array"
     },
     "task_id": {
-      "description": "Task ID for 'get'/'runs'/'update'/'run'/'pause'/'resume'/'cancel'/'remove'; the Goal ID when 'events' is called on a goal.",
+      "description": "Task ID for 'get'/'runs'/'update'/'run'/'pause'/'resume'/'cancel'/'remove'; the Goal ID when 'events' is called on a goal. 'runs' takes it, 'goal_id' or 'step_id'.",
       "minLength": 1,
       "type": "string"
     }
