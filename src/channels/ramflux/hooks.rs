@@ -21,16 +21,12 @@ pub(super) async fn enrich_inbound(
     if attachments.is_empty() {
         return content.to_string();
     }
-    let limits = &channel.config().attachment_fetch;
+    let cap = channel.config().attachment_fetch.max_bytes;
     let mut parts = vec![content.to_string()];
-    let mut fetched = 0u8;
+    // Every attachment, in list order, one fetch at a time.
     for attachment in attachments {
-        if fetched >= limits.max_per_turn {
-            parts.push(format!("[attachment {} skipped: turn limit]", attachment.object_id));
-            continue;
-        }
-        fetched = fetched.saturating_add(1);
-        match channel.fetch_attachment(&attachment.object_id, limits.max_bytes).await {
+        let max_bytes = cap.unwrap_or(attachment.size);
+        match channel.fetch_attachment(&attachment.object_id, max_bytes).await {
             Ok(bytes) => parts.push(render_attachment(&attachment, &bytes)),
             Err(error) => {
                 tracing::debug!(

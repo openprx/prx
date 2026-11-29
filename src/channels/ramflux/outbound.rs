@@ -153,7 +153,7 @@ pub async fn fetch_attachment(
     };
     let value = serde_json::to_value(&params)?;
     let result = rpc
-        .request(protocol::METHOD_ATTACHMENT_FETCH, &value, SEND_TIMEOUT)
+        .request_without_deadline(protocol::METHOD_ATTACHMENT_FETCH, &value)
         .await
         .map_err(|error| anyhow::anyhow!(error))?;
     Ok(serde_json::from_value(result)?)

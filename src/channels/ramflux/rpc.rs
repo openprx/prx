@@ -146,6 +146,46 @@ impl RpcHub {
     /// Returns [`RpcFailure`] on timeout, disconnect, or a remote error.
     /// Unacked `reply.*` remain replayable after a timeout or disconnect.
     pub async fn request(&self, method: &str, params: &Value, timeout: Duration) -> Result<Value, RpcFailure> {
+        let (key, rx) = self.send_request(method, params).await?;
+        tokio::select! {
+            biased;
+            received = rx => received.unwrap_or(Err(RpcFailure::ConnectionLost)),
+            () = tokio::time::sleep(timeout) => {
+                self.detach_waiter(&key, method);
+                Err(RpcFailure::Timeout)
+            }
+        }
+    }
+
+    /// [`Self::request`] without a deadline: the wait ends on the answer, on
+    /// disconnect or a fence of its turn, or when the caller drops it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RpcFailure`] on disconnect or a remote error.
+    pub async fn request_without_deadline(&self, method: &str, params: &Value) -> Result<Value, RpcFailure> {
+        struct Detach<'a> {
+            hub: &'a RpcHub,
+            key: String,
+            method: &'a str,
+        }
+        impl Drop for Detach<'_> {
+            fn drop(&mut self) {
+                // A completed request is already gone; this only drops the
+                // waiter of an abandoned one.
+                self.hub.detach_waiter(&self.key, self.method);
+            }
+        }
+        let (key, rx) = self.send_request(method, params).await?;
+        let _detach = Detach { hub: self, key, method };
+        rx.await.unwrap_or(Err(RpcFailure::ConnectionLost))
+    }
+
+    async fn send_request(
+        &self,
+        method: &str,
+        params: &Value,
+    ) -> Result<(String, oneshot::Receiver<Result<Value, RpcFailure>>), RpcFailure> {
         let number = self.next_id.fetch_add(1, Ordering::Relaxed);
         let rpc_id = format!("prx-{number}");
         let id = RpcId::String(rpc_id.clone());
@@ -181,14 +221,7 @@ impl RpcHub {
         }
         #[cfg(test)]
         self.hold_writer_for_ack().await;
-        tokio::select! {
-            biased;
-            received = rx => received.unwrap_or(Err(RpcFailure::ConnectionLost)),
-            () = tokio::time::sleep(timeout) => {
-                self.detach_waiter(&key, method);
-                Err(RpcFailure::Timeout)
-            }
-        }
+        Ok((key, rx))
     }
 
     pub(super) fn has_pending(&self, internal: &str) -> bool {

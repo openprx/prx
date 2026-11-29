@@ -28,14 +28,6 @@ const fn default_max_bytes() -> u32 {
     65_536
 }
 
-const fn default_attachment_max_bytes() -> u64 {
-    5 * 1024 * 1024
-}
-
-const fn default_attachment_max_per_turn() -> u8 {
-    4
-}
-
 const fn default_encrypt_at_rest() -> bool {
     true
 }
@@ -122,23 +114,15 @@ impl Default for RamfluxSurfaceLimits {
     }
 }
 
-/// Per-turn caps for `attachment.fetch`.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+/// Operator options for `attachment.fetch`. Every attachment of a message is
+/// fetched; there is no count limit and no deadline.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RamfluxAttachmentFetch {
-    #[serde(default = "default_attachment_max_bytes")]
-    pub max_bytes: u64,
-    #[serde(default = "default_attachment_max_per_turn")]
-    pub max_per_turn: u8,
-}
-
-impl Default for RamfluxAttachmentFetch {
-    fn default() -> Self {
-        Self {
-            max_bytes: default_attachment_max_bytes(),
-            max_per_turn: default_attachment_max_per_turn(),
-        }
-    }
+    /// Operator cap sent as `max_bytes` for every fetch. Unset (the default)
+    /// sends the attachment's declared `size`.
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
 }
 
 /// Persona for one ramflux AI account. Missing fields fall back to the global agent.
@@ -228,8 +212,8 @@ impl RamfluxConfig {
             "channels_config.ramflux.surface_limits values must be at least 1"
         );
         anyhow::ensure!(
-            self.attachment_fetch.max_bytes >= 1 && self.attachment_fetch.max_per_turn >= 1,
-            "channels_config.ramflux.attachment_fetch limits must be at least 1"
+            self.attachment_fetch.max_bytes.is_none_or(|max_bytes| max_bytes >= 1),
+            "channels_config.ramflux.attachment_fetch.max_bytes must be at least 1 when set"
         );
         anyhow::ensure!(
             !self.allowed_block_types.is_empty(),
