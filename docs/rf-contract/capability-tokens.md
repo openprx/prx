@@ -368,6 +368,16 @@ Text inside `message` cannot open either marker (PRX inserts a zero-width
 space after its `[`), so it cannot forge the block. The block and the message
 are stored as the session's user row and shown by the model as user input.
 
+Media markers are inert on this route. A media marker in `message` or in a
+caller-context field (`[IMAGE:...]`, `[DOCUMENT:...]`, `[AUDIO:...]`,
+`[VOICE:...]`, `[VIDEO:...]` and the aliases `PHOTO`, `PICTURE`, `FILE`,
+`ATTACHMENT`, `GIF`, `STICKER`, any letter case) gets a zero-width space after
+its `[` before the input is stored or run, for both `turn` and `context`. PRX
+never reads a local path or fetches a URL named in it; the kind and the target
+stay readable to the model as text. All other bytes are kept, and the request
+hash is taken from the text as sent, so a resend still replays. The reply text
+is returned as produced and is not turned into media.
+
 **Delivery.** `turn` runs the turn as the target. One `turn` per (session,
 agent) runs at a time: another while it is live is `409 session_busy`; send it
 after the job ends. `context` records the input as a user row of the session
