@@ -105,6 +105,18 @@ impl MemoryPool {
         }
     }
 
+    /// The same pool writing under the conversation-level owner of its
+    /// origin. A row written through it (the chat profile) belongs to the
+    /// conversation: no message erase removes it, a conversation or account
+    /// erase does. A pool with no origin stays without one.
+    pub fn conversation_owned(&self) -> Self {
+        Self {
+            raw: Arc::clone(&self.raw),
+            active: Arc::clone(&self.active),
+            origin: self.origin.as_ref().map(ErasureOrigin::conversation_owner),
+        }
+    }
+
     #[track_caller]
     pub fn write(&self) -> WriteGuard<'_> {
         let guard = self.raw.write();
@@ -425,6 +437,15 @@ impl ErasureStore for MemoryPool {
             "DELETE FROM ramflux_erase_index WHERE account=?1 AND conversation=?2 AND message=?3",
             params![origin.account, origin.conversation, origin.message],
         )?;
+        if origin.is_conversation_owner() {
+            // A message tombstone fences replayed input forever. The
+            // conversation owner only fences writes while its erase runs; a
+            // conversation that is added again gets a fresh profile.
+            tx.execute(
+                "DELETE FROM ramflux_tombstones WHERE account=?1 AND conversation=?2 AND message=?3",
+                params![origin.account, origin.conversation, origin.message],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }

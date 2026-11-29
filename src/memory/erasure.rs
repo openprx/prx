@@ -19,7 +19,29 @@ impl ErasureOrigin {
             message: crate::security::ramflux_aead::id_hash(message),
         }
     }
+
+    /// The owner of this origin's conversation-level rows (the chat profile).
+    /// Its message is [`CONVERSATION_OWNER`], which is never a message hash,
+    /// so the erase of one message never matches it; a conversation or
+    /// account erase lists it through [`ErasureStore::origins`].
+    #[must_use]
+    pub fn conversation_owner(&self) -> Self {
+        Self {
+            account: self.account.clone(),
+            conversation: self.conversation.clone(),
+            message: CONVERSATION_OWNER.to_owned(),
+        }
+    }
+
+    #[must_use]
+    pub fn is_conversation_owner(&self) -> bool {
+        self.message == CONVERSATION_OWNER
+    }
 }
+
+/// Message part of the conversation-level owner. Message parts are SHA-256
+/// hex digests, so this value cannot collide with one.
+pub const CONVERSATION_OWNER: &str = "conversation";
 
 #[derive(Debug, thiserror::Error)]
 #[error("memory capability unsupported: {0}")]

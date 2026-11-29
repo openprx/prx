@@ -179,7 +179,9 @@ impl SqliteMemory {
         chat_kind: &str,
         title: Option<&str>,
     ) -> anyhow::Result<()> {
-        let pool = self.pool.clone();
+        // The profile belongs to the conversation, not to the message whose turn
+        // rewrites it: no message erase removes it.
+        let pool = std::sync::Arc::new(self.pool.conversation_owned());
         let channel = channel.to_string();
         let chat_id = chat_id.to_string();
         let chat_kind = chat_kind.to_string();
