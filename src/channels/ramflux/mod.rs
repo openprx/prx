@@ -147,7 +147,7 @@ pub(crate) struct Inner {
     expected_peer: Mutex<Option<u32>>,
     scopes: Mutex<HashMap<(String, String), Arc<dyn crate::memory::Memory>>>,
     message_memories: Mutex<HashMap<MessageKey, Arc<dyn crate::memory::Memory>>>,
-    erase_tx: Mutex<Option<mpsc::Sender<eraser::EraseJob>>>,
+    erase_tx: Mutex<Option<mpsc::UnboundedSender<eraser::EraseJob>>>,
     eraser: Mutex<Option<tokio::task::JoinHandle<()>>>,
     eraser_started: AtomicBool,
     lost_status: Mutex<Vec<LostTurn>>,
@@ -852,7 +852,7 @@ impl RamfluxChannel {
         if self.inner.eraser_started.swap(true, Ordering::AcqRel) {
             return;
         }
-        let (tx, rx) = mpsc::channel(eraser::QUEUE_CAP);
+        let (tx, rx) = mpsc::unbounded_channel();
         *self.inner.erase_tx.lock() = Some(tx);
         let inner = Arc::clone(&self.inner);
         *self.inner.eraser.lock() = Some(tokio::spawn(eraser::run(inner, rx)));

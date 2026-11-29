@@ -1,9 +1,8 @@
 //! Indexed erasure off the socket reader, including its blocking SQLite IO.
+//! The job channel is unbounded: a delete is never refused for depth.
 use super::Inner;
 use crate::memory::erasure::{ErasureOrigin, SharedErasureStore};
 use tokio::sync::{mpsc, oneshot};
-
-pub(super) const QUEUE_CAP: usize = 64;
 
 pub(super) struct EraseJob {
     pub account: String,
@@ -12,7 +11,7 @@ pub(super) struct EraseJob {
     pub done: oneshot::Sender<Result<(), String>>,
 }
 
-pub(super) async fn run(inner: std::sync::Arc<Inner>, mut jobs: mpsc::Receiver<EraseJob>) {
+pub(super) async fn run(inner: std::sync::Arc<Inner>, mut jobs: mpsc::UnboundedReceiver<EraseJob>) {
     while let Some(job) = jobs.recv().await {
         let result = perform(&inner, &job).await;
         if result.is_err() {

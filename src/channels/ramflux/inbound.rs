@@ -554,17 +554,15 @@ fn schedule_delete(
         message_id = %deleted.message_id,
         "ramflux message deleted"
     );
-    // Refusal must have no admission side effects. Reserve the worker slot
-    // before cancelling input or installing the deletion barrier.
+    // Refusal must have no admission side effects. The job channel has no
+    // depth limit; only a stopped eraser refuses, checked before cancelling
+    // input or installing the deletion barrier.
     let sender = inner
         .erase_tx
         .lock()
         .clone()
+        .filter(|sender| !sender.is_closed())
         .ok_or_else(|| InboundError::Failed("eraser is not running".to_owned()))?;
-    let permit = sender.try_reserve_owned().map_err(|error| match error {
-        tokio::sync::mpsc::error::TrySendError::Full(_) => InboundError::QueueFull(super::eraser::QUEUE_CAP),
-        tokio::sync::mpsc::error::TrySendError::Closed(_) => InboundError::Failed("eraser is not running".to_owned()),
-    })?;
     let account = inner.account_id.lock().clone().unwrap_or_default();
     let released = {
         let _admission = inner.admission.lock();
@@ -581,12 +579,16 @@ fn schedule_delete(
     inner.pump_cancelled(released);
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     let job = super::eraser::EraseJob {
-        account,
+        account: account.clone(),
         conversation: deleted.conversation_id.clone(),
         message_ids: vec![deleted.message_id.clone()],
         done: done_tx,
     };
-    permit.send(job);
+    if sender.send(job).is_err() {
+        // The eraser stopped after the check above: undo the barrier.
+        inner.resume_delete(&account, &deleted.conversation_id, &deleted.message_id);
+        return Err(InboundError::Failed("eraser is not running".to_owned()));
+    }
     let recovery = std::sync::Arc::clone(inner);
     let recovery_account = inner.account_id.lock().clone().unwrap_or_default();
     let recovery_conversation = deleted.conversation_id.clone();
