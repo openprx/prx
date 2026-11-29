@@ -2,8 +2,8 @@
 //! [`SkillExecuteTool`] kept in its own file.
 
 use super::{
-    Arc, CancellationToken, Path, PathBuf, ResourceRiskLevel, SecurityPolicy, SideEffectGate, SkillExecuteTool, Tool,
-    ToolResult, trusted_scope_field,
+    Arc, CancellationToken, Path, PathBuf, ResourceRiskLevel, RunMode, SecurityPolicy, SideEffectGate,
+    SkillExecuteTool, Tool, ToolResult, trusted_scope_field,
 };
 
 /// What the operator's policy grants a managed skill call: the tools the run
@@ -221,7 +221,10 @@ impl SkillExecuteTool {
             revision_id: &prepared.pin.revision_id,
             tool: &prepared.tool,
             files: &prepared.files,
-            settings: &format!("timeout_ms={}", self.managed_timeout.as_millis()),
+            settings: &self.managed_timeout.map_or_else(
+                || "timeout_ms=none".to_string(),
+                |timeout| format!("timeout_ms={}", timeout.as_millis()),
+            ),
             environment: &format!(
                 "runtime={};workspace={}",
                 self.runtime_name,
@@ -264,7 +267,9 @@ impl SkillExecuteTool {
                 &prepared.tool,
                 prepared.arguments.clone(),
                 cancellation,
-                Some(self.managed_timeout),
+                RunMode::Managed {
+                    timeout: self.managed_timeout,
+                },
             )
             .await;
         // The adapter has killed and reaped the process tree and joined its

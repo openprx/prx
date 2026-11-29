@@ -15,9 +15,15 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_SKILL_RESOURCE_BYTES: u64 = 64 * 1024;
 const MAX_SKILL_ALIAS_SPECS: usize = 32;
-/// Deadline of a lifecycle-managed executable skill call. A direct shell call
-/// has none; a managed one never runs unbounded.
-const MANAGED_EXECUTION_TIMEOUT: Duration = Duration::from_mins(5);
+/// How `execute_resolved` runs a skill command.
+#[derive(Clone, Copy)]
+enum RunMode {
+    /// A direct call: no process-group join.
+    Direct,
+    /// A lifecycle-managed call: the process group is joined. The deadline is
+    /// set only when the operator asked for one.
+    Managed { timeout: Option<Duration> },
+}
 
 fn executable_skill_tool_kind(kind: &str) -> bool {
     matches!(kind.to_ascii_lowercase().as_str(), "shell" | "script" | "http")
@@ -1248,7 +1254,7 @@ pub struct SkillExecuteTool {
     http: super::HttpRequestTool,
     security: Arc<SecurityPolicy>,
     runtime_name: String,
-    managed_timeout: Duration,
+    managed_timeout: Option<Duration>,
 }
 
 impl SkillExecuteTool {
@@ -1274,14 +1280,15 @@ impl SkillExecuteTool {
             ),
             security,
             runtime_name,
-            managed_timeout: MANAGED_EXECUTION_TIMEOUT,
+            managed_timeout: None,
         }
     }
 
-    /// Overrides the deadline of a lifecycle-managed executable call.
+    /// Sets a deadline for a lifecycle-managed executable call; unset by
+    /// default, so the call runs until it returns, fails or is cancelled.
     #[must_use]
     pub const fn with_managed_timeout(mut self, timeout: Duration) -> Self {
-        self.managed_timeout = timeout;
+        self.managed_timeout = Some(timeout);
         self
     }
 
@@ -1411,8 +1418,7 @@ impl SkillExecuteTool {
         tool: &crate::skills::SkillTool,
         arguments: BTreeMap<String, String>,
         cancellation: Option<CancellationToken>,
-        // `Some` for a lifecycle-managed run: it has a deadline and is joined.
-        timeout: Option<Duration>,
+        mode: RunMode,
     ) -> anyhow::Result<ToolResult> {
         if tool.command.trim().is_empty() {
             anyhow::bail!("Skill tool '{}' has an empty command", tool.name);
@@ -1474,15 +1480,18 @@ impl SkillExecuteTool {
             );
         };
 
+        let (managed, timeout) = match mode {
+            RunMode::Direct => (false, None),
+            RunMode::Managed { timeout } => (true, timeout),
+        };
         let request = ShellProcessRequest {
             command: &command,
             workspace_dir: root,
             timeout,
             cancellation,
         };
-        // A deadline marks a managed run, which is also joined: the process
-        // group ends with its leader.
-        let outcome = if timeout.is_some() {
+        // A managed run is joined: the process group ends with its leader.
+        let outcome = if managed {
             let full = !self.security.evaluation_sandbox
                 && crate::tools::effective_autonomy::call_policy(&self.security).autonomy
                     == crate::security::AutonomyLevel::Full;
@@ -1610,7 +1619,8 @@ impl Tool for SkillExecuteTool {
         let (root, tool) = self.resolve(&skill_name, &tool_name)?;
         self.refuse_projection(&root, &skill_name, &tool_name)?;
         let arguments = Self::scalar_arguments(&tool, args.get("arguments"))?;
-        self.execute_resolved(&root, &tool, arguments, cancellation, None).await
+        self.execute_resolved(&root, &tool, arguments, cancellation, RunMode::Direct)
+            .await
     }
 
     fn tier(&self) -> ToolTier {
