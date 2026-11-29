@@ -438,6 +438,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   detector off; the previous 1800-second default is removed. Operators who
   want stall recovery set the key (at least 30 seconds). See
   [configuration](docs/configuration.md).
+- BREAKING (operators): tool calls no longer end by time alone. The total
+  deadline of an MCP tool call (`mcp.servers.<name>.request_timeout_ms`), of
+  `http_request` (`http_request.timeout_secs`), of `web_search` and `web_fetch`
+  (`web_search.timeout_secs`), of a remote node call (`nodes.request_timeout_ms`)
+  and of a node command (`nodes.server.exec_timeout_ms`) is unset by default,
+  as is the 5-minute deadline of a lifecycle-managed skill command; each key
+  still applies when set. Connecting keeps its own limit. A call ends when it
+  returns, fails or its turn is cancelled. Tool listing, resource and
+  subscription requests of an MCP server keep a 30 s deadline while
+  `request_timeout_ms` is unset. Generated config files no longer write
+  `http_request.timeout_secs = 30`.
 
 ### Fixed
 

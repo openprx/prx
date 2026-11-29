@@ -22,7 +22,7 @@ it is not a durable cross-restart ledger.
 
 ```toml
 [nodes]
-request_timeout_ms = 15000
+# request_timeout_ms = 15000   # unset: a call runs until it returns or the turn is cancelled
 retry_max = 2
 
 [[nodes.nodes]]
@@ -42,7 +42,7 @@ listen_addr = "0.0.0.0:8787"
 bearer_token = "replace-with-secret"
 hmac_secret = "replace-with-signing-secret"
 sandbox_root = "/srv/prx-node"
-exec_timeout_ms = 15000
+# exec_timeout_ms = 15000   # unset: a command runs until it exits or is cancelled
 max_output_bytes = 1048576
 max_concurrent_tasks = 8
 task_result_ttl_ms = 3600000
