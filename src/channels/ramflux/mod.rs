@@ -25,7 +25,7 @@ mod turn_queue;
 mod waiting;
 
 pub(crate) use instances::is_bridge_channel;
-pub use instances::ShutdownOnDrop;
+pub use instances::{ShutdownOnDrop, erase_account_data};
 
 #[cfg(test)]
 mod tests;

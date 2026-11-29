@@ -445,6 +445,26 @@ pub(super) async fn post_purge(
         Ok(Err(error)) => return failure(&error, true),
         Err(error) => return failure(&error.into(), true),
     }
+    // The agent's bridge account (its rows, outbox, waiting input, files and
+    // data key) goes in the same purge, while the record still names it, so a
+    // repeated purge after a failure here erases it again.
+    let bridge = {
+        let desired = state.config.desired();
+        desired
+            .config
+            .agents
+            .get(&agent)
+            .and_then(|record| record.rf_account_id.clone())
+            .map(|account| (account, desired.config.clone()))
+    };
+    if let Some((account, config)) = bridge {
+        if let Err(error) = crate::channels::ramflux::erase_account_data(&config, &state.mem, &account)
+            .await
+            .context(ErasureStep::EraseSideStores)
+        {
+            return failure(&error, true);
+        }
+    }
     if let Err(response) = super::agents::purge_config(&state, &agent, &headers).await {
         return *response;
     }

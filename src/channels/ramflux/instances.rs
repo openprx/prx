@@ -264,6 +264,50 @@ impl RamfluxChannel {
     }
 }
 
+/// Erase every bridge row (messages, outbox, waiting rows, tool events,
+/// media), file and the data key of `account_id`, as the bridge's own
+/// `agent_removed` does, without a running instance or a connected host. The
+/// channel store is opened on the workspace with `memory`'s erase store, and
+/// the key manager on the secret-store root, the same way an instance opens
+/// them. An account with no data is a no-op. No removal marker is written:
+/// the account may be bound to another agent later.
+///
+/// # Errors
+///
+/// Returns an error when the erase store is unavailable or an erase step fails;
+/// the purge then fails and can be repeated.
+pub async fn erase_account_data(
+    config: &Config,
+    memory: &Arc<dyn crate::memory::Memory>,
+    account_id: &str,
+) -> anyhow::Result<()> {
+    let backend = memory.erasure_store()?;
+    let workspace_dir = config.workspace_dir.clone();
+    let secrets = secrets_dir(config);
+    let encrypt = config
+        .channels_config
+        .ramflux
+        .as_ref()
+        .is_none_or(|bridge| bridge.encrypt_at_rest);
+    let account_id = account_id.to_owned();
+    crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<()> {
+        let account = crypto::id_hash(&account_id);
+        for origin in backend.origins(&account, None)? {
+            backend.begin_delete(&origin)?;
+            backend.erase_rows(&origin)?;
+            backend.finish_delete(&origin)?;
+        }
+        let store = storage::ChannelStore::open(&workspace_dir)?;
+        store.attach(backend);
+        let keys = crypto::AccountCrypto::new(&secrets, store.root(), encrypt);
+        super::erase::erase_account(&store, &keys, &account_id)?;
+        Ok(())
+    })
+    .await??;
+    memory.checkpoint_wal().await?;
+    Ok(())
+}
+
 /// Shuts the held instances down when dropped: their accept loops end, their
 /// connections close and their sockets are unlinked. The channels component
 /// holds it for as long as it runs.
