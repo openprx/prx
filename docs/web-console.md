@@ -476,6 +476,121 @@ Overview reads the existing status payload. Generation, the active and desired c
 
 `GET /api/cron/jobs`, `GET /api/cron/jobs/{id}` (with events), `GET /api/cron/jobs/{id}/runs`, and `GET /api/cron/status` list the jobs whose stored owner is the API token owner. The server scope is `_zc_scope { owner_id, owner_isolated: true }` with `_zc_scope_trusted`. It does not send a channel or a sender. HTTP cron is the restricted subset: `cron` stays off `OWNER_ISOLATION_AWARE_TOOLS`, so an owner-isolated origin cannot run the cron tool. The HTTP routes do not use that list. They call the store and the scheduler directly and keep `visible_job`, the resource gate, and the command policy. `POST /api/cron/jobs` accepts exactly one of `expression`, `at`, `every_ms`, or `delay`, plus `command`. `tz` is only valid with `expression`. `PATCH`, pause, resume, and `DELETE` use the same owner filter. A foreign id on those mutations is the same `404` as a missing id. `POST /api/cron/jobs/{id}/run` claims the existing job and runs it through the scheduler's preauthorized manual path. The response is `{job_id, status, duration_ms, output}` and does not include a run id. The page then reloads the run list once. There is no cron-disabled flag: status reports `enabled: true` and `disabled_state: "not_configured"`. A store that cannot be opened is `503`, not an empty list. Every mutation calls `SideEffectGate::authorize_resource_operation` through `authorize_operator_mutation`: the browser sends no grant, and the server attaches the grant an approval would mint for the authenticated operator's own request. Create, an update that stores a `command`, and run-now are `ResourceRiskLevel::High` (`gateway_api:cron:create`, `gateway_api:cron:update`, `gateway_api:cron:run`). Pause, resume, remove, and an update that does not change the command are `ResourceRiskLevel::Medium`. Reads are not gated. Under `autonomy = supervised` those Medium and High operations are not refused for a missing runtime grant; `read_only` refuses them with `403`. A command that is stored or run is also passed to `SideEffectGate::authorize_command_execution("cron", command, grant)` with the server-authored grant for exactly that command, which is `SecurityPolicy::validate_command_execution`. A forbidden path or a command outside the allowlist is `403`. The scheduler's `run_job_command` does not apply that command policy later. `prx cron mark-operator` stays on the CLI.
 
+### Xin tasks and workflows
+
+The Xin routes create, read and steer Xin tasks and goals. A goal is a
+dependency graph of steps (see `docs/scheduled-work.md`). There is no console
+screen for them yet; the routes are the contract for the console and other
+clients. They sit behind the same capability guard as the rf contract routes:
+a missing or wrong bearer is `401 auth_failed`, and the only query parameter
+accepted is `agent` on a `GET` (and `confirm_high_risk`, which is ignored, on
+a `DELETE`). Any other query parameter is `400 field_invalid`.
+
+Ownership follows the cron rule. A row stored under the principal's owner id
+belongs to that principal. A row with no owner whose origin is the local
+operator (made with `prx xin`) belongs to the install owner. A paired bearer
+therefore sees and controls CLI-made work, and a request with pairing off
+(`api:local`) does not. A step is visible through its goal. A foreign id is
+the same `404` as a missing one: `xin_task_unknown`, `xin_goal_unknown` or
+`xin_step_unknown`.
+
+Creation records the owner from a server-built trusted scope
+(`_zc_scope { owner_id, owner_isolated: true }`). A paired bearer writes as the
+operator (`created_via = operator_cli`, so runs use Main's live level). With
+pairing off a write is recorded as `agent_tool`. Every mutation calls
+`authorize_operator_mutation` with the operation names below. Under
+`supervised` nothing is refused for a missing grant, and an operator-configured
+`read_only` answers `403` with an `error` string. A `shell` payload is also
+checked by the command policy, with the operator's grant for exactly that
+command, as cron's routes do. There is no count limit, budget, confirmation or
+`428` on any of these routes. Bodies refuse unknown fields with
+`400 field_invalid`; the removed fields `sequence`, `target_completion_at` and
+`max_failures` are refused the same way. A body on a route that takes none
+must be absent or `{}`.
+
+| Method | Path | Body | Response | Operation (risk) |
+|---|---|---|---|---|
+| GET | `/api/xin/tasks[?agent=]` | | `{"tasks":[task]}` | |
+| POST | `/api/xin/tasks` | task write | `200` task | `gateway_api:xin:create` (High) |
+| GET | `/api/xin/tasks/{id}` | | task | |
+| POST | `/api/xin/tasks/{id}/pause`, `/resume` | empty | task | `gateway_api:xin:pause` / `:resume` (Medium) |
+| POST | `/api/xin/tasks/{id}/cancel` | empty | task | `gateway_api:xin:cancel` (Medium) |
+| DELETE | `/api/xin/tasks/{id}` | empty | `{"id","removed":true}` | `gateway_api:xin:remove` (Medium) |
+| GET | `/api/xin/tasks/{id}/runs` | | `{"runs":[task run]}` | |
+| GET | `/api/xin/tasks/{id}/events` | | `{"events":[event]}` | |
+| GET | `/api/xin/goals[?agent=]` | | `{"goals":[goal]}` | |
+| POST | `/api/xin/goals` | goal write | `200` goal object | `gateway_api:xin:goal_create` (High) |
+| GET | `/api/xin/goals/{id}` | | goal | |
+| POST | `/api/xin/goals/{id}/pause`, `/resume` | empty | goal | `gateway_api:xin:pause` / `:resume` (Medium) |
+| POST | `/api/xin/goals/{id}/run` | empty | goal object | `gateway_api:xin:goal_run` (Medium) |
+| POST | `/api/xin/goals/{id}/cancel` | empty | goal object | `gateway_api:xin:cancel` (Medium) |
+| DELETE | `/api/xin/goals/{id}` | empty | `{"id","removed":true}` | `gateway_api:xin:remove` (Medium) |
+| GET | `/api/xin/goals/{id}/steps` | | `{"steps":[step]}` | |
+| POST | `/api/xin/goals/{id}/steps` | step item | `200` step | `gateway_api:xin:step_add` (High) |
+| GET | `/api/xin/goals/{id}/runs` | | `{"runs":[step run]}` | |
+| GET | `/api/xin/goals/{id}/events` | | `{"events":[event]}` | |
+| GET | `/api/xin/steps/{id}` | | step | |
+| POST | `/api/xin/steps/{id}/retry` | empty | step with `reset` | `gateway_api:xin:step_retry` (Medium) |
+| POST | `/api/xin/steps/{id}/skip` | empty | step | `gateway_api:xin:step_skip` (Medium) |
+| DELETE | `/api/xin/steps/{id}` | empty | `{"id","removed":true}` | `gateway_api:xin:step_remove` (Medium) |
+
+Bodies:
+
+- Task write: `{name, payload, description?, execution_mode?, priority?,
+  recurring?, interval_secs?, context?, deliver?}`. `execution_mode` is
+  `agent_session` (default), `shell` or `internal`. `priority` is `low`,
+  `normal` (default), `high` or `critical`. `context` is `task` (default) or
+  `fresh`. `deliver` is `note` (default), `message` or `none`. A recurring
+  task needs `interval_secs >= 1`; there is no other floor.
+- Goal write: `{name, description?, priority?, deliver?, steps: [step item]}`.
+  `steps` is required and may be empty. The goal, every step and every edge
+  are written in one transaction; an invalid graph writes nothing.
+- Step item: `{key?, name, description?, payload, execution_mode?,
+  lease_ttl_secs?, depends_on?, max_attempts?, retry_backoff_secs?,
+  provider?, model?}`. `key` matches `^[a-z0-9][a-z0-9_-]{0,63}$` and is unique
+  in the goal; without it the store assigns `s{position}`. Without
+  `depends_on` the step depends on the step created just before it;
+  `depends_on: []` means it depends on nothing. `depends_on` names keys of the
+  same call or of steps already in the goal. `max_attempts` is at least 1, and
+  without it a failing step retries without a ceiling, with backoff.
+  `provider` and `model` must not be blank when given; without them the
+  step runs on the configured default.
+
+Responses:
+
+- Task: `{id, kind: "xin_task", creator_agent, schedule, next_run_at, enabled,
+  version, context, deliver, name, status, execution_mode, priority,
+  origin_session_key, origin_run_id}`.
+- Goal: `{id, kind: "xin_goal", creator_agent, schedule: null,
+  next_run_at: null, enabled, version, name, status, priority, deliver,
+  steps_total, steps_completed, steps_failed, origin_session_key,
+  origin_run_id, created_at, completed_at}`. `steps_completed` counts
+  completed and skipped steps. The origin fields name the session and run
+  whose turn created the goal; they are `null` for CLI and gateway work.
+- Goal object: `{"goal": goal, "steps": [step]}`.
+- Step: `{id, goal_id, key, position, name, status, blocked, depends_on,
+  execution_mode, attempts, max_attempts, retry_backoff_secs, not_before,
+  provider, model, started_at, completed_at, last_output}`. `depends_on`
+  lists keys. `blocked` is derived: a pending step that waits on a
+  terminally failed step. `last_output` is redacted and cut to 400
+  characters. A retry adds `reset`, the ids of every step it reset.
+- Task run: `{id, started_at, finished_at, status, duration_ms,
+  output_excerpt}`, newest first, every row the store keeps.
+- Step run: `{id, step_id, goal_id, lease_epoch, run_id, session_key,
+  provider, model, started_at, finished_at, status, duration_ms,
+  output_excerpt}`, one row per claimed attempt, in start order.
+- Event: `{id, event_type, status, payload, created_at}`. Step events are in
+  their goal's stream. Every string of `payload` is redacted.
+
+Errors, beyond those above: `400` with code and message exactly as the store
+names them for a rejected graph: `xin_step_dependency_unknown: {key}`,
+`xin_step_dependency_self: {key}`,
+`xin_step_dependency_cycle: {k1} -> ... -> {k1}`, `xin_step_key_duplicate:
+{key}` and `xin_step_key_invalid: {key}` (also a blank key). `400
+field_invalid` for a blank `name`, `payload`, `provider` or `model`,
+`max_attempts: 0` and a recurring task without an interval. A store that
+cannot be opened is `503 storage_unavailable`.
+
 ### Memory
 
 `POST /api/memory/search`, `/recall`, `/store`, and `/forget` call `memory_search`, `memory_recall`, `memory_store`, and `memory_forget`. The service writes the trusted scope from the authenticated context, including `owner_id: <ApiPrincipal.owner_id>` and `owner_isolated: true`; a body `owner_id` is `400`. Those four tools are on `OWNER_ISOLATION_AWARE_TOOLS`. The non-public read predicate requires the authenticated owner in addition to the console channel anchors. Public rows stay shared. All four memory routes execute through `ToolExecutionService`: the authenticated API owner is carried in a gateway context with channel `console`, chat type `private`, and owner isolation enabled. The service enforces owner-aware capability admission, schema, scope policy, approval, preparation, and audit before the tool runs. Policy denial and approval-required mutations return `403` with the existing `error` JSON field; HTTP cannot supply an approval grant. Terminal service outcomes also append a `tool_gate` event to the configured workspace audit log, containing the authenticated actor, capability and status, without memory arguments or output. A successful body includes `scope: "owner"` and `source` (the backend name). An empty search or recall is `200` with `empty: true`, not an unavailable state. A missing key and another owner's key both return `404` `{"error":"memory not found"}`. A store of a key another owner already holds returns that same `404`, while a new key returns `200`. The key space is global in `memory_store`, so this is a key-existence oracle shared with MCP. Keys are not namespaced per owner. That is a contract gap, not a new HTTP rule. A backend whose name is `none` is `503`. `prx memory reindex` and `prx migrate` stay on the CLI.

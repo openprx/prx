@@ -191,6 +191,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`llm.request.usage.reported`) gains `usage_source`. The Harbor benchmark
   adapter builds its ATIF trajectory from it and takes a killed trial's token
   counts from it. See [docs/chat-transcript-export.md](docs/chat-transcript-export.md).
+- Gateway Xin routes for workflows: `POST /api/xin/tasks` and
+  `POST /api/xin/goals` create a task, or a goal with its whole step graph
+  (`key`, `depends_on`, `max_attempts`, `retry_backoff_secs`, `provider`,
+  `model`) in one call; goals gain run, cancel, steps, step add, step runs and
+  events; steps gain read, retry, skip and remove; tasks gain cancel, runs and
+  events. Goal rows show status, step counters, `deliver` and the origin
+  session and run. A rejected graph answers `400` with the store's code.
+  Work made with `prx xin` is visible to a paired bearer, as cron jobs are.
+  See [docs/web-console.md](docs/web-console.md).
 
 - Workflow lineage on the transcript: a run made for a Xin goal step, and every
   child it starts, writes the goal id into `message_events.goal_id` and the

@@ -1184,16 +1184,21 @@ Owner-bearer inventory/control routes are:
 - `GET /api/xin/goals?agent=<name>` and `GET /api/xin/goals/{id}`.
 - `POST /api/xin/tasks/{id}/pause` and `/resume`; `DELETE /api/xin/tasks/{id}`.
 - `POST /api/xin/goals/{id}/pause` and `/resume`; `DELETE /api/xin/goals/{id}`.
+- Creation, cancel, runs, events and the goal step routes listed in
+  `docs/web-console.md` ("Xin tasks and workflows"). Xin work created with
+  `prx xin` belongs to the install owner, as cron jobs do.
 
 Lists use `jobs`, `tasks` or `goals` envelopes; item responses are the row.
 Rows include `id`, `kind` (`cron`, `xin_task`, `xin_goal`), `creator_agent`
 (null for non-agent jobs), `schedule` (string or null), `next_run_at`
-(RFC 3339 UTC Z or null), `enabled`, and `version`. Xin goals have no recurring
+(RFC 3339 UTC Z or null), `enabled`, and `version`. Xin rows add further
+fields (goal `status`, `steps_total`, `steps_completed`, `steps_failed`,
+`deliver`), listed in `docs/web-console.md`. Xin goals have no recurring
 schedule or next-run timestamp. Unknown or foreign-owner Xin ids return
-`404 xin_task_unknown` / `xin_goal_unknown`; missing owner bearer returns
-`401 auth_failed`. Xin creation remains on its tool. Retiring an agent pauses
+`404 xin_task_unknown` / `xin_goal_unknown` / `xin_step_unknown`; missing owner
+bearer returns `401 auth_failed`. Retiring an agent pauses
 its jobs with the retired reason. Purge removes jobs, runs, events, outboxes,
-steps/adoptions and retained ownership records; content-free side-store
+steps and retained ownership records; content-free side-store
 receipts keep purge counts stable across retries.
 
 Headless installation uses the same configuration and encrypted credential

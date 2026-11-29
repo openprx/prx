@@ -34,6 +34,7 @@ pub use goals::{
     add_goal_with_creator_stamp, cancel_goal, get_goal, list_goals, pause_goal, remove_goal, resume_goal, task_revision,
 };
 pub(crate) use goals::{goals_with_pending_result, mark_goal_result_recorded};
+pub(crate) use graph::StepGraphError;
 pub(crate) use graph::blocked_step_ids;
 pub(crate) use step_runs::{list_goal_step_runs, list_step_runs, step_session_key};
 pub(crate) use steps::{
