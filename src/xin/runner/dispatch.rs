@@ -6,7 +6,7 @@
 //! capped, queued or refused: everything ready in a pass starts in that pass,
 //! in claim order (goal priority, goal age, step position).
 use super::maintenance::{self, register_builtin_tasks, task_enabled_for_runtime};
-use super::spawn::RunSet;
+use super::spawn::{Handoff, RunSet};
 use super::{RunContext, XIN_COMPONENT, goal_result, step_run, task_run, wait_for_generation_activation, worker_id};
 use crate::config::Config;
 use crate::heartbeat::engine::HeartbeatEngine;
@@ -48,6 +48,7 @@ pub(super) async fn run(config: Config, shutdown: CancellationToken) -> Result<(
         result_warnings: goal_result::WarningThrottle::default(),
     });
     let mut runs = RunSet::capture(shutdown.clone());
+    let mut handoff = Handoff::register(&store::xin_db_path(&ctx.config));
     let mut maintenance_timer = time::interval(Duration::from_secs(u64::from(maintenance_minutes) * 60));
     maintenance_timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     // The timer's first tick is immediate; the start-up reconcile already ran.
@@ -64,6 +65,12 @@ pub(super) async fn run(config: Config, shutdown: CancellationToken) -> Result<(
             Some(joined) = runs.join_next(), if !runs.is_empty() => {
                 if let Err(error) = joined {
                     tracing::warn!(target: "xin", error = %crate::agent::diagnostics::error_class(&error), "xin run ended abnormally");
+                }
+            }
+            Some((key, run)) = handoff.recv() => {
+                // A run claimed outside the pass; it joins this dispatcher's runs.
+                if let Some(scope) = runs.reserve() {
+                    runs.spawn(scope, key, run);
                 }
             }
             () = notifier.notified() => {}
@@ -212,7 +219,7 @@ fn step_key(step_id: &str) -> String {
     format!("step:{step_id}")
 }
 
-fn task_key(task_id: &str) -> String {
+pub(super) fn task_key(task_id: &str) -> String {
     format!("task:{task_id}")
 }
 

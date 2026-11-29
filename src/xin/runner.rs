@@ -143,6 +143,40 @@ pub async fn run_task_now(config: &Config, security: &SecurityPolicy, task_id: &
     })
 }
 
+/// Claim `task_id` as a manual run, exactly as [`run_task_now`] does, and
+/// start its execution in the background without waiting for it.
+///
+/// When a dispatcher runs in this process for the same store, the run joins
+/// that dispatcher's runs and is stopped with it; otherwise it runs as its own
+/// task under a root cleanup scope. Returns the claimed lease epoch, or `None`
+/// (nothing claimed) when the task is already running, cancelled or disabled.
+pub(crate) fn start_task_run(config: Config, security: Arc<SecurityPolicy>, task_id: &str) -> Result<Option<u64>> {
+    // Fail before claiming when no runtime could execute the run.
+    tokio::runtime::Handle::try_current()?;
+    let task = store::get_task(&config, task_id)?;
+    if matches!(
+        task.status,
+        crate::xin::types::TaskStatus::Running | crate::xin::types::TaskStatus::Cancelled
+    ) {
+        return Ok(None);
+    }
+    let Some(lease) = task_run::claim(&config, &task.id, true)? else {
+        return Ok(None);
+    };
+    let epoch = lease.epoch;
+    let db_path = store::xin_db_path(&config);
+    let key = dispatch::task_key(&task.id);
+    let run: spawn::RunFuture = Box::pin(async move {
+        let registry = BuiltinRegistry::new();
+        let (success, _output) = task_run::run_claimed(&config, &security, &registry, &task, lease).await;
+        if !success {
+            tracing::warn!(target: "xin", task_id = %task.id, "task execution failed");
+        }
+    });
+    spawn::start_handed(&db_path, key, run)?;
+    Ok(Some(epoch))
+}
+
 #[derive(Clone)]
 pub(super) enum XinRuntimeAuthority {
     Legacy(store::XinTaskLease),

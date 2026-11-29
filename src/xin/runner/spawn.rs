@@ -9,14 +9,16 @@
 use super::{CONFIG_GENERATION, CONFIG_MANAGER};
 use crate::runtime::turn_cleanup::{CleanupScope, CleanupTracker, current_tracker};
 use parking_lot::Mutex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::task::{JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
 
-type RunFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+pub(super) type RunFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 pub(super) struct RunSet {
     runs: JoinSet<()>,
@@ -122,4 +124,98 @@ impl RunSet {
         };
         self.runs.spawn(with_manager);
     }
+}
+
+/// A run started outside the dispatch pass (for example a gateway "run now")
+/// and handed to the dispatcher of its store, with its in-flight key.
+pub(super) type HandedRun = (String, RunFuture);
+
+type HandoffSender = tokio::sync::mpsc::UnboundedSender<HandedRun>;
+
+/// The hand-off channel of the dispatcher running in this process for each
+/// Xin store, keyed by the store path. The value carries the registration
+/// number so a stopping dispatcher removes only its own entry.
+static HANDOFFS: std::sync::OnceLock<Mutex<HashMap<PathBuf, (u64, HandoffSender)>>> = std::sync::OnceLock::new();
+static NEXT_HANDOFF: AtomicU64 = AtomicU64::new(1);
+
+/// The registry key of a store: its canonical path, as the wake notifier uses.
+fn store_key(db_path: &Path) -> PathBuf {
+    std::fs::canonicalize(db_path).unwrap_or_else(|_| db_path.to_path_buf())
+}
+
+fn handoffs() -> &'static Mutex<HashMap<PathBuf, (u64, HandoffSender)>> {
+    HANDOFFS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// A dispatcher's registration as the owner of runs handed to its store.
+/// Dropping it unregisters the dispatcher.
+pub(super) struct Handoff {
+    path: PathBuf,
+    id: u64,
+    receiver: tokio::sync::mpsc::UnboundedReceiver<HandedRun>,
+}
+
+impl Handoff {
+    /// Register the calling dispatcher for the store at `db_path`; the newest
+    /// registration wins.
+    pub(super) fn register(db_path: &Path) -> Self {
+        // Unbounded: each message is one run that is already claimed, sent by
+        // a caller that claims synchronously and never waits; a bound would
+        // only make such a claim wait or be dropped.
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let id = NEXT_HANDOFF.fetch_add(1, Ordering::Relaxed);
+        let path = store_key(db_path);
+        handoffs().lock().insert(path.clone(), (id, sender));
+        Self { path, id, receiver }
+    }
+
+    /// The next handed-over run.
+    pub(super) async fn recv(&mut self) -> Option<HandedRun> {
+        self.receiver.recv().await
+    }
+}
+
+impl Drop for Handoff {
+    fn drop(&mut self) {
+        let mut map = handoffs().lock();
+        if map.get(&self.path).is_some_and(|(id, _)| *id == self.id) {
+            map.remove(&self.path);
+        }
+    }
+}
+
+/// Start `run` (an already claimed run under `key`): on the dispatcher of the
+/// store at `db_path` when one runs in this process, so the run is owned by
+/// it and stopped with it; otherwise as its own task with a root cleanup
+/// scope. Fails only when called outside a tokio runtime.
+pub(super) fn start_handed(db_path: &Path, key: String, run: RunFuture) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Handle::try_current()?;
+    let handed = {
+        let path = store_key(db_path);
+        let map = handoffs().lock();
+        match map.get(&path) {
+            Some((_, sender)) => sender.send((key, run)).map_err(|refused| refused.0),
+            None => Err((key, run)),
+        }
+    };
+    let Err((_key, run)) = handed else {
+        return Ok(());
+    };
+    let scope = CleanupScope::new(None, CancellationToken::new())?;
+    runtime.spawn(async move {
+        if let Err(error) = scope
+            .run(async move {
+                run.await;
+                Ok(())
+            })
+            .await
+        {
+            tracing::warn!(
+                target: "xin",
+                error = %crate::agent::diagnostics::error_class(&error),
+                "xin run cleanup incomplete"
+            );
+        }
+    });
+    Ok(())
 }
