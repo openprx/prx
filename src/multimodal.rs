@@ -119,30 +119,12 @@ fn find_media_marker(content: &str, from: usize) -> Option<MediaMarkerSpan> {
 /// provider call fail on a file that was never meant to be opened, which is
 /// why quoted content is de-fanged before it is spliced into a prompt.
 ///
-/// The payload is preserved so the model still sees what was referenced; only
-/// the bracket syntax that triggers resolution is dropped.
+/// This is the same rewrite as [`make_media_markers_inert`], which is the one
+/// implementation of "make media markers inert": the payload is preserved so
+/// the model still sees what was referenced, and the opener is broken so no
+/// parser resolves it, including nested or unterminated openers.
 pub fn neutralize_media_markers(content: &str) -> Cow<'_, str> {
-    let Some(mut span) = find_media_marker(content, 0) else {
-        return Cow::Borrowed(content);
-    };
-
-    let mut out = String::with_capacity(content.len());
-    let mut cursor = 0usize;
-    loop {
-        out.push_str(content.get(cursor..span.start).unwrap_or_default());
-        out.push('(');
-        out.push_str(content.get(span.kind_start..span.kind_end).unwrap_or_default());
-        out.push_str(": ");
-        out.push_str(content.get(span.payload_start..span.payload_end).unwrap_or_default());
-        out.push(')');
-        cursor = span.end;
-        match find_media_marker(content, cursor) {
-            Some(next) => span = next,
-            None => break,
-        }
-    }
-    out.push_str(content.get(cursor..).unwrap_or_default());
-    Cow::Owned(out)
+    make_media_markers_inert(content)
 }
 
 /// Every marker kind that some parser in the tree acts on: the inbound image
