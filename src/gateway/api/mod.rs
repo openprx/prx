@@ -359,6 +359,10 @@ pub fn router(state: AppState) -> Router<AppState> {
                 .fallback(|| async { capabilities::method_not_allowed_allowing("GET, DELETE") }),
         )
         .route(
+            "/sessions/{id}/runs/{run_id}",
+            get(sessions::get_run).fallback(capabilities::method_not_allowed),
+        )
+        .route(
             "/sessions/{id}/runs/{run_id}/cancel",
             post(sessions::post_run_cancel).fallback(capabilities::method_not_allowed),
         )

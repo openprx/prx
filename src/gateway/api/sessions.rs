@@ -4,6 +4,8 @@ mod rf_delete;
 pub(in crate::gateway) use rf_delete::settle_pending_at_startup;
 mod rf_message;
 mod rf_replay;
+mod rf_run_readback;
+pub(super) use rf_run_readback::get_run;
 mod spawn_history;
 mod target;
 
