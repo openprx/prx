@@ -370,3 +370,98 @@ impl ChainPasses {
         self.later = self.later.saturating_add(1);
     }
 }
+
+// ── Failure trail ────────────────────────────────────────────────────────
+
+/// Failed-attempt lines kept per candidate for the final error. A request
+/// that waits out a rate limit for hours makes an attempt a minute; only the
+/// most recent lines of each candidate are kept, and the dropped ones are
+/// counted. This bounds memory, never the wait.
+const KEPT_LINES_PER_CANDIDATE: usize = 16;
+
+/// Push `item` onto `items`, first dropping the oldest item that `same`
+/// matches when [`KEPT_LINES_PER_CANDIDATE`] of them are already kept.
+/// Returns whether an item was dropped.
+fn push_recent<T>(items: &mut Vec<T>, item: T, same: impl Fn(&T) -> bool) -> bool {
+    let kept = items.iter().filter(|kept| same(kept)).count();
+    let dropped = kept >= KEPT_LINES_PER_CANDIDATE
+        && items
+            .iter()
+            .position(|kept| same(kept))
+            .map(|oldest| items.remove(oldest))
+            .is_some();
+    items.push(item);
+    dropped
+}
+
+/// The failed attempts of one request, as listed in its final error: the
+/// most recent lines of each candidate and a count of the dropped ones.
+#[derive(Debug, Default)]
+pub(super) struct FailureLog {
+    /// `(provider, model, line)`.
+    lines: Vec<(String, String, String)>,
+    dropped: usize,
+}
+
+impl FailureLog {
+    pub(super) const fn is_empty(&self) -> bool {
+        self.lines.is_empty() && self.dropped == 0
+    }
+
+    pub(super) fn render(&self) -> String {
+        let mut text = self
+            .lines
+            .iter()
+            .map(|(_, _, line)| line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if self.dropped > 0 {
+            text = format!("{text}\n({} earlier failed attempts not listed)", self.dropped);
+        }
+        text
+    }
+}
+
+pub(super) fn push_failure(
+    failures: &mut FailureLog,
+    provider_name: &str,
+    model: &str,
+    attempt: u32,
+    reason: &str,
+    error_detail: &str,
+) {
+    let line = format!("provider={provider_name} model={model} attempt {attempt}: {reason}; error={error_detail}");
+    let entry = (provider_name.to_owned(), model.to_owned(), line);
+    if push_recent(&mut failures.lines, entry, |(provider, kept_model, _)| {
+        provider == provider_name && kept_model == model
+    }) {
+        failures.dropped = failures.dropped.saturating_add(1);
+    }
+}
+
+/// Record that `provider_name` could not be tried for `reason`, once per
+/// distinct reason and at most [`KEPT_LINES_PER_CANDIDATE`] reasons per
+/// provider (passes repeat them).
+pub(super) fn push_unavailable(unavailable: &mut Vec<(String, String)>, (provider_name, reason): (String, String)) {
+    if unavailable
+        .iter()
+        .any(|(name, kept)| *name == provider_name && *kept == reason)
+    {
+        return;
+    }
+    let name = provider_name.clone();
+    push_recent(unavailable, (provider_name, reason), |(kept, _)| *kept == name);
+}
+
+/// Record a failed attempt in the trace, keeping the most recent
+/// [`KEPT_LINES_PER_CANDIDATE`] failed attempts of each candidate; the kept
+/// ones keep their sequence numbers, so a gap shows what was dropped.
+pub(super) fn push_failed_attempt(
+    attempts: &mut Vec<crate::llm::route_decision::ProviderAttempt>,
+    attempt: crate::llm::route_decision::ProviderAttempt,
+) {
+    let (provider, model) = (attempt.provider.clone(), attempt.model.clone());
+    push_recent(attempts, attempt, |kept| {
+        kept.provider == provider && kept.model == model
+    });
+}
