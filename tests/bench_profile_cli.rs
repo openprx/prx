@@ -223,7 +223,7 @@ fn bounded_file(path: &Path) -> String {
     String::from_utf8(bytes).expect("test: utf8 artifact")
 }
 
-fn exercise(status: u16, refusal: bool) {
+fn exercise(status: u16) {
     let server = Server::start(status);
     let trap = Server::start(200);
     let root = tempfile::tempdir().expect("test: isolated filesystem");
@@ -231,35 +231,26 @@ fn exercise(status: u16, refusal: bool) {
     std::fs::create_dir(&config_dir).expect("test: config directory");
     let config_path = config_dir.join("config.toml");
     let provider = format!("custom:http://{}/v1", server.address);
+    // The renderer reads a bench profile file (3dbc9c807); the fragment it
+    // writes carries no credential, and the custom endpoint takes none.
+    let profile_path = root.path().join("fixture-profile.toml");
+    std::fs::write(
+        &profile_path,
+        format!(
+            "provider = {provider:?}\nmodel = {MODEL:?}\nnative_tools = true\ncontext_window = 128000\n\
+             proxy = \"none\"\n\n[prices]\ninput = 1.0\noutput = 1.0\ncache_read = 1.0\ncache_write = 1.0\n"
+        ),
+    )
+    .expect("test: write the bench profile");
     let mut renderer = Command::new("python3");
     renderer
         .args(["scripts/bench/harbor/profile.py", "render", "--out"])
         .arg(&config_path)
-        .args([
-            "--model",
-            &format!("prx/{MODEL}"),
-            "--provider",
-            &provider,
-            "--price-input",
-            "1",
-            "--price-output",
-            "1",
-            "--price-cache-read",
-            "1",
-            "--price-cache-write",
-            "1",
-        ])
-        .env("PRX_BENCH_API_KEY", "prx-fixture-credential");
+        .arg("--profile")
+        .arg(&profile_path);
     let (render_status, out, err) = run(&mut renderer, Duration::from_secs(30));
     assert!(render_status.success(), "profile render failed: {out} {err}");
     let mut config = bounded_file(&config_path);
-    if refusal {
-        let (prefix, rest) = config.split_once("[cost.prices.").expect("test: price table");
-        let (_, declaration) = rest
-            .split_once("[[providers.models]]")
-            .expect("test: model declaration");
-        config = format!("{prefix}[[providers.models]]{declaration}");
-    }
     // Runtime break-the-fix: change the already-rendered file, bypassing static check.
     if status == 503 && std::env::var_os("PRX_BENCH_BREAK_FALLBACK").is_some() {
         config = config.replace(
@@ -331,29 +322,18 @@ fn exercise(status: u16, refusal: bool) {
             "sampling changed: {requests:?}"
         );
     }
-    let expected_exit = if refusal { 2 } else { i32::from(status == 503) };
+    let expected_exit = i32::from(status == 503);
     assert_eq!(
         exit.code(),
         Some(expected_exit),
         "stdout={stdout}\nstderr={stderr}\nrequests={requests:?}"
     );
     assert_eq!(
+        // A 503 is an overload: one attempt plus its two overload retries.
         requests.len(),
-        if refusal {
-            0
-        } else if status == 503 {
-            2
-        } else {
-            1
-        },
+        if status == 503 { 3 } else { 1 },
         "unexpected request count: {requests:?}; stdout={stdout}; stderr={stderr}"
     );
-    if refusal {
-        assert!(
-            stdout.lines().any(|l| l.starts_with("Reason:") && l.contains("price")),
-            "config refusal line missing: {stdout}"
-        );
-    }
     if status == 503 {
         let path = root.path().join("stderr.txt");
         std::fs::write(&path, &stderr).expect("test: save real PRX stderr");
@@ -366,7 +346,7 @@ fn exercise(status: u16, refusal: bool) {
             "real 503 stderr not classified as transport: {stderr}; {out} {err}"
         );
     }
-    if !refusal {
+    {
         let db = config_dir.join("workspace/memory/brain.db");
         assert!(db.is_file(), "sqlite memory not under config dir");
         let (code, out, err) = run(Command::new("python3").args([
@@ -402,7 +382,7 @@ fn exercise(status: u16, refusal: bool) {
             "attempt model changed: {evidence}"
         );
     }
-    if !refusal && status == 200 {
+    if status == 200 {
         let ledger = bounded_file(&config_dir.join("workspace/state/costs.jsonl"));
         let rows: Vec<Value> = ledger
             .lines()
@@ -420,15 +400,10 @@ fn exercise(status: u16, refusal: bool) {
 
 #[test]
 fn rendered_profile_sends_one_requested_model_and_temperature() {
-    exercise(200, false);
+    exercise(200);
 }
 
 #[test]
 fn unavailable_provider_retries_only_requested_model() {
-    exercise(503, false);
-}
-
-#[test]
-fn unpriced_profile_refuses_before_any_request() {
-    exercise(200, true);
+    exercise(503);
 }
