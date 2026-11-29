@@ -82,7 +82,7 @@ and the module-gate family are absorbed on load; they are not live switches.
 | `[autonomy]` | `level = "full"`; `workspace_only = false`; `forbidden_paths = []` (both apply below `full` only); `max_cost_per_day_cents` unset (no ceiling); `acknowledge_unrestricted_profile` accepted and ignored; `[autonomy.scopes] default = "allow"`, `rules = []`, `assign_owners = []`. A rule may set `user`/`channel`/`chat_type` and `tools_allow`/`tools_deny`/`send_allow`/`send_deny`/`assign_allow`/`assign_deny` (all empty when omitted) |
 | `[runtime]` | `kind = "native"`; `shell_env_allowlist = []`; `managed_cgroup_root` unset; `reasoning_enabled` unset; `codex_stream_idle_timeout_secs` unset; `codex_reasoning_effort` unset; `max_blocking_threads` unset (derived, floor 2048); `long_task_warn_secs` unset (900); `idle_hang_secs` unset (off) |
 | `[runtime.docker]` | `image = "alpine:3.20"`; `network = "none"`; `memory_limit_mb = 512`; `cpu_limit = 1.0`; `read_only_rootfs = true`; `mount_workspace = true`; `allowed_workspace_roots = []` |
-| `[reliability]` | `provider_retries = 2`; `provider_backoff_ms = 500`; `fallback_providers = []`; `acknowledge_single_provider_risk = false`; `api_keys = []`; `model_fallbacks = {}`; `channel_initial_backoff_secs = 2`; `channel_max_backoff_secs = 60`; `scheduler_poll_secs = 15`; `scheduler_retries = 2` |
+| `[reliability]` | `provider_retries = 2`; `provider_backoff_ms = 500`; `fallback_providers = []`; `acknowledge_single_provider_risk = false`; `api_keys = []`; `model_fallbacks = {}`; `channel_initial_backoff_secs = 2`; `channel_max_backoff_secs = 60`; `scheduler_poll_secs = 15`; `scheduler_retries = 2`; `provider_stall_secs = 120`; `provider_read_timeout_secs` unset (off); `provider_silence_notice_secs = 60` |
 | `[reliability.circuit_breaker]` | `enabled = true`; `failure_threshold = 5`; `open_secs = 30`; `max_open_secs = 300` |
 | `[scheduler]` | `max_tasks = 64`; `claim_lease_secs = 90` |
 | `[agent]` | `compact_context = false`; `read_only_tool_concurrency_window = 2`; `priority_scheduling_enabled = false`; `low_priority_tools = ["sessions_spawn", "delegate"]`; `[agent.prompt] share_host_identity = true`; `profile` unset; `tool_approvals = {}` |
@@ -888,6 +888,43 @@ at least `open_secs` and at most 3600. These checks apply even when disabled;
 invalid configurations name the key and are rejected. Fix the key or delete
 this table to restore defaults. Configurations without the table get these
 defaults. Set `enabled = false` to restore the previous retry behavior.
+
+Provider clients have a ten-second connection timeout and no whole-response
+deadline: a response may take as long as the model needs. Three keys decide
+how a silent provider response is handled:
+
+```toml
+[reliability]
+provider_stall_secs = 120          # 0 = off; otherwise at least 30
+# provider_read_timeout_secs = 300 # unset (default) or 0 = no read timeout
+provider_silence_notice_secs = 60  # 0 = no notice
+```
+
+- `provider_stall_secs` judges only a streamed response that has already sent
+  at least two keep-alives (SSE comment lines or Anthropic `event: ping`).
+  When such a response then sends no byte for the limit, or for four times the
+  longest pause it made, whichever is longer, that provider round ends with a
+  retryable timeout and goes through the usual retry and fallback path. A
+  response that sends no keep-alives is never ended, so a model that thinks
+  for minutes without a byte keeps its connection. The wait for response
+  headers, total response time, tools, approvals and child sessions are never
+  measured, and a turn is never ended by it. After any text, reasoning or
+  tool-call output the round is not replayed: the turn ends with the partial
+  text kept and no tool call of that response runs. OpenAI Codex keeps its
+  own `[runtime] codex_stream_idle_timeout_secs`.
+- `provider_read_timeout_secs` sets a read timeout on every provider client:
+  it covers the wait for headers and every body read, and a timeout retries
+  like any other. Unset by default, because a buffered answer arrives only
+  when generation ends; set it only for an endpoint whose answer time is
+  known.
+- `provider_silence_notice_secs` shows a line such as
+  `OpenAI-compatible: no data from the provider for 60 s; still waiting` after
+  that much silence, again at twice and four times the value and so on. It
+  ends nothing. The TUI shows it as a system line; `--plain`, `--message` and
+  daemons write it to stderr.
+
+A dead connection is still detected by TCP keepalive (about a minute) and
+fails as a timeout.
 
 A failed probe doubles the open window up to the maximum. An answered probe
 closes the circuit. Open candidates are skipped before rate-limit waits; when

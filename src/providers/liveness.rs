@@ -136,6 +136,31 @@ fn silence_notice(label: &str, silent: Duration) {
     ));
 }
 
+/// Run the buffered provider call `call`, telling the operator while it is
+/// pending: after the notice silence and at doubling intervals, counted from
+/// the call start. Ends nothing.
+pub(crate) async fn notice_while<F: Future>(label: &str, call: F) -> F::Output {
+    let Some(first) = current_policy().notice else {
+        return call.await;
+    };
+    tokio::pin!(call);
+    let started = Instant::now();
+    let mut next = first;
+    loop {
+        let Some(deadline) = started.checked_add(next) else {
+            return call.await;
+        };
+        tokio::select! {
+            biased;
+            output = &mut call => return output,
+            () = tokio::time::sleep_until(deadline) => {
+                silence_notice(label, next);
+                next = next.saturating_mul(2);
+            }
+        }
+    }
+}
+
 /// The body bytes of `response`, watched for a stall and long silence.
 /// Reqwest errors pass through [`StreamError::from`], which strips the URL.
 pub(crate) fn watch(

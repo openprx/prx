@@ -262,6 +262,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line per finished goal) unless `--detach` is given. BREAKING (operators): the
   Xin store schema is version 3 with no migration; a version 2 store fails
   with `xin_store_schema_outdated` naming the file to delete.
+- A provider stream that has sent at least two keep-alives and then goes
+  silent for `[reliability] provider_stall_secs` (120 s by default, `0` turns
+  it off, otherwise at least 30; four times the longest pause when that is
+  longer) ends that provider round with a retryable timeout, which the
+  existing retry and fallback path handles with a visible `timeout` retry
+  line. A stream that sends no keep-alives is never ended, and after output
+  the round is not replayed. `[reliability] provider_silence_notice_secs`
+  (60 s by default) shows that PRX is still waiting and ends nothing;
+  `[reliability] provider_read_timeout_secs` (unset by default) sets a read
+  timeout on provider clients. Outside the TUI a timeout retry now prints
+  `Provider timed out; retrying (attempt n).` on stderr. See
+  [configuration](docs/configuration.md) and [providers](docs/providers.md).
 
 ### Security
 
@@ -463,6 +475,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer loads). `[multimodal] max_images` and `max_image_size_mb` are
   unset by default, with no limit; when an operator sets them they apply
   unclamped. Fresh installs only. See [ramflux channel](docs/ramflux-channel.md).
+- Provider clients have no whole-response deadline any more: the 120-second
+  limit of the OpenAI, Anthropic, OpenRouter, Gemini, Copilot and Bedrock
+  clients and the 300-second limit of Ollama, which cut streams and buffered
+  answers that ran longer, are removed; the ten-second connection timeout
+  stays. Gemini, Ollama and Bedrock streams now close their connection when
+  the turn is abandoned. The OpenAI Codex stream idle timeout is reported as
+  a retryable timeout. See [providers](docs/providers.md).
 
 ### Fixed
 

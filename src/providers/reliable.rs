@@ -1,7 +1,8 @@
 use super::Provider;
 use super::circuit_breaker::{self, AttemptPermit, BreakerOutcome, BreakerParams, ChainLease, CircuitBreakerRegistry};
+use super::liveness::notice_while;
 use super::rate_limit::{self, MAX_HONORED_RETRY_AFTER_MS, RateLimitGate};
-use super::retry_notice::{ProviderRetryClass, ProviderRetryNotice};
+use super::retry_notice::{ProviderRetryClass, ProviderRetryNotice, candidate_label};
 use super::traits::{
     ChatMessage, ChatRequest, ChatResponse, ChatTrace, ProviderCapabilities, ProviderRequestMode, StreamChunk,
     StreamOptions, StreamResult,
@@ -39,10 +40,15 @@ fn notice_overload_retry(retry: u32, total: u32) -> String {
 }
 
 /// Show retry `retry` of the same candidate after a `class` failure, waiting
-/// `wait_ms`. Outside the TUI only an overload or rate-limit retry
-/// (`overload_total` set) prints its overload line, as before.
+/// `wait_ms`. Outside the TUI an overload or rate-limit retry
+/// (`overload_total` set) prints its overload line and a timeout retry a
+/// timeout line; other retries print nothing there.
 fn notice_retry(retry: u32, class: ProviderRetryClass, wait_ms: u64, overload_total: Option<u32>) {
-    let fallback_text = overload_total.map(|total| notice_overload_retry(retry, total));
+    let fallback_text = overload_total
+        .map(|total| notice_overload_retry(retry, total))
+        .or_else(|| {
+            (class == ProviderRetryClass::Timeout).then(|| format!("Provider timed out; retrying (attempt {retry})."))
+        });
     crate::runtime::operator_notice::emit_provider_retry(
         ProviderRetryNotice::Retry {
             attempt: retry,
@@ -899,9 +905,11 @@ impl Provider for ReliableProvider {
                         runtime_unavailable.push((provider_name.to_string(), circuit_reason(0)));
                         break;
                     }
-                    match provider
-                        .chat_with_system(system_prompt, message, current_model, temperature)
-                        .await
+                    match notice_while(
+                        &candidate_label(provider_name, current_model),
+                        provider.chat_with_system(system_prompt, message, current_model, temperature),
+                    )
+                    .await
                     {
                         Ok(resp) => {
                             complete_circuit(permit, BreakerOutcome::Answered);
@@ -1080,7 +1088,12 @@ impl Provider for ReliableProvider {
                         runtime_unavailable.push((provider_name.to_string(), circuit_reason(0)));
                         break;
                     }
-                    match provider.chat_with_history(messages, current_model, temperature).await {
+                    match notice_while(
+                        &candidate_label(provider_name, current_model),
+                        provider.chat_with_history(messages, current_model, temperature),
+                    )
+                    .await
+                    {
                         Ok(resp) => {
                             complete_circuit(permit, BreakerOutcome::Answered);
                             if attempt > 0 || *current_model != model {
@@ -1283,7 +1296,12 @@ impl Provider for ReliableProvider {
                         break;
                     }
                     let attempt_started_at = chrono::Utc::now();
-                    match provider.chat_traced(request, current_model, temperature).await {
+                    match notice_while(
+                        &candidate_label(provider_name, current_model),
+                        provider.chat_traced(request, current_model, temperature),
+                    )
+                    .await
+                    {
                         Ok(trace) => {
                             complete_circuit(permit, BreakerOutcome::Answered);
                             if attempt > 0 || *current_model != model {
@@ -1540,9 +1558,11 @@ impl Provider for ReliableProvider {
                         runtime_unavailable.push((provider_name.to_string(), circuit_reason(0)));
                         break;
                     }
-                    match provider
-                        .chat_with_tools(messages, tools, current_model, temperature)
-                        .await
+                    match notice_while(
+                        &candidate_label(provider_name, current_model),
+                        provider.chat_with_tools(messages, tools, current_model, temperature),
+                    )
+                    .await
                     {
                         Ok(resp) => {
                             complete_circuit(permit, BreakerOutcome::Answered);

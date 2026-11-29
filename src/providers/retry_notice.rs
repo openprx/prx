@@ -26,8 +26,13 @@ impl ProviderRetryClass {
     /// failure is classified where the stream patterns are allowed (the
     /// stream loop and the reliable classifier); here it is a network error.
     pub(crate) fn of_stream_error(error: &StreamError) -> Self {
-        if matches!(error, StreamError::Io(_)) {
-            Self::Connection
+        if let StreamError::Io(io_error) = error {
+            // A provider stall (`liveness::stall_error`) is an I/O timeout.
+            if io_error.kind() == std::io::ErrorKind::TimedOut {
+                Self::Timeout
+            } else {
+                Self::Connection
+            }
         } else if matches!(error, StreamError::RateLimited { .. }) {
             Self::RateLimit
         } else if matches!(

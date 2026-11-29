@@ -718,12 +718,6 @@ fn responses_stream_to_chunks(
     let (tx, rx) = tokio::sync::mpsc::channel::<StreamResult<StreamChunk>>(100);
 
     super::parameter_capture::spawn(async move {
-        let normalized_content_type = normalize_content_type(
-            response
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok()),
-        );
         let mut bytes_stream = response.bytes_stream();
         let mut buffer = String::new();
         // Byte-level decoder; `buffer` above stays the SSE record accumulator.
@@ -739,11 +733,7 @@ fn responses_stream_to_chunks(
                 Ok(item) => item,
                 Err(_) => {
                     let _ = tx
-                        .send(Err(StreamError::Provider(format!(
-                            "OpenAI Codex provider_response_timeout kind=stream_idle_timeout timeout_ms={} content_type={}",
-                            idle_timeout.as_millis(),
-                            normalized_content_type
-                        ))))
+                        .send(Err(super::liveness::stall_error(STREAM_DECODER_LABEL, idle_timeout)))
                         .await;
                     return;
                 }

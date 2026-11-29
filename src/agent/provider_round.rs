@@ -59,6 +59,10 @@ fn streaming_error_is_network_timeout(
     use crate::providers::retry_notice::ProviderRetryClass;
     use crate::providers::traits::StreamError;
     match err {
+        // A provider stall (`providers::liveness`) is an I/O timeout.
+        StreamError::Io(io_error) if io_error.kind() == std::io::ErrorKind::TimedOut => {
+            Some(ProviderRetryClass::Timeout)
+        }
         StreamError::Io(_) => Some(ProviderRetryClass::Connection),
         StreamError::Http(http_error) => {
             if http_error.is_timeout() {
@@ -188,9 +192,10 @@ pub(super) async fn run_streaming_provider_turn(
                     ..
                 })) => {
                     // Any chunk at all — text, reasoning, a tool-call
-                    // fragment, or a bare keepalive frame — is evidence the
-                    // provider connection is alive, which is the quantity a
-                    // stream should be judged on. Resets the idle window.
+                    // fragment or an empty frame — is evidence the provider
+                    // connection is alive. Resets the idle window. SSE
+                    // keep-alives never become chunks; they are judged on
+                    // bytes by `providers::liveness`.
                     crate::agent::idle::beat(crate::agent::idle::ProgressKind::ProviderStream);
                     if let Some(route_attempt) = route_attempt {
                         route_attempts.push(route_attempt);

@@ -195,8 +195,10 @@ subscription marker and is then billed as a token price.
   Face, and custom endpoints use the OpenAI-compatible adapter.
 - OpenAI-compatible calls have a ten-second connection timeout but no
   whole-response deadline, in both buffered and streaming modes: a queued local
-  request or healthy generation may run for hours. Runtime `idle_hang_secs`
-  (unset by default, so off) remains the single progress-aware stall guard.
+  request or healthy generation may run for hours. A streamed response that
+  has sent keep-alives and then falls silent is ended by
+  `[reliability] provider_stall_secs` and retried as a timeout (see
+  [configuration](configuration.md)).
 - A transport error fails the current attempt explicitly. Responses API
   fallback is attempted only after an HTTP 404 proves that Chat Completions is
   unavailable; an ambiguous disconnect is never replayed through another API.
@@ -438,18 +440,37 @@ runs as `{}`.
   is still tried. A filter refusal returned as an HTTP 400 is an ordinary
   non-retryable error, and vendor finish reasons such as GLM `sensitive` or
   DashScope `data_inspection_failed` are not filter stops.
-- **No whole-request deadline.** Direct Anthropic and OpenAI streaming
-  requests use a ten-second connection timeout and no whole-response
-  deadline, like OpenAI-compatible ones. `idle_hang_secs`, when the operator
-  sets it, ends a stalled turn; it is unset (off) by default.
-- **Abandoned streams.** When a turn is abandoned (for example by the idle
-  guard), the streaming task stops and its connection is closed on Anthropic,
-  OpenAI, OpenAI-compatible, Copilot and OpenRouter, directly or behind the
-  retry/fallback wrapper. This holds whether or not the server has already
-  answered. Gemini, Ollama, Bedrock and OpenAI Codex streams are not covered
-  by this rule (a Codex stream's wait for response headers has no bound and
-  is not released when the turn is abandoned; its body is bounded by an idle
-  timeout, 45 s by default).
+- **No whole-request deadline.** Every provider client (OpenAI, Anthropic,
+  OpenRouter, Gemini, Copilot, Bedrock, Ollama, OpenAI Codex and
+  OpenAI-compatible endpoints), buffered or streaming, uses a ten-second
+  connection timeout and no whole-response deadline. A dead connection is
+  ended by TCP keepalive. `[reliability] provider_read_timeout_secs`, unset by
+  default, adds a read timeout for operators who know their endpoint.
+- **Stalled streams.** A streamed response that has sent at least two
+  keep-alives (SSE comment lines, Anthropic `event: ping`) and then sends
+  nothing for `[reliability] provider_stall_secs` (120 s by default, or four
+  times its longest pause if that is longer) ends with a retryable timeout.
+  Before any output the round is retried in place, then on the next fallback
+  candidate, then by the agent loop's network retries, each shown as a retry
+  line with class `timeout`. After output the no-replay rule above applies.
+  A response that never sent keep-alives is never ended this way. Bedrock and
+  Ollama bodies have no keep-alive form and are never ended this way. OpenAI
+  Codex keeps its own idle timeout,
+  `[runtime] codex_stream_idle_timeout_secs` (45 s by default), now
+  classified as a timeout too.
+- **Silence notices.** After `[reliability] provider_silence_notice_secs`
+  (60 s by default) without a byte, and again at doubling intervals, the
+  operator sees a line like
+  `<provider>: no data from the provider for <n> s; still waiting`; for a
+  buffered call the time counts from the request. A notice ends nothing.
+- **Abandoned streams.** When a turn is abandoned (cancelled, or ended for
+  another reason), the streaming task stops and its connection is closed on
+  Anthropic, OpenAI, OpenAI-compatible, Copilot, OpenRouter, Gemini, Ollama
+  and Bedrock (the last three once the response headers have arrived),
+  directly or behind the retry/fallback wrapper. OpenAI Codex streams are not
+  covered by this rule (a Codex stream's wait for response headers has no
+  bound and is not released when the turn is abandoned; its body is bounded by
+  an idle timeout, 45 s by default).
 
 ## Tool-schema dialects
 
