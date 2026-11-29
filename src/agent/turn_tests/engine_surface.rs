@@ -1357,7 +1357,7 @@ fn interrupted_batch_registry(audit: &std::path::Path) -> Vec<Box<dyn Tool>> {
 /// from that history re-issued every one of them.
 ///
 /// Here `append_line` runs (one line in the audit file) and `wedge` never
-/// returns, so the stall detector ends the turn with the batch half done.
+/// returns, so dropping the turn ends it with the batch half done.
 /// The assistant message that requested the calls and the result of the call
 /// that completed must both survive, and the call that did not complete must
 /// be marked as not having happened.
@@ -1367,6 +1367,8 @@ fn interrupted_batch_registry(audit: &std::path::Path) -> Vec<Box<dyn Tool>> {
 /// is, deleting `ExecutedToolRecords` — turns this test red.
 #[tokio::test]
 async fn an_interrupted_tool_batch_still_records_the_calls_that_ran() {
+    /// Long enough for `append_line` to finish; `wedge` never does.
+    const INTERRUPT_AFTER: Duration = Duration::from_secs(2);
     let dir = TempDir::new().expect("test: temp dir should be creatable");
     let audit = dir.path().join("audit.log");
     let ledger_dir = TempDir::new().expect("test: ledger dir should be creatable");
@@ -1398,10 +1400,10 @@ async fn an_interrupted_tool_batch_still_records_the_calls_that_ran() {
                 )
                 .await;
 
-                let result = crate::agent::idle::with_guard(
-                    crate::agent::idle::IdleGuard {
-                        idle: Some(Duration::from_millis(200)),
-                    },
+                // A running tool call holds the idle window open (3fd07fda8),
+                // so the batch is interrupted by dropping the turn instead.
+                let result = tokio::time::timeout(
+                    INTERRUPT_AFTER,
                     run_turn(
                         &mut history,
                         crate::agent::turn_request::TurnRequest {
@@ -1442,10 +1444,9 @@ async fn an_interrupted_tool_batch_still_records_the_calls_that_ran() {
                 )
                 .await;
 
-                let error = result.expect_err("the wedged batch must end the turn");
                 assert!(
-                    crate::agent::idle::is_hang_termination(&error),
-                    "the turn must end through the stall detector, not a clock: {error}"
+                    result.is_err(),
+                    "the wedged batch must still be running when the turn is dropped"
                 );
 
                 let audited =
