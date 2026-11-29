@@ -328,8 +328,8 @@ async fn stream_failure_retry_and_store_error_logs_carry_no_free_text() {
         let text = logs.text();
 
         assert!(
-            text.contains("stream_retry_attempt") && text.contains("reason_len") && text.contains("reason_sha256"),
-            "the retry line is captured with the reason's length and digest:\n{text}"
+            text.contains("stream_retry_attempt") && text.contains("class=Other"),
+            "the retry line is captured with its typed class (it carries no reason text):\n{text}"
         );
         assert!(
             text.contains("stream_failed") && text.contains("err_len") && text.contains("err_sha256"),
