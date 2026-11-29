@@ -263,12 +263,20 @@ impl ChildSegmentTurn {
     /// rounds and attachments, fitted to the budget, the recall of the session
     /// is read, and the input's attachment row is stored. Returns the whole
     /// model history: the system message, the replayed turns and the request.
+    /// A child that replays no earlier turn (a delegate, a fresh task or worker
+    /// child) reads the recall with the session copy, its only session memory;
+    /// a continued child replays its turns and leaves the copy out.
     pub(crate) async fn open_first_input(
         &self,
         previous: Vec<crate::memory::child_sessions::ChildTurn>,
         system_prompt: String,
         hooks: Option<&crate::hooks::HookManager>,
     ) -> anyhow::Result<Vec<crate::providers::ChatMessage>> {
+        let recall = if previous.is_empty() {
+            crate::context::api::open::OpenRecall::WithSessionCopy
+        } else {
+            crate::context::api::open::OpenRecall::ReplayedSession
+        };
         let previous_turns = previous
             .into_iter()
             .map(|turn| crate::memory::ConversationTurn {
@@ -291,7 +299,7 @@ impl ChildSegmentTurn {
             card: None,
             previous_turns,
             replay: crate::context::api::open::ReplayMode::FitToBudget,
-            recall: crate::context::api::open::OpenRecall::ReplayedSession,
+            recall,
             current_input_key: None,
             excluded_session: None,
             system_prompt,
