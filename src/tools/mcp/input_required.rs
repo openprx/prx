@@ -212,7 +212,9 @@ impl McpTool {
                 return Err(error);
             }
         };
-        if matches!(pending.kind, PendingKind::Call { .. } | PendingKind::Task { .. })
+        // Answering a task's input continues a call that was already
+        // authorized, so only the retry of a call takes the read-only check.
+        if matches!(pending.kind, PendingKind::Call { .. })
             && !crate::tools::effective_autonomy::call_policy(&self.security).can_act()
         {
             restore(handle, pending);

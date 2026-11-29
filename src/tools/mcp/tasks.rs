@@ -404,10 +404,9 @@ impl McpTool {
                 Polled::Input(text) => Ok((true, text)),
                 Polled::Ended(result) => result,
             },
+            // Cancelling stops a call that was already authorized; it takes
+            // no read-only check.
             "cancel" => {
-                if !crate::tools::effective_autonomy::call_policy(&self.security).can_act() {
-                    bail!("Action blocked: autonomy is read-only");
-                }
                 let attached = self.attach_peer(server).await?;
                 request(
                     &attached,

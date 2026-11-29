@@ -313,8 +313,8 @@ that does not, or a server that chooses not to, answers as before and PRX sends 
   returns `{"server":...,"task_id":"<id>","status":"working",...}` at once when the server starts a task (a
   server that answers with a result returns the result as usual). The model checks the task with
   `{"action":"task","server":"<name>","task_id":"<id>","op":"get"}`, which returns the state while it runs and
-  the final result once it ended, and cancels it with `"op":"cancel"`. A read-only autonomy level refuses
-  `cancel`, as it refuses a call.
+  the final result once it ended, and cancels it with `"op":"cancel"`. Neither `cancel` nor `respond` on a
+  task's input handle takes the read-only check: both continue or stop a call that was already authorized.
 - A task that asks for input (`input_required`) gives the model an input handle as described in
   [MCP input requests](#mcp-input-requests); `respond` sends the answers with `tasks/update`. An inline task
   is then waited for again; a background task keeps running and is checked with `op=get`.
