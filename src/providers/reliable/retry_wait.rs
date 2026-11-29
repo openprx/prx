@@ -7,16 +7,23 @@
 //! raced against the closing of the stream's receiver by the driver.
 
 use super::super::rate_limit::{self, RateLimitGate};
-use super::super::retry_notice::{ProviderRetryClass, ProviderRetryNotice, ProviderWaitClass, candidate_label};
+use super::super::retry_notice::{
+    ProviderRetryClass, ProviderRetryNotice, ProviderWait, ProviderWaitClass, candidate_label,
+};
 use super::ReliableProvider;
 use super::retry_policy::{CandidateId, ChainPasses, RetryCounts, RetryKind, Standing};
 use super::wait::{plan_retry_wait, wait_class_wait_ms};
 use crate::security::redaction::redact_provider_text;
 use std::time::Duration;
+use tokio::time::Instant;
 
 /// A shared cool-down shorter than this defers the request without a notice:
 /// the release spread after a request's own wait is that short.
 const SHOWN_GATE_WAIT: Duration = Duration::from_secs(1);
+
+/// The first "still waiting" line of a long wait; later lines follow at
+/// doubling marks (60, 120, 240 s ...). It ends nothing.
+const PROGRESS_FIRST: Duration = Duration::from_secs(60);
 
 /// Show retry `retry` of the same candidate after an ordinary `class`
 /// failure, waiting `wait_ms`. Outside the TUI a timeout retry prints a
@@ -54,34 +61,62 @@ pub(super) const fn wait_class_of(kind: RetryKind) -> ProviderWaitClass {
 }
 
 /// Show a wait of `wait_ms` for `class` before retry `retry` (0: before a
-/// deferred first attempt) of `candidate` (a [`candidate_label`]).
-fn show_wait(class: ProviderWaitClass, retry: u32, wait_ms: u64, candidate: &str) {
+/// deferred first attempt) of `candidate` (a [`candidate_label`]), and
+/// return it. The TUI shows a rate limit or an overload as a retry line and
+/// the other classes as the wait's own line.
+fn show_wait(class: ProviderWaitClass, retry: u32, wait_ms: u64, candidate: &str) -> ProviderWait {
+    let wait = ProviderWait::starting_now(class, retry, wait_ms, candidate.to_owned());
     tracing::warn!(
         class = class.as_str(),
         retry,
         wait_ms,
+        retry_at = %wait.retry_at.to_rfc3339(),
         "Waiting for the provider before the next request"
     );
-    let text = format!(
-        "{candidate}: {}; next request in {} s (retry {retry}).",
-        class.label(),
-        wait_ms.div_ceil(1000)
-    );
-    crate::runtime::operator_notice::emit_provider_retry(
+    let retry_notice = matches!(class, ProviderWaitClass::RateLimit | ProviderWaitClass::Overload).then(|| {
         ProviderRetryNotice::Retry {
             attempt: retry,
             class: class.retry_class(),
             wait_ms,
-        },
-        Some(&text),
-    );
+        }
+    });
+    crate::runtime::operator_notice::emit_provider_wait(&wait, retry_notice);
+    wait
+}
+
+/// Run `future`, the wait shown as `wait`, and tell the stderr surfaces how
+/// long is left at [`PROGRESS_FIRST`] and doubling marks after it.
+async fn shown_while<F: Future>(wait: &ProviderWait, future: F) -> F::Output {
+    tokio::pin!(future);
+    let started = Instant::now();
+    let total = Duration::from_millis(wait.wait_ms);
+    let mut mark = PROGRESS_FIRST;
+    loop {
+        let Some(at) = started.checked_add(mark) else {
+            return future.await;
+        };
+        tokio::select! {
+            biased;
+            output = &mut future => return output,
+            () = tokio::time::sleep_until(at) => {
+                let left = total.saturating_sub(started.elapsed());
+                if !left.is_zero() {
+                    crate::runtime::operator_notice::emit_provider_wait_progress(
+                        wait,
+                        u64::try_from(left.as_millis()).unwrap_or(u64::MAX),
+                    );
+                }
+                mark = mark.saturating_mul(2);
+            }
+        }
+    }
 }
 
 /// Show and sleep out a wait of `wait_ms` for `class` before retry `retry`
 /// of `candidate`. It ends early only when the caller drops it.
 pub(super) async fn wait_out(class: ProviderWaitClass, retry: u32, wait_ms: u64, candidate: &str) {
-    show_wait(class, retry, wait_ms, candidate);
-    tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+    let wait = show_wait(class, retry, wait_ms, candidate);
+    shown_while(&wait, tokio::time::sleep(Duration::from_millis(wait_ms))).await;
 }
 
 /// Park until the shared cool-down kept under `gate_key` for `provider_name`
@@ -89,17 +124,22 @@ pub(super) async fn wait_out(class: ProviderWaitClass, retry: u32, wait_ms: u64,
 /// wait is as long as the upstream asked for; it ends early only when the
 /// caller drops it.
 pub(super) async fn wait_out_gate(gate: &RateLimitGate, gate_key: &str, provider_name: &str, model: &str) {
-    if let Some(remaining) = gate.cooldown_remaining(gate_key)
-        && remaining >= SHOWN_GATE_WAIT
-    {
-        show_wait(
-            ProviderWaitClass::SharedCooldown,
-            0,
-            u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
-            &candidate_label(provider_name, model),
-        );
-    }
-    if let Some(deferred_ms) = gate.wait_until_clear(gate_key, provider_name).await {
+    let shown = gate
+        .cooldown_remaining(gate_key)
+        .filter(|remaining| *remaining >= SHOWN_GATE_WAIT)
+        .map(|remaining| {
+            show_wait(
+                ProviderWaitClass::SharedCooldown,
+                0,
+                u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
+                &candidate_label(provider_name, model),
+            )
+        });
+    let deferred = match &shown {
+        Some(wait) => shown_while(wait, gate.wait_until_clear(gate_key, provider_name)).await,
+        None => gate.wait_until_clear(gate_key, provider_name).await,
+    };
+    if let Some(deferred_ms) = deferred {
         tracing::warn!(
             provider = %redact_provider_text(provider_name),
             model,

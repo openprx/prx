@@ -76,7 +76,12 @@ where
 {
     let (tx, rx) = tokio::sync::mpsc::channel::<StreamResult<StreamChunk>>(100);
 
-    crate::providers::compatible::spawn_until_closed(tx.clone(), async move {
+    // The spawned task does not inherit the turn's task-locals: the turn's
+    // provider wait sink is captured here, where the turn creates the
+    // stream, and installed around the task.
+    let turn_wait_sink = crate::runtime::operator_notice::turn_wait_sink();
+    let closed_tx = tx.clone();
+    let task = async move {
         let total = attempts.len();
         // The last failure that was not a tool-schema refusal, and the last
         // refusal. A refusal is surfaced only when no tried candidate failed
@@ -470,7 +475,11 @@ where
             super::super::traits::StreamError::Provider("All streaming providers/models failed".to_string())
         });
         let _ = tx.send(Err(final_err)).await;
-    });
+    };
+    crate::providers::compatible::spawn_until_closed(
+        closed_tx,
+        crate::runtime::operator_notice::with_turn_wait_sink(turn_wait_sink, task),
+    );
 
     stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|chunk| (chunk, rx)) }).boxed()
 }

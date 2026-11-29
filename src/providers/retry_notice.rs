@@ -133,6 +133,73 @@ impl ProviderWaitClass {
     }
 }
 
+/// One provider wait as a surface shows it: why, which retry, how long,
+/// until when, and for which candidate. It never carries a response body, a
+/// URL, headers or key material.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProviderWait {
+    pub(crate) class: ProviderWaitClass,
+    /// The retry this wait precedes, from 1; `0` when it defers a first
+    /// attempt behind a cool-down another request learned.
+    pub(crate) retry: u32,
+    pub(crate) wait_ms: u64,
+    /// When the wait ends.
+    pub(crate) retry_at: chrono::DateTime<chrono::Utc>,
+    /// The candidate waited for ([`candidate_label`]).
+    pub(crate) candidate: String,
+}
+
+impl ProviderWait {
+    /// A wait of `wait_ms` that starts now.
+    pub(crate) fn starting_now(class: ProviderWaitClass, retry: u32, wait_ms: u64, candidate: String) -> Self {
+        let now = chrono::Utc::now();
+        let retry_at = i64::try_from(wait_ms)
+            .ok()
+            .and_then(chrono::TimeDelta::try_milliseconds)
+            .and_then(|delta| now.checked_add_signed(delta))
+            .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC);
+        Self {
+            class,
+            retry,
+            wait_ms,
+            retry_at,
+            candidate,
+        }
+    }
+
+    /// The end time as a person reads it: UTC and local.
+    fn end_time(&self) -> String {
+        format!(
+            "{} UTC ({} local)",
+            self.retry_at.format("%Y-%m-%d %H:%M:%S"),
+            self.retry_at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S")
+        )
+    }
+
+    /// The line shown when the wait starts.
+    pub(crate) fn text(&self) -> String {
+        format!(
+            "{}: {}; waiting {} s before retry {}, until {}.",
+            self.candidate,
+            self.class.label(),
+            self.wait_ms.div_ceil(1000),
+            self.retry,
+            self.end_time()
+        )
+    }
+
+    /// The line shown while the wait goes on, `left_ms` still to wait.
+    pub(crate) fn progress_text(&self, left_ms: u64) -> String {
+        format!(
+            "{}: {}; still waiting, {} s left, until {}.",
+            self.candidate,
+            self.class.label(),
+            left_ms.div_ceil(1000),
+            self.end_time()
+        )
+    }
+}
+
 /// One retry or fallback decided inside the resilient provider layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProviderRetryNotice {
