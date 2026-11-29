@@ -17,15 +17,17 @@ use std::sync::Arc;
 /// The workspace memory handle, opened through the factory the agent
 /// runtime bootstrap uses.
 fn open_memory(config: &Config) -> anyhow::Result<Arc<dyn Memory>> {
-    Ok(Arc::from(crate::memory::create_memory_with_storage_and_routes_with_acl(
-        &config.memory,
-        &config.embedding_routes_with_references(),
-        Some(&config.storage.provider.config),
-        &config.workspace_dir,
-        crate::memory::EmbeddingRootCredential::from_config(config),
-        &config.identity_bindings,
-        &config.user_policies,
-    )?))
+    Ok(Arc::from(
+        crate::memory::create_memory_with_storage_and_routes_with_acl(
+            &config.memory,
+            &config.embedding_routes_with_references(),
+            Some(&config.storage.provider.config),
+            &config.workspace_dir,
+            crate::memory::EmbeddingRootCredential::from_config(config),
+            &config.identity_bindings,
+            &config.user_policies,
+        )?,
+    ))
 }
 
 /// The envelope the goal result is written under: the goal's own Xin session
@@ -90,7 +92,9 @@ pub(super) async fn deliver(config: &Config, goal: &XinGoal) {
     };
     match store::mark_goal_result_recorded(config, &goal.id, goal.deliver, delivered) {
         Ok(true) => tracing::info!(target: "xin", goal_id = %goal.id, delivered, "goal result recorded"),
-        Ok(false) => tracing::debug!(target: "xin", goal_id = %goal.id, "goal result already recorded or goal reopened"),
+        Ok(false) => {
+            tracing::debug!(target: "xin", goal_id = %goal.id, "goal result already recorded or goal reopened")
+        }
         Err(e) => tracing::warn!(target: "xin", goal_id = %goal.id, "failed to mark goal result recorded: {e}"),
     }
 }

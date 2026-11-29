@@ -2,6 +2,7 @@
 use crate::agent::scheduled_source::ScheduledAgentOrigin;
 use crate::config::Config;
 use crate::runtime::envelope::RuntimeEnvelope;
+use crate::runtime::workflow_lineage::WorkflowLineage;
 use crate::xin::runner::{CONFIG_GENERATION, XinRuntimeAuthority};
 use crate::xin::store;
 use crate::xin::types::{XinGoal, XinStep, XinTask};
@@ -56,7 +57,8 @@ pub(super) fn xin_task_runtime_envelope(
         Some(goal_id) => {
             let mut step = RuntimeEnvelope::xin_goal_step(workspace, goal_id, task.id.clone(), lease_epoch);
             step.session_key = store::step_session_key(goal_id, &task.id);
-            step
+            // The run and its children carry workflow id = goal id and the step id.
+            step.with_workflow(WorkflowLineage::new(goal_id, task.id.clone()))
         }
         None => RuntimeEnvelope::xin(workspace, task.id.clone(), lease_epoch),
     };

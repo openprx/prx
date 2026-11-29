@@ -167,7 +167,9 @@ pub(crate) async fn record_goal(
             "goal {status} ({}/{} steps, {} failed)\n\n{}",
             meta.steps_completed, meta.steps_total, meta.steps_failed, meta.final_output
         );
-        deliver_message(memory, config, envelope, result, &reply).await.is_sent()
+        deliver_message(memory, config, envelope, result, &reply)
+            .await
+            .is_sent()
     } else {
         false
     };

@@ -1,14 +1,16 @@
 use super::execute::{run_internal, run_shell, run_shell_with_adapter};
 use super::maintenance::{register_builtin_tasks, task_enabled_for_runtime};
-use super::step_run::{StepExecutionOutcome, execute_step_with_heartbeat, persist_step_execution_outcome, step_as_task};
+use super::step_run::{
+    StepExecutionOutcome, execute_step_with_heartbeat, persist_step_execution_outcome, step_as_task,
+};
 use super::*;
 use crate::runtime::shell_process::ShellProcessAdapter;
 use crate::runtime::{NativeRuntime, RuntimeAdapter};
 use crate::security::policy::ApprovalGrant;
 use crate::xin::run_envelope::xin_task_runtime_envelope;
 use crate::xin::types::ExecutionMode;
-use chrono::Utc;
 use crate::xin::types::{NewXinTask, TaskKind, TaskPriority};
+use chrono::Utc;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tempfile::TempDir;

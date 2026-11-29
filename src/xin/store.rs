@@ -28,16 +28,14 @@ mod steps;
 
 pub(crate) use connection::xin_db_path;
 pub(crate) use goals::record_retired_goal;
-pub(crate) use goals::{goals_with_pending_result, mark_goal_result_recorded};
-pub(crate) use graph::blocked_step_ids;
-pub(crate) use step_runs::step_session_key;
 #[cfg(test)]
 pub use goals::{add_goal, add_goal_with_origin};
 pub use goals::{
     add_goal_with_creator_stamp, cancel_goal, get_goal, list_goals, pause_goal, remove_goal, resume_goal, task_revision,
 };
+pub(crate) use goals::{goals_with_pending_result, mark_goal_result_recorded};
 pub(crate) use graph::blocked_step_ids;
-pub(crate) use step_runs::{list_goal_step_runs, list_step_runs};
+pub(crate) use step_runs::{list_goal_step_runs, list_step_runs, step_session_key};
 pub(crate) use steps::{
     XinStepLease, claim_step_with_lease, complete_step_with_lease, fail_step_with_lease, mark_step_running_with_lease,
     renew_step_lease_generation, save_step_checkpoint_with_lease,
@@ -47,7 +45,8 @@ pub use steps::{
 };
 #[cfg(test)]
 pub use steps::{
-    claim_step, expired_step_leases, complete_step, fail_step, mark_step_running, renew_step_lease, renew_step_lease_with_expiry,
+    claim_step, complete_step, expired_step_leases, fail_step, mark_step_running, renew_step_lease,
+    renew_step_lease_with_expiry,
 };
 pub(crate) use steps::{clear_goal_backoff, remove_step, skip_step};
 
