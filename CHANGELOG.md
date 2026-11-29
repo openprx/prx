@@ -227,6 +227,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   session and run, a goal also the calling turn's provider and model as its
   default, and `goal_add` accepts `deliver`. A recurring task needs
   `interval_secs >= 1`; the 60 s floor is gone.
+- `prx xin goals add` takes `--steps` or `--steps-file` (a JSON array with the
+  tool's step fields) and `--deliver`; `prx xin steps add` takes `--key`,
+  `--depends-on` (comma separated or repeated), `--no-depends`,
+  `--max-attempts`, `--retry-backoff-secs`, `--provider` and `--model`. New:
+  `prx xin goals run|steps|runs`, `prx xin steps retry|skip|remove|runs`, and
+  `--json` on the goal and step commands. Goal and step listings are tables
+  that show dependency keys and a `blocked` marker. `prx xin add` takes
+  `--context` and `--deliver`, and a recurring task needs `--interval-secs >= 1`.
+  See [the xin CLI reference](docs/xin-cli.md).
 
 ### Security
 

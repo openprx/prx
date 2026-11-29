@@ -1496,6 +1496,9 @@ retry wait of every pending step and adds `cleared`. `runs` with `goal_id` or
 `step_id` lists the step attempts (`xin_step_runs`) instead of a task's runs.
 `status` counts failed and blocked steps.
 
+The same operations are available from the shell as `prx xin`; see
+[the xin CLI reference](xin-cli.md).
+
 `pause` prevents future scheduling but lets a currently leased
 execution finish; `cancel` revokes the lease and cooperatively stops active
 work. Completed user and agent tasks remain available for `get`, `runs`, and
