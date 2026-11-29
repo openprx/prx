@@ -267,9 +267,9 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     CommandSpec {
         name: "/tools",
         aliases: &[],
-        args_hint: "",
-        description: "List available tools",
-        arg: NO_ARG,
+        args_hint: "[name]",
+        description: "List tools, or show one tool in full",
+        arg: FREE_TEXT_ARG,
     },
     CommandSpec {
         name: "/memory",
@@ -522,7 +522,11 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
         "/plan" => CommandResult::SetMode(ChatMode::Plan),
         "/edit" => CommandResult::SetMode(ChatMode::Edit),
         "/auto" => CommandResult::SetMode(ChatMode::Auto),
-        "/tools" => CommandResult::HandledWithOutput(format_tools_feedback(ctx.tools_registry)),
+        "/tools" => CommandResult::HandledWithOutput(format_tools_feedback(ctx.tools_registry, "")),
+        _ if input.starts_with("/tools ") => CommandResult::HandledWithOutput(format_tools_feedback(
+            ctx.tools_registry,
+            input["/tools ".len()..].trim(),
+        )),
         "/cost" => CommandResult::HandledWithOutput(format_cost_feedback(ctx.chat_session)),
         "/workers" => CommandResult::HandledWithOutput("No main provider workers are active.".to_string()),
         "/model" => CommandResult::HandledWithOutput(format_model_feedback(ctx.model_name)),
@@ -674,18 +678,111 @@ fn format_model_feedback(model_name: &str) -> String {
     format!("Current model: {model_name}\nSwitch live with `/model <name>` (same provider).")
 }
 
-fn format_tools_feedback(tools_registry: &[Box<dyn Tool>]) -> String {
+/// Longest summary shown per tool in the compact `/tools` list, in terminal columns.
+const TOOL_SUMMARY_MAX_COLUMNS: usize = 72;
+/// Widest name column of the compact `/tools` list.
+const TOOL_NAME_PAD_MAX: usize = 24;
+
+#[cfg(feature = "terminal-tui")]
+fn char_columns(c: char) -> usize {
+    unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)
+}
+
+/// Without the terminal UI the width table is not linked: count CJK, kana,
+/// hangul, fullwidth forms and emoji as two columns, everything else as one.
+#[cfg(not(feature = "terminal-tui"))]
+fn char_columns(c: char) -> usize {
+    match u32::from(c) {
+        0x0300..=0x036F | 0x200B..=0x200F | 0xFE00..=0xFE0F => 0,
+        0x1100..=0x115F
+        | 0x2E80..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE6F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1FAFF
+        | 0x20000..=0x3FFFD => 2,
+        _ => 1,
+    }
+}
+
+fn text_columns(text: &str) -> usize {
+    text.chars().map(char_columns).sum()
+}
+
+/// Display-time summary of a tool description: its first sentence, whitespace
+/// collapsed, at most [`TOOL_SUMMARY_MAX_COLUMNS`] columns with a trailing `…`
+/// when cut. The description itself (the model-facing text) is not changed.
+fn tool_summary(description: &str) -> String {
+    let text = description.trim_start();
+    let mut end = text.len();
+    for (index, c) in text.char_indices() {
+        let rest = &text[index + c.len_utf8()..];
+        let sentence_end = match c {
+            '\n' => true,
+            // Ideographic full stop (code point 0x3002).
+            _ if u32::from(c) == 0x3002 => true,
+            '.' => rest.starts_with(' ') || rest.starts_with('\n') || rest.starts_with('\r'),
+            _ => false,
+        };
+        if sentence_end {
+            end = if c == '\n' { index } else { index + c.len_utf8() };
+            break;
+        }
+    }
+    let collapsed = text[..end].split_whitespace().collect::<Vec<_>>().join(" ");
+    if text_columns(&collapsed) <= TOOL_SUMMARY_MAX_COLUMNS {
+        return collapsed;
+    }
+    let mut out = String::new();
+    let mut columns = 0;
+    for c in collapsed.chars() {
+        let width = char_columns(c);
+        if columns + width > TOOL_SUMMARY_MAX_COLUMNS - 1 {
+            break;
+        }
+        columns += width;
+        out.push(c);
+    }
+    out.push('\u{2026}');
+    out
+}
+
+fn format_tools_feedback(tools_registry: &[Box<dyn Tool>], name: &str) -> String {
     let catalog = crate::tools::ToolCatalog::from_boxed_registry(tools_registry);
+    if !name.is_empty() {
+        return match catalog.descriptors().iter().find(|d| d.public_name == name) {
+            Some(descriptor) => format!(
+                "  {:<20} {} [{}: {}]\n",
+                descriptor.public_name,
+                descriptor.description,
+                descriptor.availability.level.label(),
+                descriptor.availability.reason,
+            ),
+            None => format!("Unknown tool: {name}\nRun /tools for the list."),
+        };
+    }
+    let pad = catalog
+        .descriptors()
+        .iter()
+        .map(|d| text_columns(&d.public_name))
+        .max()
+        .unwrap_or(0)
+        .min(TOOL_NAME_PAD_MAX);
     let mut out = format!("Ready tool capabilities ({}):\n", catalog.descriptors().len());
     for descriptor in catalog.descriptors() {
-        out.push_str(&format!(
-            "  {:<20} {} [{}: {}]\n",
-            descriptor.public_name,
-            descriptor.description,
-            descriptor.availability.level.label(),
-            descriptor.availability.reason,
-        ));
+        let summary = tool_summary(&descriptor.description);
+        let gap = pad.saturating_sub(text_columns(&descriptor.public_name)) + 2;
+        out.push_str("  ");
+        out.push_str(&descriptor.public_name);
+        if !summary.is_empty() {
+            out.push_str(&" ".repeat(gap));
+            out.push_str(&summary);
+        }
+        out.push('\n');
     }
+    out.push_str("Run /tools <name> for the full description.\n");
     out
 }
 
@@ -1192,7 +1289,8 @@ mod mode_tests {
         assert!(text.contains("Ready tool capabilities (1):"));
         assert!(text.contains("test_tool"));
         assert!(text.contains("Test tool description"));
-        assert!(text.contains("Ready: executable native backend 'test_tool' is registered"));
+        let detail = command_output(super::dispatch("/tools test_tool", &ctx).await);
+        assert!(detail.contains("Ready: executable native backend 'test_tool' is registered"));
         assert_system_message_added(text, "Ready tool capabilities (1):");
     }
 
