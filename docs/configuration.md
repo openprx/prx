@@ -82,7 +82,7 @@ and the module-gate family are absorbed on load; they are not live switches.
 | `[autonomy]` | `level = "full"`; `workspace_only = false`; `forbidden_paths = []` (both apply below `full` only); `max_cost_per_day_cents` unset (no ceiling); `acknowledge_unrestricted_profile` accepted and ignored; `[autonomy.scopes] default = "allow"`, `rules = []`, `assign_owners = []`. A rule may set `user`/`channel`/`chat_type` and `tools_allow`/`tools_deny`/`send_allow`/`send_deny`/`assign_allow`/`assign_deny` (all empty when omitted) |
 | `[runtime]` | `kind = "native"`; `shell_env_allowlist = []`; `managed_cgroup_root` unset; `reasoning_enabled` unset; `codex_stream_idle_timeout_secs` unset; `codex_reasoning_effort` unset; `max_blocking_threads` unset (derived, floor 2048); `long_task_warn_secs` unset (900); `idle_hang_secs` unset (off) |
 | `[runtime.docker]` | `image = "alpine:3.20"`; `network = "none"`; `memory_limit_mb = 512`; `cpu_limit = 1.0`; `read_only_rootfs = true`; `mount_workspace = true`; `allowed_workspace_roots = []` |
-| `[reliability]` | `provider_retries = 2`; `provider_backoff_ms = 500`; `fallback_providers = []`; `acknowledge_single_provider_risk = false`; `api_keys = []`; `model_fallbacks = {}`; `channel_initial_backoff_secs = 2`; `channel_max_backoff_secs = 60`; `scheduler_poll_secs = 15`; `scheduler_retries = 2`; `provider_stall_secs = 120`; `provider_read_timeout_secs` unset (off); `provider_silence_notice_secs = 60` |
+| `[reliability]` | `provider_retries = 2`; `provider_backoff_ms = 500`; `fallback_providers = []`; `acknowledge_single_provider_risk = false`; `api_keys = []`; `model_fallbacks = {}`; `channel_initial_backoff_secs = 2`; `channel_max_backoff_secs = 60`; `scheduler_poll_secs = 15`; `scheduler_retries = 2`; `provider_stall_secs = 120`; `provider_read_timeout_secs` unset (off); `provider_silence_notice_secs = 60`; `provider_wait_max_secs` unset (no limit) |
 | `[reliability.circuit_breaker]` | `enabled = true`; `failure_threshold = 5`; `open_secs = 30`; `max_open_secs = 300` |
 | `[scheduler]` | `max_tasks = 64`; `claim_lease_secs = 90` |
 | `[agent]` | `compact_context = false`; `read_only_tool_concurrency_window = 2`; `priority_scheduling_enabled = false`; `low_priority_tools = ["sessions_spawn", "delegate"]`; `[agent.prompt] share_host_identity = true`; `profile` unset; `tool_approvals = {}` |
@@ -923,9 +923,28 @@ provider_silence_notice_secs = 60  # 0 = no notice
 A dead connection is still detected by TCP keepalive (about a minute) and
 fails as a timeout.
 
+A rate limit (HTTP 429) or an overload (HTTP 502, 503, 504 or 529) is waited
+out until the provider answers or the turn is cancelled: `Retry-After` is
+honored exactly, however long, and nothing times out by default (see
+[Retries for rate limits and overload](providers.md#retries-for-rate-limits-and-overload)).
+One optional key lets an operator bound that:
+
+```toml
+[reliability]
+# provider_wait_max_secs = 900   # unset (default) = no limit; when set, at least 1
+```
+
+- `provider_wait_max_secs` caps the total time one provider request spends
+  waiting out rate limits, overloads, shared cool-downs and open circuits,
+  over all its retries and passes. A wait that would go past it is not
+  started: the request fails at once with
+  `provider wait limit of N s reached (operator setting reliability.provider_wait_max_secs)`.
+  Unset, there is no limit. `provider_retries = 0` still turns retries off.
+
 A failed probe doubles the open window up to the maximum. An answered probe
-closes the circuit. Open candidates are skipped before rate-limit waits; when
-all candidates are open the request fails immediately. Rebuilt chains share
+closes the circuit. Open candidates are skipped and come back on a later pass;
+when the only candidate left is open, the request waits for its probe time and
+probes instead of failing (with `provider_retries = 0` it fails at once). Rebuilt chains share
 entries that are still leased or retained for reloads, and use the new parameters;
 in-flight chains keep their parameters. State resets on daemon restart and is
 not shared with process-mode sub-agents. See [Provider circuit breaker](providers.md#provider-circuit-breaker)

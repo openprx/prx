@@ -376,22 +376,49 @@ is required once a cost limit is set.
 
 ## Retries for rate limits and overload
 
-A failed attempt is retried in place on the same provider and model before the
-chain moves on. On the last candidate of the chain, an HTTP 429 that is not a
-billing or quota error gets up to five retries, waiting 2, 6, 15, 30 and 30
-seconds when the upstream sends no `Retry-After`, so a request can outlast a
-one-minute provider window (about 83 seconds of waiting in all). On any earlier
-candidate a 429 gets two retries (2 and 6 seconds) and then fails over. A
-`Retry-After` up to 120 seconds is honored on either; a longer one ends that
-candidate at once. HTTP 502, 503 and 504 and overloaded error bodies are
-overloads and get two retries (2 and 6 seconds). Other retryable errors use the
-configured `max_retries`. Each kind has its own retry budget on a candidate, so
-a 502 after several 429s still gets its overload retries, and a candidate makes
-at most one attempt plus the budget of each kind. With `max_retries = 0`, every
-kind gets one attempt. When all
-candidates fail, the error starts with "All providers/models failed" and says
-that the failure applies to that model request only; earlier requests in the
-same turn are not affected.
+A rate limit or an overload is a reason to wait, never a reason to fail.
+An HTTP 429 that is not a billing or quota error, and an overload (HTTP 502,
+503, 504 or 529, or an overloaded error body such as `overloaded_error`), are
+waited out until the provider answers or the turn is cancelled. Nothing times
+out by default.
+
+- **The wait.** A positive `Retry-After` is honored exactly, however long (a
+  daily quota's ten hours included), plus a small additive spread. Without
+  one, or with `Retry-After: 0`, the waits are 2, 6, 15, 30 and 60 seconds,
+  then 60 seconds each time, with the same spread. The number of retries is
+  not counted.
+- **With a fallback candidate.** While another candidate can take the request,
+  a rate limit or overload gets at most two short retries (2 and 6 seconds),
+  and only when no `Retry-After` above 6 seconds came; otherwise the chain
+  fails over at once. When the chain ends without an answer and a candidate
+  failed this way, the chain waits for the earliest of those candidates'
+  cool-downs and runs another pass over the ones whose cool-down has ended.
+  Candidates that failed for another reason (authentication, a bad request)
+  are not tried again.
+- **The only candidate left** is retried in place without a count.
+- **Open circuit.** When the only candidate left has an open circuit, the
+  request waits for the probe time and probes, instead of failing.
+- **Failures that waiting cannot fix still fail at once:** billing and quota
+  429s, authentication, bad requests, context overflow.
+- **Retries off.** `provider_retries = 0` still means one attempt per
+  candidate and no later pass.
+- **Operator limit.** No limit is set by default; see
+  `reliability.provider_wait_max_secs` in the configuration reference.
+
+Other retryable errors (timeouts, connection failures, other 5xx) use the
+configured `max_retries`. Each kind is counted on its own on a candidate. When
+all candidates fail, the error starts with "All providers/models failed" and
+says that the failure applies to that model request only; earlier requests in
+the same turn are not affected. Each failed attempt is listed as
+`attempt <n>`; after a long wait only the 16 most recent failed attempts of
+each candidate are listed, with a count of the earlier ones.
+
+Every wait is shown when it starts, with its class, the retry number, its
+length and its end time in UTC and local time. Outside the TUI that is one
+stderr line, and a wait longer than a minute adds a "still waiting, N s left"
+line at 60, 120, 240 seconds and so on. The wait ends at once when the turn is
+cancelled, holds no lock and does not count as provider silence for the stall
+watch; only the responses themselves reach the circuit breaker.
 
 ## Streaming failure rules
 
@@ -1141,28 +1168,17 @@ explicit signal from the upstream.
   the provider error as a `RetryAfterHint` source read from the real response
   header. When present it decides the wait; the local exponential backoff is
   only the floor.
-- **Honored ceiling: 120 s.** Organization-level throttling commonly answers
-  `Retry-After: 60`, so the previous 30 s cap truncated the delay and guaranteed
-  a second 429. A hint above the ceiling is *not* truncated — the candidate is
-  abandoned and the requested delay is reported in the aggregated error.
-- **Retries never depend on the header.** A 429 or 5xx without `Retry-After` is
-  still retried on the same provider/model up to `reliability.provider_retries`,
-  on both the streaming and the non-streaming path, before any failover.
-- **Overload responses have their own schedule.** An HTTP 429, 502, 503 or 504,
+- **No ceiling.** A `Retry-After` is never cut and never makes PRX give up;
+  it is waited out as asked (see "Retries for rate limits and overload").
+- **Retries never depend on the header.** A 429 or an overload without
+  `Retry-After` is waited out on the wait schedule, on both the streaming and
+  the non-streaming path.
+- **Overloads are waited out like rate limits.** An HTTP 502, 503, 504 or 529,
   or an error body whose type/code says overloaded or rate limited (for example
-  `engine_overloaded`), received before any content was streamed is retried
-  on the same provider/model at most 2 times (fewer if
-  `reliability.provider_retries` is lower), waiting 2 s and then 6 s. Overload
-  retries and rate-limit retries are counted separately, each against its own
-  budget. A
-  `Retry-After` replaces that wait, capped at 30 s per wait. Each retry prints
-  one operator notice, `Provider overloaded; retrying (<n>/2).` (the `2` is the
-  lower of 2 and `provider_retries`), on stderr in
-  `--plain` and `--message` and as a system line in the TUI. The wait ends
-  when the turn is cancelled. After the last failure the turn fails as before;
-  a failure after partial output is never retried, and the retry resends the
-  same provider request, so no tool runs again. The ceiling and jitter rules
-  below apply to the other retryable failures.
+  `engine_overloaded`), received before any content was streamed follows the
+  same waits as a 429. Overload retries and rate-limit retries are counted
+  separately. A failure after partial output is never retried, and the retry
+  resends the same provider request, so no tool runs again.
 - **Backoff is jittered.** Local exponential waits are spread over
   `[nominal/2, nominal]`; an honored `Retry-After` gets a small additive spread
   (never shorter than the server asked). Without this, requests throttled in the
@@ -1174,7 +1190,9 @@ explicit signal from the upstream.
 - **One 429 defers the others.** A per-provider cool-down deadline is shared by
   every provider chain in the process, so concurrent requests (including
   in-process `mode = "task"` sub-agents) wait out a throttle learned by any one
-  of them. It stores a time, not a permit count — concurrency stays unbounded.
+  of them, for as long as the upstream asked, and show that wait when it is a
+  second or longer. It stores a time, not a permit count — concurrency stays
+  unbounded.
   Sub-agents started with `mode = "process"` are separate OS processes and do
   not observe this gate.
 - **Sub-agents and delegated agents get the full chain.** A `sessions_spawn`
@@ -1197,8 +1215,10 @@ Factory-built provider chains share a process-local circuit breaker. Five
 consecutive failed attempts open a provider's circuit for 30 seconds. With the
 default two retries, two consecutive failing requests can open it. While open,
 all requests skip that provider, including its other models and rotated API
-keys. If every candidate is open, the request fails immediately with circuit
-reasons, without sending another attempt or sleeping for backoff.
+keys, and come back to it on a later pass after its probe time. The only
+candidate left waits for the probe time and probes, shown as "provider circuit
+open"; the request does not fail for an open circuit. With
+`provider_retries = 0` an open circuit still fails the request at once.
 
 | Attempt outcome | Circuit effect |
 | --- | --- |
@@ -1211,8 +1231,9 @@ When the open window expires, the circuit becomes half-open and admits one
 probe. Success or another upstream response closes it and resets the window to
 30 seconds. A failed probe reopens it for twice the previous window, capped at
 300 seconds. Cancelling a probe releases its slot for the next request.
-Fallback admission and rate-limit cool-down still apply; circuit admission
-happens before waiting for a rate-limit gate and is revalidated before sending.
+Fallback admission and rate-limit cool-down still apply; the rate-limit gate
+is waited out first and circuit admission follows it, so no probe slot is held
+while waiting.
 
 Configure `[reliability.circuit_breaker]` with `enabled` (default `true`),
 `failure_threshold` (`5`), `open_secs` (`30`) and `max_open_secs` (`300`). Set
