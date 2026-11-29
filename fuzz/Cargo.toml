@@ -18,3 +18,5 @@ path = "fuzz_targets/parse_tool_call_json.rs"
 test = false
 doc = false
 bench = false
+
+[workspace]
