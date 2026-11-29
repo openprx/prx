@@ -45,6 +45,13 @@ fn prune_dead_slots(slots: &mut BTreeMap<PathBuf, Arc<Slot>>) {
     slots.retain(|_, slot| Arc::strong_count(slot) > 1 || slot.lock().strong_count() > 0);
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Set by `SqliteMemory::new_unshared_for_test` around its open: an open
+    /// on this thread then builds a pool of its own and registers nothing.
+    pub(super) static UNSHARED_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Registry key for `db_path`.
 ///
 /// Once the file exists its canonical path is the key, so symlinked paths map to
@@ -77,6 +84,10 @@ pub(super) fn open_shared(
     max_readers: usize,
     open_timeout_secs: Option<u64>,
 ) -> anyhow::Result<(Arc<MemoryPool>, Arc<sync_journal::Runtime>)> {
+    #[cfg(test)]
+    if UNSHARED_FOR_TEST.get() {
+        return open_first(db_path, max_readers, open_timeout_secs);
+    }
     let key = registry_key(db_path)?;
     // Lock order is always map, then slot, and never the reverse. `open_first`
     // runs with only the slot lock held: the map lock is released first. The

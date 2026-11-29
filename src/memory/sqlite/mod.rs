@@ -315,6 +315,16 @@ impl SqliteMemory {
         )
     }
 
+    /// [`Self::new`] with a pool of its own instead of the process-wide one,
+    /// so tests can make independent connections contend on SQLite's lock.
+    #[cfg(test)]
+    pub(crate) fn new_unshared_for_test(workspace_dir: &Path) -> anyhow::Result<Self> {
+        shared_pool::UNSHARED_FOR_TEST.set(true);
+        let memory = Self::new(workspace_dir);
+        shared_pool::UNSHARED_FOR_TEST.set(false);
+        memory
+    }
+
     pub fn new(workspace_dir: &Path) -> anyhow::Result<Self> {
         Self::with_embedder_with_acl(
             workspace_dir,

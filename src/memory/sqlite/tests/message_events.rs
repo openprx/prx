@@ -976,8 +976,10 @@ async fn concurrent_child_start_writers_do_not_surface_sqlite_busy() {
     // Open every pool before parking writer 0: creating them after the hold
     // can outlast the snapshot wait on a loaded builder, drop the release
     // receiver, and panic on send.
+    // Each writer has a pool of its own: the process-wide shared pool would
+    // serialise them in-process before they could contend on SQLite's lock.
     let mut memories: Vec<SqliteMemory> = (0..WRITERS)
-        .map(|_| SqliteMemory::new(tmp.path()).expect("test: child writer pool"))
+        .map(|_| SqliteMemory::new_unshared_for_test(tmp.path()).expect("test: child writer pool"))
         .collect();
     let db_path = memories[0].db_path.clone();
     let first_run = format!("child-segment:{AUTHORITY}:0");
