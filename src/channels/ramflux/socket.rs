@@ -108,6 +108,22 @@ pub fn bind(path: &Path) -> Result<tokio::net::UnixListener, SocketError> {
     bind_unix(path)
 }
 
+/// Longest Unix socket path, in bytes, that `bind` accepts: `sun_path`
+/// less its terminating NUL (104 bytes on macOS, 108 on Linux).
+#[cfg(target_os = "macos")]
+pub const MAX_SOCKET_PATH_BYTES: usize = 103;
+/// Longest Unix socket path, in bytes, that `bind` accepts: `sun_path`
+/// less its terminating NUL (104 bytes on macOS, 108 on Linux).
+#[cfg(not(target_os = "macos"))]
+pub const MAX_SOCKET_PATH_BYTES: usize = 107;
+
+/// The path's length in bytes when it is over [`MAX_SOCKET_PATH_BYTES`].
+#[must_use]
+pub fn path_too_long(path: &Path) -> Option<usize> {
+    let length = path.as_os_str().len();
+    (length > MAX_SOCKET_PATH_BYTES).then_some(length)
+}
+
 /// Remove the sockets in `run_dir` that no configured account owns any more:
 /// only this user's own 0600 sockets named `*.sock` that are not in `keep`.
 /// Anything else in the directory is left alone. Failures are logged.
@@ -334,6 +350,11 @@ fn inspect_unix(path: &Path) -> PermissionCheck {
 
 #[cfg(unix)]
 fn bind_unix(path: &Path) -> Result<tokio::net::UnixListener, SocketError> {
+    if let Some(length) = path_too_long(path) {
+        return Err(SocketError::Invalid(format!(
+            "socket path is {length} bytes, the Unix socket limit is {MAX_SOCKET_PATH_BYTES}"
+        )));
+    }
     prepare_parent(path)?;
     match classify_existing(path)? {
         Existing::Absent => {}

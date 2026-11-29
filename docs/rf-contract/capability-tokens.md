@@ -217,7 +217,7 @@ and `PUT /api/agents/main` stays refused.
   clears it, a non-empty string sets it. One id belongs to one configured
   agent, also a disabled or retired one until its purge; a second claim is
   `field_invalid`. An enabled agent with one gets its bridge socket
-  `<workspace>/ramflux/run/<sha256-hex(id)>.sock` as soon as the write is
+  `<workspace>/ramflux/run/<first 16 hex of sha256(id)>.sock` as soon as the write is
   applied; every agent write briefly restarts every bridge socket. The purge
   (`agent_memory_purge_v1`) also erases that account's bridge data.
 - `parent`: optional string or `null`: `"main"` or the name of a configured

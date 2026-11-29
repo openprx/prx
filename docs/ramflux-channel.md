@@ -13,8 +13,16 @@ the path is a symlink, the owner uid differs, or the mode is not `0600`.
 
 Bridge accounts come from the named agents (`/api/agents`). Every enabled
 agent whose record carries an `rf_account_id` gets its own channel instance
-and its own socket, `<workspace>/ramflux/run/<id_hash(account)>.sock`, where
-`id_hash` is the lower-case hex SHA-256 of the account id's UTF-8 bytes. No
+and its own socket, `<workspace>/ramflux/run/<first 16 hex of
+sha256(account)>.sock`: the first 16 lower-case hex characters of the SHA-256
+of the account id's UTF-8 bytes (account `a1` gives
+`f55ff16f66f43360.sock`). The file name is short because a Unix socket path
+is limited (103 usable bytes on macOS, 107 on Linux); the instance name and
+everything stored keep the full 64-hex hash `id_hash`. A path over the limit
+(a deep workspace) is a configuration error: that agent's bridge is not
+started and the log names the path length and the limit. Two accounts whose
+16-hex prefixes collide get no shared socket: the second agent (by name) is
+not started and the log names both agents. No
 such agent: the daemon opens no socket. One account id belongs to one
 configured agent (also a disabled or retired one, until its purge); a second
 claim is refused as `field_invalid`. The set is derived each time the channels
@@ -436,7 +444,10 @@ encrypt_at_rest = true
 
 ```
 
-Unknown keys are rejected. The table has no accounts: an account is the
+Unknown keys are rejected. The config loader drops empty tables, so a bare
+`[channels_config.ramflux]` header does not enable the channel: give the table
+at least one key, for example `authorization_mode = "full"`. The table has no
+accounts: an account is the
 `rf_account_id` of a named agent, set through `PUT /api/agents/{name}`
 (`"rf_account_id": "<account id>"`; absent keeps it, `null` clears it).
 Memory for an account is namespaced as `agent_account_id/conversation_id`.

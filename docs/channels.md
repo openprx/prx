@@ -37,7 +37,7 @@ authorization_mode = "full"  # default
 
 # One socket per enabled named agent carrying `rf_account_id`
 # (set through PUT /api/agents/{name}):
-# <workspace>/ramflux/run/<sha256-hex(account id)>.sock
+# <workspace>/ramflux/run/<first 16 hex of sha256(account id)>.sock
 ```
 
 ## Policies

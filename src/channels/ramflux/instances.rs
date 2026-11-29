@@ -46,10 +46,24 @@ fn run_dir(workspace_dir: &Path) -> PathBuf {
     workspace_dir.join("ramflux").join("run")
 }
 
-/// Socket of the instance of `account_id`: `<workspace>/ramflux/run/<id_hash(account)>.sock`.
+/// Hex characters of the account hash in the socket file name. A Unix
+/// socket path has a hard length limit, so the file name carries a prefix of
+/// the hash; everything else (instance name, stored rows) keeps the full hash.
+const SOCKET_HASH_CHARS: usize = 16;
+
+/// The socket file name of `account_id`: the first 16 lowercase hex
+/// characters of its SHA-256, then `.sock` (`a1` gives `f55ff16f66f43360.sock`).
+fn socket_file_stem(account_id: &str) -> String {
+    let mut hash = crypto::id_hash(account_id);
+    hash.truncate(SOCKET_HASH_CHARS);
+    hash
+}
+
+/// Socket of the instance of `account_id`:
+/// `<workspace>/ramflux/run/<first 16 hex of sha256(account)>.sock`.
 #[must_use]
 pub fn account_socket_path(workspace_dir: &Path, account_id: &str) -> PathBuf {
-    run_dir(workspace_dir).join(format!("{}.sock", crypto::id_hash(account_id)))
+    run_dir(workspace_dir).join(format!("{}.sock", socket_file_stem(account_id)))
 }
 
 /// The secret-store root whose file key wraps the account data keys: the
@@ -64,6 +78,7 @@ pub fn secrets_dir(config: &Config) -> PathBuf {
 
 /// What an account instance takes from its agent record.
 pub(super) struct Binding<'a> {
+    pub agent: &'a str,
     pub account_id: &'a str,
     pub persona: super::accounts::Persona,
     /// The record's level (unset: the main agent's) is below full.
@@ -71,7 +86,7 @@ pub(super) struct Binding<'a> {
 }
 
 /// The binding of an enabled agent carrying an rf account id.
-fn binding<'a>(config: &Config, agent: &'a DelegateAgentConfig) -> Option<Binding<'a>> {
+fn binding<'a>(config: &Config, name: &'a str, agent: &'a DelegateAgentConfig) -> Option<Binding<'a>> {
     let account_id = agent
         .rf_account_id
         .as_deref()
@@ -81,10 +96,46 @@ fn binding<'a>(config: &Config, agent: &'a DelegateAgentConfig) -> Option<Bindin
     }
     let level = crate::security::agent_level::agent_level(agent.autonomy, config.autonomy.level);
     Some(Binding {
+        agent: name,
         account_id,
         persona: super::accounts::Persona::of_agent(agent),
         agent_supervised: level != AutonomyLevel::Full,
     })
+}
+
+/// The bindings that can get a socket. A socket path over the Unix limit
+/// and a socket file name that another agent's account already uses (the
+/// 16-hex prefix collides) are configuration errors: that instance is not
+/// started, with one error naming the agents, and nothing is retried until
+/// the next start of the channels component.
+fn startable<'a>(bindings: Vec<Binding<'a>>, workspace_dir: &Path) -> Vec<Binding<'a>> {
+    let mut taken: HashMap<PathBuf, &'a str> = HashMap::new();
+    let mut startable = Vec::with_capacity(bindings.len());
+    for binding in bindings {
+        let path = account_socket_path(workspace_dir, binding.account_id);
+        if let Some(length) = socket::path_too_long(&path) {
+            tracing::error!(
+                agent = binding.agent,
+                path_bytes = length,
+                limit_bytes = socket::MAX_SOCKET_PATH_BYTES,
+                "ramflux socket path is longer than the Unix socket limit; this agent's bridge is not started \
+                 (use a shorter workspace path)"
+            );
+            continue;
+        }
+        if let Some(first) = taken.get(&path) {
+            tracing::error!(
+                agent = binding.agent,
+                other_agent = *first,
+                "ramflux socket file name collides with another agent's account; this agent's bridge is not \
+                 started (give one of them another rf_account_id)"
+            );
+            continue;
+        }
+        taken.insert(path, binding.agent);
+        startable.push(binding);
+    }
+    startable
 }
 
 /// Build one instance; `binding` binds it to that account from the start.
@@ -201,19 +252,22 @@ impl RamfluxChannel {
         };
         let workspace_dir = config.workspace_dir.as_path();
         let secrets = secrets_dir(config);
-        let bindings: Vec<Binding<'_>> = config
+        let mut bindings: Vec<Binding<'_>> = config
             .agents
-            .values()
-            .filter_map(|agent| binding(config, agent))
+            .iter()
+            .filter_map(|(name, agent)| binding(config, name, agent))
             .collect();
+        bindings.sort_by(|left, right| left.agent.cmp(right.agent));
         let keep: Vec<PathBuf> = bindings
             .iter()
             .map(|binding| account_socket_path(workspace_dir, binding.account_id))
             .collect();
+        // The sweep also removes sockets of the earlier 64-hex naming.
         socket::remove_stale_sockets(&run_dir(workspace_dir), &keep);
         if bindings.is_empty() {
             tracing::info!("no enabled agent carries an rf_account_id; no ramflux socket is opened");
         }
+        let bindings = startable(bindings, workspace_dir);
         bindings
             .into_iter()
             .filter_map(
@@ -246,9 +300,18 @@ impl RamfluxChannel {
             .into_iter()
             .map(|(name, agent, account)| {
                 let socket_path = account_socket_path(&config.workspace_dir, account);
-                let agent_supervised = binding(config, agent).is_some_and(|binding| binding.agent_supervised);
+                let agent_supervised = binding(config, name, agent).is_some_and(|binding| binding.agent_supervised);
+                let permission = socket::path_too_long(&socket_path).map_or_else(
+                    || socket::inspect(&socket_path).report(),
+                    |length| {
+                        format!(
+                            "refused: socket path is {length} bytes, the limit is {}",
+                            socket::MAX_SOCKET_PATH_BYTES
+                        )
+                    },
+                );
                 let report = DoctorReport {
-                    permission: socket::inspect(&socket_path).report(),
+                    permission,
                     socket_path,
                     authorization: authorization::doctor_label(bridge.authorization_mode, agent_supervised, None),
                 };
