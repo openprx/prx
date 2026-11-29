@@ -10,8 +10,8 @@ use super::McpClient;
 use anyhow::Context;
 use rmcp::RoleClient;
 use rmcp::model::{
-    ClientConfig, ElicitationCapability, FormElicitationCapability, Implementation, ProtocolVersion,
-    UrlElicitationCapability,
+    ClientConfig, ElicitationCapability, ExtensionCapabilities, FormElicitationCapability, Implementation, JsonObject,
+    ProtocolVersion, TASKS_EXTENSION_ID, UrlElicitationCapability,
 };
 use rmcp::service::{ClientInitializeError, ClientLifecycleMode, ClientServiceExt};
 use rmcp::transport::IntoTransport;
@@ -102,6 +102,10 @@ pub(super) fn note_retry(server_name: &str, next: Option<McpEra>) {
 /// answers a request with `input_required` gets its questions handed to the
 /// model, which answers them with `mcp_call action=respond`. Sampling and
 /// roots (both deprecated) are not declared.
+///
+/// PRX also opts in to the tasks extension (`io.modelcontextprotocol/tasks`,
+/// no settings): a server may then answer `tools/call` with a task, which PRX
+/// polls to its end (`tasks.rs`).
 pub(super) fn client_config() -> ClientConfig {
     let mut info = ClientConfig::default();
     info.client_info = Implementation::new("openprx", env!("CARGO_PKG_VERSION"));
@@ -110,6 +114,10 @@ pub(super) fn client_config() -> ClientConfig {
             .with_form(FormElicitationCapability::new())
             .with_url(UrlElicitationCapability::new()),
     );
+    info.capabilities.extensions = Some(ExtensionCapabilities::from([(
+        TASKS_EXTENSION_ID.to_owned(),
+        JsonObject::new(),
+    )]));
     info
 }
 
