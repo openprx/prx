@@ -1,4 +1,7 @@
 //! Outbound bridge methods. Every frame carries `turn_id`.
+//!
+//! Every method waits for the host's answer without a deadline. The wait ends
+//! on the answer, on a disconnect, or when the frame's turn is cancelled.
 
 use super::Inner;
 use super::protocol::{
@@ -6,16 +9,12 @@ use super::protocol::{
     ReplyTaskProposeParams, ReplyTaskUpdateParams, ReplyTextParams, ReplyTypingParams, TaskStepWire, ToolEventParams,
     TurnStatusParams,
 };
-use super::rpc::RpcHub;
+use super::rpc::{RpcFailure, RpcHub};
 use crate::channels::rich::{
     AttachmentReply, RichReply, SurfaceReply, TaskProposeReply, TaskStep, TaskUpdateReply, TextReply, ToolEvent,
     TurnStatus, TypingReply,
 };
 use serde::Serialize;
-use serde_json::Value;
-use std::time::Duration;
-
-const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Send one rich reply.
 ///
@@ -153,7 +152,7 @@ pub async fn fetch_attachment(
     };
     let value = serde_json::to_value(&params)?;
     let result = rpc
-        .request_without_deadline(protocol::METHOD_ATTACHMENT_FETCH, &value)
+        .request(protocol::METHOD_ATTACHMENT_FETCH, &value)
         .await
         .map_err(|error| anyhow::anyhow!(error))?;
     Ok(serde_json::from_value(result)?)
@@ -202,10 +201,14 @@ pub async fn send_status(rpc: &RpcHub, status: &TurnStatus) -> anyhow::Result<()
     request(rpc, protocol::METHOD_TURN_STATUS, &params).await
 }
 
+/// Write one frame and wait for its answer. A cancelled turn does not wait:
+/// its frame is written (a `reply.*` stays replayable until acknowledged)
+/// and the call returns at once, so cancellation ends a turn that is waiting
+/// on a silent host.
 async fn request(rpc: &RpcHub, method: &str, params: &impl Serialize) -> anyhow::Result<()> {
     let value = serde_json::to_value(params)?;
-    rpc.request(method, &value, SEND_TIMEOUT)
-        .await
-        .map(|_: Value| ())
-        .map_err(|error| anyhow::anyhow!(error))
+    match rpc.request(method, &value).await {
+        Ok(_) | Err(RpcFailure::Cancelled) => Ok(()),
+        Err(error) => Err(anyhow::anyhow!(error)),
+    }
 }

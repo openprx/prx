@@ -171,10 +171,7 @@ impl ApprovalGate {
             tracing::warn!(%error, "ramflux approval status was not sent");
             return ApprovalOutcome::Cancelled;
         }
-        let ack = self
-            .rpc
-            .request(protocol::METHOD_APPROVAL_REQUEST, &payload, Duration::from_secs(10))
-            .await;
+        let ack = self.rpc.request(protocol::METHOD_APPROVAL_REQUEST, &payload).await;
         if let Err(error) = ack {
             tracing::warn!(error = %error, approval_id = %approval_id, "approval.request was not sent");
             return ApprovalOutcome::Cancelled;

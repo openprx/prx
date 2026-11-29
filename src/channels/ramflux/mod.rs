@@ -259,6 +259,7 @@ impl Inner {
 
     fn bind_turn(&self, conversation_id: &str, turn_id: &str, token: CancellationToken) {
         self.rpc.turn_ids.bind_direct(conversation_id, turn_id);
+        self.rpc.bind_turn_token(turn_id, token.clone());
         let mut turns = self.turns.lock();
         let slots = turns.entry(conversation_id.to_string()).or_default();
         if let Some(existing) = slots.iter_mut().find(|slot| slot.turn_id == turn_id) {
@@ -274,6 +275,7 @@ impl Inner {
 
     fn unbind_turn(&self, conversation_id: &str, turn_id: &str) {
         self.rpc.turn_ids.unbind(turn_id);
+        self.rpc.unbind_turn_token(turn_id);
         let mut turns = self.turns.lock();
         if let Some(slots) = turns.get_mut(conversation_id) {
             slots.retain(|slot| slot.turn_id != turn_id);

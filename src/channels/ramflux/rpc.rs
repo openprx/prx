@@ -3,6 +3,10 @@
 //! Outgoing request ids are `prx-N` so they do not collide with agent-host ids.
 //! `reply.*` frames stay in the replay buffer until the host acks them.
 //! Inbound `idempotency_key` values are remembered for ten minutes.
+//!
+//! An outgoing request has no deadline. Its wait ends on the answer, on a
+//! disconnect ([`RpcHub::clear_writer`]), on a fence of its turn, or when the
+//! turn named by its `turn_id` is cancelled.
 
 use super::protocol::{
     self, Envelope, ProtocolError, RpcErrorBody, RpcId, encode_bridge_call, is_reply_method, parse_envelope,
@@ -13,6 +17,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 pub(super) const DEDUPE_LIMIT: usize = 256;
 pub(super) const DEDUPE_TTL: Duration = Duration::from_secs(600);
@@ -21,8 +26,9 @@ pub(super) const DEDUPE_TTL: Duration = Duration::from_secs(600);
 pub enum RpcFailure {
     #[error("bridge connection lost")]
     ConnectionLost,
-    #[error("bridge request timed out")]
-    Timeout,
+    /// The frame was written; its turn was cancelled before the answer.
+    #[error("bridge request ended by turn cancellation")]
+    Cancelled,
     #[error("bridge peer returned {code}: {message}")]
     Remote { code: i64, message: String },
     #[error(transparent)]
@@ -49,6 +55,9 @@ pub struct RpcHub {
     writer: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
     pending: Mutex<HashMap<String, Pending>>,
     replay: Mutex<VecDeque<String>>,
+    /// Cancellation of each live turn, by prx turn id. Kept apart from the
+    /// channel's turn slots so a drained slot still ends its waits.
+    turn_tokens: Mutex<HashMap<String, CancellationToken>>,
     erased_turns: Mutex<std::collections::HashSet<String>>,
     dedupe: Mutex<VecDeque<DedupeEntry>>,
     #[cfg(test)]
@@ -75,6 +84,7 @@ impl RpcHub {
             writer: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
             replay: Mutex::new(VecDeque::new()),
+            turn_tokens: Mutex::new(HashMap::new()),
             erased_turns: Mutex::new(std::collections::HashSet::new()),
             dedupe: Mutex::new(VecDeque::new()),
             #[cfg(test)]
@@ -111,6 +121,15 @@ impl RpcHub {
         .await;
     }
 
+    /// Requests of `turn_id` end when `token` is cancelled.
+    pub fn bind_turn_token(&self, turn_id: &str, token: CancellationToken) {
+        self.turn_tokens.lock().insert(turn_id.to_owned(), token);
+    }
+
+    pub fn unbind_turn_token(&self, turn_id: &str) {
+        self.turn_tokens.lock().remove(turn_id);
+    }
+
     pub fn set_writer(&self, writer: mpsc::Sender<Vec<u8>>) {
         *self.writer.lock() = Some(writer);
     }
@@ -138,31 +157,16 @@ impl RpcHub {
         });
     }
 
-    /// Send a request and wait for its response.
+    /// Send a request and wait for its response, without a deadline. The
+    /// wait ends on the answer, on disconnect or a fence of its turn, when the
+    /// turn named by `params.turn_id` is cancelled, or when the caller drops it.
     ///
     /// # Errors
     ///
-    /// Returns [`RpcFailure`] on timeout, disconnect, or a remote error.
-    /// Unacked `reply.*` remain replayable after a timeout or disconnect.
-    pub async fn request(&self, method: &str, params: &Value, timeout: Duration) -> Result<Value, RpcFailure> {
-        let (key, rx) = self.send_request(method, params).await?;
-        tokio::select! {
-            biased;
-            received = rx => received.unwrap_or(Err(RpcFailure::ConnectionLost)),
-            () = tokio::time::sleep(timeout) => {
-                self.detach_waiter(&key, method);
-                Err(RpcFailure::Timeout)
-            }
-        }
-    }
-
-    /// [`Self::request`] without a deadline: the wait ends on the answer, on
-    /// disconnect or a fence of its turn, or when the caller drops it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RpcFailure`] on disconnect or a remote error.
-    pub async fn request_without_deadline(&self, method: &str, params: &Value) -> Result<Value, RpcFailure> {
+    /// Returns [`RpcFailure`] on disconnect, a remote error, or
+    /// [`RpcFailure::Cancelled`] when the turn was cancelled after the frame
+    /// was written. Unacked `reply.*` remain replayable in every case.
+    pub async fn request(&self, method: &str, params: &Value) -> Result<Value, RpcFailure> {
         struct Detach<'a> {
             hub: &'a RpcHub,
             key: String,
@@ -175,9 +179,20 @@ impl RpcHub {
                 self.hub.detach_waiter(&self.key, self.method);
             }
         }
+        let cancelled = params
+            .get("turn_id")
+            .and_then(Value::as_str)
+            .and_then(|turn| self.turn_tokens.lock().get(turn).cloned());
         let (key, rx) = self.send_request(method, params).await?;
         let _detach = Detach { hub: self, key, method };
-        rx.await.unwrap_or(Err(RpcFailure::ConnectionLost))
+        let Some(cancelled) = cancelled else {
+            return rx.await.unwrap_or(Err(RpcFailure::ConnectionLost));
+        };
+        tokio::select! {
+            biased;
+            received = rx => received.unwrap_or(Err(RpcFailure::ConnectionLost)),
+            () = cancelled.cancelled() => Err(RpcFailure::Cancelled),
+        }
     }
 
     async fn send_request(
