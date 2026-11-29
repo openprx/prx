@@ -706,9 +706,16 @@ async fn ordinary_sibling_delegates_get_distinct_task_identities_in_admitted_req
         )
         .await
         .expect("test: sibling segment record");
+    // A fresh delegate quotes the session that issued it (77fad5ed9), so the
+    // shared main-channel event is seeded in the parent's session.
+    let parent_in = workspace_events(&memory, &temp)
+        .await
+        .into_iter()
+        .find(|event| event.role == "user" && event.source != "delegate" && event.content.contains("delegate lane a"))
+        .expect("test: the parent input must be recorded");
     fabric
         .record_inbound_user_message(
-            sibling_scope(&a_in, MessageEventSource::Channel, None, None),
+            sibling_scope(&parent_in, MessageEventSource::Channel, None, None),
             "A2-SHARED-POSITIVE",
             None,
             None,
