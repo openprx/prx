@@ -1,4 +1,5 @@
-//! Waiting turns: input admitted behind a running turn of its conversation.
+//! Waiting turns: admitted input whose turn has not bound yet, whether it
+//! waits behind a running turn or was just handed to the dispatcher.
 //!
 //! The admitted params are sealed with the account key and stored as one
 //! `inbound` row under the erase index of their host message; memory keeps

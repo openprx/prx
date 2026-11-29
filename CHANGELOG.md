@@ -450,8 +450,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `request_timeout_ms` is unset. Generated config files no longer write
   `http_request.timeout_secs = 30`.
 - BREAKING (rf hosts and operators): the ramflux channel no longer refuses
-  inbound input for capacity. `-32005 queue_full` is retired: a message that
-  waits behind a running turn is stored sealed with the account key, survives
+  inbound input for capacity. `-32005 queue_full` is retired: every accepted
+  message is stored sealed with the account key until its turn binds, survives
   a reconnect and a process restart, and starts after the next `bridge.hello`
   or `agent_online`, oldest first; a started turn is not rerun. Deletes are
   never refused for depth. An `agent_revoked` erase fences only its own

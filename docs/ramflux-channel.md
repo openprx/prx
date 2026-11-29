@@ -115,8 +115,9 @@ turn ID remains a no-op; changing its turn ID is rejected within the in-memory
 message replay window (ten minutes, at most 256 messages). Revocation clears
 that conversation's replay checks. Reconnect replay
 keeps the original host ID. Replay and reservations are volatile and empty
-after a process restart; durable UUID records remain readable. Messages that
-wait behind a running turn are stored sealed with the account key and survive
+after a process restart; durable UUID records remain readable. Every message
+that received `ok:true` is stored sealed with the account key until its turn
+binds, so a message that waits, or was accepted but not yet started, survives
 a reconnect and a process restart: they start after the next `bridge.hello`
 (or `agent_online`), oldest first, and a turn that had already started is not
 run again. Do not resend messages that received `ok:true`; a resend with the
@@ -170,8 +171,8 @@ prx emits `turn.status` `failed` with code `surface_rejected`.
 One turn runs per `conversation_id` (`max_in_flight_per_conversation`, default
 1). A new message while a turn is running is queued, or interrupts the running
 turn when `on_new_message = "interrupt"`. A message, surface action or delete
-is never refused for queue depth: there is no depth limit, and waiting
-messages are kept sealed on disk rather than in memory. PRX supplies
+is never refused for queue depth: there is no depth limit, and accepted
+messages are kept sealed on disk rather than in memory until their turn binds. PRX supplies
 `turn_wall_clock_secs` (default 120, minimum 1). When that duration elapses,
 PRX marks the turn budget-expired and cancels it. If the turn then returns
 without a terminal status, `turn.status` is `failed` with code `turn_timeout`.

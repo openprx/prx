@@ -1,6 +1,6 @@
 //! Per-conversation admission with identity-owned slots.
 //!
-//! Waiting input has no depth limit. Its content lives sealed in the channel
+//! Admitted input has no depth limit. Its content lives sealed in the channel
 //! store (see `super::waiting`); the queue keeps only ids and reservations.
 
 use super::super::rich::RichMessage;
@@ -13,7 +13,8 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Admission {
     Start(RichMessage),
-    /// The message takes the slot; the ids are the waiting messages it displaced.
+    /// The message takes the slot; the ids are the messages it displaced
+    /// (waiting, or holding the slot). Their stored rows are removed.
     Interrupt(RichMessage, Vec<String>),
     Queued,
 }
@@ -68,9 +69,10 @@ impl TurnQueue {
         }
     }
 
-    /// Admit `message`. A message that has to wait is handed to `persist`
-    /// under the queue lock before its id is queued, so no pump can pop an
-    /// id whose content is not stored yet. A `persist` error queues nothing.
+    /// Admit `message`. Every new message is handed to `persist` under the
+    /// queue lock before it takes a slot or is queued, so no pump can pop an
+    /// id whose content is not stored yet and an accepted message that has
+    /// not bound survives bridge loss. A `persist` error admits nothing.
     ///
     /// # Errors
     ///
@@ -93,6 +95,7 @@ impl TurnQueue {
         {
             return Ok(Admission::Queued);
         }
+        persist(&message)?;
         let active = state.running.get(&id).map_or(0, HashSet::len);
         if active < self.max_in_flight && !state.deleting.contains_key(&id) {
             state.running.entry(id).or_default().insert(message.message_id.clone());
@@ -105,18 +108,19 @@ impl TurnQueue {
         };
         match policy {
             RamfluxOnNewMessage::Interrupt => {
-                let displaced = state
+                let mut displaced: Vec<String> = state
                     .queued
                     .remove(&id)
                     .into_iter()
                     .flatten()
                     .map(|waiting| waiting.message_id)
                     .collect();
-                state.running.insert(id, HashSet::from([message.message_id.clone()]));
+                // A displaced slot holder that has not bound yet never runs.
+                let previous = state.running.insert(id, HashSet::from([message.message_id.clone()]));
+                displaced.extend(previous.into_iter().flatten());
                 Ok(Admission::Interrupt(message, displaced))
             }
             RamfluxOnNewMessage::Queue => {
-                persist(&message)?;
                 state.queued.entry(id).or_default().push_back(Waiting {
                     message_id: message.message_id,
                     reservation: message.reservation,

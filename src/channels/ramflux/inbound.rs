@@ -294,9 +294,9 @@ pub(super) fn rich_message(
     }
 }
 
-/// Admit one message. A message that waits behind a running turn is never
-/// refused for depth: with `store` its params are stored sealed before its id
-/// is queued. A resumed row is admitted with `store` false.
+/// Admit one message. A message is never refused for depth: with `store` its
+/// params are stored sealed before it starts or is queued, and the row goes
+/// when its turn binds. A resumed row is admitted with `store` false.
 pub(super) fn admit_message(
     inner: &Inner,
     params: &Value,
