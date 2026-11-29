@@ -236,8 +236,11 @@ fn provider_labels_are_preserved_in_decode_errors() {
 /// future edit from quietly reintroducing the bug.
 #[test]
 fn every_provider_stream_loop_uses_the_shared_decoder() {
+    // SP-3 (8b0930caf) moved the OpenAI-compatible stream loop into
+    // `compatible/sse.rs`; the rest of that module is scanned for the banned
+    // per-chunk decodes below.
     const PROVIDERS: &[&str] = &[
-        "compatible.rs",
+        "compatible/sse.rs",
         "ollama.rs",
         "openai_codex.rs",
         "anthropic.rs",
@@ -271,6 +274,17 @@ fn every_provider_stream_loop_uses_the_shared_decoder() {
             src.contains("decoder.finish()"),
             "{file}: stream loop must assert the body ended on a character boundary"
         );
+        for banned in BANNED {
+            assert!(
+                !src.contains(banned),
+                "{file}: per-chunk decode `{banned}` reintroduces the truncation bug"
+            );
+        }
+    }
+    for file in ["compatible.rs", "compatible/wire.rs", "compatible/usage.rs"] {
+        let path = dir.join(file);
+        let full = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let src = full.rfind("\nmod tests {").map_or(full.as_str(), |cut| &full[..cut]);
         for banned in BANNED {
             assert!(
                 !src.contains(banned),
