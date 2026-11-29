@@ -15,6 +15,7 @@ use super::journal::{JournalEntry, TransactionId, TransactionKind, TransactionSt
 use super::projection::ProjectionRepair;
 use super::store::{STAGING_DIR, SkillLifecycleStore, sync_dir};
 use super::types::{LifecycleError, RevisionId, SCHEMA_VERSION, SkillId};
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 use chrono::Utc;
 use std::fs;
 use std::time::{Duration, SystemTime};
@@ -254,7 +255,7 @@ impl SkillLifecycleStore {
                 transaction_id: request.transaction_id.to_string(),
             });
         }
-        let lock = self.lock_skill(&request.skill_id, PUBLICATION_LOCK_TIMEOUT)?;
+        let lock = self.lock_skill(&request.skill_id, LOCK_WAIT_UNBOUNDED)?;
         let fingerprint = Fingerprint {
             kind: TransactionKind::Publish,
             skill: &request.skill_id,
@@ -283,7 +284,7 @@ impl SkillLifecycleStore {
             });
         }
         self.ensure_publication_dirs()?;
-        let lock = self.lock_skill(&request.skill_id, PUBLICATION_LOCK_TIMEOUT)?;
+        let lock = self.lock_skill(&request.skill_id, LOCK_WAIT_UNBOUNDED)?;
         self.publish_locked(&lock, request, Some(authorization_digest), Some(precondition))
     }
 
@@ -303,8 +304,8 @@ impl SkillLifecycleStore {
         authorization_digest: Option<&str>,
     ) -> Result<TransactionOutcome, LifecycleError> {
         self.ensure_publication_dirs()?;
-        let _store_lock = self.lock_store(true, PUBLICATION_LOCK_TIMEOUT)?;
-        let lock = self.lock_skill(&request.skill_id, PUBLICATION_LOCK_TIMEOUT)?;
+        let _store_lock = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
+        let lock = self.lock_skill(&request.skill_id, LOCK_WAIT_UNBOUNDED)?;
         self.publish_locked(&lock, request, authorization_digest, None)
     }
     fn publish_locked(
@@ -347,8 +348,8 @@ impl SkillLifecycleStore {
     /// Blocking, like [`Self::publish`].
     pub(in crate::skills) fn rollback(&self, request: &RollbackRequest) -> Result<TransactionOutcome, LifecycleError> {
         self.ensure_publication_dirs()?;
-        let _store_lock = self.lock_store(true, PUBLICATION_LOCK_TIMEOUT)?;
-        let lock = self.lock_skill(&request.skill_id, PUBLICATION_LOCK_TIMEOUT)?;
+        let _store_lock = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
+        let lock = self.lock_skill(&request.skill_id, LOCK_WAIT_UNBOUNDED)?;
         let fingerprint = Fingerprint {
             kind: TransactionKind::Rollback,
             skill: &request.skill_id,
@@ -396,8 +397,8 @@ impl SkillLifecycleStore {
         transaction: &TransactionId,
     ) -> Result<Option<JournalEntry>, LifecycleError> {
         self.ensure_publication_dirs()?;
-        let _store_lock = self.lock_store(true, PUBLICATION_LOCK_TIMEOUT)?;
-        let lock = self.lock_skill(skill, PUBLICATION_LOCK_TIMEOUT)?;
+        let _store_lock = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
+        let lock = self.lock_skill(skill, LOCK_WAIT_UNBOUNDED)?;
         let Some(mut entry) = self.journal_entry(transaction)? else {
             return Ok(None);
         };

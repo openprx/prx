@@ -38,6 +38,7 @@ use super::knowledge::{
 };
 use super::store::{MAX_RECORD_BYTES, SkillLifecycleStore, check_private, read_record, record_bytes, sync_dir};
 use super::types::{LifecycleError, SCHEMA_VERSION, SkillId};
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 use chrono::Utc;
 use std::collections::BTreeSet;
 use std::fs;
@@ -48,7 +49,6 @@ pub(super) const PATTERNS_DIR: &str = "patterns";
 const INDEX_FILE: &str = "index.json";
 /// Reserved lock identity (see `SkillId::reserved`): no skill id can equal it.
 const KNOWLEDGE_LOCK_ID: &str = "_knowledge-patterns";
-const KNOWLEDGE_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 /// Top-level pattern files (active heads and crash leftovers) one listing may
 /// hold; superseded patterns live in `history/` and never count here.
 const MAX_ACTIVE_PATTERN_FILES: usize = 4096;
@@ -596,7 +596,7 @@ impl SkillLifecycleStore {
     /// new evidence by writing a superseding one. Idempotent for an identical
     /// request. Blocking (file locks); async callers use `spawn_blocking`.
     pub fn consolidate_pattern(&self, request: &ConsolidationRequest) -> Result<ConsolidationOutcome, LifecycleError> {
-        self.consolidate_pattern_within(request, KNOWLEDGE_LOCK_TIMEOUT)
+        self.consolidate_pattern_within(request, LOCK_WAIT_UNBOUNDED)
     }
 
     /// [`Self::consolidate_pattern`] with an explicit lock timeout.
@@ -1003,8 +1003,8 @@ impl SkillLifecycleStore {
         let dir = self.patterns_dir();
         ensure_dir_synced(self.root(), &dir)?;
         let lock_id = reserved_lock(KNOWLEDGE_LOCK_ID)?;
-        let _store_lock = self.lock_store(true, KNOWLEDGE_LOCK_TIMEOUT)?;
-        let _lock = self.lock_skill(&lock_id, KNOWLEDGE_LOCK_TIMEOUT)?;
+        let _store_lock = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
+        let _lock = self.lock_skill(&lock_id, LOCK_WAIT_UNBOUNDED)?;
         let mut index = PatternIndex::empty(self.owner_scope());
         self.adopt_unindexed(&mut index, true)?;
         self.write_pattern_index(&lock_id, &mut index)?;

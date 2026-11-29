@@ -6,6 +6,7 @@ use crate::skills::lifecycle::evaluate::{
     ArmResources, CaseContext, RunPlan, build_case_receipt, resource_digests, seal_digest,
 };
 use crate::skills::lifecycle::evaluator::{evaluator_invalidity, run_with_backstop};
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 use crate::skills::lifecycle::generation::ensure_dir_synced;
 use crate::skills::lifecycle::store::{check_private, read_record, record_bytes};
 use crate::skills::lifecycle::{
@@ -242,8 +243,8 @@ impl SkillLifecycleStore {
         {
             return Err(refusal("probe bindings do not match the experiment"));
         }
-        let _store = self.lock_store(true, Duration::from_secs(10))?;
-        let _skill = self.lock_skill(&spec.pins.skill_id, Duration::from_secs(10))?;
+        let _store = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
+        let _skill = self.lock_skill(&spec.pins.skill_id, LOCK_WAIT_UNBOUNDED)?;
         let root = self.root().join("experiment-evidence");
         ensure_dir_synced(self.root(), &root)?;
         let directory = root.join(spec.id.as_str());

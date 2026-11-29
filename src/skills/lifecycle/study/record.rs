@@ -3,6 +3,7 @@
 use super::{StudyPlan, StudyReport, StudyTrialReceipt, digest, require_digest};
 use crate::security::runtime_key::{DecisionKey, KeyDomain};
 use crate::skills::lifecycle::experiment::{ExperimentId, ExperimentJournal};
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 use crate::skills::lifecycle::generation::ensure_dir_synced;
 use crate::skills::lifecycle::store::{MAX_RECORD_BYTES, check_private, read_record, record_bytes};
 use crate::skills::lifecycle::{SkillId, SkillLifecycleStore, TransactionId};
@@ -13,7 +14,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 const PLAN_DOMAIN: &[u8] = b"prx-v01-owned-study-plan-v1";
 const TRIAL_DOMAIN: &[u8] = b"prx-v01-owned-study-trial-v1";
@@ -126,8 +126,8 @@ impl SkillLifecycleStore {
         value: &T,
         domain: &[u8],
     ) -> Result<()> {
-        let _store = self.lock_store(true, Duration::from_secs(10))?;
-        let _skill = self.lock_skill(skill, Duration::from_secs(10))?;
+        let _store = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
+        let _skill = self.lock_skill(skill, LOCK_WAIT_UNBOUNDED)?;
         let root = self.root().join("studies");
         ensure_dir_synced(self.root(), &root)?;
         let directory = self.study_directory(id);
@@ -157,8 +157,8 @@ impl SkillLifecycleStore {
     pub(in crate::skills::lifecycle) fn write_study_plan(&self, plan: &StudyPlan) -> Result<()> {
         plan.validate()?;
         ensure!(plan.manifest.owner_scope == *self.owner_scope(), "study owner mismatch");
-        let _store = self.lock_store(true, Duration::from_secs(10))?;
-        let _skill = self.lock_skill(&plan.manifest.skill_id, Duration::from_secs(10))?;
+        let _store = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
+        let _skill = self.lock_skill(&plan.manifest.skill_id, LOCK_WAIT_UNBOUNDED)?;
         let root = self.root().join("studies");
         ensure_dir_synced(self.root(), &root)?;
         // The immutable plan directory itself is the bounded attempt claim;
@@ -394,8 +394,8 @@ impl SkillLifecycleStore {
         artifacts: &BTreeMap<String, Option<Vec<u8>>>,
     ) -> Result<()> {
         let _runtime = self.require_study_runtime(journal, binding)?;
-        let _store = self.lock_store(true, Duration::from_secs(10))?;
-        let _skill = self.lock_skill(&journal.plan.spec().pins.skill_id, Duration::from_secs(10))?;
+        let _store = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
+        let _skill = self.lock_skill(&journal.plan.spec().pins.skill_id, LOCK_WAIT_UNBOUNDED)?;
         TransactionId::parse(&binding.stage)?;
         for bytes in artifacts.values().filter_map(Option::as_ref) {
             ensure!(

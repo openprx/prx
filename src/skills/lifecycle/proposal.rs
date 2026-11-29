@@ -23,6 +23,7 @@ use super::store::{
     SkillLifecycleStore, check_private, ensure_real_dir, read_record, record_bytes, sync_dir, write_private_file,
 };
 use super::types::{LifecycleError, OwnerScope, RevisionId, SCHEMA_VERSION, SkillId};
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -34,7 +35,6 @@ pub(super) const PROPOSALS_DIR: &str = "proposals";
 const PROPOSAL_FILE: &str = "proposal.json";
 const CANDIDATE_DIR: &str = "candidate";
 const PROPOSAL_LOCK_ID: &str = "_skill-proposals";
-const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 /// Proposal directories one listing will read; past this a typed error.
 pub const MAX_PROPOSAL_LISTING: usize = 1024;
 /// Model attempts one proposal record keeps.
@@ -544,8 +544,8 @@ impl SkillLifecycleStore {
     pub(super) fn lock_proposals(&self) -> Result<ProposalLock, LifecycleError> {
         ensure_dir_synced(self.root(), &self.proposals_dir())?;
         let lock_id = reserved_lock(PROPOSAL_LOCK_ID)?;
-        let store = self.lock_store(true, LOCK_TIMEOUT)?;
-        let skill = self.lock_skill(&lock_id, LOCK_TIMEOUT)?;
+        let store = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
+        let skill = self.lock_skill(&lock_id, LOCK_WAIT_UNBOUNDED)?;
         Ok(ProposalLock {
             store_root: self.root().to_path_buf(),
             _store: store,

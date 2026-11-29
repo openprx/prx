@@ -3,6 +3,7 @@
 //! publisher, a memory backend or a second accounting ledger.
 use super::context::{LessonCompatibility, LessonRef};
 use crate::security::runtime_key::{DecisionKey, KeyDomain};
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 use crate::skills::lifecycle::generation::ensure_dir_synced;
 use crate::skills::lifecycle::store::check_private;
 use crate::skills::lifecycle::{LifecycleError, OwnerScope, RevisionId, SkillId, SkillLifecycleStore};
@@ -12,7 +13,6 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 pub(super) const RECORD_CAP: u64 = 16 * 1024;
 pub(super) const INDEX_CAP: u64 = 32 * 1024;
@@ -367,7 +367,7 @@ impl SkillLifecycleStore {
         let barrier = read_bounded_bytes(&self.adoption_retention_barrier_path(record)?, RECORD_CAP)?;
         self.check_adoption_retention_barrier(record, &barrier)?;
         let reference = record.reference()?;
-        let _skill = self.lock_skill(&record.skill_id, Duration::from_secs(5))?;
+        let _skill = self.lock_skill(&record.skill_id, LOCK_WAIT_UNBOUNDED)?;
         let root = self.adoption_directory();
         ensure_dir_synced(self.root(), &root)?;
         for name in ["records", "indexes"] {

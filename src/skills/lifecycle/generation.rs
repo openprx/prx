@@ -27,6 +27,10 @@ pub(super) const STORE_LOCK: &str = ".store.lock";
 pub(super) const ATOMIC_PREFIX: &str = "atomic-";
 pub(super) const ATOMIC_SUFFIX: &str = ".tmp";
 const LOCK_POLL: Duration = Duration::from_millis(5);
+/// Wait value of a lock taken for a tool call, the gateway or a running
+/// session: no deadline. The wait logs one warning after five seconds and then
+/// at most one every thirty seconds.
+pub(super) const LOCK_WAIT_UNBOUNDED: Duration = Duration::MAX;
 
 /// The authoritative active revision of one skill.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +86,7 @@ impl Drop for StoreLock {
     }
 }
 
-fn lock_file(path: &Path, shared: bool, timeout: Duration) -> Result<fs::File, LifecycleError> {
+fn lock_file(path: &Path, shared: bool, timeout: Duration, name: &'static str) -> Result<fs::File, LifecycleError> {
     let mut options = fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -92,7 +96,9 @@ fn lock_file(path: &Path, shared: bool, timeout: Duration) -> Result<fs::File, L
     }
     let file = options.open(path).map_err(|e| LifecycleError::io(path, e))?;
     check_private(path)?;
-    let deadline = Instant::now() + timeout;
+    // `None` is no deadline: the sum overflows only for `LOCK_WAIT_UNBOUNDED`.
+    let deadline = Instant::now().checked_add(timeout);
+    let mut notice = deadline.is_none().then(|| crate::util::LockWaitNotice::new(name));
     loop {
         let attempt = if shared {
             FileExt::try_lock_shared(&file)
@@ -102,10 +108,13 @@ fn lock_file(path: &Path, shared: bool, timeout: Duration) -> Result<fs::File, L
         match attempt {
             Ok(()) => return Ok(file),
             Err(e) if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
-                if Instant::now() >= deadline {
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                     return Err(LifecycleError::LockTimeout {
                         path: path.to_path_buf(),
                     });
+                }
+                if let Some(notice) = notice.as_mut() {
+                    notice.tick();
                 }
                 std::thread::sleep(LOCK_POLL);
             }
@@ -173,7 +182,8 @@ impl SkillLifecycleStore {
         Ok(())
     }
 
-    /// Takes the exclusive publication lock of `skill`, waiting up to `timeout`.
+    /// Takes the exclusive publication lock of `skill`, waiting up to `timeout`
+    /// ([`LOCK_WAIT_UNBOUNDED`] waits until it is free).
     ///
     /// This call blocks the calling thread (polling every few milliseconds).
     /// Async callers must run it, and everything that calls it
@@ -182,7 +192,7 @@ impl SkillLifecycleStore {
         let locks = self.root().join(LOCKS_DIR);
         ensure_dir_synced(self.root(), &locks)?;
         let path = locks.join(format!("{}.lock", skill.as_str()));
-        let file = lock_file(&path, false, timeout)?;
+        let file = lock_file(&path, false, timeout, "skills_lifecycle_skill")?;
         Ok(SkillLock {
             file,
             skill: skill.clone(),
@@ -196,7 +206,7 @@ impl SkillLifecycleStore {
     pub(super) fn lock_store(&self, shared: bool, timeout: Duration) -> Result<StoreLock, LifecycleError> {
         let locks = self.root().join(LOCKS_DIR);
         ensure_dir_synced(self.root(), &locks)?;
-        let file = lock_file(&locks.join(STORE_LOCK), shared, timeout)?;
+        let file = lock_file(&locks.join(STORE_LOCK), shared, timeout, "skills_lifecycle_store")?;
         Ok(StoreLock { file })
     }
 

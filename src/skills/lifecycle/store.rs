@@ -17,6 +17,7 @@ use super::manifest::{ManifestInfo, validate_manifest, validate_manifest_strict}
 use super::types::{
     LifecycleError, NewRevision, OwnerScope, RevisionId, SCHEMA_VERSION, SkillId, SkillRevision, SourceKind,
 };
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -365,7 +366,7 @@ impl SkillLifecycleStore {
         let staged = self.root.join(STAGING_DIR).join(uuid::Uuid::new_v4().to_string());
         // Shared store lock: exclusive startup recovery must not sweep a
         // staging directory while it is being renamed into place.
-        let _store_lock = self.lock_store(true, super::publish::PUBLICATION_LOCK_TIMEOUT)?;
+        let _store_lock = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
         let result = self.stage_and_publish(new, bundle, &info, &revision_id, &staged, &final_dir);
         if staged.exists()
             && let Err(e) = fs::remove_dir_all(&staged)

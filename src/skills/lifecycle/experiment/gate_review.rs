@@ -3,11 +3,11 @@
 use super::{ExperimentError, ExperimentId, ExperimentJournal, ExperimentStageKind};
 use crate::skills::lifecycle::SkillLifecycleStore;
 use crate::skills::lifecycle::gate::{GateExperimentBinding, GateReviewSubject};
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 use crate::skills::lifecycle::generation::ensure_dir_synced;
 use crate::skills::lifecycle::store::{check_private, read_record, record_bytes};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
 
 /// Snapshot from the existing actual stage physical ledger, not a second balance.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,8 +91,8 @@ impl SkillLifecycleStore {
                 "gate witness differs from its actual stage or settled physical owner",
             ));
         }
-        let _store = self.lock_store(true, Duration::from_secs(10))?;
-        let _skill = self.lock_skill(&journal.plan.spec().pins.skill_id, Duration::from_secs(10))?;
+        let _store = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
+        let _skill = self.lock_skill(&journal.plan.spec().pins.skill_id, LOCK_WAIT_UNBOUNDED)?;
         let root = self.root().join("experiment-evidence");
         ensure_dir_synced(self.root(), &root)?;
         let directory = root.join(journal.plan.spec().id.as_str());

@@ -48,13 +48,13 @@ use super::rejection::{NewRejection, ProposalOperation, RejectionRecord};
 use super::store::{SkillLifecycleStore, check_private, read_record, record_bytes};
 use super::suite::{EvalSplit, EvalSuite, MAX_ALLOWED_REGRESSIONS};
 use super::types::{LifecycleError, OwnerScope, RevisionId, SCHEMA_VERSION, SkillId};
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use std::sync::Arc;
-use std::time::Duration;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
@@ -67,7 +67,6 @@ pub const GATE_IDENTITY: &str = "prx-skill-gate/1";
 const GATES_DIR: &str = "gates";
 const GATE_LOCK_ID: &str = "_skill-gates";
 const GATE_ID_PREFIX: &str = "gate-";
-const GATE_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const GATE_SEAL_DOMAIN: &[u8] = b"prx-skill-gate-receipt\0";
 const MIN_VALID_FOR_SECS: u64 = 60;
 const MAX_VALID_FOR_SECS: u64 = 7 * 24 * 3600;
@@ -1542,8 +1541,8 @@ impl SkillLifecycleStore {
         let dir = self.gates_dir();
         ensure_dir_synced(self.root(), &dir)?;
         let lock_id = reserved_lock(GATE_LOCK_ID)?;
-        let _store = self.lock_store(true, GATE_LOCK_TIMEOUT)?;
-        let _skill = self.lock_skill(&lock_id, GATE_LOCK_TIMEOUT)?;
+        let _store = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
+        let _skill = self.lock_skill(&lock_id, LOCK_WAIT_UNBOUNDED)?;
         if let Some(existing) = self.read_gate(&decision.record_id)? {
             if existing.decision.experiment != decision.experiment {
                 return Err(GateError::Unbound(

@@ -2,6 +2,7 @@
 //! never changes immutable adopted history, expiry or publication state.
 use super::context::LessonRef;
 use super::record::{INDEX_CAP, RECORD_CAP, read_bounded_bytes, refusal};
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 use crate::skills::lifecycle::{LifecycleError, SkillLifecycleStore};
 use std::time::Duration;
 
@@ -91,8 +92,8 @@ impl SkillLifecycleStore {
         if families.len() > crate::skills::lifecycle::suite::MAX_SUITE_CASES {
             return Err(refusal("adoption observation exceeds the origin family bound"));
         }
-        let _store = self.lock_store(true, Duration::from_secs(5))?;
-        let _skill = self.lock_skill(&expected.skill_id, Duration::from_secs(5))?;
+        let _store = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
+        let _skill = self.lock_skill(&expected.skill_id, LOCK_WAIT_UNBOUNDED)?;
         let mut records = Vec::new();
         for family in families {
             let (index, _) = self
@@ -145,12 +146,12 @@ impl SkillLifecycleStore {
         &self,
         reference: &LessonRef,
     ) -> Result<crate::skills::lifecycle::ExperimentAdoptionStatusObservation, LifecycleError> {
-        let _store = self.lock_store(true, Duration::from_secs(5))?;
+        let _store = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
         let path = self.adoption_record_path(&reference.adoption_id)?;
         let record = self.decode_adoption(&read_bounded_bytes(&path, RECORD_CAP)?, reference)?;
         let barrier = read_bounded_bytes(&self.adoption_retention_barrier_path(&record)?, RECORD_CAP)?;
         self.check_adoption_retention_barrier(&record, &barrier)?;
-        let _skill = self.lock_skill(&record.skill_id, Duration::from_secs(5))?;
+        let _skill = self.lock_skill(&record.skill_id, LOCK_WAIT_UNBOUNDED)?;
         let (index, _) = self
             .read_adoption_index_locked(&record.task_family, &record.skill_id)?
             .ok_or_else(|| refusal("adoption has no authenticated owner index"))?;
@@ -183,12 +184,12 @@ impl SkillLifecycleStore {
         retired: bool,
         invalidated: bool,
     ) -> Result<(), LifecycleError> {
-        let _store = self.lock_store(false, Duration::from_secs(5))?;
+        let _store = self.lock_store(false, LOCK_WAIT_UNBOUNDED)?;
         let record_path = self.adoption_record_path(&reference.adoption_id)?;
         let record = self.decode_adoption(&read_bounded_bytes(&record_path, RECORD_CAP)?, reference)?;
         let barrier = read_bounded_bytes(&self.adoption_retention_barrier_path(&record)?, RECORD_CAP)?;
         self.check_adoption_retention_barrier(&record, &barrier)?;
-        let _skill = self.lock_skill(&record.skill_id, Duration::from_secs(5))?;
+        let _skill = self.lock_skill(&record.skill_id, LOCK_WAIT_UNBOUNDED)?;
         let (mut index, _) = self
             .read_adoption_index_locked(&record.task_family, &record.skill_id)?
             .ok_or_else(|| refusal("adoption status has no exact owner index"))?;

@@ -25,6 +25,7 @@ use super::capture::ExperienceOutcome;
 use super::store::{SkillLifecycleStore, check_private, read_record, record_bytes};
 use super::suite::{EvalCase, EvalSplit, FixtureFile, FrozenSuite, SideEffects, Validator};
 use super::types::{LifecycleError, OwnerScope, RevisionId, SkillId};
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1382,7 +1383,7 @@ impl SkillLifecycleStore {
         baseline: Option<&RevisionId>,
         observed_generation: u64,
     ) -> Result<(), EvaluationError> {
-        let _store = self.lock_store(true, super::publish::PUBLICATION_LOCK_TIMEOUT)?;
+        let _store = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
         self.reserve_attempt_locked(
             suite,
             split,
@@ -1446,7 +1447,7 @@ impl SkillLifecycleStore {
     ) -> Result<(), EvaluationError> {
         let skill = &suite.suite().skill_id;
         let split_digest = suite.split_digest(split);
-        let _skill = self.lock_skill(skill, super::publish::PUBLICATION_LOCK_TIMEOUT)?;
+        let _skill = self.lock_skill(skill, LOCK_WAIT_UNBOUNDED)?;
         if let Some(limit) = suite.attempt_limit(split) {
             let mut used = 0_u32;
             for id in self.list_evaluation_ids()? {

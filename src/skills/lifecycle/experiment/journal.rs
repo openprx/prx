@@ -1,18 +1,18 @@
 //! Bounded append-only experiment records inside the lifecycle store.
 //! Store lock precedes skill lock, exactly as publication and staging do.
 use super::{ExperimentError, ExperimentEvent, ExperimentId, ExperimentSpec, ExperimentState, FrozenExperiment};
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 use crate::skills::lifecycle::generation::ensure_dir_synced;
 use crate::skills::lifecycle::store::{check_private, read_record, record_bytes};
 use crate::skills::lifecycle::{LifecycleError, SkillLifecycleStore, TransactionId};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs, path::PathBuf, time::Duration};
+use std::{fs, path::PathBuf};
 
 // Each of <=64 stages has at most reserve, dispatch, unknown, settle and cleanup.
 // Cancellation has a dedicated extra slot: settlement never competes with admission.
 const MAX_EVENTS: usize = super::MAX_EXPERIMENT_STAGES * 5 + 1;
-const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExperimentEntry {
@@ -57,8 +57,8 @@ impl SkillLifecycleStore {
     ) -> Result<ExperimentJournal, ExperimentError> {
         self.check_owner_scope(&plan.spec().owner_scope)?;
         plan.ensure_live(now)?;
-        let _store_lock = self.lock_store(true, LOCK_TIMEOUT)?;
-        let _skill_lock = self.lock_skill(&plan.spec().pins.skill_id, LOCK_TIMEOUT)?;
+        let _store_lock = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
+        let _skill_lock = self.lock_skill(&plan.spec().pins.skill_id, LOCK_WAIT_UNBOUNDED)?;
         let live = self.require_live_experiment_admission(plan)?;
         let parent = self.root().join("experiments");
         let directory = self.experiment_dir(&plan.spec().id);
@@ -193,9 +193,9 @@ impl SkillLifecycleStore {
         now: DateTime<Utc>,
     ) -> Result<ExperimentJournal, ExperimentError> {
         TransactionId::parse(event_id)?;
-        let _store_lock = self.lock_store(true, LOCK_TIMEOUT)?;
+        let _store_lock = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
         let initial = self.read_experiment(id, digest)?;
-        let _skill_lock = self.lock_skill(&initial.plan.spec().pins.skill_id, LOCK_TIMEOUT)?;
+        let _skill_lock = self.lock_skill(&initial.plan.spec().pins.skill_id, LOCK_WAIT_UNBOUNDED)?;
         let mut journal = self.read_experiment(id, digest)?;
         if let Some(old) = journal.entries.iter().find(|entry| entry.event_id == event_id) {
             if old.event == event {

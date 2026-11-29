@@ -5,6 +5,7 @@ use super::{
     Qualified, RevisionId, SkillId, SkillLifecycleStore, refuse,
 };
 use crate::skills::lifecycle::consolidate::EvidenceFacts;
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 
 impl SkillLifecycleStore {
     /// Reuse the exact proposer applicability, terminal-fact, root and
@@ -61,7 +62,7 @@ impl SkillLifecycleStore {
         if ids.is_empty() || ids.len() > MAX_PROPOSAL_PATTERNS {
             return Err(refuse(format!("a proposal needs 1..={MAX_PROPOSAL_PATTERNS} patterns")));
         }
-        let _owner_read = self.lock_store(true, std::time::Duration::from_secs(5))?;
+        let _owner_read = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
         let index = self.pattern_index()?;
         let mut ids = ids.to_vec();
         ids.sort();

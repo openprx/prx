@@ -38,6 +38,7 @@ use super::bundle::Bundle;
 use super::generation::{ActiveBinding, SkillLock};
 use super::store::{SkillLifecycleStore, sync_dir, sync_tree_dirs};
 use super::types::{LifecycleError, RevisionId, SkillId};
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -104,7 +105,7 @@ impl SkillLifecycleStore {
         if entry.state != super::TransactionState::Committed || entry.owner_scope != *self.owner_scope() {
             return Err(invalid());
         }
-        let _skill = self.lock_skill(&entry.skill_id, Duration::from_secs(5))?;
+        let _skill = self.lock_skill(&entry.skill_id, LOCK_WAIT_UNBOUNDED)?;
         let binding = self.active_binding(&entry.skill_id)?.ok_or_else(invalid)?;
         if binding.transaction_id != entry.transaction_id {
             if binding.generation <= entry.new_generation {

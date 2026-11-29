@@ -3,8 +3,8 @@
 use super::generation::ensure_dir_synced;
 use super::store::{check_private, read_record, record_bytes, sync_dir, write_private_file};
 use super::{LifecycleError, SkillLifecycleStore};
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 use sha2::{Digest, Sha256};
-use std::time::Duration;
 
 /// Domain of the identity evidence file names.
 const IDENTITY_EVIDENCE_DOMAIN: &str = "prx-identity-evidence-v2";
@@ -39,7 +39,7 @@ impl SkillLifecycleStore {
         verifier: &str,
         value: &serde_json::Value,
     ) -> Result<(), LifecycleError> {
-        let _owner = self.lock_store(false, Duration::from_secs(10))?;
+        let _owner = self.lock_store(false, LOCK_WAIT_UNBOUNDED)?;
         let path = self.identity_evidence_path(principal, verifier)?;
         let root = self.root().join("application-evidence");
         ensure_dir_synced(self.root(), &root)?;
@@ -82,7 +82,7 @@ impl SkillLifecycleStore {
         principal: &str,
         verifier: &str,
     ) -> Result<Option<serde_json::Value>, LifecycleError> {
-        let _owner = self.lock_store(true, Duration::from_secs(10))?;
+        let _owner = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
         let path = self.identity_evidence_path(principal, verifier)?;
         match std::fs::symlink_metadata(&path) {
             Ok(_) => {}

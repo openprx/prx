@@ -13,13 +13,13 @@ use super::generation::ensure_dir_synced;
 use super::knowledge::{MAX_ITEM_BYTES, MAX_LIST_ITEMS, MAX_NAME_BYTES, MAX_PATTERN_EVIDENCE, PatternId};
 use super::store::{SkillLifecycleStore, check_private, read_record, record_bytes};
 use super::types::{LifecycleError, OwnerScope, SCHEMA_VERSION, SkillId};
+use crate::skills::lifecycle::generation::LOCK_WAIT_UNBOUNDED;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
 pub(super) const REJECTIONS_DIR: &str = "rejections";
@@ -29,7 +29,6 @@ const REJECTION_LOCK_ID: &str = "_knowledge-rejections";
 const MAX_REJECTION_FILES: usize = 1024;
 const MAX_MATERIAL_TEXTS: usize = 16;
 const MAX_MATERIAL_BYTES: usize = 1024 * 1024;
-const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 const NO_REQUIREMENTS: EvidenceUse<'static> = EvidenceUse {
     skill: None,
@@ -260,8 +259,8 @@ impl SkillLifecycleStore {
         let dir = self.rejections_dir();
         ensure_dir_synced(self.root(), &dir)?;
         let lock_id = reserved_lock(REJECTION_LOCK_ID)?;
-        let _store_lock = self.lock_store(true, LOCK_TIMEOUT)?;
-        let _lock = self.lock_skill(&lock_id, LOCK_TIMEOUT)?;
+        let _store_lock = self.lock_store(true, LOCK_WAIT_UNBOUNDED)?;
+        let _lock = self.lock_skill(&lock_id, LOCK_WAIT_UNBOUNDED)?;
         let id = record_id_of(&new.proposal_id, self.owner_scope());
         let path = dir.join(format!("{id}.json"));
         let record = RejectionRecord {
