@@ -525,7 +525,9 @@ stays). The transcript-index entries of the deleted rows are removed in
 short follow-up transactions before the operation answers. Deleted rows never
 enter a later model context of the agent, recall, a handoff lookup or the
 session tools. `GET /api/sessions/{session_id}/messages` returns a deleted
-row as exactly `{"message_id","agent","deleted":true,"timestamp"}`.
+row as exactly
+`{"message_id","agent","deleted":true,"timestamp","client_message_id","run_id"}`
+(the two ids are described under History labels; they are ids, not content).
 `GET /api/jobs/{job_id}` of a deleted run reports `result` `{"deleted":true}`.
 The deleted bytes leave PRX's store files (`brain.db` and its WAL) before the delete answers, or, if another reader keeps the WAL busy for 4 s or a run is still in flight, at the first of: that run's end, the next history read, message or delete on the session, the next PRX start or a clean stop.
 Each deleted run (or `context` message) gets one content-free `turn.deleted`
@@ -682,22 +684,29 @@ Fields (every field is always present; a nullable field is `null`, never
 omitted):
 
 - `client_message_id`: the `client_message_id` of the message that started the
-  run. The route answers for the runs of rf messages (`message_idempotency_v1`),
-  so it is a string.
+  run; always a string. The route reads back only runs started through the rf
+  message route (`POST /api/sessions/{session_id}/message` with
+  `client_message_id`); any other run of the session (a run woken by a
+  message, a Console turn) has no such record and answers `404 run_unknown`.
 - `agent`: `"main"` for Main, else the agent name.
 - `attempt`: the attempt number of the run under its key (1 for the first
   admission; see the restart rule).
-- `status`: `running`, `awaiting_approval` (no terminal yet and an rf tool
-  approval of this run has no decision), `succeeded`, `failed` or `cancelled`.
+- `status`: `running`, `awaiting_approval`, `succeeded`, `failed` or
+  `cancelled`. `awaiting_approval` reflects the run's own rf tool approvals
+  only: no terminal yet and one of them has no decision. While an approval of
+  a child run waits, the run reads `running`.
   A run whose process died reads `running` until PRX's next start gives it its
   `interrupted` terminal, then `failed`.
-- `code`: `"interrupted"` when the run was ended by interruption (the same
-  closed value the replay and cancel answers carry); `null` for every other
-  outcome, including other failures, which carry no code.
+- `code`: `"interrupted"` or `null`, nothing else. It is `"interrupted"` when
+  the run was ended by interruption (the same closed value the replay and
+  cancel answers carry); every other failure has `code` `null`.
 - `reply`: the final reply text of this run (never another run's, never the
   latest message of the session) when the run stored one; `null` while the run
   is running or awaiting approval, for a run that ended without a reply (a
-  failure, a cancel, a silent completion) and for a deleted run.
+  failure, a cancel) and for a deleted run. A `succeeded` run can have `reply`
+  `null`: a silent completion stores no reply, and right after a crash between
+  the run's terminal record and its history row the reply appears once PRX's
+  next start has recovered that row.
 - `attachments`, `input_attachments`: arrays of objects; `[]` until the
   attachment feature fills them.
 - `deleted`: `true` when the run's message or its reply was deleted (message
@@ -737,8 +746,13 @@ determined is refused with `child_partition_unresolved`.
 
 **History labels.** `GET /api/sessions/{session_id}/messages` on a
 caller-keyed session returns
-`[{"role","content","timestamp","message_id","agent"}]`, where `agent` is
-`"main"` or the agent's name on every row. `?agent=<name|main>` keeps only
+`[{"role","content","timestamp","message_id","agent","client_message_id","run_id"}]`,
+where `agent` is `"main"` or the agent's name on every row. Both ids are on
+every row, `null` when the row has none: `client_message_id` is the rf id on
+the input row of an rf message (each attempt's input row carries it), and
+`run_id` is the run the row belongs to (the input and reply of a turn, the
+same id `GET /api/sessions/{session_id}/runs/{run_id}` reads back). A deleted
+row carries both ids as well and nothing else beyond its tombstone shape. `?agent=<name|main>` keeps only
 that agent's rows (with `limit`/`offset` applied after the filter); a configured
 agent with no row yet gives `[]`, and any other value is `404 agent_unknown`.
 A Console session keeps its previous body (no `agent` field, no filter).

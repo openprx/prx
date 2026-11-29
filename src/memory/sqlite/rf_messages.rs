@@ -8,7 +8,7 @@
 
 use crate::memory::MessageEvent;
 use crate::memory::rf_messages::{
-    RfAdmission, RfAdmissionRefused, RfAttempt, RfAttemptLookup, RfRun, RfRunReadback, run_terminal,
+    RfAdmission, RfAdmissionRefused, RfAttempt, RfAttemptLookup, RfHistoryIds, RfRun, RfRunReadback, run_terminal,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -387,6 +387,44 @@ pub(super) fn readback(
         deleted,
         reply: reply.filter(|_| !deleted),
     }))
+}
+
+/// The ids of a page of history rows (`event_ids`, a JSON array of message
+/// event ids) in one query: each event by its unique `event_id`, its attempt
+/// by `idx_rf_message_attempts_message_event` (the unary `+` keeps the
+/// owner index, which spans every event of the owner, out of the plan).
+/// Only this owner's events of this workspace answer; an event with neither
+/// id is left out.
+pub(super) fn history_ids(
+    conn: &Connection,
+    workspace_id: &str,
+    owner_id: &str,
+    event_ids: &str,
+) -> anyhow::Result<std::collections::HashMap<String, RfHistoryIds>> {
+    let mut statement = conn.prepare(
+        "SELECT e.event_id, a.client_message_id, e.run_id
+         FROM message_events e
+         LEFT JOIN rf_message_attempts a ON a.workspace_id = e.workspace_id AND a.owner_id = e.owner_id
+             AND a.message_event_id = e.event_id
+         WHERE e.event_id IN (SELECT value FROM json_each(?3))
+           AND +e.workspace_id = ?1 AND +e.owner_id = ?2
+           AND (a.client_message_id IS NOT NULL OR e.run_id IS NOT NULL)",
+    )?;
+    let rows = statement.query_map(params![workspace_id, owner_id, event_ids], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            RfHistoryIds {
+                client_message_id: row.get(1)?,
+                run_id: row.get(2)?,
+            },
+        ))
+    })?;
+    let mut ids = std::collections::HashMap::new();
+    for row in rows {
+        let (event_id, found) = row?;
+        ids.insert(event_id, found);
+    }
+    Ok(ids)
 }
 
 /// [`interrupt`] in its own IMMEDIATE transaction.

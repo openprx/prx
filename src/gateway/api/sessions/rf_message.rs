@@ -977,8 +977,36 @@ pub(super) async fn rf_history(
             return storage_unavailable("the session history could not be read");
         }
     };
+    // The two ids of the page's rows, in one query (ids only: a tombstone
+    // keeps both, so they reveal no deleted content).
+    let event_ids = turns
+        .iter()
+        .filter_map(|row| row.turn.message_event_id.clone())
+        .collect::<Vec<_>>();
+    let mut history_ids = match state
+        .mem
+        .rf_history_ids(&envelope.workspace_id, &principal.owner_id, &event_ids)
+        .await
+    {
+        Ok(ids) => ids,
+        Err(error) => {
+            tracing::warn!(
+                error_kind = super::console_error_kind(&error),
+                "Caller-keyed session history ids could not be read"
+            );
+            return storage_unavailable("the session history could not be read");
+        }
+    };
     let mut rows = Vec::with_capacity(turns.len());
     for crate::memory::RfHistoryTurn { turn, deleted } in turns {
+        let crate::memory::rf_messages::RfHistoryIds {
+            client_message_id,
+            run_id,
+        } = turn
+            .message_event_id
+            .as_deref()
+            .and_then(|event_id| history_ids.remove(event_id))
+            .unwrap_or_default();
         // A row whose agent cannot be named is never served unlabelled.
         let Some(label) = keys.get(&turn.id).and_then(|key| agent_label(key)) else {
             tracing::warn!("Caller-keyed session history row carries no readable agent key");
@@ -990,31 +1018,48 @@ pub(super) async fn rf_history(
                 agent: label,
                 deleted: true,
                 timestamp: turn.timestamp,
+                client_message_id,
+                run_id,
             }
         } else {
-            HistoryRow::Live(super::SessionMessage {
-                role: turn.role,
-                content: turn.content,
-                timestamp: turn.timestamp,
-                message_id: turn.message_id,
-                agent: Some(label),
-            })
+            HistoryRow::Live {
+                message: super::SessionMessage {
+                    role: turn.role,
+                    content: turn.content,
+                    timestamp: turn.timestamp,
+                    message_id: turn.message_id,
+                    agent: Some(label),
+                },
+                client_message_id,
+                run_id,
+            }
         });
     }
     Json(rows).into_response()
 }
 
 /// One row of a caller-keyed history: a message, or the tombstone of a
-/// deleted one, exactly `{"message_id","agent","deleted":true,"timestamp"}`.
+/// deleted one, exactly
+/// `{"message_id","agent","deleted":true,"timestamp","client_message_id","run_id"}`.
+/// Both ids are always emitted, `null` when the row has none:
+/// `client_message_id` on the input row of an rf message, `run_id` on a row
+/// stamped with a run.
 #[derive(Serialize)]
 #[serde(untagged)]
 enum HistoryRow {
-    Live(super::SessionMessage),
+    Live {
+        #[serde(flatten)]
+        message: super::SessionMessage,
+        client_message_id: Option<String>,
+        run_id: Option<String>,
+    },
     Deleted {
         message_id: Option<String>,
         agent: String,
         deleted: bool,
         timestamp: String,
+        client_message_id: Option<String>,
+        run_id: Option<String>,
     },
 }
 

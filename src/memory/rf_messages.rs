@@ -118,6 +118,16 @@ pub struct RfRunReadback {
     pub reply: Option<String>,
 }
 
+/// The two ids a caller-keyed history row carries besides its own:
+/// `client_message_id` on the input row of an rf message attempt, `run_id`
+/// on a row stamped with a run. Ids only, never content: a tombstone keeps
+/// both.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RfHistoryIds {
+    pub client_message_id: Option<String>,
+    pub run_id: Option<String>,
+}
+
 /// Delete one rf message (AC-1b2b, `message_delete_v1`): every attempt of
 /// `client_message_id` in the session, for one agent or for every agent.
 #[derive(Debug, Clone)]

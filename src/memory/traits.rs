@@ -992,6 +992,19 @@ pub trait Memory: Send + Sync {
         Err(crate::memory::fabric::fail_fast(self.name(), "rf_run_readback"))
     }
 
+    /// The [`super::rf_messages::RfHistoryIds`] of a page of an owner's
+    /// history rows, by message event id, in one query. Events of another
+    /// owner and rows without either id are absent.
+    async fn rf_history_ids(
+        &self,
+        workspace_id: &str,
+        owner_id: &str,
+        event_ids: &[String],
+    ) -> anyhow::Result<std::collections::HashMap<String, super::rf_messages::RfHistoryIds>> {
+        let _ = (workspace_id, owner_id, event_ids);
+        Err(crate::memory::fabric::fail_fast(self.name(), "rf_history_ids"))
+    }
+
     /// Give an rf run its terminal `interrupted` in one transaction, only
     /// while it has no terminal row; `false` when it has one.
     /// Startup uses `restartable` to preserve the key's restart rule; a

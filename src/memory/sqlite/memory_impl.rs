@@ -1025,6 +1025,29 @@ impl Memory for SqliteMemory {
         .await?
     }
 
+    async fn rf_history_ids(
+        &self,
+        workspace_id: &str,
+        owner_id: &str,
+        event_ids: &[String],
+    ) -> anyhow::Result<std::collections::HashMap<String, crate::memory::rf_messages::RfHistoryIds>> {
+        if event_ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let pool = self.pool.clone();
+        let workspace_id = workspace_id.to_owned();
+        let owner_id = owner_id.to_owned();
+        let event_ids = serde_json::to_string(event_ids)?;
+        crate::runtime::blocking::spawn_blocking(
+            move || -> anyhow::Result<std::collections::HashMap<String, crate::memory::rf_messages::RfHistoryIds>> {
+                let reader = pool.read()?;
+                let conn = reader.connection()?;
+                super::rf_messages::history_ids(conn, &workspace_id, &owner_id, &event_ids)
+            },
+        )
+        .await?
+    }
+
     async fn interrupt_rf_run(
         &self,
         workspace_id: &str,
