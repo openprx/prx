@@ -470,12 +470,17 @@ async fn repeated_fabricated_tool_marker_is_stripped_and_still_delivered() {
         .await;
         let (outcome, _trace) = result.expect("a marker beside real text must not fail the turn");
 
-        assert!(matches!(outcome, ToolLoopOutcome::Text(ref text) if text == "Everything is green."));
+        // 08be06566: with the retry spent and no tool run, the whole reply is
+        // replaced by the fixed notice (the turn is still delivered, not bailed).
+        assert!(
+            matches!(outcome, ToolLoopOutcome::Text(ref text) if text == crate::agent::response_guard::UNEXECUTED_TOOL_CLAIM_NOTICE),
+            "the second fabrication is replaced by the notice: {outcome:?}"
+        );
         assert_eq!(history.len(), 3);
         assert_eq!(
             history.last().map(|message| message.content.as_str()),
-            Some("Everything is green."),
-            "the second fabrication must be stripped, not bailed on: {history:?}"
+            Some(crate::agent::response_guard::UNEXECUTED_TOOL_CLAIM_NOTICE),
+            "the history stores the notice, not the fabricated reply: {history:?}"
         );
     })))
     .await;
@@ -950,8 +955,12 @@ async fn an_inline_fabricated_marker_without_tool_execution_retries_once_then_is
                      corrective retry (both scripted responses consumed = two provider calls)"
         );
         assert!(
-            matches!(outcome, ToolLoopOutcome::Text(ref text) if text == "Fixture checked. Nothing else to report."),
-            "the retry is spent, so only the marker is cut out of the sentence: {outcome:?}"
+            matches!(outcome, ToolLoopOutcome::Text(ref text) if text == crate::agent::response_guard::UNEXECUTED_TOOL_CLAIM_NOTICE),
+            "the retry is spent and no tool ran, so the reply is replaced by the notice (08be06566): {outcome:?}"
+        );
+        assert!(
+            history.iter().all(|message| !message.content.contains("Nothing else to report")),
+            "the fabricated reply never reaches history: {history:?}"
         );
         assert!(
             history.iter().all(|message| !message.content.contains("[Used tools:")),
@@ -1028,12 +1037,13 @@ async fn an_inline_marker_is_stripped_before_it_can_be_streamed() {
             !streamed.contains("[Used tools:"),
             "the streamed draft must never paint a fabricated marker: {streamed:?}"
         );
-        assert!(
-            streamed.contains("Fixture checked."),
-            "the model's own words must still stream: {streamed:?}"
+        assert_eq!(
+            streamed, crate::agent::response_guard::UNEXECUTED_TOOL_CLAIM_NOTICE,
+            "the stream carries exactly the notice that replaced the fabricated reply (08be06566)"
         );
         assert!(
-            matches!(outcome, ToolLoopOutcome::Text(ref text) if text == "Fixture checked. Nothing else to report.")
+            matches!(outcome, ToolLoopOutcome::Text(ref text) if text == crate::agent::response_guard::UNEXECUTED_TOOL_CLAIM_NOTICE),
+            "the returned text is the notice the stream painted: {outcome:?}"
         );
     })))
     .await;
@@ -1356,20 +1366,17 @@ async fn a_marker_after_a_mixed_fence_block_retries_once_then_is_stripped() {
                      cost exactly one corrective retry (both scripted responses consumed)"
         );
         assert!(
-            matches!(
-                outcome,
-                ToolLoopOutcome::Text(ref text)
-                    if text == "~~~text\n```example\n~~~\nFixture checked. Nothing else to report."
-            ),
-            "the fenced example must survive byte-for-byte and only the prose marker is cut: {outcome:?}"
+            matches!(outcome, ToolLoopOutcome::Text(ref text) if text == crate::agent::response_guard::UNEXECUTED_TOOL_CLAIM_NOTICE),
+            "the retry is spent and no tool ran, so the whole reply is replaced by the notice (08be06566): {outcome:?}"
         );
         assert!(
             history.iter().all(|message| !message.content.contains("[Used tools:")),
             "no fabricated marker may reach history: {history:?}"
         );
-        assert!(
-            history.iter().any(|message| message.content.contains("```example")),
-            "the model's own fenced example must still be stored: {history:?}"
+        assert_eq!(
+            history.last().map(|message| message.content.as_str()),
+            Some(crate::agent::response_guard::UNEXECUTED_TOOL_CLAIM_NOTICE),
+            "the history stores the notice, not the reply built on the claim: {history:?}"
         );
     })))
     .await;
