@@ -8,9 +8,11 @@ use crate::channels::rich::{RichReply, SurfaceBlock, SurfaceOp, SurfaceReply};
 
 /// Fetch structured attachments for `message_id` and append multimodal parts.
 ///
-/// Ids come from the inbound attachment list, never from free text. Image
-/// bytes become an `[IMAGE:data:…]` part. Text-like bytes become a named text
-/// part. Anything else is a typed stub with size and sha256.
+/// Ids come from the inbound attachment list, never from free text. Fetched
+/// bytes are used only when they match the declared `size` and, when one is
+/// declared, the `sha256`. Image bytes become an `[IMAGE:data:…]` part.
+/// Text-like bytes become a named text part. Anything else is a typed stub
+/// with size and sha256.
 pub(super) async fn enrich_inbound(
     channel: &super::RamfluxChannel,
     content: &str,
@@ -39,7 +41,16 @@ pub(super) async fn enrich_inbound(
             None => fetch.await,
         };
         match fetched {
-            Ok(bytes) => parts.push(render_attachment(&attachment, &bytes)),
+            Ok(bytes) => match verify_fetched(&attachment, &bytes) {
+                Ok(()) => parts.push(render_attachment(&attachment, &bytes)),
+                Err(code) => {
+                    tracing::warn!(code, "ramflux attachment was not used");
+                    let name = crate::multimodal::make_media_markers_inert(
+                        attachment.name.as_deref().unwrap_or(attachment.object_id.as_str()),
+                    );
+                    parts.push(format!("[attachment {name} was not used: {code}]"));
+                }
+            },
             Err(error) => {
                 tracing::debug!(
                     error = %error,
@@ -88,6 +99,20 @@ fn render_attachment(attachment: &crate::channels::rich::AttachmentRef, bytes: &
     let digest = sha256_hex(bytes);
     let mime = crate::multimodal::make_media_markers_inert(mime);
     format!("[attachment {name} type={mime} size={} sha256={digest}]", bytes.len())
+}
+
+/// Check fetched bytes against what the inbound message declared: the length
+/// against `size`, the digest against `sha256` when one is given (an empty
+/// value declares none). Returns the failure code of a mismatch.
+fn verify_fetched(attachment: &crate::channels::rich::AttachmentRef, bytes: &[u8]) -> Result<(), &'static str> {
+    if u64::try_from(bytes.len()).ok() != Some(attachment.size) {
+        return Err("attachment_size_mismatch");
+    }
+    let declared = attachment.sha256.trim();
+    if !declared.is_empty() && !declared.eq_ignore_ascii_case(&sha256_hex(bytes)) {
+        return Err("attachment_digest_mismatch");
+    }
+    Ok(())
 }
 
 fn is_plain_media_type(mime: &str) -> bool {
