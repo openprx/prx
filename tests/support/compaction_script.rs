@@ -488,3 +488,58 @@ pub fn saved_session_turns(workspace: &std::path::Path) -> Vec<(String, String)>
         })
         .unwrap_or_default()
 }
+
+/// The compact rendering of the stored `note`, as the provider must see it:
+/// the first line, then the skills line and the summary block (or the
+/// no-summary line) the note carries.
+pub fn expected_compact_handoff(note: &serde_json::Value) -> String {
+    let id = note["handoff_event_id"].as_str().expect("test: handoff id");
+    let events = note["lookup"]["arguments"]["event_ids"].as_array().map_or(0, Vec::len);
+    let folded = note["folded_tool_roundtrips"]["count"].as_u64().unwrap_or(0);
+    let mut text = format!(
+        "{HANDOFF_START}{HANDOFF_ID_FIELD}{id} — {events} earlier user and assistant messages were moved out of this window. \
+         They are recoverable with {LOOKUP_TOOL}(handoff_event_id=\"{id}\"). \
+         The tool calls and tool results of the replaced turns are not recoverable."
+    );
+    if folded > 0 {
+        text = format!("{text} {folded} tool round-trips were folded.");
+    }
+    let skills: Vec<&str> = note["skills_in_use"]
+        .as_array()
+        .map(|skills| skills.iter().filter_map(serde_json::Value::as_str).collect())
+        .unwrap_or_default();
+    if !skills.is_empty() {
+        text = format!(
+            "{text}\nSkills loaded before the handoff: {}. Call skill_read for each one before continuing its procedure.",
+            skills.join(", ")
+        );
+    }
+    let summary = note["summary"].as_str();
+    match (note["summary_status"].as_str(), summary) {
+        (Some("written"), Some(summary)) => {
+            text = format!(
+                "{text}\n\nSummary of the moved turns, written by the model at the handoff \
+                 (use it to continue; look up the exact messages before quoting them):\n{summary}"
+            );
+        }
+        (Some("carried"), Some(summary)) => {
+            text = format!(
+                "{text}\n\nSummary carried from an earlier handoff; the messages after it were not summarized \
+                 (use it to continue; look up the messages after it before relying on them):\n{summary}"
+            );
+        }
+        (Some("written" | "carried"), None) | (None, _) => {}
+        (Some(_), _) => text.push_str("\nNo summary was written for these turns."),
+    }
+    text
+}
+
+/// A stored message as a provider view replays it: a stored handoff note in
+/// its compact rendering, every other text unchanged.
+pub fn as_provider_sees(stored: &str) -> String {
+    stored
+        .strip_prefix(HANDOFF_START)
+        .and_then(|rest| rest.trim().strip_suffix(HANDOFF_END))
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json.trim()).ok())
+        .map_or_else(|| stored.to_owned(), |note| expected_compact_handoff(&note))
+}

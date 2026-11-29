@@ -606,7 +606,7 @@ fn a_mid_turn_preflight_trim_leaves_the_session_and_the_next_request_in_agreemen
     for ((sent_role, sent_text), (saved_role, saved_text)) in sent.iter().zip(expected) {
         assert!(
             sent_role == saved_role
-                && without_tool_evidence(sent_text).ends_with(as_provider_sees(saved_text).as_str()),
+                && without_tool_evidence(sent_text).ends_with(compaction_script::as_provider_sees(saved_text).as_str()),
             "the ordinary request matches the saved session turn for turn\nsent: {sent:?}\nsaved: {expected:?}"
         );
     }
@@ -1728,32 +1728,6 @@ fn a_committed_json_answer_in_the_cold_window_is_referenced_by_the_handoff() {
 /// The system-prompt paragraph a chat session states about handoffs (M1).
 const HANDOFF_RULE: &str = "A message that starts with [context_handoff] means earlier turns of this session were moved out of this window; their user and assistant messages still exist and can be read back, but the tool calls and tool results of those turns cannot be recovered. Never treat the oldest visible message as the start of the session. Before answering a question about anything that may have happened earlier than the visible window, call transcript_history_lookup with that handoff's handoff_event_id and read the result; if the result contains another [context_handoff], look that one up too.";
 
-/// The compact rendering of the stored `note`, as the provider must see it.
-fn expected_compact_handoff(note: &serde_json::Value) -> String {
-    let id = note["handoff_event_id"].as_str().expect("test: handoff id");
-    let events = note["lookup"]["arguments"]["event_ids"].as_array().map_or(0, Vec::len);
-    let folded = note["folded_tool_roundtrips"]["count"].as_u64().unwrap_or(0);
-    let mut text = format!(
-        "[context_handoff] handoff_event_id={id} — {events} earlier user and assistant messages were moved out of this window. \
-         They are recoverable with transcript_history_lookup(handoff_event_id=\"{id}\"). \
-         The tool calls and tool results of the replaced turns are not recoverable."
-    );
-    if folded > 0 {
-        text = format!("{text} {folded} tool round-trips were folded.");
-    }
-    text
-}
-
-/// A stored message as a provider view replays it: a stored handoff note in
-/// its compact rendering, every other text unchanged.
-fn as_provider_sees(stored: &str) -> String {
-    stored
-        .strip_prefix(compaction_script::HANDOFF_START)
-        .and_then(|rest| rest.trim().strip_suffix(compaction_script::HANDOFF_END))
-        .and_then(|json| serde_json::from_str::<serde_json::Value>(json.trim()).ok())
-        .map_or_else(|| stored.to_owned(), |note| expected_compact_handoff(&note))
-}
-
 /// After an automatic switch, the next request carries the handoff only in
 /// its compact form (never the stored note), the handoff rule once in the
 /// system prompt, and the lookup tool; the store keeps the stored note.
@@ -1781,7 +1755,7 @@ fn request_after_a_switch_carries_the_compact_handoff_and_the_rule() {
     let [handoff] = stored.as_slice() else {
         panic!("exactly one automatic switch; stdout: {}", output.stdout);
     };
-    let expected = expected_compact_handoff(&handoff.note);
+    let expected = compaction_script::expected_compact_handoff(&handoff.note);
     let ordinary = server
         .requests()
         .into_iter()
