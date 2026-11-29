@@ -318,14 +318,10 @@ pub async fn start_channels_with_config(
             .parent()
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(|| config.workspace_dir.clone());
-        match RamfluxChannel::with_secrets(rf.clone(), &config.workspace_dir, &secrets_dir) {
-            Ok(channel) => {
-                channel.attach_stores(Arc::clone(&mem), Arc::clone(&conversation_histories));
-                channels.push(Arc::new(channel));
-            }
-            Err(error) => {
-                tracing::warn!(error = %error, "ramflux channel was not started");
-            }
+        // One instance and one socket per configured account.
+        for channel in RamfluxChannel::for_accounts(rf, &config.workspace_dir, &secrets_dir) {
+            channel.attach_stores(Arc::clone(&mem), Arc::clone(&conversation_histories));
+            channels.push(Arc::new(channel));
         }
     }
 

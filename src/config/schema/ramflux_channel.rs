@@ -120,8 +120,10 @@ pub struct RamfluxAccountConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RamfluxConfig {
-    /// Unix socket path. `None` uses `<workspace>/ramflux/run/ramflux.sock`.
-    /// The channel creates `ramflux` and `run` at mode `0700`.
+    /// Socket of an instance built without an account (library and test
+    /// use). The daemon starts one instance per entry of `accounts`, each on
+    /// `<workspace>/ramflux/run/<sha256-hex(account id)>.sock`, and does not
+    /// use this key. The channel creates `ramflux` and `run` at mode `0700`.
     #[serde(default)]
     pub socket_path: Option<PathBuf>,
     #[serde(default)]
@@ -147,6 +149,8 @@ pub struct RamfluxConfig {
     pub attachment_fetch: RamfluxAttachmentFetch,
     #[serde(default = "default_encrypt_at_rest")]
     pub encrypt_at_rest: bool,
+    /// One channel instance and one socket per entry. No entry: the daemon
+    /// opens no socket.
     #[serde(default)]
     pub accounts: BTreeMap<String, RamfluxAccountConfig>,
 }
@@ -219,7 +223,8 @@ impl RamfluxConfig {
         Ok(())
     }
 
-    /// Resolve the socket path. The default is `<workspace>/ramflux/run/ramflux.sock`.
+    /// Socket of an instance without an account. The default is
+    /// `<workspace>/ramflux/run/ramflux.sock`.
     #[must_use]
     pub fn resolve_socket_path(&self, workspace_dir: &std::path::Path) -> PathBuf {
         if let Some(path) = &self.socket_path {

@@ -1,0 +1,215 @@
+//! One bridge instance per Ramflux account.
+//!
+//! Each account in `[channels_config.ramflux.accounts]` gets its own channel
+//! instance, its own Unix socket `<workspace>/ramflux/run/<id_hash(account)>.sock`
+//! and its own registry name `ramflux:<id_hash(account)>`, so turns, queue,
+//! replay, waiting rows, erase and health are per account and a frame of one
+//! account is only ever written to that account's socket. An instance built
+//! without an account (library and test use) is named `ramflux` and binds to
+//! the account of its first hello, as before.
+
+use super::{
+    ApprovalGate, Authority, DoctorReport, Inner, RamfluxChannel, RpcHub, authorization, crypto, outbox, socket,
+    storage, turn_queue,
+};
+use crate::channels::traits::ChannelMessage;
+use crate::config::RamfluxConfig;
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::sync::CancellationToken;
+
+/// Registry name of an instance without a configured account.
+const BRIDGE_NAME: &str = "ramflux";
+
+/// Registry and routing name of the instance of `account_id`.
+#[must_use]
+pub fn channel_name(account_id: &str) -> String {
+    format!("{BRIDGE_NAME}:{}", crypto::id_hash(account_id))
+}
+
+/// Whether `name` is the name of a bridge instance (any account).
+#[must_use]
+pub fn is_bridge_channel(name: &str) -> bool {
+    name == BRIDGE_NAME || name.strip_prefix(BRIDGE_NAME).is_some_and(|rest| rest.starts_with(':'))
+}
+
+/// Directory of the per-account sockets.
+fn run_dir(workspace_dir: &Path) -> PathBuf {
+    workspace_dir.join("ramflux").join("run")
+}
+
+/// Socket of the instance of `account_id`: `<workspace>/ramflux/run/<id_hash(account)>.sock`.
+#[must_use]
+pub fn account_socket_path(workspace_dir: &Path, account_id: &str) -> PathBuf {
+    run_dir(workspace_dir).join(format!("{}.sock", crypto::id_hash(account_id)))
+}
+
+/// Build one instance; `account` binds it to that account from the start.
+pub(super) fn build(
+    config: RamfluxConfig,
+    workspace_dir: &Path,
+    secrets_dir: &Path,
+    account: Option<&str>,
+) -> anyhow::Result<RamfluxChannel> {
+    config.validate()?;
+    let (socket_path, name, bound) = match account {
+        Some(account) => (
+            account_socket_path(workspace_dir, account),
+            channel_name(account),
+            Some(account.to_owned()),
+        ),
+        None => (config.resolve_socket_path(workspace_dir), BRIDGE_NAME.to_owned(), None),
+    };
+    let store = storage::ChannelStore::open(workspace_dir)?;
+    let crypto = Arc::new(crypto::AccountCrypto::new(
+        secrets_dir,
+        store.root(),
+        config.encrypt_at_rest,
+    ));
+    let auth = Authority::from_config(&config);
+    let rpc = Arc::new(RpcHub::new());
+    let approval_wait_ms = config.approval_wait_secs.map(|secs| secs.saturating_mul(1000));
+    let approvals = ApprovalGate::new(Arc::clone(&rpc), approval_wait_ms);
+    let max_in_flight = usize::from(config.max_in_flight_per_conversation.max(1));
+    let queue = turn_queue::TurnQueue::new(config.on_new_message, max_in_flight);
+    let inner = Arc::new_cyclic(|self_weak| Inner {
+        self_weak: self_weak.clone(),
+        config,
+        admission: Mutex::new(()),
+        revoking: Mutex::new(HashMap::new()),
+        revoking_all: AtomicU64::new(0),
+        socket_path,
+        name,
+        auth,
+        rpc,
+        approvals,
+        shutdown: CancellationToken::new(),
+        hello_done: AtomicBool::new(false),
+        paused: AtomicBool::new(false),
+        writer_ready: AtomicBool::new(false),
+        connection_open: AtomicBool::new(false),
+        started: AtomicBool::new(false),
+        start_lock: AsyncMutex::new(()),
+        last_ping_ms: AtomicU64::new(0),
+        // An account instance is bound from the start: a hello for any
+        // other account is refused as for a rebinding today.
+        account_id: Mutex::new(bound),
+        inbound_tx: Mutex::new(None),
+        turns: Mutex::new(HashMap::new()),
+        turns_changed: tokio::sync::Notify::new(),
+        tracked: Mutex::new(HashMap::new()),
+        derived_messages: Mutex::new(HashMap::new()),
+        deleting: Mutex::new(std::collections::HashSet::new()),
+        conversations: Mutex::new(HashMap::new()),
+        reply_targets: Mutex::new(HashMap::new()),
+        attached_memory: Mutex::new(None),
+        histories: Mutex::new(None),
+        history_sessions: Mutex::new(HashMap::new()),
+        attachments: Mutex::new(HashMap::new()),
+        task_versions: Mutex::new(HashMap::new()),
+        slot_messages: Mutex::new(std::collections::HashSet::new()),
+        slot_turns: Mutex::new(HashMap::new()),
+        expected_peer: Mutex::new(None),
+        scopes: Mutex::new(HashMap::new()),
+        message_memories: Mutex::new(HashMap::new()),
+        erase_tx: Mutex::new(None),
+        eraser: Mutex::new(None),
+        eraser_started: AtomicBool::new(false),
+        lost_status: Mutex::new(Vec::new()),
+        lost_turns: Mutex::new(std::collections::HashSet::new()),
+        turn_sources: Mutex::new(HashMap::new()),
+        crypto,
+        store,
+        queue,
+        workspace: workspace_dir.to_path_buf(),
+        persona: Mutex::new(None),
+        #[cfg(test)]
+        forward_pause: Mutex::new(None),
+        #[cfg(test)]
+        forward_abort: Mutex::new(None),
+        #[cfg(test)]
+        forward_release: Mutex::new(None),
+    });
+    let weak = Arc::downgrade(&inner);
+    let frame_log: std::sync::Weak<dyn outbox::FrameLog> = weak;
+    inner.rpc.set_frame_log(frame_log);
+    Ok(RamfluxChannel { inner })
+}
+
+impl RamfluxChannel {
+    /// Build the instance of one configured account. The socket is created
+    /// when the channel starts listening.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `config` fails [`RamfluxConfig::validate`] or the
+    /// channel data directory cannot be created.
+    pub fn for_account(
+        config: RamfluxConfig,
+        account_id: &str,
+        workspace_dir: impl AsRef<Path>,
+        secrets_dir: impl AsRef<Path>,
+    ) -> anyhow::Result<Self> {
+        build(config, workspace_dir.as_ref(), secrets_dir.as_ref(), Some(account_id))
+    }
+
+    /// One instance per configured account. No account configured starts
+    /// nothing. Sockets in the run directory of accounts that are no longer
+    /// configured are removed first; an account that fails to build is
+    /// skipped with a warning that names no account.
+    #[must_use]
+    pub fn for_accounts(config: &RamfluxConfig, workspace_dir: &Path, secrets_dir: &Path) -> Vec<Self> {
+        let keep: Vec<PathBuf> = config
+            .accounts
+            .keys()
+            .map(|account| account_socket_path(workspace_dir, account))
+            .collect();
+        socket::remove_stale_sockets(&run_dir(workspace_dir), &keep);
+        if config.accounts.is_empty() {
+            tracing::info!("ramflux channel has no configured account; no socket is opened");
+        }
+        config
+            .accounts
+            .keys()
+            .filter_map(
+                |account| match Self::for_account(config.clone(), account, workspace_dir, secrets_dir) {
+                    Ok(channel) => Some(channel),
+                    Err(error) => {
+                        tracing::warn!(error = %error, "ramflux account channel was not started");
+                        None
+                    }
+                },
+            )
+            .collect()
+    }
+
+    /// What `prx channel doctor` prints per configured account, without
+    /// opening the channel store: the hashed account id and its socket.
+    #[must_use]
+    pub fn describe_accounts(config: &RamfluxConfig, workspace_dir: &Path) -> Vec<(String, DoctorReport)> {
+        config
+            .accounts
+            .keys()
+            .map(|account| {
+                let socket_path = account_socket_path(workspace_dir, account);
+                let report = DoctorReport {
+                    permission: socket::inspect(&socket_path).report(),
+                    socket_path,
+                    authorization: authorization::doctor_label(config.authorization_mode, None),
+                };
+                (crypto::id_hash(account), report)
+            })
+            .collect()
+    }
+
+    /// The channel message of this instance: its `channel` is the instance
+    /// name, so the reply and every later lookup reach this account only.
+    pub(super) fn routed(&self, mut message: ChannelMessage) -> ChannelMessage {
+        message.channel.clone_from(&self.inner.name);
+        message
+    }
+}

@@ -12,6 +12,7 @@ mod erase_index;
 mod eraser;
 mod hooks;
 mod inbound;
+mod instances;
 mod outbound;
 mod outbox;
 mod protocol;
@@ -22,6 +23,8 @@ mod surface_schema;
 pub(crate) mod turn_ids;
 mod turn_queue;
 mod waiting;
+
+pub(crate) use instances::is_bridge_channel;
 
 #[cfg(test)]
 mod tests;
@@ -126,6 +129,9 @@ pub(crate) struct Inner {
     /// Account-wide erases (removal, cross-conversation retrieval) running.
     revoking_all: AtomicU64,
     socket_path: PathBuf,
+    /// Registry and routing name: `ramflux:<id_hash(account)>` for an
+    /// account instance, `ramflux` for an instance bound at its first hello.
+    name: String,
     auth: Arc<Authority>,
     rpc: Arc<RpcHub>,
     approvals: Arc<ApprovalGate>,
@@ -769,80 +775,7 @@ impl RamfluxChannel {
         workspace_dir: impl AsRef<Path>,
         secrets_dir: impl AsRef<Path>,
     ) -> anyhow::Result<Self> {
-        config.validate()?;
-        let workspace_dir = workspace_dir.as_ref();
-        let socket_path = config.resolve_socket_path(workspace_dir);
-        let store = storage::ChannelStore::open(workspace_dir)?;
-        let crypto = Arc::new(crypto::AccountCrypto::new(
-            secrets_dir.as_ref(),
-            store.root(),
-            config.encrypt_at_rest,
-        ));
-        let auth = Authority::from_config(&config);
-        let rpc = Arc::new(RpcHub::new());
-        let approval_wait_ms = config.approval_wait_secs.map(|secs| secs.saturating_mul(1000));
-        let approvals = ApprovalGate::new(Arc::clone(&rpc), approval_wait_ms);
-        let max_in_flight = usize::from(config.max_in_flight_per_conversation.max(1));
-        let queue = turn_queue::TurnQueue::new(config.on_new_message, max_in_flight);
-        let inner = Arc::new_cyclic(|self_weak| Inner {
-            self_weak: self_weak.clone(),
-            config,
-            admission: Mutex::new(()),
-            revoking: Mutex::new(HashMap::new()),
-            revoking_all: AtomicU64::new(0),
-            socket_path,
-            auth,
-            rpc,
-            approvals,
-            shutdown: CancellationToken::new(),
-            hello_done: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
-            writer_ready: AtomicBool::new(false),
-            connection_open: AtomicBool::new(false),
-            started: AtomicBool::new(false),
-            start_lock: AsyncMutex::new(()),
-            last_ping_ms: AtomicU64::new(0),
-            account_id: Mutex::new(None),
-            inbound_tx: Mutex::new(None),
-            turns: Mutex::new(HashMap::new()),
-            turns_changed: tokio::sync::Notify::new(),
-            tracked: Mutex::new(HashMap::new()),
-            derived_messages: Mutex::new(HashMap::new()),
-            deleting: Mutex::new(std::collections::HashSet::new()),
-            conversations: Mutex::new(HashMap::new()),
-            reply_targets: Mutex::new(HashMap::new()),
-            attached_memory: Mutex::new(None),
-            histories: Mutex::new(None),
-            history_sessions: Mutex::new(HashMap::new()),
-            attachments: Mutex::new(HashMap::new()),
-            task_versions: Mutex::new(HashMap::new()),
-            slot_messages: Mutex::new(std::collections::HashSet::new()),
-            slot_turns: Mutex::new(HashMap::new()),
-            expected_peer: Mutex::new(None),
-            scopes: Mutex::new(HashMap::new()),
-            message_memories: Mutex::new(HashMap::new()),
-            erase_tx: Mutex::new(None),
-            eraser: Mutex::new(None),
-            eraser_started: AtomicBool::new(false),
-            lost_status: Mutex::new(Vec::new()),
-            lost_turns: Mutex::new(std::collections::HashSet::new()),
-            turn_sources: Mutex::new(HashMap::new()),
-            crypto,
-            store,
-            queue,
-            workspace: workspace_dir.to_path_buf(),
-            persona: Mutex::new(None),
-            #[cfg(test)]
-            forward_pause: Mutex::new(None),
-            #[cfg(test)]
-            forward_abort: Mutex::new(None),
-            #[cfg(test)]
-            forward_release: Mutex::new(None),
-        });
-        let weak = Arc::downgrade(&inner);
-        let frame_log: std::sync::Weak<dyn outbox::FrameLog> = weak;
-        inner.rpc.set_frame_log(frame_log);
-        Ok(Self { inner })
+        instances::build(config, workspace_dir.as_ref(), secrets_dir.as_ref(), None)
     }
 
     /// Approval gate, for in-crate tests of the three decision outcomes.
@@ -924,17 +857,6 @@ impl RamfluxChannel {
         &self.inner.config
     }
 
-    /// Socket and authorization label without opening the channel store.
-    #[must_use]
-    pub fn describe(config: &RamfluxConfig, workspace: &Path) -> DoctorReport {
-        let socket_path = config.resolve_socket_path(workspace);
-        DoctorReport {
-            socket_path: socket_path.clone(),
-            permission: socket::inspect(&socket_path).report(),
-            authorization: authorization::doctor_label(config.authorization_mode, None),
-        }
-    }
-
     #[must_use]
     pub fn doctor_report(&self) -> DoctorReport {
         DoctorReport {
@@ -998,7 +920,7 @@ impl RamfluxChannel {
 #[async_trait]
 impl Channel for RamfluxChannel {
     fn name(&self) -> &str {
-        "ramflux"
+        &self.inner.name
     }
 
     fn client_marks_ai(&self) -> bool {
@@ -1040,7 +962,7 @@ impl Channel for RamfluxChannel {
                             &message.message_id,
                             message.attachments.clone(),
                         );
-                        (message.to_channel_message(), message.reservation.clone())
+                        (self.routed(message.to_channel_message()), message.reservation.clone())
                     }
                     RichInbound::SurfaceAction(action) => {
                         let chat = self.inner.conversations.lock().get(&action.conversation_id).cloned();
@@ -1073,7 +995,7 @@ impl Channel for RamfluxChannel {
                                 continue;
                             }
                         };
-                        (admitted.to_channel_message(), admitted.reservation.clone())
+                        (self.routed(admitted.to_channel_message()), admitted.reservation.clone())
                     }
                     RichInbound::TaskEvent(event) => {
                         self.inner.project_task_event(&event);

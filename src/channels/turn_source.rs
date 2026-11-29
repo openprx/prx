@@ -14,7 +14,7 @@ use std::sync::Arc;
 // sender has another conversation open in the same account.
 fn source_session_key(message: &super::traits::ChannelMessage) -> String {
     let key = super::ConversationKey::from_message(message);
-    if message.channel == "ramflux" {
+    if super::ramflux::is_bridge_channel(&message.channel) {
         key.canonical
     } else {
         key.legacy

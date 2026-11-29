@@ -108,6 +108,33 @@ pub fn bind(path: &Path) -> Result<tokio::net::UnixListener, SocketError> {
     bind_unix(path)
 }
 
+/// Remove the sockets in `run_dir` that no configured account owns any more:
+/// only this user's own 0600 sockets named `*.sock` that are not in `keep`.
+/// Anything else in the directory is left alone. Failures are logged.
+pub fn remove_stale_sockets(run_dir: &Path, keep: &[PathBuf]) {
+    #[cfg(unix)]
+    {
+        let Ok(entries) = std::fs::read_dir(run_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|extension| extension != "sock") || keep.contains(&path) {
+                continue;
+            }
+            if matches!(classify_existing(&path), Ok(Existing::Reusable)) {
+                if let Err(error) = std::fs::remove_file(&path) {
+                    tracing::warn!(%error, "stale ramflux socket was not removed");
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (run_dir, keep);
+    }
+}
+
 /// Accept one connection at a time until shutdown.
 #[cfg(unix)]
 pub async fn accept_loop(inner: Arc<Inner>, listener: tokio::net::UnixListener) {

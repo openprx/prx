@@ -235,11 +235,19 @@ pub async fn doctor_channels(config: Config) -> Result<()> {
     }
 
     if let Some(ref rf) = config.channels_config.ramflux {
-        let report = RamfluxChannel::describe(rf, &config.workspace_dir);
-        println!("  Ramflux socket: {}", report.socket_path.display());
-        println!("  Ramflux permission: {}", report.permission);
-        println!("  Ramflux authorization: {}", report.authorization);
-        println!("  Ramflux listener: not started (doctor does not open the store)");
+        let accounts = RamfluxChannel::describe_accounts(rf, &config.workspace_dir);
+        if accounts.is_empty() {
+            println!("  Ramflux: no account configured; no socket is opened");
+        }
+        for (account_hash, report) in accounts {
+            println!(
+                "  Ramflux account {account_hash}: socket {}; permission {}; authorization {}; \
+                 connection not observable (doctor does not open the store)",
+                report.socket_path.display(),
+                report.permission,
+                report.authorization
+            );
+        }
     }
 
     if let Some(ref wc) = config.channels_config.wacli {
