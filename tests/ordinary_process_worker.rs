@@ -170,26 +170,30 @@ fn run_secret_probe(status: u16, body: String) -> (ParentFixture, OwnedProviderS
     (fixture, server, output)
 }
 
-/// A process child whose provider reply carries a secret completes; the secret
-/// reaches the parent's join, and nothing under the fixture keeps it.
+/// A process child whose provider reply carries a secret completes; its reply
+/// reaches the parent's join with the secret masked (a model reads tool
+/// results masked), and nothing under the fixture keeps the secret.
 #[test]
 fn session_worker_persists_no_secret_from_a_reply() {
     let (fixture, server, _output) = run_secret_probe(200, secret_reply_body());
     {
         let requests = server.requests();
         let post_join = provider::post_join_request(&requests, "PRX-SECRET-PARENT");
+        let summary = provider::last_tool_summary(post_join).expect("test: join summary");
+        let completed = summary["completed"].to_string();
         assert!(
-            post_join.body.contains(SENTINEL),
-            "the child result must carry the sentinel to the parent's join request: {}",
-            post_join
-                .body
-                .chars()
-                .rev()
-                .take(1500)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect::<String>()
+            summary["completed"]
+                .as_array()
+                .is_some_and(|completed| completed.len() == 1),
+            "the child must complete: {summary}"
+        );
+        assert!(
+            completed.contains("Here is the key [REDACTED] you asked for"),
+            "the child's reply must reach the parent's join, masked: {completed}"
+        );
+        assert!(
+            !post_join.body.contains(SENTINEL),
+            "the parent's model must read the child's reply masked: {completed}"
         );
         assert!(
             requests.iter().any(|request| request.marker == "PRX-SECRET-CHILD"),
