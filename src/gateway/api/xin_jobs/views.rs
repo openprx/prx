@@ -168,9 +168,9 @@ pub(super) fn event_view(event: &XinTaskEvent) -> Value {
     let payload = event
         .payload_json
         .as_deref()
-        .map(|raw| match serde_json::from_str::<Value>(raw) {
-            Ok(value) => redact_persisted_json(value),
-            Err(_) => Value::String(redact_persisted_text(raw)),
+        .map(|raw| {
+            serde_json::from_str::<Value>(raw)
+                .map_or_else(|_| Value::String(redact_persisted_text(raw)), redact_persisted_json)
         });
     json!({
         "id": event.id,
