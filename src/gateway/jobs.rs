@@ -64,7 +64,16 @@ pub(super) fn register_terminal_cleanup() -> Option<tokio::sync::oneshot::Sender
         .ok()
 }
 
+/// How long the monitor waits for terminal cleanup confirmation before it
+/// logs that the job is still waiting. It is a notice, never a deadline.
+const CLEANUP_CONFIRMATION_NOTICE: Duration = Duration::from_secs(15);
+
+/// Wait for every terminal cleanup acknowledgement, however long they take:
+/// time alone never fails a job whose work ended, so the job stays running
+/// until all of them arrived. Only a cleanup that reports an error, or an
+/// acknowledgement whose sender was dropped unanswered, fails the job.
 async fn wait_terminal_cleanups(
+    job_id: Uuid,
     pending: &Mutex<Vec<tokio::sync::oneshot::Receiver<Result<(), String>>>>,
 ) -> Result<(), String> {
     let receivers = std::mem::take(&mut *pending.lock());
@@ -76,13 +85,20 @@ async fn wait_terminal_cleanups(
         }
         Ok(())
     };
-    tokio::time::timeout(Duration::from_secs(15), wait)
-        .await
-        .map_err(|_| "terminal cleanup remains unconfirmed after the drain deadline".to_owned())?
+    tokio::pin!(wait);
+    if let Ok(result) = tokio::time::timeout(CLEANUP_CONFIRMATION_NOTICE, &mut wait).await {
+        return result;
+    }
+    tracing::warn!(
+        job_id = %job_id,
+        "job terminal cleanup is not confirmed yet; the job stays running until it is"
+    );
+    wait.await
 }
 
-/// An unconfirmed cleanup fails the job, but a work failure that preceded it
-/// stays in the message: the cleanup state never replaces the cause.
+/// A failed cleanup or a lost acknowledgement fails the job, but a work
+/// failure that preceded it stays in the message: the cleanup state never
+/// replaces the cause.
 fn unconfirmed_terminal_message(terminal: &Terminal, cleanup: &str) -> String {
     let cause = match terminal {
         Terminal::Failed(message) => Some(message.as_str()),
@@ -501,7 +517,7 @@ where
             Err(error) if error.is_cancelled() => Terminal::Cancelled,
             Err(error) => Terminal::Failed(format!("The job task ended abnormally: {error}")),
         };
-        let terminal = match wait_terminal_cleanups(&terminal_cleanups).await {
+        let terminal = match wait_terminal_cleanups(id, &terminal_cleanups).await {
             Ok(()) => terminal,
             Err(error) => Terminal::Failed(unconfirmed_terminal_message(&terminal, &error)),
         };
