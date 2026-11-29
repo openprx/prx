@@ -2,7 +2,7 @@
 //! release of the work a stopped or dead process still holds.
 //!
 //! Every process that runs a dispatcher keeps one row and renews its
-//! heartbeat; a row whose heartbeat is 20 s old or older belongs to a dead
+//! heartbeat; a row whose heartbeat is more than 20 s old belongs to a dead
 //! process. That age is liveness detection, not a limit on any work. Times are
 //! written and compared by SQLite's own clock (`strftime(..., 'now')`) in one
 //! format, so two processes agree on which rows are live.

@@ -64,8 +64,8 @@ sessions never host it.
 
 Every scheduler process keeps one row in the store's `xin_workers` table
 (`worker_id`, `kind` = `daemon` or `chat`, `started_at`, `heartbeat_at`) and
-renews its heartbeat every 5 seconds. A row whose heartbeat is 20 seconds old
-or older belongs to a dead process. Both values are liveness detection, not
+renews its heartbeat every 5 seconds. A row whose heartbeat is more than 20
+seconds old belongs to a dead process. Both values are liveness detection, not
 limits. Times are taken from the store's clock.
 
 - A daemon always dispatches. A chat dispatches only while no live `daemon`

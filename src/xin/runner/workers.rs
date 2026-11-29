@@ -12,7 +12,7 @@ use crate::xin::store::{self, WorkerKind, WorkerRelease};
 use tokio::time::Duration;
 
 /// How often the heartbeat of this process is renewed. A row is live while its
-/// heartbeat is less than 20 s old (`store::live_daemon`).
+/// heartbeat is at most 20 s old (`store::live_daemon`).
 pub(super) const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
 
 /// The registration of the dispatcher of this process for one store. Dropping

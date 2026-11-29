@@ -242,7 +242,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and its result comes back into the creating terminal session and wakes it.
   Scheduler processes keep a heartbeat row in the new `xin_workers` table; a
   daemon always dispatches, a chat only while no live daemon is registered,
-  the work of a process whose heartbeat is 20 s old is released to the
+  the work of a process whose heartbeat is over 20 s old is released to the
   others, and a stopping process releases its own work at once. `prx chat
   --message` waits for the goals and one-off tasks its turn created (one stderr
   line per finished goal) unless `--detach` is given. BREAKING (operators): the
