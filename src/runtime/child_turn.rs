@@ -264,8 +264,9 @@ impl ChildSegmentTurn {
     /// is read, and the input's attachment row is stored. Returns the whole
     /// model history: the system message, the replayed turns and the request.
     /// A child that replays no earlier turn (a delegate, a fresh task or worker
-    /// child) reads the recall with the session copy, its only session memory;
-    /// a continued child replays its turns and leaves the copy out.
+    /// child) reads the recall with the session copy, its only session memory,
+    /// which quotes the session that issued it; a continued child replays its
+    /// turns and leaves the copy out.
     pub(crate) async fn open_first_input(
         &self,
         previous: Vec<crate::memory::child_sessions::ChildTurn>,

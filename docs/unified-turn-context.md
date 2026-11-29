@@ -398,8 +398,14 @@ by the handoff id.
 ### Children
 
 A child's first input is opened through `open_turn` (`src/runtime/child_turn.rs`):
-the replayed session recall, the fit to the budget and the child-open hook
-contribution, with no card. A child's later input segments use `enrich_input`
+the recall, the fit to the budget and the child-open hook contribution, with no
+card. A continued child replays its stored turns and reads the replayed session
+recall. A child that replays no turn (a delegate, the first input of a fresh
+task or worker child) reads the recall with the session copy, and its
+`[Current session context]` quotes the session that issued it
+(`parent_session_key`): the parent's recent rows, under the child task gate
+(a sibling task's rows stay out), the deleted and erased row exclusions and
+the redaction of the recall. A child's later input segments use `enrich_input`
 (`src/runtime/child_turn.rs`), which places the same replayed session recall in
 front of the input and the date line.
 

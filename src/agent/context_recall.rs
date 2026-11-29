@@ -54,6 +54,11 @@ pub(crate) struct RecallScope {
     /// of the message it adopted, whose rows are the run the message reports
     /// on. `None` for every other turn.
     excluded_session: Option<String>,
+    /// The session that issued a child run (`envelope.parent_session_key`).
+    /// A child that replays no turn quotes this session's rows as its
+    /// `[Current session context]`: its own session holds nothing yet.
+    /// `None` for every turn that is not a child.
+    parent_session: Option<String>,
 }
 
 impl RecallScope {
@@ -97,6 +102,10 @@ impl RecallScope {
                     .unwrap_or_default()
             }),
             excluded_session: None,
+            parent_session: envelope
+                .parent_session_key
+                .clone()
+                .filter(|key| child_runtime_source(envelope.source) && !key.trim().is_empty()),
         }
     }
 }
@@ -239,6 +248,7 @@ async fn recall_with_session(
         scope.child_task.as_deref(),
         include_current_session,
         scope.excluded_session.as_deref(),
+        scope.parent_session.as_deref(),
     )
     .await;
     let semantic_first = budget <= SMALL_WINDOW_RECALL_BUDGET;
@@ -1024,6 +1034,7 @@ pub(crate) async fn build_agent_context_with_semantic_scope(
         None,
         true,
         None,
+        None,
     )
     .await
 }
@@ -1040,8 +1051,21 @@ async fn build_agent_context(
     child_task: Option<&str>,
     include_current_session: bool,
     excluded_session: Option<&str>,
+    parent_session: Option<&str>,
 ) -> AgentContextBundle {
     let (excluded_key, excluded_event) = exclusion;
+    // A child that replays no turn quotes the session that issued it as its
+    // `[Current session context]`: its own session holds nothing yet. The
+    // child task gate, the deleted and erased row exclusions and the redaction
+    // of the preamble apply to those rows as to any other.
+    let session_copy = parent_session.filter(|_| include_current_session);
+    let session_principal = session_copy.map_or(Cow::Borrowed(&principal), |parent| {
+        Cow::Owned(MemoryPrincipal {
+            session_key: Some(parent.to_owned()),
+            legacy_session_key: None,
+            ..principal.clone()
+        })
+    });
     let gate = child_task.map(|task_id| ChildRecallGate {
         workspace_id: principal.workspace_id.as_str(),
         owner_id: principal.owner_id.as_deref(),
@@ -1081,7 +1105,7 @@ async fn build_agent_context(
     };
     let mut current_session_events = if include_current_session {
         mem.load_recent_session_context(SessionContextQuery {
-            principal: principal.clone(),
+            principal: MemoryPrincipal::clone(&session_principal),
             since_event_id: None,
             limit: 24,
             include_roles: vec!["user".to_string(), "assistant".to_string(), "event".to_string()],
@@ -1143,13 +1167,13 @@ async fn build_agent_context(
     // A replayed session's rows are already in the request history, so the
     // block is not built and its ids are not recorded.
     let (current_session_context, mut source_events) = if include_current_session {
-        build_current_session_events_preamble_sourced(&principal, &current_session_events, live_input)
+        build_current_session_events_preamble_sourced(&session_principal, &current_session_events, live_input)
             .unwrap_or_else(|| build_current_session_preamble_sourced(&current_session_turns, live_input))
     } else {
         (String::new(), Vec::new())
     };
     let (recent_shared_context, shared_event_ids) =
-        build_shared_events_preamble_sourced(&principal, &shared_events, excluded_session);
+        build_shared_events_preamble_sourced(&principal, &shared_events, excluded_session.or(session_copy));
     source_events.extend(shared_event_ids);
     let source_documents = selected_document_items
         .iter()
@@ -1179,3 +1203,7 @@ pub(crate) async fn increment_recalled_useful_counts(mem: &dyn Memory, recalled_
 
 #[path = "turn_tests/context_recall.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "turn_tests/context_recall_parent.rs"]
+mod parent_session_tests;
