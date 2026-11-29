@@ -312,6 +312,8 @@ pub(super) fn admit_message(
     store: bool,
 ) -> Result<Option<super::turn_queue::Admission>, InboundError> {
     let _admission_guard = inner.admission.lock();
+    let params = inert_user_text(params);
+    let params = params.as_ref();
     let message: InboundMessageParams = parse(params)?;
     ensure_running(inner, &message.conversation_id)?;
     let duplicate = reserved.is_none()
@@ -426,6 +428,30 @@ pub(super) fn admit_message(
         inner.note_slot_message(&message.conversation_id, &message.message_id);
     }
     Ok(Some(admission))
+}
+
+/// Fields of `inbound.message` the user writes and the model reads.
+const USER_TEXT_FIELDS: &[&str] = &["/text", "/sender/display_name", "/chat/title"];
+
+/// Make every media marker in the user's text inert, before the message is
+/// stored or reaches a turn: text over the bridge is data, so a typed
+/// `[IMAGE:/path]` or `[IMAGE:https://...]` never makes prx read a file or
+/// fetch a URL. The attachment markers the bridge appends later are its own
+/// and stay live.
+fn inert_user_text(params: &Value) -> std::borrow::Cow<'_, Value> {
+    let mut rewritten: Option<Value> = None;
+    for field in USER_TEXT_FIELDS {
+        let Some(text) = params.pointer(field).and_then(Value::as_str) else {
+            continue;
+        };
+        if let std::borrow::Cow::Owned(inert) = crate::multimodal::make_media_markers_inert(text) {
+            let target = rewritten.get_or_insert_with(|| params.clone());
+            if let Some(slot) = target.pointer_mut(field) {
+                *slot = Value::String(inert);
+            }
+        }
+    }
+    rewritten.map_or(std::borrow::Cow::Borrowed(params), std::borrow::Cow::Owned)
 }
 
 pub(super) async fn on_message(inner: &std::sync::Arc<Inner>, params: &Value) -> Result<Value, InboundError> {
