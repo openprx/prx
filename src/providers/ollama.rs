@@ -195,7 +195,7 @@ impl OllamaProvider {
     }
 
     fn http_client(&self) -> Client {
-        crate::config::build_runtime_proxy_client_with_timeouts("provider.ollama", 300, 10)
+        crate::config::build_runtime_proxy_client_with_connect_timeout("provider.ollama", 10)
             .map_err(|e| {
                 tracing::error!("proxy build failed for provider.ollama, using direct: {e}");
                 e

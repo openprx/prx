@@ -502,6 +502,26 @@ pub fn build_runtime_proxy_client(service_key: &str) -> Result<reqwest::Client> 
     Ok(client)
 }
 
+/// A cached client for `service_key` with only a connect timeout: no
+/// whole-response deadline, so a response may take as long as the model
+/// needs. Provider clients use it.
+pub fn build_runtime_proxy_client_with_connect_timeout(
+    service_key: &str,
+    connect_timeout_secs: u64,
+) -> Result<reqwest::Client> {
+    let cache_key = runtime_proxy_cache_key(service_key, None, Some(connect_timeout_secs));
+    if let Some(client) = runtime_proxy_cached_client(&cache_key) {
+        return Ok(client);
+    }
+
+    let builder = reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(connect_timeout_secs));
+    let client = apply_runtime_proxy_to_builder(builder, service_key)
+        .build()
+        .map_err(|e| anyhow::anyhow!("proxy client build failed for {service_key}: {e}"))?;
+    set_runtime_proxy_cached_client(cache_key, client.clone());
+    Ok(client)
+}
+
 pub fn build_runtime_proxy_client_with_timeouts(
     service_key: &str,
     timeout_secs: u64,

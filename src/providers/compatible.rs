@@ -147,8 +147,8 @@ impl OpenAiCompatibleProvider {
     fn http_client_builder(&self) -> reqwest::ClientBuilder {
         // A buffered response can legitimately take longer than two minutes,
         // especially when a single-slot local server queues concurrent turns.
-        // The agent's progress-aware idle guard owns hang recovery; a client
-        // deadline here would turn slow-but-healthy work into a transport error.
+        // A client deadline here would turn slow-but-healthy work into a
+        // transport error; a dead connection is ended by TCP keepalive.
         self.base_http_client_builder()
     }
 

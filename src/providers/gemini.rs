@@ -338,7 +338,7 @@ impl GeminiProvider {
     }
 
     fn http_client(&self) -> Client {
-        crate::config::build_runtime_proxy_client_with_timeouts("provider.gemini", 120, 10)
+        crate::config::build_runtime_proxy_client_with_connect_timeout("provider.gemini", 10)
             .map_err(|e| {
                 tracing::error!("proxy build failed for provider.gemini, using direct: {e}");
                 e

@@ -292,7 +292,7 @@ pub(crate) fn sse_bytes_to_chunks(
 
         loop {
             // Stop reading as soon as nobody consumes the stream (the turn
-            // ended, for example by the idle guard). The streaming client has
+            // ended or was cancelled). The streaming client has
             // no whole-request deadline, so otherwise this task and its
             // connection would wait on a silent server indefinitely.
             let next = tokio::select! {

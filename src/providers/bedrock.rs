@@ -824,7 +824,7 @@ impl BedrockProvider {
     }
 
     fn http_client(&self) -> Client {
-        crate::config::build_runtime_proxy_client_with_timeouts("provider.bedrock", 120, 10)
+        crate::config::build_runtime_proxy_client_with_connect_timeout("provider.bedrock", 10)
             .map_err(|e| {
                 tracing::error!("proxy build failed for provider.bedrock, using direct: {e}");
                 e

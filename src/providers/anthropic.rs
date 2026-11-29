@@ -764,7 +764,7 @@ impl AnthropicProvider {
     }
 
     fn http_client(&self) -> Client {
-        crate::config::build_runtime_proxy_client_with_timeouts("provider.anthropic", 120, 10)
+        crate::config::build_runtime_proxy_client_with_connect_timeout("provider.anthropic", 10)
             .map_err(|e| {
                 tracing::error!("proxy build failed for provider.anthropic, using direct: {e}");
                 e
@@ -774,9 +774,8 @@ impl AnthropicProvider {
 
     /// Client for streaming requests: a connect timeout, but no whole-request
     /// deadline. A reqwest client timeout covers the entire response body, so
-    /// the buffered client's two-minute limit cut healthy streams while tokens
-    /// were still arriving. A stalled stream is ended by the agent's
-    /// progress-aware idle guard, which every received chunk resets.
+    /// a two-minute limit cut healthy streams while tokens were still
+    /// arriving. A dead connection is ended by TCP keepalive.
     fn streaming_http_client(&self) -> Client {
         let builder = Client::builder().connect_timeout(std::time::Duration::from_secs(10));
         crate::config::apply_runtime_proxy_to_builder(builder, "provider.anthropic")
@@ -1520,7 +1519,7 @@ impl Provider for AnthropicProvider {
 
             'outer: loop {
                 // Stop reading as soon as nobody consumes the stream (the
-                // turn ended, for example by the idle guard): otherwise this
+                // turn ended or was cancelled): otherwise this
                 // task and its connection wait on the server indefinitely,
                 // since the streaming client has no whole-request deadline.
                 let next = tokio::select! {
