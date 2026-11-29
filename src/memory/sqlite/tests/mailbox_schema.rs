@@ -151,11 +151,12 @@ fn mailbox_storage_stays_within_owner_budget() {
         .expect("test: mailbox_storage_stays_within_owner_budget: SqliteMemory::new succeeds");
     let conn = Connection::open(dir.path().join("memory/brain.db"))
         .expect("test: mailbox_storage_stays_within_owner_budget: Connection::open succeeds");
-    // Receipts and outbox carry `sender_run_id` since add694359.
+    // Receipts and outbox carry `sender_run_id` since add694359; messages
+    // carry the session wake index since a9f616707.
     let tables = [
         ("prx_mailbox_seq", 15, 4),
         ("prx_mailbox_receipts", 16, 4),
-        ("prx_mailbox_messages", 12, 3),
+        ("prx_mailbox_messages", 12, 4),
         ("prx_mailbox_parents", 11, 3),
         ("prx_mailbox_outbox", 16, 4),
     ];
