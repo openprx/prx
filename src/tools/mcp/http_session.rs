@@ -188,7 +188,7 @@ pub(super) async fn acquire(
     // Bounded by the request timeout: discovery holds the lifecycle write lock
     // here. A timeout closes the new connection like a failed listing does,
     // and the slot stays empty.
-    let request_timeout = std::time::Duration::from_millis(server.request_timeout_ms);
+    let request_timeout = std::time::Duration::from_millis(server.bounded_request_timeout_ms());
     let listed = match tokio::time::timeout(request_timeout, client.peer().list_all_tools_with_cache_hint()).await {
         Ok(Ok(list)) => (list.items, list.ttl_ms),
         Ok(Err(error)) => {
@@ -197,7 +197,10 @@ pub(super) async fn acquire(
         }
         Err(_) => {
             let _ = client.cancel().await;
-            anyhow::bail!("MCP tool listing timed out after {} ms", server.request_timeout_ms);
+            anyhow::bail!(
+                "MCP tool listing timed out after {} ms",
+                server.bounded_request_timeout_ms()
+            );
         }
     };
     let tools_listener = listen::spawn_tools_listener(server_name, client.peer().clone(), learnt, stale);

@@ -300,7 +300,7 @@ impl McpTool {
                 "request_timeout_ms",
                 server
                     .request_timeout_ms
-                    .is_some_and(|value| value != base.request_timeout_ms),
+                    .is_some_and(|value| Some(value) != base.request_timeout_ms),
             ),
             (
                 "tool_name_prefix",
@@ -365,7 +365,7 @@ impl McpTool {
             out.startup_timeout_ms = v;
         }
         if let Some(v) = server.request_timeout_ms {
-            out.request_timeout_ms = v;
+            out.request_timeout_ms = Some(v);
         }
         if let Some(v) = server.tool_name_prefix {
             out.tool_name_prefix = v;

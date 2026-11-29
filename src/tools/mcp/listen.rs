@@ -143,13 +143,13 @@ impl McpTool {
 
         let listed = match self.live_peer(server).await {
             Some(peer) => {
-                let timeout = Duration::from_millis(config.request_timeout_ms);
+                let timeout = Duration::from_millis(config.bounded_request_timeout_ms());
                 match tokio::time::timeout(timeout, peer.list_all_tools_with_cache_hint()).await {
                     Ok(Ok(list)) => Ok((tools_map(list.items), list.ttl_ms, None)),
                     Ok(Err(error)) => Err(anyhow::Error::from(error)),
                     Err(_) => Err(anyhow::anyhow!(
                         "MCP tool listing timed out after {} ms",
-                        config.request_timeout_ms
+                        config.bounded_request_timeout_ms()
                     )),
                 }
             }

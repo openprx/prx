@@ -234,7 +234,7 @@ fn reg_server_config(dir: &std::path::Path, temperature: f64, tag: &str) -> Conf
             command: Some("python3".into()),
             args: vec!["-u".into(), "-c".into(), PID_MCP_SERVER.into(), tag.into()],
             startup_timeout_ms: 10_000,
-            request_timeout_ms: 10_000,
+            request_timeout_ms: Some(10_000),
             ..crate::config::McpServerConfig::default()
         },
     );
@@ -442,7 +442,7 @@ async fn a_generation_that_drops_an_mcp_server_stops_its_child() {
         command: Some("python3".into()),
         args: vec!["-u".into(), "-c".into(), PID_MCP_SERVER.into()],
         startup_timeout_ms: 10_000,
-        request_timeout_ms: 10_000,
+        request_timeout_ms: Some(10_000),
         ..crate::config::McpServerConfig::default()
     };
     let alive = process_alive;

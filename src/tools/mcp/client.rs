@@ -6,7 +6,7 @@ use super::http_session::{self, HttpSessionSlot, HttpSessions};
 use super::lifecycle::{self, McpEra};
 use super::listen::StaleSet;
 use super::result::render_call_response;
-use super::{DiscoveredToolMeta, McpClient, McpTool, mcp_http_client};
+use super::{DiscoveredToolMeta, McpClient, McpTool, mcp_http_client, within};
 use crate::config::McpServerConfig;
 use anyhow::bail;
 use reqwest013::header::{HeaderName, HeaderValue};
@@ -179,7 +179,7 @@ impl McpTool {
         // ── SSRF protection: block private/local addresses below Full ──
         Self::validate_http_target(url, full)?;
 
-        let request_timeout = Duration::from_millis(server.request_timeout_ms);
+        let request_timeout = server.request_timeout_ms.map(Duration::from_millis);
         // The slot lock is released inside `acquire`; the call runs on the
         // shared client, so concurrent calls to one server do not queue.
         let (client, learnt, _) = match http_session::acquire(slot, server_name, url, server, full, *era, stale).await {
@@ -191,7 +191,7 @@ impl McpTool {
         };
         *era = Some(learnt);
 
-        let outcome = tokio::time::timeout(
+        let outcome = within(
             request_timeout,
             client.call_tool_once(Self::call_tool_params(tool_name, arguments)),
         )
@@ -208,7 +208,7 @@ impl McpTool {
                 http_session::reset_if_current(slot, &client).await;
                 bail!(
                     "MCP call timed out after {} ms; HTTP session was reset and the call was not replayed",
-                    server.request_timeout_ms
+                    server.request_timeout_ms.unwrap_or_default()
                 );
             }
         }

@@ -84,7 +84,7 @@ impl McpTool {
         }
         let request_timeout = {
             let state = self.state.read();
-            Duration::from_millis(Self::resolve_server(&state.effective_config, server)?.request_timeout_ms)
+            Duration::from_millis(Self::resolve_server(&state.effective_config, server)?.bounded_request_timeout_ms())
         };
         if action == "read" {
             let uri = args

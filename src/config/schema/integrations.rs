@@ -468,9 +468,12 @@ pub struct McpServerConfig {
     /// Startup timeout in milliseconds
     #[serde(default = "default_mcp_startup_timeout_ms")]
     pub startup_timeout_ms: u64,
-    /// Request timeout in milliseconds
-    #[serde(default = "default_mcp_request_timeout_ms")]
-    pub request_timeout_ms: u64,
+    /// Optional total deadline of an MCP tool call in milliseconds. Unset by
+    /// default: a call runs until it returns, fails or the turn is cancelled.
+    /// A set value also bounds tool listing, resource and subscription
+    /// requests; when unset those use a 30 s deadline.
+    #[serde(default)]
+    pub request_timeout_ms: Option<u64>,
     /// Prefix used in tool naming and routing
     #[serde(default = "default_mcp_tool_name_prefix")]
     pub tool_name_prefix: String,
@@ -495,8 +498,17 @@ pub(super) const fn default_mcp_startup_timeout_ms() -> u64 {
     10_000
 }
 
-pub(super) const fn default_mcp_request_timeout_ms() -> u64 {
-    30_000
+/// Deadline of the MCP requests that are not tool calls (tool listing,
+/// resources, subscriptions) while `request_timeout_ms` is unset.
+const MCP_BOUNDED_REQUEST_TIMEOUT_MS: u64 = 30_000;
+
+impl McpServerConfig {
+    /// Deadline in milliseconds of a tool listing, resource or subscription
+    /// request: the configured value, or 30 s when unset.
+    #[must_use]
+    pub fn bounded_request_timeout_ms(&self) -> u64 {
+        self.request_timeout_ms.unwrap_or(MCP_BOUNDED_REQUEST_TIMEOUT_MS)
+    }
 }
 
 pub(super) fn default_mcp_tool_name_prefix() -> String {
@@ -512,7 +524,7 @@ impl Default for McpServerConfig {
             url: None,
             env: HashMap::new(),
             startup_timeout_ms: default_mcp_startup_timeout_ms(),
-            request_timeout_ms: default_mcp_request_timeout_ms(),
+            request_timeout_ms: None,
             tool_name_prefix: default_mcp_tool_name_prefix(),
             allow_tools: Vec::new(),
             deny_tools: Vec::new(),

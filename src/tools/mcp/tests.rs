@@ -670,7 +670,7 @@ for line in sys.stdin:
         args: vec!["-u".into(), "-c".into(), SERVER.into()],
         env: HashMap::from([("PMME_SERVER_OWN".to_string(), "own".to_string())]),
         startup_timeout_ms: 10_000,
-        request_timeout_ms: 10_000,
+        request_timeout_ms: Some(10_000),
         ..McpServerConfig::default()
     };
     let check = |listing: &str, path: &str| {
@@ -762,7 +762,7 @@ for line in sys.stdin:
         command: Some("python3".into()),
         args: vec!["-u".into(), "-c".into(), SERVER.into()],
         startup_timeout_ms: 10_000,
-        request_timeout_ms: 10_000,
+        request_timeout_ms: Some(10_000),
         ..McpServerConfig::default()
     };
     let launch = tempfile::TempDir::new().expect("test: temp dir");
@@ -893,7 +893,7 @@ for line in sys.stdin:
         command: Some("python3".into()),
         args: vec!["-u".into(), "-c".into(), SERVER.into()],
         startup_timeout_ms: 10_000,
-        request_timeout_ms: 10_000,
+        request_timeout_ms: Some(10_000),
         ..McpServerConfig::default()
     };
     let mut config = McpConfig::default();
@@ -986,7 +986,7 @@ for line in sys.stdin:
         command: Some("python3".into()),
         args: vec!["-u".into(), "-c".into(), SERVER.into()],
         startup_timeout_ms: 5_000,
-        request_timeout_ms: 5_000,
+        request_timeout_ms: Some(5_000),
         ..McpServerConfig::default()
     };
     let mut config = McpConfig::default();

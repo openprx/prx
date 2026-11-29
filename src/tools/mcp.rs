@@ -35,6 +35,18 @@ const ATTACH_ONLY: &str = "";
 const MCP_DISCOVERY_RETRY_BACKOFF: Duration = Duration::from_secs(30);
 const MCP_STDIO_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// Runs `future` under `limit` when the operator set one, and to completion
+/// otherwise.
+async fn within<F: std::future::Future>(
+    limit: Option<Duration>,
+    future: F,
+) -> Result<F::Output, tokio::time::error::Elapsed> {
+    match limit {
+        Some(limit) => tokio::time::timeout(limit, future).await,
+        None => Ok(future.await),
+    }
+}
+
 type McpClient = rmcp::service::RunningService<rmcp::RoleClient, rmcp::model::ClientConfig>;
 
 /// The HTTP client of every MCP streamable-HTTP transport.
@@ -961,10 +973,15 @@ impl McpTool {
         // never answers is bounded by its request timeout. On expiry the client
         // is dropped like on a failed listing: its service task closes the
         // child's stdin and kills the child if it does not exit.
-        let request_timeout = Duration::from_millis(server.request_timeout_ms);
+        let request_timeout = Duration::from_millis(server.bounded_request_timeout_ms());
         let list = tokio::time::timeout(request_timeout, client.peer().list_all_tools_with_cache_hint())
             .await
-            .map_err(|_| anyhow::anyhow!("MCP tool listing timed out after {} ms", server.request_timeout_ms))??;
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "MCP tool listing timed out after {} ms",
+                    server.bounded_request_timeout_ms()
+                )
+            })??;
         let _ = client.cancel().await;
 
         let tools = list
@@ -1033,7 +1050,7 @@ impl McpTool {
         }
 
         let startup_timeout = Duration::from_millis(server.startup_timeout_ms);
-        let request_timeout = Duration::from_millis(server.request_timeout_ms);
+        let request_timeout = server.request_timeout_ms.map(Duration::from_millis);
 
         let slot = {
             let mut sessions = self.stdio_sessions.lock();
@@ -1104,7 +1121,7 @@ impl McpTool {
         }
         let client = &active_session.client;
 
-        let result = match tokio::time::timeout(
+        let result = match within(
             request_timeout,
             client.call_tool_once(Self::call_tool_params(tool_name, arguments)),
         )
@@ -1117,7 +1134,7 @@ impl McpTool {
                 }
                 return Err(anyhow::anyhow!(
                     "MCP call timed out after {} ms; stdio session was reset and the call was not replayed",
-                    server.request_timeout_ms
+                    server.request_timeout_ms.unwrap_or_default()
                 ));
             }
         };

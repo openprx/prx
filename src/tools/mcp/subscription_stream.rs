@@ -109,7 +109,7 @@ pub(super) async fn open(tool: &McpTool, server: &str, uri: &str) -> Result<Subs
 pub(super) fn served_timeout_ms(tool: &McpTool, server: &str) -> anyhow::Result<u64> {
     let timeout_ms = {
         let state = tool.state.read();
-        McpTool::resolve_server(&state.effective_config, server).map(|config| config.request_timeout_ms)
+        McpTool::resolve_server(&state.effective_config, server).map(|config| config.bounded_request_timeout_ms())
     }?;
     if tool.retired.lock().contains(server) {
         anyhow::bail!(
