@@ -1224,7 +1224,9 @@ async fn the_inline_tool_result_budget_aims_at_the_reserved_window() {
         )
         .await;
         admission.assert_core_specs(&tool_specs);
-        let runtime = admission.memory_runtime();
+        // A document reference is written only for an output the turn stored
+        // (574119729), so the turn has a durable ingest scope.
+        let runtime = admission.memory_runtime_with_ingest();
 
         let result = run_turn(
             &mut history,
@@ -2376,7 +2378,11 @@ impl SkillRebuildProvider {
     }
 }
 
-/// Carries every `## ` header the Safeguard summary validates against.
+/// The opening of the handoff summary's system prompt
+/// (`context::reduce::handoff_summary`).
+const HANDOFF_SUMMARY_SYSTEM_OPENING: &str = "You write the summary of a conversation";
+
+/// The scripted handoff summary text.
 const SKILL_REBUILD_SUMMARY: &str = "## Decisions\nnone\n## Open TODOs\nnone\n## Constraints/Rules\nnone\n\
      ## Pending user asks\nnone\n## Exact identifiers\nnone\n## Progress\nnone\n## Critical Context\nnone";
 
@@ -2424,9 +2430,10 @@ impl Provider for SkillRebuildProvider {
 /// registry has no `skill_read`), so the metadata is suppressed on every
 /// iteration. The first tool round takes the turn into a second iteration,
 /// and the window is saturated there, so the per-provider preflight runs a
-/// durable summary compaction and rebuilds the provider view from the
-/// canonical history. A regression that re-derives the view without the
-/// suppression restores the metadata into that rebuilt request.
+/// durable switch (the summary mode is gone, 58cc67aae) over the stored
+/// earlier turn and rebuilds the provider view from the canonical history. A
+/// regression that re-derives the view without the suppression restores the
+/// metadata into that rebuilt request.
 #[tokio::test]
 async fn skill_metadata_stays_suppressed_across_an_in_turn_rebuild() {
     tokio::time::timeout(
@@ -2497,7 +2504,30 @@ async fn skill_metadata_stays_suppressed_across_an_in_turn_rebuild() {
             )
             .await;
             admission.assert_core_specs(&tool_specs);
-            let runtime = admission.memory_runtime();
+            // The switch folds the earlier exchange, so it is stored as the
+            // rows its handoff references.
+            let switch_envelope =
+                crate::runtime::envelope::RuntimeEnvelope::agent("workspace-skill-rebuild", "run-skill-rebuild");
+            let switch_fabric = crate::memory::MemoryFabric::new(Arc::clone(&memory), "workspace-skill-rebuild");
+            switch_fabric
+                .record_inbound_user_message(
+                    switch_envelope.message_scope(),
+                    format!("{OLDER_TURN_MARKER} settled earlier"),
+                    Some("skill-rebuild-older-turn".to_string()),
+                    None,
+                )
+                .await
+                .expect("test: record the earlier user row");
+            switch_fabric
+                .record_assistant_message(switch_envelope.message_scope(), "settled".to_string())
+                .await
+                .expect("test: record the earlier assistant row");
+            let runtime = admission
+                .memory_runtime()
+                .with_ingest(crate::agent::document_ingest::DocumentIngestRuntime::from_envelope(
+                    Arc::clone(&memory),
+                    &switch_envelope,
+                ));
 
             let result = run_turn(
                 &mut history,
@@ -2549,18 +2579,20 @@ async fn skill_metadata_stays_suppressed_across_an_in_turn_rebuild() {
                 .filter(|request| {
                     request
                         .first()
-                        .is_some_and(|message| message.content.starts_with("You are a context compaction summarizer"))
+                        .is_some_and(|message| message.content.starts_with(HANDOFF_SUMMARY_SYSTEM_OPENING))
                 })
                 .count();
-            assert!(
-                summarizer_calls >= 1,
-                "the fixture must run a durable summary compaction, or the rebuild path never ran (provider requests: {})",
+            assert_eq!(
+                summarizer_calls,
+                1,
+                "the fixture must run one durable switch with its handoff summary, or the rebuild path never ran \
+                 (provider requests: {})",
                 requests.len()
             );
             assert_eq!(
                 requests.len(),
                 3,
-                "expected the first tool-loop request, one summarizer call and the rebuilt second tool-loop request"
+                "expected the first tool-loop request, one handoff summary call and the rebuilt second tool-loop request"
             );
             for (index, request) in requests.iter().enumerate() {
                 assert!(
@@ -2574,8 +2606,8 @@ async fn skill_metadata_stays_suppressed_across_an_in_turn_rebuild() {
             assert!(
                 rebuilt
                     .iter()
-                    .any(|message| message.content.contains("[Context compacted at")),
-                "the second tool-loop request must be built from the durable compaction the rebuild applied"
+                    .any(|message| message.content.contains("[context_handoff]")),
+                "the second tool-loop request must be built from the durable handoff the rebuild applied"
             );
         }),
     )

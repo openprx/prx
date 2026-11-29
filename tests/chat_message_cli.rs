@@ -333,7 +333,7 @@ fn slash_text_is_literal() {
     let requests = server.requests();
     assert_eq!(requests.len(), 1, "the slash text went to the model");
     assert!(
-        last_user_message(&requests[0]).ends_with("/compact"),
+        plain_chat::without_time_tail(&last_user_message(&requests[0])).ends_with("/compact"),
         "the user text is the literal slash text: {}",
         requests[0]
     );
@@ -419,10 +419,12 @@ fn kimi_code_subscription_usage_is_reported() {
 #[test]
 fn saved_one_shot_that_switches_exits_0_with_the_reply() {
     /// Saved turns before the one-shot. Tool output is not part of a saved
-    /// turn, so the history is grown by long notes: eight of them (~2,400
+    /// turn, so the history is grown by long notes: ten of them (~3,000
     /// tokens) overflow the small window's history room on the one-shot's
-    /// first call, and the handoff and the kept tail fit afterwards.
-    const PRIOR_NOTES: usize = 8;
+    /// first call, and the handoff and the kept tail fit afterwards. The room
+    /// is half the window once the published tool surface outgrows the reserve
+    /// cap (901237ae3), 2,850 tokens of 5,700; eight notes now fit in it.
+    const PRIOR_NOTES: usize = 10;
     /// Filler words of each note.
     const NOTE_WORDS: usize = 200;
     let sandbox = Sandbox::new();

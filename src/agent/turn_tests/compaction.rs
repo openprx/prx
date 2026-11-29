@@ -188,9 +188,25 @@ async fn configurable_context_switch_emits_exact_handoff_without_summary() {
         .expect("handoff note must replace cold history");
     assert!(!handoff.content.contains("MODEL_SUMMARY_MUST_NOT_RUN"));
     assert!(!history.iter().any(|message| message.content.contains("Memory flush")));
-    for event_id in persisted_ids.iter().take(3) {
-        assert!(handoff.content.contains(event_id));
+    // The fold ends at the live request (0907335a6): the two older turns are
+    // referenced, the pending user message stays in the window word for word.
+    for event_id in persisted_ids.iter().take(2) {
+        assert!(
+            handoff.content.contains(event_id),
+            "the handoff must reference the folded row {event_id}"
+        );
     }
+    let pending_id = persisted_ids.get(2).expect("test: the pending user row");
+    assert!(
+        !handoff.content.contains(pending_id.as_str()),
+        "the live request is never folded into the handoff"
+    );
+    assert!(
+        history
+            .iter()
+            .any(|message| message.role == "user" && message.content == "pending user ".repeat(120)),
+        "the live request stays in the window"
+    );
     assert!(history.iter().any(|message| message.content == "recent assistant"));
 
     let events = memory
@@ -890,7 +906,10 @@ async fn a_cold_window_of_only_tool_roundtrips_still_folds_into_one_handoff() {
         "final answer {}",
         "assistant-context ".repeat(20)
     )));
-    assert_eq!(history.len(), 43);
+    // The live request: an automatic switch folds only what lies before it
+    // (0907335a6), so the round-trip chain is an earlier, answered turn.
+    history.push(ChatMessage::user("next question"));
+    assert_eq!(history.len(), 44);
     assert_eq!(
         history
             .iter()
@@ -910,12 +929,12 @@ async fn a_cold_window_of_only_tool_roundtrips_still_folds_into_one_handoff() {
     );
 
     let persisted = persist_durable_transcript(&fabric, &envelope, &history).await;
-    assert_eq!(persisted.len(), 2, "only the two durable turns become events");
+    assert_eq!(persisted.len(), 3, "only the three durable turns become events");
 
     let config = crate::config::AgentCompactionConfig {
         mode: crate::config::AgentCompactionMode::Switch,
         reserve_tokens: 1,
-        keep_recent_messages: 2,
+        keep_recent_messages: 3,
         max_context_tokens: 50,
         max_context_tokens_explicit: true,
     };
@@ -946,6 +965,13 @@ async fn a_cold_window_of_only_tool_roundtrips_still_folds_into_one_handoff() {
         handoff.content.contains("\"unpersisted_companion_count\":40"),
         "the handoff must disclose the folded round-trips: {}",
         handoff.content
+    );
+    assert_eq!(
+        history
+            .last()
+            .map(|message| (message.role.as_str(), message.content.as_str())),
+        Some(("user", "next question")),
+        "the live request is never folded"
     );
     let events = memory
         .list_message_events_recent(&envelope.memory_principal(), 64)
@@ -1226,7 +1252,7 @@ fn apply_compaction_patch_exact_replaces_exactly_the_guarded_range() {
 const PREFLIGHT_CAPTURE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The per-provider preflight hands its caller the durable part of what it
-/// did. A summary is built from the turn's canonical history, so the turns an
+/// did. A handoff is built from the turn's canonical history, so the turns an
 /// earlier trim of this turn left out of the provider view are part of its
 /// source; a degraded switch that only trims returns nothing (a projection of
 /// this request) and leaves the canonical history whole.
@@ -1236,6 +1262,14 @@ async fn the_preflight_builds_its_durable_compaction_from_the_canonical_history_
         let summary_provider =
             ScriptedProvider::from_text_responses(vec!["## Decisions\n- d\n## Open TODOs\n- t\n## Constraints\n- c"]);
         let original = tool_roundtrip_history_fixture(10);
+        // The summary mode is gone (58cc67aae): the durable compaction is a
+        // switch, which needs the canonical turns as stored rows.
+        let switch_temp = TempDir::new().unwrap();
+        let switch_memory: Arc<dyn Memory> = Arc::new(SqliteMemory::new(switch_temp.path()).unwrap());
+        let switch_envelope = RuntimeEnvelope::agent("workspace-capture-switch", "run-capture-switch");
+        let switch_audit = DocumentIngestRuntime::from_envelope(Arc::clone(&switch_memory), &switch_envelope);
+        let switch_fabric = MemoryFabric::new(Arc::clone(&switch_memory), "workspace-capture-switch");
+        persist_durable_transcript(&switch_fabric, &switch_envelope, &original).await;
         let summary_config = crate::config::AgentCompactionConfig {
             mode: crate::config::AgentCompactionMode::Switch,
             reserve_tokens: 1,
@@ -1256,11 +1290,11 @@ async fn the_preflight_builds_its_durable_compaction_from_the_canonical_history_
             "model",
             &summary_config,
             crate::agent::turn_context::RequestToolMeasurement::NONE,
-            None,
+            Some(&switch_audit),
             "test_capture_summary",
         )
         .await
-        .expect("the summary preflight runs");
+        .expect("the switch preflight runs");
 
         let temp = TempDir::new().unwrap();
         let memory: Arc<dyn Memory> = Arc::new(SqliteMemory::new(temp.path()).unwrap());
@@ -1299,7 +1333,7 @@ async fn the_preflight_builds_its_durable_compaction_from_the_canonical_history_
         let before = compaction
             .source
             .as_ref()
-            .expect("an applied summary is returned as a durable compaction");
+            .expect("an applied handoff is returned as a durable compaction");
         assert!(
             crate::agent::turn_history::same_messages(before.messages(), &original),
             "the durable compaction's source is the canonical history, the trimmed rounds included"
@@ -1308,8 +1342,8 @@ async fn the_preflight_builds_its_durable_compaction_from_the_canonical_history_
             turn_history
                 .canonical(&view)
                 .iter()
-                .any(|message| message.content.contains("[Context compacted at")),
-            "the compacted canonical history carries the summary"
+                .any(|message| message.content.contains("[context_handoff]")),
+            "the compacted canonical history carries the handoff"
         );
         assert!(
             trim_only.source.is_none(),
@@ -1411,19 +1445,32 @@ impl ProvenanceStore {
     }
 
     /// The real switch builder over `history`, keeping `keep_recent` messages.
+    /// It runs as a manual `/compact`, the demand that keeps exactly the
+    /// keep-recent count: an automatic switch folds everything before the live
+    /// request (0907335a6), so it can never leave a retained tail that these
+    /// provenance cases put the cold window next to. A manual demand builds at
+    /// any size, so the window is wide: the token share of a small window
+    /// would keep fewer messages than `keep_recent`.
     async fn build(&self, history: &[ChatMessage], keep_recent: usize) -> Option<CompactionPatch> {
         let provider = ScriptedProvider::from_text_responses(vec!["MODEL_SUMMARY_MUST_NOT_RUN"]);
         let config = crate::config::AgentCompactionConfig {
             mode: crate::config::AgentCompactionMode::Switch,
             reserve_tokens: 1,
             keep_recent_messages: keep_recent,
-            max_context_tokens: 50,
+            max_context_tokens: 200_000,
             max_context_tokens_explicit: true,
         };
         let audit = self.audit();
-        build_configurable_compaction_patch(history, &provider, "model", &config, Some(&audit), "test_provenance")
-            .await
-            .expect("test: the switch builder runs")
+        build_configurable_compaction_patch(
+            history,
+            &provider,
+            "model",
+            &config,
+            Some(&audit),
+            crate::agent::compaction::MANUAL_COMPACT_TRIGGER,
+        )
+        .await
+        .expect("test: the switch builder runs")
     }
 
     async fn detailed(&self, cold: &[ChatMessage]) -> ProvenanceResolution {

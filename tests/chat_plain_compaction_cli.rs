@@ -289,9 +289,11 @@ fn compact_right_after_a_restart_is_compacted() {
     );
 }
 
-/// Controller ruling 3 (G7a): after a compaction, `[Current session context]`
-/// quotes none of the session's stored events the handoff replaced, so the
-/// planted fact reaches the model only through the handoff's lookup pointer.
+/// Controller ruling 3 (G7a): after a compaction, the request carries none of
+/// the session's stored events the handoff replaced, so the planted fact
+/// reaches the model only through the handoff's lookup pointer. The terminal
+/// path sends no `[Current session context]` preamble any more (M1/M-B); the
+/// turn after the compaction is carried as a message of its own.
 #[test]
 fn a_compacted_fact_reaches_the_model_only_through_the_lookup() {
     const AFTER: &str = "a note after the compaction";
@@ -327,8 +329,12 @@ fn a_compacted_fact_reaches_the_model_only_through_the_lookup() {
         .retain(|message| !message.to_string().contains(compaction_script::HANDOFF_START));
     let outside_handoff = outside_handoff.to_string();
     assert!(
-        outside_handoff.contains("[Current session context]") && outside_handoff.contains(AFTER),
-        "the request still quotes the session's rows after the handoff: {outside_handoff}"
+        outside_handoff.contains(AFTER),
+        "the request still carries the session's turn after the handoff: {outside_handoff}"
+    );
+    assert!(
+        !outside_handoff.contains("[Current session context]"),
+        "the terminal request carries no session-context preamble: {outside_handoff}"
     );
     assert!(
         !outside_handoff.contains(compaction_script::CODENAME),
@@ -389,6 +395,36 @@ fn message_text(message: &serde_json::Value) -> String {
         serde_json::Value::Array(parts) => parts.iter().filter_map(|part| part["text"].as_str()).collect(),
         _ => String::new(),
     }
+}
+
+/// Whether `message` is part of an earlier turn's tool round that the
+/// provider view replays (ff65f146f): the assistant call envelope or a tool
+/// result. The saved session keeps its turns' text, not these rounds.
+fn is_replayed_tool_round(message: &serde_json::Value) -> bool {
+    message["role"] == "tool"
+        || (message["role"] == "assistant" && message["tool_calls"].as_array().is_some_and(|calls| !calls.is_empty()))
+}
+
+/// The conversation turns of `request` in the form the saved session holds
+/// them: no system message, no replayed tool round, and every user message
+/// without the date and time line it was sent with (018613e10).
+fn sent_session_turns(request: &serde_json::Value) -> Vec<(String, String)> {
+    request["messages"]
+        .as_array()
+        .expect("request messages")
+        .iter()
+        .filter(|message| message["role"] != "system" && !is_replayed_tool_round(message))
+        .map(|message| {
+            let role = message["role"].as_str().unwrap_or_default().to_owned();
+            let text = message_text(message);
+            let text = if role == "user" {
+                plain_chat::without_time_tail(&text).to_owned()
+            } else {
+                text
+            };
+            (role, text)
+        })
+        .collect()
 }
 
 /// Wait until the saved session row ends with the ordinary turn's reply.
@@ -452,18 +488,7 @@ fn an_overflow_recovery_after_the_preflight_is_adopted_by_the_session() {
         .into_iter()
         .find(|request| newest_user_text(request).contains(ORDINARY))
         .expect("the ordinary turn reached the provider");
-    let sent: Vec<(String, String)> = ordinary["messages"]
-        .as_array()
-        .expect("request messages")
-        .iter()
-        .filter(|message| message["role"] != "system")
-        .map(|message| {
-            (
-                message["role"].as_str().unwrap_or_default().to_owned(),
-                message_text(message),
-            )
-        })
-        .collect();
+    let sent = sent_session_turns(&ordinary);
     let expected = &saved_before_compact[..saved_before_compact.len() - 1];
     assert_eq!(
         sent.len(),
@@ -569,18 +594,7 @@ fn a_mid_turn_preflight_trim_leaves_the_session_and_the_next_request_in_agreemen
         .iter()
         .find(|request| newest_user_text(request).contains(ORDINARY))
         .expect("the ordinary turn reached the provider");
-    let sent: Vec<(String, String)> = ordinary["messages"]
-        .as_array()
-        .expect("request messages")
-        .iter()
-        .filter(|message| message["role"] != "system")
-        .map(|message| {
-            (
-                message["role"].as_str().unwrap_or_default().to_owned(),
-                message_text(message),
-            )
-        })
-        .collect();
+    let sent = sent_session_turns(ordinary);
     let expected = &saved[..saved.len() - 1];
     assert_eq!(
         sent.len(),
@@ -709,25 +723,23 @@ fn oversized_line(index: usize) -> String {
     format!("{head}{}", &filler[..OVERSIZED_LINE_BYTES - head.len()])
 }
 
-/// A keep window larger than any history here: no switch handoff can ever
-/// be built (there is nothing older than the kept tail to replace).
-const KEEP_EVERYTHING: usize = 64;
-
-/// In `switch` mode with a keep window larger than the history no handoff
-/// can be built (and `switch` never pages out), so once the session outgrows
-/// the window every request is trimmed: the preflight, the rollover and the
-/// turn's own preflight trim the provider view for that request only. The
-/// saved session keeps every turn byte for byte.
+/// In `off` mode no handoff is ever built, so once the session outgrows the
+/// window every request is trimmed: the preflight and the turn's own
+/// preflight trim the provider view for that request only. The saved session
+/// keeps every turn byte for byte. (A `switch` keep window larger than the
+/// history no longer prevents a handoff: an automatic switch folds enough of
+/// the turns before the live request to fit, whatever the keep count,
+/// 0907335a6.)
 #[test]
 fn a_per_request_trim_never_reaches_the_saved_session() {
     let sandbox = Sandbox::new();
     let server = LoopbackOpenAi::start(MODEL, Some((11, 7)), compaction_script::script());
     write_config(&sandbox.config_dir, &server.provider(), MODEL, |config| {
         config.autonomy.level = openprx::security::AutonomyLevel::Full;
-        config.agent.compaction.mode = openprx::config::schema::AgentCompactionMode::Switch;
+        config.agent.compaction.mode = openprx::config::schema::AgentCompactionMode::Off;
         config.agent.compaction.max_context_tokens = compaction_script::SMALL_WINDOW_TOKENS;
         config.agent.compaction.reserve_tokens = RESERVE_TOKENS;
-        config.agent.compaction.keep_recent_messages = KEEP_EVERYTHING;
+        config.agent.compaction.keep_recent_messages = KEEP_RECENT;
         config.memory.auto_save = false;
     });
     let lines: Vec<String> = (0..OVERSIZED_LINES).map(oversized_line).collect();
@@ -783,13 +795,18 @@ struct TrimThenHandoff {
     trimmed_before_handoff: std::sync::atomic::AtomicBool,
 }
 
-/// Whether `request` carries the planted user message itself (the request's
-/// session-context preamble quotes it too, so a substring match would not
-/// tell).
+/// Whether `request` carries the planted user message itself: its typed text,
+/// followed only by the date and time line it was sent with (018613e10).
 fn carries_planted_message(request: &serde_json::Value) -> bool {
-    request["messages"]
-        .as_array()
-        .is_some_and(|messages| messages.iter().any(|message| message_text(message) == PLANT))
+    request["messages"].as_array().is_some_and(|messages| {
+        messages.iter().any(|message| {
+            message["role"] == "user"
+                && message_text(message).strip_prefix(PLANT).is_some_and(|rest| {
+                    rest.strip_prefix(plain_chat::TIME_TAIL_OPENING)
+                        .is_some_and(|clock| clock.ends_with(']') && !clock.contains('\n'))
+                })
+        })
+    })
 }
 
 /// The compaction script, except that the [`TRIM_THEN_HANDOFF`] turn reads one

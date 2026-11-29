@@ -616,13 +616,14 @@ async fn newest_handoff_is_trimmed_last_on_overflow_without_handoff() {
                 script.push(Err("context window exceeded by scripted provider".to_string()));
                 script.push(text("probe complete"));
                 let provider = ScriptedRequestLog::new(true, script);
+                // The history ends with the request, as every turn's does: a
+                // tool round after assistant text is repaired away (5a7054cff).
                 let mut history = vec![
                     ChatMessage::system("sys"),
                     note,
                     ChatMessage::user("an older request"),
                     ChatMessage::assistant("older completed turn"),
                     ChatMessage::user(REQUEST),
-                    ChatMessage::assistant("Current task acknowledged."),
                 ];
                 let config = crate::config::AgentCompactionConfig {
                     mode: crate::config::AgentCompactionMode::Off,

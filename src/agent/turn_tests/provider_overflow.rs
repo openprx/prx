@@ -14,6 +14,9 @@ struct OverflowProvider {
     compaction_calls: AtomicUsize,
     rounds: usize,
     always_overflow: bool,
+    /// From the first call on, every second call is refused as an overflow
+    /// and every other one asks for a tool round.
+    overflow_every_other_call: bool,
     requests: Mutex<Vec<Vec<ChatMessage>>>,
     summary_sizes: Mutex<VecDeque<usize>>,
 }
@@ -22,7 +25,10 @@ impl OverflowProvider {
     fn response(&self, messages: &[ChatMessage]) -> anyhow::Result<ChatResponse> {
         self.requests.lock().expect("captured requests").push(messages.to_vec());
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
-        if call < self.rounds {
+        if self.overflow_every_other_call && call % 2 == 1 {
+            anyhow::bail!("context window exceeded by scripted provider");
+        }
+        if call < self.rounds || self.overflow_every_other_call {
             return Ok(ChatResponse {
                 text: None,
                 tool_calls: vec![ToolCall {
@@ -123,6 +129,7 @@ async fn overflow_turn(
     streaming: bool,
     events: &Arc<OverflowEvents>,
     workspace: &std::path::Path,
+    ingest: Option<crate::agent::document_ingest::DocumentIngestRuntime>,
 ) -> anyhow::Result<(ToolLoopOutcome, ToolLoopTrace)> {
     let security = Arc::new(crate::security::SecurityPolicy::from_config(
         &crate::config::AutonomyConfig::default(),
@@ -168,7 +175,12 @@ async fn overflow_turn(
             approval: None,
             approval_resolver: None,
             runtime_adapter: Some(adapter),
-            memory: ToolLoopMemory::none().with_canonical_history(canonical, false),
+            memory: match ingest {
+                Some(ingest) => ToolLoopMemory::none()
+                    .with_canonical_history(canonical, false)
+                    .with_ingest(ingest),
+                None => ToolLoopMemory::none().with_canonical_history(canonical, false),
+            },
         },
         TurnDelivery {
             cancellation: None,
@@ -190,13 +202,15 @@ fn overflow_config(mode: AgentCompactionMode) -> AgentCompactionConfig {
 async fn provider_overflow_retry_keeps_current_request() {
     Box::pin(async {
         for streaming in [false, true] {
-            // None: no config; Off: no patch; Safeguard: auxiliary provider
-            // error; Aggressive: replacing summary with the Tail restore rule.
-            for config in [
-                None,
-                Some(overflow_config(AgentCompactionMode::Off)),
-                Some(overflow_config(AgentCompactionMode::Switch)),
-                Some(overflow_config(AgentCompactionMode::Switch)),
+            // None: no config; Off: no patch; Switch twice, over a durable
+            // scope: a handoff whose summary call succeeds, and one whose
+            // summary call fails (the note is written without a summary). The
+            // summary modes are gone (58cc67aae).
+            for (config, summary_sizes) in [
+                (None, Vec::new()),
+                (Some(overflow_config(AgentCompactionMode::Off)), Vec::new()),
+                (Some(overflow_config(AgentCompactionMode::Switch)), vec![40]),
+                (Some(overflow_config(AgentCompactionMode::Switch)), Vec::new()),
             ] {
                 let tmp = TempDir::new().expect("overflow workspace");
                 std::fs::write(tmp.path().join("overflow-probe.txt"), PROBE_CONTENT).expect("probe file");
@@ -205,32 +219,73 @@ async fn provider_overflow_retry_keeps_current_request() {
                     compaction_calls: AtomicUsize::new(0),
                     rounds: 9,
                     always_overflow: false,
+                    overflow_every_other_call: false,
                     requests: Mutex::new(Vec::new()),
-                    summary_sizes: Mutex::new(VecDeque::new()),
+                    summary_sizes: Mutex::new(VecDeque::from(summary_sizes)),
                 };
                 let events = Arc::new(OverflowEvents::default());
                 // Byte-identical older input cannot stand in for the current Q.
-                // Plain assistant boundaries put Q inside the summary range;
-                // the nine native call/result pairs are produced by the loop.
+                // The history ends with Q, as every turn's does (a tool round
+                // after assistant text is repaired away, 5a7054cff); the nine
+                // native call/result pairs are produced by the loop.
                 let mut history = vec![
                     ChatMessage::system("sys"),
                     ChatMessage::user(REQUEST),
                     ChatMessage::assistant("older completed turn"),
+                    ChatMessage::user("another earlier question"),
+                    ChatMessage::assistant("another earlier answer"),
                     ChatMessage::user(REQUEST),
-                    ChatMessage::assistant("Current task acknowledged."),
-                    ChatMessage::assistant("Retained boundary before the native rounds."),
                 ];
-                let (outcome, _) =
-                    overflow_turn(&mut history, &provider, config.as_ref(), streaming, &events, tmp.path())
-                        .await
-                        .expect("overflow recovery completes with Q intact");
+                let switch_mode = config
+                    .as_ref()
+                    .is_some_and(|c| matches!(c.mode, AgentCompactionMode::Switch));
+                // A switch needs the turns as stored rows and a durable scope.
+                let ingest = if switch_mode {
+                    let memory: Arc<dyn crate::memory::Memory> =
+                        Arc::new(crate::memory::SqliteMemory::new(tmp.path()).expect("test: sqlite memory"));
+                    let envelope =
+                        crate::runtime::envelope::RuntimeEnvelope::agent("workspace-overflow", "run-overflow");
+                    let fabric = crate::memory::MemoryFabric::new(Arc::clone(&memory), "workspace-overflow");
+                    for (index, message) in history.iter().enumerate().skip(1) {
+                        if message.role == "user" {
+                            fabric
+                                .record_inbound_user_message(
+                                    envelope.message_scope(),
+                                    message.content.clone(),
+                                    Some(format!("overflow-source-{index}")),
+                                    None,
+                                )
+                                .await
+                                .expect("test: record user row");
+                        } else {
+                            fabric
+                                .record_assistant_message(envelope.message_scope(), message.content.clone())
+                                .await
+                                .expect("test: record assistant row");
+                        }
+                    }
+                    Some(crate::agent::document_ingest::DocumentIngestRuntime::from_envelope(
+                        memory, &envelope,
+                    ))
+                } else {
+                    None
+                };
+                let (outcome, _) = overflow_turn(
+                    &mut history,
+                    &provider,
+                    config.as_ref(),
+                    streaming,
+                    &events,
+                    tmp.path(),
+                    ingest,
+                )
+                .await
+                .expect("overflow recovery completes with Q intact");
                 assert_eq!(outcome.into_text(), "probe complete");
                 assert_eq!(
                     provider.compaction_calls.load(Ordering::SeqCst) > 0,
-                    config
-                        .as_ref()
-                        .is_some_and(|c| matches!(c.mode, AgentCompactionMode::Switch)),
-                    "the error route must really invoke the failing compaction provider"
+                    switch_mode,
+                    "a switch asks the handoff summary of the provider; nothing else does"
                 );
                 let requests = provider.requests.lock().expect("requests");
                 assert_eq!(requests.len(), 11, "nine tool rounds, overflow, success");
@@ -255,11 +310,12 @@ async fn provider_overflow_retry_keeps_current_request() {
                 assert!(!retry.iter().any(|m| m.content == "older completed turn"));
                 assert!(retry.iter().any(|m| m.role == "tool"), "retain completed work");
                 assert_eq!(first_orphan_tool_index(retry), None, "native call/result pairs survive");
-                if streaming
-                    && config
-                        .as_ref()
-                        .is_some_and(|c| matches!(c.mode, AgentCompactionMode::Switch))
-                {
+                assert_eq!(
+                    retry.iter().any(|m| m.content.contains("[context_handoff]")),
+                    switch_mode,
+                    "the retry carries a handoff exactly when a switch ran"
+                );
+                if streaming && switch_mode {
                     let events = events.0.lock().expect("events");
                     let (patch, source_history) = events
                         .iter()
@@ -269,7 +325,7 @@ async fn provider_overflow_retry_keeps_current_request() {
                             } => Some((patch, source_history)),
                             _ => None,
                         })
-                        .expect("streaming summary publishes its restored view");
+                        .expect("streaming switch publishes its restored view");
                     // The patch is built from the canonical history and guarded by it;
                     // the provider requests add prompt sections to the system message.
                     let conversation = |messages: &[ChatMessage]| {
@@ -302,15 +358,41 @@ async fn provider_overflow_retry_keeps_current_request() {
                             .filter(|(_, content)| !crate::agent::turn_contracts::is_loop_written_user_note(content))
                             .collect::<Vec<_>>()
                     };
+                    // The provider view shows a handoff in its compact rendering;
+                    // the patch carries the stored note.
+                    let rendered: Vec<ChatMessage> = replayed
+                        .iter()
+                        .map(|message| ChatMessage {
+                            role: message.role.clone(),
+                            content: crate::context::reduce::handoff_note::render_context_handoff_for_provider(
+                                &message.role,
+                                &message.content,
+                            )
+                            .into_owned(),
+                        })
+                        .collect();
                     assert_eq!(
-                        conversation(&replayed),
+                        conversation(&rendered),
                         without_loop_notes(retry),
                         "worker patch replays the retry view without its loop notes"
                     );
+                    // The live request is never folded (0907335a6): it stays in
+                    // front of this turn's rounds.
+                    let request_at = retry
+                        .iter()
+                        .rposition(|m| m.role == "user")
+                        .expect("test: the retry carries a user message");
                     assert_eq!(
-                        retry.last().map(|m| m.content.as_str()),
+                        retry.get(request_at).map(|m| m.content.as_str()),
                         Some(REQUEST),
-                        "summary restoration uses Tail"
+                        "the newest user message of the retry is Q"
+                    );
+                    assert!(
+                        retry
+                            .iter()
+                            .skip(request_at + 1)
+                            .all(|m| m.role == "tool" || m.role == "assistant"),
+                        "only this turn's rounds follow Q"
                     );
                 }
             }
@@ -333,6 +415,7 @@ async fn provider_overflow_irreducible_request_stops() {
                     compaction_calls: AtomicUsize::new(0),
                     rounds,
                     always_overflow: true,
+                    overflow_every_other_call: false,
                     requests: Mutex::new(Vec::new()),
                     summary_sizes: Mutex::new(VecDeque::new()),
                 };
@@ -345,6 +428,7 @@ async fn provider_overflow_irreducible_request_stops() {
                     streaming,
                     &events,
                     tmp.path(),
+                    None,
                 )
                 .await
                 .expect_err("irreducible Q must stop");
@@ -376,20 +460,22 @@ async fn provider_overflow_recovery_stops_after_three_passes() {
     Box::pin(async {
         for streaming in [false, true] {
             let tmp = TempDir::new().expect("pass cap workspace");
+            std::fs::write(tmp.path().join("overflow-probe.txt"), PROBE_CONTENT).expect("probe file");
+            // Every second call overflows and every other one asks for a tool
+            // round, so each recovery pass has a round to trim away and makes
+            // progress; the fourth overflow meets the cap. (The shrinking
+            // summaries that drove this before are gone with the summary
+            // modes, 58cc67aae; a switch without a durable scope trims.)
             let provider = OverflowProvider {
                 calls: AtomicUsize::new(0),
                 compaction_calls: AtomicUsize::new(0),
                 rounds: 0,
-                always_overflow: true,
+                always_overflow: false,
+                overflow_every_other_call: true,
                 requests: Mutex::new(Vec::new()),
-                summary_sizes: Mutex::new(VecDeque::from([1_000, 200, 10])),
+                summary_sizes: Mutex::new(VecDeque::new()),
             };
-            let mut history = vec![
-                ChatMessage::system("sys"),
-                ChatMessage::user(REQUEST),
-                ChatMessage::assistant("old detail ".repeat(4_000)),
-                ChatMessage::assistant("retained boundary"),
-            ];
+            let mut history = vec![ChatMessage::system("sys"), ChatMessage::user(REQUEST)];
             let mut config = overflow_config(AgentCompactionMode::Switch);
             config.keep_recent_messages = 1;
             let error = overflow_turn(
@@ -399,18 +485,27 @@ async fn provider_overflow_recovery_stops_after_three_passes() {
                 streaming,
                 &Arc::new(OverflowEvents::default()),
                 tmp.path(),
+                None,
             )
             .await
             .expect_err("finite recovery cap");
             assert!(
                 matches!(
                     error.downcast_ref::<ContextCapacityError>(),
-                    Some(ContextCapacityError::RecoveryPassLimit { .. })
+                    Some(ContextCapacityError::RecoveryPassLimit { limit: 3, .. })
                 ),
                 "{error:#}"
             );
-            assert_eq!(provider.compaction_calls.load(Ordering::SeqCst), 3);
-            assert_eq!(provider.calls.load(Ordering::SeqCst), 4);
+            assert_eq!(
+                provider.compaction_calls.load(Ordering::SeqCst),
+                0,
+                "no durable scope: no handoff summary is asked"
+            );
+            assert_eq!(
+                provider.calls.load(Ordering::SeqCst),
+                8,
+                "four tool rounds and four overflows: three recovered, the fourth meets the cap"
+            );
             for request in provider.requests.lock().expect("requests").iter() {
                 assert_eq!(
                     request
