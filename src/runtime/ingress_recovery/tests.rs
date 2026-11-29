@@ -101,7 +101,21 @@ impl Provider for RecordedProvider {
         assert_eq!(model, MODEL);
         let calls = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
         if self.mode == "probe" {
-            let resent = request.messages.iter().any(|message| message.content.contains(INPUT));
+            // A resend replays the historical input as a message of its own.
+            // The owner's memory is recalled by design into two places only:
+            // the memory index at the end of the system prompt (the fixture's
+            // core note carries the input's text) and the recall prefix of
+            // the probe's own request, ahead of the probe's text. Neither is a
+            // resend.
+            let resent = request.messages.iter().any(|message| {
+                if message.role == "system" {
+                    return false;
+                }
+                message
+                    .content
+                    .split_once(PROBE)
+                    .map_or(message.content.contains(INPUT), |(_, after)| after.contains(INPUT))
+            });
             self.historical_resends.fetch_add(usize::from(resent), Ordering::SeqCst);
             assert!(
                 !resent,
