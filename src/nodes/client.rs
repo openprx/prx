@@ -32,7 +32,7 @@ pub fn process_node_manager(workspace_dir: &Path) -> Arc<NodeManager> {
 
 struct ManagedNodeClient {
     node: RemoteNodeConfig,
-    timeout: Duration,
+    timeout: Option<Duration>,
     retry_max: u8,
     client: Arc<RemoteNodeClient>,
 }
@@ -50,10 +50,13 @@ impl NodeManager {
     pub fn client_for(
         &self,
         node: &RemoteNodeConfig,
-        default_timeout_ms: u64,
+        default_timeout_ms: Option<u64>,
         default_retry_max: u8,
     ) -> Result<Arc<RemoteNodeClient>> {
-        let timeout = Duration::from_millis(node.timeout_ms.unwrap_or(default_timeout_ms).max(100));
+        let timeout = node
+            .timeout_ms
+            .or(default_timeout_ms)
+            .map(|timeout_ms| Duration::from_millis(timeout_ms.max(100)));
         let retry_max = node.retry_max.unwrap_or(default_retry_max);
 
         if let Some(managed) = self.clients.read().get(&node.id) {
@@ -412,14 +415,14 @@ mod tests {
     fn node_manager_reuses_client_and_replaces_changed_config() {
         let manager = NodeManager::default();
         let node = mock_node();
-        let first = manager.client_for(&node, 15_000, 2).unwrap();
-        let replay = manager.client_for(&node, 15_000, 2).unwrap();
+        let first = manager.client_for(&node, Some(15_000), 2).unwrap();
+        let replay = manager.client_for(&node, Some(15_000), 2).unwrap();
         assert!(Arc::ptr_eq(&first, &replay));
         assert_eq!(manager.len(), 1);
 
         let mut changed = node;
         changed.bearer_token = "rotated-token".to_string();
-        let replaced = manager.client_for(&changed, 15_000, 2).unwrap();
+        let replaced = manager.client_for(&changed, Some(15_000), 2).unwrap();
         assert!(!Arc::ptr_eq(&first, &replaced));
         assert_eq!(manager.len(), 1);
     }

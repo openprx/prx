@@ -108,7 +108,7 @@ async fn main() -> Result<()> {
         cfg.sandbox_root = root;
     }
     if let Some(timeout_ms) = cli.exec_timeout_ms {
-        cfg.exec_timeout_ms = timeout_ms;
+        cfg.exec_timeout_ms = Some(timeout_ms);
     }
     if !cli.allowed_commands.is_empty() {
         cfg.allowed_commands = cli.allowed_commands;

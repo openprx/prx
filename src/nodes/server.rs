@@ -414,8 +414,10 @@ async fn handle_exec_shell(state: &AppState, params: ExecShellParams, source_ip:
     };
 
     let callback_url = validate_callback_url(params.callback_url.as_deref())?;
-    let timeout_ms = params.timeout_ms.unwrap_or(state.config.exec_timeout_ms);
-    let timeout = Duration::from_millis(timeout_ms.max(1));
+    let timeout = params
+        .timeout_ms
+        .or(state.config.exec_timeout_ms)
+        .map(|timeout_ms| Duration::from_millis(timeout_ms.max(1)));
     let async_exec = params.async_exec.unwrap_or(false);
     let env = validate_node_environment(params.env)?;
     let async_permit = async_exec
@@ -487,7 +489,7 @@ async fn execute_shell_command(
     parsed_command: &ParsedCommand,
     cwd: Option<PathBuf>,
     env: Option<HashMap<String, String>>,
-    timeout: Duration,
+    timeout: Option<Duration>,
     task_id: &str,
     cancellation: CancellationToken,
 ) -> ExecShellResult {
@@ -545,7 +547,12 @@ async fn execute_shell_command(
         ))
     });
 
-    let deadline = tokio::time::sleep(timeout);
+    let deadline = async {
+        match timeout {
+            Some(timeout) => tokio::time::sleep(timeout).await,
+            None => std::future::pending().await,
+        }
+    };
     tokio::pin!(deadline);
     let (exit_code, timed_out, cancelled, lifecycle_error) = tokio::select! {
         status = child.wait() => match status {
@@ -1466,7 +1473,7 @@ mod tests {
         config.sandbox_root = temp.path().to_string_lossy().to_string();
         config.allowed_commands = vec!["sh".to_string()];
         config.max_output_bytes = 64;
-        config.exec_timeout_ms = 5_000;
+        config.exec_timeout_ms = Some(5_000);
         let max_concurrent_tasks = config.max_concurrent_tasks;
         let sandbox_root = prepare_sandbox_root(&config.sandbox_root).unwrap();
         AppState {
@@ -1546,7 +1553,7 @@ mod tests {
             &command,
             Some(state.sandbox_root.path.clone()),
             None,
-            Duration::from_secs(5),
+            Some(Duration::from_secs(5)),
             "bounded-output",
             CancellationToken::new(),
         )
@@ -1628,7 +1635,7 @@ mod tests {
                     &command,
                     Some(state_for_task.sandbox_root.path.clone()),
                     None,
-                    COMMAND_TIMEOUT,
+                    Some(COMMAND_TIMEOUT),
                     "process-tree",
                     cancellation_for_task,
                 )

@@ -3,9 +3,11 @@ use super::{Deserialize, JsonSchema, Serialize};
 /// Remote node proxy configuration for core-side RPC calls and node daemon defaults.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct NodesConfig {
-    /// Default request timeout for node RPC calls.
-    #[serde(default = "default_nodes_timeout_ms")]
-    pub request_timeout_ms: u64,
+    /// Optional default total timeout for node RPC calls. Unset by default: a
+    /// call runs until it returns, fails or the turn is cancelled. A node's
+    /// own `timeout_ms` overrides it. Connecting is always limited to 15 s.
+    #[serde(default)]
+    pub request_timeout_ms: Option<u64>,
     /// Default max retries for node RPC calls.
     #[serde(default = "default_nodes_retry_max")]
     pub retry_max: u8,
@@ -17,10 +19,6 @@ pub struct NodesConfig {
     pub server: NodeServerConfig,
 }
 
-pub(super) const fn default_nodes_timeout_ms() -> u64 {
-    15_000
-}
-
 pub(super) const fn default_nodes_retry_max() -> u8 {
     2
 }
@@ -28,7 +26,7 @@ pub(super) const fn default_nodes_retry_max() -> u8 {
 impl Default for NodesConfig {
     fn default() -> Self {
         Self {
-            request_timeout_ms: default_nodes_timeout_ms(),
+            request_timeout_ms: None,
             retry_max: default_nodes_retry_max(),
             nodes: Vec::new(),
             server: NodeServerConfig::default(),
@@ -73,9 +71,11 @@ pub struct NodeServerConfig {
     /// Sandbox root directory for read/write/cwd constraints.
     #[serde(default = "default_node_server_sandbox_root")]
     pub sandbox_root: String,
-    /// Default command timeout in milliseconds.
-    #[serde(default = "default_node_server_exec_timeout_ms")]
-    pub exec_timeout_ms: u64,
+    /// Optional default command timeout in milliseconds. Unset by default: a
+    /// command runs until it exits or is cancelled. A request's own
+    /// `timeout_ms` overrides it.
+    #[serde(default)]
+    pub exec_timeout_ms: Option<u64>,
     /// Maximum combined stdout/stderr bytes captured per command and maximum
     /// file read/write payload accepted by the node RPC server.
     #[serde(default = "default_node_server_max_output_bytes")]
@@ -114,10 +114,6 @@ pub(super) fn default_node_server_sandbox_root() -> String {
     ".".to_string()
 }
 
-pub(super) const fn default_node_server_exec_timeout_ms() -> u64 {
-    15_000
-}
-
 pub(super) const fn default_node_server_max_output_bytes() -> usize {
     1_048_576
 }
@@ -141,7 +137,7 @@ impl Default for NodeServerConfig {
             bearer_token: String::new(),
             hmac_secret: None,
             sandbox_root: default_node_server_sandbox_root(),
-            exec_timeout_ms: default_node_server_exec_timeout_ms(),
+            exec_timeout_ms: None,
             max_output_bytes: default_node_server_max_output_bytes(),
             max_concurrent_tasks: default_node_server_max_concurrent_tasks(),
             task_result_ttl_ms: default_node_server_task_result_ttl_ms(),

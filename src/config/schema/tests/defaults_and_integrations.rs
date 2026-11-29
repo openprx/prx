@@ -517,7 +517,7 @@ default_temperature = 0.7
 #[test]
 async fn nodes_config_defaults() {
     let nodes = NodesConfig::default();
-    assert_eq!(nodes.request_timeout_ms, 15_000);
+    assert_eq!(nodes.request_timeout_ms, None);
     assert_eq!(nodes.retry_max, 2);
     assert_eq!(nodes.server.listen_addr, "127.0.0.1:8787");
     assert_eq!(nodes.server.max_concurrent_tasks, 8);

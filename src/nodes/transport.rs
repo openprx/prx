@@ -22,6 +22,9 @@ pub struct TransportRequest {
     pub params: Value,
 }
 
+/// Limit on establishing a connection to a node; not a limit on the call.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[async_trait]
 pub trait NodeTransport: Send + Sync {
     async fn call(&self, request: &TransportRequest) -> Result<Value>;
@@ -34,12 +37,17 @@ pub struct H2Transport {
 }
 
 impl H2Transport {
-    pub fn new(timeout: Duration, max_retries: u8) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(timeout)
-            .http2_prior_knowledge()
-            .build()
-            .context("failed to build HTTP/2 transport client")?;
+    /// `timeout` is the optional total deadline of one request; with `None` a
+    /// request runs until it returns or fails. Connecting is always limited.
+    pub fn new(timeout: Option<Duration>, max_retries: u8) -> Result<Self> {
+        let builder = reqwest::Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
+            .http2_prior_knowledge();
+        let builder = match timeout {
+            Some(timeout) => builder.timeout(timeout),
+            None => builder,
+        };
+        let client = builder.build().context("failed to build HTTP/2 transport client")?;
 
         Ok(Self { client, max_retries })
     }

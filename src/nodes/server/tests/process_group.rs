@@ -195,7 +195,7 @@ async fn command_timeout_expires_on_the_logical_clock_and_kills_the_group() {
             &command,
             Some(state.sandbox_root.path.clone()),
             None,
-            Duration::from_secs(30),
+            Some(Duration::from_secs(30)),
             "logical-process-tree",
             cancellation,
         )
@@ -258,7 +258,7 @@ async fn terminal_spawn_failure_stops_both_blocking_observers() {
             &command,
             Some(state.sandbox_root.path.clone()),
             None,
-            Duration::from_secs(30),
+            Some(Duration::from_secs(30)),
             "forced-spawn-failure",
             CancellationToken::new(),
         )
