@@ -11,8 +11,9 @@ use super::classify::{
     stream_retry_kind,
 };
 use super::retry_policy::{RetryCounts, RetryKind, rate_limit_wait_ms, retry_budget};
+use super::retry_wait::{notice_fallback, notice_retry};
 use super::wait::{RetryWait, overload_wait_ms, parse_stream_retry_after_ms, plan_wait_from_hint};
-use super::{RefusedCandidates, circuit_reason, complete_circuit, notice_fallback, notice_retry};
+use super::{RefusedCandidates, circuit_reason, complete_circuit};
 use crate::llm::route_decision::{AttemptStatus, ProviderAttempt};
 use crate::providers::retry_notice::ProviderRetryClass;
 use crate::security::redaction::redact_provider_text;
