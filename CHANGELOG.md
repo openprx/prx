@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The tool scheduler's shared-resource barriers are removed. Tool calls of
+  different sessions run concurrently: a long `shell`, `delegate` or memory
+  write in one session no longer makes another session's `shell`,
+  `file_write`, `cron`, `memory_store`, `sessions_spawn` or similar call wait,
+  and no call is refused after 60 seconds with "could not acquire
+  shared-resource barrier". The `barrier_timeout` refusal cause is gone from
+  `tool.call.refused` rows and the rf `tool_status` frame. Stateful calls of
+  one model reply still run in the order the model issued them.
 - BREAKING (operators): the git-specific rules of the shell path are removed.
   A command that runs git is an ordinary shell command at every autonomy
   level: below Full it is no longer refused, and operator cron and Xin jobs,

@@ -955,7 +955,7 @@ approval, pre-approval refusal, or termination causes: `owner_denied`, `expired`
 `path_invalid`, `path_forbidden`, `path_outside_workspace`,
 `path_symlink_outside`, `path_dynamic_shell_argument`,
 `path_active_shell_substitution`, `invalid_arguments`, `unknown_tool`,
-`stale_capability`, `service_unavailable`, `barrier_timeout`, or
+`stale_capability`, `service_unavailable`, or
 `tool_not_exposed`. Other tool failures use `failed`, `indeterminate`,
 `preparation_denied`, or `idempotency_conflict`. The `cause` set is open:
 PRX may add cause values under the same token without a new token. The phase
