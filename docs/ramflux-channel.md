@@ -444,10 +444,11 @@ encrypt_at_rest = true
 
 ```
 
-Unknown keys are rejected. The config loader drops empty tables, so a bare
-`[channels_config.ramflux]` header does not enable the channel: give the table
-at least one key, for example `authorization_mode = "full"`. The table has no
-accounts: an account is the
+Unknown keys are rejected. The table is optional: the bridge runs whenever at
+least one enabled named agent carries an `rf_account_id`, and the table only
+overrides the defaults shown above (an empty table is the same as none). No
+init flag or config edit is needed to enable the bridge; binding an agent
+through `/api/agents` is the whole setup. The table has no accounts: an account is the
 `rf_account_id` of a named agent, set through `PUT /api/agents/{name}`
 (`"rf_account_id": "<account id>"`; absent keeps it, `null` clears it).
 Memory for an account is namespaced as `agent_account_id/conversation_id`.

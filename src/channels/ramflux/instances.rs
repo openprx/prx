@@ -103,6 +103,17 @@ fn binding<'a>(config: &Config, name: &'a str, agent: &'a DelegateAgentConfig) -
     })
 }
 
+/// Whether the bridge runs: at least one enabled named agent carries an
+/// `rf_account_id`. `[channels_config.ramflux]` is optional and only
+/// overrides the channel defaults.
+#[must_use]
+pub fn bridge_wanted(config: &Config) -> bool {
+    config
+        .agents
+        .iter()
+        .any(|(name, agent)| binding(config, name, agent).is_some())
+}
+
 /// The bindings that can get a socket. A socket path over the Unix limit
 /// and a socket file name that another agent's account already uses (the
 /// 16-hex prefix collides) are configuration errors: that instance is not
@@ -247,9 +258,7 @@ impl RamfluxChannel {
     /// next start of the channels component tries again.
     #[must_use]
     pub fn for_agents(config: &Config) -> Vec<Self> {
-        let Some(bridge) = config.channels_config.ramflux.as_ref() else {
-            return Vec::new();
-        };
+        let bridge = config.channels_config.ramflux.clone().unwrap_or_default();
         let workspace_dir = config.workspace_dir.as_path();
         let secrets = secrets_dir(config);
         let mut bindings: Vec<Binding<'_>> = config
@@ -287,9 +296,7 @@ impl RamfluxChannel {
     /// socket, and whether the agent is enabled (a disabled agent has none).
     #[must_use]
     pub fn describe_agents(config: &Config) -> Vec<(String, String, bool, DoctorReport)> {
-        let Some(bridge) = config.channels_config.ramflux.as_ref() else {
-            return Vec::new();
-        };
+        let bridge = config.channels_config.ramflux.clone().unwrap_or_default();
         let mut agents: Vec<_> = config
             .agents
             .iter()

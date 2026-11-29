@@ -1764,7 +1764,6 @@ fn has_supervised_channels(config: &Config) -> bool {
         nextcloud_talk,
         qq,
         wacli,
-        ramflux,
         ..
     } = &config.channels_config;
 
@@ -1797,7 +1796,9 @@ fn has_supervised_channels(config: &Config) -> bool {
         || nextcloud_talk.is_some()
         || qq.is_some()
         || wacli.is_some()
-        || ramflux.is_some()
+        // The bridge runs for every enabled agent carrying `rf_account_id`;
+        // its `[channels_config.ramflux]` table is optional.
+        || crate::channels::ramflux::bridge_wanted(config)
 }
 
 mod systemd_notify {

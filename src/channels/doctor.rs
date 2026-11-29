@@ -31,7 +31,7 @@ pub fn channel_configuration_statuses(config: &Config) -> Vec<(&'static str, boo
         ("Lark", config.channels_config.lark.is_some()),
         ("DingTalk", config.channels_config.dingtalk.is_some()),
         ("QQ", config.channels_config.qq.is_some()),
-        ("Ramflux", config.channels_config.ramflux.is_some()),
+        ("Ramflux", super::ramflux::bridge_wanted(config)),
     ]
 }
 
@@ -234,9 +234,9 @@ pub async fn doctor_channels(config: Config) -> Result<()> {
         }
     }
 
-    if config.channels_config.ramflux.is_some() {
+    {
         let agents = RamfluxChannel::describe_agents(&config);
-        if agents.is_empty() {
+        if agents.is_empty() && config.channels_config.ramflux.is_some() {
             println!("  Ramflux: no agent carries an rf_account_id; no socket is opened");
         }
         for (agent, account_hash, enabled, report) in agents {
