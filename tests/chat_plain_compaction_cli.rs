@@ -32,8 +32,10 @@ const LARGE_WINDOW_TOKENS: usize = 200_000;
 const RESERVE_TOKENS: usize = 256;
 /// Messages kept verbatim after compaction.
 const KEEP_RECENT: usize = 2;
-/// Longest wait for one turn's assistant event.
-const TURN_DEADLINE: Duration = Duration::from_secs(120);
+/// Longest wait for one turn's assistant event: below the 60 s at which
+/// nextest kills a test, so a turn that never commits fails with its own
+/// message and the state the wait saw.
+const TURN_DEADLINE: Duration = Duration::from_secs(45);
 /// Polling interval of the real SQLite store.
 const POLL: Duration = Duration::from_millis(50);
 
@@ -776,24 +778,11 @@ fn a_per_request_trim_never_reaches_the_saved_session() {
     );
 }
 
-/// The user line of the multi-round tool turn in which a per-request trim
-/// runs first and a durable handoff follows.
+/// The user line of the multi-round tool turn that crosses the window and
+/// hands off in the middle of the turn.
 const TRIM_THEN_HANDOFF: &str = "TRIM-THEN-HANDOFF read every filler";
-/// Messages a handoff keeps verbatim in the trim-then-handoff case. The tool
-/// turn crosses the window while the history still has at most this many
-/// non-system messages, so nothing can be handed off and the preflight trims
-/// the request (dropping the planted exchange); two tool rounds later the
-/// history outgrows it by the planted exchange, which the handoff then
-/// replaces.
+/// Messages a handoff keeps verbatim in the mid-turn handoff cases.
 const TRIM_THEN_HANDOFF_KEEP: usize = 15;
-
-/// What the [`TRIM_THEN_HANDOFF`] script saw.
-#[derive(Default)]
-struct TrimThenHandoff {
-    /// A request of the turn carried neither the planted message nor a
-    /// handoff: the per-request trim had left the planted exchange out.
-    trimmed_before_handoff: std::sync::atomic::AtomicBool,
-}
 
 /// Whether `request` carries the planted user message itself: its typed text,
 /// followed only by the date and time line it was sent with (018613e10).
@@ -812,7 +801,7 @@ fn carries_planted_message(request: &serde_json::Value) -> bool {
 /// The compaction script, except that the [`TRIM_THEN_HANDOFF`] turn reads one
 /// filler file per provider call until its request carries a handoff, then
 /// ends with `NOTED`.
-fn script_trim_then_handoff(seen: std::sync::Arc<TrimThenHandoff>) -> Script {
+fn script_trim_then_handoff() -> Script {
     let mut base = compaction_script::script();
     let mut rounds = 0;
     Box::new(move |index, request| {
@@ -821,10 +810,6 @@ fn script_trim_then_handoff(seen: std::sync::Arc<TrimThenHandoff>) -> Script {
         }
         if compaction_script::handoff_id(request).is_some() || rounds >= SWITCH_FILLERS {
             return Scripted::text(compaction_script::NOTED);
-        }
-        if !carries_planted_message(request) {
-            seen.trimmed_before_handoff
-                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
         let file = format!("f{rounds}.txt");
         rounds += 1;
@@ -893,23 +878,40 @@ fn saved_handoff_references(saved: &[(String, String)]) -> Vec<String> {
         .collect()
 }
 
-/// A per-request trim runs first inside a multi-round tool turn and leaves
-/// the planted exchange out of the provider view; later in the same turn the
-/// preflight hands off, through real HTTP/SSE and real SQLite. The handoff is
-/// built from the untrimmed canonical history, so it references the planted
-/// exchange the trim left out, the saved session keeps every turn from before
-/// the trim (as retained bytes or through the handoff), and a later lookup
-/// recovers the planted fact.
+/// The stored content of the `message.created` row of each of `event_ids`,
+/// in that order.
+fn stored_message_contents(sandbox: &Sandbox, event_ids: &[String]) -> Vec<String> {
+    let database = rusqlite::Connection::open_with_flags(
+        sandbox.workspace.join("memory/brain.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("test: open real store");
+    event_ids
+        .iter()
+        .map(|event_id| {
+            database
+                .query_row(
+                    "SELECT content FROM message_events WHERE event_type = 'message.created' AND event_id = ?1",
+                    [event_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .expect("test: stored message row")
+        })
+        .collect()
+}
+
+/// A multi-round tool turn crosses the window, through real HTTP/SSE and
+/// real SQLite. The reduction after the tool results hands off before it
+/// trims anything: no request of the turn leaves the planted exchange out
+/// unless it carries the handoff, the handoff references every turn that left
+/// the view, the stored rows keep those turns byte for byte (the saved session
+/// keeps each as bytes or through the handoff), and a later lookup recovers
+/// the planted fact.
 #[test]
-fn a_handoff_after_a_trim_in_the_same_turn_keeps_the_trimmed_turns() {
+fn a_mid_turn_handoff_comes_before_any_trim_and_keeps_every_turn() {
     let sandbox = Sandbox::new();
     write_filler_files(&sandbox.workspace, SWITCH_FILLERS);
-    let seen = std::sync::Arc::new(TrimThenHandoff::default());
-    let server = LoopbackOpenAi::start(
-        MODEL,
-        Some((11, 7)),
-        script_trim_then_handoff(std::sync::Arc::clone(&seen)),
-    );
+    let server = LoopbackOpenAi::start(MODEL, Some((11, 7)), script_trim_then_handoff());
     write_config(&sandbox.config_dir, &server.provider(), MODEL, |config| {
         config.autonomy.level = openprx::security::AutonomyLevel::Full;
         config.agent.compaction.mode = openprx::config::schema::AgentCompactionMode::Switch;
@@ -925,7 +927,7 @@ fn a_handoff_after_a_trim_in_the_same_turn_keeps_the_trimmed_turns() {
     let saved = wait_for_saved_reply_to(&sandbox, TRIM_THEN_HANDOFF);
     chat.turn(RECALL, 3);
     let output = chat.exit();
-    assert_clean(&output, "a trim then a handoff in one turn, then a recall");
+    assert_clean(&output, "a mid-turn handoff, then a recall");
 
     let shapes: Vec<(usize, bool, bool)> = server
         .requests()
@@ -940,9 +942,14 @@ fn a_handoff_after_a_trim_in_the_same_turn_keeps_the_trimmed_turns() {
         })
         .collect();
     assert!(
-        seen.trimmed_before_handoff.load(std::sync::atomic::Ordering::SeqCst),
-        "a request of the tool turn left the planted exchange out before any handoff, so the trim ran first; \
-         requests (messages, planted message, handoff): {shapes:?}\nsaved: {saved:?}"
+        shapes.iter().any(|&(_, _, handoff)| handoff),
+        "the tool turn handed off in the middle of the turn; requests (messages, planted message, handoff): \
+         {shapes:?}\nsaved: {saved:?}"
+    );
+    assert!(
+        shapes.iter().all(|&(_, planted, handoff)| planted || handoff),
+        "no request of the tool turn leaves the planted exchange out without the handoff, so nothing was \
+         trimmed before the handoff; requests (messages, planted message, handoff): {shapes:?}\nsaved: {saved:?}"
     );
     assert_eq!(
         pre_trim_events.len(),
@@ -954,14 +961,19 @@ fn a_handoff_after_a_trim_in_the_same_turn_keeps_the_trimmed_turns() {
     let saved_handoff_refs = saved_handoff_references(&saved);
     assert!(
         pre_trim_events.iter().all(|event| saved_handoff_refs.contains(event)),
-        "the tool turn's handoff references the turns the earlier trim left out: {pre_trim_events:?} in \
+        "the tool turn's handoff references the turns that left the view: {pre_trim_events:?} in \
          {saved_handoff_refs:?}; requests: {shapes:?}\nsaved: {saved:?}"
     );
     let pre_trim_turns = [PLANT, compaction_script::NOTED];
+    assert_eq!(
+        stored_message_contents(&sandbox, &pre_trim_events),
+        pre_trim_turns,
+        "the stored rows keep the turns that left the view byte for byte"
+    );
     for (event, text) in pre_trim_events.iter().zip(pre_trim_turns) {
         assert!(
             saved_handoff_refs.contains(event) || saved.iter().any(|(_, content)| content == text),
-            "the saved session keeps the pre-trim turn `{text}` as bytes or through its handoff: {saved:?}"
+            "the saved session keeps the turn `{text}` as bytes or through its handoff: {saved:?}"
         );
     }
     assert!(
@@ -971,7 +983,7 @@ fn a_handoff_after_a_trim_in_the_same_turn_keeps_the_trimmed_turns() {
 
     assert!(
         output.stdout.contains(RECALLED),
-        "the lookup recovered the fact planted in the trimmed turn; stdout: {}\nstderr: {}",
+        "the lookup recovered the fact planted in the handed-off turn; stdout: {}\nstderr: {}",
         output.stdout,
         output.stderr
     );
@@ -999,12 +1011,7 @@ fn an_enriched_earlier_request_stays_plain_through_a_mid_turn_compaction() {
         format!("{ENRICHMENT_MARKER}\n"),
     )
     .expect("test: write the mentioned file");
-    let seen = std::sync::Arc::new(TrimThenHandoff::default());
-    let server = LoopbackOpenAi::start(
-        MODEL,
-        Some((11, 7)),
-        script_trim_then_handoff(std::sync::Arc::clone(&seen)),
-    );
+    let server = LoopbackOpenAi::start(MODEL, Some((11, 7)), script_trim_then_handoff());
     write_config(&sandbox.config_dir, &server.provider(), MODEL, |config| {
         config.autonomy.level = openprx::security::AutonomyLevel::Full;
         config.agent.compaction.mode = openprx::config::schema::AgentCompactionMode::Switch;
@@ -1496,8 +1503,8 @@ fn script_json_answer_then_handoff() -> Script {
 
 /// What one JSON-answer run left behind.
 struct JsonAnswerRun {
-    /// The `message.created` event ids of the older turn ahead of the
-    /// question, when the run had one (empty otherwise).
+    /// The `message.created` event ids of the older turns ahead of the
+    /// question, oldest first (empty when the run had none).
     older_turn_events: Vec<String>,
     /// The `message.created` event ids of the question and the answer.
     answer_turn_events: Vec<String>,
@@ -1514,13 +1521,13 @@ struct JsonAnswerRun {
 struct JsonAnswerFixture {
     window: usize,
     keep_recent: usize,
-    /// A user line committed before the [`JSON_QUESTION`] turn.
-    older_turn: Option<String>,
+    /// User lines committed, one turn each, before the [`JSON_QUESTION`] turn.
+    older_turns: Vec<String>,
 }
 
 /// One held chat over real HTTP/SSE and real SQLite in `switch` mode with the
-/// `fixture`'s window and kept messages: the fixture's older turn (when it has
-/// one) and the [`JSON_QUESTION`] turn commit, the latter with
+/// `fixture`'s window and kept messages: the fixture's older turns and the
+/// [`JSON_QUESTION`] turn commit, the latter with
 /// [`JSON_ANSWER`], then the [`READ_UNTIL_HANDOFF`] tool turn hands off in
 /// the middle of the turn. A TUI build runs the turn on a detached provider
 /// worker, whose sink reports the compaction; a non-TUI build runs the inline
@@ -1543,12 +1550,13 @@ fn run_json_answer_then_handoff(fixture: &JsonAnswerFixture) -> JsonAnswerRun {
         sandbox: &sandbox,
         running: Running::spawn(command),
     };
-    let older_turn_events = fixture.older_turn.as_deref().map_or_else(Vec::new, |older_turn| {
-        chat.turn(older_turn, 1);
+    for (index, older_turn) in fixture.older_turns.iter().enumerate() {
+        chat.turn(older_turn, index + 1);
         wait_for_saved_reply_to(&sandbox, older_turn);
-        first_message_event_ids(&sandbox, 2)
-    });
-    let mut replies = older_turn_events.len() / 2 + 1;
+    }
+    let mut replies = fixture.older_turns.len();
+    let older_turn_events = first_message_event_ids(&sandbox, i64::try_from(2 * replies).expect("test: count"));
+    replies += 1;
     chat.turn(JSON_QUESTION, replies);
     let committed = wait_for_saved_reply_to(&sandbox, JSON_QUESTION);
     assert_eq!(
@@ -1580,51 +1588,52 @@ fn run_json_answer_then_handoff(fixture: &JsonAnswerFixture) -> JsonAnswerRun {
 }
 
 /// Messages kept verbatim when the answer must sit in the hot tail: more than
-/// the history holds when the tool turn crosses the window, so the fold is
-/// sized by what the request must shed alone.
-const JSON_ANSWER_HOT_KEEP: usize = 16;
+/// the tool turn's own messages plus the question and the answer, so the kept
+/// part is sized by its token share of the window.
+const JSON_ANSWER_HOT_KEEP: usize = 24;
 /// Messages kept verbatim when the answer must fall into the cold window: the
 /// first possible handoff leaves the question and the answer cold.
 const JSON_ANSWER_COLD_KEEP: usize = 15;
-/// Bytes of the older user line of the hot-tail case, about 2,700 tokens of
-/// the local count (6,000 bytes measured 1,151 tokens for the whole cold
-/// window, too little to cover the fold).
-///
-/// An automatic switch folds the oldest messages before the live request
-/// until they cover what the request is over the limit by plus the 600-token
-/// handoff note allowance; when the messages before the live request cannot
-/// cover that, all of them fold. The tool turn crosses the limit by at most
-/// one filler result (about 500 tokens), so this line alone covers the fold
-/// (at most about 1,100 tokens) and the answer behind it stays in the
-/// retained tail.
-const JSON_ANSWER_OLDER_TURN_BYTES: usize = 14_000;
-/// The window of the hot-tail case: [`compaction_script::SMALL_WINDOW_TOKENS`]
-/// plus room for the older line and its quote in the session-context preamble
-/// (at most 3,072 bytes), so the turns before the tool turn stay under the
-/// warning threshold and the tool turn still crosses the limit after a few
-/// of its [`SWITCH_FILLERS`] reads.
-const JSON_ANSWER_HOT_WINDOW_TOKENS: usize = compaction_script::SMALL_WINDOW_TOKENS + 3_500;
+/// Older turns committed ahead of the question in the hot-tail case.
+const JSON_ANSWER_OLDER_TURNS: usize = 21;
+/// Bytes of each older user line of the hot-tail case, about 370 tokens (well
+/// under the 10 KiB a stored message keeps).
+const JSON_ANSWER_OLDER_TURN_BYTES: usize = 2_000;
+/// The window of the hot-tail case, in tokens. An automatic switch keeps the
+/// newest messages within a quarter of the window and folds everything before
+/// them up to the live request, so the answer stays kept only when the tool
+/// turn's rounds still fit that quarter when they cross the limit. 16,000
+/// leaves 13,396 tokens after both reserves (warning at about 11,390, kept
+/// share 4,000); the older turns (about 7,900 tokens), the system prompt and
+/// the recalled preamble put the tool turn at about 10,000 to 11,000, so it
+/// crosses after five to eight of its [`SWITCH_FILLERS`] reads, and the older
+/// turns cover the fold plus the 600-token note allowance.
+const JSON_ANSWER_HOT_WINDOW_TOKENS: usize = 16_000;
 
-/// The older user line of the hot-tail case.
-fn json_answer_older_turn() -> String {
-    let head = "OLDER-TURN keep this note ";
-    let filler = "lorem ipsum dolor sit amet ".repeat(JSON_ANSWER_OLDER_TURN_BYTES / 27 + 1);
-    format!("{head}{}", &filler[..JSON_ANSWER_OLDER_TURN_BYTES - head.len()])
+/// The older user lines of the hot-tail case.
+fn json_answer_older_turns() -> Vec<String> {
+    (0..JSON_ANSWER_OLDER_TURNS)
+        .map(|index| {
+            let head = format!("OLDER-TURN {index} keep this note ");
+            let filler = "lorem ipsum dolor sit amet ".repeat(JSON_ANSWER_OLDER_TURN_BYTES / 27 + 1);
+            format!("{head}{}", &filler[..JSON_ANSWER_OLDER_TURN_BYTES - head.len()])
+        })
+        .collect()
 }
 
 /// A committed answer that reads like a tool-call envelope sits in the hot
 /// tail an in-turn handoff retains: the session accepts the compaction (no
 /// refused patch, no guard mismatch), the handoff references only messages
 /// stored before the answer (the answer is retained, not handed off), and
-/// the saved session keeps the answer as bytes. An older turn ahead of the
-/// question gives the fold what it must cover, since an automatic switch
+/// the saved session keeps the answer as bytes. Older turns ahead of the
+/// question give the fold what it must cover, since an automatic switch
 /// folds everything before the live request when that is not enough.
 #[test]
 fn a_committed_json_answer_in_the_hot_tail_survives_an_in_turn_handoff() {
     let run = run_json_answer_then_handoff(&JsonAnswerFixture {
         window: JSON_ANSWER_HOT_WINDOW_TOKENS,
         keep_recent: JSON_ANSWER_HOT_KEEP,
-        older_turn: Some(json_answer_older_turn()),
+        older_turns: json_answer_older_turns(),
     });
 
     assert!(
@@ -1646,11 +1655,11 @@ fn a_committed_json_answer_in_the_hot_tail_survives_an_in_turn_handoff() {
     );
     assert_eq!(
         run.older_turn_events.len(),
-        2,
-        "the older turn was stored: {:?}",
+        2 * JSON_ANSWER_OLDER_TURNS,
+        "the older turns were stored: {:?}",
         run.older_turn_events
     );
-    // The messages stored before the answer, oldest first: the older turn,
+    // The messages stored before the answer, oldest first: the older turns,
     // then the question.
     let before_answer: Vec<String> = run
         .older_turn_events
@@ -1685,7 +1694,7 @@ fn a_committed_json_answer_in_the_cold_window_is_referenced_by_the_handoff() {
     let run = run_json_answer_then_handoff(&JsonAnswerFixture {
         window: compaction_script::SMALL_WINDOW_TOKENS,
         keep_recent: JSON_ANSWER_COLD_KEEP,
-        older_turn: None,
+        older_turns: Vec::new(),
     });
 
     assert!(
