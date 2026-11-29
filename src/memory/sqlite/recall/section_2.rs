@@ -58,19 +58,23 @@ impl SqliteMemory {
                 let bytes = vector::vec_to_bytes(&emb);
                 let pool = self.pool.clone();
                 let id = id.clone();
+                let content = content.clone();
                 let provider_name = self.embedding_provider_name();
                 let model_name = self.embedding_model_name();
                 let dimensions = self.embedding_dimensions_i64();
                 crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<()> {
                     let conn = pool.write();
+                    // Only the content this embedding was computed from: a
+                    // store that rewrote the row since the snapshot keeps
+                    // its own embedding.
                     conn.execute(
                         "UPDATE memories
                          SET embedding = ?1,
                              embedding_provider = ?2,
                              embedding_model = ?3,
                              embedding_dimensions = ?4
-                         WHERE id = ?5",
-                        params![bytes, provider_name, model_name, dimensions, id],
+                         WHERE id = ?5 AND content = ?6",
+                        params![bytes, provider_name, model_name, dimensions, id, content],
                     )?;
                     Ok(())
                 })
