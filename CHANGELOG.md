@@ -173,6 +173,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   change again, so a process without a configuration file watcher (for example
   `prx chat`) no longer retries the same stale revision forever. A failed
   reload is returned as the error; the 50 ms pause between attempts is gone.
+- `chat_profile_update` works on ramflux conversations: the encrypted scope
+  implements the profile update and seals `purpose`, `notes` and `tags` with
+  the account key, and reading the profile opens them again. Before, the tool
+  failed on every encrypted conversation.
 
 ### Added
 

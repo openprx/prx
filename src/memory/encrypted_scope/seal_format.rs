@@ -63,6 +63,8 @@ pub(super) enum SealKind {
     DraftMeta,
     /// The reject reason of a draft.
     DraftReject,
+    /// The purpose, notes or tag list of a conversation profile.
+    ChatProfile,
 }
 
 impl SealKind {
@@ -87,6 +89,7 @@ impl SealKind {
             Self::MemoryEvent => "memory_event",
             Self::DraftMeta => "draft_meta",
             Self::DraftReject => "draft_reject",
+            Self::ChatProfile => "chat_profile",
         }
     }
 }

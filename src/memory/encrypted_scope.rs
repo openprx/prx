@@ -13,12 +13,14 @@ use async_trait::async_trait;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod chat_profile;
 mod ingress_evidence;
 mod reseal;
 mod seal_format;
 mod tool_copies;
 mod transcript_search;
 
+use chat_profile::ProfileField;
 use seal_format::{EventPart, STORED_V1_ACCEPTED, SealKind, input_record_id, record_id_of};
 
 /// Event types of the scheduled-run results read by `newest_owner_events_of_type`.
@@ -783,14 +785,48 @@ impl Memory for EncryptedScope {
         chat_kind: &str,
         title: Option<&str>,
     ) -> anyhow::Result<()> {
-        let id = format!(
-            "{}chat:{}",
-            self.prefix(),
-            crate::security::ramflux_aead::id_hash(&serde_json::to_string(&(channel, chat_id))?)
-        );
+        let id = self.chat_profile_id(channel, chat_id)?;
         self.inner
             .upsert_chat_profile_metadata(channel, &id, chat_kind, title)
             .await
+    }
+
+    async fn update_chat_profile(
+        &self,
+        channel: &str,
+        chat_id: &str,
+        chat_kind: &str,
+        purpose: Option<&str>,
+        notes: Option<&str>,
+        tags: Option<&[String]>,
+        updated_by: &str,
+    ) -> anyhow::Result<crate::memory::ChatProfile> {
+        let id = self.chat_profile_id(channel, chat_id)?;
+        let purpose = purpose
+            .map(|value| self.seal_profile_field(&id, ProfileField::Purpose, value))
+            .transpose()?;
+        let notes = notes
+            .map(|value| self.seal_profile_field(&id, ProfileField::Notes, value))
+            .transpose()?;
+        let tags = tags
+            .map(|tags| -> anyhow::Result<Vec<String>> {
+                let json = serde_json::to_string(tags)?;
+                Ok(vec![self.seal_profile_field(&id, ProfileField::Tags, &json)?])
+            })
+            .transpose()?;
+        let profile = self
+            .inner
+            .update_chat_profile(
+                channel,
+                &id,
+                chat_kind,
+                purpose.as_deref(),
+                notes.as_deref(),
+                tags.as_deref(),
+                updated_by,
+            )
+            .await?;
+        Ok(self.reveal_chat_profile(profile, &id, chat_id))
     }
 
     async fn get_chat_profile(
@@ -798,15 +834,12 @@ impl Memory for EncryptedScope {
         channel: &str,
         chat_id: &str,
     ) -> anyhow::Result<Option<crate::memory::ChatProfile>> {
-        let id = format!(
-            "{}chat:{}",
-            self.prefix(),
-            crate::security::ramflux_aead::id_hash(&serde_json::to_string(&(channel, chat_id))?)
-        );
-        Ok(self.inner.get_chat_profile(channel, &id).await?.map(|mut profile| {
-            profile.chat_id = chat_id.to_owned();
-            profile
-        }))
+        let id = self.chat_profile_id(channel, chat_id)?;
+        Ok(self
+            .inner
+            .get_chat_profile(channel, &id)
+            .await?
+            .map(|profile| self.reveal_chat_profile(profile, &id, chat_id)))
     }
 
     async fn append_conversation_turn(

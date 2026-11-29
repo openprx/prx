@@ -286,6 +286,12 @@ producing message, the tool call id and the iteration, so a later message that
 reuses a provider's call id writes its own record; a message delete removes
 exactly the records of that message.
 
+On the encrypted conversation scope, the `purpose`, `notes` and `tags` that
+the `chat_profile_update` tool writes are sealed with the account key (each
+under its own record id); `chat_kind`, the platform chat title and the update
+time are stored in plain text. A sealed field that does not open is left out
+of the profile with a warning.
+
 A delete also follows what the deleted turn's child runs sent to other
 sessions through the mailbox. The mailbox records the sending run of every
 local message (the run of the `sessions_send` call, of the process worker, or
