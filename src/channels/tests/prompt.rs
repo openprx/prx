@@ -945,8 +945,13 @@ async fn process_channel_message_answers_plain_turn_with_scoped_recall_without_s
     assert_eq!(calls[0].len(), 2);
     assert_eq!(calls[0][1].0, "user");
     assert!(calls[0][1].1.contains("hello"));
-    assert!(!calls[0][1].1.contains("[Memory context]"));
-    assert!(!calls[0][1].1.contains("Age is 45"));
+    // 7e7cbc7d6: stored memories have no age cut-off, so the months-old
+    // recalled row reaches the live message (and only the live message).
+    assert!(
+        calls[0][1].1.contains("[Memory context]\n- memory_key_1: ") && calls[0][1].1.contains(" is 45"),
+        "the recalled memory is sent with the live message: {}",
+        calls[0][1].1
+    );
     assert_eq!(
         memory.recalls.load(Ordering::SeqCst),
         1,
