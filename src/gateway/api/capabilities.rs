@@ -36,7 +36,7 @@ use std::borrow::Cow;
 
 /// The tokens effective in this running daemon, sorted ascending. A token is
 /// listed only when its whole earliest usable form is on main.
-const CAPABILITY_TOKENS: [&str; 21] = [
+const CAPABILITY_TOKENS: [&str; 22] = [
     "agent_catalog_v1",
     "agent_crud_v1",
     "agent_hierarchy_v1",
@@ -53,6 +53,7 @@ const CAPABILITY_TOKENS: [&str; 21] = [
     "message_target_v1",
     "owner_id_stable_v1",
     "run_approvals_v1",
+    "run_readback_v1",
     "session_key_v1",
     "stream_frames_v1",
     "sync_snapshot_v1",
