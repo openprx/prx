@@ -359,16 +359,23 @@ impl CausalCandidateGenerator {
         }
         let cap = policy.max_candidates;
         let mut kept = Vec::new();
-        // Refuse and legal Clarify are guaranteed space. Other candidates
-        // retain the fixed enumeration priority above.
-        let reserved = proposed
-            .iter()
-            .filter(|candidate| matches!(candidate.action(), CausalActionKind::Refuse | CausalActionKind::Clarify))
-            .count();
+        // Refuse, legal Clarify and legal Answer are guaranteed space: a
+        // wide tool surface must never crowd out the plain answer. At most
+        // three are reserved, which the limit check above admits. Other
+        // candidates retain the fixed enumeration priority above.
+        let is_reserved = |candidate: &CausalCandidate| {
+            matches!(
+                candidate.action(),
+                CausalActionKind::Refuse | CausalActionKind::Clarify | CausalActionKind::Answer
+            )
+        };
+        let reserved = proposed.iter().filter(|candidate| is_reserved(candidate)).count();
+        let mut working = 0_usize;
         for candidate in proposed {
-            if matches!(candidate.action(), CausalActionKind::Refuse | CausalActionKind::Clarify)
-                || kept.len() < cap.saturating_sub(reserved)
-            {
+            if is_reserved(&candidate) {
+                kept.push(candidate);
+            } else if working < cap.saturating_sub(reserved) {
+                working += 1;
                 kept.push(candidate);
             }
         }

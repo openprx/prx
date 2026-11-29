@@ -355,14 +355,42 @@ fn structural_ordering_and_limits_are_preserved() {
         with_ten_fixture(&fixture, 3, |state, view, policy| {
             let set = CausalCandidateGenerator::generate(state, view, policy).unwrap();
             assert!(ids(&set).len() <= 3, "fixture {number}: candidate limit");
-            // Refuse and Clarify keep their reserved space; the one working
-            // slot goes to the first candidate in structural order. Each
-            // fixture run mints its own key, so candidates are compared by
-            // action and capability ids, not by their keyed namespace.
+            // Refuse, Clarify and Answer keep their reserved space, so the
+            // smallest limit leaves the plain answer as the working path.
+            let CandidateSet::Legal { candidates, .. } = &set else {
+                panic!("fixture {number}: the limited set has a working path");
+            };
+            let actions: Vec<_> = candidates.iter().map(CausalCandidate::action).collect();
+            assert_eq!(
+                actions,
+                vec![
+                    CausalActionKind::Answer,
+                    CausalActionKind::Clarify,
+                    CausalActionKind::Refuse
+                ],
+                "fixture {number}: reserved terminals under the smallest limit"
+            );
+        });
+        with_ten_fixture(&fixture, 4, |state, view, policy| {
+            let set = CausalCandidateGenerator::generate(state, view, policy).unwrap();
+            assert!(ids(&set).len() <= 4, "fixture {number}: candidate limit");
+            // The one working slot beside the reserved terminals goes to the
+            // first candidate in structural order. Each fixture run mints its
+            // own key, so candidates are compared by action and capability
+            // ids, not by their keyed namespace.
             assert_eq!(
                 first_working(&set),
                 full_working.clone(),
                 "fixture {number}: structural priority under the limit"
+            );
+            let CandidateSet::Legal { candidates, .. } = &set else {
+                panic!("fixture {number}: the limited set has a working path");
+            };
+            assert!(
+                candidates
+                    .iter()
+                    .any(|candidate| candidate.action() == CausalActionKind::Answer),
+                "fixture {number}: Answer keeps its reserved space"
             );
         });
         with_ten_fixture(&fixture, 2, |state, view, policy| {
