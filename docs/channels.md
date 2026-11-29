@@ -18,17 +18,21 @@ ignored the same way.
 The ramflux channel is a same-user Unix socket bridge to a local
 `ramflux-agent-host`. prx does not hold ramflux keys, does not sign, and does
 not open nodes or gateways. Socket mode is `0600`. `authorization_mode` is
-`follow_rf` (default), `supervised`, or `full`; effective `full` autonomy
-requires the host to declare `authorization = "full"` in `bridge.hello`.
+`full` (default) or `supervised`. The effective mode is the lower of that
+value and the optional `authorization` in `bridge.hello` (absent means
+`full`), so a default config runs full unless the host declares `supervised`.
 `prx channel doctor` prints the socket path, the permission check, and the
-effective mode (`follow_rf→supervised` or `follow_rf→full`).
+effective mode (`full`, `supervised (config)` or `supervised (host)`). The
+bridge has no default turn wall clock, approval expiry, answer deadline,
+replay cap or surface limit; each optional limit applies only when the
+operator sets it.
 
 Protocol, config keys, encryption, and erase behavior are in
 [ramflux-channel.md](ramflux-channel.md).
 
 ```toml
 [channels_config.ramflux]
-authorization_mode = "follow_rf"
+authorization_mode = "full"  # default
 # socket_path = "/tmp/prx/ramflux.sock"  # default: <workspace>/ramflux/run/ramflux.sock
 ```
 

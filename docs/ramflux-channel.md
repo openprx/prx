@@ -37,21 +37,28 @@ The host sends `bridge.hello`:
 | --- | --- |
 | `protocol_version` | Must be `"1"`. |
 | `agent_account_id` | AI account this connection serves. |
-| `capabilities` | Host capability names. |
-| `authorization` | `full` or `supervised`, from the host's full-authorization switch. |
+| `capabilities` | Optional. Host capability names. |
+| `authorization` | Optional. `full` or `supervised`, from the host's full-authorization switch. Absent means `full`. |
 
-prx replies `{ok, prx_version, effective_autonomy}`.
+prx replies `{ok, prx_version, effective_autonomy, capabilities}`.
+`capabilities` is always present; this revision sends `["bridge_v1"]`.
+
+The effective mode is the lower of the configured `authorization_mode` and the
+hello's `authorization`:
 
 | Config `authorization_mode` | Host says | Effective |
 | --- | --- | --- |
-| `follow_rf` (default) | `full` | `full` |
-| `follow_rf` | `supervised` or not yet hello | `supervised` |
+| `full` (default) | `full` or field absent | `full` |
+| `full` | `supervised` | `supervised` |
 | `supervised` | either | `supervised` |
-| `full` | `full` | `full` |
-| `full` | `supervised` or not yet hello | `supervised` |
 
-Config alone never selects `full`. Chat text is never an approval. A decision
-that does not arrive before `expires_at_ms` is cancelled.
+Before the first hello, and after a disconnect until the next one, only the
+configured mode applies. `follow_rf` is not a value: a config that sets it
+fails to load. Chat text is never an approval. A supervised decision waits
+without expiry unless the operator sets `approval_wait_secs`; then
+`approval.request` carries that `expires_at_ms` and a decision that does not
+arrive by then is cancelled. Without it `expires_at_ms` is `null`. A pending
+decision also ends when its turn is cancelled or the bridge disconnects.
 
 Approval matrix:
 
@@ -83,7 +90,8 @@ Bridge errors:
 | -32603 | Internal storage, eraser, or transport failure; no successful erase is acknowledged. |
 
 `prx channel doctor` prints the socket path, the permission check, and the
-effective mode, for example `follow_rf→supervised`.
+effective mode: `full`, or `supervised` with what lowered it,
+`supervised (config)` or `supervised (host)`.
 
 Liveness: `health_check` is true when the socket writer is up and `bridge.ping`
 was seen in the last 30 seconds.
@@ -156,15 +164,32 @@ turn in the conversation, as before.
 | `reply.attachment` | Deferred runtime producer; see FOLLOWUPS. |
 | `reply.typing` | Typing indicator. |
 | `tool.event` | `started`, `progress`, `finished`, or `failed`. |
-| `approval.request` | Redacted arguments plus `args_hash` (SHA-256 of canonical JSON of the full arguments), `risk`, and `expires_at_ms`. |
+| `approval.request` | Redacted arguments plus `args_hash` (SHA-256 of canonical JSON of the full arguments), `risk`, and `expires_at_ms` (`null` unless `approval_wait_secs` is set). |
 | `attachment.fetch` | Host returns `{bytes_b64, mime}` for one object referenced by the current turn. `max_bytes` is the attachment's declared `size`, unless the operator set `attachment_fetch.max_bytes`. Every attachment of a message is fetched, one at a time, in list order. prx waits for the answer without a deadline; the wait ends on the answer, on disconnect, when the message is deleted, or when the turn is cancelled (`turn.cancel` or its budget), and a fetch that did not finish yields `[attachment <id> was not fetched]`. |
 | `turn.status` | `started`, `thinking`, `tool_running`, `awaiting_approval`, `done`, or `failed`. |
 
 Surface blocks must use an allow-listed kind, must not contain script or HTML,
-and may only use `http` and `https` URLs. Over-limit surfaces are not sent;
-prx emits `turn.status` `failed` with code `surface_rejected`.
+and may only use `http` and `https` URLs. When the operator sets
+`surface_limits`, a surface over a limit is not sent either. A rejected
+surface is not sent; prx emits `turn.status` `failed` with code
+`surface_rejected`.
 
-`[IMAGE:path]` markers are not interpreted on this channel.
+prx waits for the host's answer to every request it sends (`reply.*`,
+`turn.status`, `tool.event`, `approval.request`, `attachment.fetch`) without a
+deadline. The wait ends on the answer, on a disconnect, or when the frame's
+turn is cancelled (`turn.cancel`, `inbound.control`, a newer interrupting
+message, or the operator's wall clock): a cancelled turn's frames are still
+written, and it does not wait for their answers. Every unacknowledged
+`reply.*` frame, with no count limit, is sent again in order after the next
+`bridge.hello`.
+
+Text the host sends is data. Media markers such as `[IMAGE:/path]` or
+`[IMAGE:https://...]` in the `text`, `sender.display_name` or `chat.title` of
+an `inbound.message` (and in the values of a surface action) are made inert
+when the message is admitted, before it is stored: a zero-width space follows
+their `[`, so prx never reads a file or fetches a URL for them, and the model
+sees the text as written. Images the host delivers as attachments reach the
+model as before.
 
 ## Ordering
 
@@ -172,10 +197,11 @@ One turn runs per `conversation_id` (`max_in_flight_per_conversation`, default
 1). A new message while a turn is running is queued, or interrupts the running
 turn when `on_new_message = "interrupt"`. A message, surface action or delete
 is never refused for queue depth: there is no depth limit, and accepted
-messages are kept sealed on disk rather than in memory until their turn binds. PRX supplies
-`turn_wall_clock_secs` (default 120, minimum 1). When that duration elapses,
-PRX marks the turn budget-expired and cancels it. If the turn then returns
-without a terminal status, `turn.status` is `failed` with code `turn_timeout`.
+messages are kept sealed on disk rather than in memory until their turn binds.
+A turn has no wall clock by default. When the operator sets
+`turn_wall_clock_secs` (minimum 1) and that duration elapses, PRX marks the
+turn budget-expired and cancels it. If the turn then returns without a
+terminal status, `turn.status` is `failed` with code `turn_timeout`.
 Paths that write a terminal status after the model loop, including an
 interrupting newer message, report `cancelled`. The host may also send
 `turn.cancel`; that explicit cancel reports `cancelled` unless the
@@ -189,16 +215,18 @@ This channel never sends the once-per-conversation AI interaction notice, becaus
 
 ```toml
 [channels_config.ramflux]
-authorization_mode = "follow_rf"
+authorization_mode = "full"          # default; or "supervised"
 max_in_flight_per_conversation = 1
 on_new_message = "queue"
-turn_wall_clock_secs = 120
+# turn_wall_clock_secs = 600         # unset (default): no wall clock
+# approval_wait_secs = 900           # unset (default): decisions wait without expiry
 encrypt_at_rest = true
 
 [channels_config.ramflux.surface_limits]
-max_blocks = 32
-max_actions = 16
-max_bytes = 65536
+# Each limit is unset by default (no limit); the schema checks always apply.
+# max_blocks = 32
+# max_actions = 16
+# max_bytes = 65536
 
 [channels_config.ramflux.attachment_fetch]
 # Optional operator cap; unset sends each attachment's declared size.
