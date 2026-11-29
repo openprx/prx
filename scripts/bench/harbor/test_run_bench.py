@@ -1,0 +1,129 @@
+import argparse
+import io
+import json
+from contextlib import redirect_stdout
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import Mock
+
+import run_bench
+
+
+def make_dataset(root, names):
+    for name in names:
+        (root / name).mkdir(parents=True)
+        (root / name / "task.toml").write_text("[agent]\ntimeout_sec = 100\n")
+
+
+class RunBenchTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.dataset = self.root / "ds"
+        make_dataset(self.dataset, ["a", "b", "c", "d"])
+        self.args = argparse.Namespace(profile="mock", run_id="r1", runs_dir=self.root / "runs", binary=self.root / "prx",
+                                       git_sha="x", agent_timeout_multiplier=1, key_file=None,
+                                       proxy_bind=None, proxy_peers=None)
+
+    def test_select_is_even_and_deterministic(self):
+        names = [f"t{i}" for i in range(10)]
+        self.assertEqual(run_bench.select(names, 2), ["t0", "t5"])
+        self.assertEqual(run_bench.select(names, 20), sorted(names))
+        self.assertEqual(run_bench.select(names, None, "z,y"), ["y", "z"])
+        with self.assertRaises(ValueError):
+            run_bench.select(names, None, "../x")
+
+    def test_dry_run_prints_plan_and_starts_nothing(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = run_bench.main(["--profile", "mock", "--run-id", "r1", "--subset", "2", "--trials", "3",
+                                 "--dataset-dir", str(self.dataset), "--runs-dir", str(self.root / "runs"), "--dry-run"])
+        self.assertEqual(rc, 0)
+        text = out.getvalue()
+        self.assertIn("2 task(s) x 3 trial(s) = 6 unit(s)", text)
+        self.assertIn("tbench.ai", text)
+        self.assertFalse((self.root / "runs").exists())
+
+    def test_run_id_and_trial_floor_validated(self):
+        with self.assertRaises(SystemExit):
+            run_bench.main(["--profile", "mock", "--run-id", "../x", "--dry-run"])
+        with self.assertRaises(SystemExit):
+            run_bench.main(["--profile", "mock", "--run-id", "r", "--trials", "2", "--binary", "b", "--git-sha", "x"])
+
+    def test_resume_skips_done_and_retries_failed(self):
+        run_dir = self.root / "runs" / "r1"
+        plan = run_bench.units(["a", "b"], 2)
+        proc = Mock()
+        proc.wait.return_value = 0
+        for task, n in plan[:2]:
+            (run_dir / "jobs" / run_bench.job_name("r1", task, n) / "t").mkdir(parents=True)
+            (run_dir / "jobs" / run_bench.job_name("r1", task, n) / "t" / "config.json").write_text("{}")
+            run_bench.run_unit(self.args, run_dir, task, n, self.dataset, "d", [], launch=lambda c: proc)
+        self.assertEqual(run_bench.pending(run_dir, plan), plan[2:])
+        failing = Mock()
+        failing.wait.return_value = 3
+        record = run_bench.run_unit(self.args, run_dir, "b", 2, self.dataset, "d", [], launch=lambda c: failing)
+        self.assertEqual(record["status"], "failed")
+        self.assertIn(("b", 2), run_bench.pending(run_dir, plan))
+
+    def test_unit_survives_launch_error_and_timeout(self):
+        run_dir = self.root / "runs" / "r1"
+
+        def boom(_):
+            raise OSError("no harbor")
+        self.assertEqual(run_bench.run_unit(self.args, run_dir, "a", 1, self.dataset, "d", [], launch=boom)["status"], "failed")
+        stuck = Mock()
+        stuck.wait.side_effect = [subprocess.TimeoutExpired("h", 1), subprocess.TimeoutExpired("h", 1), -9]
+        record = run_bench.run_unit(self.args, run_dir, "a", 2, self.dataset, "d", [], launch=lambda c: stuck)
+        self.assertEqual(record["status"], "failed")
+        stuck.kill.assert_called_once_with()
+
+    def test_command_pins_profile_hosts_and_never_a_secret(self):
+        command = run_bench.harbor_command(self.args, self.dataset / "a", "r1__a__t1", 100, "dig", ["tbench.ai"])
+        joined = " ".join(command)
+        self.assertIn("profile=mock", joined)
+        self.assertIn("block_hosts=tbench.ai", joined)
+        self.assertIn("-m mock/mock", joined)
+        self.assertNotIn("-t ", joined)
+
+    def test_concurrency_is_bounded(self):
+        from concurrent.futures import ThreadPoolExecutor
+        active, peak, lock = [0], [0], threading.Lock()
+
+        def launch(_):
+            proc = Mock()
+
+            def wait(timeout=None):
+                with lock:
+                    active[0] += 1
+                    peak[0] = max(peak[0], active[0])
+                time.sleep(0.05)
+                with lock:
+                    active[0] -= 1
+                return 0
+            proc.wait = wait
+            return proc
+        run_dir = self.root / "runs" / "r1"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(lambda u: run_bench.run_unit(self.args, run_dir, *u, self.dataset, "d", [], launch=launch),
+                          run_bench.units(["a", "b", "c", "d"], 1)))
+        self.assertEqual(peak[0], 2)
+
+    def test_digest_is_stable_and_flatten(self):
+        first = run_bench.dataset_digest(self.dataset)
+        self.assertEqual(first, run_bench.dataset_digest(self.dataset))
+        (self.dataset / "a" / "task.toml").write_text("changed")
+        self.assertNotEqual(first, run_bench.dataset_digest(self.dataset))
+        nested = self.root / "ds2"
+        make_dataset(nested / "terminal-bench", ["x"])
+        run_bench.ensure_dataset(nested, run=Mock())
+        self.assertEqual(run_bench.list_tasks(nested), ["x"])
+
+
+if __name__ == "__main__":
+    unittest.main()
