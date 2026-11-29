@@ -1375,6 +1375,12 @@ links in this file use `developers.openai.com`.
 | `openrouter/deepseek/deepseek-v4-pro` | [OpenRouter model tariff](https://openrouter.ai/deepseek/deepseek-v4-pro) |
 | `openrouter/minimax/minimax-m3` | [OpenRouter model tariff](https://openrouter.ai/minimax/minimax-m3) |
 | `openrouter/minimax/minimax-m3.1-flash` | [OpenRouter model tariff](https://openrouter.ai/minimax/minimax-m3.1-flash) |
+| `openrouter/nvidia/nemotron-3-ultra-550b-a55b:free` | [OpenRouter models endpoint, zero price](https://openrouter.ai/api/v1/models) |
+| `openrouter/recursive/flint-v1.0:free` | [OpenRouter models endpoint, zero price](https://openrouter.ai/api/v1/models) |
+| `openrouter/liquid/lfm-3-1.7b:free` | [OpenRouter models endpoint, zero price](https://openrouter.ai/api/v1/models) |
+| `openrouter/nvidia/nemotron-3.5-lightning:free` | [OpenRouter models endpoint, zero price](https://openrouter.ai/api/v1/models) |
+| `openrouter/nvidia/nemotron-3.5-super-vl:free` | [OpenRouter models endpoint, zero price](https://openrouter.ai/api/v1/models) |
+| `openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` | [OpenRouter models endpoint, zero price](https://openrouter.ai/api/v1/models) |
 | `qwen/qwen3.6-flash` | [Model Studio Singapore list price](https://www.alibabacloud.com/help/en/model-studio/model-pricing) |
 | `qwen/qwen3.7-max` | [Model Studio Singapore list price](https://www.alibabacloud.com/help/en/model-studio/model-pricing) |
 | `qwen/qwen3.7-plus` | [Model Studio Singapore list price](https://www.alibabacloud.com/help/en/model-studio/model-pricing) |
