@@ -22,6 +22,7 @@ pub const BRIDGE_CAPABILITIES: &[&str] = &[
     "bridge_attachment_verify_v1",
     "bridge_named_agent_v1",
     "bridge_object_ref_v1",
+    "bridge_approval_outcome_v1",
 ];
 
 pub const METHOD_HELLO: &str = "bridge.hello";
@@ -42,6 +43,7 @@ pub const METHOD_REPLY_ATTACHMENT: &str = "reply.attachment";
 pub const METHOD_REPLY_TYPING: &str = "reply.typing";
 pub const METHOD_TOOL_EVENT: &str = "tool.event";
 pub const METHOD_APPROVAL_REQUEST: &str = "approval.request";
+pub const METHOD_APPROVAL_RESOLVED: &str = "approval.resolved";
 pub const METHOD_ATTACHMENT_FETCH: &str = "attachment.fetch";
 pub const METHOD_TURN_STATUS: &str = "turn.status";
 
@@ -506,6 +508,34 @@ pub struct ApprovalRequestParams<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rationale: Option<&'a str>,
 }
+
+/// How one ask ended, as `approval.resolved` reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalOutcomeKind {
+    Approved,
+    Denied,
+    Expired,
+    Cancelled,
+}
+
+/// `approval.resolved`: the end of one ask while its turn goes on. Carries no
+/// arguments, hash, sender data or free text.
+#[derive(Debug, Clone, Serialize)]
+pub struct ApprovalResolvedParams<'a> {
+    pub conversation_id: &'a str,
+    pub turn_id: &'a str,
+    pub approval_id: &'a str,
+    pub outcome: ApprovalOutcomeKind,
+    pub reason: &'a str,
+}
+
+/// The host's accepted `approval.decision`, including its own `expired`.
+pub const APPROVAL_REASON_HOST_DECISION: &str = "host_decision";
+/// prx reached `expires_at_ms` (only when `approval_wait_secs` is set).
+pub const APPROVAL_REASON_DEADLINE: &str = "deadline";
+/// The host answered `approval.request` with a JSON-RPC error.
+pub const APPROVAL_REASON_REQUEST_REFUSED: &str = "request_refused";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AttachmentFetchParams<'a> {

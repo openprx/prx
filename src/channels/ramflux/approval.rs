@@ -7,10 +7,12 @@
 //! waits for `approval.decision`: until `expires_at_ms` when an expiry is
 //! set, otherwise without expiry. The wait
 //! also ends when the turn is cancelled or the bridge connection is lost.
-//! Chat text is never a decision.
+//! Chat text is never a decision. When the ask ends while its turn goes on
+//! (a host decision, PRX's own deadline, or the host refusing the request),
+//! the gate sends `approval.resolved` before the tool runs or is refused.
 
-use super::protocol::{self, ApprovalDecisionKind, ApprovalRequestParams};
-use super::rpc::RpcHub;
+use super::protocol::{self, ApprovalDecisionKind, ApprovalOutcomeKind, ApprovalRequestParams, ApprovalResolvedParams};
+use super::rpc::{RpcFailure, RpcHub};
 use super::socket::unix_ms;
 use crate::agent::turn_contracts::{ApprovalDecision, ApprovalResolver};
 use crate::approval::{ApprovalRequest, ApprovalRisk};
@@ -27,7 +29,19 @@ use uuid::Uuid;
 pub enum ApprovalOutcome {
     Approved,
     Denied,
+    Expired,
     Cancelled,
+}
+
+impl ApprovalOutcome {
+    const fn wire(self) -> ApprovalOutcomeKind {
+        match self {
+            Self::Approved => ApprovalOutcomeKind::Approved,
+            Self::Denied => ApprovalOutcomeKind::Denied,
+            Self::Expired => ApprovalOutcomeKind::Expired,
+            Self::Cancelled => ApprovalOutcomeKind::Cancelled,
+        }
+    }
 }
 
 /// Waits for `approval.decision` and implements [`ApprovalResolver`].
@@ -91,12 +105,12 @@ impl ApprovalGate {
         let outcome = match decision {
             ApprovalDecisionKind::Approved => ApprovalOutcome::Approved,
             ApprovalDecisionKind::Denied => ApprovalOutcome::Denied,
-            ApprovalDecisionKind::Expired => ApprovalOutcome::Cancelled,
+            ApprovalDecisionKind::Expired => ApprovalOutcome::Expired,
         };
         pending.tx.send(outcome).is_ok()
     }
 
-    /// Resolve one tool call to the three-way bridge outcome.
+    /// Resolve one tool call to the four-way bridge outcome.
     ///
     /// Tool dispatch reaches this only for a real ask: a call at Full never
     /// asks, so nothing is put on the wire. An ask that PRX's own supervised
@@ -175,23 +189,75 @@ impl ApprovalGate {
         let ack = self.rpc.request(protocol::METHOD_APPROVAL_REQUEST, &payload).await;
         if let Err(error) = ack {
             tracing::warn!(error = %error, approval_id = %approval_id, "approval.request was not sent");
+            // Only the host's error answer closes the ask with a frame; a lost
+            // connection or a cancelled turn is closed by the terminal status.
+            if matches!(error, RpcFailure::Remote { .. }) {
+                self.post_resolved(
+                    &turn,
+                    &approval_id,
+                    ApprovalOutcome::Cancelled,
+                    protocol::APPROVAL_REASON_REQUEST_REFUSED,
+                )
+                .await;
+            }
             return ApprovalOutcome::Cancelled;
         }
-        let outcome = match expires_at_ms {
+        // Only `decide` sends on the waiter, so a received outcome is always
+        // the host's accepted decision.
+        let (outcome, reason) = match expires_at_ms {
             Some(expires_at_ms) => {
                 let remaining = expires_at_ms.saturating_sub(unix_ms());
                 match tokio::time::timeout(Duration::from_millis(remaining.max(1)), rx).await {
-                    Ok(Ok(outcome)) => outcome,
-                    Ok(Err(_)) | Err(_) => ApprovalOutcome::Cancelled,
+                    Ok(Ok(outcome)) => (outcome, Some(protocol::APPROVAL_REASON_HOST_DECISION)),
+                    Ok(Err(_)) => (ApprovalOutcome::Cancelled, None),
+                    Err(_) => (ApprovalOutcome::Expired, Some(protocol::APPROVAL_REASON_DEADLINE)),
                 }
             }
             // No expiry: the decision, the turn's cancellation (which drops
             // this future) or the end of the gate ends the wait.
-            None => rx.await.unwrap_or(ApprovalOutcome::Cancelled),
+            None => rx.await.map_or((ApprovalOutcome::Cancelled, None), |outcome| {
+                (outcome, Some(protocol::APPROVAL_REASON_HOST_DECISION))
+            }),
         };
         guard.armed = false;
         self.waiters.lock().remove(&approval_id);
+        if let Some(reason) = reason {
+            self.post_resolved(&turn, &approval_id, outcome, reason).await;
+        }
         outcome
+    }
+
+    /// Write `approval.resolved` in order without waiting for its answer. A
+    /// failure is logged without content and does not change the outcome.
+    async fn post_resolved(
+        &self,
+        turn: &(String, String),
+        approval_id: &str,
+        outcome: ApprovalOutcome,
+        reason: &'static str,
+    ) {
+        let params = ApprovalResolvedParams {
+            conversation_id: &turn.0,
+            turn_id: &turn.1,
+            approval_id,
+            outcome: outcome.wire(),
+            reason,
+        };
+        let mut value = match serde_json::to_value(&params) {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::debug!(%error, "approval.resolved could not be encoded");
+                return;
+            }
+        };
+        self.rpc.turn_ids.translate(&mut value);
+        if let Err(error) = self
+            .rpc
+            .post_as(protocol::METHOD_APPROVAL_RESOLVED, &value, &turn.1)
+            .await
+        {
+            tracing::debug!(%error, "approval.resolved was not sent");
+        }
     }
 }
 
@@ -215,7 +281,7 @@ impl ApprovalResolver for ApprovalGate {
     async fn resolve(&self, request: &ApprovalRequest, _channel: &str) -> ApprovalDecision {
         match self.resolve_outcome(request).await {
             ApprovalOutcome::Approved => ApprovalDecision::Grant,
-            ApprovalOutcome::Denied | ApprovalOutcome::Cancelled => ApprovalDecision::Deny,
+            ApprovalOutcome::Denied | ApprovalOutcome::Expired | ApprovalOutcome::Cancelled => ApprovalDecision::Deny,
         }
     }
 }
