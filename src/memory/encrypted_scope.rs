@@ -36,6 +36,20 @@ const TOOL_RESULT_EVENT_TYPE: &str = "tool.result.recorded";
 const TOOL_CALL_EVENT_TYPE: &str = "tool.call.recorded";
 const TOOL_TERMINAL_EVENT_TYPE: &str = "tool.execution.finalized";
 
+/// Whether `event` is a plaintext mailbox adoption row of `owner_id`: the user
+/// `message.created` row the sqlite mailbox writes unsealed when it adopts a
+/// delivered message. A missing owner on either side never matches.
+fn is_plaintext_adoption_row(event: &crate::memory::MessageEvent, owner_id: Option<&str>) -> bool {
+    event.source.as_str() == "prx_mailbox"
+        && event.role == "user"
+        && event.event_type == "message.created"
+        && event
+            .idempotency_key
+            .as_deref()
+            .is_some_and(|key| key.starts_with("prx_mailbox/"))
+        && owner_id.is_some_and(|owner| event.owner_id.as_deref() == Some(owner))
+}
+
 /// Encrypting view of `inner` for one `agent_account_id/conversation_id` scope.
 pub struct EncryptedScope {
     inner: Arc<dyn Memory>,
@@ -1462,10 +1476,28 @@ impl Memory for EncryptedScope {
         query: crate::memory::SessionContextQuery,
         before_id: i64,
     ) -> anyhow::Result<Vec<crate::memory::MessageEvent>> {
+        let owner_id = query.principal.owner_id.clone();
         let events = self.inner.load_session_context_before(query, before_id).await?;
         // A page is complete only on what the store holds: dropping a row this
         // scope cannot open would make a short page look like the session start.
-        let unreadable_rows: usize = events.iter().filter(|event| !self.owns_event(event)).count();
+        // The one exception is this owner's plaintext mailbox adoption row
+        // (the sqlite mailbox writes it unsealed): it is passed with its
+        // content blanked, so it matches no history message and reveals
+        // nothing, and the page keeps its exact length.
+        let mut unreadable_rows = 0usize;
+        let mut page = Vec::with_capacity(events.len());
+        for event in events {
+            if self.owns_event(&event) {
+                page.push(self.reveal(event));
+            } else if is_plaintext_adoption_row(&event, owner_id.as_deref()) {
+                page.push(crate::memory::MessageEvent {
+                    content: String::new(),
+                    ..event
+                });
+            } else {
+                unreadable_rows = unreadable_rows.saturating_add(1);
+            }
+        }
         if unreadable_rows > 0 {
             tracing::warn!(
                 unreadable_rows,
@@ -1473,7 +1505,7 @@ impl Memory for EncryptedScope {
             );
             return Err(crate::memory::traits::SessionPageIncomplete { unreadable_rows }.into());
         }
-        Ok(events.into_iter().map(|event| self.reveal(event)).collect())
+        Ok(page)
     }
 
     async fn append_memory_event(
