@@ -14,6 +14,7 @@ provider) travels only in the environment of that one exec. The rest of the
 profile is a credential-free `config.d` fragment.
 """
 import asyncio
+import ipaddress
 import logging
 import math
 import os
@@ -36,6 +37,7 @@ CONFIG_DIR = "/opt/prx-bench"
 CRED_ENV = "PRX_BENCH_CRED"
 TASK_WORKDIR = "/app"
 LOG_DIR = "/logs/agent"
+ADAPTER_NOTES = "prx-adapter-notes.txt"
 # PRX loads only the managed config.d file names (SPLIT_FILE_LAYOUT in
 # src/config/files.rs) and skips any other name with a warning, which drops the
 # whole profile (api_url, compaction, limits). `prx init` leaves cost.toml
@@ -165,15 +167,41 @@ class PrxAgent(BaseInstalledAgent):
         self._version = version.stdout.strip()
         await self._block_hosts(environment)
 
+    async def _note(self, environment, line):
+        """Best-effort evidence line in the trial's agent log directory (downloaded with the trial)."""
+        text = shlex.quote(line + "\n")
+        try:
+            await environment.exec(command=f"mkdir -p {LOG_DIR} && printf '%s' {text} >> {LOG_DIR}/{ADAPTER_NOTES}",
+                                   user="root", timeout_sec=15)
+        except Exception:
+            logging.getLogger("prx_bench.adapter").warning("adapter note not written")
+
     async def _block_hosts(self, environment):
         """Best-effort name block: map each listed host to an unroutable address in /etc/hosts."""
         if not self.block_hosts:
+            await self._note(environment, "block_hosts: none configured")
             return
         lines = "".join(f"0.0.0.0 {h}\n::  {h}\n" for h in self.block_hosts)
         result = await environment.exec(command=f"printf '%s' {shlex.quote(lines)} >> /etc/hosts",
                                         user="root", timeout_sec=30)
+        await self._note(environment, f"block_hosts: {','.join(self.block_hosts)} exit={result.return_code}")
         if result.return_code != 0:
             raise RuntimeError("cannot apply the host block")
+
+    async def _map_proxy_host(self, environment, address):
+        """Make CONTAINER_HOST resolve to the proxy's address when the runtime does not provide it."""
+        address = str(ipaddress.ip_address(address))
+        host = shlex.quote(CONTAINER_HOST)
+        known = await environment.exec(command=f"getent hosts {host} >/dev/null 2>&1", user="root", timeout_sec=15)
+        if known.return_code == 0:
+            await self._note(environment, f"proxy_host: {CONTAINER_HOST} resolves natively, no entry written")
+            return
+        result = await environment.exec(command=f"printf '%s\\n' {shlex.quote(address + ' ' + CONTAINER_HOST)} >> /etc/hosts",
+                                        user="root", timeout_sec=30)
+        await self._note(environment, f"proxy_host: {CONTAINER_HOST} -> {address} exit={result.return_code}")
+        if result.return_code != 0:
+            raise RuntimeError(f"cannot map {CONTAINER_HOST} in the task container; "
+                               "the trial cannot reach the key proxy")
 
     async def run(self, instruction, environment, context):
         # Keep context empty: Harbor invokes populate_context_post_run after log download.
@@ -238,6 +266,9 @@ class PrxAgent(BaseInstalledAgent):
             user="root", timeout_sec=30)
         if setup.return_code != 0:
             raise RuntimeError("cannot create private config directory")
+        if proxy is not None:
+            bound = proxy.address[0]
+            await self._map_proxy_host(environment, primary_ipv4() if bound in ("0.0.0.0", "::") else bound)
         try:
             init = (f"env -u PRX_BENCH_API_KEY prx --config-dir {CONFIG_DIR} init --force "
                     f"--provider {shlex.quote(container_provider)} --model {shlex.quote(self.model)}"

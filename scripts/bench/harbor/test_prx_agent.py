@@ -297,6 +297,64 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('github.com', command)
         self.assertTrue(command.endswith('>> /etc/hosts'))
 
+    async def test_host_block_leaves_an_evidence_line(self):
+        agent = object.__new__(adapter.PrxAgent)
+        for hosts, expected in ((['tbench.ai'], 'block_hosts: tbench.ai exit=0'), ([], 'block_hosts: none configured')):
+            agent.block_hosts = hosts
+            environment = FakeEnvironment('normal')
+            await agent._block_hosts(environment)
+            note = environment.calls[-1]['command']
+            self.assertIn(expected, note)
+            self.assertIn('/logs/agent/prx-adapter-notes.txt', note)
+
+    async def test_proxy_host_is_mapped_only_when_it_does_not_resolve(self):
+        agent = object.__new__(adapter.PrxAgent)
+        for known, expect_entry in ((0, False), (2, True)):
+            environment = FakeEnvironment('normal')
+            plain = environment.exec
+
+            async def exec(plain=plain, known=known, **kwargs):
+                if kwargs['command'].startswith('getent hosts'):
+                    environment.calls.append(kwargs)
+                    return SimpleNamespace(return_code=known)
+                return await plain(**kwargs)
+
+            environment.exec = exec
+            await agent._map_proxy_host(environment, '192.0.2.7')
+            commands = [c['command'] for c in environment.calls]
+            self.assertIn('getent hosts host.containers.internal >/dev/null 2>&1', commands)
+            entries = [c for c in commands if c.endswith('>> /etc/hosts')]
+            self.assertEqual(bool(entries), expect_entry)
+            if entries:
+                self.assertIn('192.0.2.7 host.containers.internal', entries[0])
+            self.assertIn('proxy_host:', commands[-1])
+
+    async def test_unwritable_proxy_host_entry_fails_the_trial_early(self):
+        agent = object.__new__(adapter.PrxAgent)
+        environment = FakeEnvironment('normal')
+
+        async def exec(**kwargs):
+            environment.calls.append(kwargs)
+            return SimpleNamespace(return_code=1 if 'getent' in kwargs['command'] or '/etc/hosts' in kwargs['command'] else 0)
+
+        environment.exec = exec
+        with self.assertRaisesRegex(RuntimeError, 'cannot reach the key proxy'):
+            await agent._map_proxy_host(environment, '192.0.2.7')
+        self.assertIn('exit=1', environment.calls[-1]['command'])
+
+    @deadline(60)
+    async def test_proxy_host_is_mapped_before_init_and_the_first_request(self):
+        agent = self.proxied_agent()
+        environment = FakeEnvironment('normal')
+        with patch.object(adapter, 'read_key_file', return_value='prx-fixture-secret-not-exported'):
+            await agent.run('fixture instruction', environment, None)
+        commands = [c['command'] for c in environment.calls]
+        mapped = next(i for i, c in enumerate(commands) if c.startswith('getent hosts'))
+        init = next(i for i, c in enumerate(commands) if ' init ' in c)
+        chat = next(i for i, c in enumerate(commands) if ' chat ' in c)
+        self.assertLess(mapped, init)
+        self.assertLess(init, chat)
+
     async def test_login_provider_passes_no_credential_and_uploads_named_auth_files(self):
         agent = self.proxied_agent()
         agent.provider, agent.model = 'openai-codex', 'gpt-5.2-codex'
