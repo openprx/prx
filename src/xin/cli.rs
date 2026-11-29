@@ -3,15 +3,20 @@
 #![allow(clippy::print_stdout)]
 
 mod goals;
+mod step_input;
 mod steps;
+mod views;
 
 use super::{runner, store};
+use crate::XinCommands;
 use crate::config::Config;
+use crate::cron::{ScheduledContext, ScheduledDeliver};
+use crate::security::agent_level::CreatorStamp;
 use crate::security::policy::{ApprovalGrant, PERSISTED_APPROVAL_GRANT_TTL_SECS};
 use crate::xin::types::{
     ExecutionMode, GoalStatus, JobOrigin, NewXinTask, StepStatus, TaskKind, TaskPriority, TaskStatus, XinTaskPatch,
+    XinWorkLink,
 };
-use crate::XinCommands;
 use anyhow::{Result, bail};
 
 pub(super) fn execution_mode(value: &str) -> ExecutionMode {
@@ -110,14 +115,16 @@ pub async fn handle_command(command: XinCommands, config: &Config) -> Result<()>
             priority,
             recurring,
             interval_secs,
+            context,
+            deliver,
         } => {
-            if recurring && interval_secs < 60 {
-                bail!("Recurring tasks require --interval-secs >= 60");
+            if recurring && interval_secs == 0 {
+                bail!("Recurring tasks require --interval-secs >= 1");
             }
             let mode = execution_mode(&mode);
             // The `prx xin` CLI is reached only by the local operator, so the
             // task is the operator's own (D-107 amendment).
-            let task = store::add_task_with_origin_and_creator(
+            let task = store::add_task_with_stored_options(
                 config,
                 &NewXinTask {
                     owner_id: None,
@@ -136,6 +143,10 @@ pub async fn handle_command(command: XinCommands, config: &Config) -> Result<()>
                 },
                 &JobOrigin::LocalOperator,
                 crate::cron::JobCreator::OperatorCli,
+                &CreatorStamp::default(),
+                ScheduledContext::parse(&context),
+                ScheduledDeliver::parse(&deliver),
+                &XinWorkLink::default(),
             )?;
             println!("Created xin task {} ({})", task.id, task.name);
             Ok(())
@@ -157,8 +168,8 @@ pub async fn handle_command(command: XinCommands, config: &Config) -> Result<()>
                 bail!("At least one update option is required");
             }
             let existing = store::get_task(config, &id)?;
-            if existing.recurring && interval_secs.is_some_and(|interval| interval < 60) {
-                bail!("Recurring tasks require --interval-secs >= 60");
+            if existing.recurring && interval_secs == Some(0) {
+                bail!("Recurring tasks require --interval-secs >= 1");
             }
             let approval_grant_json = payload
                 .as_deref()

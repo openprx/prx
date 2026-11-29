@@ -92,6 +92,7 @@ pub fn add_task_with_origin(config: &Config, new: &NewXinTask, origin: &JobOrigi
 
 /// `add_task_with_origin` recording which surface created the task (D-107
 /// amendment): only `prx xin` passes [`JobCreator::OperatorCli`].
+#[cfg(test)]
 pub fn add_task_with_origin_and_creator(
     config: &Config,
     new: &NewXinTask,
@@ -103,6 +104,7 @@ pub fn add_task_with_origin_and_creator(
 
 /// [`add_task_with_origin_and_creator`] recording the creating call's level
 /// and agent (`creator_level`, `creator_agent`).
+#[cfg(test)]
 pub fn add_task_with_creator_stamp(
     config: &Config,
     new: &NewXinTask,

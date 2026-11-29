@@ -607,8 +607,15 @@ pub enum XinCommands {
         priority: String,
         #[arg(long)]
         recurring: bool,
+        /// Recurring tasks need an interval of at least 1 second.
         #[arg(long, default_value_t = 0)]
         interval_secs: u64,
+        /// `task` replays earlier runs of the task's session; `fresh` starts every run clean.
+        #[arg(long, default_value = "task", value_parser = ["task", "fresh"])]
+        context: String,
+        /// Where the finished run's result goes.
+        #[arg(long, default_value = "note", value_parser = ["note", "message", "none"])]
+        deliver: String,
     },
     /// Mark a task as the operator's own (created before PRX recorded who
     /// creates tasks): its runs then run as operator work at Main's autonomy
@@ -661,16 +668,57 @@ pub enum XinCommands {
 
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum XinGoalCommands {
-    List,
+    /// List goals.
+    List {
+        /// Print JSON instead of a table.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one goal and its steps.
     Get {
         id: String,
+        #[arg(long)]
+        json: bool,
     },
+    /// Add a goal, optionally with its steps as a dependency graph.
     Add {
         name: String,
         #[arg(long)]
         description: Option<String>,
         #[arg(long, default_value = "normal", value_parser = ["low", "normal", "high", "critical"])]
         priority: String,
+        /// Where the goal's result goes.
+        #[arg(long, default_value = "note", value_parser = ["note", "message", "none"])]
+        deliver: String,
+        /// JSON array of step objects (`name`, `payload`, and optionally
+        /// `key`, `depends_on`, `execution_mode`, `description`,
+        /// `max_attempts`, `retry_backoff_secs`, `provider`, `model`,
+        /// `lease_ttl_secs`), the same items as the `xin` tool's `steps`.
+        #[arg(long, conflicts_with = "steps_file")]
+        steps: Option<String>,
+        /// Read the steps JSON array from a file.
+        #[arg(long)]
+        steps_file: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Clear the retry wait of every pending step so it is claimed at the next tick.
+    Run {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the steps of a goal (same as `prx xin steps list`).
+    Steps {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List every attempt of every step of a goal.
+    Runs {
+        id: String,
+        #[arg(long)]
+        json: bool,
     },
     Pause {
         id: String,
@@ -688,12 +736,21 @@ pub enum XinGoalCommands {
 
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum XinStepCommands {
+    /// List the steps of a goal: position, key, status, dependencies, attempts.
     List {
         goal_id: String,
+        /// Print JSON instead of a table.
+        #[arg(long)]
+        json: bool,
     },
+    /// Show one step.
     Get {
         id: String,
+        #[arg(long)]
+        json: bool,
     },
+    /// Add a step. Without `--depends-on` or `--no-depends` it depends on the
+    /// goal's previous step.
     Add {
         goal_id: String,
         name: String,
@@ -704,9 +761,51 @@ pub enum XinStepCommands {
         execution_mode: String,
         #[arg(long, default_value_t = 0)]
         lease_ttl_secs: u64,
+        /// Key unique within the goal (`^[a-z0-9][a-z0-9_-]{0,63}$`); `s{position}` when omitted.
+        #[arg(long)]
+        key: Option<String>,
+        /// Keys of the steps this one waits for; comma separated or repeated.
+        #[arg(long, value_delimiter = ',', conflicts_with = "no_depends")]
+        depends_on: Vec<String>,
+        /// Depend on nothing: the step runs in parallel with the others.
+        #[arg(long)]
+        no_depends: bool,
+        /// Failed attempts after which the failure is final; unlimited when omitted.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        max_attempts: Option<u32>,
+        /// First retry wait in seconds.
+        #[arg(long)]
+        retry_backoff_secs: Option<u64>,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        json: bool,
     },
+    /// Reset a step and its completed or running dependents to pending.
     Retry {
         id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark a step satisfied for its dependents.
+    Skip {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a step; its dependents join its own dependencies.
+    Remove {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the attempts of one step.
+    Runs {
+        id: String,
+        #[arg(long)]
+        json: bool,
     },
 }
 
