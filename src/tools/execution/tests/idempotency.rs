@@ -48,11 +48,12 @@ impl Tool for BeatProbeTool {
 /// agent loop ("Last progress: tool_end after 14 event(s)" is the turn
 /// inside `commit_idempotent_execution`).
 ///
-/// MUTATION GUARD: delete either `ProgressKind::DurableWrite` beat and one
-/// assertion below goes red. The reservation beat is read from inside the
-/// backend, so nothing recorded later can stand in for it; the terminal
-/// beat is read after the call returned, where `ToolEnd` would otherwise be
-/// the last word.
+/// MUTATION GUARD: delete the reservation `ProgressKind::DurableWrite` beat
+/// and the assertion below goes red. It is read from inside the backend, so
+/// nothing recorded later can stand in for it. The terminal beat is no longer
+/// observable here: since 3fd07fda8 the running-tool hold stamps `ToolEnd`
+/// when the call returns, after the terminal write, and holds the window open
+/// for the whole call.
 #[tokio::test]
 async fn the_durable_idempotency_ledger_writes_are_recorded_as_progress() {
     let temp = tempfile::tempdir().unwrap();
@@ -102,11 +103,6 @@ async fn the_durable_idempotency_ledger_writes_are_recorded_as_progress() {
         Some(crate::agent::idle::ProgressKind::DurableWrite),
         "the reservation write must be recorded before the backend is polled, so a turn \
              waiting on the ledger is not read as a silent one"
-    );
-    assert_eq!(
-        beat.last_kind(),
-        crate::agent::idle::ProgressKind::DurableWrite,
-        "the terminal write is the last thing the call does; the turn must be seen doing it"
     );
 }
 
