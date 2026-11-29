@@ -256,6 +256,10 @@ fn on_hello(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
         ok: true,
         prx_version: env!("CARGO_PKG_VERSION").to_string(),
         effective_autonomy: inner.auth.effective().as_str().to_string(),
+        capabilities: protocol::BRIDGE_CAPABILITIES
+            .iter()
+            .map(|capability| (*capability).to_owned())
+            .collect(),
     };
     serde_json::to_value(ack).map_err(InboundError::BadParams)
 }

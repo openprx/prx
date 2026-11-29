@@ -14,6 +14,9 @@ use std::fmt;
 
 pub const PROTOCOL_VERSION: &str = "1";
 
+/// Capabilities prx announces in every `bridge.hello` acknowledgement.
+pub const BRIDGE_CAPABILITIES: &[&str] = &["bridge_v1"];
+
 pub const METHOD_HELLO: &str = "bridge.hello";
 pub const METHOD_PING: &str = "bridge.ping";
 pub const METHOD_INBOUND_MESSAGE: &str = "inbound.message";
@@ -254,6 +257,8 @@ pub struct BridgeHelloAck {
     pub ok: bool,
     pub prx_version: String,
     pub effective_autonomy: String,
+    /// Always present: [`BRIDGE_CAPABILITIES`].
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
