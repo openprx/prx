@@ -1,6 +1,7 @@
 use super::Provider;
 use super::circuit_breaker::{self, AttemptPermit, BreakerOutcome, BreakerParams, ChainLease, CircuitBreakerRegistry};
 use super::rate_limit::{self, MAX_HONORED_RETRY_AFTER_MS, RateLimitGate};
+use super::retry_notice::{ProviderRetryClass, ProviderRetryNotice};
 use super::traits::{
     ChatMessage, ChatRequest, ChatResponse, ChatTrace, ProviderCapabilities, ProviderRequestMode, StreamChunk,
     StreamOptions, StreamResult,
@@ -33,8 +34,43 @@ mod stream_driver;
 use stream_driver::{StreamAttempt, drive_streaming_fallback};
 
 /// The operator notice for overload retry `retry` (1-based) out of `total`.
-fn notice_overload_retry(retry: u32, total: u32) {
-    crate::runtime::operator_notice::emit(&format!("Provider overloaded; retrying ({retry}/{total})."));
+fn notice_overload_retry(retry: u32, total: u32) -> String {
+    format!("Provider overloaded; retrying ({retry}/{total}).")
+}
+
+/// Show retry `retry` of the same candidate after a `class` failure, waiting
+/// `wait_ms`. Outside the TUI only an overload or rate-limit retry
+/// (`overload_total` set) prints its overload line, as before.
+fn notice_retry(retry: u32, class: ProviderRetryClass, wait_ms: u64, overload_total: Option<u32>) {
+    let fallback_text = overload_total.map(|total| notice_overload_retry(retry, total));
+    crate::runtime::operator_notice::emit_provider_retry(
+        ProviderRetryNotice::Retry {
+            attempt: retry,
+            class,
+            wait_ms,
+        },
+        fallback_text.as_deref(),
+    );
+}
+
+/// Show that the chain moves on to `provider_name` with `model` after an
+/// earlier candidate failed. Shown in the TUI only.
+fn notice_fallback(provider_name: &str, model: &str) {
+    crate::runtime::operator_notice::emit_provider_retry(
+        ProviderRetryNotice::Fallback {
+            next: super::retry_notice::candidate_label(provider_name, model),
+        },
+        None,
+    );
+}
+
+/// The class a retry of `kind` after `err` is shown with.
+fn retry_class(kind: RetryKind, err: &anyhow::Error) -> ProviderRetryClass {
+    match kind {
+        RetryKind::RateLimited => ProviderRetryClass::RateLimit,
+        RetryKind::Overload => ProviderRetryClass::ServerError,
+        RetryKind::Ordinary => ProviderRetryClass::of_error(err),
+    }
 }
 
 const fn failure_reason(rate_limited: bool, non_retryable: bool) -> &'static str {
@@ -562,9 +598,11 @@ impl ReliableProvider {
                 reason = ctx.failure_reason,
                 "Provider overloaded, retrying"
             );
-            notice_overload_retry(
+            notice_retry(
                 ctx.attempt,
-                retry_budget(self.max_retries, RetryKind::Overload, ctx.is_last),
+                ProviderRetryClass::ServerError,
+                wait,
+                Some(retry_budget(self.max_retries, RetryKind::Overload, ctx.is_last)),
             );
             self.rate_limit_gate.note_rate_limited(ctx.gate_key, wait);
             tokio::time::sleep(Duration::from_millis(wait)).await;
@@ -604,12 +642,13 @@ impl ReliableProvider {
                     error = ctx.error_detail,
                     "Provider call failed, retrying"
                 );
-                if ctx.kind == RetryKind::RateLimited {
-                    notice_overload_retry(
-                        ctx.attempt,
-                        retry_budget(self.max_retries, RetryKind::RateLimited, ctx.is_last),
-                    );
-                }
+                notice_retry(
+                    ctx.attempt,
+                    retry_class(ctx.kind, err),
+                    wait,
+                    (ctx.kind == RetryKind::RateLimited)
+                        .then(|| retry_budget(self.max_retries, RetryKind::RateLimited, ctx.is_last)),
+                );
                 if ctx.rate_limited {
                     self.rate_limit_gate.note_rate_limited(ctx.gate_key, wait);
                 }
@@ -833,6 +872,9 @@ impl Provider for ReliableProvider {
                     continue;
                 }
 
+                if !failures.is_empty() {
+                    notice_fallback(provider_name, current_model);
+                }
                 let mut backoff_ms = self.base_backoff_ms;
                 // Tracks whether this candidate was ever throttled, so recovery
                 // and give-up can be reported separately from ordinary errors.
@@ -1011,6 +1053,9 @@ impl Provider for ReliableProvider {
                     continue;
                 }
 
+                if !failures.is_empty() {
+                    notice_fallback(provider_name, current_model);
+                }
                 let mut backoff_ms = self.base_backoff_ms;
                 // Tracks whether this candidate was ever throttled, so recovery
                 // and give-up can be reported separately from ordinary errors.
@@ -1209,6 +1254,9 @@ impl Provider for ReliableProvider {
                     continue;
                 }
 
+                if !failures.is_empty() {
+                    notice_fallback(provider_name, current_model);
+                }
                 let mut backoff_ms = self.base_backoff_ms;
                 // Tracks whether this candidate was ever throttled, so recovery
                 // and give-up can be reported separately from ordinary errors.
@@ -1465,6 +1513,9 @@ impl Provider for ReliableProvider {
                     continue;
                 }
 
+                if !failures.is_empty() {
+                    notice_fallback(provider_name, current_model);
+                }
                 let mut backoff_ms = self.base_backoff_ms;
                 // Tracks whether this candidate was ever throttled, so recovery
                 // and give-up can be reported separately from ordinary errors.

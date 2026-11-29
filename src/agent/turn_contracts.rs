@@ -445,9 +445,12 @@ impl RetainedProviderTrace {
 pub(crate) enum ToolLoopEvent {
     TextDelta(String),
     ReasoningDelta(String),
+    /// A network retry of the provider stream: the attempt (from 1), the
+    /// class of the failure and the wait before the next attempt.
     RetryAttempt {
         attempt: u8,
-        reason: String,
+        class: crate::providers::retry_notice::ProviderRetryClass,
+        wait_ms: Option<u64>,
     },
     ContextCompactionPatch {
         patch: CompactionPatch,

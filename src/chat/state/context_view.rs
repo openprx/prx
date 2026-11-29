@@ -177,28 +177,35 @@ fn trigger_label(trigger: &str) -> String {
     point.map_or_else(|| trigger.to_owned(), |point| format!("{point} ({trigger})"))
 }
 
-/// The status line of a provider retry. `attempt` counts the failed attempts
-/// from 1. The reason text itself is never shown (it may name the endpoint);
-/// only its class is.
-pub(crate) fn retry_notice(attempt: u8, reason: &str) -> String {
-    format!(
-        "Provider attempt {attempt} failed ({}); retrying.",
-        retry_reason_class(reason)
-    )
+/// The status line of a provider retry: `attempt` counts the retries from
+/// 1, `class` names the failure and `wait_ms` the wait before the next
+/// attempt when the producer knows it.
+pub(crate) fn retry_notice(
+    attempt: u8,
+    class: crate::providers::retry_notice::ProviderRetryClass,
+    wait_ms: Option<u64>,
+) -> String {
+    let label = class.label();
+    match wait_ms {
+        Some(wait_ms) => format!(
+            "Provider retry {attempt} ({label}); retrying in {}.",
+            format_wait(wait_ms)
+        ),
+        None => format!("Provider retry {attempt} ({label}); retrying."),
+    }
 }
 
-fn retry_reason_class(reason: &str) -> &'static str {
-    let reason = reason.to_ascii_lowercase();
-    let has = |needles: &[&str]| needles.iter().any(|needle| reason.contains(needle));
-    if has(&["rate limit", "429", "too many requests"]) {
-        "rate limit"
-    } else if has(&["timed out", "timeout"]) {
-        "timeout"
-    } else if has(&["server error", "http 5", " 500", " 502", " 503", " 504"]) {
-        "server error"
-    } else if has(&["io error", "connect", "connection", "broken pipe", "reset"]) {
-        "connection"
+/// A wait in seconds, with one decimal below ten seconds (`0.5 s`, `6 s`).
+fn format_wait(wait_ms: u64) -> String {
+    let (seconds, tenths) = (wait_ms / 1_000, (wait_ms % 1_000) / 100);
+    if seconds < 10 && tenths > 0 {
+        format!("{seconds}.{tenths} s")
     } else {
-        "network error"
+        format!("{seconds} s")
     }
+}
+
+/// The status line of a provider fallback to `next` (`provider/model`).
+pub(crate) fn fallback_notice(next: &str) -> String {
+    format!("Provider fallback: trying {next} next.")
 }

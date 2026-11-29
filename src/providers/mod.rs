@@ -45,6 +45,7 @@ pub(crate) mod parameter_capture;
 pub(crate) mod parameter_wire;
 pub mod rate_limit;
 pub mod reliable;
+pub(crate) mod retry_notice;
 pub mod router;
 pub mod selection;
 pub mod traits;

@@ -1444,7 +1444,12 @@ impl ChatState {
                 reduce_tools::tool_call_refused_effects(&tool_id, name, reason)
             }
             Action::ToolApprovalCleared => self.reduce_tool_approval_cleared(),
-            Action::StreamRetryAttempt { attempt, reason } => self.reduce_stream_retry_attempt(attempt, &reason),
+            Action::StreamRetryAttempt {
+                attempt,
+                class,
+                wait_ms,
+            } => self.reduce_stream_retry_attempt(attempt, class, wait_ms),
+            Action::ProviderFallback { next } => self.reduce_provider_fallback(&next),
 
             // ── Session ───────────────────────────────────────────
             Action::SessionLoaded {
@@ -1575,7 +1580,7 @@ const fn ui_dirty_for(action: &Action) -> bool {
         | Action::ToolStarted { .. }
         | Action::ToolFinished { .. } => true,
         // A retry writes its status line into conversation_lines.
-        Action::StreamRetryAttempt { .. } => true,
+        Action::StreamRetryAttempt { .. } | Action::ProviderFallback { .. } => true,
         // LogTrace only, UI unchanged
         Action::StreamUsageMetered { .. } | Action::ProviderTurnReadyForCommit { .. } => false,
         Action::ToolProgress { .. } => true,

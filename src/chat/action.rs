@@ -509,12 +509,20 @@ pub enum Action {
     /// Used when a session switch fail-closes outstanding approval routes before
     /// swapping per-session state.
     ToolApprovalCleared,
-    /// **S3 T3-1**: notification of a retry attempt after a transient network failure (for UI / trace
-    /// only, it does not change state).
+    /// **S3 T3-1**: notification of a provider retry (for the transcript and the trace only, it
+    /// does not change the session).
     ///
     /// `attempt` is counted from 1 (the 1st failure → attempt=1, after which the retry sleep starts).
-    /// The failure cause goes into `reason` so the UI can display it.
-    StreamRetryAttempt { attempt: u8, reason: String },
+    /// `class` is the class of the failure and `wait_ms` the wait before the next attempt, when
+    /// the producer knows it. The failure text itself is never carried.
+    StreamRetryAttempt {
+        attempt: u8,
+        class: crate::providers::retry_notice::ProviderRetryClass,
+        wait_ms: Option<u64>,
+    },
+    /// The resilient provider layer moves on to the next candidate, `next`
+    /// (`provider/model`, no URL), after an earlier one failed.
+    ProviderFallback { next: String },
 
     // ── Session ─────────────────────────────────────────────────
     /// The session finished loading. The reducer starts a new load epoch and
@@ -778,6 +786,7 @@ impl Action {
             Self::ToolCallRefused { .. } => "ToolCallRefused",
             Self::ToolApprovalCleared => "ToolApprovalCleared",
             Self::StreamRetryAttempt { .. } => "StreamRetryAttempt",
+            Self::ProviderFallback { .. } => "ProviderFallback",
             Self::SessionLoaded { .. } => "SessionLoaded",
             Self::TurnCommitRequested { .. } => "TurnCommitRequested",
             Self::TurnAbortSettled { .. } => "TurnAbortSettled",

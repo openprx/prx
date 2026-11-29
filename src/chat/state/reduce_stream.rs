@@ -620,21 +620,42 @@ impl ChatState {
         true
     }
 
-    /// **S3 T3-1**: `Action::StreamRetryAttempt` — a network retry attempt:
-    /// one status line in the transcript (the attempt and the class of its
-    /// reason, never the reason text) plus the trace.
+    /// **S3 T3-1**: `Action::StreamRetryAttempt` — a provider retry: one
+    /// status line in the transcript (the attempt, the class of its failure
+    /// and the wait) plus the trace.
     ///
-    /// The driver keeps its own attempt count; the reducer only shows it.
-    pub(super) fn reduce_stream_retry_attempt(&mut self, attempt: u8, reason: &str) -> Vec<Effect> {
-        let text = super::context_view::retry_notice(attempt, reason);
+    /// The producer keeps its own attempt count; the reducer only shows it.
+    pub(super) fn reduce_stream_retry_attempt(
+        &mut self,
+        attempt: u8,
+        class: crate::providers::retry_notice::ProviderRetryClass,
+        wait_ms: Option<u64>,
+    ) -> Vec<Effect> {
+        let text = super::context_view::retry_notice(attempt, class, wait_ms);
         self.ui
             .conversation_lines
             .push(super::system_conversation_line(text.clone()));
-        let (reason_len, reason_sha256) = crate::agent::diagnostics::tool_parse_log_digest(reason);
         vec![
             Effect::LogTrace {
                 level: tracing::Level::INFO,
-                msg: format!("stream_retry_attempt #{attempt} reason_len={reason_len} reason_sha256={reason_sha256}"),
+                msg: format!("stream_retry_attempt #{attempt} class={class:?} wait_ms={wait_ms:?}"),
+            },
+            Effect::SurfaceNotice { text },
+            Effect::RequestRedraw,
+        ]
+    }
+
+    /// `Action::ProviderFallback` — one status line naming the candidate the
+    /// provider chain tries next.
+    pub(super) fn reduce_provider_fallback(&mut self, next: &str) -> Vec<Effect> {
+        let text = super::context_view::fallback_notice(next);
+        self.ui
+            .conversation_lines
+            .push(super::system_conversation_line(text.clone()));
+        vec![
+            Effect::LogTrace {
+                level: tracing::Level::INFO,
+                msg: "provider_fallback".to_owned(),
             },
             Effect::SurfaceNotice { text },
             Effect::RequestRedraw,

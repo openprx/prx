@@ -51,15 +51,28 @@ fn streaming_error_is_context_overflow(err: &crate::providers::traits::StreamErr
     }
 }
 
-fn streaming_error_is_network_timeout(err: &crate::providers::traits::StreamError) -> bool {
+/// The retry class of a network timeout or connection failure the shared
+/// stream loop retries; `None` for every other failure.
+fn streaming_error_is_network_timeout(
+    err: &crate::providers::traits::StreamError,
+) -> Option<crate::providers::retry_notice::ProviderRetryClass> {
+    use crate::providers::retry_notice::ProviderRetryClass;
     use crate::providers::traits::StreamError;
     match err {
-        StreamError::Io(_) => true,
-        StreamError::Http(http_error) => http_error.is_timeout() || http_error.is_connect(),
+        StreamError::Io(_) => Some(ProviderRetryClass::Connection),
+        StreamError::Http(http_error) => {
+            if http_error.is_timeout() {
+                Some(ProviderRetryClass::Timeout)
+            } else if http_error.is_connect() {
+                Some(ProviderRetryClass::Connection)
+            } else {
+                None
+            }
+        }
         StreamError::Json(_)
         | StreamError::InvalidSse(_)
         | StreamError::Provider(_)
-        | StreamError::RateLimited { .. } => false,
+        | StreamError::RateLimited { .. } => None,
     }
 }
 
@@ -272,7 +285,7 @@ pub(super) async fn run_streaming_provider_turn(
                 if streaming_error_is_context_overflow(stream_error) {
                     return Err(anyhow::anyhow!(stream_error.to_string()));
                 }
-                if !streaming_error_is_network_timeout(stream_error) {
+                let Some(retry_class) = streaming_error_is_network_timeout(stream_error) else {
                     return Err(StreamingProviderFailure {
                         message: stream_error.to_string(),
                         retryable: matches!(
@@ -284,7 +297,7 @@ pub(super) async fn run_streaming_provider_turn(
                         after_model_output: false,
                     }
                     .into());
-                }
+                };
                 network_attempt = network_attempt.saturating_add(1);
                 if network_attempt > SHARED_STREAM_NETWORK_RETRIES {
                     return Err(StreamingProviderFailure {
@@ -295,16 +308,17 @@ pub(super) async fn run_streaming_provider_turn(
                     .into());
                 }
                 crate::agent::idle::beat(crate::agent::idle::ProgressKind::ProviderRetry);
+                let backoff_ms =
+                    SHARED_STREAM_BACKOFF_BASE_MS.saturating_mul(1_u64 << network_attempt.saturating_sub(1).min(31));
                 emit_tool_loop_event(
                     adapter,
                     ToolLoopEvent::RetryAttempt {
                         attempt: network_attempt,
-                        reason: stream_error.to_string(),
+                        class: retry_class,
+                        wait_ms: Some(backoff_ms),
                     },
                 )
                 .await?;
-                let backoff_ms =
-                    SHARED_STREAM_BACKOFF_BASE_MS.saturating_mul(1_u64 << network_attempt.saturating_sub(1).min(31));
                 let sleep = tokio::time::sleep(std::time::Duration::from_millis(backoff_ms));
                 tokio::pin!(sleep);
                 if let Some(token) = cancellation {

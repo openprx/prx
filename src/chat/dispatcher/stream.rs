@@ -112,9 +112,15 @@ impl crate::agent::turn_contracts::ToolLoopEventSink for ReduxToolLoopEventSink 
                     version: self.version.fetch_add(1, Ordering::Relaxed).saturating_add(1),
                 }
             }
-            crate::agent::turn_contracts::ToolLoopEvent::RetryAttempt { attempt, reason } => {
-                Action::StreamRetryAttempt { attempt, reason }
-            }
+            crate::agent::turn_contracts::ToolLoopEvent::RetryAttempt {
+                attempt,
+                class,
+                wait_ms,
+            } => Action::StreamRetryAttempt {
+                attempt,
+                class,
+                wait_ms,
+            },
             crate::agent::turn_contracts::ToolLoopEvent::ContextCompactionPatch {
                 patch,
                 source_history,

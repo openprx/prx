@@ -622,15 +622,38 @@ pub(super) fn tui_operator_notices(
 ) -> Option<crate::runtime::operator_notice::SinkRegistration> {
     let redraw_tx = redraw_tx?.clone();
     let actions = chat_dispatcher.sender();
-    Some(crate::runtime::operator_notice::register_sink(move |text| {
-        let line = crate::chat::action::Action::SystemMessageAdded { text: text.to_owned() };
-        if actions.try_send(line).is_err() {
+    let send = move |action: crate::chat::action::Action| {
+        if actions.try_send(action).is_err() {
             tracing::warn!("operator notice dropped: the chat action channel is full or closed");
             return;
         }
         // A full slot means a redraw is already pending.
         let _ = redraw_tx.try_send(());
-    }))
+    };
+    let send_retry = send.clone();
+    Some(crate::runtime::operator_notice::register_sinks(
+        move |text| send(crate::chat::action::Action::SystemMessageAdded { text: text.to_owned() }),
+        move |notice| send_retry(provider_retry_action(notice)),
+    ))
+}
+
+/// The chat action that shows a retry or fallback of the provider layer.
+#[cfg(feature = "terminal-tui")]
+fn provider_retry_action(notice: crate::providers::retry_notice::ProviderRetryNotice) -> crate::chat::action::Action {
+    match notice {
+        crate::providers::retry_notice::ProviderRetryNotice::Retry {
+            attempt,
+            class,
+            wait_ms,
+        } => crate::chat::action::Action::StreamRetryAttempt {
+            attempt: u8::try_from(attempt).unwrap_or(u8::MAX),
+            class,
+            wait_ms: Some(wait_ms),
+        },
+        crate::providers::retry_notice::ProviderRetryNotice::Fallback { next } => {
+            crate::chat::action::Action::ProviderFallback { next }
+        }
+    }
 }
 
 /// Read terminal lines (the plain / non-TTY front end) into the chat input

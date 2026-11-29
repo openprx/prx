@@ -156,10 +156,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `prx chat` keeps every earlier exchange on screen across a context switch or
   compaction and inserts a divider line at that point naming the kind, the
   trigger and the generation. The handoff note is shown as a readable
-  `Context handoff` block instead of raw JSON, and each provider network retry
-  shows one status line with the attempt number and the class of its reason.
-  `--plain` prints the divider and the retry lines too. What is sent to the
-  model and what is stored are unchanged.
+  `Context handoff` block instead of raw JSON. Each provider retry (network
+  failures, rate limits with their `Retry-After` wait, server errors) shows one
+  status line with the retry number, the class of the failure and the wait, and
+  a move to the next provider or model shows the candidate tried next. `--plain`
+  prints the divider and the network retry lines; other surfaces print what
+  they printed before. What is sent to the model, what is stored and the retry
+  policy are unchanged.
 
 ### Added
 

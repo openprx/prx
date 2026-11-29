@@ -12,8 +12,9 @@ use super::classify::{
 };
 use super::retry_policy::{RetryCounts, RetryKind, rate_limit_wait_ms, retry_budget};
 use super::wait::{RetryWait, overload_wait_ms, parse_stream_retry_after_ms, plan_wait_from_hint};
-use super::{RefusedCandidates, circuit_reason, complete_circuit, notice_overload_retry};
+use super::{RefusedCandidates, circuit_reason, complete_circuit, notice_fallback, notice_retry};
 use crate::llm::route_decision::{AttemptStatus, ProviderAttempt};
+use crate::providers::retry_notice::ProviderRetryClass;
 use crate::security::redaction::redact_provider_text;
 use futures_util::{StreamExt, stream};
 use std::sync::Arc;
@@ -96,6 +97,9 @@ where
             // Pre-content retry budget for the *same* candidate. FIX-P0-33: a
             // rate-limit error with a Retry-After hint earns an in-place retry
             // (after sleeping) before we fall back to the next candidate.
+            if attempt_seq > 0 {
+                notice_fallback(&attempt.provider_name, &attempt.model);
+            }
             let mut backoff_ms = base_backoff_ms;
             let mut retries = RetryCounts::default();
             // Whether this candidate was throttled at least once, so recovery /
@@ -278,7 +282,12 @@ where
                                     retry_after_ms = hint_ms,
                                     "Provider overloaded before content; retrying same provider/model"
                                 );
-                                notice_overload_retry(retry, retry_budget(max_retries, RetryKind::Overload, is_last));
+                                notice_retry(
+                                    retry,
+                                    ProviderRetryClass::ServerError,
+                                    wait,
+                                    Some(retry_budget(max_retries, RetryKind::Overload, is_last)),
+                                );
                                 gate.note_rate_limited(&attempt.member_key, wait);
                                 // Cancelling the turn drops the receiver and ends the wait.
                                 tokio::select! {
@@ -308,12 +317,18 @@ where
                                             attempt = retry,
                                             "Streaming failure before content; backing off and retrying same provider/model: {err}"
                                         );
-                                        if kind == RetryKind::RateLimited {
-                                            notice_overload_retry(
-                                                retry,
-                                                retry_budget(max_retries, RetryKind::RateLimited, is_last),
-                                            );
-                                        }
+                                        let class = match kind {
+                                            RetryKind::RateLimited => ProviderRetryClass::RateLimit,
+                                            RetryKind::Overload => ProviderRetryClass::ServerError,
+                                            RetryKind::Ordinary => ProviderRetryClass::of_stream_error(&err),
+                                        };
+                                        notice_retry(
+                                            retry,
+                                            class,
+                                            wait,
+                                            (kind == RetryKind::RateLimited)
+                                                .then(|| retry_budget(max_retries, RetryKind::RateLimited, is_last)),
+                                        );
                                         if rate_limited {
                                             gate.note_rate_limited(&attempt.member_key, wait);
                                         }
