@@ -24,7 +24,8 @@ const EXCERPT_CHARS: usize = 400;
 /// task with an owner writes under the run's envelope scope. A task with no
 /// owner writes only when the local operator created it: its row goes to the
 /// terminal owner's Main partition, so `prx chat` shows it. The row carries the
-/// reply excerpt on success and only the error class on failure.
+/// reply excerpt on success and only the error class on failure. A run whose
+/// input admission was refused writes nothing.
 pub(crate) async fn record(
     memory: &Arc<dyn Memory>,
     config: &Config,
@@ -32,6 +33,12 @@ pub(crate) async fn record(
     input_event_id: Option<&str>,
     outcome: &anyhow::Result<String>,
 ) {
+    // A run whose input admission was refused executed nothing. Its session
+    // may have been erased, and the row would name it again, so it writes
+    // nothing.
+    if outcome.as_ref().is_err_and(admission_refused) {
+        return;
+    }
     // A nested run that inherits the scope has another task id; it writes nothing.
     let Some(meta) = super::scheduled_source::current_result_meta(envelope.task_id.as_deref()) else {
         return;
@@ -91,6 +98,15 @@ pub(crate) async fn record(
     {
         tracing::warn!(error = %error_class(&error), "Failed to record scheduled run result");
     }
+}
+
+/// Whether the run's input was refused at admission: already accepted (an
+/// erased or a previously admitted key) or no stable-key fence to decide it.
+fn admission_refused(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.is::<crate::runtime::ingress_recovery::AlreadyAccepted>()
+            || cause.is::<crate::memory::ingress_recovery::StableKeyFenceUnavailable>()
+    })
 }
 
 /// The run's envelope bound to the terminal owner and its Main partition, the

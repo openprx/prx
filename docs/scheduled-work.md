@@ -156,7 +156,9 @@ A turn with no source message event id gets no note: the note is stored with the
 user message only when that message has an id, so a note that could not be
 replayed is not sent and stays unseen.
 A scheduled run's result row names its admission input event as
-`causation_event_id`.
+`causation_event_id`. A run whose input is refused at admission (already
+accepted, including an erased input, or no stable-key fence to decide it)
+executes nothing and writes no result row.
 
 Encryption at rest: scheduled runs and their result rows are stored like other
 plaintext rows (secret redaction applies to the reply excerpt). Conversation-level
