@@ -45,7 +45,13 @@ is no benchmark-specific prompt.
 Credentials reach PRX only as the environment of one `prx init --from-env
 PRX_BENCH_CRED` exec inside the container (the per-trial proxy token, never the
 provider key). Nothing secret is written by the adapter, and the rest of the
-profile is a credential-free `config.d/bench.toml` fragment.
+profile is a credential-free `config.d/cost.toml` fragment. The fragment must use a
+managed fragment name (`SPLIT_FILE_LAYOUT` in `src/config/files.rs`): PRX skips any other
+`config.d` file, which would silently drop the whole profile, `api_url` included. Before
+`prx init` the adapter maps the proxy host name (`host.containers.internal`) to the proxy's
+bind address in the task container's `/etc/hosts` when the runtime (Docker) does not resolve
+it, fails the trial early if it cannot, and records the host setup in
+`agent/prx-adapter-notes.txt`.
 
 The key proxy forwards only `POST /chat/completions`, which is all Kimi Code
 needs, so it is unchanged; `openai-codex` (Responses API, OAuth) bypasses it.
