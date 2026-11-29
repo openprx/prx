@@ -1701,6 +1701,11 @@ pub(super) async fn ensure_notice_before_channel_output(
     let Some(channel) = target_channel else {
         return true;
     };
+    // The client of this channel marks the agent as an AI itself: send nothing
+    // and write no acknowledgement record.
+    if channel.client_marks_ai() {
+        return true;
+    }
     let memory = crate::memory::active_view::select(&ctx.memory);
     if let Err(error) = crate::compliance::interaction_notice::ensure_interaction_notice(
         &config_generation.effective.compliance.interaction_notice,

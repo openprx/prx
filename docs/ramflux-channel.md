@@ -181,6 +181,10 @@ interrupting newer message, report `cancelled`. The host may also send
 `turn.cancel`; that explicit cancel reports `cancelled` unless the
 budget-expired marker is already set.
 
+## AI interaction notice
+
+This channel never sends the once-per-conversation AI interaction notice, because the Ramflux client marks the agent account as an AI itself; the global `[compliance.interaction_notice]` setting still applies to every other channel.
+
 ## Config
 
 ```toml

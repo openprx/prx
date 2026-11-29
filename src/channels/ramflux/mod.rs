@@ -922,6 +922,10 @@ impl Channel for RamfluxChannel {
         "ramflux"
     }
 
+    fn client_marks_ai(&self) -> bool {
+        true
+    }
+
     async fn send(&self, message: &SendMessage) -> anyhow::Result<()> {
         let turn_id = crate::channels::rich_turn::active_turn()
             .map(|turn| turn.turn_id)

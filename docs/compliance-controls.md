@@ -27,6 +27,10 @@ response for a channel/peer and version. Its durable acknowledgement contains
 only a hashed channel/peer key, the notice version, and a timestamp; message
 content is not stored.
 
+The ramflux bridge channel never receives this notice, because the Ramflux
+client marks the agent account as an AI itself; no acknowledgement is stored
+for it.
+
 ```toml
 [compliance.interaction_notice]
 applicability = "required"

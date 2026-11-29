@@ -158,6 +158,13 @@ pub trait Channel: Send + Sync {
         None
     }
 
+    /// Whether the client behind this channel already marks the agent as an AI
+    /// account itself. Such a channel never receives the once-per-conversation
+    /// AI interaction notice from the runtime. Defaults to `false`.
+    fn client_marks_ai(&self) -> bool {
+        false
+    }
+
     /// Send a message through this channel
     async fn send(&self, message: &SendMessage) -> anyhow::Result<()>;
 
