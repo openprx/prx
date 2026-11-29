@@ -35,8 +35,10 @@ const USAGE: (u64, u64) = (11, 7);
 /// the last one.
 const SWITCH_FILLERS: usize = 10;
 
+/// The workspace the chat runs in: `OPENPRX_WORKSPACE` of the harness, which
+/// wins over `<config dir>/workspace` (b004c7ac0).
 fn workspace(guard: &HarnessGuard) -> std::path::PathBuf {
-    guard.config_dir.join("workspace")
+    guard.workspace_dir.clone()
 }
 
 fn start(guard: &HarnessGuard, window: usize, filler_files: usize) -> (LoopbackOpenAi, SessionGuard) {

@@ -20,8 +20,10 @@ const ORIGINAL: &str = "alpha\nbeta\ngamma\ndelta\n";
 /// over the blank between title words, so one word is matched).
 const CARD: &str = "Approval";
 
+/// The workspace chat resolves: the harness passes `OPENPRX_WORKSPACE`, which
+/// wins over the config file's `workspace_dir` (b004c7ac0).
 fn workspace(guard: &HarnessGuard) -> std::path::PathBuf {
-    guard.config_dir.join("workspace")
+    guard.workspace_dir.clone()
 }
 
 fn edit_call(id: &str, old: &str, new: &str) -> Scripted {

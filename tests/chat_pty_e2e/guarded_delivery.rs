@@ -39,9 +39,10 @@ fn start_with(
     (server, session)
 }
 
-/// The workspace chat resolves under the harness config dir.
+/// The workspace chat resolves: the harness passes `OPENPRX_WORKSPACE`, which
+/// wins over the config file's `workspace_dir` (b004c7ac0).
 fn workspace(guard: &HarnessGuard) -> std::path::PathBuf {
-    guard.config_dir.join("workspace")
+    guard.workspace_dir.clone()
 }
 
 /// The capture as screen text: a cursor-position sequence (`ESC [ r ; c H`),
