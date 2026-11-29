@@ -318,6 +318,25 @@ that does not, or a server that chooses not to, answers as before and PRX sends 
 - A task that asks for input (`input_required`) gives the model an input handle as described in
   [MCP input requests](#mcp-input-requests); `respond` sends the answers with `tasks/update`. An inline task
   is then waited for again; a background task keeps running and is checked with `op=get`.
+- Waking the session: a background task, and a task still working when `request_timeout_ms` ended the
+  inline wait, is watched by PRX. When it ends, PRX sends one mailbox message to the session that started it,
+  which starts a turn like any mailbox input (after the turn that is running, if any). The message is
+  `[MCP task ended] server "<name>", task_id "<id>": completed|completed with a tool error|failed. The result
+  follows.` followed by the full result or the server's error text, not truncated. A new input request of a
+  watched task is sent once as `[MCP task needs input] ...` with its input handle. The call result says
+  whether the end will be sent (`"on_end"` in the background result, a closing sentence after
+  `task still working`).
+- The end is delivered exactly once: whichever poll first sees the task end delivers it. When the model
+  already got the final result with `op=get`, or an inline wait (after `respond`) got it, no message is sent.
+  A server removed from the configuration ends the watch with a `failed` message; a failed poll is retried,
+  with the wait doubled up to 60 s. There is no cap on watched tasks, no poll limit and no expiry.
+- No watcher, and the result tells the model to poll with `op=get`, when the memory backend is not
+  `sqlite` (mailbox delivery needs it), when the call has no session context, or when the call came through
+  an alias tool instead of `mcp_call`. A session that is gone ends its watcher without a message (checked
+  every 60 s while the task runs, and at delivery); the task keeps running on the server. Watchers live in
+  memory only: a process stop ends them, nothing is persisted, and a restart neither resumes nor repeats a
+  delivery. Each watcher is listed in the process work registry as `mcp task watch <server>` and can be
+  killed by its id like any other work; the task itself is not cancelled by that.
 - Known tasks are kept in memory only, with the server's `ttlMs`; there is no cap. A task a server no longer
   knows is reported with the `tasks/get` error, plus a note when its `ttlMs` has passed. Logs name the server
   and the task status only, never task inputs or results.
