@@ -648,11 +648,20 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let artifacts = MediaArtifactOwner::for_workspace(temp.path());
 
-        let error = prepare_messages_for_provider(&messages, &MultimodalConfig::default(), artifacts.as_ref())
+        // Remote fetch is on by default (53845f50c); this case turns it off, so
+        // nothing is fetched and the test stays loopback-only.
+        let config = MultimodalConfig {
+            allow_remote_fetch: false,
+            ..MultimodalConfig::default()
+        };
+        let error = prepare_messages_for_provider(&messages, &config, artifacts.as_ref())
             .await
             .expect_err("should reject remote image URL when fetch is disabled");
 
-        assert!(error.to_string().contains("multimodal remote image fetch is disabled"));
+        assert!(
+            error.to_string().contains("multimodal remote image fetch is disabled"),
+            "a disabled remote fetch is refused by name: {error}"
+        );
     }
 
     #[tokio::test]
