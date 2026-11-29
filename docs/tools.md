@@ -2238,7 +2238,11 @@ live run history. It finds the child session by its session key or a run id,
 among the sessions the caller's owner started, and returns the last `last_n`
 turns. Stored turns are available after a restart and for finished runs. The
 turns come with the tool calls and tool results of their runs, in the redacted
-form a model replay shows. An unknown run answers
+form a model replay shows. A task child's tool work is stored under its model
+segment runs (each segment's input row names the task run as `task_run_id`), so
+a reply is preceded by the calls and results of its run's segments, and a later
+input by those of the segments before it; each tool line is cut to
+`max_chars_per_entry` like a turn. An unknown run answers
 `no stored child session for run <run_id>`. The read boundary is the owner:
 the parent-session match that `continue` applies is not required.
 

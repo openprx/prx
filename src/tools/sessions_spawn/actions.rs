@@ -447,7 +447,7 @@ impl SessionsSpawnTool {
             .collect();
         let (history, window_full) = if partition.is_ok() {
             crate::context::transcript::Transcript::new(memory.as_ref(), principal)
-                .expand_turns_noted(conversation)
+                .expand_child_turns_noted(conversation)
                 .await
         } else {
             (

@@ -191,12 +191,14 @@ impl<'a> Transcript<'a> {
             .expand_turns(turns)
     }
 
-    /// As [`Self::expand_turns`], with whether a read window came back full
-    /// (older tool rows may then be missing). For displays only.
-    pub(crate) async fn expand_turns_noted(&self, turns: Vec<ConversationTurn>) -> (History, bool) {
+    /// The stored turns of a child session with the tool rounds of their runs
+    /// and of the runs' model segments ([`ReplayLog::expand_child_turns`]),
+    /// and whether a read window came back full (older tool rows may then be
+    /// missing). For displays only.
+    pub(crate) async fn expand_child_turns_noted(&self, turns: Vec<ConversationTurn>) -> (History, bool) {
         let log = self.replay_log().await;
         let full = log.window_full();
-        (log.expand_turns(turns), full)
+        (log.expand_child_turns(turns), full)
     }
 
     /// The stored `turns` as history without any tool rows.
