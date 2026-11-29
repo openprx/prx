@@ -275,8 +275,12 @@ or schedule/interval key in `[skills_lifecycle]` in this candidate.
 `status` reports the configured mode and owner, publication blockers, registered
 suite count, limits, proposal-state counts, unreadable records and the last
 startup recovery summary, including skipped proposals. `list` reports each
-proposal's next step and blockers. A store lock conflict is retryable; a skipped
-or inconclusive proposal is not a passing proposal.
+proposal's next step and blockers. A tool call or API call that finds a store
+lock held by another process waits until it is free (one warning after five
+seconds, then at most one every thirty seconds); it is never refused for the
+wait. Only the startup sweep, experience capture and the catalog read keep a
+short bound and report a busy store, which is retryable. A skipped or
+inconclusive proposal is not a passing proposal.
 
 For binary downgrades, retain the newer build if it wrote terminal facts or
 trace fields the older reader rejects. Do not delete learning evidence to make

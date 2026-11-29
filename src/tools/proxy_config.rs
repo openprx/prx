@@ -1,6 +1,7 @@
 use super::traits::{Tool, ToolCategory, ToolResult, ToolTier};
 use crate::config::manage::{
-    ApplyOptions, ConfigActor, ConfigChange, ConfigChangeRisk, ConfigChangeSummary, ConfigTransactions,
+    ApplyOptions, ConfigActor, ConfigChange, ConfigChangeRisk, ConfigChangeSummary, ConfigTransactionError,
+    ConfigTransactions,
 };
 use crate::config::{Config, ProxyConfig, ProxyScope, SharedConfig, runtime_proxy_config};
 use crate::security::SecurityPolicy;
@@ -336,7 +337,7 @@ impl ProxyConfigTool {
                 },
             )
             .await
-            .map_err(|error| anyhow::anyhow!("{error}"))?;
+            .map_err(anyhow::Error::from)?;
         let report = &outcome.report;
         let active_proxy = self.config.load_full().proxy.clone();
 
@@ -487,18 +488,36 @@ impl Tool for ProxyConfigTool {
                 // Classify before approval: the plan's risk is the approval
                 // tier (D-049 C). At `supervised` a high-risk set needs a
                 // runtime grant; at `full` it is approved (D-037).
-                match self.prepare_set(&args).and_then(|prepared| {
-                    Self::set_risk(&prepared.current, &prepared.updated).map(|risk| (prepared, risk))
-                }) {
-                    Ok((prepared, (risk, summary))) => {
-                        if let Some(blocked) =
-                            self.authorize_resource_operation("proxy_config:set", risk, approval_grant.as_ref())
-                        {
-                            return Ok(blocked);
+                //
+                // A write that lost a race with another configuration writer
+                // (a revision conflict) is built again on the configuration
+                // that writer left: this call's own change is re-applied to a
+                // fresh snapshot and saved, until it lands.
+                loop {
+                    let attempt = match self.prepare_set(&args).and_then(|prepared| {
+                        Self::set_risk(&prepared.current, &prepared.updated).map(|risk| (prepared, risk))
+                    }) {
+                        Ok((prepared, (risk, summary))) => {
+                            if let Some(blocked) =
+                                self.authorize_resource_operation("proxy_config:set", risk, approval_grant.as_ref())
+                            {
+                                return Ok(blocked);
+                            }
+                            self.handle_set(&prepared, &summary).await
                         }
-                        self.handle_set(&prepared, &summary).await
+                        Err(error) => Err(error),
+                    };
+                    let conflict = attempt.as_ref().err().is_some_and(|error| {
+                        matches!(
+                            error.downcast_ref::<ConfigTransactionError>(),
+                            Some(ConfigTransactionError::Conflict(_))
+                        )
+                    });
+                    if !conflict {
+                        break attempt;
                     }
-                    Err(error) => Err(error),
+                    tracing::debug!("proxy_config set met a concurrent configuration write; applying it again");
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
             }
             "apply_env" | "clear_env" => {

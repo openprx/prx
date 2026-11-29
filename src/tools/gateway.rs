@@ -21,7 +21,7 @@ use anyhow::Context;
 use async_trait::async_trait;
 use serde_json::json;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub struct GatewayTool {
     config: SharedConfig,
@@ -143,6 +143,33 @@ impl GatewayTool {
         confirmed_revision: Option<&str>,
         full: bool,
     ) -> anyhow::Result<ToolResult> {
+        // A patch that lost a race with another configuration writer is
+        // re-applied to the configuration that writer left, until it lands.
+        // A confirmation the caller bound to a revision is not rebuilt: a
+        // conflict there means the confirmed revision is stale.
+        let retry_on_conflict = full || confirmed_revision.is_none();
+        loop {
+            match self
+                .apply_config_patch_once(patch, confirm_high_risk, confirmed_revision, full, retry_on_conflict)
+                .await
+            {
+                Err(error) if retry_on_conflict && error.is::<crate::config::files::ConfigRevisionConflict>() => {
+                    tracing::debug!("config.patch met a concurrent configuration write; applying it again");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn apply_config_patch_once(
+        &self,
+        patch: &serde_json::Value,
+        confirm_high_risk: bool,
+        confirmed_revision: Option<&str>,
+        full: bool,
+        retry_on_conflict: bool,
+    ) -> anyhow::Result<ToolResult> {
         let refused = |error: String| ToolResult {
             success: false,
             output: String::new(),
@@ -251,6 +278,9 @@ impl GatewayTool {
                     crate::config::manage::ConfigTransactionError::Invalid(_) => "; nothing was written.".to_string(),
                     _ => String::new(),
                 };
+                if retry_on_conflict && let crate::config::manage::ConfigTransactionError::Conflict(conflict) = &error {
+                    return Err(conflict.clone().into());
+                }
                 return Ok(refused(patch_secrets.scrub(&format!("{error}{hint}"))));
             }
         };

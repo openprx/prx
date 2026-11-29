@@ -100,6 +100,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Tool calls no longer fail because a store lock stays held. The configuration
+  writer lock (`proxy_config`, `config.patch`, the configuration API and CLI)
+  and the skills lifecycle store locks are waited for without a deadline, with
+  one warning after five seconds and then at most one every thirty seconds.
+  Start-up recovery, experience capture and background logs keep their short
+  bound. A `proxy_config set` or `config.patch` that loses a race with another
+  configuration writer is built again on the configuration that writer left
+  and saved, so concurrent changes to different keys both land; the management
+  API and CLI still answer a stale revision with a conflict.
 - New workspace `state` and selected evolution/fitness `self` directories are
   created privately under group-writable umasks. Cost state directories must be
   owned by the effective uid, including when running as root; `sudo prx` on a
