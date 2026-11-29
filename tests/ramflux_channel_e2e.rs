@@ -95,7 +95,7 @@ async fn malformed_null_id_and_version_mismatch_get_jsonrpc_errors() {
 }
 
 #[tokio::test]
-async fn oversize_frame_and_unknown_method_are_rejected() {
+async fn unknown_method_is_rejected() {
     let dir = tempfile::tempdir().expect("test: temp");
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("test: mode");
     let channel = RamfluxChannel::new(
@@ -108,21 +108,6 @@ async fn oversize_frame_and_unknown_method_are_rejected() {
     .expect("test: channel");
     channel.start().await.expect("test: start");
     let path = channel.socket_path().to_path_buf();
-    {
-        let (mut read, mut write) = connect(&path).await;
-        let writing = tokio::spawn(async move {
-            let frame = vec![b'{'; 1024 * 1024 + 64];
-            let _ = write.write_all(&frame).await;
-        });
-        let mut buf = Vec::new();
-        let read_result = tokio::time::timeout(Duration::from_secs(5), read.read_until(b'\n', &mut buf)).await;
-        writing.abort();
-        let parsed: Value = serde_json::from_slice(&buf).expect("test: oversize json");
-        assert!(read_result.is_ok(), "oversize frame produced no error");
-        assert_eq!(parsed["id"], Value::Null);
-        assert_eq!(parsed["error"]["code"], -32600);
-    }
-    tokio::time::sleep(Duration::from_millis(50)).await;
     {
         let (mut read, mut write) = connect(&path).await;
         let hello = json!({

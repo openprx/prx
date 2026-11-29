@@ -168,6 +168,9 @@ fn shutdown_pump_does_not_reenter_admission() {
                 dir.path(),
             )
             .expect("test: channel");
+            // A waiting message is stored sealed under the bridge account.
+            channel.inner.set_account("agent-a");
+            channel.inner.crypto.unlock("agent-a").expect("test: unlock");
             let prepare = |id: &str| {
                 inbound::prepare_message(&channel.inner, &serde_json::json!({
                     "conversation_id":"conv", "message_id":id, "turn_id":id,
