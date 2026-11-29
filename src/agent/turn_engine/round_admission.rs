@@ -10,6 +10,10 @@ use crate::context::budget::{estimate_history_tokens_with_source, planned_tokens
 use crate::providers::{ChatMessage, ToolCall};
 use crate::tokens::count::{TokenMeasurement, TokenMeasurementSource, count_tokens_with_source};
 
+/// Tokens the history estimate adds to a message's content: its role and the
+/// per-message framing (`estimate_history_tokens_with_source`).
+const MESSAGE_FRAMING_TOKENS: usize = 4;
+
 /// The inline cap of each result of one tool round.
 ///
 /// Each result's own cap is today's per-result rule, measured on the history
@@ -63,15 +67,15 @@ pub(super) fn round_admission_caps(
                 "persisted_document_backend",
                 chunk_reader,
             );
-            let message = native_tool_calls.get(index).map_or_else(
-                || ChatMessage::user(format!("<tool_result name=\"{}\">\n{content}\n</tool_result>\n", call.name)),
-                |native| {
-                    ChatMessage::tool(
-                        serde_json::json!({ "tool_call_id": native.id, "content": content }).to_string(),
-                    )
-                },
+            let wire = native_tool_calls.get(index).map_or_else(
+                || format!("<tool_result name=\"{}\">\n{content}\n</tool_result>\n", call.name),
+                |native| serde_json::json!({ "tool_call_id": native.id, "content": content }).to_string(),
             );
-            estimate_history_tokens_with_source(std::slice::from_ref(&message))
+            let measured = count_tokens_with_source(&wire);
+            TokenMeasurement {
+                tokens: measured.tokens.saturating_add(MESSAGE_FRAMING_TOKENS),
+                source: measured.source,
+            }
         })
         .collect();
     let round = demands.iter().copied().fold(TokenMeasurement::NONE, join);
@@ -127,13 +131,16 @@ pub(super) fn round_admission_caps(
         .zip(caps.iter())
         .filter(|(admitted, cap)| admitted < cap)
         .count();
+    let fixed_tokens: usize = fixed.tokens;
+    let round_budget_tokens: usize = low;
+    let round_demand_tokens: usize = round.tokens;
     tracing::info!(
         results = caps.len(),
         cut,
         hard_limit_tokens = hard,
-        fixed_tokens = fixed.tokens,
-        round_budget_tokens = low,
-        round_demand_tokens = round.tokens,
+        fixed_tokens,
+        round_budget_tokens,
+        round_demand_tokens,
         "tool round over the window at per-result caps; results admitted under a round budget"
     );
     admitted

@@ -1066,6 +1066,20 @@ is admissible, the handoff row is the newest switch row read, and no pinned row
 was already folded by it. Anything else keeps the refusal. Terminal histories
 record no event ids, so they take no part in the fallback.
 
+A message delivered through the mailbox is represented by its adoption row
+(source `prx_mailbox`, visibility `session`), as in the history read. The pool
+drops continuation inputs (user rows whose causation names a `prx_mailbox` user
+row of the same workspace and owner), so the message has one candidate row. The
+adoption row's stored run is borrowed from the session's latest row at adoption,
+so the run check uses the run of the turn it woke instead: the single run of its
+continuations. With no continuation (a message adopted without a woken turn) it
+has no run and the run check does not apply. With continuations of two or more
+different runs it is no candidate, and the switch is refused. In encrypted mode
+the adoption row is stored unsealed; the session context page passes this
+owner's adoption row with its content blanked instead of counting it as
+unreadable, so the page stays provably complete. Every other row the scope
+cannot open still fails the page.
+
 `channels::build_system_prompt_with_mode` remains as a compatibility entrypoint,
 but it only translates channel inputs into the canonical `PromptContext` and
 delegates to `SystemPromptBuilder`. Identity-file ordering, AIEOS fallback,
