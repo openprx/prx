@@ -273,6 +273,15 @@ answers. Erasure also rebuilds the remaining FTS index to discard obsolete segme
 `secure_delete` overwrites freed pages;
 a TRUNCATE checkpoint empties the WAL, so VACUUM is unnecessary.
 
+A row is owned by the message whose turn wrote it last. The conversation's
+chat profile (`chat_kind`, the platform chat title, `purpose`, `notes`, `tags`)
+is rewritten by every turn, so it is owned by the conversation instead: no
+message delete removes it, and a conversation erase (`agent_revoked`) or an
+account erase (`agent_removed`) does. A tool-event record is keyed by its
+producing message, the tool call id and the iteration, so a later message that
+reuses a provider's call id writes its own record; a message delete removes
+exactly the records of that message.
+
 A delete also follows what the deleted turn's child runs sent to other
 sessions through the mailbox. The mailbox records the sending run of every
 local message (the run of the `sessions_send` call, of the process worker, or

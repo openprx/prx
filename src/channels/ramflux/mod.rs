@@ -469,7 +469,14 @@ impl Inner {
         let Some(message_id) = self.slot_turns.lock().get(&active.turn_id).cloned() else {
             return;
         };
-        let event_id = format!("{}-{}", event.tool_call_id, event.iteration);
+        // Providers number tool calls per response, so a call id repeats
+        // across messages. The producing message is part of the key: a later
+        // message never overwrites or takes over this record, and a re-put by
+        // the same message replaces its own record.
+        let Ok(event_id) = serde_json::to_string(&(&message_id.source, &event.tool_call_id, event.iteration)) else {
+            tracing::warn!("ramflux tool event key could not be encoded");
+            return;
+        };
         let record = serde_json::json!({
             "tool_call_id": event.tool_call_id,
             "tool_name": event.tool_name,
