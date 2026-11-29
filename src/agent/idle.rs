@@ -20,8 +20,13 @@
 //!
 //! A turn that emits a token, starts or finishes a tool call, compacts its
 //! history, or writes to a channel is alive by definition, and every one of
-//! those events resets the window. A turn that has produced no observable event
-//! at all for the whole window is not slow — it is wedged — and is terminated.
+//! those events resets the window. A tool call that is still executing holds
+//! the window open for as long as it runs, however long that is: tool use has
+//! no time limit, so a long or quiet command is never judged hung. A turn that
+//! has produced no observable event at all for the whole window, with no tool
+//! call running, is not slow — it is wedged — and is terminated.
+//!
+//! The detector is off unless the operator sets `[runtime] idle_hang_secs`.
 //!
 //! The distinction is load-bearing, and there are two ways to destroy it:
 //!
@@ -47,10 +52,8 @@
 //!
 //! So: `long_task_warn_secs` is an operator notification about duration and is
 //! contractually forbidden from ending anything; `idle_hang_secs` is an
-//! automatic recovery from a stall and is the only thing here that ends a turn.
-//! The default thresholds are also deliberately different numbers (900 vs 1800)
-//! so that a reader who sees one cannot mistake it for the other, and so that a
-//! wedged turn is always *warned about* well before it is *terminated*.
+//! opt-in recovery from a stall and is the only thing here that ends a turn.
+//! It is unset by default, so out of the box nothing ends a turn by time.
 //!
 //! # What counts as progress
 //!
@@ -58,7 +61,9 @@
 //! chunks, a completed provider round-trip, a tool call starting or finishing,
 //! completed serving-request preparation, history compaction, a durable
 //! write the turn owed coming back, and output emitted to a channel or event sink.
-//! Any single one of them resets the window; see [`ProgressKind`].
+//! Any single one of them resets the window; see [`ProgressKind`]. A tool call
+//! that is executing, or a human approval that is pending, holds the window
+//! open for its whole duration ([`hold_for_tool_call`], [`pause_for_approval`]).
 //!
 //! Two things this definition intentionally does **not** do:
 //!
@@ -93,24 +98,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::runtime::registry::{self, KillOutcome, WorkId};
 
-/// Default idle window when `[runtime] idle_hang_secs` is unset.
-///
-/// 30 minutes of *complete silence*. Chosen against what this window actually
-/// covers: not a single HTTP stream, but a whole turn including tool calls that
-/// have no progress signal of their own (an opaque shell command, a blocking
-/// MCP request). The comparable windows in the wider ecosystem for that same
-/// "whole prompt round-trip, reset by any update" scope are 1800s (OpenHands
-/// `acp_prompt_timeout`) and 1800s (Claude Code's stdio idle window); the 300s
-/// figures elsewhere cover a narrower thing (an SSE stream between events).
-///
-/// It is also, deliberately, twice
-/// [`crate::runtime::registry::DEFAULT_LONG_TASK_WARN_SECS`], so an operator
-/// always sees the long-task warning long before anything is terminated.
-///
-/// This is **not** a bound on turn length. A turn that keeps producing events
-/// runs forever regardless of this value.
-pub const DEFAULT_IDLE_HANG_SECS: u64 = 1800;
-
 /// Smallest enabled idle window.
 ///
 /// Below this a single unremarkable tool call — a compile, a large download —
@@ -138,31 +125,25 @@ pub fn install(idle_secs: Option<u64>) {
 /// Thresholds a guarded turn runs under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdleGuard {
-    /// How long the turn may produce **no observable progress at all** before it
-    /// is judged hung. `None` disables idle detection.
+    /// How long the turn may produce **no observable progress at all**, with no
+    /// tool call running, before it is judged hung. `None` disables idle
+    /// detection.
     ///
     /// Reset by every progress event — this is not a budget for the turn.
     pub idle: Option<Duration>,
 }
 
 impl IdleGuard {
-    /// Build from raw configuration values, applying defaults for `None` and
-    /// treating `Some(0)` as "disabled".
+    /// Build from raw configuration values. Unset (`None`, the default) and
+    /// `Some(0)` both mean "disabled": the turn has no idle limit.
     #[must_use]
     pub const fn resolve(idle_secs: Option<u64>) -> Self {
         Self {
             idle: match idle_secs {
-                Some(0) => None,
+                None | Some(0) => None,
                 Some(secs) => Some(Duration::from_secs(secs)),
-                None => Some(Duration::from_secs(DEFAULT_IDLE_HANG_SECS)),
             },
         }
-    }
-
-    /// Both checks off — the guard degenerates to running the future directly.
-    #[must_use]
-    pub const fn is_disabled(self) -> bool {
-        self.idle.is_none()
     }
 }
 
@@ -349,7 +330,9 @@ impl ProgressKind {
 /// wedged one.
 #[derive(Debug)]
 pub struct ProgressBeat {
-    approval_waiters: AtomicUsize,
+    /// Live [`ProgressHold`]s: tool calls executing and approvals pending. While
+    /// any is held the beat is never silent.
+    holds: AtomicUsize,
     origin: Instant,
     /// Milliseconds since [`Self::origin`] at the last recorded event.
     last_ms: AtomicU64,
@@ -367,7 +350,7 @@ pub struct ProgressBeat {
 impl ProgressBeat {
     fn new(parent: Option<Arc<Self>>) -> Self {
         Self {
-            approval_waiters: AtomicUsize::new(0),
+            holds: AtomicUsize::new(0),
             origin: Instant::now(),
             last_ms: AtomicU64::new(0),
             events: AtomicU64::new(0),
@@ -404,7 +387,7 @@ impl ProgressBeat {
     /// polling it costs nothing and can never disturb the turn it observes.
     #[must_use]
     pub fn idle_for(&self) -> Duration {
-        if self.approval_waiters.load(Ordering::Relaxed) > 0 {
+        if self.holds.load(Ordering::Relaxed) > 0 {
             return Duration::ZERO;
         }
         let last = Duration::from_millis(self.last_ms.load(Ordering::Relaxed));
@@ -589,7 +572,8 @@ const WATCHDOG_MIN_STEP: Duration = Duration::from_millis(5);
 /// Returns `fut`'s own result untouched whenever it completes — success,
 /// failure, or cancellation. Only when the turn goes silent past
 /// [`IdleGuard::idle`] does this replace
-/// the outcome with an [`IdleHangTerminated`] error.
+/// the outcome with an [`IdleHangTerminated`] error. With the window unset
+/// (the default) `fut` runs directly and nothing is watched.
 ///
 /// The watchdog runs inline in the caller's task rather than in a spawned one,
 /// which is what makes the cleanup total: returning from here drops `fut`, and
@@ -613,9 +597,9 @@ pub async fn run_guarded<F, T>(
 where
     F: Future<Output = anyhow::Result<T>>,
 {
-    if guard.is_disabled() {
+    let Some(window) = guard.idle else {
         return fut.await;
-    }
+    };
 
     let beat = Arc::new(ProgressBeat::new(current_beat()));
     let started = Instant::now();
@@ -626,7 +610,7 @@ where
     tokio::pin!(guarded);
 
     loop {
-        let step = next_check_delay(guard, &beat);
+        let step = next_check_delay(window, &beat);
         tokio::select! {
             // Progress first: if the turn is ready, it wins the race outright,
             // even on a tick where the deadline has also come due.
@@ -645,57 +629,70 @@ where
             beat.record(ProgressKind::RuntimeSubtree);
         }
 
-        let Some((reason, threshold)) = verdict(guard, &beat) else {
+        let Some(reason) = verdict(window, &beat) else {
             continue;
         };
-        return Err(terminate(reason, threshold, label, cancel, &beat, started).await);
+        return Err(terminate(reason, window, label, cancel, &beat, started).await);
     }
 }
 
-/// Pause this turn and its waiters only while an rf approval is pending.
-pub(crate) struct ApprovalWait(Option<Arc<ProgressBeat>>);
-pub(crate) fn pause_for_approval() -> ApprovalWait {
+/// Holds this turn's idle window open, and the window of every run waiting on
+/// it, for as long as the value lives; dropping it records `release` as
+/// progress so the window restarts from the moment the hold ended.
+pub(crate) struct ProgressHold {
+    beat: Option<Arc<ProgressBeat>>,
+    release: ProgressKind,
+}
+
+fn hold(release: ProgressKind) -> ProgressHold {
     let beat = current_beat();
     let mut current = beat.as_deref();
     while let Some(beat) = current {
-        beat.approval_waiters.fetch_add(1, Ordering::Relaxed);
+        beat.holds.fetch_add(1, Ordering::Relaxed);
         current = beat.parent.as_deref();
     }
-    ApprovalWait(beat)
+    ProgressHold { beat, release }
 }
-impl Drop for ApprovalWait {
+
+/// Pause this turn and its waiters only while an rf approval is pending.
+pub(crate) fn pause_for_approval() -> ProgressHold {
+    hold(ProgressKind::ChannelOutput)
+}
+
+/// Record a tool call starting and hold the window open until it ends.
+///
+/// A running tool call is progress, however long it runs and however little it
+/// prints: tool use has no time limit, so the detector never ends a turn while
+/// any tool call of that turn is executing.
+pub(crate) fn hold_for_tool_call() -> ProgressHold {
+    beat(ProgressKind::ToolStart);
+    hold(ProgressKind::ToolEnd)
+}
+
+impl Drop for ProgressHold {
     fn drop(&mut self) {
-        let mut current = self.0.as_deref();
+        let mut current = self.beat.as_deref();
         while let Some(beat) = current {
-            beat.stamp(ProgressKind::ChannelOutput);
-            beat.approval_waiters.fetch_sub(1, Ordering::Relaxed);
+            beat.stamp(self.release);
+            beat.holds.fetch_sub(1, Ordering::Relaxed);
             current = beat.parent.as_deref();
         }
     }
 }
 
-/// How long the watchdog may sleep before the earliest threshold could be due.
-fn next_check_delay(guard: IdleGuard, beat: &ProgressBeat) -> Duration {
-    let until_idle = guard.idle.map(|window| window.saturating_sub(beat.idle_for()));
-    // `is_disabled` already returned; the fallback is unreachable in practice
-    // and resolves to a harmless long nap rather than a busy loop.
-    let step = until_idle.unwrap_or(Duration::from_secs(DEFAULT_IDLE_HANG_SECS));
-    step.max(WATCHDOG_MIN_STEP)
+/// How long the watchdog may sleep before the window could be due.
+fn next_check_delay(window: Duration, beat: &ProgressBeat) -> Duration {
+    window.saturating_sub(beat.idle_for()).max(WATCHDOG_MIN_STEP)
 }
 
-/// Whether a threshold is actually due right now, and which one.
-fn verdict(guard: IdleGuard, beat: &ProgressBeat) -> Option<(HangReason, Duration)> {
+/// Whether the window is actually due right now.
+fn verdict(window: Duration, beat: &ProgressBeat) -> Option<HangReason> {
     // The idle check reads `beat.idle_for()`, never `started.elapsed()`.
     //
     // MUTATION GUARD: swapping it for `started.elapsed()` turns this detector
     // into the wall-clock turn timeout this runtime deliberately does not have,
     // and `long_running_turn_survives_while_it_keeps_making_progress` goes red.
-    if let Some(window) = guard.idle
-        && beat.idle_for() >= window
-    {
-        return Some((HangReason::NoProgress, window));
-    }
-    None
+    (beat.idle_for() >= window).then_some(HangReason::NoProgress)
 }
 
 /// Signal everything the turn owns, publish the event, and build the error.
@@ -1152,19 +1149,13 @@ mod tests {
 
     #[test]
     fn thresholds_resolve_defaults_and_honour_the_disable_switch() {
-        let defaults = IdleGuard::resolve(None);
-        assert_eq!(defaults.idle, Some(Duration::from_secs(DEFAULT_IDLE_HANG_SECS)));
-
-        assert_eq!(IdleGuard::resolve(Some(0)), IdleGuard { idle: None });
-        assert!(IdleGuard::resolve(Some(0)).is_disabled());
-        assert_eq!(IdleGuard::resolve(Some(90)).idle, Some(Duration::from_secs(90)));
-
-        // The idle default must stay clear of the long-task warning default, so
-        // an operator always gets a warning well before anything is terminated.
-        assert!(
-            DEFAULT_IDLE_HANG_SECS > crate::runtime::registry::DEFAULT_LONG_TASK_WARN_SECS,
-            "the idle kill threshold must sit above the warn-only threshold"
+        assert_eq!(
+            IdleGuard::resolve(None),
+            IdleGuard { idle: None },
+            "unset means no idle limit"
         );
+        assert_eq!(IdleGuard::resolve(Some(0)), IdleGuard { idle: None });
+        assert_eq!(IdleGuard::resolve(Some(90)).idle, Some(Duration::from_secs(90)));
     }
 
     #[tokio::test]

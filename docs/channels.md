@@ -127,9 +127,10 @@ The size caps are fixed constants. The only outbound-media configuration key is
 A non-ramflux channel turn has no wall-clock budget. It runs until it finishes,
 until it is cancelled (a newer message from the same sender where
 `interrupt_on_new_message` is on, or `prx tasks kill <id>`), or until the stall
-detector judges it hung — `[runtime] idle_hang_secs`, which measures *silence*,
-not duration, and is reset by every provider chunk, tool call and channel
-write. A turn that works for hours is never ended for working for hours.
+detector judges it hung — `[runtime] idle_hang_secs`, unset (off) by default,
+which measures *silence*, not duration, is reset by every provider chunk and
+channel write, and is held open while a tool call runs. A turn that works for
+hours is never ended for working for hours.
 
 The ramflux channel is the exception. PRX supplies
 `[channels_config.ramflux] turn_wall_clock_secs` (default 120, minimum 1).

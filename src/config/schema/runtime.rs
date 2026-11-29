@@ -75,7 +75,8 @@ pub struct RuntimeConfig {
     pub long_task_warn_secs: Option<u64>,
 
     /// Seconds an agent turn may produce **no observable progress at all**
-    /// before it is judged hung and terminated.
+    /// before it is judged hung and terminated. A tool call that is still
+    /// executing always counts as progress, however long it runs.
     ///
     /// **This is not a turn timeout.** The window is reset by every sign of
     /// life — a provider stream chunk, a tool call starting or finishing,
@@ -89,8 +90,8 @@ pub struct RuntimeConfig {
     /// The two must not be conflated or merged: one reports that work is long,
     /// this one recovers from work that is wedged.
     ///
-    /// Leave unset for the 1800s default; set `0` to disable hang detection
-    /// entirely. Enabled values must be at least 30 seconds.
+    /// Unset by default, which disables hang detection; `0` disables it too.
+    /// Enabled values must be at least 30 seconds.
     #[serde(default)]
     pub idle_hang_secs: Option<u64>,
 }

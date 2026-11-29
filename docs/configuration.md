@@ -80,7 +80,7 @@ and the module-gate family are absorbed on load; they are not live switches.
 | --- | --- |
 | `[observability]` | `backend = "none"`; `otel_endpoint` unset; `otel_service_name` unset (collector name `"prx"` when backend is `otel`) |
 | `[autonomy]` | `level = "full"`; `workspace_only = false`; `forbidden_paths = []` (both apply below `full` only); `max_cost_per_day_cents` unset (no ceiling); `acknowledge_unrestricted_profile` accepted and ignored; `[autonomy.scopes] default = "allow"`, `rules = []`, `assign_owners = []`. A rule may set `user`/`channel`/`chat_type` and `tools_allow`/`tools_deny`/`send_allow`/`send_deny`/`assign_allow`/`assign_deny` (all empty when omitted) |
-| `[runtime]` | `kind = "native"`; `shell_env_allowlist = []`; `managed_cgroup_root` unset; `reasoning_enabled` unset; `codex_stream_idle_timeout_secs` unset; `codex_reasoning_effort` unset; `max_blocking_threads` unset (derived, floor 2048); `long_task_warn_secs` unset (900); `idle_hang_secs` unset (1800) |
+| `[runtime]` | `kind = "native"`; `shell_env_allowlist = []`; `managed_cgroup_root` unset; `reasoning_enabled` unset; `codex_stream_idle_timeout_secs` unset; `codex_reasoning_effort` unset; `max_blocking_threads` unset (derived, floor 2048); `long_task_warn_secs` unset (900); `idle_hang_secs` unset (off) |
 | `[runtime.docker]` | `image = "alpine:3.20"`; `network = "none"`; `memory_limit_mb = 512`; `cpu_limit = 1.0`; `read_only_rootfs = true`; `mount_workspace = true`; `allowed_workspace_roots = []` |
 | `[reliability]` | `provider_retries = 2`; `provider_backoff_ms = 500`; `fallback_providers = []`; `acknowledge_single_provider_risk = false`; `api_keys = []`; `model_fallbacks = {}`; `channel_initial_backoff_secs = 2`; `channel_max_backoff_secs = 60`; `scheduler_poll_secs = 15`; `scheduler_retries = 2` |
 | `[reliability.circuit_breaker]` | `enabled = true`; `failure_threshold = 5`; `open_secs = 30`; `max_open_secs = 300` |
@@ -617,8 +617,10 @@ default_temperature = 0.3
 # This is NOT a turn timeout. The window is reset by every sign of life — a
 # provider stream chunk, a tool call starting or finishing, history compaction,
 # output written to a channel — so a turn that keeps working runs as long as it
-# needs to, however long that is. Only complete silence for the whole window
-# counts, and complete silence is a stall, not a slow task.
+# needs to, however long that is. A tool call that is still executing holds the
+# window open for its whole run, however long and however quiet: tool use has
+# no time limit. Only complete silence for the whole window with no tool call
+# running counts, and that is a stall, not a slow task.
 #
 # Compare `long_task_warn_secs` directly above; they are opposites and must not
 # be conflated:
@@ -628,9 +630,7 @@ default_temperature = 0.3
 #   idle_hang_secs       measures time since the last progress event, IS reset
 #                        by progress, and DOES terminate the turn.
 #
-# A healthy six-hour turn is warned about repeatedly and never terminated. The
-# defaults are deliberately different numbers (900 vs 1800) so an operator
-# always sees the warning well before anything is killed.
+# A healthy six-hour turn is warned about repeatedly and never terminated.
 #
 # Completed serving-request preparation counts as progress (`request_prepared`).
 # The event follows actual compilation; merely starting an iteration does not
@@ -642,9 +642,8 @@ default_temperature = 0.3
 # hung, which is how it is told apart from a task that failed and from a turn an
 # operator ended with `prx tasks kill`.
 #
-# Unset uses the 1800s default. Set 0 to disable hang detection entirely.
-# Enabled values must be at least 30 seconds; below that an ordinary quiet tool
-# call could be mistaken for a hang.
+# Unset (the default) disables hang detection: nothing ends a turn by time.
+# Set 0 to disable it explicitly. Enabled values must be at least 30 seconds.
 # idle_hang_secs = 1800
 
 [memory]
@@ -1425,7 +1424,7 @@ effect) and its response carries the same `warning`.
 | `xin.max_tasks` | the persisted Xin task store no longer has an arbitrary task-count ceiling |
 | `autonomy.max_actions_per_hour` | no hourly action budget |
 | `gateway.request_timeout_secs` | no request deadline on gateway handlers |
-| `channels_config.message_timeout_secs` | the global per-turn channel wall clock is gone; ramflux still uses `channels_config.ramflux.turn_wall_clock_secs`. A stalled turn is ended by `runtime.idle_hang_secs`, a running one by `prx tasks kill` |
+| `channels_config.message_timeout_secs` | the global per-turn channel wall clock is gone; ramflux still uses `channels_config.ramflux.turn_wall_clock_secs`. A stalled turn is ended by `runtime.idle_hang_secs` when the operator sets it, any turn by `prx tasks kill` |
 | `channels_config.matrix` | the Matrix channel was removed; the section is ignored and can be deleted |
 | `runtime.idle_hang_max_total_secs` | no absolute wall-clock ceiling on a progressing turn |
 | `agents.<name>.max_iterations` | delegated agents have no arbitrary tool-round ceiling |

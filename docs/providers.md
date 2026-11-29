@@ -196,7 +196,7 @@ subscription marker and is then billed as a token price.
 - OpenAI-compatible calls have a ten-second connection timeout but no
   whole-response deadline, in both buffered and streaming modes: a queued local
   request or healthy generation may run for hours. Runtime `idle_hang_secs`
-  remains the single progress-aware stall guard.
+  (unset by default, so off) remains the single progress-aware stall guard.
 - A transport error fails the current attempt explicitly. Responses API
   fallback is attempted only after an HTTP 404 proves that Chat Completions is
   unavailable; an ambiguous disconnect is never replayed through another API.
@@ -440,8 +440,8 @@ runs as `{}`.
   DashScope `data_inspection_failed` are not filter stops.
 - **No whole-request deadline.** Direct Anthropic and OpenAI streaming
   requests use a ten-second connection timeout and no whole-response
-  deadline, like OpenAI-compatible ones. `idle_hang_secs` ends a stalled turn;
-  `idle_hang_secs = 0` disables that bound.
+  deadline, like OpenAI-compatible ones. `idle_hang_secs`, when the operator
+  sets it, ends a stalled turn; it is unset (off) by default.
 - **Abandoned streams.** When a turn is abandoned (for example by the idle
   guard), the streaming task stops and its connection is closed on Anthropic,
   OpenAI, OpenAI-compatible, Copilot and OpenRouter, directly or behind the

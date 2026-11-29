@@ -1163,7 +1163,7 @@ async fn config_validate_rejects_empty_sqlite_read_pool() {
 #[test]
 async fn idle_hang_thresholds_validate_and_stay_distinct_from_the_long_task_warning() {
     let defaults = Config::default();
-    assert_eq!(defaults.runtime.idle_hang_secs, None, "unset means the 1800s default");
+    assert_eq!(defaults.runtime.idle_hang_secs, None, "unset means no idle limit");
     defaults.validate().expect("defaults must validate");
 
     // 0 disables idle detection.
@@ -1179,12 +1179,7 @@ async fn idle_hang_thresholds_validate_and_stay_distinct_from_the_long_task_warn
         .expect_err("an idle window this short would kill healthy work");
     assert!(error.to_string().contains("runtime.idle_hang_secs"), "{error}");
 
-    // The two mechanisms are configured independently, and the shipped
-    // defaults keep the warning strictly ahead of the termination.
-    assert!(
-        crate::agent::idle::DEFAULT_IDLE_HANG_SECS > crate::runtime::registry::DEFAULT_LONG_TASK_WARN_SECS,
-        "an operator must always be warned before anything is terminated"
-    );
+    // The two mechanisms are configured independently.
     let mut warn_only = Config::default();
     warn_only.runtime.long_task_warn_secs = Some(0);
     warn_only.runtime.idle_hang_secs = Some(120);

@@ -105,10 +105,10 @@ async fn refresh_selected_tool(tool: &dyn Tool, observer: &dyn Observer, hooks: 
 ///
 /// This entrypoint wraps the loop in [`crate::agent::idle::run_guarded`], which
 /// terminates the turn if it produces **no observable progress at all** for the
-/// configured window (`[runtime] idle_hang_secs`, default 1800s). That is a
-/// stall detector, not a turn timeout: every provider chunk, tool call, and
-/// compaction resets the window, so a turn that keeps working is never bounded
-/// by it however long it runs. Wall-clock turn budgets were removed from this
+/// configured window (`[runtime] idle_hang_secs`, unset by default, so off).
+/// That is a stall detector, not a turn timeout: every provider chunk and
+/// compaction resets the window and a running tool call holds it open, so a
+/// turn that keeps working is never bounded by it however long it runs. Wall-clock turn budgets were removed from this
 /// runtime deliberately and this is not a way back to one — see the module
 /// documentation of [`crate::agent::idle`] before changing anything here.
 ///

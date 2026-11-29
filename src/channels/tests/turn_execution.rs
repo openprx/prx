@@ -759,9 +759,8 @@ impl GlacialProvider {
     /// A slow provider is not a *silent* one: it streams tokens, or reports
     /// a retry, or at minimum keeps a connection producing something. This
     /// models that at the coarsest end of plausible — one signal every ten
-    /// minutes — which is comfortably inside
-    /// [`crate::agent::idle::DEFAULT_IDLE_HANG_SECS`] (1800s), so the turn
-    /// below is long without ever being silent.
+    /// minutes — which is comfortably inside any idle window an operator
+    /// would set, so the turn below is long without ever being silent.
     const PROGRESS_SLICE: Duration = Duration::from_mins(10);
 
     async fn answer_slowly(&self) -> String {

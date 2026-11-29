@@ -432,6 +432,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   busy child's requeued message is no longer dropped. Fresh installs only: an
   existing database keeps its 256 KiB body column check. See
   [tools](docs/tools.md#messages-between-sessions).
+- The idle (no-progress) detector no longer ends a turn while one of its tool
+  calls is running: an executing tool call holds the window open however long
+  it runs. `[runtime] idle_hang_secs` is now unset by default, which turns the
+  detector off; the previous 1800-second default is removed. Operators who
+  want stall recovery set the key (at least 30 seconds). See
+  [configuration](docs/configuration.md).
 
 ### Fixed
 

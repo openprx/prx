@@ -75,7 +75,9 @@ impl ToolExecutionService {
         );
         // A tool call starting is progress for the turn's idle detector, and
         // this is the one place every production tool call passes through.
-        crate::agent::idle::beat(crate::agent::idle::ProgressKind::ToolStart);
+        // The hold keeps the window open until this call returns, so a running
+        // tool call is never judged silent however long it takes.
+        let _running = crate::agent::idle::hold_for_tool_call();
         let input_sha256 = format!("{:x}", Sha256::digest(command.arguments.to_string().as_bytes()));
         if let Err((status, error)) = admission::admit(self, &context, &command.name) {
             return self
