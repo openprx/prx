@@ -9,7 +9,8 @@ pub struct HeartbeatConfig {
     #[serde(default = "default_heartbeat_interval_minutes")]
     pub interval_minutes: u32,
     /// Inclusive active hour window `[start_hour, end_hour]` in local time.
-    /// Heartbeat ticks outside this range are skipped.
+    /// HEARTBEAT.md tasks outside this range are not started. Empty (the
+    /// default) means always active.
     #[serde(default = "default_heartbeat_active_hours")]
     pub active_hours: Vec<u8>,
     /// Prompt used by heartbeat worker when dispatching tasks.
@@ -33,7 +34,7 @@ pub(super) const fn default_heartbeat_interval_minutes() -> u32 {
 }
 
 pub(super) fn default_heartbeat_active_hours() -> Vec<u8> {
-    vec![8, 23]
+    Vec::new()
 }
 
 pub(super) fn default_heartbeat_prompt() -> String {

@@ -1,9 +1,9 @@
 //! The one place an autonomy level is decided.
 //!
 //! Every reader of a turn's, a call's or a scheduled run's level asks these
-//! pure functions. A level that is unset or unreadable is never read as
-//! `Full`: a stored creator with an unreadable spelling is capped at
-//! `Supervised`. A Full parent always starts Full children. Below Full, a
+//! pure functions. A stored creator with an unreadable spelling runs at
+//! Main's level, as a row with no recorded creator does. A Full parent always
+//! starts Full children. Below Full, a
 //! child keeps its parent's level unless it names an agent, whose configured
 //! level applies ([`named_child_level`]).
 use crate::config::Config;
@@ -137,9 +137,10 @@ pub fn scheduled_agent_refusal(
 /// - Named-agent work uses that agent's own live level.
 /// - Non-agent work the local operator created keeps Main's live level.
 /// - Otherwise the stored creator level, lowered to the creator's current
-///   level, except that a creator whose live level is `Full` runs at `Full`. A row with no recorded creator runs at Main's level; a creator
-///   with an unreadable spelling is capped at `Supervised`. A named creator
-///   that is gone fails the run.
+///   level, except that a creator whose live level is `Full` runs at `Full`.
+///   A row with no recorded creator, and a creator with an unreadable
+///   spelling, run at Main's level. A named creator that is gone fails the
+///   run.
 /// - A run started from a tool call is lowered to that call's level.
 ///
 /// # Errors
@@ -159,7 +160,7 @@ pub fn scheduled_level(
         match (creator.level, creator.agent.as_deref()) {
             (Some(stored), Some(agent)) => match creator_current_level(agent, config) {
                 Some(current) => live_wins_to_full(stored, current?),
-                None => AutonomyLevel::Supervised.min(main),
+                None => main,
             },
             _ => main,
         }

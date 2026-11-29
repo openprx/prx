@@ -348,6 +348,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `reserved_output_tokens` instead. cl100k token counting no longer depends on
   the `llm-router` feature.
 - **BREAKING (operators)**: Providers that fail 5 consecutive attempts (5xx, timeouts, transport errors) are skipped for 30 s (doubling to 300 s); a request whose every candidate is open fails immediately instead of retrying. New `[reliability.circuit_breaker]` (`enabled`, `failure_threshold`, `open_secs`, `max_open_secs`); set `enabled = false` for the previous behaviour.
+- **Xin dispatches on events instead of ticks.** Every ready goal step and
+  every due task is claimed and started as its own run as soon as it is ready
+  (on every Xin store write, at least once a second), with no concurrency cap;
+  a goal advances the moment a step commits, and a long run no longer delays
+  other work. Each goal step runs in its own session
+  `xin:goal:{goal_id}:{step_id}` and its card carries the outputs of its
+  dependencies; a goal records one result when it completes or fails (step
+  runs record none). A goal step that ends on a refused tool call counts as a
+  failed attempt. `[heartbeat] active_hours` now defaults to `[]` (always
+  active); `[xin] interval_minutes` is only the maintenance cadence. A stored
+  creator with an unreadable spelling runs at Main's level instead of being
+  capped at Supervised. The retired `xin:memory_evolution` and
+  `xin:fitness_report` handlers are removed.
 
 ### Fixed
 

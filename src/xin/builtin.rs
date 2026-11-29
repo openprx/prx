@@ -1,8 +1,7 @@
 //! Built-in system task definitions and handler registry for xin.
 //!
 //! Each built-in task maps to an async handler that invokes existing PRX
-//! infrastructure (health checks, stale cleanup, and memory hygiene). Retired
-//! evolution and fitness handlers remain registered only for persisted steps.
+//! infrastructure (health checks, stale cleanup, and memory hygiene).
 
 use crate::config::Config;
 use crate::xin::types::{ExecutionMode, NewXinTask, TaskKind, TaskPriority};
@@ -26,10 +25,6 @@ impl BuiltinRegistry {
         handlers.insert("xin:stale_cleanup", |cfg| {
             Box::pin(async move { handle_stale_cleanup(&cfg) })
         });
-        handlers.insert("xin:memory_evolution", |cfg| {
-            Box::pin(async move { handle_memory_evolution(cfg) })
-        });
-        handlers.insert("xin:fitness_report", |cfg| Box::pin(handle_fitness_report(cfg)));
         handlers.insert("xin:memory_hygiene", |cfg| {
             Box::pin(async move { handle_memory_hygiene(&cfg) })
         });
@@ -102,13 +97,6 @@ pub fn builtin_task_definitions() -> Vec<NewXinTask> {
     ]
 }
 
-/// Tasks formerly owned by Xin but now driven by the dedicated self-system
-/// workers. Keeping the handler registry compatible lets old persisted goal
-/// steps finish, while startup disables the duplicate recurring schedules.
-pub const fn retired_builtin_task_names() -> &'static [&'static str] {
-    &["xin:memory_evolution", "xin:fitness_report"]
-}
-
 // ── Handlers ────────────────────────────────────────────────────────────
 
 fn handle_health_check() -> String {
@@ -123,26 +111,6 @@ fn handle_stale_cleanup(config: &Config) -> Result<String> {
     let removed = crate::xin::store::remove_completed(config)?;
     Ok(format!(
         "stale cleanup: marked {stale_count} stale, removed {removed} completed"
-    ))
-}
-
-fn handle_memory_evolution(config: Config) -> Result<String> {
-    let scheduler = crate::xin::evolution::DraftEvolutionScheduler::load(config)?;
-    let report = scheduler.tick()?;
-    Ok(format!(
-        "evolution draft tick completed: mode={:?}, drafted={}, judged={}, applied={}",
-        report.mode, report.drafted, report.judged, report.applied
-    ))
-}
-
-async fn handle_fitness_report(config: Config) -> Result<String> {
-    let report = crate::self_system::fitness::run_fitness_report_with_config(&config).await?;
-    let score = report
-        .final_score
-        .map_or_else(|| "unavailable".to_string(), |score| format!("{score:.3}"));
-    Ok(format!(
-        "fitness report: score={score}, confidence={:.3}, coverage={:.3}, status={:?}, date={}",
-        report.confidence, report.coverage, report.status, report.window.date
     ))
 }
 

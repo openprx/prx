@@ -65,6 +65,8 @@ fn daemon_owned_components_do_not_reload_process_config_from_disk() {
         "src/channels/startup.rs",
         "src/cron/scheduler.rs",
         "src/xin/runner.rs",
+        "src/xin/runner/dispatch.rs",
+        "src/xin/runner/execute.rs",
         "src/heartbeat/engine.rs",
         "src/webhook/mod.rs",
         "src/self_system/fitness.rs",

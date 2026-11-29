@@ -9,7 +9,8 @@ use chrono::Utc;
 use std::sync::Arc;
 
 /// The scheduled origin of a Xin run, with its task card. A goal step carries its
-/// goal, so its session is the goal's shared session; a plain task does not.
+/// goal, so its session is the step's own goal-scoped session; a plain task
+/// does not.
 pub(super) fn scheduled_origin(
     config: &Config,
     task: &XinTask,
@@ -29,6 +30,9 @@ pub(super) fn scheduled_origin(
 }
 
 /// `goal_id` is the goal of the step `task` is, or `None` for a plain task.
+///
+/// A goal step runs in its own session `xin:goal:{goal_id}:{step_id}`, shared
+/// by every attempt of the step and recorded on its step-run rows.
 pub(super) fn xin_task_runtime_envelope(
     config: &Config,
     task: &XinTask,
@@ -49,7 +53,11 @@ pub(super) fn xin_task_runtime_envelope(
         });
     let workspace = config.workspace_dir.to_string_lossy().to_string();
     let base = match goal_id {
-        Some(goal_id) => RuntimeEnvelope::xin_goal_step(workspace, goal_id, task.id.clone(), lease_epoch),
+        Some(goal_id) => {
+            let mut step = RuntimeEnvelope::xin_goal_step(workspace, goal_id, task.id.clone(), lease_epoch);
+            step.session_key = store::step_session_key(goal_id, &task.id);
+            step
+        }
         None => RuntimeEnvelope::xin(workspace, task.id.clone(), lease_epoch),
     };
     let mut envelope = base

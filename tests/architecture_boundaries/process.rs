@@ -138,7 +138,7 @@ fn shell_entrypoints_delegate_process_execution_to_shared_adapter() {
             ".execute(",
         ),
         (
-            "src/xin/runner.rs",
+            "src/xin/runner/execute.rs",
             "run_shell_with_cancellation",
             "run_shell_with_adapter",
             ".execute(",

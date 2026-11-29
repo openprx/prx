@@ -533,16 +533,6 @@ pub const fn default_lease_ttl_secs(mode: &ExecutionMode) -> u64 {
     }
 }
 
-/// Summary of a single xin tick.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct XinTickSummary {
-    pub tasks_checked: usize,
-    pub tasks_executed: usize,
-    pub tasks_completed: usize,
-    pub tasks_failed: usize,
-    pub tasks_cleaned: usize,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

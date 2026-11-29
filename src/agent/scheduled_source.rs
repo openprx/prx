@@ -27,7 +27,7 @@ pub(crate) struct ScheduledAgentOrigin {
     /// Whether the run starts without the earlier runs of its session.
     fresh: bool,
     /// The goal a Xin goal step belongs to; its session key is then the
-    /// goal's shared `xin:goal:{goal_id}`. `None` for every other run.
+    /// step's own `xin:goal:{goal_id}:{step_id}`. `None` for every other run.
     goal_id: Option<String>,
     /// The job or task name and its deliver mode, for the result row.
     name: Option<String>,
@@ -105,12 +105,11 @@ pub(crate) fn current_result_meta(run_task_id: Option<&str>) -> Option<Scheduled
 
 /// Records that the scheduled invocation `run_task_id` ended on a refused tool
 /// call. A nested run that inherits the scope has another task id and records
-/// nothing. A Xin goal step records nothing either: a failed step is requeued
-/// with no ceiling and no terminal failure path exists for it, so the step
-/// completes with its reply as before.
+/// nothing. A Xin goal step that ends on a refusal counts as a failed attempt
+/// and follows the step's retry policy.
 pub(super) fn mark_refused(run_task_id: Option<&str>) {
     let _ = SCHEDULED_ORIGIN.try_with(|origin| {
-        if origin.goal_id.is_none() && run_task_id == Some(origin.task_id.as_str()) {
+        if run_task_id == Some(origin.task_id.as_str()) {
             origin.refused.store(true, Ordering::Release);
         }
     });
@@ -206,9 +205,10 @@ impl ScheduledAgentOrigin {
         }
     }
 
-    /// Origin of one step of a Xin goal. The step's session is the goal's
-    /// shared session, so the envelope must carry `xin:goal:{goal_id}`, and a
-    /// goal step never starts fresh whatever the task's `context` says.
+    /// Origin of one step of a Xin goal (`task` is the step bridged into a
+    /// task, so its id is the step id). The step has its own session, shared by
+    /// its attempts, so the envelope must carry `xin:goal:{goal_id}:{step_id}`,
+    /// and a goal step never starts fresh whatever the task's `context` says.
     pub(crate) fn from_xin_goal_step(task: &crate::xin::types::XinTask, goal_id: &str) -> Self {
         Self {
             goal_id: Some(goal_id.to_owned()),
@@ -262,7 +262,7 @@ impl ScheduledAgentOrigin {
     fn validate(&self, envelope: &RuntimeEnvelope, scheduled: Option<&ScheduledToolScope>) -> Result<()> {
         let expected_session_key = self.goal_id.as_deref().map_or_else(
             || format!("{}:{}", self.source.as_str(), self.task_id),
-            |goal_id| format!("xin:goal:{goal_id}"),
+            |goal_id| format!("xin:goal:{goal_id}:{}", self.task_id),
         );
         anyhow::ensure!(
             !self.task_id.trim().is_empty()

@@ -1,32 +1,31 @@
-//! Tick-based heartbeat runner for the xin autonomous task engine.
+//! Event-driven dispatcher of the xin autonomous task engine.
 //!
-//! Follows the cron/scheduler.rs pattern:
-//! - Periodic interval tick
-//! - Query due tasks from SQLite
-//! - Execute concurrently (buffer_unordered)
-//! - Persist results and reschedule
+//! The dispatcher wakes on every committed Xin store write in this process
+//! (`xin::wake`) and otherwise once a second. Each pass claims every ready
+//! goal step and every due task under its lease and spawns its run; it never
+//! awaits a run. Readiness is read from the store alone, so a crash between a
+//! step's completion and the start of its dependents is recovered by the first
+//! pass after restart.
 
 use crate::config::Config;
-use crate::heartbeat::engine::HeartbeatEngine;
-use crate::runtime::shell_process::{ShellProcessAdapter, ShellProcessError, ShellProcessRequest};
 use crate::security::SecurityPolicy;
-#[cfg(test)]
-use crate::security::policy::ApprovalGrant;
 use crate::xin::builtin::BuiltinRegistry;
-use crate::xin::run_envelope::{scheduled_origin, xin_task_runtime_envelope};
 use crate::xin::store;
-use crate::xin::types::{ExecutionMode, GoalStatus, XinGoal, XinStep, XinTask, XinTickSummary, default_lease_ttl_secs};
 use anyhow::Result;
-use chrono::{Timelike, Utc};
-use futures_util::{StreamExt, stream};
 use std::sync::Arc;
-use tokio::time::{self, Duration};
+use tokio::time::Duration;
 use tokio_util::sync::CancellationToken;
 
+mod dispatch;
+mod execute;
+mod goal_result;
+mod lease_watch;
+mod maintenance;
+mod spawn;
+mod step_run;
+mod task_run;
+
 const XIN_COMPONENT: &str = "xin";
-/// Floor for the heartbeat interval so very short leases still renew sanely.
-const MIN_HEARTBEAT_SECS: u64 = 5;
-const AUTHORITY_POLL_SECS: u64 = 1;
 
 #[derive(Debug, Clone)]
 pub struct XinManualRun {
@@ -58,129 +57,40 @@ fn hostname_hash() -> String {
     format!("{:08x}", hasher.finish() & 0xffff_ffff)
 }
 
-/// Run the xin heartbeat loop under the daemon's config generation and
-/// manager. Called by the daemon supervisor.
+/// What every spawned run shares: the dispatcher's config snapshot, its
+/// security policy and the built-in handler registry.
+pub(super) struct RunContext {
+    pub(super) config: Config,
+    pub(super) security: Arc<SecurityPolicy>,
+    pub(super) registry: BuiltinRegistry,
+}
+
+/// Run the xin dispatcher under the daemon's config generation and manager.
+/// Called by the daemon supervisor; `shutdown` stops it and aborts its runs.
 pub async fn run_with_config_generation_manager(
     config: Config,
     generation: Arc<crate::config::ConfigGeneration>,
     manager: crate::config::SharedConfig,
+    shutdown: CancellationToken,
 ) -> Result<()> {
     CONFIG_MANAGER
-        .scope(manager, CONFIG_GENERATION.scope(generation, run_loop(config)))
+        .scope(
+            manager,
+            CONFIG_GENERATION.scope(generation, run_dispatcher(config, shutdown)),
+        )
         .await
 }
 
-async fn run_loop(config: Config) -> Result<()> {
-    let interval_minutes = runner_interval_minutes(&config);
-    let interval_secs = u64::from(interval_minutes) * 60;
-    let mut interval = time::interval(Duration::from_secs(interval_secs));
-    interval.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-
-    // FIX-P1-31: honour the configured `security.audit` block on the gate audit path.
-    let security = crate::runtime::bootstrap::build_security_policy(&config);
-    let registry = Arc::new(BuiltinRegistry::new());
-
-    register_builtin_tasks(&config)?;
-
-    let heartbeat_engine = HeartbeatEngine::new(config.heartbeat.clone(), config.workspace_dir.clone());
-    if let Err(error) = reconcile_heartbeat_tasks(&config, &heartbeat_engine).await {
-        crate::health::mark_component_error("heartbeat", format!("{error:#}"));
-        return Err(error);
-    }
-
-    // Crash recovery: surface any goal steps whose lease expired while the
-    // daemon was down so they get re-claimed (rather than silently orphaned).
-    match store::expired_step_leases(&config, Utc::now()) {
-        Ok(steps) if !steps.is_empty() => {
-            tracing::info!(
-                target: "xin",
-                count = steps.len(),
-                "recovered goal steps with expired leases on startup"
-            );
-        }
-        Ok(_) => {}
-        Err(e) => tracing::warn!(target: "xin", "startup expired-lease scan failed: {e}"),
-    }
-
-    crate::health::mark_component_ok(XIN_COMPONENT);
-    tracing::info!(
-        target: "xin",
-        interval_minutes,
-        heartbeat_materialization = true,
-        builtin_tasks = true,
-        evolution_integration = true,
-        "xin heartbeat engine started"
-    );
-    wait_for_generation_activation().await;
-
-    loop {
-        interval.tick().await;
-        crate::health::mark_component_ok(XIN_COMPONENT);
-
-        if let Err(e) = reconcile_heartbeat_tasks(&config, &heartbeat_engine).await {
-            crate::health::mark_component_error("heartbeat", format!("{e:#}"));
-            tracing::warn!(target: "xin", "HEARTBEAT.md materialization failed: {e}");
-        }
-
-        // Mark stale tasks. Heartbeat-only mode must not mutate unrelated Xin
-        // work while the Xin runtime is disabled.
-        if let Err(e) = mark_stale_tasks_for_runtime(&config) {
-            tracing::warn!(target: "xin", "failed to mark stale tasks: {e}");
-        }
-
-        // Reset goal steps whose lease expired so they can be re-claimed instead
-        // of orphaned. Lease + heartbeat (not updated_at) drive step staleness,
-        // so long agent runs survive across ticks.
-        {
-            match store::mark_steps_stale(&config, Utc::now()) {
-                Ok(ids) if !ids.is_empty() => {
-                    tracing::info!(target: "xin", count = ids.len(), "reset expired-lease steps to stale");
-                }
-                Ok(_) => {}
-                Err(e) => tracing::warn!(target: "xin", "failed to mark steps stale: {e}"),
-            }
-
-            // Drive any goals that have runnable steps (crash-safe, lease-guarded).
-            if let Err(e) = drive_goals(&config, &security, &registry).await {
-                tracing::warn!(target: "xin", "goal driving failed: {e}");
-            }
-
-            // Emit a per-goal progress snapshot for observability.
-            if let Err(e) = report_goal_progress(&config) {
-                tracing::warn!(target: "xin", "goal progress report failed: {e}");
-            }
-        }
-
-        // Query due tasks
-        let mut tasks = match due_tasks_for_runtime(&config, Utc::now()) {
-            Ok(tasks) => tasks,
-            Err(e) => {
-                crate::health::mark_component_error(XIN_COMPONENT, format!("{e:#}"));
-                tracing::warn!(target: "xin", "due_tasks query failed: {e}");
-                continue;
-            }
-        };
-        let local_hour = chrono::Local::now().hour() as u8;
-        tasks.retain(|task| task_enabled_for_runtime(&config, task, local_hour));
-
-        if tasks.is_empty() {
-            continue;
-        }
-
-        let summary = execute_due_tasks(&config, &security, &registry, tasks).await;
-
-        tracing::info!(
-            target: "xin",
-            checked = summary.tasks_checked,
-            executed = summary.tasks_executed,
-            completed = summary.tasks_completed,
-            failed = summary.tasks_failed,
-            cleaned = summary.tasks_cleaned,
-            "xin tick completed"
-        );
-
-        crate::health::mark_component_ok(XIN_COMPONENT);
-    }
+/// Run the xin dispatcher in the calling task until `shutdown` fires.
+///
+/// It needs no daemon state: a host without a config generation (for example
+/// an interactive `prx chat` process) calls it directly and its runs use the
+/// plain `config`; a host with a turn-cleanup tracker in scope has every run
+/// owned by that tracker. On return every run it started has been aborted;
+/// their leases expire and the work is claimed again by the next pass of any
+/// dispatcher on the same store.
+pub(crate) async fn run_dispatcher(config: Config, shutdown: CancellationToken) -> Result<()> {
+    dispatch::run(config, shutdown).await
 }
 
 async fn wait_for_generation_activation() {
@@ -195,6 +105,8 @@ async fn wait_for_generation_activation() {
     }
 }
 
+/// Cadence of the maintenance timer (HEARTBEAT.md reconcile, cleanup of
+/// finished one-shot tasks, goal progress log). Work never waits for it.
 pub(crate) fn runner_interval_minutes(config: &Config) -> u32 {
     config
         .xin
@@ -203,292 +115,8 @@ pub(crate) fn runner_interval_minutes(config: &Config) -> u32 {
         .min(config.heartbeat.interval_minutes.max(5))
 }
 
-async fn reconcile_heartbeat_tasks(config: &Config, engine: &HeartbeatEngine) -> Result<usize> {
-    let materialized = engine.materialize_xin_tasks(config).await?;
-    {
-        crate::health::mark_component_ok("heartbeat");
-    }
-    Ok(materialized.len())
-}
-
-fn task_enabled_for_runtime(config: &Config, task: &XinTask, local_hour: u8) -> bool {
-    if HeartbeatEngine::is_materialized_task(task) {
-        HeartbeatEngine::is_within_active_hours(&config.heartbeat, local_hour)
-    } else {
-        true
-    }
-}
-
-fn mark_stale_tasks_for_runtime(config: &Config) -> Result<usize> {
-    store::mark_stale(config, config.xin.stale_timeout_minutes)
-}
-
-fn due_tasks_for_runtime(config: &Config, now: chrono::DateTime<Utc>) -> Result<Vec<XinTask>> {
-    store::due_tasks(config, now)
-}
-
-fn register_builtin_tasks(config: &Config) -> Result<()> {
-    let definitions = crate::xin::builtin::builtin_task_definitions();
-    for def in &definitions {
-        if let Err(e) = store::ensure_system_task(config, def) {
-            tracing::warn!(target: "xin", name = %def.name, "failed to register builtin task: {e}");
-        }
-    }
-    for task in store::list_tasks(config)? {
-        if crate::xin::builtin::retired_builtin_task_names().contains(&task.name.as_str()) && task.enabled {
-            store::update_task(
-                config,
-                &task.id,
-                &crate::xin::types::XinTaskPatch {
-                    enabled: Some(false),
-                    ..crate::xin::types::XinTaskPatch::default()
-                },
-            )?;
-        }
-    }
-    tracing::info!(
-        target: "xin",
-        count = definitions.len(),
-        "registered built-in system tasks"
-    );
-    Ok(())
-}
-
-async fn execute_due_tasks(
-    config: &Config,
-    security: &Arc<SecurityPolicy>,
-    registry: &Arc<BuiltinRegistry>,
-    tasks: Vec<XinTask>,
-) -> XinTickSummary {
-    let checked = tasks.len();
-    let concurrency = checked.max(1);
-
-    let mut results = stream::iter(tasks.into_iter().map(|task| {
-        let config = config.clone();
-        let security = Arc::clone(security);
-        let registry = Arc::clone(registry);
-        async move { execute_single_task(&config, &security, &registry, &task, false).await }
-    }))
-    .buffer_unordered(concurrency);
-
-    let mut summary = XinTickSummary {
-        tasks_checked: checked,
-        ..XinTickSummary::default()
-    };
-
-    while let Some((success, task_id, _output)) = results.next().await {
-        summary.tasks_executed += 1;
-        if success {
-            summary.tasks_completed += 1;
-        } else {
-            summary.tasks_failed += 1;
-            tracing::warn!(target: "xin", task_id = %task_id, "task execution failed");
-        }
-    }
-
-    // Clean up completed non-recurring tasks
-    match store::remove_completed(config) {
-        Ok(n) => summary.tasks_cleaned = n,
-        Err(e) => tracing::warn!(target: "xin", "failed to clean completed tasks: {e}"),
-    }
-
-    summary
-}
-
-async fn execute_single_task(
-    config: &Config,
-    security: &SecurityPolicy,
-    registry: &BuiltinRegistry,
-    task: &XinTask,
-    manual: bool,
-) -> (bool, String, String) {
-    let task_id = task.id.clone();
-    let lease_ttl_secs = u64::from(config.xin.stale_timeout_minutes.max(1)).saturating_mul(60);
-    let worker = worker_id();
-
-    // Atomically claim the task (prevents duplicate execution)
-    let claim = if manual {
-        store::claim_task_for_manual_run(config, &task_id, &worker, lease_ttl_secs)
-    } else {
-        store::claim_task_with_lease(config, &task_id, &worker, lease_ttl_secs)
-    };
-    let initial_lease = match claim {
-        Ok(Some(lease)) => lease,
-        Ok(None) => {
-            tracing::debug!(target: "xin", task_id = %task_id, "task already claimed or disabled, skipping");
-            return (
-                !manual,
-                task_id,
-                "task is already running, disabled, or cancelled".to_string(),
-            );
-        }
-        Err(e) => {
-            tracing::warn!(target: "xin", task_id = %task_id, "failed to claim task: {e}");
-            return (false, task_id, format!("failed to claim task: {e}"));
-        }
-    };
-
-    let started_at = Utc::now();
-    let schedule_run = crate::hooks::ScheduleRun::start(
-        config,
-        "xin",
-        &task_id,
-        match task.execution_mode {
-            ExecutionMode::Internal => "internal",
-            ExecutionMode::AgentSession => "agent_session",
-            ExecutionMode::Shell => "shell",
-        },
-        Some(&task.name),
-    )
-    .await;
-    let heartbeat_secs = (lease_ttl_secs / 3).max(MIN_HEARTBEAT_SECS);
-    let heartbeat_stop = CancellationToken::new();
-    let heartbeat_stop_child = heartbeat_stop.clone();
-    let lease_lost = CancellationToken::new();
-    let lease_lost_hb = lease_lost.clone();
-    let hb_config = config.clone();
-    let hb_task_id = task_id.clone();
-    let initial_deadline = (initial_lease.expires_at - Utc::now())
-        .to_std()
-        .unwrap_or(Duration::ZERO);
-    let exact_lease = Arc::new(parking_lot::Mutex::new(initial_lease));
-    let execution_authority = XinRuntimeAuthority::Legacy(exact_lease.lock().clone());
-    let heartbeat_lease = Arc::clone(&exact_lease);
-    let heartbeat_handle = tokio::spawn(async move {
-        let mut current_lease = heartbeat_lease.lock().clone();
-        let mut ticker = time::interval(Duration::from_secs(heartbeat_secs));
-        let mut authority_poll = time::interval(Duration::from_secs(AUTHORITY_POLL_SECS));
-        ticker.tick().await;
-        let lease_deadline = time::sleep(initial_deadline);
-        tokio::pin!(lease_deadline);
-        loop {
-            tokio::select! {
-                biased;
-                () = &mut lease_deadline => {
-                    tracing::warn!(target: "xin", task_id = %hb_task_id, "legacy task lease deadline elapsed");
-                    lease_lost_hb.cancel();
-                    return true;
-                }
-                _ = ticker.tick() => {
-                    match store::renew_task_lease_generation(
-                        &hb_config,
-                        &hb_task_id,
-                        &current_lease,
-                        lease_ttl_secs,
-                    ) {
-                        Ok(Some(renewed_lease)) => {
-                            let remaining = (renewed_lease.expires_at - Utc::now())
-                                .to_std()
-                                .unwrap_or(Duration::ZERO);
-                            current_lease = renewed_lease.clone();
-                            *heartbeat_lease.lock() = renewed_lease;
-                            lease_deadline.as_mut().reset(time::Instant::now() + remaining);
-                        }
-                        Ok(None) => {
-                            tracing::warn!(target: "xin", task_id = %hb_task_id, "legacy task lease authority lost");
-                            lease_lost_hb.cancel();
-                            return true;
-                        }
-                        Err(error) => {
-                            tracing::warn!(target: "xin", task_id = %hb_task_id, "legacy task lease renewal failed: {error}");
-                        }
-                    }
-                }
-                _ = authority_poll.tick() => {
-                    match store::task_lease_is_current(&hb_config, &hb_task_id, &current_lease, Utc::now()) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            tracing::info!(target: "xin", task_id = %hb_task_id, "task cancellation observed");
-                            lease_lost_hb.cancel();
-                            return true;
-                        }
-                        Err(error) => {
-                            tracing::warn!(target: "xin", task_id = %hb_task_id, "task authority poll failed: {error}");
-                        }
-                    }
-                }
-                () = heartbeat_stop_child.cancelled() => return false,
-            }
-        }
-    });
-
-    // Execute based on mode
-    let shell_cancellation = lease_lost.clone();
-    let mut execution = Box::pin(async {
-        match task.execution_mode {
-            ExecutionMode::Internal => run_internal(config, registry, task).await,
-            ExecutionMode::AgentSession => run_agent(config, security, task, None, execution_authority).await,
-            ExecutionMode::Shell => run_shell_with_cancellation(config, task, Some(shell_cancellation)).await,
-        }
-    });
-    let result = tokio::select! {
-        biased;
-        () = lease_lost.cancelled() => None,
-        result = &mut execution => Some(result),
-    };
-    drop(execution);
-    heartbeat_stop.cancel();
-    let authority_lost = match heartbeat_handle.await {
-        Ok(lost) => lost,
-        Err(error) => {
-            tracing::warn!(target: "xin", task_id = %task_id, "legacy task heartbeat join failed: {error}");
-            true
-        }
-    };
-    let Some((success, output)) = result else {
-        let finished_at = Utc::now();
-        let output = "task cancelled after lease revocation".to_string();
-        match store::commit_task_cancellation(config, &task_id, started_at, finished_at, &output) {
-            Ok(true) => {
-                schedule_run.finish("cancelled", &output).await;
-                return (false, task_id, output);
-            }
-            Ok(false) => {}
-            Err(error) => {
-                tracing::warn!(target: "xin", task_id = %task_id, "failed to persist cancelled task run: {error}");
-            }
-        }
-        schedule_run.finish("cancelled", "task lost execution authority").await;
-        return (false, task_id, "task lost execution authority".to_string());
-    };
-    if authority_lost {
-        schedule_run.finish("cancelled", "task lost execution authority").await;
-        return (false, task_id, "task lost execution authority".to_string());
-    }
-    let lease = exact_lease.lock().clone();
-
-    let finished_at = Utc::now();
-    let duration_ms = (finished_at - started_at).num_milliseconds();
-
-    let committed = match store::commit_task_execution(
-        config,
-        &task_id,
-        &lease,
-        success,
-        &output,
-        started_at,
-        finished_at,
-        duration_ms,
-    ) {
-        Ok(true) => true,
-        Ok(false) => {
-            tracing::warn!(target: "xin", task_id = %task_id, "task result lost its running-state commit authority");
-            false
-        }
-        Err(e) => {
-            tracing::warn!(target: "xin", task_id = %task_id, "failed to commit task result transaction: {e}");
-            false
-        }
-    };
-
-    schedule_run
-        .finish(if success && committed { "success" } else { "failed" }, &output)
-        .await;
-    (success && committed, task_id, output)
-}
-
 /// Execute one task immediately through the same claim, heartbeat, security and
-/// persistence path used by the background runner.
+/// persistence path used by the dispatcher, in the calling task.
 pub async fn run_task_now(config: &Config, security: &SecurityPolicy, task_id: &str) -> Result<XinManualRun> {
     let task = store::get_task(config, task_id)?;
     if task.status == crate::xin::types::TaskStatus::Running {
@@ -498,123 +126,19 @@ pub async fn run_task_now(config: &Config, security: &SecurityPolicy, task_id: &
         anyhow::bail!("Xin task '{task_id}' is cancelled; resume it before running");
     }
     let registry = BuiltinRegistry::new();
-    let (success, task_id, output) = execute_single_task(config, security, &registry, &task, true).await;
+    let (success, output) = match task_run::claim(config, &task.id, true) {
+        Ok(Some(lease)) => task_run::run_claimed(config, security, &registry, &task, lease).await,
+        Ok(None) => (false, "task is already running, disabled, or cancelled".to_string()),
+        Err(e) => {
+            tracing::warn!(target: "xin", task_id = %task.id, "failed to claim task: {e}");
+            (false, format!("failed to claim task: {e}"))
+        }
+    };
     Ok(XinManualRun {
-        task_id,
+        task_id: task.id,
         success,
         output,
     })
-}
-
-// ── Goal / Step execution (FIX-P2-16, d09) ──────────────────────────────
-
-/// Start every ready step of every goal (all dependencies satisfied) and wait
-/// for them.
-///
-/// Each step runs under a lease that is renewed by a background heartbeat, so a
-/// long-running AgentSession is never falsely reaped while it is still working.
-async fn drive_goals(config: &Config, security: &Arc<SecurityPolicy>, registry: &Arc<BuiltinRegistry>) -> Result<()> {
-    let ready = store::ready_steps(config, Utc::now())?;
-    if ready.is_empty() {
-        return Ok(());
-    }
-    let goals: std::collections::HashMap<String, XinGoal> = store::list_goals(config)?
-        .into_iter()
-        .map(|goal| (goal.id.clone(), goal))
-        .collect();
-    let runnable: Vec<(XinStep, XinGoal)> = ready
-        .into_iter()
-        .filter_map(|step| goals.get(&step.goal_id).cloned().map(|goal| (step, goal)))
-        .collect();
-
-    let concurrency = runnable.len().max(1);
-    let mut stream = stream::iter(runnable.into_iter().map(|(step, goal)| {
-        let config = config.clone();
-        let security = Arc::clone(security);
-        let registry = Arc::clone(registry);
-        async move {
-            if let Err(e) = advance_goal(&config, &security, &registry, &goal, &step).await {
-                tracing::warn!(target: "xin", goal_id = %goal.id, "failed to advance goal: {e}");
-            }
-        }
-    }))
-    .buffer_unordered(concurrency);
-
-    while stream.next().await.is_some() {}
-    Ok(())
-}
-
-/// Log a compact progress snapshot for every active goal. Reads each goal's
-/// fresh state and step breakdown so operators can see goal-level progress in
-/// the daemon logs without inspecting SQLite directly.
-fn report_goal_progress(config: &Config) -> Result<()> {
-    for goal in store::list_goals(config)? {
-        if !matches!(goal.status, GoalStatus::Pending | GoalStatus::Running) {
-            continue;
-        }
-        // Re-read the canonical goal record (cheap, and exercises get_goal).
-        let current = match store::get_goal(config, &goal.id) {
-            Ok(g) => g,
-            Err(e) => {
-                tracing::debug!(target: "xin", goal_id = %goal.id, "goal vanished during report: {e}");
-                continue;
-            }
-        };
-        let steps = store::list_steps(config, &current.id)?;
-        let running = steps
-            .iter()
-            .filter(|s| s.status.as_str() == crate::xin::types::StepStatus::Running.as_str())
-            .count();
-        tracing::info!(
-            target: "xin",
-            goal_id = %current.id,
-            status = current.status.as_str(),
-            completed = current.steps_completed,
-            total = current.steps_total,
-            running,
-            "goal progress"
-        );
-    }
-    Ok(())
-}
-
-/// Advance a goal by claiming and executing one of its ready steps.
-async fn advance_goal(
-    config: &Config,
-    security: &SecurityPolicy,
-    registry: &BuiltinRegistry,
-    goal: &XinGoal,
-    step: &XinStep,
-) -> Result<()> {
-    let worker = worker_id();
-    let lease_ttl = lease_ttl_for(step);
-
-    // Atomically claim the step; if another worker won, bail out quietly.
-    let Some(lease) = store::claim_step_with_lease(config, &step.id, &worker, lease_ttl)? else {
-        tracing::debug!(target: "xin", step_id = %step.id, "step already claimed by another worker");
-        return Ok(());
-    };
-    if !store::mark_step_running_with_lease(config, &step.id, &lease)? {
-        tracing::debug!(target: "xin", step_id = %step.id, "step running transition lost the lease");
-        return Ok(());
-    }
-
-    // Re-read the freshly-claimed step so we run against the persisted lease/
-    // checkpoint state rather than the pre-claim snapshot.
-    let step = store::get_step(config, &step.id)?;
-
-    let outcome = execute_step_with_heartbeat(config, security, registry, &step, goal, lease, lease_ttl).await;
-    persist_step_execution_outcome(config, &step, outcome);
-    Ok(())
-}
-
-enum StepExecutionOutcome {
-    Authorized {
-        success: bool,
-        output: String,
-        lease: store::XinStepLease,
-    },
-    AuthorityLost,
 }
 
 #[derive(Clone)]
@@ -629,398 +153,6 @@ impl XinRuntimeAuthority {
             Self::Legacy(lease) => lease.epoch,
             Self::Step(lease) => lease.epoch,
         }
-    }
-}
-
-fn persist_step_execution_outcome(config: &Config, step: &XinStep, outcome: StepExecutionOutcome) {
-    match outcome {
-        StepExecutionOutcome::AuthorityLost => {
-            tracing::warn!(target: "xin", step_id = %step.id, "lease authority lost; skipping step persistence");
-        }
-        StepExecutionOutcome::Authorized {
-            success: true,
-            output,
-            lease,
-        } => match store::complete_step_with_lease(config, &step.id, &lease, &output) {
-            Ok(true) => {}
-            Ok(false) => tracing::warn!(target: "xin", step_id = %step.id, "completion fence lost lease authority"),
-            Err(e) => tracing::warn!(target: "xin", step_id = %step.id, "failed to complete step: {e}"),
-        },
-        StepExecutionOutcome::Authorized {
-            success: false,
-            output,
-            lease,
-        } => match store::fail_step_with_lease(config, &step.id, &lease, &output) {
-            Ok(true) => {}
-            Ok(false) => tracing::warn!(target: "xin", step_id = %step.id, "failure fence lost lease authority"),
-            Err(e) => tracing::warn!(target: "xin", step_id = %step.id, "failed to fail step: {e}"),
-        },
-    }
-}
-
-/// Resolve the effective lease TTL for a step: honor the per-step override,
-/// falling back to the per-execution-mode default.
-const fn lease_ttl_for(step: &XinStep) -> u64 {
-    if step.lease_ttl_secs != 0 {
-        step.lease_ttl_secs
-    } else {
-        default_lease_ttl_secs(&step.execution_mode)
-    }
-}
-
-/// Execute a step while a background task renews its lease at `ttl/3` intervals.
-///
-/// The heartbeat keeps `lease_expires_at` ahead of `now` so `mark_steps_stale`
-/// never reaps an actively-running step. The `CancellationToken` guarantees the
-/// heartbeat task is torn down once the step finishes (no leak).
-async fn execute_step_with_heartbeat(
-    config: &Config,
-    security: &SecurityPolicy,
-    registry: &BuiltinRegistry,
-    step: &XinStep,
-    goal: &XinGoal,
-    initial_lease: store::XinStepLease,
-    lease_ttl_secs: u64,
-) -> StepExecutionOutcome {
-    let heartbeat_secs = (lease_ttl_secs / 3).max(MIN_HEARTBEAT_SECS);
-    let heartbeat_stop = CancellationToken::new();
-    let heartbeat_stop_child = heartbeat_stop.clone();
-    let lease_lost = CancellationToken::new();
-    let lease_lost_hb = lease_lost.clone();
-
-    let hb_config = config.clone();
-    let hb_step_id = step.id.clone();
-    let initial_expiry = initial_lease.expires_at;
-    let execution_authority = XinRuntimeAuthority::Step(initial_lease.clone());
-    let exact_lease = Arc::new(parking_lot::Mutex::new(initial_lease));
-    let heartbeat_lease = Arc::clone(&exact_lease);
-    let initial_deadline = (initial_expiry - Utc::now()).to_std().unwrap_or(Duration::ZERO);
-    let hb_handle = tokio::spawn(async move {
-        let mut current_lease = heartbeat_lease.lock().clone();
-        let mut ticker = time::interval(Duration::from_secs(heartbeat_secs));
-        let mut authority_poll = time::interval(Duration::from_secs(AUTHORITY_POLL_SECS));
-        // Skip the immediate first tick (lease was just set by claim).
-        ticker.tick().await;
-        let lease_deadline = time::sleep(initial_deadline);
-        tokio::pin!(lease_deadline);
-        loop {
-            tokio::select! {
-                biased;
-                () = &mut lease_deadline => {
-                    tracing::warn!(target: "xin", step_id = %hb_step_id, "lease deadline elapsed; cancelling execution");
-                    lease_lost_hb.cancel();
-                    return true;
-                }
-                _ = ticker.tick() => {
-                    match store::renew_step_lease_generation(&hb_config, &hb_step_id, &current_lease, lease_ttl_secs) {
-                        Ok(Some(renewed_lease)) => {
-                            tracing::debug!(target: "xin", step_id = %hb_step_id, "lease renewed");
-                            let remaining = (renewed_lease.expires_at - Utc::now())
-                                .to_std()
-                                .unwrap_or(Duration::ZERO);
-                            current_lease = renewed_lease.clone();
-                            *heartbeat_lease.lock() = renewed_lease;
-                            lease_deadline.as_mut().reset(time::Instant::now() + remaining);
-                        }
-                        Ok(None) => {
-                            tracing::warn!(target: "xin", step_id = %hb_step_id, "lease lost; stopping heartbeat");
-                            lease_lost_hb.cancel();
-                            return true;
-                        }
-                        Err(e) => {
-                            tracing::warn!(target: "xin", step_id = %hb_step_id, "heartbeat renewal failed: {e}");
-                        }
-                    }
-                }
-                _ = authority_poll.tick() => {
-                    match store::step_lease_is_current(&hb_config, &hb_step_id, &current_lease, Utc::now()) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            tracing::info!(target: "xin", step_id = %hb_step_id, "step cancellation observed");
-                            lease_lost_hb.cancel();
-                            return true;
-                        }
-                        Err(error) => {
-                            tracing::warn!(target: "xin", step_id = %hb_step_id, "step authority poll failed: {error}");
-                        }
-                    }
-                }
-                _ = heartbeat_stop_child.cancelled() => return false,
-            }
-        }
-    });
-
-    let mut execution = Box::pin(execute_step_inner(
-        config,
-        security,
-        registry,
-        step,
-        goal,
-        execution_authority,
-        Some(lease_lost.clone()),
-    ));
-    let result = tokio::select! {
-        biased;
-        () = lease_lost.cancelled() => None,
-        result = &mut execution => Some(result),
-    };
-    // Dropping the whole execution future is the authority boundary. For Shell
-    // this invokes the shared adapter's process-group kill/reap Drop path; for
-    // AgentSession it cancels the in-flight agent future as well.
-    drop(execution);
-
-    heartbeat_stop.cancel();
-    let authority_lost = match hb_handle.await {
-        Ok(authority_lost) => authority_lost,
-        Err(e) => {
-            tracing::warn!(target: "xin", step_id = %step.id, "heartbeat task join error: {e}");
-            true
-        }
-    };
-    let Some(result) = result else {
-        return StepExecutionOutcome::AuthorityLost;
-    };
-    if authority_lost {
-        return StepExecutionOutcome::AuthorityLost;
-    }
-
-    let lease = exact_lease.lock().clone();
-    if !save_step_checkpoint(config, step, &lease, result.0) {
-        return StepExecutionOutcome::AuthorityLost;
-    }
-    StepExecutionOutcome::Authorized {
-        success: result.0,
-        output: result.1,
-        lease,
-    }
-}
-
-/// Run a step's actual work, reusing the same execution backends as XinTask.
-async fn execute_step_inner(
-    config: &Config,
-    security: &SecurityPolicy,
-    registry: &BuiltinRegistry,
-    step: &XinStep,
-    goal: &XinGoal,
-    authority: XinRuntimeAuthority,
-    cancellation: Option<CancellationToken>,
-) -> (bool, String) {
-    // Bridge the step into the existing XinTask-shaped execution backends.
-    let bridge = step_as_task(step, goal);
-    match step.execution_mode {
-        ExecutionMode::Internal => run_internal(config, registry, &bridge).await,
-        ExecutionMode::AgentSession => run_agent(config, security, &bridge, Some((step, goal)), authority).await,
-        ExecutionMode::Shell => run_shell_with_cancellation(config, &bridge, cancellation).await,
-    }
-}
-
-fn save_step_checkpoint(config: &Config, step: &XinStep, lease: &store::XinStepLease, succeeded: bool) -> bool {
-    // Persist only while the heartbeat still confirms our authority. A lost
-    // lease may already belong to another worker, whose checkpoint must win.
-    let checkpoint = serde_json::json!({
-        "position": step.position,
-        "attempt": step.attempts.saturating_add(1),
-        "lease_owner": lease.worker_id,
-        "lease_epoch": lease.epoch,
-        "succeeded": succeeded,
-        "at": Utc::now().to_rfc3339(),
-    })
-    .to_string();
-    match store::save_step_checkpoint_with_lease(config, &step.id, lease, &checkpoint) {
-        Ok(saved) => saved,
-        Err(e) => {
-            tracing::warn!(target: "xin", step_id = %step.id, "failed to save step checkpoint: {e}");
-            false
-        }
-    }
-}
-
-/// Adapt a `XinStep` into a `XinTask` view for the shared execution backends.
-fn step_as_task(step: &XinStep, goal: &XinGoal) -> XinTask {
-    XinTask {
-        id: step.id.clone(),
-        owner_id: goal.owner_id.clone(),
-        topic_id: goal.topic_id.clone(),
-        parent_task_id: goal.parent_task_id.clone().or_else(|| Some(step.goal_id.clone())),
-        source_message_event_id: goal.source_message_event_id.clone(),
-        origin_session_key: goal.origin_session_key.clone(),
-        origin_run_id: goal.origin_run_id.clone(),
-        name: step.name.clone(),
-        description: step.description.clone(),
-        kind: goal.kind.clone(),
-        status: crate::xin::types::TaskStatus::Running,
-        priority: goal.priority,
-        execution_mode: step.execution_mode.clone(),
-        payload: step.payload.clone(),
-        recurring: false,
-        interval_secs: 0,
-        created_at: step.created_at,
-        updated_at: step.updated_at,
-        last_run_at: step.started_at,
-        next_run_at: step.created_at,
-        last_status: None,
-        last_output: step.last_output.clone(),
-        run_count: u64::from(step.attempts),
-        fail_count: u64::from(step.attempts),
-        enabled: true,
-        approval_grant_json: step.approval_grant_json.clone(),
-        origin: goal.origin.clone(),
-        context: crate::cron::ScheduledContext::Task,
-        deliver: crate::cron::ScheduledDeliver::Note,
-    }
-}
-
-// ── Execution modes ─────────────────────────────────────────────────────
-
-async fn run_internal(config: &Config, registry: &BuiltinRegistry, task: &XinTask) -> (bool, String) {
-    match registry.execute(&task.payload, config.clone()).await {
-        Ok(output) => (true, output),
-        Err(e) => (false, format!("internal handler error: {e}")),
-    }
-}
-
-async fn run_agent(
-    config: &Config,
-    security: &SecurityPolicy,
-    task: &XinTask,
-    step: Option<(&XinStep, &XinGoal)>,
-    authority: XinRuntimeAuthority,
-) -> (bool, String) {
-    if !security.can_act()
-        && !crate::xin::store::task_creator(config, &task.id)
-            .is_ok_and(|(_, creator)| creator.agent.as_deref().is_some_and(|agent| agent.starts_with("n:")))
-    {
-        return (false, "blocked by security policy: autonomy is read-only".into());
-    }
-    let level = match task_run_level(config, task) {
-        Ok(level) => level,
-        Err(output) => return (false, output),
-    };
-    if let Some(refusal) = crate::security::agent_level::scheduled_agent_refusal(
-        level,
-        task.origin.is_local_operator(),
-        config.autonomy.level,
-    ) {
-        return (false, format!("blocked by security policy: {refusal}"));
-    }
-
-    let prompt = task.payload.clone();
-    // The model is resolved once, by the agent entry
-    // (`agent_provider_selection`): a model that cannot chat fails the task
-    // there, before any provider exists, and nothing is sent.
-
-    // Background xin runner: no cooperative shutdown signal of its own; the
-    // runner drives this synchronously. See never_cancelled_shutdown docs.
-    let runtime_envelope = xin_task_runtime_envelope(config, task, authority, step.map(|(s, _)| s.goal_id.as_str()));
-    // CRON-ORIGIN: the run's tool calls act as whoever created the task (or
-    // goal). Only a task the local operator created keeps the local-operator CLI
-    // context.
-    let scheduled_tool_scope = task
-        .origin
-        .scheduled_tool_scope(runtime_envelope.clone(), config, level);
-    match scheduled_origin(config, task, step)
-        .scope(crate::agent::run_with_runtime_envelope(
-            match (
-                CONFIG_GENERATION.try_with(Arc::clone),
-                CONFIG_MANAGER.try_with(Arc::clone),
-            ) {
-                (Ok(generation), Ok(manager)) => {
-                    crate::runtime::bootstrap::AgentRuntimeConfig::Pinned { generation, manager }
-                }
-                _ => config.clone().into(),
-            },
-            prompt,
-            None,
-            config.default_model.clone(),
-            config.default_temperature,
-            crate::runtime::shutdown::never_cancelled_shutdown(),
-            Some(runtime_envelope),
-            scheduled_tool_scope,
-        ))
-        .await
-    {
-        Ok(response) => (
-            true,
-            if response.trim().is_empty() {
-                "agent task executed".into()
-            } else {
-                response
-            },
-        ),
-        Err(e) if e.is::<crate::runtime::agent_admission::AdmissionError>() => (false, e.to_string()),
-        Err(e) => (false, format!("agent task failed: {e}")),
-    }
-}
-
-#[cfg(test)]
-async fn run_shell(config: &Config, task: &XinTask) -> (bool, String) {
-    run_shell_with_cancellation(config, task, None).await
-}
-
-async fn run_shell_with_cancellation(
-    config: &Config,
-    task: &XinTask,
-    cancellation: Option<CancellationToken>,
-) -> (bool, String) {
-    let process = match ShellProcessAdapter::from_config_filtered(config) {
-        Ok(process) => process,
-        Err(error) => return (false, format!("runtime error: {error}")),
-    };
-    let level = match task_run_level(config, task) {
-        Ok(level) => level,
-        Err(output) => return (false, output),
-    };
-    crate::tools::effective_autonomy::scope(level, run_shell_with_adapter(config, task, cancellation, &process)).await
-}
-
-/// The level a run of `task` (or of a goal step) runs at
-/// (`security::agent_level`), or the refusal recorded on the run. An
-/// unreadable creator reads as empty, so the run uses Main's level.
-fn task_run_level(config: &Config, task: &XinTask) -> Result<crate::security::AutonomyLevel, String> {
-    // Operator work is decided by the operator-class `created_via` (and the
-    // built-in system tasks), never by the origin's channel or sender.
-    let (created_via, creator) = store::task_creator(config, &task.id).unwrap_or_else(|error| {
-        tracing::warn!(target: "xin", task_id = %task.id, "xin task creator unreadable; the run uses Main's level: {error}");
-        Default::default()
-    });
-    let operator =
-        task.kind == crate::xin::types::TaskKind::System || created_via == crate::cron::JobCreator::OperatorCli;
-    crate::security::agent_level::scheduled_level(
-        operator,
-        &creator,
-        config,
-        crate::tools::effective_autonomy::current(),
-    )
-    .map_err(|error| format!("blocked by security policy: {error}"))
-}
-
-async fn run_shell_with_adapter(
-    config: &Config,
-    task: &XinTask,
-    cancellation: Option<CancellationToken>,
-    process: &ShellProcessAdapter,
-) -> (bool, String) {
-    match process
-        .execute(ShellProcessRequest {
-            command: &task.payload,
-            workspace_dir: &config.workspace_dir,
-            timeout: None,
-            cancellation,
-        })
-        .await
-    {
-        Ok(output) => {
-            let combined = format!(
-                "status={}\nstdout:\n{}\nstderr:\n{}",
-                output.status,
-                output.stdout.trim(),
-                output.stderr.trim()
-            );
-            (output.status.success(), combined)
-        }
-        Err(ShellProcessError::Timeout(timeout)) => (false, format!("task timed out after {timeout:?}")),
-        Err(ShellProcessError::Cancelled) => (false, "task cancelled after lease loss".into()),
-        Err(error) => (false, format!("spawn error: {error}")),
     }
 }
 

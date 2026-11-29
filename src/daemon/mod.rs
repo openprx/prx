@@ -192,7 +192,7 @@ pub async fn run(config: Config, host: String, port: u16, shutdown: Cancellation
             matches!(field, "xin" | "heartbeat" | "self_system")
                 || crate::config::generation::is_rebuild_and_swap(field)
         }),
-        Arc::new(xin_runtime_enabled),
+        Arc::new(|_: &Config| true),
         {
             let shared = Arc::clone(&shared_config);
             let cleanup_owner = Arc::clone(&runtime_cleanup);
@@ -213,6 +213,7 @@ pub async fn run(config: Config, host: String, port: u16, shutdown: Cancellation
                                 cfg,
                                 generation,
                                 shared,
+                                shutdown.clone(),
                             ) => result,
                             () = shutdown.cancelled() => Ok(()),
                         }
@@ -454,10 +455,6 @@ fn spawn_state_writer(config: Config, shared_config: crate::config::SharedConfig
             systemd_notify::watchdog();
         }
     })
-}
-
-const fn xin_runtime_enabled(_config: &Config) -> bool {
-    true
 }
 
 /// Path of the advisory lock that guarantees a single live `prx daemon` per

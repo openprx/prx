@@ -1,0 +1,220 @@
+//! The dispatch loop and one dispatch pass.
+//!
+//! A pass makes short store calls only: it expires lapsed leases, claims every
+//! ready goal step and every due task, and starts the result delivery of every
+//! finished goal; each claimed unit is spawned as its own run. Nothing is
+//! capped, queued or refused: everything ready in a pass starts in that pass,
+//! in claim order (goal priority, goal age, step position).
+use super::maintenance::{self, register_builtin_tasks, task_enabled_for_runtime};
+use super::spawn::RunSet;
+use super::{RunContext, XIN_COMPONENT, goal_result, step_run, task_run, wait_for_generation_activation, worker_id};
+use crate::config::Config;
+use crate::heartbeat::engine::HeartbeatEngine;
+use crate::xin::builtin::BuiltinRegistry;
+use crate::xin::store;
+use crate::xin::types::XinGoal;
+use anyhow::Result;
+use chrono::{Timelike, Utc};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::time::{self, Duration};
+use tokio_util::sync::CancellationToken;
+
+/// The longest a pass waits for a wake: writes made by another process (the
+/// CLI, a second scheduler) are seen within this delay.
+const FALLBACK_PASS: Duration = Duration::from_secs(1);
+
+/// Run the dispatcher until `shutdown` fires; then every run it started is
+/// aborted (their leases lapse and the work is claimed again later).
+pub(super) async fn run(config: Config, shutdown: CancellationToken) -> Result<()> {
+    // FIX-P1-31: honour the configured `security.audit` block on the gate audit path.
+    let security = crate::runtime::bootstrap::build_security_policy(&config);
+    register_builtin_tasks(&config);
+    let heartbeat_engine = HeartbeatEngine::new(config.heartbeat.clone(), config.workspace_dir.clone());
+    if let Err(error) = maintenance::reconcile_heartbeat_tasks(&config, &heartbeat_engine).await {
+        crate::health::mark_component_error("heartbeat", format!("{error:#}"));
+        return Err(error);
+    }
+    let maintenance_minutes = super::runner_interval_minutes(&config);
+    let notifier = crate::xin::wake::notifier(&store::xin_db_path(&config));
+    crate::health::mark_component_ok(XIN_COMPONENT);
+    tracing::info!(target: "xin", maintenance_minutes, "xin dispatcher started");
+    wait_for_generation_activation().await;
+
+    let ctx = Arc::new(RunContext {
+        config,
+        security,
+        registry: BuiltinRegistry::new(),
+    });
+    let mut runs = RunSet::capture(shutdown.clone());
+    let mut maintenance_timer = time::interval(Duration::from_secs(u64::from(maintenance_minutes) * 60));
+    maintenance_timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    // The timer's first tick is immediate; the start-up reconcile already ran.
+    maintenance_timer.tick().await;
+
+    loop {
+        // The first pass runs before any wait, so work left ready by a crash
+        // (dependents of a committed step, expired leases) starts at once.
+        dispatch_pass(&ctx, &mut runs);
+        crate::health::mark_component_ok(XIN_COMPONENT);
+        tokio::select! {
+            biased;
+            () = shutdown.cancelled() => break,
+            Some(joined) = runs.join_next(), if !runs.is_empty() => {
+                if let Err(error) = joined {
+                    tracing::warn!(target: "xin", error = %crate::agent::diagnostics::error_class(&error), "xin run ended abnormally");
+                }
+            }
+            () = notifier.notified() => {}
+            _ = maintenance_timer.tick() => maintenance::run(&ctx.config, &heartbeat_engine).await,
+            () = time::sleep(FALLBACK_PASS) => {}
+        }
+    }
+    tracing::info!(target: "xin", aborted = runs.len(), "xin dispatcher stopped");
+    Ok(())
+}
+
+/// One dispatch pass.
+fn dispatch_pass(ctx: &Arc<RunContext>, runs: &mut RunSet) {
+    let config = &ctx.config;
+    if let Err(e) = store::mark_stale(config, config.xin.stale_timeout_minutes) {
+        tracing::warn!(target: "xin", "failed to mark stale tasks: {e}");
+    }
+    match store::mark_steps_stale(config, Utc::now()) {
+        Ok(ids) if !ids.is_empty() => {
+            tracing::info!(target: "xin", count = ids.len(), "reset expired-lease steps to stale");
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!(target: "xin", "failed to mark steps stale: {e}"),
+    }
+    start_ready_steps(ctx, runs);
+    start_due_tasks(ctx, runs);
+    start_goal_results(ctx, runs);
+}
+
+fn start_ready_steps(ctx: &Arc<RunContext>, runs: &mut RunSet) {
+    let config = &ctx.config;
+    let ready: Vec<_> = match store::ready_steps(config, Utc::now()) {
+        Ok(ready) => ready
+            .into_iter()
+            .filter(|step| !runs.contains(&step_key(&step.id)))
+            .collect(),
+        Err(e) => {
+            crate::health::mark_component_error(XIN_COMPONENT, format!("{e:#}"));
+            tracing::warn!(target: "xin", "ready steps query failed: {e}");
+            return;
+        }
+    };
+    if ready.is_empty() {
+        return;
+    }
+    let goals: HashMap<String, XinGoal> = match store::list_goals(config) {
+        Ok(goals) => goals.into_iter().map(|goal| (goal.id.clone(), goal)).collect(),
+        Err(e) => {
+            tracing::warn!(target: "xin", "goal list for ready steps failed: {e}");
+            return;
+        }
+    };
+    let worker = worker_id();
+    let mut started = 0_usize;
+    for step in ready {
+        let Some(goal) = goals.get(&step.goal_id).cloned() else {
+            continue;
+        };
+        let Some(scope) = runs.reserve() else {
+            return;
+        };
+        let lease = match store::claim_step_with_lease(config, &step.id, &worker, step_run::lease_ttl_for(&step)) {
+            Ok(Some(lease)) => lease,
+            Ok(None) => {
+                tracing::debug!(target: "xin", step_id = %step.id, "step already claimed by another worker");
+                continue;
+            }
+            Err(e) => {
+                tracing::warn!(target: "xin", step_id = %step.id, "failed to claim step: {e}");
+                continue;
+            }
+        };
+        let run_ctx = Arc::clone(ctx);
+        runs.spawn(scope, step_key(&step.id), async move {
+            step_run::run(&run_ctx, &step, &goal, lease).await;
+        });
+        started += 1;
+    }
+    if started > 0 {
+        tracing::debug!(target: "xin", started, "started ready goal steps");
+    }
+}
+
+fn start_due_tasks(ctx: &Arc<RunContext>, runs: &mut RunSet) {
+    let config = &ctx.config;
+    let mut tasks = match store::due_tasks(config, Utc::now()) {
+        Ok(tasks) => tasks,
+        Err(e) => {
+            crate::health::mark_component_error(XIN_COMPONENT, format!("{e:#}"));
+            tracing::warn!(target: "xin", "due_tasks query failed: {e}");
+            return;
+        }
+    };
+    let local_hour = u8::try_from(chrono::Local::now().hour()).unwrap_or(0);
+    tasks.retain(|task| task_enabled_for_runtime(config, task, local_hour) && !runs.contains(&task_key(&task.id)));
+    for task in tasks {
+        let Some(scope) = runs.reserve() else {
+            return;
+        };
+        let lease = match task_run::claim(config, &task.id, false) {
+            Ok(Some(lease)) => lease,
+            Ok(None) => {
+                tracing::debug!(target: "xin", task_id = %task.id, "task already claimed or disabled, skipping");
+                continue;
+            }
+            Err(e) => {
+                tracing::warn!(target: "xin", task_id = %task.id, "failed to claim task: {e}");
+                continue;
+            }
+        };
+        let run_ctx = Arc::clone(ctx);
+        runs.spawn(scope, task_key(&task.id), async move {
+            let (success, _output) =
+                task_run::run_claimed(&run_ctx.config, &run_ctx.security, &run_ctx.registry, &task, lease).await;
+            if !success {
+                tracing::warn!(target: "xin", task_id = %task.id, "task execution failed");
+            }
+        });
+    }
+}
+
+fn start_goal_results(ctx: &Arc<RunContext>, runs: &mut RunSet) {
+    let goals = match store::goals_with_pending_result(&ctx.config) {
+        Ok(goals) => goals,
+        Err(e) => {
+            tracing::warn!(target: "xin", "pending goal results query failed: {e}");
+            return;
+        }
+    };
+    for goal in goals {
+        let key = goal_result_key(&goal.id);
+        if runs.contains(&key) {
+            continue;
+        }
+        let Some(scope) = runs.reserve() else {
+            return;
+        };
+        let run_ctx = Arc::clone(ctx);
+        runs.spawn(scope, key, async move {
+            goal_result::deliver(&run_ctx.config, &goal).await;
+        });
+    }
+}
+
+fn step_key(step_id: &str) -> String {
+    format!("step:{step_id}")
+}
+
+fn task_key(task_id: &str) -> String {
+    format!("task:{task_id}")
+}
+
+fn goal_result_key(goal_id: &str) -> String {
+    format!("goal-result:{goal_id}")
+}

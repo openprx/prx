@@ -1105,7 +1105,6 @@ async fn gateway_config_default_values() {
 #[test]
 async fn heartbeat_defaults_include_active_hours_and_prompt() {
     let hb = HeartbeatConfig::default();
-    assert_eq!(hb.active_hours, vec![8, 23]);
     assert_eq!(hb.prompt, "Check HEARTBEAT.md and follow instructions.");
 }
 

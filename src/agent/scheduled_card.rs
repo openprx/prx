@@ -4,21 +4,22 @@
 //! job each run as a single-shot turn with no history. The scheduler therefore
 //! tells the run what it is: this module renders a delimited block from the
 //! scheduler's own store (name, kind, schedule, run number, the previous run's
-//! time, status and output tail; for a goal step the goal and the earlier
-//! steps). The block is data, not an instruction, and is redacted with the
+//! time, status and output tail; for a goal step the goal, its steps and the
+//! outputs of the step's dependencies). The block is data, not an instruction, and is redacted with the
 //! persistence redaction before it enters the request. It carries no
 //! transcript and decides nothing about delivery.
 use crate::config::Config;
 use crate::cron::{CronJob, Schedule};
 use crate::xin::types::{StepStatus, XinGoal, XinStep, XinTask};
 use chrono::{DateTime, SecondsFormat, Utc};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 /// Tail of the previous run's output kept in the card.
 const PREVIOUS_OUTPUT_BYTES: usize = 3_000;
-/// Tail of one completed earlier step's output kept in the card.
+/// Tail of one dependency's output kept in the card.
 const STEP_OUTPUT_BYTES: usize = 2_000;
-/// Total budget for the outputs of all earlier steps; the newest steps win.
+/// Total budget for the outputs of all direct dependencies, in position order.
 const STEP_OUTPUTS_TOTAL_BYTES: usize = 8_000;
 /// Head of a goal or task description kept in the card.
 const DESCRIPTION_BYTES: usize = 1_500;
@@ -108,6 +109,11 @@ pub(crate) fn for_xin_task(task: &XinTask) -> String {
 
 /// Card for one step of a goal. The goal's other steps come from the store;
 /// when they cannot be read the card still names the goal and this step.
+///
+/// The card lists every step with its key, status (`blocked` when it waits on
+/// a terminally failed step) and the keys it depends on, then the outputs of
+/// this step's direct dependencies. Transitive ancestors are named by key and
+/// status only; nothing of sibling or later steps' outputs is included.
 pub(crate) fn for_xin_step(config: &Config, step: &XinStep, goal: &XinGoal) -> String {
     let steps = crate::xin::store::list_steps(config, &goal.id).unwrap_or_else(|error| {
         tracing::warn!(target: "xin", goal_id = %crate::agent::diagnostics::text_class(&goal.id), error = %crate::agent::diagnostics::error_class(&error), "goal steps unavailable for the task card");
@@ -124,24 +130,44 @@ pub(crate) fn for_xin_step(config: &Config, step: &XinStep, goal: &XinGoal) -> S
     }
     lines.push((
         "Step",
-        format!("{} of {total}: {} (id {})", step.position, step.name, step.id),
+        format!("{} ({} of {total} steps; id {})", step.key, step.name, step.id),
     ));
     lines.push(("Attempt", step.attempts.saturating_add(1).to_string()));
     let mut sections = Vec::new();
     if !steps.is_empty() {
-        let mut list = String::from("Steps in order:\n");
+        let by_id: HashMap<&str, &XinStep> = steps.iter().map(|s| (s.id.as_str(), s)).collect();
+        let blocked = crate::xin::store::blocked_step_ids(&steps);
+        let status_of = |other: &XinStep| -> &'static str {
+            if blocked.contains(&other.id) {
+                "blocked"
+            } else {
+                other.status.as_str()
+            }
+        };
+        let mut list = String::from("Steps:\n");
         for other in &steps {
             let marker = if other.id == step.id { " (this run)" } else { "" };
+            let depends: Vec<&str> = other
+                .depends_on
+                .iter()
+                .filter_map(|id| by_id.get(id.as_str()).map(|dep| dep.key.as_str()))
+                .collect();
+            let depends = if depends.is_empty() {
+                String::new()
+            } else {
+                format!(" depends on {}", depends.join(", "))
+            };
             let _ = writeln!(
                 list,
-                "  {}. {} [{}]{marker}",
-                other.position,
+                "  {} {} [{}]{depends}{marker}",
+                other.key,
                 one_line(&other.name),
-                other.status.as_str()
+                status_of(other)
             );
         }
         sections.push(list);
-        sections.push(earlier_step_outputs(&steps, step));
+        sections.push(ancestor_line(&by_id, step, &status_of));
+        sections.push(dependency_outputs(&by_id, step));
     }
     // A retry of this step: what the failed attempt left.
     let previous = (step.attempts > 0).then(|| PreviousRun {
@@ -156,6 +182,77 @@ pub(crate) fn for_xin_step(config: &Config, step: &XinStep, goal: &XinGoal) -> S
         sections,
     }
     .render()
+}
+
+/// The transitive dependencies of `current` beyond its direct ones, by key and
+/// status, in position order.
+fn ancestor_line(
+    by_id: &HashMap<&str, &XinStep>,
+    current: &XinStep,
+    status_of: &dyn Fn(&XinStep) -> &'static str,
+) -> String {
+    let direct: HashSet<&str> = current.depends_on.iter().map(String::as_str).collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut queue: Vec<&str> = current.depends_on.iter().map(String::as_str).collect();
+    let mut ancestors: Vec<&XinStep> = Vec::new();
+    while let Some(id) = queue.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(step) = by_id.get(id) else {
+            continue;
+        };
+        if !direct.contains(id) {
+            ancestors.push(step);
+        }
+        queue.extend(step.depends_on.iter().map(String::as_str));
+    }
+    if ancestors.is_empty() {
+        return String::new();
+    }
+    ancestors.sort_by_key(|step| step.position);
+    let named: Vec<String> = ancestors
+        .iter()
+        .map(|step| format!("{} [{}]", step.key, status_of(step)))
+        .collect();
+    format!("Earlier dependencies: {}\n", named.join(", "))
+}
+
+/// The outputs of this step's direct dependencies in position order, within a
+/// total budget; an output that no longer fits is named and left out.
+fn dependency_outputs(by_id: &HashMap<&str, &XinStep>, current: &XinStep) -> String {
+    let mut deps: Vec<&XinStep> = current
+        .depends_on
+        .iter()
+        .filter_map(|id| by_id.get(id.as_str()).copied())
+        .collect();
+    if deps.is_empty() {
+        return "Dependency outputs: none, this step depends on no other step\n".to_owned();
+    }
+    deps.sort_by_key(|step| step.position);
+    let mut out = String::from("Dependency outputs:\n");
+    let mut budget = STEP_OUTPUTS_TOTAL_BYTES;
+    for dep in deps {
+        let label = format!(
+            "Output of {} ({}) [{}]",
+            dep.key,
+            one_line(&dep.name),
+            dep.status.as_str()
+        );
+        let output = dep.last_output.as_deref().filter(|o| !o.trim().is_empty());
+        let block = match output {
+            _ if dep.status == StepStatus::Skipped => format!("{label}: skipped\n"),
+            None => format!("{label}: (empty)\n"),
+            Some(_) if budget == 0 => format!("{label}: left out to keep the card small\n"),
+            Some(output) => {
+                let take = STEP_OUTPUT_BYTES.min(budget);
+                budget = budget.saturating_sub(output.len().min(take));
+                quoted_tail(&label, output, take)
+            }
+        };
+        out.push_str(&block);
+    }
+    out
 }
 
 /// Card for an agent cron job run. The run number and the previous run come
@@ -194,37 +291,6 @@ pub(crate) fn for_cron_job(config: &Config, job: &CronJob) -> String {
         sections: Vec::new(),
     }
     .render()
-}
-
-/// The outputs of completed steps before `current`, newest first within a
-/// total budget; an older output that no longer fits is named and left out.
-fn earlier_step_outputs(steps: &[XinStep], current: &XinStep) -> String {
-    let mut done: Vec<&XinStep> = steps
-        .iter()
-        .filter(|s| s.position < current.position && s.status == StepStatus::Completed)
-        .collect();
-    if done.is_empty() {
-        return "Earlier steps: none completed yet\n".to_owned();
-    }
-    let mut budget = STEP_OUTPUTS_TOTAL_BYTES;
-    let mut blocks = Vec::with_capacity(done.len());
-    done.reverse();
-    for earlier in done {
-        let label = format!("Output of step {} ({})", earlier.position, one_line(&earlier.name));
-        let output = earlier.last_output.as_deref().filter(|o| !o.trim().is_empty());
-        let block = match output {
-            None => format!("{label}: (empty)\n"),
-            Some(_) if budget == 0 => format!("{label}: left out to keep the card small\n"),
-            Some(output) => {
-                let take = STEP_OUTPUT_BYTES.min(budget);
-                budget = budget.saturating_sub(output.len().min(take));
-                quoted_tail(&label, output, take)
-            }
-        };
-        blocks.push(block);
-    }
-    blocks.reverse();
-    blocks.concat()
 }
 
 fn schedule_text(schedule: &Schedule) -> String {

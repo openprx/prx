@@ -1,7 +1,7 @@
 # Scheduled work
 
 The daemon runs two schedulers. Cron owns calendar, timezone, and delayed jobs.
-Xin owns interval tasks and ordered goals. `HEARTBEAT.md` is a human-editable
+Xin owns interval tasks and goals whose steps form a dependency graph. `HEARTBEAT.md` is a human-editable
 checklist; the Xin runner materializes its bullets as recurring Xin tasks and
 is the only claim, execution, and reschedule owner for that work.
 
@@ -14,29 +14,40 @@ floor. Due jobs are spawned and the poll loop continues; a long job does not
 block the next due scan. `[cron] max_run_history` (default `50`) bounds retained
 run rows.
 
-Xin starts with the daemon. One runner ticks at the shorter of the Xin
+Xin starts with the daemon as an event-driven dispatcher. It runs a dispatch
+pass after every committed write to the Xin store made in the same process,
+and otherwise once a second, so writes from another process (the CLI) are
+seen within a second. A pass expires lapsed leases, claims every ready goal
+step and every due task, and starts the result delivery of every finished
+goal. Each claimed unit is spawned as its own run; the pass never waits for a
+run, so a long agent run never delays a short recurring task, and a recurring
+task runs at its `next_run_at` give or take one second. There is no
+concurrency cap, batch limit or queue: everything ready in a pass starts in
+that pass. When the dispatcher stops (daemon shutdown or a config generation
+change), its running work is aborted; the leases lapse and the work is
+claimed again. A separate maintenance timer, at the shorter of the Xin
 interval (minimum one minute) and the Heartbeat interval (minimum five
-minutes); the default tick is five minutes. Each tick reconciles
-`HEARTBEAT.md`, marks stale work, drives runnable goal steps, and executes due
-tasks. Task execution modes are `internal` (built-in Rust handlers),
-`agent_session`, and `shell`.
+minutes), reconciles `HEARTBEAT.md`, removes completed one-shot tasks and logs
+goal progress; it starts no work. Task execution modes are `internal`
+(built-in Rust handlers), `agent_session`, and `shell`.
 
 Startup registers three built-in system tasks: `xin:health_check` (five
 minutes), `xin:stale_cleanup` (thirty minutes), and `xin:memory_hygiene` (twelve
-hours). Persisted `xin:memory_evolution` and `xin:fitness_report` names are
-disabled; those jobs now belong to the self-system workers. Recurring task
+hours). Memory evolution and the fitness report are run by the self-system
+workers, not by Xin. Recurring task
 failures increment a failure counter and reschedule; they do not disable the
 task. An agent run that ends waiting on an approval, or in which every tool call
 that finished was refused for a permission reason (an approval that was denied,
 or a call the execution policy or autonomy level refused), is a failed run: its
 stored status and its result row say so. A tool that is not exposed, a stale
 capability, a call budget or an MCP allow or deny list does not count. A goal
-step is not reported this way, because a failed step is requeued with no ceiling;
-it completes with its reply. A run in which at least one call succeeded is judged by its reply as
+step that ends this way is a failed attempt and follows the step's retry
+policy. A run in which at least one call succeeded is judged by its reply as
 before.
 
 Heartbeat has no separate enable flag and no separate execution loop. Defaults
-are `interval_minutes = 30`, `active_hours = [8, 23]`, and
+are `interval_minutes = 30`, `active_hours = []` (always active; a configured
+`[start, end]` window keeps HEARTBEAT.md tasks from starting outside it), and
 `prompt = "Check HEARTBEAT.md and follow instructions."`. The daemon creates
 `HEARTBEAT.md` in the workspace if it is missing. Heartbeat health is an
 optional component owned by Xin.
@@ -50,13 +61,11 @@ user message. An earlier run's prompt is replayed with its stored card and
 date when its attachment row is found, followed by its reply; its tool
 results are shown as cleared stubs.
 
-A goal step runs in its goal's shared session, keyed `xin:goal:{goal id}`, so
-a later step opens with the earlier steps of the same goal, and its earlier
-tool results are kept within the replay budget rather than cleared. Steps of
-one goal run strictly in sequence, so the shared session has one writer at a
-time, and rows stored under the old per-step keys are not migrated. An
-ownerless goal step takes an owner bucket derived from `xin:goal:{goal id}`,
-so every step of one goal shares that bucket.
+A goal step runs in its own session, keyed `xin:goal:{goal id}:{step id}`,
+shared by every attempt of that step, so a retry opens with the step's earlier
+attempts and their tool results are kept within the replay budget rather than
+cleared. Steps that run in parallel therefore never write into one session.
+What a step learns of the other steps comes from its task card.
 
 The scheduler opens the user message with
 a task card, read from its own store and marked in its header as data and not
@@ -70,10 +79,13 @@ The card carries:
   the history has reached `[cron] max_run_history`;
 - the previous run's start time, status and the last 3,000 bytes of its stored
   output, each line prefixed with `| `;
-- for a goal step: the goal's name and description, "step i of n", every step
-  with its status, and the outputs of the completed earlier steps (last 2,000
-  bytes each, 8,000 bytes in total, newest steps first), and on a retry the
-  previous attempt's output.
+- for a goal step: the goal's name and description, the step's key, name, id
+  and attempt number, every step of the goal with its key, status (`blocked`
+  when it waits on a terminally failed step) and the keys it depends on, the
+  further transitive dependencies by key and status, and the outputs of the
+  step's direct dependencies in position order (last 2,000 bytes each, 8,000
+  bytes in total; a skipped dependency reads `skipped`), and on a retry the
+  previous attempt's output. Nothing of other steps' outputs is included.
 
 The card is redacted with the persistence redaction before it enters the
 request. It is stored as the attachment prefix of the run's input, beside the
@@ -93,7 +105,7 @@ It is set by the cron and xin tools on `add` (cron also on `schedule`, and
 inside the `update` patch; xin on `update`) and by `POST` and `PATCH`
 `/api/cron/jobs`. `fresh` drops only the replay of earlier runs of the job's
 or task's session; recall from memory and the task card are unchanged. Goal
-steps always use their goal's shared session, whatever the task's `context`.
+steps always replay their own session, whatever the task's `context`.
 The Postgres cron store refuses `fresh`, so a create with `fresh` fails and
 leaves no job behind.
 
@@ -206,22 +218,44 @@ renews that generation; a lost renewal or an elapsed deadline cancels the
 in-flight execution so it cannot overwrite a newer owner. The Xin worker
 identity is `prx:{pid}:{host_hash}`.
 
-A step is claimable when it is `pending` or `stale`, or when it is `claimed` or
-`running` with an expired lease. The same claim also requires that every lower
-sequence in the goal is `completed`.
+A step is claimable when it is `pending` or `stale` and past its retry
+backoff, or when it is `claimed` or `running` with an expired lease. The same
+claim also requires that its goal is enabled and pending or running and that
+every step it depends on is `completed` or `skipped`.
 
 Legacy Xin tasks use the same owner/epoch/expiry fencing on `xin_tasks`.
 
 ## Ordering
 
-`next_runnable_step` returns the lowest-sequence `pending` or `stale` step
-whose earlier sequences are all `completed`. A prior pending, claimed,
-running, stale, or failed step blocks later steps. The claim write uses the
-same prerequisite, so a stale read cannot take a later step after an earlier
-step changes.
+A step is ready when it is `pending` or `stale`, its retry backoff has
+passed, its goal is enabled and pending or running, and every step it depends
+on is `completed` or `skipped`. Every ready step of every goal starts in the
+same pass; goal priority, goal age and step position only order the claims
+inside a pass. A step that waits on a step still running or retrying stays
+`pending`; steps on other branches run meanwhile. The claim write repeats the
+whole readiness check, so a retry, skip or pause that lands between the read
+and the claim makes the claim fail. A step's completion commits in one
+transaction and wakes the dispatcher, so its dependents are claimed within
+milliseconds; after a crash the first pass finds them ready from the store.
 
-Adopted steps copy the source task's owner, topic, parent, source-message,
-kind, and priority into the shared runtime envelope.
+A failed attempt puts the step back to `pending` with a backoff (10 seconds,
+doubling, at most 15 minutes; `[xin] step_retry_backoff_secs` and
+`step_retry_backoff_max_secs`) and no attempt limit, unless the step sets
+`max_attempts`. Each step runs with the goal's owner, topic, parent,
+source-message, kind and priority in its runtime envelope, and on its own
+requested provider and model, else the goal's defaults, else the configured
+default model.
+
+A goal records its result once, when it is `completed` or `failed`: step runs
+write no result row of their own (`deliver = none`). The dispatcher finds the
+finished goals whose result is not recorded yet and writes one
+`schedule.result.recorded` row with `kind = "xin_goal"`, the goal's status,
+the redacted `final_output` excerpt and its step counters, under the owner
+rule of a task result. With the goal's `deliver = message` it also sends one
+`[Scheduled result]` mailbox message into the creating session, for a failed
+goal as well as for a completed one. The goal is marked recorded after the row
+is written; the message id is derived from the goal and its completion time,
+so a repeat after a crash sends it once.
 
 ## Transactions
 
@@ -300,7 +334,7 @@ Field defaults live in the [configuration reference](configuration.md):
 ```toml
 [heartbeat]
 interval_minutes = 30
-active_hours = [8, 23]
+active_hours = []
 prompt = "Check HEARTBEAT.md and follow instructions."
 
 [xin]

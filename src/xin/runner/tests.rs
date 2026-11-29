@@ -1,5 +1,13 @@
+use super::execute::{run_internal, run_shell, run_shell_with_adapter};
+use super::maintenance::{register_builtin_tasks, task_enabled_for_runtime};
+use super::step_run::{StepExecutionOutcome, execute_step_with_heartbeat, persist_step_execution_outcome, step_as_task};
 use super::*;
+use crate::runtime::shell_process::ShellProcessAdapter;
 use crate::runtime::{NativeRuntime, RuntimeAdapter};
+use crate::security::policy::ApprovalGrant;
+use crate::xin::run_envelope::xin_task_runtime_envelope;
+use crate::xin::types::ExecutionMode;
+use chrono::Utc;
 use crate::xin::types::{NewXinTask, TaskKind, TaskPriority};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,7 +59,7 @@ fn register_builtin_tasks_creates_system_tasks() {
     let tmp = TempDir::new().unwrap();
     let config = test_config(&tmp);
 
-    register_builtin_tasks(&config).unwrap();
+    register_builtin_tasks(&config);
 
     let tasks = store::list_tasks(&config).unwrap();
     assert_eq!(tasks.len(), 3);
@@ -67,48 +75,11 @@ fn register_builtin_tasks_is_idempotent() {
     let tmp = TempDir::new().unwrap();
     let config = test_config(&tmp);
 
-    register_builtin_tasks(&config).unwrap();
-    register_builtin_tasks(&config).unwrap();
+    register_builtin_tasks(&config);
+    register_builtin_tasks(&config);
 
     let tasks = store::list_tasks(&config).unwrap();
     assert_eq!(tasks.len(), 3); // No duplicates
-}
-
-#[test]
-fn register_builtin_tasks_disables_retired_duplicate_schedules() {
-    let tmp = TempDir::new().unwrap();
-    let config = test_config(&tmp);
-    for name in crate::xin::builtin::retired_builtin_task_names() {
-        store::add_task(
-            &config,
-            &NewXinTask {
-                owner_id: None,
-                topic_id: None,
-                parent_task_id: None,
-                source_message_event_id: None,
-                name: (*name).to_string(),
-                description: None,
-                kind: TaskKind::System,
-                priority: TaskPriority::Low,
-                execution_mode: ExecutionMode::Internal,
-                payload: (*name).to_string(),
-                recurring: true,
-                interval_secs: 60,
-                approval_grant_json: None,
-            },
-        )
-        .unwrap();
-    }
-
-    register_builtin_tasks(&config).unwrap();
-
-    let tasks = store::list_tasks(&config).unwrap();
-    for task in tasks
-        .iter()
-        .filter(|task| crate::xin::builtin::retired_builtin_task_names().contains(&task.name.as_str()))
-    {
-        assert!(!task.enabled, "retired duplicate schedule must be disabled");
-    }
 }
 
 #[test]
@@ -221,7 +192,7 @@ fn unified_due_query_returns_all_due_tasks_in_priority_order() {
     )
     .unwrap();
 
-    let due = due_tasks_for_runtime(&config, Utc::now() + chrono::Duration::seconds(1)).unwrap();
+    let due = store::due_tasks(&config, Utc::now() + chrono::Duration::seconds(1)).unwrap();
     assert_eq!(due.len(), 4);
     assert_ne!(due.first().map(|task| task.id.as_str()), Some(heartbeat.id.as_str()));
     assert_eq!(due.first().map(|task| task.priority), Some(TaskPriority::Critical));
@@ -578,59 +549,6 @@ fn step_bridge_preserves_goal_runtime_lineage() {
     assert_eq!(envelope.source_message_event_id.as_deref(), Some("source-runtime"));
     assert_eq!(envelope.channel.as_deref(), Some("xin"));
     assert_eq!(envelope.message_scope().lease_epoch, Some(7));
-}
-
-#[tokio::test]
-async fn drive_goals_completes_a_two_step_internal_goal() {
-    use crate::xin::types::{GoalStatus, NewXinGoal, NewXinStep};
-
-    let tmp = TempDir::new().unwrap();
-    let config = test_config(&tmp);
-    let security = Arc::new(SecurityPolicy::from_config(&config.autonomy, &config.workspace_dir));
-    let registry = Arc::new(BuiltinRegistry::new());
-
-    let step = |seq: u32| NewXinStep {
-        key: None,
-        depends_on: None,
-        name: format!("hc-{seq}"),
-        description: None,
-        execution_mode: ExecutionMode::Internal,
-        payload: "xin:health_check".into(),
-        max_attempts: None,
-        retry_backoff_secs: None,
-        provider: None,
-        model: None,
-        approval_grant_json: None,
-        lease_ttl_secs: 0,
-    };
-    let goal = store::add_goal(
-        &config,
-        &NewXinGoal {
-            owner_id: None,
-            topic_id: None,
-            parent_task_id: None,
-            source_message_event_id: None,
-            origin_link: crate::xin::types::XinWorkLink::default(),
-            name: "two_step_goal".into(),
-            description: None,
-            kind: TaskKind::User,
-            priority: TaskPriority::Normal,
-            deliver: crate::cron::ScheduledDeliver::default(),
-            default_provider: None,
-            default_model: None,
-            initial_steps: vec![step(1), step(2)],
-        },
-    )
-    .unwrap();
-
-    // Each drive advances by one step: the second step depends on the first.
-    drive_goals(&config, &security, &registry).await.unwrap();
-    assert_eq!(store::get_goal(&config, &goal.id).unwrap().steps_completed, 1);
-
-    drive_goals(&config, &security, &registry).await.unwrap();
-    let done = store::get_goal(&config, &goal.id).unwrap();
-    assert_eq!(done.status, GoalStatus::Completed);
-    assert_eq!(done.steps_completed, 2);
 }
 
 #[tokio::test]

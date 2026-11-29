@@ -28,6 +28,9 @@ mod steps;
 
 pub(crate) use connection::xin_db_path;
 pub(crate) use goals::record_retired_goal;
+pub(crate) use goals::{goals_with_pending_result, mark_goal_result_recorded};
+pub(crate) use graph::blocked_step_ids;
+pub(crate) use step_runs::step_session_key;
 #[cfg(test)]
 pub use goals::{add_goal, add_goal_with_origin};
 pub use goals::{
@@ -40,12 +43,11 @@ pub(crate) use steps::{
     renew_step_lease_generation, save_step_checkpoint_with_lease,
 };
 pub use steps::{
-    add_step, add_step_with_creator_stamp, expired_step_leases, get_step, list_steps, mark_steps_stale, ready_steps,
-    retry_step,
+    add_step, add_step_with_creator_stamp, get_step, list_steps, mark_steps_stale, ready_steps, retry_step,
 };
 #[cfg(test)]
 pub use steps::{
-    claim_step, complete_step, fail_step, mark_step_running, renew_step_lease, renew_step_lease_with_expiry,
+    claim_step, expired_step_leases, complete_step, fail_step, mark_step_running, renew_step_lease, renew_step_lease_with_expiry,
 };
 pub(crate) use steps::{clear_goal_backoff, remove_step, skip_step};
 

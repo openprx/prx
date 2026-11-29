@@ -1008,6 +1008,7 @@ pub fn mark_steps_stale(config: &Config, now: DateTime<Utc>) -> Result<Vec<Strin
 }
 
 /// List steps whose lease has expired while claimed/running.
+#[cfg(test)]
 pub fn expired_step_leases(config: &Config, now: DateTime<Utc>) -> Result<Vec<XinStep>> {
     with_connection(config, |conn| {
         let sql = format!(

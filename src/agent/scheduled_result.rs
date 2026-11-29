@@ -129,3 +129,84 @@ fn excerpt(reply: &str) -> String {
         .take(EXCERPT_CHARS)
         .collect()
 }
+
+/// What the result row of a finished Xin goal needs: the goal's own result
+/// metadata (`task_id` is the goal id), its outcome and its step counters.
+pub(crate) struct GoalResultMeta {
+    pub(crate) result: super::scheduled_source::ScheduledResultMeta,
+    /// `true` when the goal completed, `false` when it failed.
+    pub(crate) completed: bool,
+    /// The goal's `final_output`, already cut to the stored output bound.
+    pub(crate) final_output: String,
+    pub(crate) steps_completed: u32,
+    pub(crate) steps_failed: u32,
+    pub(crate) steps_total: u32,
+}
+
+/// Writes the one result row of a finished Xin goal, and with `deliver =
+/// message` sends one mailbox message into the session that created the goal.
+///
+/// The owner rule is that of [`record`]: an owned goal writes in its own
+/// scope, owner-less operator work goes to the terminal owner, and anything
+/// else writes no row. Returns whether the message was delivered. A failure to
+/// write the row is logged by its error class and is not retried, as for a
+/// scheduled run.
+pub(crate) async fn record_goal(
+    memory: &Arc<dyn Memory>,
+    config: &Config,
+    envelope: &RuntimeEnvelope,
+    meta: &GoalResultMeta,
+) -> bool {
+    let result = &meta.result;
+    if result.deliver == ScheduledDeliver::None {
+        return false;
+    }
+    let delivered = if result.deliver == ScheduledDeliver::Message {
+        let status = if meta.completed { "completed" } else { "failed" };
+        let reply = format!(
+            "goal {status} ({}/{} steps, {} failed)\n\n{}",
+            meta.steps_completed, meta.steps_total, meta.steps_failed, meta.final_output
+        );
+        deliver_message(memory, config, envelope, result, &reply).await.is_sent()
+    } else {
+        false
+    };
+    let mut scope = if result.has_owner {
+        envelope.message_scope()
+    } else if result.local_operator {
+        terminal_result_envelope(envelope).message_scope()
+    } else {
+        return delivered;
+    };
+    scope.correlation_id.clone_from(&result.source_event_id);
+    let payload = serde_json::json!({
+        "schema_version": SCHEMA_VERSION,
+        "kind": "xin_goal",
+        "id": result.task_id,
+        "name": result.name,
+        "status": if meta.completed { "ok" } else { "error" },
+        "finished_at": result.finished_at,
+        "excerpt": excerpt(&meta.final_output),
+        "transcript_session": serde_json::Value::Null,
+        "deliver": result.deliver.as_str(),
+        "delivered": delivered,
+        "steps_completed": meta.steps_completed,
+        "steps_failed": meta.steps_failed,
+        "steps_total": meta.steps_total,
+        "workflow_id": result.task_id,
+    });
+    let fabric = MemoryFabric::new(Arc::clone(memory), envelope.workspace_id.clone())
+        .with_event_recording(config.memory.event_recording_config());
+    if let Err(error) = fabric
+        .record_tool_round_event(
+            scope,
+            SCHEDULE_RESULT_EVENT_TYPE,
+            "scheduled goal result",
+            Some(payload.to_string()),
+        )
+        .await
+    {
+        tracing::warn!(error = %error_class(&error), "Failed to record scheduled goal result");
+    }
+    delivered
+}

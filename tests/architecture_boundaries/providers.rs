@@ -519,7 +519,12 @@ pub(super) fn agent_loop_entries_resolve_the_model_once() {
         resolved_at < bootstrap_at,
         "the selection is resolved before the runtime bootstrap"
     );
-    for relative in ["src/cron/scheduler.rs", "src/xin/runner.rs", "src/main.rs"] {
+    for relative in [
+        "src/cron/scheduler.rs",
+        "src/xin/runner.rs",
+        "src/xin/runner/execute.rs",
+        "src/main.rs",
+    ] {
         let production = production_part(&read_source(&repository_root().join(relative)));
         for needle in RESOLVER_NEEDLES
             .iter()

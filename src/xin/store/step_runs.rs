@@ -40,7 +40,7 @@ pub(super) fn step_run_id(step_id: &str, epoch: u64) -> String {
 
 /// Session key of a goal step (`xin:goal:{goal_id}:{step_id}`), shared by
 /// every attempt of the step.
-pub(super) fn step_session_key(goal_id: &str, step_id: &str) -> String {
+pub(crate) fn step_session_key(goal_id: &str, step_id: &str) -> String {
     format!("xin:goal:{goal_id}:{step_id}")
 }
 
