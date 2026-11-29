@@ -181,31 +181,6 @@ async fn two_slots_run_together_and_both_are_freed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_33rd_message_is_queue_full() {
-    let (_dir, _channel, _memory, mut host) = boot(
-        |_| RamfluxConfig::default(),
-        Arc::new(WordsProvider),
-        Vec::new(),
-        crate::config::ToolTieringConfig::default(),
-        crate::security::AutonomyLevel::Full,
-        "full",
-    )
-    .await;
-    for n in 1_u64..=32 {
-        let id = 10 + i64::try_from(n).unwrap_or(0);
-        host.send(&inbound_message(id, "conv-1", &format!("m{n}"), "queued", n))
-            .await;
-        let response = recv_id(&mut host, id, false).await;
-        assert_eq!(response["result"]["ok"], true, "message {n} was refused: {response}");
-    }
-    host.send(&inbound_message(43, "conv-1", "m33", "overflow", 33)).await;
-    let refused = recv_id(&mut host, 43, false).await;
-    assert_eq!(refused["error"]["code"], -32005, "{refused}");
-    let message = refused["error"]["message"].as_str().unwrap_or("");
-    assert!(message.contains("queue_full depth="), "{refused}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn surface_actions_queue_preserve_values_and_erase_by_the_host_message_id() {
     let (provider, hits, texts, release, mut entered) = HoldProvider::new();
     let (_dir, channel, memory, mut host) = boot(

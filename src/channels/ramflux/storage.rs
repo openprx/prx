@@ -178,6 +178,80 @@ impl ChannelStore {
         Ok(path)
     }
 
+    /// Seal and store one waiting turn under the erase index of its host
+    /// message. Scope and record of the seal are the stored hashes, so a
+    /// resume opens a row knowing only the account.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] without the transactional store, or when
+    /// sealing or the write fails.
+    pub fn put_waiting(
+        &self,
+        crypto: &AccountCrypto,
+        account_id: &str,
+        conversation_id: &str,
+        source_message_id: &str,
+        message_id: &str,
+        payload: &[u8],
+    ) -> Result<(), StorageError> {
+        let backend = self.backend().map_err(|error| StorageError::Io(error.to_string()))?;
+        let origin = crate::memory::erasure::ErasureOrigin::new(account_id, conversation_id, source_message_id);
+        let key = waiting_key(message_id);
+        let blob = crypto.seal(account_id, &origin.conversation, &key, payload)?;
+        backend
+            .put_blob(&origin, WAITING_KIND, &key, &blob)
+            .map_err(|error| StorageError::Io(error.to_string()))
+    }
+
+    /// Open one waiting turn. `None` when its row is gone (bound or erased).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] when the read fails or the row does not open.
+    pub fn load_waiting(
+        &self,
+        crypto: &AccountCrypto,
+        account_id: &str,
+        conversation_id: &str,
+        message_id: &str,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let backend = self.backend().map_err(|error| StorageError::Io(error.to_string()))?;
+        let account = name(account_id);
+        let conversation = name(conversation_id);
+        let key = waiting_key(message_id);
+        let Some(blob) = backend
+            .get_blob(&account, &conversation, WAITING_KIND, &key)
+            .map_err(|error| StorageError::Io(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(crypto.open(account_id, &conversation, &key, &blob)?))
+    }
+
+    /// Remove one waiting turn. A missing row is success.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] without the transactional store or when the
+    /// delete fails.
+    pub fn remove_waiting(
+        &self,
+        account_id: &str,
+        conversation_id: &str,
+        message_id: &str,
+    ) -> Result<(), StorageError> {
+        let backend = self.backend().map_err(|error| StorageError::Io(error.to_string()))?;
+        backend
+            .remove_blob(
+                &name(account_id),
+                &name(conversation_id),
+                WAITING_KIND,
+                &waiting_key(message_id),
+            )
+            .map_err(|error| StorageError::Io(error.to_string()))
+    }
+
     pub fn put_index(
         &self,
         crypto: &AccountCrypto,
@@ -283,6 +357,13 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
 
 fn name(value: &str) -> String {
     crypto::id_hash(value)
+}
+
+/// Blob kind of a sealed waiting turn.
+const WAITING_KIND: &str = "inbound";
+
+fn waiting_key(message_id: &str) -> String {
+    name(&format!("inbound:{message_id}"))
 }
 
 fn delete_legacy_plaintext(root: &Path) {

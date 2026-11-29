@@ -20,6 +20,7 @@ mod storage;
 mod surface_schema;
 pub(crate) mod turn_ids;
 mod turn_queue;
+mod waiting;
 
 #[cfg(test)]
 mod tests;
@@ -320,18 +321,25 @@ impl Inner {
         true
     }
 
+    /// Release `message_id`'s slot and start the next waiting message. A
+    /// waiting message that cannot be opened gives up its slot to the next.
     fn pump_next(&self, conversation_id: &str, message_id: &str) {
-        let Some(next) = self.queue.finish_owned(conversation_id, message_id) else {
-            return;
-        };
-        self.note_slot_message(&next.conversation_id, &next.message_id);
-        if let Some(inner) = self.self_weak.upgrade() {
-            let emitting = inner.emit_message(next);
-            tokio::spawn(async move {
-                if let Err(error) = emitting.await {
-                    tracing::debug!(%error, "ramflux queued message was not delivered");
+        let mut finished = message_id.to_owned();
+        while let Some(next) = self.queue.finish_owned(conversation_id, &finished) {
+            let id = next.message_id.clone();
+            self.note_slot_message(conversation_id, &id);
+            if let Some(message) = self.open_waiting(conversation_id, next) {
+                if let Some(inner) = self.self_weak.upgrade() {
+                    let emitting = inner.emit_message(message);
+                    tokio::spawn(async move {
+                        if let Err(error) = emitting.await {
+                            tracing::debug!(%error, "ramflux queued message was not delivered");
+                        }
+                    });
                 }
-            });
+                return;
+            }
+            finished = id;
         }
     }
 
@@ -351,12 +359,20 @@ impl Inner {
                 .remove(&(account.to_owned(), conversation.to_owned(), message.to_owned()));
             let ready = self.queue.resume_delete(conversation, message);
             for next in &ready {
-                self.note_slot_message(&next.conversation_id, &next.message_id);
+                self.note_slot_message(conversation, &next.message_id);
             }
             ready
         };
+        let mut messages = Vec::with_capacity(ready.len());
+        for next in ready {
+            let id = next.message_id.clone();
+            match self.open_waiting(conversation, next) {
+                Some(message) => messages.push(message),
+                None => self.pump_next(conversation, &id),
+            }
+        }
         if let Some(inner) = self.self_weak.upgrade() {
-            let emitting: Vec<_> = ready.into_iter().map(|next| inner.emit_message(next)).collect();
+            let emitting: Vec<_> = messages.into_iter().map(|next| inner.emit_message(next)).collect();
             tokio::spawn(async move {
                 for emitting in emitting {
                     if emitting.await.is_err() {
@@ -811,6 +827,9 @@ impl RamfluxChannel {
             {
                 self.inner.approvals.bind_sender(turn_id, tracked.sender.clone());
             }
+            drop(admission);
+            // A bound turn is never resumed: its stored waiting row goes now.
+            self.inner.forget_waiting(conversation_id, message_id);
             return true;
         }
         false
@@ -956,15 +975,11 @@ impl Channel for RamfluxChannel {
                         // whose only consumer is this same loop.
                         let admitted = match inbound::prepare_reserved_message(&self.inner, &params, action.reservation)
                         {
-                            Ok(Some(turn_queue::Admission::Interrupt(message))) => {
+                            Ok(Some(turn_queue::Admission::Interrupt(message, _))) => {
                                 self.inner.cancel_tokens(&message.conversation_id);
                                 message
                             }
                             Ok(Some(turn_queue::Admission::Start(message))) => message,
-                            Ok(Some(turn_queue::Admission::Rejected { depth })) => {
-                                tracing::warn!(depth, "ramflux action queue is full");
-                                continue;
-                            }
                             Ok(Some(turn_queue::Admission::Queued) | None) => continue,
                             Err(error) => {
                                 tracing::warn!(%error, "ramflux action was not admitted");

@@ -1,24 +1,34 @@
 //! Per-conversation admission with identity-owned slots.
+//!
+//! Waiting input has no depth limit. Its content lives sealed in the channel
+//! store (see `super::waiting`); the queue keeps only ids and reservations.
 
 use super::super::rich::RichMessage;
+use super::turn_ids::Reservation;
 use crate::config::RamfluxOnNewMessage;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
-
-const MAX_QUEUED: usize = 32;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Admission {
     Start(RichMessage),
-    Interrupt(RichMessage),
+    /// The message takes the slot; the ids are the waiting messages it displaced.
+    Interrupt(RichMessage, Vec<String>),
     Queued,
-    Rejected { depth: usize },
+}
+
+/// A message that waits for its conversation's slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    pub message_id: String,
+    pub reservation: Option<Arc<Reservation>>,
 }
 
 #[derive(Default)]
 struct State {
     running: HashMap<String, HashSet<String>>,
-    queued: HashMap<String, VecDeque<RichMessage>>,
+    queued: HashMap<String, VecDeque<Waiting>>,
     deleting: HashMap<String, HashSet<String>>,
 }
 
@@ -45,7 +55,7 @@ impl TurnQueue {
                     .get(conversation_id)
                     .into_iter()
                     .flatten()
-                    .map(|message| message.message_id.clone()),
+                    .map(|waiting| waiting.message_id.clone()),
             )
             .collect()
     }
@@ -58,8 +68,18 @@ impl TurnQueue {
         }
     }
 
-    #[must_use]
-    pub fn admit(&self, message: RichMessage) -> Admission {
+    /// Admit `message`. A message that has to wait is handed to `persist`
+    /// under the queue lock before its id is queued, so no pump can pop an
+    /// id whose content is not stored yet. A `persist` error queues nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `persist`.
+    pub fn admit<E>(
+        &self,
+        message: RichMessage,
+        persist: impl FnOnce(&RichMessage) -> Result<(), E>,
+    ) -> Result<Admission, E> {
         let id = message.conversation_id.clone();
         let mut state = self.state.lock();
         if state
@@ -71,12 +91,12 @@ impl TurnQueue {
                 .get(&id)
                 .is_some_and(|queued| queued.iter().any(|existing| existing.message_id == message.message_id))
         {
-            return Admission::Queued;
+            return Ok(Admission::Queued);
         }
         let active = state.running.get(&id).map_or(0, HashSet::len);
         if active < self.max_in_flight && !state.deleting.contains_key(&id) {
             state.running.entry(id).or_default().insert(message.message_id.clone());
-            return Admission::Start(message);
+            return Ok(Admission::Start(message));
         }
         let policy = if state.deleting.contains_key(&id) {
             RamfluxOnNewMessage::Queue
@@ -85,20 +105,23 @@ impl TurnQueue {
         };
         match policy {
             RamfluxOnNewMessage::Interrupt => {
-                state.queued.remove(&id);
+                let displaced = state
+                    .queued
+                    .remove(&id)
+                    .into_iter()
+                    .flatten()
+                    .map(|waiting| waiting.message_id)
+                    .collect();
                 state.running.insert(id, HashSet::from([message.message_id.clone()]));
-                Admission::Interrupt(message)
+                Ok(Admission::Interrupt(message, displaced))
             }
             RamfluxOnNewMessage::Queue => {
-                let bucket = state.queued.entry(id).or_default();
-                if active.saturating_add(bucket.len()) >= MAX_QUEUED {
-                    Admission::Rejected {
-                        depth: active.saturating_add(bucket.len()),
-                    }
-                } else {
-                    bucket.push_back(message);
-                    Admission::Queued
-                }
+                persist(&message)?;
+                state.queued.entry(id).or_default().push_back(Waiting {
+                    message_id: message.message_id,
+                    reservation: message.reservation,
+                });
+                Ok(Admission::Queued)
             }
         }
     }
@@ -114,7 +137,7 @@ impl TurnQueue {
 
     /// Only the owner may release a slot, at most once.
     #[must_use]
-    pub fn finish_owned(&self, conversation_id: &str, message_id: &str) -> Option<RichMessage> {
+    pub fn finish_owned(&self, conversation_id: &str, message_id: &str) -> Option<Waiting> {
         let mut state = self.state.lock();
         let active = state.running.get_mut(conversation_id)?;
         if !active.remove(message_id) {
@@ -145,7 +168,7 @@ impl TurnQueue {
             .insert(message_id.to_owned());
     }
 
-    pub fn resume_delete(&self, conversation_id: &str, message_id: &str) -> Vec<RichMessage> {
+    pub fn resume_delete(&self, conversation_id: &str, message_id: &str) -> Vec<Waiting> {
         let mut state = self.state.lock();
         if let Some(ids) = state.deleting.get_mut(conversation_id) {
             ids.remove(message_id);
@@ -173,7 +196,7 @@ impl TurnQueue {
     /// Remove pending input without disturbing the live slot.
     pub fn remove_queued(&self, conversation_id: &str, message_id: &str) {
         if let Some(queued) = self.state.lock().queued.get_mut(conversation_id) {
-            queued.retain(|message| message.message_id != message_id);
+            queued.retain(|waiting| waiting.message_id != message_id);
         }
     }
 
@@ -191,6 +214,8 @@ impl TurnQueue {
         state.running.remove(conversation_id);
     }
 
+    /// Drop every in-memory slot and id. Stored waiting rows are kept and
+    /// resume after the next hello.
     pub fn drain_all(&self) {
         let mut state = self.state.lock();
         state.running.clear();

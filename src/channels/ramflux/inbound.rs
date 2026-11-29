@@ -39,8 +39,6 @@ pub enum InboundError {
     Unsupported,
     #[error("not authorized")]
     NotAuthorized,
-    #[error("queue_full depth={0}")]
-    QueueFull(usize),
 }
 
 /// Handle one frame from the agent-host.
@@ -260,6 +258,36 @@ pub(super) fn prepare_reserved_message(
     params: &Value,
     reserved: Option<std::sync::Arc<super::turn_ids::Reservation>>,
 ) -> Result<Option<super::turn_queue::Admission>, InboundError> {
+    admit_message(inner, params, reserved, true)
+}
+
+/// Build the channel message of admitted params.
+pub(super) fn rich_message(
+    message: InboundMessageParams,
+    reservation: std::sync::Arc<super::turn_ids::Reservation>,
+) -> RichMessage {
+    RichMessage {
+        reservation: Some(reservation),
+        conversation_id: message.conversation_id,
+        message_id: message.message_id,
+        sender: message.sender,
+        chat: message.chat,
+        text: message.text,
+        attachments: message.attachments,
+        reply_target: message.reply_target,
+        timestamp_ms: message.timestamp_ms,
+    }
+}
+
+/// Admit one message. A message that waits behind a running turn is never
+/// refused for depth: with `store` its params are stored sealed before its id
+/// is queued. A resumed row is admitted with `store` false.
+pub(super) fn admit_message(
+    inner: &Inner,
+    params: &Value,
+    reserved: Option<std::sync::Arc<super::turn_ids::Reservation>>,
+    store: bool,
+) -> Result<Option<super::turn_queue::Admission>, InboundError> {
     let _admission_guard = inner.admission.lock();
     let message: InboundMessageParams = parse(params)?;
     ensure_running(inner, &message.conversation_id)?;
@@ -282,7 +310,8 @@ pub(super) fn prepare_reserved_message(
         "ramflux inbound message"
     );
     let account_id = inner.account_id.lock().clone();
-    if let Some(account_id) = account_id {
+    let source = inner.source_message_id(&message.conversation_id, &message.message_id);
+    if let Some(account_id) = account_id.clone() {
         if super::accounts::is_removed(&inner.store, &account_id, &message.conversation_id) {
             tracing::info!(
                 conversation_id = %message.conversation_id,
@@ -291,20 +320,19 @@ pub(super) fn prepare_reserved_message(
             return Err(InboundError::NotAuthorized);
         }
         let backend = inner.store.backend().map_err(|_| InboundError::Unsupported)?;
-        let source = inner.source_message_id(&message.conversation_id, &message.message_id);
         let origin = crate::memory::erasure::ErasureOrigin::new(&account_id, &message.conversation_id, &source);
         if inner
             .deleting
             .lock()
-            .contains(&(account_id, message.conversation_id.clone(), source))
+            .contains(&(account_id, message.conversation_id.clone(), source.clone()))
             || backend
                 .is_deleted(&origin)
                 .map_err(|error| InboundError::Failed(error.to_string()))?
         {
             return Ok(None);
         }
-        // The indexed inbound event is the durable content copy. Queued input
-        // remains in the identity-owned queue until that transaction commits.
+        // The indexed inbound event is the durable content copy of a started
+        // turn. Waiting input is a sealed row indexed under the same origin.
     }
     // The durable erase fence owns deleted-message replay responses, even
     // when this process still remembers the original admission.
@@ -330,18 +358,8 @@ pub(super) fn prepare_reserved_message(
     };
     let conversation = message.conversation_id.clone();
     let message_id = message.message_id.clone();
-    let host_id = message.turn_id;
-    let rich = RichMessage {
-        reservation: Some(reservation),
-        conversation_id: message.conversation_id,
-        message_id: message.message_id,
-        sender: message.sender,
-        chat: message.chat,
-        text: message.text,
-        attachments: message.attachments,
-        reply_target: message.reply_target,
-        timestamp_ms: message.timestamp_ms,
-    };
+    let host_id = message.turn_id.clone();
+    let rich = rich_message(message, reservation);
     if let Some(target) = rich.reply_target.clone() {
         inner.remember_reply_target(&rich.conversation_id, &target);
     }
@@ -354,16 +372,33 @@ pub(super) fn prepare_reserved_message(
             sender: rich.sender.clone(),
         },
     );
-    let admission = inner.queue.admit(rich);
-    if !matches!(admission, super::turn_queue::Admission::Rejected { .. }) {
-        inner
-            .rpc
-            .turn_ids
-            .remember(&conversation, &message_id, host_id.as_deref());
+    let admission = inner.queue.admit(rich, |waiting| {
+        if store {
+            super::waiting::store(inner, account_id.as_deref(), waiting, &source, params)
+        } else {
+            Ok(())
+        }
+    });
+    let admission = match admission {
+        Ok(admission) => admission,
+        Err(error) => {
+            inner.take_tracked(&conversation, &message_id);
+            return Err(error);
+        }
+    };
+    if let super::turn_queue::Admission::Interrupt(_, displaced) = &admission {
+        for id in displaced {
+            inner.forget_waiting(&conversation, id);
+        }
     }
+    inner
+        .rpc
+        .turn_ids
+        .remember(&conversation, &message_id, host_id.as_deref());
     let pending = inner.queue.pending_messages(&conversation);
     inner.rpc.turn_ids.release_displaced(&conversation, &pending);
-    if let super::turn_queue::Admission::Start(message) | super::turn_queue::Admission::Interrupt(message) = &admission
+    if let super::turn_queue::Admission::Start(message) | super::turn_queue::Admission::Interrupt(message, _) =
+        &admission
     {
         inner.note_slot_message(&message.conversation_id, &message.message_id);
     }
@@ -375,7 +410,7 @@ pub(super) async fn on_message(inner: &std::sync::Arc<Inner>, params: &Value) ->
         return Ok(json!({"ok":true,"deleted":true}));
     };
     match admission {
-        super::turn_queue::Admission::Interrupt(message) => {
+        super::turn_queue::Admission::Interrupt(message, _) => {
             inner.cancel_tokens(&message.conversation_id);
             inner.emit_message(message).await?;
         }
@@ -383,9 +418,6 @@ pub(super) async fn on_message(inner: &std::sync::Arc<Inner>, params: &Value) ->
             inner.emit_message(message).await?;
         }
         super::turn_queue::Admission::Queued => {}
-        super::turn_queue::Admission::Rejected { depth } => {
-            return Err(InboundError::QueueFull(depth));
-        }
     }
     Ok(json!({"ok": true}))
 }
@@ -677,7 +709,6 @@ fn error_body(error: &InboundError) -> RpcErrorBody {
         InboundError::HelloRequired => (-32002, error.to_string()),
         InboundError::Paused => (-32001, error.to_string()),
         InboundError::Version(_) | InboundError::NotAuthorized => (-32003, error.to_string()),
-        InboundError::QueueFull(_) => (-32005, error.to_string()),
         InboundError::Unsupported => (-32601, error.to_string()),
         InboundError::UnknownMethod(_) => (-32601, error.to_string()),
         InboundError::TurnId(message) => (-32602, message.clone()),
