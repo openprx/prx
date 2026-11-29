@@ -262,6 +262,12 @@ pub(super) fn terminal_stale_slot(
 ) -> MailboxResult<()> {
     if !stream.progress.seq_skipped.iter().any(|hole| hole.seq == saved.seq) {
         if stream.progress.seq_skipped.len() >= crate::messaging::mailbox::MAX_HOLES {
+            // Holes at or below the consume cursor are redundant (`accept` refuses
+            // those seqs first); only open holes above it count.
+            let consumed = stream.progress.consume_cursor;
+            stream.progress.seq_skipped.retain(|hole| hole.seq > consumed);
+        }
+        if stream.progress.seq_skipped.len() >= crate::messaging::mailbox::MAX_HOLES {
             return Err(MailboxError::Quota("seq"));
         }
         stream.progress.seq_skipped.push(super::model::Hole {

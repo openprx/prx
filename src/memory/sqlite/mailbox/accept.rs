@@ -203,17 +203,10 @@ fn reserve_gaps(conn: &Connection, stream: &stream::Stream, message: &PrxMessage
         .checked_sub(stream.progress.consume_cursor)
         .ok_or(MailboxError::CorruptState)?;
     let occupied = u64::try_from(present.len()).map_err(|_| MailboxError::CorruptState)?;
+    // Only holes above the consume cursor count: a hole at or below it is
+    // redundant (`accept` refuses those seqs first).
     let future_holes = span.saturating_sub(occupied);
-    let retained = u64::try_from(
-        stream
-            .progress
-            .seq_skipped
-            .iter()
-            .filter(|h| h.seq <= stream.progress.consume_cursor)
-            .count(),
-    )
-    .map_err(|_| MailboxError::CorruptState)?;
-    if future_holes.saturating_add(retained) > u64::try_from(MAX_HOLES).map_err(|_| MailboxError::CorruptState)? {
+    if future_holes > u64::try_from(MAX_HOLES).map_err(|_| MailboxError::CorruptState)? {
         return Err(MailboxError::Quota("seq"));
     }
     Ok(())

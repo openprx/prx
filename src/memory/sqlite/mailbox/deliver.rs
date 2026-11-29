@@ -140,6 +140,9 @@ impl SqliteMailbox {
                         break;
                     }
                     let count = seq.checked_sub(next).ok_or(MailboxError::CorruptState)?;
+                    // Only open holes above the consume cursor count toward the bound.
+                    let consumed = stream.progress.consume_cursor;
+                    stream.progress.seq_skipped.retain(|hole| hole.seq > consumed);
                     if count
                         > u64::try_from(MAX_HOLES.saturating_sub(stream.progress.seq_skipped.len()))
                             .map_err(|_| MailboxError::CorruptState)?
