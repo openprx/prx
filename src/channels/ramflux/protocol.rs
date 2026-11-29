@@ -476,7 +476,8 @@ pub struct ApprovalRequestParams<'a> {
     pub arguments_redacted: &'a Value,
     pub args_hash: &'a str,
     pub risk: &'a str,
-    pub expires_at_ms: u64,
+    /// `null` when the decision is awaited without expiry.
+    pub expires_at_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rationale: Option<&'a str>,
 }

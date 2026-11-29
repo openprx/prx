@@ -20,7 +20,7 @@ pub enum SchemaError {
     Url,
 }
 
-/// Validate one surface reply against the channel limits.
+/// Validate one surface reply against the schema and the operator limits that are set.
 ///
 /// # Errors
 ///
@@ -37,9 +37,7 @@ pub fn validate(reply: &SurfaceReply, limits: &RamfluxSurfaceLimits, allowed: &[
     if reply.fallback_text.as_deref().unwrap_or("").trim().is_empty() {
         return Err(SchemaError::MissingFallback);
     }
-    if u32::try_from(blocks.len()).unwrap_or(u32::MAX) > limits.max_blocks
-        || u32::try_from(actions.len()).unwrap_or(u32::MAX) > limits.max_actions
-    {
+    if exceeds(blocks.len(), limits.max_blocks) || exceeds(actions.len(), limits.max_actions) {
         return Err(SchemaError::TooLarge);
     }
     let mut bytes = reply.fallback_text.as_deref().unwrap_or("").len();
@@ -59,13 +57,18 @@ pub fn validate(reply: &SurfaceReply, limits: &RamfluxSurfaceLimits, allowed: &[
         reject_markup(&action.label)?;
         reject_urls(&action.label)?;
     }
-    if u32::try_from(bytes).unwrap_or(u32::MAX) > limits.max_bytes {
+    if exceeds(bytes, limits.max_bytes) {
         return Err(SchemaError::TooLarge);
     }
     if let Some(text) = reply.fallback_text.as_deref() {
         reject_markup(text)?;
     }
     Ok(())
+}
+
+/// Whether `count` is over an operator limit. An unset limit is never exceeded.
+fn exceeds(count: usize, limit: Option<u32>) -> bool {
+    limit.is_some_and(|limit| u32::try_from(count).unwrap_or(u32::MAX) > limit)
 }
 
 fn reject_markup(text: &str) -> Result<(), SchemaError> {

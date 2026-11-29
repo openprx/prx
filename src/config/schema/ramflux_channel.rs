@@ -12,22 +12,6 @@ const fn default_max_in_flight() -> u8 {
     1
 }
 
-const fn default_turn_wall_clock_secs() -> u64 {
-    120
-}
-
-const fn default_max_blocks() -> u32 {
-    32
-}
-
-const fn default_max_actions() -> u32 {
-    16
-}
-
-const fn default_max_bytes() -> u32 {
-    65_536
-}
-
 const fn default_encrypt_at_rest() -> bool {
     true
 }
@@ -90,26 +74,17 @@ pub enum RamfluxOnNewMessage {
     Interrupt,
 }
 
-/// Limits for `reply.surface` blocks and actions.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+/// Operator limits for `reply.surface` blocks and actions. Each is unset by
+/// default (no limit); the structural schema checks apply either way.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RamfluxSurfaceLimits {
-    #[serde(default = "default_max_blocks")]
-    pub max_blocks: u32,
-    #[serde(default = "default_max_actions")]
-    pub max_actions: u32,
-    #[serde(default = "default_max_bytes")]
-    pub max_bytes: u32,
-}
-
-impl Default for RamfluxSurfaceLimits {
-    fn default() -> Self {
-        Self {
-            max_blocks: default_max_blocks(),
-            max_actions: default_max_actions(),
-            max_bytes: default_max_bytes(),
-        }
-    }
+    #[serde(default)]
+    pub max_blocks: Option<u32>,
+    #[serde(default)]
+    pub max_actions: Option<u32>,
+    #[serde(default)]
+    pub max_bytes: Option<u32>,
 }
 
 /// Operator options for `attachment.fetch`. Every attachment of a message is
@@ -155,9 +130,15 @@ pub struct RamfluxConfig {
     pub max_in_flight_per_conversation: u8,
     #[serde(default)]
     pub on_new_message: RamfluxOnNewMessage,
-    /// Advertised turn wall clock, in seconds. The agent-host enforces it with `turn.cancel`.
-    #[serde(default = "default_turn_wall_clock_secs")]
-    pub turn_wall_clock_secs: u64,
+    /// Turn wall clock, in seconds. Unset (the default) means no wall clock:
+    /// a turn runs until it finishes or is cancelled.
+    #[serde(default)]
+    pub turn_wall_clock_secs: Option<u64>,
+    /// How long a supervised `approval.request` waits for its decision, in
+    /// seconds. Unset (the default) waits without expiry; `expires_at_ms` is
+    /// then `null` on the wire.
+    #[serde(default)]
+    pub approval_wait_secs: Option<u64>,
     #[serde(default)]
     pub surface_limits: RamfluxSurfaceLimits,
     #[serde(default = "default_block_types")]
@@ -177,7 +158,8 @@ impl Default for RamfluxConfig {
             authorization_mode: RamfluxAuthorizationMode::Full,
             max_in_flight_per_conversation: default_max_in_flight(),
             on_new_message: RamfluxOnNewMessage::Queue,
-            turn_wall_clock_secs: default_turn_wall_clock_secs(),
+            turn_wall_clock_secs: None,
+            approval_wait_secs: None,
             surface_limits: RamfluxSurfaceLimits::default(),
             allowed_block_types: default_block_types(),
             attachment_fetch: RamfluxAttachmentFetch::default(),
@@ -192,22 +174,27 @@ impl RamfluxConfig {
     ///
     /// # Errors
     ///
-    /// Returns an error when a limit is zero, the block allow-list is empty,
-    /// or an account id is empty or contains `/`.
+    /// Returns an error when a limit that is set is zero, the block allow-list
+    /// is empty, or an account id is empty or contains `/`.
     pub fn validate(&self) -> Result<()> {
         anyhow::ensure!(
             self.max_in_flight_per_conversation >= 1,
             "channels_config.ramflux.max_in_flight_per_conversation must be at least 1"
         );
         anyhow::ensure!(
-            self.turn_wall_clock_secs >= 1,
-            "channels_config.ramflux.turn_wall_clock_secs must be at least 1"
+            self.turn_wall_clock_secs.is_none_or(|secs| secs >= 1),
+            "channels_config.ramflux.turn_wall_clock_secs must be at least 1 when set"
         );
         anyhow::ensure!(
-            self.surface_limits.max_blocks >= 1
-                && self.surface_limits.max_actions >= 1
-                && self.surface_limits.max_bytes >= 1,
-            "channels_config.ramflux.surface_limits values must be at least 1"
+            self.approval_wait_secs.is_none_or(|secs| secs >= 1),
+            "channels_config.ramflux.approval_wait_secs must be at least 1 when set"
+        );
+        let limits = &self.surface_limits;
+        anyhow::ensure!(
+            [limits.max_blocks, limits.max_actions, limits.max_bytes]
+                .iter()
+                .all(|limit| limit.is_none_or(|value| value >= 1)),
+            "channels_config.ramflux.surface_limits values must be at least 1 when set"
         );
         anyhow::ensure!(
             self.attachment_fetch.max_bytes.is_none_or(|max_bytes| max_bytes >= 1),

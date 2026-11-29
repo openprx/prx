@@ -590,7 +590,7 @@ async fn approval_decision_round(decision: &str, executions_expected: usize) {
         RamfluxChannel::new(
             RamfluxConfig {
                 socket_path: Some(dir.path().join("ramflux.sock")),
-                turn_wall_clock_secs: 30,
+                turn_wall_clock_secs: Some(30),
                 ..RamfluxConfig::default()
             },
             dir.path(),

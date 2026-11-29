@@ -705,8 +705,8 @@ impl RamfluxChannel {
         ));
         let auth = Authority::from_config(&config);
         let rpc = Arc::new(RpcHub::new());
-        let wait_ms = config.turn_wall_clock_secs.saturating_mul(1000);
-        let approvals = ApprovalGate::new(Arc::clone(&rpc), Arc::clone(&auth), wait_ms);
+        let approval_wait_ms = config.approval_wait_secs.map(|secs| secs.saturating_mul(1000));
+        let approvals = ApprovalGate::new(Arc::clone(&rpc), Arc::clone(&auth), approval_wait_ms);
         let max_in_flight = usize::from(config.max_in_flight_per_conversation.max(1));
         let queue = turn_queue::TurnQueue::new(config.on_new_message, max_in_flight);
         Ok(Self {
@@ -1154,10 +1154,12 @@ impl RichChannel for RamfluxChannel {
         self.inner.auth.effective() == authorization::EffectiveAutonomy::Supervised
     }
 
+    /// The operator's wall clock, when one is configured. Unset means none.
     fn turn_budget(&self) -> Option<std::time::Duration> {
-        Some(std::time::Duration::from_secs(
-            self.inner.config.turn_wall_clock_secs.max(1),
-        ))
+        self.inner
+            .config
+            .turn_wall_clock_secs
+            .map(|secs| std::time::Duration::from_secs(secs.max(1)))
     }
 
     fn augment_prompt(&self, prompt: &str, _conversation_id: &str) -> String {

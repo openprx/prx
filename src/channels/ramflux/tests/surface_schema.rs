@@ -22,9 +22,9 @@ fn reply(op: SurfaceOp, fallback: Option<&str>, blocks: Vec<SurfaceBlock>, delta
 
 fn limits() -> RamfluxSurfaceLimits {
     RamfluxSurfaceLimits {
-        max_blocks: 2,
-        max_actions: 1,
-        max_bytes: 64,
+        max_blocks: Some(2),
+        max_actions: Some(1),
+        max_bytes: Some(64),
     }
 }
 

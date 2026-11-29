@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
 pub(super) const DEDUPE_LIMIT: usize = 256;
-const REPLAY_LIMIT: usize = 128;
 pub(super) const DEDUPE_TTL: Duration = Duration::from_secs(600);
 
 #[derive(Debug, thiserror::Error)]
@@ -416,8 +415,6 @@ fn push_replay(replay: &mut VecDeque<String>, id: String) {
     if replay.iter().any(|queued| queued == &id) {
         return;
     }
+    // Every unacknowledged reply stays, in order, until its ack or a fence.
     replay.push_back(id);
-    while replay.len() > REPLAY_LIMIT {
-        replay.pop_front();
-    }
 }

@@ -24,7 +24,7 @@ fn human() -> Value {
 
 async fn supervised_host() -> Host {
     let mut config = RamfluxConfig::default();
-    config.turn_wall_clock_secs = 2;
+    config.approval_wait_secs = Some(2);
     let mut host = Host::connect(config).await;
     let ack = host.hello("supervised").await;
     assert_eq!(ack["result"]["effective_autonomy"], "supervised");
