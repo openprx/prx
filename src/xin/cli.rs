@@ -2,24 +2,26 @@
 
 #![allow(clippy::print_stdout)]
 
+mod goals;
+mod steps;
+
 use super::{runner, store};
 use crate::config::Config;
 use crate::security::policy::{ApprovalGrant, PERSISTED_APPROVAL_GRANT_TTL_SECS};
 use crate::xin::types::{
-    ExecutionMode, GoalStatus, JobOrigin, NewXinGoal, NewXinStep, NewXinTask, StepStatus, TaskKind, TaskPriority,
-    TaskStatus, XinTaskPatch,
+    ExecutionMode, GoalStatus, JobOrigin, NewXinTask, StepStatus, TaskKind, TaskPriority, TaskStatus, XinTaskPatch,
 };
-use crate::{XinCommands, XinGoalCommands, XinStepCommands};
+use crate::XinCommands;
 use anyhow::{Result, bail};
 
-fn execution_mode(value: &str) -> ExecutionMode {
+pub(super) fn execution_mode(value: &str) -> ExecutionMode {
     match value {
         "shell" => ExecutionMode::Shell,
         _ => ExecutionMode::AgentSession,
     }
 }
 
-fn cli_shell_grant(mode: &ExecutionMode, payload: &str) -> Result<Option<String>> {
+pub(super) fn cli_shell_grant(mode: &ExecutionMode, payload: &str) -> Result<Option<String>> {
     if *mode != ExecutionMode::Shell {
         return Ok(None);
     }
@@ -233,8 +235,8 @@ pub async fn handle_command(command: XinCommands, config: &Config) -> Result<()>
             );
             Ok(())
         }
-        XinCommands::Goals { goal_command } => handle_goal_command(goal_command, config),
-        XinCommands::Steps { step_command } => handle_step_command(step_command, config),
+        XinCommands::Goals { goal_command } => goals::handle_goal_command(goal_command, config),
+        XinCommands::Steps { step_command } => steps::handle_step_command(step_command, config),
     }
 }
 
@@ -244,120 +246,4 @@ fn run_output(run: &runner::XinManualRun) -> serde_json::Value {
         "success": run.success,
         "output": run.output,
     })
-}
-
-fn handle_goal_command(command: XinGoalCommands, config: &Config) -> Result<()> {
-    match command {
-        XinGoalCommands::List => {
-            println!("{}", serde_json::to_string_pretty(&store::list_goals(config)?)?);
-        }
-        XinGoalCommands::Get { id } => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "goal": store::get_goal(config, &id)?,
-                    "steps": store::list_steps(config, &id)?,
-                }))?
-            );
-        }
-        XinGoalCommands::Add {
-            name,
-            description,
-            priority,
-        } => {
-            let goal = store::add_goal_with_creator_stamp(
-                config,
-                &NewXinGoal {
-                    owner_id: None,
-                    topic_id: None,
-                    parent_task_id: None,
-                    source_message_event_id: None,
-                    origin_link: crate::xin::types::XinWorkLink::default(),
-                    name,
-                    description,
-                    kind: TaskKind::User,
-                    priority: TaskPriority::from_str_lossy(&priority),
-                    deliver: crate::cron::ScheduledDeliver::default(),
-                    default_provider: None,
-                    default_model: None,
-                    initial_steps: Vec::new(),
-                },
-                &JobOrigin::LocalOperator,
-                // The operator's own command (V9).
-                crate::cron::JobCreator::OperatorCli,
-                &crate::security::agent_level::CreatorStamp::default(),
-            )?;
-            println!("Created xin goal {} ({})", goal.id, goal.name);
-        }
-        XinGoalCommands::Pause { id } => {
-            store::pause_goal(config, &id)?;
-            println!("Paused xin goal {id}");
-        }
-        XinGoalCommands::Resume { id } => {
-            store::resume_goal(config, &id)?;
-            println!("Resumed xin goal {id}");
-        }
-        XinGoalCommands::Cancel { id } => {
-            store::cancel_goal(config, &id)?;
-            println!("Cancelled xin goal {id}");
-        }
-        XinGoalCommands::Remove { id } => {
-            store::remove_goal(config, &id)?;
-            println!("Removed xin goal {id}");
-        }
-    }
-    Ok(())
-}
-
-fn handle_step_command(command: XinStepCommands, config: &Config) -> Result<()> {
-    match command {
-        XinStepCommands::List { goal_id } => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&store::list_steps(config, &goal_id)?)?
-            );
-        }
-        XinStepCommands::Get { id } => {
-            println!("{}", serde_json::to_string_pretty(&store::get_step(config, &id)?)?);
-        }
-        XinStepCommands::Add {
-            goal_id,
-            name,
-            payload,
-            description,
-            execution_mode: mode,
-            lease_ttl_secs,
-        } => {
-            let mode = execution_mode(&mode);
-            let step = store::add_step(
-                config,
-                &goal_id,
-                &NewXinStep {
-                    // No key and no `depends_on`: the step depends on the
-                    // goal's previous step.
-                    key: None,
-                    depends_on: None,
-                    name,
-                    description,
-                    execution_mode: mode.clone(),
-                    approval_grant_json: cli_shell_grant(&mode, &payload)?,
-                    payload,
-                    max_attempts: None,
-                    retry_backoff_secs: None,
-                    provider: None,
-                    model: None,
-                    lease_ttl_secs,
-                },
-            )?;
-            println!(
-                "Created xin step {} (goal {}, key {}, position {})",
-                step.id, step.goal_id, step.key, step.position
-            );
-        }
-        XinStepCommands::Retry { id } => {
-            let retry = store::retry_step(config, &id)?;
-            println!("Retry queued for xin step {}", retry.step.id);
-        }
-    }
-    Ok(())
 }
