@@ -87,8 +87,19 @@ async fn execute_one_with_service(
     cancellation: Option<&CancellationToken>,
     chat_mode: ChatMode,
     recorder: &ToolResultRecorder,
+    observer: &dyn Observer,
 ) -> Result<ObservedToolResult> {
-    let result = match execute_one_unrecorded(index, call, native_tool_calls, adapter, cancellation, chat_mode).await {
+    let result = match execute_one_unrecorded(
+        index,
+        call,
+        native_tool_calls,
+        adapter,
+        cancellation,
+        chat_mode,
+        observer,
+    )
+    .await
+    {
         Ok(result) => result,
         Err(error) => {
             if let Some(pending) = error.downcast_ref::<super::turn_contracts::ToolLoopAwaitingApproval>() {
@@ -114,6 +125,7 @@ async fn execute_one_unrecorded(
     adapter: &ToolLoopRuntimeAdapter,
     cancellation: Option<&CancellationToken>,
     chat_mode: ChatMode,
+    observer: &dyn Observer,
 ) -> Result<ObservedToolResult> {
     if cancellation.is_some_and(CancellationToken::is_cancelled) {
         return Err(ToolLoopCancelled.into());
@@ -128,6 +140,7 @@ async fn execute_one_unrecorded(
         tracing::warn!(tool = %crate::agent::diagnostics::text_class(&call.name), "native tool call refused: arguments are not a complete JSON object");
         emit_tool_outcome(
             adapter,
+            observer,
             call,
             ToolLoopEvent::ToolFinished {
                 tool_call_id,
@@ -153,6 +166,7 @@ async fn execute_one_unrecorded(
         let result = "Error: ToolExecutionService is unavailable; tool rejected for safety".to_string();
         emit_tool_outcome(
             adapter,
+            observer,
             call,
             ToolLoopEvent::ToolFinished {
                 tool_call_id,
@@ -195,6 +209,7 @@ async fn execute_one_unrecorded(
             );
         emit_tool_outcome(
             adapter,
+            observer,
             call,
             ToolLoopEvent::ToolFinished {
                 tool_call_id,
@@ -214,6 +229,7 @@ async fn execute_one_unrecorded(
         let preview = preview_tool_arguments(&call.arguments);
         emit_tool_outcome(
             adapter,
+            observer,
             call,
             ToolLoopEvent::ToolStarted {
                 tool_call_id: tool_call_id.clone(),
@@ -225,6 +241,7 @@ async fn execute_one_unrecorded(
         let result = format!("[plan mode] would call {} with {preview}", call.name);
         emit_tool_outcome(
             adapter,
+            observer,
             call,
             ToolLoopEvent::ToolFinished {
                 tool_call_id,
@@ -286,6 +303,7 @@ async fn execute_one_unrecorded(
     let result = outcome.model_content;
     emit_tool_outcome(
         adapter,
+        observer,
         call,
         ToolLoopEvent::ToolFinished {
             tool_call_id: tool_call_id.clone(),
@@ -314,9 +332,27 @@ async fn execute_one_unrecorded(
 /// The ordinary event and its model/UI text are forwarded unchanged.
 async fn emit_tool_outcome(
     adapter: &ToolLoopRuntimeAdapter,
+    observer: &dyn Observer,
     call: &ParsedToolCall,
     mut event: ToolLoopEvent,
 ) -> Result<()> {
+    // One generic observer event per finished call (names and durations only),
+    // so the log, OTel and Prometheus sinks count real calls. The event is
+    // recorded once here because every finish of a call passes this function
+    // exactly once; a call dropped before it finishes emits nothing.
+    if let ToolLoopEvent::ToolFinished {
+        name,
+        success,
+        duration_ms,
+        ..
+    } = &event
+    {
+        observer.record_event(&ObserverEvent::ToolCall {
+            tool: name.clone(),
+            duration: std::time::Duration::from_millis(*duration_ms),
+            success: *success,
+        });
+    }
     // A worker returns only sealed observations. Commit the same refusal before
     // its observation can reach the parent.
     let context = &adapter.tool_execution_context;
@@ -570,6 +606,7 @@ pub(super) async fn execute_tools_with_order(
                         cancellation,
                         chat_mode,
                         recorder,
+                        observer,
                     )
                     .await?;
                     Ok::<_, anyhow::Error>((batch_index, result))
@@ -614,6 +651,7 @@ pub(super) async fn execute_tools_with_order(
             cancellation,
             chat_mode,
             recorder,
+            observer,
         )
         .await?;
         *results.get_mut(index).ok_or_else(|| tool_index_out_of_range(index))? = result;

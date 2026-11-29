@@ -1799,7 +1799,9 @@ impl ToolExecutionAuditSink for TracingToolExecutionAudit {
             parent_run_id = ?record.parent_run_id,
             task_id = ?record.task_id,
             duration_ms = record.duration_ms,
-            error = ?record.error,
+            // The error text can quote tool output; only its class (the status
+            // variant name) is logged.
+            error_class = ?record.error.as_ref().map(|_| record.status),
             "tool execution audited"
         );
     }
