@@ -109,6 +109,23 @@ class RecordTests(unittest.TestCase):
                 agent['costs_rows'][0]['settlement_provider'] = 'other'
             self.assertEqual(classify(agent, {}, 1, '', ''), ('infra_error', 'model_substitution'))
 
+    def test_killed_trial_takes_token_counts_from_the_transcript_export(self):
+        (self.logs / 'prx-exit-code').write_text('124')
+        (self.logs / 'costs.jsonl').write_text('')
+        totals = {'requests': 2, 'input_tokens': 30, 'output_tokens': 4, 'cached_tokens': 4, 'cache_write_tokens': 1}
+        build_agent(self.logs, {**self.metadata, 'transcript_totals': totals})
+        record = finalize(self.root)
+        self.assertEqual(record['attempt_status'], 'timeout')
+        self.assertEqual(record['usage']['uncached_input'], 25)
+        self.assertEqual(record['usage']['cache_read'], 4)
+        self.assertEqual(record['usage']['output'], 4)
+        self.assertEqual(record['usage']['source'], 'transcript_export')
+        self.assertEqual(record['usage']['cost_usd'], unavailable('killed_before_settlement'))
+        self.assertEqual(record['cost'], unavailable('killed_before_settlement'))
+        for unusable in ({}, {'input_tokens': -1}, None):
+            agent = build_agent(self.logs, {**self.metadata, 'transcript_totals': unusable})
+            self.assertEqual(agent['usage'], unavailable('killed_before_settlement'))
+
     def test_timeout_without_settlement_is_not_substitution(self):
         (self.logs / 'prx-exit-code').write_text('124')
         (self.logs / 'costs.jsonl').write_text('')

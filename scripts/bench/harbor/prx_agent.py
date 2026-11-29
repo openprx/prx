@@ -31,7 +31,7 @@ from key_proxy import CONTAINER_HOST, holds_key, open_proxy, primary_ipv4
 from profile import check, identity, load_profile, read_bounded, render
 import pins
 import trajectory
-from record import AGENT_KEYS, agent_metadata, build_agent, endpoint, sha256, unavailable, per_attempt_models
+from record import AGENT_KEYS, CLEANUP_RESERVE_SEC, agent_metadata, build_agent, endpoint, sha256, unavailable, per_attempt_models
 
 CONFIG_DIR = "/opt/prx-bench"
 CRED_ENV = "PRX_BENCH_CRED"
@@ -44,6 +44,7 @@ ADAPTER_NOTES = "prx-adapter-notes.txt"
 # empty or comment-only, and the loader deep-merges whatever keys a managed
 # fragment holds over config.toml.
 PROFILE_FRAGMENT = "cost.toml"
+TRANSCRIPT_FILE = CONFIG_DIR + "/transcript.json"
 # Freeze parents before discovery so children cannot escape by reparenting.
 # The caller also enforces a ten-second exec deadline.
 KILL_PRX = r"""
@@ -128,8 +129,8 @@ class PrxAgent(BaseInstalledAgent):
         self.binary_sha256 = str(binary_sha256)
         self.git_sha = str(git_sha)
         self.agent_timeout_sec = float(agent_timeout_sec)
-        if not math.isfinite(self.agent_timeout_sec) or self.agent_timeout_sec <= 50:
-            raise ValueError("agent_timeout_sec must exceed the 50 second cleanup reserve")
+        if not math.isfinite(self.agent_timeout_sec) or self.agent_timeout_sec <= CLEANUP_RESERVE_SEC:
+            raise ValueError(f"agent_timeout_sec must exceed the {CLEANUP_RESERVE_SEC} second cleanup reserve")
         self.profile = load_profile(profile)
         self.temperature = self.profile.get("temperature")
         self.prices = self.profile["prices"]
@@ -288,7 +289,7 @@ class PrxAgent(BaseInstalledAgent):
                 user="root", timeout_sec=30)
             if locked.return_code != 0:
                 raise RuntimeError("cannot secure private config")
-            seconds = self.agent_timeout_sec - 50
+            seconds = self.agent_timeout_sec - CLEANUP_RESERVE_SEC
             host = shlex.quote(CONTAINER_HOST if proxy is not None else endpoint(container_provider))
             no_proxy = f"NO_PROXY={host} no_proxy={host} "
             temperature = "" if self.temperature is None else f"-t {self.temperature:g} "
@@ -318,7 +319,7 @@ class PrxAgent(BaseInstalledAgent):
                 except (ValueError, OSError, asyncio.TimeoutError, RuntimeError, sqlite3.Error) as error:
                     self._metadata["container_config_key_scan"] = unavailable(f"config unreadable: {type(error).__name__}")
                     logging.getLogger("prx_bench.adapter").warning("container config key scan did not run")
-                await asyncio.wait_for(self._collect(environment), timeout=15)
+                await asyncio.wait_for(self._collect(environment), timeout=30)
             except (sqlite3.Error, ValueError, KeyError, TypeError, OSError, asyncio.TimeoutError, RuntimeError) as error:
                 self._metadata["per_attempt_models"] = unavailable(f"per-attempt ledger unreadable: {type(error).__name__}")
             finally:
@@ -344,6 +345,7 @@ class PrxAgent(BaseInstalledAgent):
             return holds_key(read_bounded(local), key)
 
     async def _collect(self, environment):
+        await self._collect_transcript(environment)
         await environment.exec(
             command=(f"test ! -f {CONFIG_DIR}/workspace/state/costs.jsonl || "
                      f"cp {CONFIG_DIR}/workspace/state/costs.jsonl {LOG_DIR}/costs.jsonl; "
@@ -360,6 +362,28 @@ class PrxAgent(BaseInstalledAgent):
             self._metadata["per_attempt_models"] = per_attempt_models(database, self.git_sha)
             self._session = trajectory.read_session(database)
 
+    async def _collect_transcript(self, environment):
+        """Export the trial's stored transcript inside the container and read it on the host.
+
+        Leaves `_transcript` None when the export fails (an older binary) or is
+        unreadable, so the trajectory falls back to the saved chat session.
+        """
+        self._transcript = None
+        exported = await environment.exec(
+            command=(f"env -u PRX_BENCH_API_KEY prx --config-dir {CONFIG_DIR} chat --transcript last "
+                     f">{TRANSCRIPT_FILE} 2>{LOG_DIR}/prx-transcript-stderr.txt "
+                     f"&& test $(wc -c < {TRANSCRIPT_FILE}) -le {trajectory.MAX_SESSION} "
+                     f"|| {{ rm -f {TRANSCRIPT_FILE}; exit 1; }}"),
+            user="root", timeout_sec=10)
+        if exported.return_code != 0:
+            return
+        with tempfile.TemporaryDirectory(prefix="prx-bench-transcript-") as directory:
+            local = Path(directory) / "transcript.json"
+            await asyncio.wait_for(environment.download_file(TRANSCRIPT_FILE, str(local)), timeout=5)
+            self._transcript = trajectory.read_transcript(local)
+        if self._transcript is not None:
+            self._metadata["transcript_totals"] = self._transcript.get("totals") or {}
+
     def write_trajectory(self, agent):
         logs = Path(self.logs_dir)
         stdout = (logs / "prx-stdout.txt").read_text(errors="replace") if (logs / "prx-stdout.txt").is_file() else ""
@@ -367,7 +391,8 @@ class PrxAgent(BaseInstalledAgent):
         document = trajectory.build(getattr(self, "_session", None), agent_name="prx",
                                     version=str(agent.get("version") or ""), model=self.model,
                                     instruction=getattr(self, "_instruction", ""), stdout=stdout,
-                                    costs_rows=rows, session_id=logs.parent.name)
+                                    costs_rows=rows, session_id=logs.parent.name,
+                                    transcript=getattr(self, "_transcript", None))
         trajectory.write(logs / "trajectory.json", document)
 
     def populate_context_post_run(self, context):
@@ -381,5 +406,7 @@ class PrxAgent(BaseInstalledAgent):
             context.n_input_tokens = totals["uncached_input"] + totals["cache_read"] + totals["cache_write"]
             context.n_cache_tokens = totals["cache_read"]
             context.n_output_tokens = totals["output"]
-            context.cost_usd = totals["cost_usd"]
+            # A killed trial's usage comes from the transcript and has no settled cost.
+            if isinstance(totals["cost_usd"], (int, float)):
+                context.cost_usd = totals["cost_usd"]
         context.metadata = {**(context.metadata or {}), "prx_trial_agent": agent}

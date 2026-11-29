@@ -92,19 +92,36 @@ trial is recorded and the run goes on. A rerun skips every trial whose marker
 - `run.json`: dataset, digest, Harbor version, profile, binary hash, blocked hosts.
 - `results/<task>__t<n>.json`: per-trial status marker.
 - `jobs/<run-id>__<task>__t<n>/<trial>/`: Harbor's job output. `agent/` holds the
-  raw output (`prx-stdout.txt`, `prx-stderr.txt`, `costs.jsonl`), the step-by-step
+  raw output (`prx-stdout.txt`, `prx-stderr.txt`, `costs.jsonl`,
+  `prx-transcript-stderr.txt`), the step-by-step
   trajectory `agent/trajectory.json` (ATIF) and `agent/prx-trial.json` (the record).
 
 Trajectories are masked before they are written: tokens matching
 `(zc_|sk-|sk-or-|ibk_)[A-Za-z0-9_-]+` and every value of an environment variable
 whose name ends in `_KEY` or `_TOKEN` (8 characters or longer).
 
-Trajectory limits: PRX does not export tool outputs. The ATIF steps come from the
-saved chat session (`chat --save`): messages, tool names, argument previews and
-success flags; each observation says the output was not exported. Without a
-saved session the trajectory is the final answer only (`extra.fidelity`). The
-rules want full trajectories for passing trials, so a PRX-side export is still
-needed before a submission (see the lane report).
+Trajectory source: after the PRX exec ends (or is killed), the adapter runs
+`prx chat --transcript last` inside the container and reads the JSON it prints
+(see `docs/chat-transcript-export.md`). Each model response is an ATIF agent
+step with its tool calls (`arguments` as PRX stored them, already redacted) and
+`metrics` from the per-request usage PRX recorded when the response arrived;
+each tool's full stored output is the observation of the call it answers;
+`extra.tool_results` keeps status, size and `output_truncated`, and
+`extra.fidelity` is `transcript_export` with each run's status (`interrupted`
+for a killed turn). The text a model wrote next to its tool calls is not stored
+by PRX and is not in the trajectory. If the export fails (an older binary) the
+trajectory falls back to the saved chat session (`chat --save`: tool names,
+argument previews and success flags, no outputs) or, without one, to the final
+answer, and `extra.note` says so.
+
+Usage of a killed trial: the turn settles nothing, so `costs.jsonl` is empty.
+The record then takes the token counts from the export's totals
+(`usage.source: transcript_export`, `cost_usd` unavailable as
+`killed_before_settlement`). Reasoning tokens are not recorded by PRX.
+
+Cleanup reserve: the PRX exec gets the agent timeout minus 60 seconds; the
+reserve covers the kill (10 s), the config scan (15 s), collection including
+the transcript export (30 s) and removal of the private directory (5 s).
 
 ## Network block and its limits
 

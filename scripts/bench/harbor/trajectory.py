@@ -1,11 +1,13 @@
 """Step-by-step trajectory (ATIF) for one trial, built from what PRX persists.
 
-Standard library only. The trajectory comes from the chat session PRX saves
-(`chat --save`) in the trial's memory database; the tool results themselves
-are not part of that snapshot, so each tool call carries its recorded name,
-argument preview and success flag and an observation that says the output was
-not exported (a PRX-side export is needed for full observations; see README).
-Secrets are masked before anything is written.
+Standard library only. The source is the transcript PRX exports after the
+trial (`prx chat --transcript last`, see docs/chat-transcript-export.md): every
+model step with its tool calls, each tool's full stored output as the
+observation, and the per-request usage as step metrics. When the export is
+missing (an older binary, or the export failed) the trajectory falls back to
+the chat session PRX saves (`chat --save`): tool names, argument previews and
+success flags only, with a note saying so. Secrets are masked before anything
+is written.
 """
 from contextlib import closing
 import json
@@ -18,6 +20,9 @@ ATIF_VERSION = "ATIF-v1.4"
 TOKEN_PATTERN = re.compile(r"(?:zc_|sk-or-|sk-|ibk_)[A-Za-z0-9_-]+")
 MIN_SECRET = 8   # shorter environment values would mask ordinary text
 MAX_SESSION = 16 * 1024 * 1024
+TRANSCRIPT_SCHEMA = 1
+SNAPSHOT_NOTE = ("PRX transcript export unavailable (older binary or export failed); "
+                 "built from the saved chat session, tool outputs not exported")
 
 
 def secret_values(environ=None):
@@ -47,14 +52,92 @@ def read_session(database):
     return session if isinstance(session.get("turns"), list) else None
 
 
-def build(session, *, agent_name, version, model, instruction, stdout, costs_rows, session_id):
-    """Assemble the ATIF document. `session` may be None (stdout-only fallback)."""
+def read_transcript(path):
+    """Return the PRX transcript export at `path`, or None when absent or not one."""
+    path = Path(path)
+    if not path.is_file() or path.stat().st_size > MAX_SESSION:
+        return None
+    try:
+        document = json.loads(path.read_text())
+    except (ValueError, OSError):
+        return None
+    if not isinstance(document, dict) or document.get("schema_version") != TRANSCRIPT_SCHEMA:
+        return None
+    runs = document.get("runs")
+    if not isinstance(runs, list) or not all(isinstance(run, dict) and isinstance(run.get("steps"), list)
+                                             for run in runs):
+        return None
+    return document
+
+
+def step_metrics(usage):
+    """ATIF metrics of one model step from the export's per-request usage."""
+    if not isinstance(usage, dict):
+        return None
+    names = {"input_tokens": "prompt_tokens", "output_tokens": "completion_tokens", "cached_tokens": "cached_tokens"}
+    metrics = {to: usage[key] for key, to in names.items() if isinstance(usage.get(key), int)}
+    if not metrics:
+        return None
+    extra = {key: usage[key] for key in ("cache_write_tokens", "source") if key in usage}
+    if extra:
+        metrics["extra"] = extra
+    return metrics
+
+
+def transcript_steps(transcript, model, add):
+    """Append the ATIF steps of every exported run; tool results become observations."""
+    pending, used = {}, set()   # export call id -> (agent step, ATIF call id); ATIF ids issued
+    for run in transcript["runs"]:
+        for step in run["steps"]:
+            role = step.get("role")
+            fields = {"timestamp": step["timestamp"]} if step.get("timestamp") else {}
+            if role == "user":
+                add("user", step.get("text", ""), **fields)
+            elif role == "assistant":
+                fields["model_name"] = run.get("model") or model
+                calls, ids = [], []
+                for index, call in enumerate(step.get("tool_calls") or []):
+                    arguments = call.get("arguments")
+                    call_id = str(call.get("call_id") or f"call_{index}")
+                    # A call without a provider id is `<tool>#<index>` in every round.
+                    unique = call_id if call_id not in used else f"{call_id}@{len(used)}"
+                    used.add(unique)
+                    ids.append(call_id)
+                    calls.append({"tool_call_id": unique, "function_name": call.get("tool") or "unknown",
+                                  "arguments": arguments if isinstance(arguments, dict) else {"value": arguments}})
+                if calls:
+                    fields["tool_calls"] = calls
+                metrics = step_metrics(step.get("usage"))
+                if metrics:
+                    fields["metrics"] = metrics
+                entry = add("agent", step.get("text", ""), **fields)
+                for call_id, call in zip(ids, calls):
+                    pending[call_id] = (entry, call["tool_call_id"])
+            elif role == "tool":
+                call_id = str(step.get("call_id"))
+                facts = {key: step[key] for key in ("tool", "status", "executed", "output_bytes",
+                                                    "output_truncated", "output_source") if key in step}
+                if call_id not in pending:
+                    add("system", step.get("output", ""), **fields, extra={"unpaired_tool_result": facts})
+                    continue
+                owner, atif_id = pending.pop(call_id)
+                owner.setdefault("observation", {"results": []})["results"].append(
+                    {"source_call_id": atif_id, "content": step.get("output", "")})
+                owner.setdefault("extra", {}).setdefault("tool_results", []).append({"call_id": atif_id, **facts})
+
+
+def build(session, *, agent_name, version, model, instruction, stdout, costs_rows, session_id, transcript=None):
+    """Assemble the ATIF document from `transcript` (the PRX export), else from
+    `session` (the saved chat session), else from stdout alone."""
     steps = []
 
     def add(source, message, **extra):
         steps.append({"step_id": len(steps) + 1, "source": source, "message": message, **extra})
+        return steps[-1]
 
-    if session is None:
+    if transcript is not None:
+        transcript_steps(transcript, model, add)
+    elif session is None:
         add("user", instruction)
         add("agent", stdout, model_name=model,
             extra={"fidelity": "stdout_only", "reason": "no saved session in the trial database"})
@@ -83,10 +166,22 @@ def build(session, *, agent_name, version, model, instruction, stdout, costs_row
         final.update(total_prompt_tokens=sum(u.get("input_tokens", 0) for u in usage),
                      total_completion_tokens=sum(u.get("output_tokens", 0) for u in usage),
                      total_cost_usd=sum(u.get("cost_usd", 0.0) for u in usage))
+    elif transcript is not None:
+        # No settled ledger (a killed turn): the per-request usage PRX recorded.
+        totals = transcript.get("totals") or {}
+        names = {"input_tokens": "total_prompt_tokens", "output_tokens": "total_completion_tokens",
+                 "cached_tokens": "total_cached_tokens", "cost_usd": "total_cost_usd"}
+        final.update({to: totals[key] for key, to in names.items() if isinstance(totals.get(key), (int, float))})
+    if transcript is not None:
+        extra = {"fidelity": "transcript_export",
+                 "runs": [{"run_id": run.get("run_id"), "status": run.get("status")} for run in transcript["runs"]]}
+    elif session is None:
+        extra = {"fidelity": "stdout_only", "note": SNAPSHOT_NOTE}
+    else:
+        extra = {"fidelity": "session_snapshot", "note": SNAPSHOT_NOTE}
     return {"schema_version": ATIF_VERSION, "session_id": session_id,
             "agent": {"name": agent_name, "version": version, "model_name": model},
-            "steps": steps, "final_metrics": final,
-            "extra": {"fidelity": "stdout_only" if session is None else "session_snapshot"}}
+            "steps": steps, "final_metrics": final, "extra": extra}
 
 
 def write(path, document, environ=None):

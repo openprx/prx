@@ -65,7 +65,20 @@ class FakeEnvironment:
             raise asyncio.TimeoutError()
         if self.mode == 'sqlite_error':
             raise sqlite3.OperationalError('fixture interrupted')
+        if self.mode == 'transcript' and remote.endswith('/transcript.json'):
+            Path(local).write_text(json.dumps(TRANSCRIPT))
+            return
         Path(local).write_bytes(b'invalid database')
+
+
+TRANSCRIPT = {'schema_version': 1, 'session_key': 'chat:terminal:local-user:s1', 'runs': [{
+    'run_id': 'r1', 'started_at': 't0', 'status': 'interrupted', 'model': 'model', 'steps': [
+        {'index': 0, 'timestamp': 't0', 'role': 'user', 'text': 'do it'},
+        {'index': 1, 'timestamp': 't1', 'role': 'assistant', 'usage': {'input_tokens': 9, 'output_tokens': 2},
+         'tool_calls': [{'call_id': 'c1', 'tool': 'shell', 'arguments': {'command': 'ls'}}]},
+        {'index': 2, 'timestamp': 't2', 'role': 'tool', 'call_id': 'c1', 'tool': 'shell', 'status': 'ok',
+         'executed': True, 'output': 'a.txt', 'output_bytes': 5, 'output_source': 'inline'}]}],
+    'totals': {'steps': 3, 'requests': 1, 'input_tokens': 9, 'output_tokens': 2}}
 
 
 class AdapterTests(unittest.IsolatedAsyncioTestCase):
@@ -139,9 +152,51 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('timeout -k', invocation)
                 self.assertNotIn('command -v timeout', commands)
                 execution = next(c for c in environment.calls if ' chat ' in c['command'])
-                self.assertEqual(execution['timeout_sec'], 70)
-                self.assertEqual(agent._metadata['agent_exec_timeout_sec'], 70)
+                self.assertEqual(execution['timeout_sec'], 60)
+                self.assertEqual(agent._metadata['agent_exec_timeout_sec'], 60)
+                export = next(c for c in environment.calls if ' --transcript ' in c['command'])
+                self.assertIn('chat --transcript last >/opt/prx-bench/transcript.json', export['command'])
+                self.assertEqual(export['timeout_sec'], 10)
+                self.assertIsNone(agent._transcript, 'an unreadable export leaves the snapshot fallback')
                 self.assertTrue(all(c['timeout_sec'] == 10 for c in environment.calls if c['command'] == adapter.KILL_PRX))
+
+    @deadline(60)
+    async def test_transcript_export_feeds_trajectory_and_killed_usage(self):
+        agent = self.proxied_agent()
+        agent.logs_dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, agent.logs_dir)
+        environment = FakeEnvironment('transcript')
+        await agent._collect_transcript(environment)
+        self.assertEqual(agent._transcript['runs'][0]['run_id'], 'r1')
+        self.assertEqual(agent._metadata['transcript_totals']['input_tokens'], 9)
+        (Path(agent.logs_dir) / 'prx-exit-code').write_text('124')
+        built = build_agent(agent.logs_dir, agent._metadata)
+        self.assertEqual(built['usage']['uncached_input'], 9)
+        self.assertEqual(built['usage']['cost_usd'], unavailable('killed_before_settlement'))
+        agent._instruction = 'do it'
+        agent.write_trajectory(built)
+        document = json.loads((Path(agent.logs_dir) / 'trajectory.json').read_text())
+        self.assertEqual(document['extra']['fidelity'], 'transcript_export')
+        self.assertEqual(document['steps'][1]['observation']['results'][0]['content'], 'a.txt')
+        self.assertEqual(document['final_metrics']['total_prompt_tokens'], 9)
+        context = SimpleNamespace(metadata=None)
+        agent.populate_context_post_run(context)
+        self.assertEqual(context.n_input_tokens, 9)
+        self.assertFalse(hasattr(context, 'cost_usd'), 'an unsettled trial reports no cost')
+
+    async def test_failed_transcript_export_is_not_downloaded(self):
+        agent = self.proxied_agent()
+        environment = FakeEnvironment('transcript')
+        plain_exec = environment.exec
+
+        async def failing_export(**kwargs):
+            result = await plain_exec(**kwargs)
+            return SimpleNamespace(return_code=1) if ' --transcript ' in kwargs['command'] else result
+
+        environment.exec = failing_export
+        await agent._collect_transcript(environment)
+        self.assertIsNone(agent._transcript)
+        self.assertNotIn('transcript_totals', agent._metadata)
 
     def proxied_agent(self):
         agent = object.__new__(adapter.PrxAgent)

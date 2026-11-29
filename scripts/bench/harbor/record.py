@@ -17,6 +17,9 @@ MAX_ARTIFACT = 16 * 1024 * 1024
 AGENT_KEYS = ("git_sha", "binary_sha256", "profile_sha256", "instruction_sha256", "version",
               "model_id", "provider", "settlement_provider", "sampling", "profile_values", "workdir",
               "agent_timeout_sec", "agent_exec_timeout_sec", "per_attempt_models")
+# Seconds of the agent timeout kept for cleanup after the PRX exec: kill (10),
+# config scan (15), collection with the transcript export (30), removal (5).
+CLEANUP_RESERVE_SEC = 60
 TRANSPORT = re.compile(r"API error \((?:5\d\d|429)\b|\b(?:HTTP|status)[ /:=]*(?:5\d\d|429)\b|error sending request|error trying to connect|tcp connect error|connection (?:refused|reset|closed)|dns error|failed to lookup address|name resolution|invalid peer certificate|tls handshake|request timed out|operation timed out", re.I)
 
 
@@ -78,14 +81,33 @@ def agent_metadata(values, provider, model, prices, temperature, git_sha,
         "settlement_provider": serving_provider(settlement or provider),
         "sampling": {"temperature": "unset (PRX default)" if temperature is None else temperature}, "profile_values": safe_values,
         "agent_timeout_sec": agent_timeout_sec,
-        "agent_exec_timeout_sec": agent_timeout_sec - 50,
+        "agent_exec_timeout_sec": agent_timeout_sec - CLEANUP_RESERVE_SEC,
         "per_attempt_models": unavailable(f"no per-attempt ledger at {git_sha}"),
     }
 
 
-def usage(rows, exit_code):
+def exported_usage(totals, reason):
+    """Token counts of an unsettled turn from the PRX transcript export's
+    per-request usage, or None when it recorded none. There is no settled cost."""
+    if not isinstance(totals, dict):
+        return None
+    counts = {key: totals.get(key, 0) for key in ("input_tokens", "output_tokens", "cached_tokens",
+                                                   "cache_write_tokens")}
+    if "input_tokens" not in totals or not all(isinstance(v, int) and v >= 0 for v in counts.values()):
+        return None
+    uncached = counts["input_tokens"] - counts["cached_tokens"] - counts["cache_write_tokens"]
+    if uncached < 0:
+        raise ValueError("cache tokens exceed input")
+    return {"uncached_input": uncached, "cache_read": counts["cached_tokens"],
+            "cache_write": counts["cache_write_tokens"], "output": counts["output_tokens"],
+            "reasoning": unavailable("not exported by PRX"), "cost_usd": unavailable(reason),
+            "source": "transcript_export", "requests": totals.get("requests", 0)}
+
+
+def usage(rows, exit_code, transcript_totals=None):
     if not rows:
-        return unavailable("killed_before_settlement" if exit_code == 124 else "no_settled_usage")
+        reason = "killed_before_settlement" if exit_code == 124 else "no_settled_usage"
+        return exported_usage(transcript_totals, reason) or unavailable(reason)
     result = {"uncached_input": 0, "cache_read": 0, "cache_write": 0, "output": 0,
               "reasoning": unavailable("not exported by PRX"), "cost_usd": 0.0}
     for row in rows:
@@ -164,7 +186,7 @@ def build_agent(logs, metadata):
         for line in text(ledger).splitlines():
             if line.strip():
                 rows.append(json.loads(line))
-        totals = usage(rows, exit_code)
+        totals = usage(rows, exit_code, metadata.get("transcript_totals"))
     except (ValueError, KeyError, TypeError):
         rows = unavailable("ledger unreadable")
         totals = unavailable("ledger unreadable")
