@@ -212,7 +212,9 @@ impl SqliteMailbox {
             config_source_revision: None,
             content: content.clone(),
             raw_payload_json: Some(metadata.to_string()),
-            visibility: crate::memory::MemoryVisibility::Private,
+            // `session`: the recipient session's own readers (history, the
+            // handoff provenance pool and its lookup) all read this row.
+            visibility: crate::memory::MemoryVisibility::Session,
             agent_partition: Some(partition),
         };
         super::super::SqliteMemory::append_event_row(&tx, input, false).map_err(storage_error)?;
@@ -221,7 +223,7 @@ impl SqliteMailbox {
             params![event_id.to_string(), encode(&reference)?],
         )
         .map_err(storage_error)?;
-        tx.execute("INSERT INTO conversation_turns(session_key,owner_id,role,content,timestamp,message_id,message_event_id,agent_id,visibility,ma_scope_id) VALUES (?1,?2,'user',?3,?4,?5,?6,?7,'private',?8)",params![key,scope.owner_id,content,timestamp,saved.message_id.to_string(),event_id.to_string(),agent,scope.scope_id.to_string()]).map_err(storage_error)?;
+        tx.execute("INSERT INTO conversation_turns(session_key,owner_id,role,content,timestamp,message_id,message_event_id,agent_id,visibility,ma_scope_id) VALUES (?1,?2,'user',?3,?4,?5,?6,?7,'session',?8)",params![key,scope.owner_id,content,timestamp,saved.message_id.to_string(),event_id.to_string(),agent,scope.scope_id.to_string()]).map_err(storage_error)?;
         saved.adopted_turn_id = Some(tx.last_insert_rowid());
         tx.execute(
             "UPDATE sessions SET message_count=message_count+1,updated_at=?1 WHERE session_key=?2 AND owner_id=?3",
