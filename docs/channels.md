@@ -21,7 +21,7 @@ not open nodes or gateways. Socket mode is `0600`. `authorization_mode` is
 `full` (default) or `supervised`. The effective mode is the lower of that
 value and the optional `authorization` in `bridge.hello` (absent means
 `full`), so a default config runs full unless the host declares `supervised`.
-Each configured account gets its own instance (`ramflux:<sha256-hex(account
+Each enabled named agent with an `rf_account_id` gets its own instance (`ramflux:<sha256-hex(account
 id)>`) and socket. `prx channel doctor` prints, per account, the socket path,
 the permission check, and the effective mode (`full`, `supervised (config)` or `supervised (host)`). The
 bridge has no default turn wall clock, approval expiry, answer deadline,
@@ -35,8 +35,9 @@ Protocol, config keys, encryption, and erase behavior are in
 [channels_config.ramflux]
 authorization_mode = "full"  # default
 
-# One socket per account: <workspace>/ramflux/run/<sha256-hex(account id)>.sock
-[channels_config.ramflux.accounts.agent_a]
+# One socket per enabled named agent carrying `rf_account_id`
+# (set through PUT /api/agents/{name}):
+# <workspace>/ramflux/run/<sha256-hex(account id)>.sock
 ```
 
 ## Policies

@@ -187,7 +187,7 @@ and `PUT /api/agents/main` stays refused.
 |---|---|---|
 | `GET /api/agents` | | `200 {"revision","agents":[readback…]}`: every configured named agent, retired ones included, sorted by name; Main and names outside the grammar are not listed |
 | `GET /api/agents/{name}` | | `200` readback; `main` gives Main's |
-| `PUT /api/agents/{name}` | `If-Match`; body `{"provider","model","autonomy","tools","enabled","prompt"?,"limits"?,"approval_wait_secs"?,"parent"?,"profile"?,"skills"?,"credential_ref"?,"tool_approvals"?}`, a full replacement (see the replacement table); `?confirm_high_risk` is accepted and ignored (no `428`) | `201` readback when created, `200` when replaced. The incarnation is created at the first `PUT`, whatever the switch or `enabled` say |
+| `PUT /api/agents/{name}` | `If-Match`; body `{"provider","model","autonomy","tools","enabled","prompt"?,"limits"?,"approval_wait_secs"?,"parent"?,"profile"?,"skills"?,"credential_ref"?,"tool_approvals"?,"rf_account_id"?}`, a full replacement (see the replacement table); `?confirm_high_risk` is accepted and ignored (no `428`) | `201` readback when created, `200` when replaced. The incarnation is created at the first `PUT`, whatever the switch or `enabled` say |
 | `DELETE /api/agents/{name}` | `If-Match` | `200 {"name","status":"retired","revision"}`. The agent stays configured, disabled, and takes no turn; a repeated `DELETE` gives the same body with the current revision. The purge is `agent_memory_purge_v1` |
 | `GET /api/gateway/targeted-agents` | | `200 {"revision","configured","effective","restart_required"}` |
 | `PUT /api/gateway/targeted-agents` | `If-Match`; `{"enabled":bool}` | `200`, same shape; the switch takes effect at the next daemon restart, so `restart_required` is `true` until then |
@@ -212,6 +212,14 @@ and `PUT /api/agents/main` stays refused.
   Readback includes `config.limits` with both fields, including nulls.
 - `approval_wait_secs`: optional integer 1 to 86400, the rf
   approve-and-continue wait; absent means 600 (`field_invalid`).
+- `rf_account_id`: optional string or `null`, the rf account the agent
+  answers as on the bridge channel. Absent keeps the stored value, `null`
+  clears it, a non-empty string sets it. One id belongs to one configured
+  agent, also a disabled or retired one until its purge; a second claim is
+  `field_invalid`. An enabled agent with one gets its bridge socket
+  `<workspace>/ramflux/run/<sha256-hex(id)>.sock` as soon as the write is
+  applied; every agent write briefly restarts every bridge socket. The purge
+  (`agent_memory_purge_v1`) also erases that account's bridge data.
 - `parent`: optional string or `null`: `"main"` or the name of a configured
   top-level agent (one without `parent`), not the agent itself; an agent that
   other agents name as their parent takes none; a retired parent is accepted

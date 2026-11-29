@@ -1,8 +1,10 @@
 //! `[channels_config.ramflux]` — local bridge to a ramflux agent-host.
 //!
-//! The socket is a same-user 0600 Unix socket. prx does not hold ramflux keys.
-//! The effective autonomy is the lower of `authorization_mode` (default
-//! `full`) and the optional `authorization` of `bridge.hello` (default `full`).
+//! Channel-wide settings only: the accounts are the `rf_account_id` of the
+//! named agents. Each socket is a same-user 0600 Unix socket. prx does not
+//! hold ramflux keys. The effective autonomy is the lowest of
+//! `authorization_mode` (default `full`), the agent record's `autonomy` and
+//! the deprecated optional `authorization` of `bridge.hello` (default `full`).
 
 use super::{Deserialize, JsonSchema, Result, Serialize};
 use std::path::PathBuf;

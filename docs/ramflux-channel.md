@@ -11,13 +11,33 @@ nodes, gateways, or custody. The agent-host owns those. The socket file is
 mode `0600`, owned by the same Unix user as prx. prx refuses to listen when
 the path is a symlink, the owner uid differs, or the mode is not `0600`.
 
-Each account listed under `[channels_config.ramflux.accounts]` gets its own
-channel instance and its own socket,
-`<workspace>/ramflux/run/<id_hash(account)>.sock`, where `id_hash` is the
-lower-case hex SHA-256 of the account id's UTF-8 bytes. With no account
-configured the daemon opens no socket. At start prx removes this user's own
-`0600` `*.sock` files in that directory that no configured account owns; it
-leaves anything else alone. The instance is registered as
+Bridge accounts come from the named agents (`/api/agents`). Every enabled
+agent whose record carries an `rf_account_id` gets its own channel instance
+and its own socket, `<workspace>/ramflux/run/<id_hash(account)>.sock`, where
+`id_hash` is the lower-case hex SHA-256 of the account id's UTF-8 bytes. No
+such agent: the daemon opens no socket. One account id belongs to one
+configured agent (also a disabled or retired one, until its purge); a second
+claim is refused as `field_invalid`. The set is derived each time the channels
+component starts, and every agent write (`PUT` or `DELETE /api/agents/{name}`)
+makes the daemon start the component again on the new configuration, so a
+socket appears or goes without a daemon restart. **Every agent write restarts
+every bridge instance**, also those whose account did not change: each host
+sees its connection close and must connect and send `bridge.hello` again. An
+unchanged account comes back on the same socket path; its stored frames are
+replayed and its waiting input resumes after that hello. A turn that was
+running is cancelled with the component: the host gets its terminal
+`turn.status` `failed` (live, or replayed after the next hello), and the
+message is not run again. Input that was accepted but had not started is run
+after the next hello. A disabled or retired agent has no socket; its data
+stays until the agent is purged, and the purge erases the account's bridge
+data (rows, outbox, waiting input, files and the data key), whether or not a
+host is connected. Changing an agent's `rf_account_id` moves the agent to the
+new account's socket; the old account's data stays and is erased only when
+the agent is purged while it names that account (a later purge does not reach
+an account the agent no longer names). The instance takes its persona
+(prompt, provider and model) from the agent record. At start prx removes this
+user's own `0600` `*.sock` files in that directory that no agent's account
+owns; it leaves anything else alone. The instance is registered as
 `ramflux:<id_hash(account)>`: turns, queue, replay, waiting rows, erase and
 health are per account, and a frame of one account is only ever written to
 that account's socket. A host that is not connected only delays its own
@@ -73,7 +93,7 @@ The host sends `bridge.hello`:
 | `protocol_version` | Must be `"1"`. |
 | `agent_account_id` | AI account this connection serves. |
 | `capabilities` | Optional. Host capability names. |
-| `authorization` | Optional. `full` or `supervised`, from the host's full-authorization switch. Absent means `full`. |
+| `authorization` | Optional and deprecated: the agent record's `autonomy` is the source. `full` or `supervised`; absent means `full`. Still accepted; it can only lower the mode. |
 
 prx replies `{ok, prx_version, effective_autonomy, capabilities}`.
 `capabilities` is always present; this revision sends
@@ -85,14 +105,19 @@ and one instance per configured account (see Trust boundary).
 `bridge_attachment_verify_v1` means prx uses fetched attachment bytes only when
 they match the declared `size` and `sha256`, and stores nothing that does not.
 
-The effective mode is the lower of the configured `authorization_mode` and the
-hello's `authorization`:
+The effective mode is the lowest of the configured `authorization_mode`, the
+bound agent record's `autonomy` (unset: the main agent's level; `readonly`
+counts as `supervised` on the bridge) and the hello's `authorization`:
 
-| Config `authorization_mode` | Host says | Effective |
-| --- | --- | --- |
-| `full` (default) | `full` or field absent | `full` |
-| `full` | `supervised` | `supervised` |
-| `supervised` | either | `supervised` |
+| Config `authorization_mode` | Agent `autonomy` | Host says | Effective |
+| --- | --- | --- | --- |
+| `full` (default) | `full` | `full` or field absent | `full` |
+| `full` | `full` | `supervised` | `supervised` |
+| `full` | `supervised` or `readonly` | either | `supervised` |
+| `supervised` | any | either | `supervised` |
+
+`prx channel doctor` names the side that lowered it: `supervised (config)`,
+`supervised (agent)` or `supervised (host)`.
 
 Before the first hello, and after a disconnect until the next one, only the
 configured mode applies. `follow_rf` is not a value: a config that sets it
@@ -352,17 +377,13 @@ encrypt_at_rest = true
 # Optional operator cap; unset sends each attachment's declared size.
 # max_bytes = 5242880
 
-[channels_config.ramflux.accounts.agent_a]
-system_prompt_file = "personas/agent_a.md"
-model = "example-model"
-provider = "example-provider"
-scope_profile = "default"
-cross_conversation_retrieval = false
 ```
 
-Unknown keys are rejected. Account ids must not contain a path separator.
+Unknown keys are rejected. The table has no accounts: an account is the
+`rf_account_id` of a named agent, set through `PUT /api/agents/{name}`
+(`"rf_account_id": "<account id>"`; absent keeps it, `null` clears it).
 Memory for an account is namespaced as `agent_account_id/conversation_id`.
-Cross-conversation retrieval is off unless the account sets it.
+Cross-conversation retrieval is off.
 
 ## At rest
 
@@ -597,6 +618,8 @@ backend produce a JSON-RPC error instead of `{erased:true}`.
 | Item | Status | Boundary |
 | --- | --- | --- |
 | Runtime `reply.task_propose` producer | Deferred | Wire encoding exists; the turn loop does not autonomously propose tasks. |
+| Per-agent tools and full per-agent autonomy in bridge turns | Known gap | A bridge turn uses the process tool registry, not the agent record's `tools`; the record's `autonomy` only decides whether tool calls ask (below `full`: they ask), so `readonly` behaves as `supervised`. Needs the channel turn path to take a per-turn tool set and level. |
+| Restart only the changed bridge instances | Known gap | Every agent write restarts every bridge instance (see Trust boundary). |
 | Remaining low-priority review findings | Deferred | Cursor/action deduplication, metadata hardening, and bounded-resource refinements remain separate followups. |
 
 ### Admission recovery and snapshots

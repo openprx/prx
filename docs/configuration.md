@@ -126,7 +126,7 @@ and the module-gate family are absorbed on load; they are not live switches.
 | `[channels_config.lark]` | `app_id` and `app_secret` required; `encrypt_key`/`verification_token` unset; `allowed_users = []`; `use_feishu = false`; `receive_mode = "websocket"`; `port` unset; `mention_only = false`. `receive_mode = "webhook"` requires `verification_token` at load |
 | `[channels_config.dingtalk]` | `client_id` and `client_secret` required; `allowed_users = []`; `mention_only = false` |
 | `[channels_config.qq]` | `app_id` and `app_secret` required; `allowed_users = []`; `mention_only = false` |
-| `[channels_config.ramflux]` | one instance and socket per `accounts` entry (`<workspace>/ramflux/run/<sha256-hex(account id)>.sock`; no entry: no socket); `socket_path` unset (only for an instance without an account); `authorization_mode = "full"` (`full` or `supervised`; the effective mode is the lower of this and `bridge.hello.authorization`, which defaults to `full`); `max_in_flight_per_conversation = 1`; `on_new_message = "queue"`; `turn_wall_clock_secs` unset (no wall clock; minimum 1 when set); `approval_wait_secs` unset (a supervised decision waits without expiry and `expires_at_ms` is `null`; minimum 1 when set); `encrypt_at_rest = true`; `surface_limits.max_blocks`, `max_actions`, `max_bytes` unset (no limit; minimum 1 when set); `attachment_fetch.max_bytes` unset (each fetch asks for the attachment's declared size; set it to cap every fetch); `allowed_block_types` the built-in surface set (Text, Markdown, Heading, KeyValue, Metric, List, TableFallback, Form, Input, Select, Progress, LogStream, Warning, Error, Success, Approval, ActionGroup, FilePreview, Fallback); `accounts = {}`. An account may set `system_prompt_file`, `model`, `provider`, `scope_profile`, `cross_conversation_retrieval` |
+| `[channels_config.ramflux]` | one instance and socket per enabled named agent carrying `rf_account_id` (`<workspace>/ramflux/run/<sha256-hex(account id)>.sock`; none: no socket); `socket_path` unset (only for an instance without an account); `authorization_mode = "full"` (`full` or `supervised`; the effective mode is the lowest of this, the agent record's `autonomy` and the deprecated optional `bridge.hello.authorization`, which defaults to `full`); `max_in_flight_per_conversation = 1`; `on_new_message = "queue"`; `turn_wall_clock_secs` unset (no wall clock; minimum 1 when set); `approval_wait_secs` unset (a supervised decision waits without expiry and `expires_at_ms` is `null`; minimum 1 when set); `encrypt_at_rest = true`; `surface_limits.max_blocks`, `max_actions`, `max_bytes` unset (no limit; minimum 1 when set); `attachment_fetch.max_bytes` unset (each fetch asks for the attachment's declared size; set it to cap every fetch); `allowed_block_types` the built-in surface set (Text, Markdown, Heading, KeyValue, Metric, List, TableFallback, Form, Input, Select, Progress, LogStream, Warning, Error, Success, Approval, ActionGroup, FilePreview, Fallback). There is no `accounts` table: accounts are the `rf_account_id` of named agents (`[agents.<name>]`, written through `/api/agents`), whose prompt, provider and model the instance uses |
 | `[memory]` | `backend = "sqlite"`; `auto_save = true`; `acl_enabled = false`; `legacy_conversation_turns_visible = true`; `archive_after_days = 7`; `purge_after_days = 30`; `conversation_retention_days = 3`; `daily_retention_days = 7`; `saved_session_retention_days = 0`; `message_retention_days = 0`; `embedding_provider = "local"`; `embedding_model = "prx-local-hash-v1"`; `embedding_dimensions = 384`; `vector_weight = 0.7`; `keyword_weight = 0.3`; `min_relevance_score = 0.4`; `embedding_cache_size = 10000`; `vector_candidate_cap = 2000`; `auto_hydrate = true`; `sqlite_open_timeout_secs` unset; `sqlite_read_pool_size` unset; `lucid_cmd` unset (`lucid`); `lucid_budget` unset (200); `lucid_recall_timeout_ms = 5000`; `lucid_store_timeout_ms = 3000`; `lucid_local_hit_threshold = 3`; `lucid_failure_cooldown_ms = 60000` |
 | `[memory.events]` | `record_user_messages = true`; `record_assistant_messages = true`; `record_tool_events = true` |
 | `[memory.semantic]` | `auto_promote_user_messages = true`; `auto_promote_assistant_messages = false`; `min_chars = 30` |
@@ -691,7 +691,8 @@ outbound_media_workspace_only = false
 
 # Local ramflux agent-host bridge. prx holds no ramflux keys.
 # authorization_mode: full (default) | supervised
-# Effective mode = the lower of this and bridge.hello.authorization (absent = full).
+# Effective mode = the lowest of this, the agent's autonomy and the deprecated
+# bridge.hello.authorization (absent = full).
 [channels_config.ramflux]
 authorization_mode = "full"
 max_in_flight_per_conversation = 1
@@ -699,14 +700,9 @@ on_new_message = "queue" # queue | interrupt
 # turn_wall_clock_secs = 600 # unset (default): no wall clock
 # approval_wait_secs = 900   # unset (default): supervised decisions wait without expiry
 encrypt_at_rest = true
-# One socket per account: <workspace>/ramflux/run/<sha256-hex(account id)>.sock
-
-[channels_config.ramflux.accounts.agent_a]
-# system_prompt_file = "personas/agent_a.md"
-# model = "example-model"
-# provider = "example-provider"
-# scope_profile = "default"
-# cross_conversation_retrieval = false
+# One socket per enabled agent with an rf account:
+# <workspace>/ramflux/run/<sha256-hex(account id)>.sock
+# The account is the agent's `rf_account_id` (set through PUT /api/agents/{name}).
 
 [heartbeat]
 interval_minutes = 30
