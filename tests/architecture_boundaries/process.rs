@@ -627,6 +627,12 @@ pub(super) fn native_working_root_selection_sites_are_explicit() {
             "src/tools/file_write.rs::working_root::.working_root=1",
             "src/tools/file_edit.rs::working_root::effective_root=1",
             "src/tools/file_edit.rs::working_root::.working_root=1",
+            // reply_attach resolves its path exactly as file_read does.
+            "src/tools/reply_attach.rs::with_workdir::.working_root=1",
+            "src/tools/reply_attach.rs::working_root::effective_root=1",
+            "src/tools/reply_attach.rs::working_root::.working_root=1",
+            "src/tools/reply_attach.rs::confine::.working_root=1",
+            "src/tools/reply_attach.rs::resolve::.working_root=1",
             "src/tools/mod.rs::default_tools_with_runtime::effective_root=1",
             "src/tools/mod.rs::all_tools_with_runtime_ext_and_extensions::effective_root=1",
             "src/tools/mod.rs::all_tools_with_runtime_ext_and_extensions::.workdir=1",
