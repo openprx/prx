@@ -174,6 +174,7 @@ pub(super) fn build(
         workspace: workspace_dir.to_path_buf(),
         persona: Mutex::new(None),
         bound_persona,
+        object_dir: Mutex::new(None),
         #[cfg(test)]
         forward_pause: Mutex::new(None),
         #[cfg(test)]

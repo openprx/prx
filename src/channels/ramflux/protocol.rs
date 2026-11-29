@@ -21,6 +21,7 @@ pub const BRIDGE_CAPABILITIES: &[&str] = &[
     "bridge_reply_attachment_v1",
     "bridge_attachment_verify_v1",
     "bridge_named_agent_v1",
+    "bridge_object_ref_v1",
 ];
 
 pub const METHOD_HELLO: &str = "bridge.hello";
@@ -256,6 +257,10 @@ pub struct BridgeHello {
     /// The host's autonomy ceiling. Absent means `full`.
     #[serde(default)]
     pub authorization: Option<HelloAuthorization>,
+    /// Absolute path of a directory the host created for this connection,
+    /// through which attachments travel as files (`bridge_object_ref_v1`).
+    #[serde(default)]
+    pub object_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -447,9 +452,10 @@ pub struct ReplyTaskProposeParams<'a> {
     pub steps: &'a [TaskStepWire<'a>],
 }
 
-/// One file sent to the user, inline. `size` and `sha256` (lowercase hex)
-/// describe the plain bytes that `bytes_b64` encodes. `stream_id` stays
-/// reserved and is never sent.
+/// One file sent to the user. `size` and `sha256` (lowercase hex) describe
+/// the plain bytes. Exactly one of `bytes_b64` (inline) and `object_name` (a
+/// file of that name in the connection's `object_dir`) is present.
+/// `stream_id` stays reserved and is never sent.
 #[derive(Debug, Clone, Serialize)]
 pub struct ReplyAttachmentParams<'a> {
     pub conversation_id: &'a str,
@@ -459,7 +465,10 @@ pub struct ReplyAttachmentParams<'a> {
     pub mime: &'a str,
     pub size: u64,
     pub sha256: &'a str,
-    pub bytes_b64: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_b64: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object_name: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -509,7 +518,12 @@ pub struct AttachmentFetchParams<'a> {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttachmentFetchResult {
-    pub bytes_b64: String,
+    /// Inline bytes. Absent when the host answered `object_name`.
+    #[serde(default)]
+    pub bytes_b64: Option<String>,
+    /// A file of this name in the connection's `object_dir`.
+    #[serde(default)]
+    pub object_name: Option<String>,
     pub mime: String,
 }
 

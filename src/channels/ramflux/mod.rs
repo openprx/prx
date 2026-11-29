@@ -13,6 +13,7 @@ mod eraser;
 mod hooks;
 mod inbound;
 mod instances;
+mod object_ref;
 mod outbound;
 mod outbox;
 mod protocol;
@@ -181,6 +182,9 @@ pub(crate) struct Inner {
     /// The persona of the agent this instance is bound to (none when unbound);
     /// it becomes the live persona at every hello.
     bound_persona: accounts::Persona,
+    /// The `object_dir` of the latest hello (`bridge_object_ref_v1`), checked
+    /// at hello; `None` when that hello named none.
+    object_dir: Mutex<Option<PathBuf>>,
     #[cfg(test)]
     forward_pause: Mutex<Option<(tokio::sync::oneshot::Sender<()>, Arc<tokio::sync::Barrier>)>>,
     #[cfg(test)]
@@ -1347,22 +1351,25 @@ impl RichChannel for RamfluxChannel {
 }
 
 impl RamfluxChannel {
-    /// Fetch one inbound attachment. Bytes are not logged.
+    /// Fetch one attachment of the active turn. Bytes are not logged.
+    ///
+    /// The host answers inline `bytes_b64` or an `object_name` in the
+    /// connection's `object_dir`. With `declared`, the bytes must match its
+    /// `size` and non-empty `sha256` before they are used; a mismatch is a
+    /// [`hooks::NotUsed`] error and nothing stays cached. An object file is
+    /// streamed (hashed and sealed into the media cache, never whole in
+    /// memory) and its bytes come back only up to the inline limit.
     ///
     /// # Errors
     ///
     /// Returns an error when no turn is active, the host rejects the fetch,
-    /// or the payload is not valid base64.
-    /// Fetch one attachment of the active turn. With `declared`, the decoded
-    /// bytes must match its `size` and non-empty `sha256` before they are
-    /// cached or returned; a mismatch is a [`hooks::NotUsed`] error and
-    /// nothing is stored.
+    /// the payload is not valid base64, or the object file is refused.
     pub async fn fetch_attachment(
         &self,
         object_id: &str,
         max_bytes: u64,
         declared: Option<&super::rich::AttachmentRef>,
-    ) -> anyhow::Result<Vec<u8>> {
+    ) -> anyhow::Result<FetchedAttachment> {
         let turn = crate::channels::rich_turn::active_turn()
             .ok_or_else(|| anyhow::anyhow!("ramflux attachment fetch has no active turn"))?;
         let fetched = outbound::fetch_attachment(
@@ -1376,13 +1383,21 @@ impl RamfluxChannel {
         if fetched.mime.is_empty() {
             anyhow::bail!("attachment mime is empty");
         }
-        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, fetched.bytes_b64)
-            .map_err(|error| anyhow::anyhow!("attachment bytes are not base64: {error}"))?;
-        if let Some(declared) = declared {
-            hooks::verify_fetched(declared, &bytes)?;
+        match (fetched.bytes_b64, fetched.object_name) {
+            (Some(bytes_b64), None) => {
+                let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, bytes_b64)
+                    .map_err(|error| anyhow::anyhow!("attachment bytes are not base64: {error}"))?;
+                if let Some(declared) = declared {
+                    hooks::verify_fetched(declared, &bytes)?;
+                }
+                self.inner.store_media(&turn.conversation_id, object_id, &bytes);
+                Ok(FetchedAttachment::Bytes(bytes))
+            }
+            (None, Some(name)) => {
+                object_ref::read_fetched(&self.inner, &turn.conversation_id, object_id, &name, declared).await
+            }
+            _ => anyhow::bail!("attachment fetch answered neither or both of bytes_b64 and object_name"),
         }
-        self.inner.store_media(&turn.conversation_id, object_id, &bytes);
-        Ok(bytes)
     }
 
     /// Encrypting memory view for the account bound by `bridge.hello`.
@@ -1400,4 +1415,13 @@ impl RamfluxChannel {
             scope,
         ))
     }
+}
+
+/// One fetched inbound attachment.
+#[derive(Debug)]
+pub enum FetchedAttachment {
+    /// The plain bytes, verified.
+    Bytes(Vec<u8>),
+    /// Verified and cached, but larger than prx reads into memory.
+    Stored { size: u64, sha256: String },
 }

@@ -94,11 +94,13 @@ The host sends `bridge.hello`:
 | `agent_account_id` | AI account this connection serves. |
 | `capabilities` | Optional. Host capability names. |
 | `authorization` | Optional and deprecated: the agent record's `autonomy` is the source. `full` or `supervised`; absent means `full`. Still accepted; it can only lower the mode. |
+| `object_dir` | Optional. Absolute path of a directory the host created for this connection; attachments then travel as files in it (see [Attachments as files](#attachments-as-files)). |
 
 prx replies `{ok, prx_version, effective_autonomy, capabilities}`.
 `capabilities` is always present; this revision sends
 `["bridge_v1", "bridge_multi_account_v1", "bridge_reply_attachment_v1",
-"bridge_attachment_verify_v1", "bridge_named_agent_v1"]`.
+"bridge_attachment_verify_v1", "bridge_named_agent_v1",
+"bridge_object_ref_v1"]`.
 `bridge_named_agent_v1` means every socket belongs to a named agent whose
 record (`rf_account_id`) defines the account, persona and autonomy. `bridge_multi_account_v1` means one socket
 and one instance per configured account (see Trust boundary).
@@ -106,6 +108,8 @@ and one instance per configured account (see Trust boundary).
 `reply.attachment` frames before the turn's `done` (see Sending files).
 `bridge_attachment_verify_v1` means prx uses fetched attachment bytes only when
 they match the declared `size` and `sha256`, and stores nothing that does not.
+`bridge_object_ref_v1` means prx takes the hello's `object_dir` and moves
+attachment bytes through files in it, in both directions.
 
 The effective mode is the lowest of the configured `authorization_mode`, the
 bound agent record's `autonomy` (unset: the main agent's level; `readonly`
@@ -255,11 +259,11 @@ turn in the conversation, as before.
 | `reply.surface` | `create`, `patch`, `stream_append`, or `close`. Blocks are declarative. `fallback_text` is required when blocks are present. |
 | `reply.task_update` | Runtime task and tool state. |
 | `reply.task_propose` | Deferred runtime producer; see FOLLOWUPS. |
-| `reply.attachment` | One file the agent attached with `reply_attach`, inline: `{conversation_id, turn_id, attachment_id, name, mime, size, sha256, bytes_b64, idempotency_key}`. `size` and `sha256` (lowercase hex) describe the plain bytes. `stream_id` is reserved and never sent. See [Sending files](#sending-files). |
+| `reply.attachment` | One file the agent attached with `reply_attach`: `{conversation_id, turn_id, attachment_id, name, mime, size, sha256, idempotency_key}` plus either `object_name` (the connection has an `object_dir`) or `bytes_b64` (inline). `size` and `sha256` (lowercase hex) describe the plain bytes. `stream_id` is reserved and never sent. See [Sending files](#sending-files). |
 | `reply.typing` | Typing indicator. |
 | `tool.event` | `started`, `progress`, `finished`, or `failed`. |
 | `approval.request` | Redacted arguments plus `args_hash` (SHA-256 of canonical JSON of the full arguments), `risk`, and `expires_at_ms` (`null` unless `approval_wait_secs` is set). |
-| `attachment.fetch` | Host returns `{bytes_b64, mime}` for one object referenced by the current turn. `max_bytes` is the attachment's declared `size`, unless the operator set `attachment_fetch.max_bytes`. Every attachment of a message is fetched, one at a time, in list order. prx waits for the answer without a deadline; the wait ends on the answer, on disconnect, when the message is deleted, or when the turn is cancelled (`turn.cancel` or its budget), and a fetch that did not finish yields `[attachment <id> was not fetched]`. The decoded bytes must have the declared `size` and, when the message declares a non-empty `sha256`, that digest; otherwise they are neither cached nor used and the model sees `[attachment <name> was not used: attachment_size_mismatch]` or `…: attachment_digest_mismatch]`. |
+| `attachment.fetch` | Host returns `{bytes_b64, mime}` or, on a connection with an `object_dir`, `{object_name, mime}` (see [Attachments as files](#attachments-as-files)) for one object referenced by the current turn. `max_bytes` is the attachment's declared `size`, unless the operator set `attachment_fetch.max_bytes`. Every attachment of a message is fetched, one at a time, in list order. prx waits for the answer without a deadline; the wait ends on the answer, on disconnect, when the message is deleted, or when the turn is cancelled (`turn.cancel` or its budget), and a fetch that did not finish yields `[attachment <id> was not fetched]`. The bytes must have the declared `size` and, when the message declares a non-empty `sha256`, that digest; otherwise they are neither cached nor used and the model sees `[attachment <name> was not used: attachment_size_mismatch]` or `…: attachment_digest_mismatch]`. |
 | `turn.status` | `started`, `thinking`, `tool_running`, `awaiting_approval`, `done`, or `failed`. |
 
 Surface blocks must use an allow-listed kind, must not contain script or HTML,
@@ -301,19 +305,30 @@ a stub.
 The `reply_attach` tool hands a workspace file to the reply of the turn it
 runs in (see [Tools](tools.md)). The turn comes from the runtime's turn scope,
 never from the model's arguments, so a call can attach only to its own turn
-in its own conversation and account. The file is read when the tool is
-called, sealed with the account key, and stored under the erase index of the
-turn's source message; the tool answers with its `attachment_id`, `name`,
-`mime`, `size` and `sha256`. There is no size, count or type limit.
+in its own conversation and account. The file is copied when the tool is
+called, streamed into a sealed chunked file (see [At rest](#at-rest)) indexed
+for erase under the turn's source message; the tool answers with its
+`attachment_id`, `name`, `mime`, `size` and `sha256`. prx sets no size, count
+or type limit. On a connection without `object_dir` a file goes inline, and
+the host's frames carry at most 72 MiB per line, so an inline file is at most
+52,428,800 bytes (50 MiB): a larger file is refused when the tool is called,
+with the tool error `attachment_too_large: <size> bytes; this connection
+carries at most 52428800 bytes inline`, and the turn goes on. That is the
+host's wire limit, not a prx policy. The tool decides from the connection as
+it is when it is called; if the connection has lost its `object_dir` by the
+time the turn ends, an oversized file is skipped with a warning and the turn
+still ends `done`.
 
 When the turn ends with `done`, prx sends one
 `reply.attachment` per file, in the order the tool registered them, after the
 final reply (`reply.text`, the final surface) and before the terminal
 `turn.status`. Each frame waits for its answer and is in the replay set: it
 is sealed to the outbox before it is written and replayed after a reconnect or
-a prx restart with the same `idempotency_key`. Once the host has answered the
-frame, or the frame is queued for replay, the stored file is removed. A host error for one frame is
-logged and the next file is sent.
+a prx restart with the same `idempotency_key`. An inline file's stored copy is
+removed once its frame is answered or queued for replay. A file sent by
+`object_name` keeps its stored copy until the host answers ok, so replay can
+write the file again (see [Attachments as files](#attachments-as-files)). A
+host error for one frame is logged and the next file is sent.
 
 `awaiting_approval` and the other mid-turn states neither send nor erase: a
 turn that waits at the approval gate keeps its files for as long as it waits
@@ -331,12 +346,52 @@ characters in it become `_`, and it is cut to 255 bytes with its extension
 kept. `mime` defaults to the type detected from the content and the name, else
 `application/octet-stream`.
 
-A frame carries the whole file as one JSON line: the base64 text is 4/3 of the
-file, and the sealed outbox row is about the same size. Until the host
-answers, two copies of the base64 text stay in memory (the request and the
-replay body), and while the frame is encoded and sealed a few more copies
+An inline frame carries the whole file as one JSON line: the base64 text is
+4/3 of the file, and the sealed outbox row is about the same size. Until the
+host answers, two copies of the base64 text stay in memory (the request and
+the replay body), and while the frame is encoded and sealed a few more copies
 exist briefly. Files are sent one at a time, so this is per file, not per
-turn.
+turn. A frame by `object_name` carries no bytes, and the file is streamed
+from the tool's copy to the object file without being held in memory.
+
+### Attachments as files
+
+When the hello names an `object_dir`, attachments move through files in it
+instead of base64 inside frames, in both directions, with no size limit and
+no deadline. prx accepts the directory only when it is an absolute path, a
+directory and not a symlink, owned by prx's own user, and closed to group and
+others (mode `0700`); otherwise the hello is refused with `-32602` and a
+message naming the reason (`object_dir is not an absolute path`, `object_dir
+is a symlink`, `object_dir is not a directory`, `object_dir is not owned by
+the prx user`, `object_dir is open to group or others (mode must be 0700)`,
+`object_dir cannot be read: …`). These are integrity checks. The directory
+belongs to the connection; a later hello replaces it, and a hello without
+`object_dir` turns files off.
+
+Outbound, every `reply.attachment` on such a connection names its file:
+`object_name` is exactly the `attachment_id` (a UUID minted by prx, nothing
+from the model), and the host joins it to its current `object_dir`. prx
+creates the file new, owner-only (`0600`), never through a symlink, streams
+it from the stored copy, and flushes and syncs it before the frame is
+written. Once the host answers ok, the file is the host's and prx never
+touches it again. On a host error answer prx unlinks the file, logs, and goes
+on with the next file. On every hello, before anything is replayed, prx
+writes each file whose frame has not been answered into the new connection's
+`object_dir` from its stored copy (a file already there with the right size
+is kept), so the replayed frame, unchanged, names a file that exists. A file
+written into an earlier connection's directory stays there.
+
+Inbound, the host may answer `attachment.fetch` with `{object_name, mime}`.
+The name must be one plain file name (no separator, not `.` or `..`). prx
+opens `<object_dir>/<object_name>` without following a symlink; the opened
+file must be a regular file owned by prx's user. prx streams it through
+SHA-256 and a byte count into the media cache (sealed, chunked), checks it
+against the declared `size` and `sha256` as for inline bytes, and unlinks the
+object file after reading it, matched or not. A refused file, or a file
+answer on a connection without `object_dir`, is a failed fetch
+(`[attachment <id> was not fetched]`). A file within 50 MiB is rendered for
+the model as an inline one is; a larger one is stored and verified, and the
+model sees only `[attachment <name> type=<mime> size=<size> sha256=<digest>]`.
 
 ## Ordering
 
@@ -395,6 +450,20 @@ account has a data key wrapped by the prx `SecretStore` master key. The data
 key lives only in process memory. `agent_offline` and shutdown zeroize it;
 the next `bridge.hello` unwraps it again. The wrapped key stays on disk until account removal. Associated data is the account id
 and the conversation id, so ciphertext cannot be moved between conversations.
+
+Files of any size (the stored copy of a `reply_attach` file and an inbound
+attachment received by `object_name`) are sealed in chunks instead: the file
+starts with `RF2` and a random 7-byte nonce prefix, followed by the chunks of
+the STREAM construction of the `aead` crate (`EncryptorBE32` over
+ChaCha20-Poly1305 with the account data key, 1 MiB of plaintext per chunk,
+the record's associated data on every chunk, the last chunk sealed as the
+last). A missing, reordered, cut or extra chunk does not open, and a one-shot
+blob (`RF1`) is never taken for a chunked file. They live under
+`media/<account>/<conversation>/` and are written new, owner-only, never
+through a symlink. Deleting the source message, the conversation or the
+account removes them; a reply file's copy is also removed when its turn fails
+or is cancelled, when the host acknowledges its frame, and by the leftover
+sweep. With `encrypt_at_rest` false they are plain owner-only files.
 
 Every sealed record is bound to a record id: a message row's idempotency key,
 or `event:{event_id}` for a row without one (`:payload` appended for its
@@ -623,6 +692,7 @@ backend produce a JSON-RPC error instead of `{erased:true}`.
 | Per-agent tools and full per-agent autonomy in bridge turns | Known gap | A bridge turn uses the process tool registry, not the agent record's `tools`; the record's `autonomy` only decides whether tool calls ask (below `full`: they ask), so `readonly` behaves as `supervised`. Needs the channel turn path to take a per-turn tool set and level. |
 | Restart only the changed bridge instances | Known gap | Every agent write restarts every bridge instance (see Trust boundary). |
 | Remaining low-priority review findings | Deferred | Cursor/action deduplication, metadata hardening, and bounded-resource refinements remain separate followups. |
+| Large inbound file content | Known gap | An inbound file over 50 MiB is stored and verified but the agent cannot read its content yet. |
 
 ### Admission recovery and snapshots
 

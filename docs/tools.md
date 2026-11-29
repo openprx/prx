@@ -94,8 +94,8 @@ seen by its next turn without a restart.
 `path` (required; resolved exactly as `file_read` resolves it at the call's
 autonomy level), `name` (optional; default the file's base name) and `mime`
 (optional; default the type detected from the content and the name, else
-`application/octet-stream`). The bytes are read when the tool is called;
-later changes to the file are not sent. On success the result is the JSON
+`application/octet-stream`). The file is copied (streamed, not read into
+memory) when the tool is called; later changes to it are not sent. On success the result is the JSON
 `{"attachment_id","name","mime","size","sha256"}` (`sha256` is lowercase hex
 of the bytes). A path that does not resolve or a file that cannot be read
 returns a tool error, and the turn continues.
@@ -106,7 +106,12 @@ approval wait keeps it) and erase it
 when the turn fails or is cancelled (see
 [Sending files](ramflux-channel.md#sending-files)). On every other surface, and
 in a child session, it answers that attachments are not available on this
-surface and attaches nothing. There is no size, count or type limit.
+surface and attaches nothing. The tool sets no size, count or type limit.
+A bridge connection without `object_dir` carries files inline, and the host's
+wire takes at most 52,428,800 bytes (50 MiB) per inline file: a larger file
+returns the tool error `attachment_too_large: <size> bytes; this connection
+carries at most 52428800 bytes inline`, and the turn continues. With
+`object_dir` there is no limit.
 
 ## Shell environment
 

@@ -296,6 +296,7 @@ impl FrameLog for Inner {
     }
 
     fn forget(&self, key: &RowKey) {
+        self.forget_attachment_copy(key);
         let removed = self
             .store
             .backend()
@@ -314,5 +315,109 @@ impl FrameLog for Inner {
             .backend()
             .and_then(|backend| backend.put_blob(&origin, SEQ_KIND, SEQ_KEY, &ceiling.to_be_bytes()))
             .is_ok()
+    }
+}
+
+// ── Reply attachments in the outbox (`bridge_object_ref_v1`) ─────────────────
+
+/// One unacknowledged `reply.attachment` row of an account.
+pub(super) struct PendingAttachment {
+    /// Internal turn id of the frame.
+    pub turn: String,
+    pub conversation_id: String,
+    pub attachment_id: String,
+    pub size: u64,
+    pub row: RowKey,
+}
+
+/// The attachment a stored `reply.attachment` frame carries, if it is one:
+/// its id, its size, and whether it names a file (`object_name`).
+fn attachment_of(stored: &StoredFrame) -> Option<(String, u64, bool)> {
+    let body: serde_json::Value = serde_json::from_str(&stored.body).ok()?;
+    if body.get("method").and_then(serde_json::Value::as_str) != Some(protocol::METHOD_REPLY_ATTACHMENT) {
+        return None;
+    }
+    let params = body.get("params")?;
+    let attachment_id = params.get("attachment_id")?.as_str()?.to_owned();
+    let size = params.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    Some((attachment_id, size, params.get("object_name").is_some()))
+}
+
+impl Inner {
+    /// Open one stored row of the account. `None` when it is gone or does
+    /// not open.
+    fn open_row(&self, account_id: &str, key: &RowKey) -> Option<StoredFrame> {
+        let backend = self.store.backend().ok()?;
+        let blob = backend
+            .get_blob(&key.account, &key.conversation, OUTBOX_KIND, &key.key)
+            .ok()??;
+        let plaintext = self.crypto.open(account_id, &key.conversation, &key.key, &blob).ok()?;
+        serde_json::from_slice(&plaintext).ok()
+    }
+
+    /// An acknowledged (or fenced) `reply.attachment` row takes its sealed
+    /// copy with it: the host has the file, or the frame is never sent.
+    fn forget_attachment_copy(&self, key: &RowKey) {
+        let Some(account) = self.account_id.lock().clone() else {
+            return;
+        };
+        if key.account != id_hash(&account) {
+            return;
+        }
+        let Some(stored) = self.open_row(&account, key) else {
+            return;
+        };
+        let Some((attachment_id, _, _)) = attachment_of(&stored) else {
+            return;
+        };
+        let copy = super::storage::reply_output_key(&stored.turn, &attachment_id);
+        let remove = move |inner: &Self| {
+            if let Err(error) = inner
+                .store
+                .remove_reply_output(&account, &stored.conversation_id, &copy)
+            {
+                tracing::warn!(%error, "ramflux acknowledged attachment copy was not removed");
+            }
+        };
+        // The copy may be large and is overwritten before removal: off the
+        // socket reader when a runtime is there.
+        match (tokio::runtime::Handle::try_current(), self.self_weak.upgrade()) {
+            (Ok(runtime), Some(inner)) => {
+                drop(runtime.spawn_blocking(move || remove(&inner)));
+            }
+            _ => remove(self),
+        }
+    }
+
+    /// Every unacknowledged `reply.attachment` row of the account that names
+    /// a file, read only.
+    /// Rows that do not open are skipped (the replay path removes them).
+    pub(super) fn pending_attachments(&self, account_id: &str) -> anyhow::Result<Vec<PendingAttachment>> {
+        let backend = self.store.backend()?;
+        let account = id_hash(account_id);
+        let mut pending = Vec::new();
+        for (conversation, key, blob) in backend.list_blobs_of_kind(&account, OUTBOX_KIND)? {
+            let Ok(plaintext) = self.crypto.open(account_id, &conversation, &key, &blob) else {
+                continue;
+            };
+            let Ok(stored) = serde_json::from_slice::<StoredFrame>(&plaintext) else {
+                continue;
+            };
+            let Some((attachment_id, size, true)) = attachment_of(&stored) else {
+                continue;
+            };
+            pending.push(PendingAttachment {
+                turn: stored.turn,
+                conversation_id: stored.conversation_id,
+                attachment_id,
+                size,
+                row: RowKey {
+                    account: account.clone(),
+                    conversation,
+                    key,
+                },
+            });
+        }
+        Ok(pending)
     }
 }

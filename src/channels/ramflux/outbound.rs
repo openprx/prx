@@ -4,6 +4,7 @@
 //! on the answer, on a disconnect, or when the frame's turn is cancelled.
 
 use super::Inner;
+use super::object_ref;
 use super::protocol::{
     self, AttachmentFetchParams, AttachmentFetchResult, ReplyAttachmentParams, ReplySurfaceParams,
     ReplyTaskProposeParams, ReplyTaskUpdateParams, ReplyTextParams, ReplyTypingParams, TaskStepWire, ToolEventParams,
@@ -14,7 +15,7 @@ use crate::channels::rich::{
     AttachmentReply, RichReply, SurfaceReply, TaskProposeReply, TaskStep, TaskUpdateReply, TextReply, ToolEvent,
     TurnState, TurnStatus, TypingReply,
 };
-use crate::tools::reply_attach::{OutputFile, ReplyOutput, ReplyOutputSink};
+use crate::tools::reply_attach::{OutputFile, OutputRefused, ReplyOutput, ReplyOutputSink};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -156,7 +157,8 @@ pub async fn send_attachment(rpc: &RpcHub, attachment: &AttachmentReply) -> anyh
         mime: &attachment.mime,
         size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
         sha256: &sha256,
-        bytes_b64,
+        bytes_b64: Some(bytes_b64),
+        object_name: None,
     };
     drop(bytes);
     request(rpc, protocol::METHOD_REPLY_ATTACHMENT, &params).await
@@ -268,9 +270,16 @@ async fn request_value(rpc: &RpcHub, method: &str, value: &Value) -> anyhow::Res
 // `started`, bound to the tool through `tools::reply_attach`, and settled only
 // by the turn's terminal status: sent before `done`, erased on `failed`, on a
 // `bridge_lost` turn, and on cancellation. Nothing is time-based: a list
-// outlives an approval wait of any length. The bytes live sealed in the
-// channel store under the erase index of the turn's source message; the list
-// holds only their metadata.
+// outlives an approval wait of any length. The bytes live as a sealed chunked
+// copy in the channel store under the erase index of the turn's source
+// message; the list holds only their metadata.
+//
+// With the connection's `object_dir` (`bridge_object_ref_v1`) a file goes
+// out as `object_name`: prx writes `<object_dir>/<attachment_id>` from the
+// sealed copy just before the frame. The copy stays until the host answers
+// (the outbox drops it with the acknowledged row), so a reconnect or restart
+// writes the file again into the new connection's directory before replay.
+// Without `object_dir` a file goes inline, up to the host's inline limit.
 //
 // Several account instances share this process and this map. Keys cannot
 // collide: every turn id is a fresh v4 UUID minted by the turn loop, and each
@@ -305,8 +314,17 @@ struct OutputState {
 }
 
 struct OutputEntry {
-    record: ReplyOutput,
+    /// `None` while the copy is being written; such an entry is never sent.
+    record: Option<ReplyOutput>,
     key: String,
+}
+
+/// The inline refusal shown to the model.
+fn too_large(size: u64) -> OutputRefused {
+    OutputRefused(format!(
+        "attachment_too_large: {size} bytes; this connection carries at most {} bytes inline",
+        object_ref::INLINE_MAX_BYTES
+    ))
 }
 
 impl ReplyOutputSink for TurnOutputs {
@@ -315,6 +333,11 @@ impl ReplyOutputSink for TurnOutputs {
             .inner
             .upgrade()
             .ok_or_else(|| anyhow::anyhow!("the bridge channel has stopped"))?;
+        // Decided from the connection as it is now; checked again at send.
+        let inline = object_ref::current_dir(&inner).is_none();
+        if inline && file.size > object_ref::INLINE_MAX_BYTES {
+            return Err(too_large(file.size).into());
+        }
         let account = inner
             .account_id
             .lock()
@@ -330,44 +353,70 @@ impl ReplyOutputSink for TurnOutputs {
             .ok_or_else(|| anyhow::anyhow!("this turn can no longer take attachments"))?;
         let attachment_id = uuid::Uuid::new_v4().to_string();
         let key = super::storage::reply_output_key(&self.turn_id, &attachment_id);
-        let record = ReplyOutput {
-            attachment_id,
-            name: wire_name(&file.name),
-            mime: file.mime,
-            size: u64::try_from(file.bytes.len()).unwrap_or(u64::MAX),
-            sha256: sha256_hex(&file.bytes),
-        };
         {
             let mut state = self.state.lock();
             if state.closed {
                 anyhow::bail!("this turn has ended; nothing was attached");
             }
-            // Listed before the bytes exist, so a sweep that lists the bytes
-            // also finds them claimed.
+            // Listed before the copy exists, so a sweep that lists the copy
+            // also finds it claimed.
             state.entries.push(OutputEntry {
-                record: record.clone(),
+                record: None,
                 key: key.clone(),
             });
         }
+        // Indexed under the source message before the copy exists, so a
+        // message erase reaches it.
+        super::erase_index::note(
+            &inner.store,
+            &inner.crypto,
+            &account,
+            &self.conversation_id,
+            &source,
+            None,
+            Some(&super::storage::reply_output_object(&self.turn_id, &attachment_id)),
+            None,
+        );
+        let mut reader = object_ref::DigestReader::new(std::io::BufReader::new(file.file), 0);
         let stored = inner.store.put_reply_output(
             &inner.crypto,
             &account,
             &self.conversation_id,
             &source,
             &key,
-            &file.bytes,
+            &mut reader,
         );
-        drop(file.bytes);
-        if let Err(error) = stored {
+        let (size, sha256, _) = reader.finish();
+        let refused = match &stored {
+            Err(error) => Some(anyhow::anyhow!("the attachment was not stored: {error}")),
+            // The file grew past the inline limit while it was copied.
+            Ok(_) if inline && size > object_ref::INLINE_MAX_BYTES => Some(too_large(size).into()),
+            Ok(_) => None,
+        };
+        if let Some(error) = refused {
             self.state.lock().entries.retain(|entry| entry.key != key);
-            anyhow::bail!("the attachment was not stored: {error}");
-        }
-        if self.state.lock().closed {
-            // The turn settled while the bytes were written.
             remove_output(&inner, &account, &self.conversation_id, &key);
-            anyhow::bail!("the turn ended while the attachment was stored");
+            return Err(error);
         }
-        Ok(record)
+        let record = ReplyOutput {
+            attachment_id,
+            name: wire_name(&file.name),
+            mime: file.mime,
+            size,
+            sha256,
+        };
+        {
+            let mut state = self.state.lock();
+            if !state.closed {
+                if let Some(entry) = state.entries.iter_mut().find(|entry| entry.key == key) {
+                    entry.record = Some(record.clone());
+                    return Ok(record);
+                }
+            }
+        }
+        // The turn settled while the copy was written.
+        remove_output(&inner, &account, &self.conversation_id, &key);
+        anyhow::bail!("the turn ended while the attachment was stored")
     }
 }
 
@@ -393,7 +442,8 @@ fn open_outputs(inner: &Inner, conversation_id: &str, turn_id: &str) {
 
 /// Once per account and process: remove outputs no live turn claims (an
 /// earlier process stopped before their turn ended). Runs under the list
-/// lock, so every claimed output is seen.
+/// lock, so every claimed output is seen. An output whose frame waits in the
+/// outbox for its answer is claimed too: replay needs its copy.
 fn sweep_leftovers(inner: &Inner, turns: &HashMap<String, Arc<TurnOutputs>>) {
     let Some(account) = inner.account_id.lock().clone() else {
         return;
@@ -402,6 +452,13 @@ fn sweep_leftovers(inner: &Inner, turns: &HashMap<String, Arc<TurnOutputs>>) {
     if SWEPT_ACCOUNTS.lock().contains(&account) || inner.store.backend().is_err() {
         return;
     }
+    let pending = match inner.pending_attachments(&account) {
+        Ok(pending) => pending,
+        Err(error) => {
+            tracing::warn!(%error, "ramflux leftover reply attachments were not removed");
+            return;
+        }
+    };
     let live: HashSet<String> = turns
         .values()
         .flat_map(|outputs| {
@@ -413,6 +470,11 @@ fn sweep_leftovers(inner: &Inner, turns: &HashMap<String, Arc<TurnOutputs>>) {
                 .map(|entry| entry.key.clone())
                 .collect::<Vec<_>>()
         })
+        .chain(
+            pending
+                .iter()
+                .map(|attachment| super::storage::reply_output_key(&attachment.turn, &attachment.attachment_id)),
+        )
         .collect();
     match inner.store.sweep_reply_outputs(&account, |key| live.contains(key)) {
         Ok(()) => {
@@ -423,8 +485,10 @@ fn sweep_leftovers(inner: &Inner, turns: &HashMap<String, Arc<TurnOutputs>>) {
 }
 
 /// Settle a turn's outputs: send them in registration order when `send`,
-/// then remove the stored bytes. A cancelled or erased turn sends nothing
-/// more; what was already sent stays sent.
+/// then remove the stored copies, except the copy of a frame that waits for
+/// its answer (replay needs it; the outbox drops it with the acknowledged
+/// row). A cancelled or erased turn sends nothing more; what was already sent
+/// stays sent.
 async fn settle_outputs(inner: &Inner, turn_id: &str, send: bool) {
     let Some(outputs) = TURN_OUTPUTS
         .lock()
@@ -445,10 +509,13 @@ async fn settle_outputs(inner: &Inner, turn_id: &str, send: bool) {
         let mut sending = send;
         for entry in &entries {
             sending = sending && !turn_cancelled(inner, &outputs.conversation_id, turn_id);
-            if sending {
-                send_output(inner, &outputs, account, entry).await;
+            let kept = match (&entry.record, sending) {
+                (Some(record), true) => send_output(inner, &outputs, account, entry, record).await,
+                _ => CopyFate::Remove,
+            };
+            if matches!(kept, CopyFate::Remove) {
+                remove_output(inner, account, &outputs.conversation_id, &entry.key);
             }
-            remove_output(inner, account, &outputs.conversation_id, &entry.key);
         }
     } else if !entries.is_empty() {
         tracing::warn!("ramflux reply attachments were not settled: the bridge account is not available");
@@ -466,14 +533,136 @@ fn turn_cancelled(inner: &Inner, conversation_id: &str, turn_id: &str) -> bool {
         .is_some_and(|slot| slot.token.is_cancelled())
 }
 
+/// What happens to an output's stored copy after its send.
+enum CopyFate {
+    Remove,
+    /// The frame waits for its answer.
+    Keep,
+}
+
 /// Send one stored output and wait for its acknowledgement. The frame is in
-/// the replay set, so it is sealed to the outbox before it is written.
-async fn send_output(inner: &Inner, outputs: &TurnOutputs, account: &str, entry: &OutputEntry) {
-    let plaintext = match inner
-        .store
-        .load_reply_output(&inner.crypto, account, &outputs.conversation_id, &entry.key)
-    {
-        Ok(Some(plaintext)) => plaintext,
+/// the replay set, so it is sealed to the outbox before it is written; it
+/// never carries more than inline bytes or a file name.
+async fn send_output(
+    inner: &Inner,
+    outputs: &TurnOutputs,
+    account: &str,
+    entry: &OutputEntry,
+    record: &ReplyOutput,
+) -> CopyFate {
+    match object_ref::current_dir(inner) {
+        Some(dir) => send_object(inner, outputs, account, entry, record, &dir).await,
+        None => {
+            send_inline(inner, outputs, account, entry, record).await;
+            CopyFate::Remove
+        }
+    }
+}
+
+fn attachment_params<'a>(
+    outputs: &'a TurnOutputs,
+    record: &'a ReplyOutput,
+    bytes_b64: Option<&'a str>,
+    object_name: Option<&'a str>,
+) -> ReplyAttachmentParams<'a> {
+    ReplyAttachmentParams {
+        conversation_id: &outputs.conversation_id,
+        turn_id: &outputs.turn_id,
+        attachment_id: &record.attachment_id,
+        name: &record.name,
+        mime: &record.mime,
+        size: record.size,
+        sha256: &record.sha256,
+        bytes_b64,
+        object_name,
+    }
+}
+
+/// Write `<dir>/<attachment_id>` from the sealed copy (streamed, synced),
+/// then send the frame naming it. On the host's error answer the file is
+/// unlinked; once the host answered ok the file is the host's.
+async fn send_object(
+    inner: &Inner,
+    outputs: &TurnOutputs,
+    account: &str,
+    entry: &OutputEntry,
+    record: &ReplyOutput,
+    dir: &std::path::Path,
+) -> CopyFate {
+    let written = {
+        let Some(worker) = inner.self_weak.upgrade() else {
+            return CopyFate::Remove;
+        };
+        let dir = dir.to_path_buf();
+        let name = record.attachment_id.clone();
+        let account = account.to_owned();
+        let conversation = outputs.conversation_id.clone();
+        let key = entry.key.clone();
+        crate::runtime::blocking::spawn_blocking(move || {
+            object_ref::write_object(&dir, &name, |output| {
+                Ok(worker
+                    .store
+                    .open_reply_output(&worker.crypto, &account, &conversation, &key, output)?)
+            })
+        })
+        .await
+    };
+    match written {
+        Ok(Ok(Some(_))) => {}
+        Ok(Ok(None)) => {
+            tracing::debug!("ramflux reply attachment was erased before it was sent");
+            return CopyFate::Remove;
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "ramflux reply attachment file was not written");
+            return CopyFate::Remove;
+        }
+        Err(error) => {
+            tracing::warn!(%error, "ramflux reply attachment file was not written");
+            return CopyFate::Remove;
+        }
+    }
+    let name = record.attachment_id.as_str();
+    let params = attachment_params(outputs, record, None, Some(name));
+    let value = match serde_json::to_value(&params) {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!(%error, "ramflux reply attachment was not encoded");
+            object_ref::remove_object(dir, name);
+            return CopyFate::Remove;
+        }
+    };
+    match inner.rpc.request(protocol::METHOD_REPLY_ATTACHMENT, &value).await {
+        Ok(_) => CopyFate::Remove,
+        // Written or queued, not answered: replay sends it again.
+        Err(RpcFailure::Cancelled | RpcFailure::ConnectionLost) => CopyFate::Keep,
+        Err(error) => {
+            tracing::warn!(%error, "ramflux reply attachment was not delivered");
+            object_ref::remove_object(dir, name);
+            CopyFate::Remove
+        }
+    }
+}
+
+/// Send one output inline. A copy over the inline limit is skipped: the
+/// connection lost its `object_dir` after the output was registered.
+async fn send_inline(inner: &Inner, outputs: &TurnOutputs, account: &str, entry: &OutputEntry, record: &ReplyOutput) {
+    if record.size > object_ref::INLINE_MAX_BYTES {
+        tracing::warn!(
+            size = record.size,
+            "ramflux reply attachment is over the inline limit of this connection; not sent"
+        );
+        return;
+    }
+    let mut plaintext = Vec::new();
+    match inner.store.open_reply_output(
+        &inner.crypto,
+        account,
+        &outputs.conversation_id,
+        &entry.key,
+        &mut plaintext,
+    ) {
+        Ok(Some(_)) => {}
         Ok(None) => {
             tracing::debug!("ramflux reply attachment was erased before it was sent");
             return;
@@ -482,19 +671,10 @@ async fn send_output(inner: &Inner, outputs: &TurnOutputs, account: &str, entry:
             tracing::warn!(%error, "ramflux reply attachment was not read");
             return;
         }
-    };
+    }
     let bytes_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &plaintext);
     drop(plaintext);
-    let params = ReplyAttachmentParams {
-        conversation_id: &outputs.conversation_id,
-        turn_id: &outputs.turn_id,
-        attachment_id: &entry.record.attachment_id,
-        name: &entry.record.name,
-        mime: &entry.record.mime,
-        size: entry.record.size,
-        sha256: &entry.record.sha256,
-        bytes_b64: "",
-    };
+    let params = attachment_params(outputs, record, None, None);
     let mut value = match serde_json::to_value(&params) {
         Ok(value) => value,
         Err(error) => {

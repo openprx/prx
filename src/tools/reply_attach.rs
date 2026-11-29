@@ -1,9 +1,10 @@
 //! `reply_attach`: attach a workspace file to the reply of the current turn.
 //!
-//! The bytes are read when the tool is called, not when the reply is sent, so
-//! later changes to the file are not sent. The file is handed to the surface
-//! the turn runs on, which stores it until the turn ends: on success the
-//! surface sends it after the final reply, on failure or cancel it is erased.
+//! The file is copied when the tool is called, not when the reply is sent, so
+//! later changes to it are not sent. The open file is handed to the surface
+//! the turn runs on, which copies it (streamed, never whole in memory) and
+//! stores the copy until the turn ends: on success the surface sends it after
+//! the final reply, on failure or cancel it is erased.
 //!
 //! The turn comes only from the runtime: the task-local turn scope the channel
 //! turn loop sets around its work (`channels::rich_turn::scope`), cross-checked
@@ -13,7 +14,8 @@
 //! its live turns; on any other surface the tool answers one sentence and
 //! attaches nothing.
 //!
-//! There is no size, count or type limit. The path resolves exactly as
+//! The tool sets no size, count or type limit; a surface may refuse a file its
+//! wire cannot carry ([`OutputRefused`]). The path resolves exactly as
 //! `file_read` resolves it at the call's autonomy level.
 
 use super::traits::{Tool, ToolCategory, ToolResult};
@@ -21,7 +23,8 @@ use crate::security::SecurityPolicy;
 use async_trait::async_trait;
 use serde_json::json;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::{Read, Seek};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 /// Public tool name.
@@ -33,13 +36,24 @@ const NOT_AVAILABLE: &str = "Attachments are not available on this surface; noth
 /// MIME type when neither the caller nor the content names one.
 const FALLBACK_MIME: &str = "application/octet-stream";
 
+/// Leading bytes read to detect the content type.
+const SNIFF_BYTES: u64 = 64 * 1024;
+
 /// One file handed to the current turn's reply.
 pub struct OutputFile {
     /// Display name as the caller gave it; the surface makes it safe for its wire.
     pub name: String,
     pub mime: String,
-    pub bytes: Vec<u8>,
+    /// The file, opened by the tool and positioned at its start.
+    pub file: std::fs::File,
+    /// Its length when it was opened; the copy counts the real length.
+    pub size: u64,
 }
+
+/// A refusal from the surface whose text goes to the model as it is.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct OutputRefused(pub String);
 
 /// What the surface stored for one output, as reported to the model.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -58,8 +72,9 @@ pub trait ReplyOutputSink: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns an error when the turn can no longer take outputs or the bytes
-    /// cannot be stored.
+    /// Returns an error when the turn can no longer take outputs or the file
+    /// cannot be stored; [`OutputRefused`] when the surface's wire cannot
+    /// carry it.
     fn register(&self, file: OutputFile) -> anyhow::Result<ReplyOutput>;
 }
 
@@ -181,6 +196,27 @@ fn failure(error: String) -> ToolResult {
     }
 }
 
+/// Open `path`, detect its type from its first bytes when `mime` is not
+/// given, and rewind it.
+fn open_output(path: &Path, name: String, mime: Option<String>) -> std::io::Result<OutputFile> {
+    let mut file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    let mime = match mime {
+        Some(mime) => mime,
+        None => {
+            let mut head = Vec::new();
+            (&mut file).take(SNIFF_BYTES).read_to_end(&mut head)?;
+            file.rewind()?;
+            let hint = crate::media::type_id::TypeHint::new().with_file_name(&name);
+            crate::media::type_id::resolve(&hint, &head)
+                .mime
+                .unwrap_or(FALLBACK_MIME)
+                .to_owned()
+        }
+    };
+    Ok(OutputFile { name, mime, file, size })
+}
+
 fn optional_text<'a>(args: &'a serde_json::Value, key: &str) -> Option<&'a str> {
     args.get(key)
         .and_then(serde_json::Value::as_str)
@@ -248,10 +284,6 @@ impl Tool for ReplyAttachTool {
             Ok(resolved) => resolved,
             Err(error) => return Ok(failure(error)),
         };
-        let bytes = match tokio::fs::read(&resolved).await {
-            Ok(bytes) => bytes,
-            Err(error) => return Ok(failure(format!("Failed to read file: {error}"))),
-        };
         let name = optional_text(&args, "name").map_or_else(
             || {
                 resolved
@@ -260,21 +292,20 @@ impl Tool for ReplyAttachTool {
             },
             str::to_owned,
         );
-        let mime = optional_text(&args, "mime").map_or_else(
-            || {
-                let hint = crate::media::type_id::TypeHint::new().with_file_name(&name);
-                crate::media::type_id::resolve(&hint, &bytes)
-                    .mime
-                    .unwrap_or(FALLBACK_MIME)
-                    .to_owned()
-            },
-            str::to_owned,
-        );
-        // Sealing and storing is blocking work on bytes of any size.
-        let stored = tokio::task::spawn_blocking(move || sink.register(OutputFile { name, mime, bytes })).await;
+        let mime = optional_text(&args, "mime").map(str::to_owned);
+        // Opening, sniffing and copying are blocking work on files of any size.
+        let stored = tokio::task::spawn_blocking(move || {
+            let file = open_output(&resolved, name, mime).map_err(|error| format!("Failed to read file: {error}"))?;
+            sink.register(file)
+                .map_err(|error| match error.downcast_ref::<OutputRefused>() {
+                    Some(refused) => refused.0.clone(),
+                    None => format!("The attachment was not registered: {error}"),
+                })
+        })
+        .await;
         let mut output = match stored {
             Ok(Ok(output)) => output,
-            Ok(Err(error)) => return Ok(failure(format!("The attachment was not registered: {error}"))),
+            Ok(Err(error)) => return Ok(failure(error)),
             Err(error) => return Ok(failure(format!("The attachment was not registered: {error}"))),
         };
         // The name is shown to the model; a media marker in it stays text.

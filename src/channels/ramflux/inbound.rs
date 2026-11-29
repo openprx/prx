@@ -39,6 +39,9 @@ pub enum InboundError {
     Unsupported,
     #[error("not authorized")]
     NotAuthorized,
+    /// A param that fails its integrity check, with the reason.
+    #[error("{0}")]
+    InvalidParam(String),
 }
 
 /// Handle one frame from the agent-host.
@@ -190,7 +193,13 @@ async fn dispatch(inner: &std::sync::Arc<Inner>, method: &str, params: &Value) -
         }
     }
     match method {
-        protocol::METHOD_HELLO => on_hello(inner, params),
+        protocol::METHOD_HELLO => {
+            let ack = on_hello(inner, params)?;
+            // Unacknowledged reply files go into this connection's object_dir
+            // before anything is replayed.
+            super::object_ref::restore_pending(inner).await;
+            Ok(ack)
+        }
         protocol::METHOD_PING => on_ping(inner),
         protocol::METHOD_INBOUND_MESSAGE => on_message(inner, params).await,
         protocol::METHOD_INBOUND_SURFACE => on_surface(inner, params).await,
@@ -213,6 +222,12 @@ fn on_hello(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     if hello.agent_account_id.is_empty() {
         return Err(InboundError::Failed("agent_account_id is empty".to_string()));
     }
+    let object_dir = hello
+        .object_dir
+        .as_deref()
+        .map(super::object_ref::validate_dir)
+        .transpose()
+        .map_err(InboundError::InvalidParam)?;
     if inner
         .account_id
         .lock()
@@ -250,6 +265,7 @@ fn on_hello(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
         "ramflux bridge hello"
     );
     *inner.persona.lock() = Some(persona);
+    *inner.object_dir.lock() = object_dir;
     inner.hello_done.store(true, Ordering::Release);
     inner.paused.store(false, Ordering::Release);
     let ack = BridgeHelloAck {
@@ -834,7 +850,7 @@ fn error_body(error: &InboundError) -> RpcErrorBody {
         InboundError::Version(_) | InboundError::NotAuthorized => (-32003, error.to_string()),
         InboundError::Unsupported => (-32601, error.to_string()),
         InboundError::UnknownMethod(_) => (-32601, error.to_string()),
-        InboundError::TurnId(message) => (-32602, message.clone()),
+        InboundError::TurnId(message) | InboundError::InvalidParam(message) => (-32602, message.clone()),
         InboundError::BadParams(_) => (-32602, "invalid bridge params".to_string()),
         InboundError::Failed(message) => (-32603, message.clone()),
     };

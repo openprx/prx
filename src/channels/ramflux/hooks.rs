@@ -41,7 +41,10 @@ pub(super) async fn enrich_inbound(
             None => fetch.await,
         };
         match fetched {
-            Ok(bytes) => parts.push(render_attachment(&attachment, &bytes)),
+            Ok(super::FetchedAttachment::Bytes(bytes)) => parts.push(render_attachment(&attachment, &bytes)),
+            Ok(super::FetchedAttachment::Stored { size, sha256 }) => {
+                parts.push(render_stored(&attachment, size, &sha256));
+            }
             Err(error) if error.is::<NotUsed>() => {
                 let code = error
                     .downcast_ref::<NotUsed>()
@@ -100,6 +103,16 @@ fn render_attachment(attachment: &crate::channels::rich::AttachmentRef, bytes: &
     let digest = sha256_hex(bytes);
     let mime = crate::multimodal::make_media_markers_inert(mime);
     format!("[attachment {name} type={mime} size={} sha256={digest}]", bytes.len())
+}
+
+/// The line for a verified attachment too large to read into memory: its
+/// name, type, size and digest; the content is not shown.
+fn render_stored(attachment: &crate::channels::rich::AttachmentRef, size: u64, sha256: &str) -> String {
+    let name = crate::multimodal::make_media_markers_inert(
+        attachment.name.as_deref().unwrap_or(attachment.object_id.as_str()),
+    );
+    let mime = crate::multimodal::make_media_markers_inert(attachment.mime.as_str());
+    format!("[attachment {name} type={mime} size={size} sha256={sha256}]")
 }
 
 /// Fetched bytes that did not match the inbound declaration, with the code.

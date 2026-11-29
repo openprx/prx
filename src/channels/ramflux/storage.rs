@@ -436,25 +436,101 @@ pub fn secure_remove(path: &Path) -> Result<(), StorageError> {
     crypto::overwrite_and_remove(path).map_err(|error| StorageError::Io(error.to_string()))
 }
 
-/// Blob kind of a sealed reply attachment, kept until its turn ends.
+/// Blob kind of a reply attachment's marker row, kept until its turn ends.
+/// The row holds no bytes: it places the attachment under the erase index of
+/// its source message and lists it for the leftover sweep. The sealed copy
+/// itself is a chunked file at [`ChannelStore::reply_output_path`].
 const REPLY_OUTPUT_KIND: &str = "reply_output";
+
+/// Erase-index media id of one reply attachment of a turn. Its sealed copy
+/// lives at the media path of this id, so the media erase of a message, a
+/// conversation or an account removes it.
+#[must_use]
+pub fn reply_output_object(turn_id: &str, attachment_id: &str) -> String {
+    format!("reply_output:{turn_id}:{attachment_id}")
+}
 
 /// Stored key of one reply attachment of a turn.
 #[must_use]
 pub fn reply_output_key(turn_id: &str, attachment_id: &str) -> String {
-    name(&format!("reply_output:{turn_id}:{attachment_id}"))
+    name(&reply_output_object(turn_id, attachment_id))
+}
+
+/// Create `path` for writing: new, owner-only, never through a symlink.
+fn create_private(path: &Path) -> Result<std::fs::File, StorageError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| StorageError::Io(error.to_string()))?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path).map_err(|error| StorageError::Io(error.to_string()))
+}
+
+/// Open `path` for reading, never through a symlink.
+fn open_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
+/// Seal everything `input` yields into a new file at `path`, flushed and
+/// synced. A partial file is removed on error. Returns the plaintext length.
+fn write_sealed(
+    crypto: &AccountCrypto,
+    account_id: &str,
+    scope: &str,
+    record_id: &str,
+    path: &Path,
+    input: &mut dyn std::io::Read,
+) -> Result<u64, StorageError> {
+    let file = create_private(path)?;
+    let mut writer = std::io::BufWriter::new(file);
+    let written = crypto
+        .seal_stream(account_id, scope, record_id, input, &mut writer)
+        .map_err(StorageError::from)
+        .and_then(|length| {
+            let file = writer
+                .into_inner()
+                .map_err(|error| StorageError::Io(error.error().to_string()))?;
+            file.sync_all().map_err(|error| StorageError::Io(error.to_string()))?;
+            Ok(length)
+        });
+    if written.is_err() {
+        if let Err(error) = secure_remove(path) {
+            tracing::warn!(%error, "ramflux partial sealed file was not removed");
+        }
+    }
+    written
 }
 
 impl ChannelStore {
-    /// Seal and store one reply attachment under the erase index of its
-    /// turn's source message, so deleting that message, the conversation or
-    /// the account removes it.
+    /// Where the sealed copy of one reply attachment lives, from the stored
+    /// (hashed) account and conversation and the attachment's key. Equal to
+    /// [`Self::media_path`] of [`reply_output_object`].
+    fn reply_output_file(&self, account: &str, conversation: &str, key: &str) -> PathBuf {
+        self.root.join("media").join(account).join(conversation).join(key)
+    }
+
+    /// Store one reply attachment under the erase index of its turn's source
+    /// message, so deleting that message, the conversation or the account
+    /// removes it: the marker row first, then the sealed copy, streamed from
+    /// `input` (never whole in memory). Returns the plaintext length.
     ///
     /// # Errors
     ///
     /// Returns [`StorageError`] without the transactional store, when the
     /// account key is locked, when the source message was erased, or when the
-    /// write fails.
+    /// write fails; nothing stays stored then.
     pub fn put_reply_output(
         &self,
         crypto: &AccountCrypto,
@@ -462,49 +538,80 @@ impl ChannelStore {
         conversation_id: &str,
         source_message_id: &str,
         key: &str,
-        plaintext: &[u8],
-    ) -> Result<(), StorageError> {
+        input: &mut dyn std::io::Read,
+    ) -> Result<u64, StorageError> {
         let backend = self.backend().map_err(|error| StorageError::Io(error.to_string()))?;
         let origin = crate::memory::erasure::ErasureOrigin::new(account_id, conversation_id, source_message_id);
-        let blob = crypto.seal(account_id, &origin.conversation, key, plaintext)?;
         backend
-            .put_blob(&origin, REPLY_OUTPUT_KIND, key, &blob)
-            .map_err(|error| StorageError::Io(error.to_string()))
+            .put_blob(&origin, REPLY_OUTPUT_KIND, key, &[])
+            .map_err(|error| StorageError::Io(error.to_string()))?;
+        let path = self.reply_output_file(&origin.account, &origin.conversation, key);
+        let written = write_sealed(crypto, account_id, &origin.conversation, key, &path, input);
+        if written.is_err() {
+            if let Err(error) = backend.remove_blob(&origin.account, &origin.conversation, REPLY_OUTPUT_KIND, key) {
+                tracing::warn!(%error, "ramflux reply attachment marker was not removed");
+            }
+        }
+        written
     }
 
-    /// Open one reply attachment. `None` when it is gone (sent or erased).
+    /// Open one reply attachment into `output`, one chunk at a time. `None`
+    /// when it is gone (sent or erased); on an error the caller discards
+    /// what was written.
     ///
     /// # Errors
     ///
-    /// Returns [`StorageError`] when the read fails or the row does not open.
-    pub fn load_reply_output(
+    /// Returns [`StorageError`] when the read fails or the copy does not open.
+    pub fn open_reply_output(
         &self,
         crypto: &AccountCrypto,
         account_id: &str,
         conversation_id: &str,
         key: &str,
-    ) -> Result<Option<Vec<u8>>, StorageError> {
+        output: &mut dyn std::io::Write,
+    ) -> Result<Option<u64>, StorageError> {
         let backend = self.backend().map_err(|error| StorageError::Io(error.to_string()))?;
+        let account = name(account_id);
         let conversation = name(conversation_id);
-        let Some(blob) = backend
-            .get_blob(&name(account_id), &conversation, REPLY_OUTPUT_KIND, key)
+        if backend
+            .get_blob(&account, &conversation, REPLY_OUTPUT_KIND, key)
             .map_err(|error| StorageError::Io(error.to_string()))?
-        else {
+            .is_none()
+        {
             return Ok(None);
+        }
+        let path = self.reply_output_file(&account, &conversation, key);
+        let file = match open_private(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(StorageError::Io(error.to_string())),
         };
-        Ok(Some(crypto.open(account_id, &conversation, key, &blob)?))
+        let mut reader = std::io::BufReader::new(file);
+        Ok(Some(crypto.open_stream(
+            account_id,
+            &conversation,
+            key,
+            &mut reader,
+            output,
+        )?))
     }
 
-    /// Remove one reply attachment. A missing row is success.
+    /// Remove one reply attachment: its sealed copy, then its marker row. A
+    /// missing copy or row is success.
     ///
     /// # Errors
     ///
-    /// Returns [`StorageError`] without the transactional store or when the
+    /// Returns [`StorageError`] without the transactional store or when a
     /// delete fails.
     pub fn remove_reply_output(&self, account_id: &str, conversation_id: &str, key: &str) -> Result<(), StorageError> {
+        self.remove_reply_output_hashed(&name(account_id), &name(conversation_id), key)
+    }
+
+    fn remove_reply_output_hashed(&self, account: &str, conversation: &str, key: &str) -> Result<(), StorageError> {
         let backend = self.backend().map_err(|error| StorageError::Io(error.to_string()))?;
+        secure_remove(&self.reply_output_file(account, conversation, key))?;
         backend
-            .remove_blob(&name(account_id), &name(conversation_id), REPLY_OUTPUT_KIND, key)
+            .remove_blob(account, conversation, REPLY_OUTPUT_KIND, key)
             .map_err(|error| StorageError::Io(error.to_string()))
     }
 
@@ -522,11 +629,30 @@ impl ChannelStore {
             .map_err(|error| StorageError::Io(error.to_string()))?;
         for (conversation, key, _) in rows {
             if !live(&key) {
-                backend
-                    .remove_blob(&account, &conversation, REPLY_OUTPUT_KIND, &key)
-                    .map_err(|error| StorageError::Io(error.to_string()))?;
+                self.remove_reply_output_hashed(&account, &conversation, &key)?;
             }
         }
         Ok(())
+    }
+
+    /// Cache one inbound attachment as a sealed chunked file at its media
+    /// path, streamed from `input`. An earlier copy of the same object is
+    /// replaced. Returns the plaintext length.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] when the account key is locked or the write
+    /// fails; no partial file stays then.
+    pub fn put_media_stream(
+        &self,
+        crypto: &AccountCrypto,
+        account_id: &str,
+        conversation_id: &str,
+        object_id: &str,
+        input: &mut dyn std::io::Read,
+    ) -> Result<u64, StorageError> {
+        let path = self.media_path(account_id, conversation_id, object_id);
+        secure_remove(&path)?;
+        write_sealed(crypto, account_id, conversation_id, object_id, &path, input)
     }
 }
