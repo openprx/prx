@@ -385,8 +385,8 @@ async fn image_and_text_attachments_reach_the_provider() {
             "chat": {"conversation_id": "conv-1", "kind": "dm", "member_count": 2, "mentioned": false},
             "text": "see the files",
             "attachments": [
-                {"object_id": "obj-img", "mime": "image/png", "size": image.len(), "name": "pic.png", "sha256": "abc"},
-                {"object_id": "obj-txt", "mime": "text/plain", "size": text.len(), "name": "notes.txt", "sha256": "def"}
+                {"object_id": "obj-img", "mime": "image/png", "size": image.len(), "name": "pic.png", "sha256": "08a0639ea0130a58a68109aad58835430fe8b138d8f1f606219dc73a2623c2b1"},
+                {"object_id": "obj-txt", "mime": "text/plain", "size": text.len(), "name": "notes.txt", "sha256": "f1e0c044e707c28332161e397e21f3afc2c587efd7a85a785b0d622e0ae8c469"}
             ],
             "timestamp_ms": 1
         }

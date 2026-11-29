@@ -239,7 +239,7 @@ async fn turnid_supplied_and_all_outbound_serializers_keep_internal_identity() {
                     summary: None,
                 })
                 .await;
-            sending.fetch_attachment("object", 10).await.unwrap();
+            sending.fetch_attachment("object", 10, None).await.unwrap();
             let context = crate::agent::channel_approval::lookup(&run).unwrap();
             let _ = context
                 .resolver

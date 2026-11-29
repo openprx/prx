@@ -1349,7 +1349,16 @@ impl RamfluxChannel {
     ///
     /// Returns an error when no turn is active, the host rejects the fetch,
     /// or the payload is not valid base64.
-    pub async fn fetch_attachment(&self, object_id: &str, max_bytes: u64) -> anyhow::Result<Vec<u8>> {
+    /// Fetch one attachment of the active turn. With `declared`, the decoded
+    /// bytes must match its `size` and non-empty `sha256` before they are
+    /// cached or returned; a mismatch is a [`hooks::NotUsed`] error and
+    /// nothing is stored.
+    pub async fn fetch_attachment(
+        &self,
+        object_id: &str,
+        max_bytes: u64,
+        declared: Option<&super::rich::AttachmentRef>,
+    ) -> anyhow::Result<Vec<u8>> {
         let turn = crate::channels::rich_turn::active_turn()
             .ok_or_else(|| anyhow::anyhow!("ramflux attachment fetch has no active turn"))?;
         let fetched = outbound::fetch_attachment(
@@ -1365,6 +1374,9 @@ impl RamfluxChannel {
         }
         let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, fetched.bytes_b64)
             .map_err(|error| anyhow::anyhow!("attachment bytes are not base64: {error}"))?;
+        if let Some(declared) = declared {
+            hooks::verify_fetched(declared, &bytes)?;
+        }
         self.inner.store_media(&turn.conversation_id, object_id, &bytes);
         Ok(bytes)
     }

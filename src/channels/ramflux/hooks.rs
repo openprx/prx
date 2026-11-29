@@ -31,7 +31,7 @@ pub(super) async fn enrich_inbound(
     // fetch that did not finish reaches the turn.
     for attachment in attachments {
         let max_bytes = cap.unwrap_or(attachment.size);
-        let fetch = channel.fetch_attachment(&attachment.object_id, max_bytes);
+        let fetch = channel.fetch_attachment(&attachment.object_id, max_bytes, Some(&attachment));
         let fetched = match &cancelled {
             Some(token) => tokio::select! {
                 biased;
@@ -41,16 +41,17 @@ pub(super) async fn enrich_inbound(
             None => fetch.await,
         };
         match fetched {
-            Ok(bytes) => match verify_fetched(&attachment, &bytes) {
-                Ok(()) => parts.push(render_attachment(&attachment, &bytes)),
-                Err(code) => {
-                    tracing::warn!(code, "ramflux attachment was not used");
-                    let name = crate::multimodal::make_media_markers_inert(
-                        attachment.name.as_deref().unwrap_or(attachment.object_id.as_str()),
-                    );
-                    parts.push(format!("[attachment {name} was not used: {code}]"));
-                }
-            },
+            Ok(bytes) => parts.push(render_attachment(&attachment, &bytes)),
+            Err(error) if error.is::<NotUsed>() => {
+                let code = error
+                    .downcast_ref::<NotUsed>()
+                    .map_or("attachment_not_used", |not_used| not_used.0);
+                tracing::warn!(code, "ramflux attachment was not used");
+                let name = crate::multimodal::make_media_markers_inert(
+                    attachment.name.as_deref().unwrap_or(attachment.object_id.as_str()),
+                );
+                parts.push(format!("[attachment {name} was not used: {code}]"));
+            }
             Err(error) => {
                 tracing::debug!(
                     error = %error,
@@ -101,16 +102,26 @@ fn render_attachment(attachment: &crate::channels::rich::AttachmentRef, bytes: &
     format!("[attachment {name} type={mime} size={} sha256={digest}]", bytes.len())
 }
 
+/// Fetched bytes that did not match the inbound declaration, with the code.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct NotUsed(pub &'static str);
+
 /// Check fetched bytes against what the inbound message declared: the length
 /// against `size`, the digest against `sha256` when one is given (an empty
-/// value declares none). Returns the failure code of a mismatch.
-fn verify_fetched(attachment: &crate::channels::rich::AttachmentRef, bytes: &[u8]) -> Result<(), &'static str> {
+/// value declares none).
+///
+/// # Errors
+///
+/// Returns [`NotUsed`] with `attachment_size_mismatch` or
+/// `attachment_digest_mismatch`.
+pub(super) fn verify_fetched(attachment: &crate::channels::rich::AttachmentRef, bytes: &[u8]) -> Result<(), NotUsed> {
     if u64::try_from(bytes.len()).ok() != Some(attachment.size) {
-        return Err("attachment_size_mismatch");
+        return Err(NotUsed("attachment_size_mismatch"));
     }
     let declared = attachment.sha256.trim();
     if !declared.is_empty() && !declared.eq_ignore_ascii_case(&sha256_hex(bytes)) {
-        return Err("attachment_digest_mismatch");
+        return Err(NotUsed("attachment_digest_mismatch"));
     }
     Ok(())
 }
