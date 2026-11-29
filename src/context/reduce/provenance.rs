@@ -243,6 +243,83 @@ fn task_echo_ids(keys: &[TaskRowKey]) -> HashSet<i64> {
         .collect()
 }
 
+/// The keys of one own user `message.created` row that can take part in the
+/// mailbox rule: an adoption row (source `prx_mailbox`) or a row with a
+/// causation. Its content is not kept.
+#[derive(Debug)]
+struct MailboxRowKey {
+    id: i64,
+    event_id: String,
+    workspace_id: String,
+    owner_id: Option<String>,
+    /// A `prx_mailbox` row: the adoption row of a delivered message.
+    adoption: bool,
+    causation_event_id: Option<String>,
+    /// The row's run id when it is non-empty after trim.
+    run_id: Option<String>,
+}
+
+impl MailboxRowKey {
+    /// The key of a user `message.created` row, or `None` when the row is
+    /// neither an adoption row nor caused by another row.
+    fn of(event: &MessageEvent) -> Option<Self> {
+        let adoption = event.source.as_str() == "prx_mailbox";
+        if !adoption && event.causation_event_id.is_none() {
+            return None;
+        }
+        Some(Self {
+            id: event.id,
+            event_id: event.event_id.clone(),
+            workspace_id: event.workspace_id.clone(),
+            owner_id: event.owner_id.clone(),
+            adoption,
+            causation_event_id: event.causation_event_id.clone(),
+            run_id: event.run_id.clone().filter(|run| !run.trim().is_empty()),
+        })
+    }
+}
+
+/// The mailbox rows among the keys of one pool.
+#[derive(Debug, Default)]
+struct MailboxRows {
+    /// The continuation inputs: rows the history hides behind their adoption row.
+    continuations: HashSet<i64>,
+    /// Per adoption row id, the distinct runs of its continuations: the runs
+    /// of the turns the message woke.
+    woken_runs: HashMap<i64, HashSet<String>>,
+}
+
+/// The adoption rows and continuation inputs among `keys`, by the rule the
+/// history read applies (`mailbox_continuation`): a continuation is a user row
+/// whose causation names a `prx_mailbox` user row of the same workspace and
+/// owner (the pool holds one session's rows only). NULL owners never match,
+/// as in the SQL rule.
+fn mailbox_rows(keys: &[MailboxRowKey]) -> MailboxRows {
+    let mut rows = MailboxRows::default();
+    let adoptions = keys
+        .iter()
+        .filter(|key| key.adoption)
+        .filter_map(|key| {
+            let owner = key.owner_id.as_deref()?;
+            rows.woken_runs.insert(key.id, HashSet::new());
+            Some(((key.event_id.as_str(), key.workspace_id.as_str(), owner), key.id))
+        })
+        .collect::<HashMap<_, _>>();
+    for key in keys {
+        let (Some(causation), Some(owner)) = (key.causation_event_id.as_deref(), key.owner_id.as_deref()) else {
+            continue;
+        };
+        let Some(adoption) = adoptions.get(&(causation, key.workspace_id.as_str(), owner)) else {
+            continue;
+        };
+        rows.continuations.insert(key.id);
+        if let (Some(run), Some(runs)) = (key.run_id.as_ref(), rows.woken_runs.get_mut(adoption)) {
+            runs.insert(run.clone());
+        }
+    }
+    rows
+}
+
 /// Every own transcript row of the session that could be a candidate, read to
 /// the session's first row (§3.1).
 #[derive(Debug, Default)]
@@ -255,6 +332,9 @@ pub(crate) struct CandidatePool {
     /// Keys of the own user/assistant rows that can match or be a task echo.
     /// Read only until [`CandidatePool::finish`] removes the echoes.
     task_keys: Vec<TaskRowKey>,
+    /// Keys of the own user rows the mailbox rule needs. Read only until
+    /// [`CandidatePool::finish`] applies it.
+    mailbox_keys: Vec<MailboxRowKey>,
 }
 
 /// The accepted persisted forms of every durable source message
@@ -372,6 +452,11 @@ impl CandidatePool {
             match event.event_type.as_str() {
                 "message.created" => {
                     self.message_ids.push(event.id);
+                    if role == PoolRole::User
+                        && let Some(key) = MailboxRowKey::of(&event)
+                    {
+                        self.mailbox_keys.push(key);
+                    }
                     let matches = forms.row_matches(&event.role, &event.event_id, &event.content);
                     if !matches.is_empty() {
                         self.messages.push(PoolRow {
@@ -399,14 +484,41 @@ impl CandidatePool {
         }
     }
 
-    /// Drop the task echoes, sort the rows by id and rank every matching row in
-    /// store order.
+    /// Drop the task echoes and the mailbox continuation inputs, give each
+    /// adoption row the run of the turn it woke, sort the rows by id and rank
+    /// every matching row in store order.
+    ///
+    /// The history shows a delivered message as its adoption row and hides
+    /// the continuation inputs, so a continuation is never a candidate. The
+    /// adoption row's stored run is borrowed from the session's latest row at
+    /// adoption, so for the run check (A5) it takes the run of its
+    /// continuations instead: one run is that run; none leaves it without a
+    /// run (A5 does not apply); two or more different runs make it no
+    /// candidate at all, and the message stays unmatched. It keeps its store
+    /// rank either way.
     fn finish(&mut self) {
         let echoes = task_echo_ids(&self.task_keys);
         self.task_keys = Vec::new();
-        if !echoes.is_empty() {
-            self.message_ids.retain(|id| !echoes.contains(id));
-            self.messages.retain(|row| !echoes.contains(&row.id));
+        let mailbox = mailbox_rows(&self.mailbox_keys);
+        self.mailbox_keys = Vec::new();
+        if !echoes.is_empty() || !mailbox.continuations.is_empty() {
+            let dropped = |id: &i64| echoes.contains(id) || mailbox.continuations.contains(id);
+            self.message_ids.retain(|id| !dropped(id));
+            self.messages.retain(|row| !dropped(&row.id));
+        }
+        if !mailbox.woken_runs.is_empty() {
+            self.messages.retain_mut(|row| {
+                let Some(runs) = mailbox.woken_runs.get(&row.id) else {
+                    return true;
+                };
+                let mut woken = runs.iter();
+                match (woken.next(), woken.next()) {
+                    (None, _) => row.run_id = None,
+                    (Some(run), None) => row.run_id = Some(run.clone()),
+                    (Some(_), Some(_)) => return false,
+                }
+                true
+            });
         }
         self.message_ids.sort_unstable();
         self.message_ids.dedup();
