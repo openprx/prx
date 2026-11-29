@@ -10,6 +10,11 @@ use std::{collections::HashMap, sync::Arc};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+/// Deliveries in flight from the parent to one process child. Flow control
+/// only: a message beyond the window waits in the store, its sender already
+/// has its receipt, and nothing is refused.
+const WORKER_DELIVERY_WINDOW: usize = 64;
+
 pub(crate) struct WorkerMailboxes {
     runtime: Arc<MessagingRuntime>,
     owners: parking_lot::Mutex<HashMap<String, Arc<WorkerOwner>>>,
@@ -136,7 +141,8 @@ impl WorkerMailboxFactory for WorkerMailboxes {
                                     .await.context("worker control closed")
                             }
                             Some(WorkerOutputFrame::Ack { message_id, state: DeliveryState::Consumed }) => {
-                                if !runtime.ready_capacity(&target) {continue;}
+                                // Every ack is processed: the adopted row waits in the
+                                // store until the session's receiver wakes it.
                                 let delivery = pending.lock().remove(&message_id);
                                 match delivery {
                                     Some(delivery) => runtime.store.adopt_if_open(&delivery).map(|receipt| {
@@ -155,7 +161,7 @@ impl WorkerMailboxFactory for WorkerMailboxes {
                     _ = interval.tick() => {
                         async {
                             runtime.store.validate_scope(&scope, &target)?;
-                            if pending.lock().len() < 64 && runtime.ready_capacity(&target) {
+                            if pending.lock().len() < WORKER_DELIVERY_WINDOW {
                                 if let Some(delivery) = runtime.store.deliver(&scope, &target)? {
                                     let frame = WorkerControlFrame::Message { envelope: Box::new(delivery.message().clone()) };
                                     let id = delivery.message().id;

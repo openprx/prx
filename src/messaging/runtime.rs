@@ -240,9 +240,6 @@ impl MessagingRuntime {
         self.store.session_scope(&self.workspace, target, registered)
     }
 
-    pub(crate) fn ready_capacity(&self, target: &SessionAddr) -> bool {
-        self.wake.lock().get(target).is_none_or(|cursor| cursor.claimed.len() < 64)
-    }
     /// A message of `target` was adopted outside its inbox poll (a process
     /// worker's `Consumed` ack): rewind the cursor to its row and wake the
     /// receiver, which reads the message from the store.
