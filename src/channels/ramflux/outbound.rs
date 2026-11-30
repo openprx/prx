@@ -31,9 +31,13 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
     let (conversation_id, turn_id) = reply_turn(reply);
     let terminal_status =
         matches!(reply, RichReply::Status(status) if matches!(status.state, TurnState::Done | TurnState::Failed));
-    if !terminal_status && inner.turn_closed(conversation_id, turn_id) {
-        // Nothing of a turn follows its terminal status.
-        tracing::debug!("ramflux frame dropped: its turn already reported its terminal status");
+    if inner.turn_closed(conversation_id, turn_id) {
+        // Nothing of a turn follows its terminal status, a second terminal
+        // status included: the first one wins.
+        tracing::debug!(
+            terminal = terminal_status,
+            "ramflux frame dropped: its turn already reported its terminal status"
+        );
         return Ok(());
     }
     match reply {
@@ -168,7 +172,11 @@ pub async fn send_surface(inner: &super::Inner, surface: &SurfaceReply) -> anyho
             }),
             approval_id: None,
         };
-        send_status(&inner.rpc, &status).await?;
+        // The turn's terminal status, through the terminal path: open tool
+        // calls are closed, outputs settled and the turn marked, so a later
+        // terminal status (the turn's own `done`) is dropped. Boxed: this
+        // path re-enters `send_reply`.
+        Box::pin(send_reply(inner, &RichReply::Status(status))).await?;
         anyhow::bail!("surface rejected: {error}");
     }
     send_surface_frame(&inner.rpc, surface).await

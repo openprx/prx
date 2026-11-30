@@ -384,7 +384,8 @@ Surface blocks must use an allow-listed kind, must not contain script or HTML,
 and may only use `http` and `https` URLs. When the operator sets
 `surface_limits`, a surface over a limit is not sent either. A rejected
 surface is not sent; prx emits `turn.status` `failed` with code
-`surface_rejected`.
+`surface_rejected`. That is the turn's one terminal status: the turn's own
+later `done` or `failed`, and every other frame of it, is not sent.
 
 prx writes progress frames (`reply.typing`, a non-terminal `turn.status` such
 as `started`, `thinking`, `tool_running`, `awaiting_approval` or
