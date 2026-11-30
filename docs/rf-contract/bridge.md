@@ -158,7 +158,7 @@ The host sends `bridge.hello`:
 | --- | --- |
 | `protocol_version` | Must be `"1"`. |
 | `agent_account_id` | AI account this connection serves. |
-| `capabilities` | Optional. Host capability names. prx reads one: `turn_status_provider_waiting_v1` (see [Provider waits](#provider-waits)). |
+| `capabilities` | Optional. Host capability names. prx reads two: `turn_status_provider_waiting_v1` (see [Provider waits](#provider-waits)) and `bridge_attachment_refused_v1` (see [Refused attachments](#refused-attachments)). |
 | `authorization` | Optional and deprecated: the agent record's `autonomy` is the source. `full` or `supervised`; absent means `full`. Still accepted; it can only lower the mode. |
 | `object_dir` | Optional. Absolute path of a directory the host created for this connection; attachments then travel as files in it (see [Attachments as files](#attachments-as-files)). |
 
@@ -170,7 +170,7 @@ prx replies `{ok, prx_version, effective_autonomy, capabilities}`.
 "bridge_agent_runtime_v1", "turn_status_provider_waiting_v1",
 "bridge_terminal_replay_v1", "bridge_admission_dedupe_v1",
 "bridge_client_ai_marker_v1", "bridge_durable_approvals_v1",
-"bridge_reply_replay_durable_v1"]`. Every token is explained in
+"bridge_reply_replay_durable_v1", "bridge_attachment_refused_v1"]`. Every token is explained in
 [capability-tokens.md](capability-tokens.md#bridge-hello-capabilities);
 prx sends all of them on every connection, with no negotiation.
 `bridge_named_agent_v1` means every socket belongs to a named agent whose
@@ -378,6 +378,7 @@ turn in the conversation, as before.
 | `approval.request` | Redacted arguments plus `args_hash` (SHA-256 of canonical JSON of the full arguments), `risk`, and `expires_at_ms` (`null` unless `approval_wait_secs` is set). |
 | `approval.resolved` | The end of one ask while its turn goes on: `outcome` `approved`, `denied`, `expired` or `cancelled`, and `reason` `host_decision`, `deadline` or `request_refused`. Not awaited, not replayed. |
 | `attachment.fetch` | Host returns `{bytes_b64, mime}` or, on a connection with an `object_dir`, `{object_name, mime}` (see [Attachments as files](#attachments-as-files)) for one object referenced by the current turn. `max_bytes` is the attachment's declared `size`, unless the operator set `attachment_fetch.max_bytes`. Every attachment of a message is fetched, one at a time, in list order. prx waits for the answer without a deadline; the wait ends on the answer, on disconnect, when the message is deleted, or when the turn is cancelled (`turn.cancel` or its budget), and a fetch that did not finish yields `[attachment <id> was not fetched]`. The bytes must have the declared `size` and, when the message declares a non-empty `sha256`, that digest; otherwise they are neither cached nor used and the model sees `[attachment <name> was not used: attachment_size_mismatch]` or `…: attachment_digest_mismatch]`. |
+| `attachment.refused` | One inbound attachment was not used because it failed verification: `{conversation_id, turn_id, object_id, code}`, `code` one of `attachment_size_mismatch`, `attachment_digest_mismatch`, `attachment_name_invalid`, `attachment_file_refused`. Only to a host that listed `bridge_attachment_refused_v1` (see [Refused attachments](#refused-attachments)). Not awaited, not replayed. |
 | `turn.status` | `started`, `thinking`, `tool_running`, `awaiting_approval`, `done`, or `failed`; `provider_waiting` (with `wait_ms` and `retry_at`) only to a host that listed `turn_status_provider_waiting_v1` (see [Provider waits](#provider-waits)). |
 
 Surface blocks must use an allow-listed kind, must not contain script or HTML,
@@ -563,6 +564,49 @@ before it exists. Deleting the message, erasing the conversation
 agent's account data remove it, overwritten with zeros and unlinked, as other
 files; the walk never follows a symlink. The sealed media-cache copy is kept
 as well (rendering and replays read it).
+
+### Refused attachments
+
+A host that listed `bridge_attachment_refused_v1` in the `capabilities` of
+its `bridge.hello` is told about every inbound attachment prx did not use
+because it failed verification, one `attachment.refused` frame per refused
+attachment:
+
+```json
+{"jsonrpc": "2.0", "id": "prx-42", "method": "attachment.refused",
+ "params": {"conversation_id": "c1", "turn_id": "t1",
+            "object_id": "obj-7", "code": "attachment_digest_mismatch"}}
+```
+
+All four params are always present. `turn_id` is the turn's wire id (the
+host's `turn_id` when it sent one). `object_id` is the `object_id` of that
+entry of the message's `attachments` list, exactly as the host sent it, for
+inline bytes and object files alike; an empty `object_id` is sent as an empty
+string. `code` is a closed set:
+
+| `code` | When | The model sees |
+| --- | --- | --- |
+| `attachment_size_mismatch` | The fetched bytes (inline or an object file) do not have the declared `size`. | `[attachment <name> was not used: attachment_size_mismatch]` |
+| `attachment_digest_mismatch` | The message declared a non-empty `sha256` and the bytes have another digest. | `[attachment <name> was not used: attachment_digest_mismatch]` |
+| `attachment_name_invalid` | The host answered an `object_name` that is not one plain file name (a separator, `.`, `..`, NUL, empty). | `[attachment <id> was not fetched]` |
+| `attachment_file_refused` | The object file is a symlink, not a regular file, or not owned by prx's user. | `[attachment <id> was not fetched]` |
+
+What the model sees is unchanged, and so are the checks; the frame only
+reports their result. A refused attachment never ends the turn: the other
+attachments of the message are fetched and used, and the turn ends with its
+own terminal status. Other failed fetches (a host error answer, a fetch a
+cancelled turn did not finish, bytes that are not base64, a missing file, a
+file that cannot be opened for another reason, an `object_dir` that no
+longer passes its checks) send no frame.
+
+Each frame is written right after the fetch of its attachment, in the
+message's list order, on the turn's stream: after the turn's `turn.status`
+`started` and before any reply frame of the turn. Like `approval.resolved` it
+carries an `id`, and prx does not wait for its answer (an error answer is
+logged at debug level and ignored); it is not stored or replayed, and without
+a connection it is dropped. The flag belongs to the connection: it is read
+from each hello and forgotten on disconnect. A host that did not list it gets
+no new frame.
 
 ## History
 

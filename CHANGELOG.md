@@ -194,6 +194,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The ramflux bridge tells the host about every inbound attachment it did
+  not use because it failed verification: a host that lists
+  `bridge_attachment_refused_v1` in its `bridge.hello` gets one
+  `attachment.refused` frame (`conversation_id`, `turn_id`, `object_id`,
+  `code`) per refused attachment, with `code` `attachment_size_mismatch`,
+  `attachment_digest_mismatch`, `attachment_name_invalid` or
+  `attachment_file_refused`. prx advertises the token in its hello answer
+  (15 tokens). The model's text and the turn are unchanged; a host that does
+  not list the token sees no change. See
+  [the bridge contract](docs/rf-contract/bridge.md#refused-attachments).
+
 - Dormant A2A messaging foundation: envelope and session types, ChildSession
   registry reconstruction in a dedicated child store, relaunch recipe, provenance sealing, remote-tree
   counters (migration `prx_remote_tree`), worker frame types, and `[a2a]`
