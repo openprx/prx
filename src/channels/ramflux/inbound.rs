@@ -42,6 +42,11 @@ pub enum InboundError {
     /// A param that fails its integrity check, with the reason.
     #[error("{0}")]
     InvalidParam(String),
+    /// The connection's first `bridge.hello` was refused with `-32003` and
+    /// the answer is written: the connection closes, so a new one can
+    /// handshake.
+    #[error("bridge hello refused: {0}")]
+    HelloRefused(String),
 }
 
 /// Handle one frame from the agent-host.
@@ -160,12 +165,23 @@ pub async fn on_frame(inner: &std::sync::Arc<Inner>, bytes: &[u8]) -> Result<(),
                 Err(error) => {
                     let body = error_body(&error);
                     let _ = inner.rpc.respond_error(&id, &body).await;
+                    // A connection whose hello was refused holds no session;
+                    // keeping it would hold the account's one connection.
+                    if method == protocol::METHOD_HELLO
+                        && body.code == HELLO_REFUSED
+                        && !inner.hello_done.load(Ordering::Acquire)
+                    {
+                        return Err(InboundError::HelloRefused(error.to_string()));
+                    }
                     Err(error)
                 }
             }
         }
     }
 }
+
+/// Bridge error code of a refused hello (version, account).
+const HELLO_REFUSED: i64 = -32003;
 
 /// Stored waiting turns start again once the account is bound and running:
 /// after `bridge.hello` and after `agent_online`. Both run on the reader
@@ -853,7 +869,9 @@ fn error_body(error: &InboundError) -> RpcErrorBody {
     let (code, message) = match error {
         InboundError::HelloRequired => (-32002, error.to_string()),
         InboundError::Paused => (-32001, error.to_string()),
-        InboundError::Version(_) | InboundError::NotAuthorized => (-32003, error.to_string()),
+        InboundError::Version(_) | InboundError::NotAuthorized | InboundError::HelloRefused(_) => {
+            (HELLO_REFUSED, error.to_string())
+        }
         InboundError::Unsupported => (-32601, error.to_string()),
         InboundError::UnknownMethod(_) => (-32601, error.to_string()),
         InboundError::TurnId(message) | InboundError::InvalidParam(message) => (-32602, message.clone()),

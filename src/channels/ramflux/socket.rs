@@ -259,6 +259,11 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream) -> Result<(), SocketE
                 match frame {
                     Ok(Some(bytes)) => {
                         if let Err(error) = inbound::on_frame(&inner, &bytes).await {
+                            if matches!(error, inbound::InboundError::HelloRefused(_)) {
+                                // The answer is queued; the writer drains it below.
+                                tracing::warn!(error = %error, "ramflux connection closed after a refused hello");
+                                break;
+                            }
                             tracing::debug!(error = %error, bytes = bytes.len(), "ramflux frame was not applied");
                         }
                     }

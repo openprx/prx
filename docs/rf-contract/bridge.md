@@ -104,7 +104,14 @@ cannot promise erasure on a copy-on-write filesystem such as APFS or btrfs;
 destroying the DEK is what makes a leftover ciphertext unreadable.
 
 An account instance accepts `bridge.hello` only for its own account; a hello
-for any other account is refused with `-32003` (not authorized).
+for any other account is refused with `-32003` (not authorized). When the
+first hello of a connection is refused with `-32003` (another account, a
+removed account, a protocol version mismatch), prx writes the error answer
+and closes the connection, so the account's one connection is free and the
+host's next connection can handshake. To clear a removal marker the host
+sends `inbound.control` `agent_added` on that next connection before its
+hello. A refused hello on a connection that already completed one closes
+nothing; its session stays as it was.
 One connection is active. A second connection is rejected. After a disconnect
 the host handshakes again. A turn that had already handed its final
 `reply.text` (or its terminal `turn.status`) to the bridge is not cancelled:
