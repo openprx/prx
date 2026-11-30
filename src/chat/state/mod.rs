@@ -17,7 +17,9 @@ mod reduce_ui;
 
 use crate::agent::turn_contracts::ChatMode;
 use crate::channels::traits::SendMessage;
-use crate::chat::action::{Action, MainQueueStatus, ProviderUsageRecordKind, ProviderWorkerStatus};
+use crate::chat::action::{
+    Action, MainQueueStatus, ProviderUsageRecordKind, ProviderWaitCountdown, ProviderWorkerStatus,
+};
 use crate::chat::session::{ChatTurn, MainSessionTokenUsageRecord, MainSessionTokenUsageSummary};
 use crate::chat::slash_types::AtPathCandidate;
 use crate::hooks::HookEvent;
@@ -499,6 +501,9 @@ pub struct UiState {
     /// P7c saved chat-session history picker. Distinct from the child-TUI
     /// Ctrl+G switcher.
     pub saved_session_picker: Option<crate::chat::session::SavedSessionPickerState>,
+    /// The provider wait of the running turn, counted down in the status
+    /// line; cleared when the turn goes on or ends.
+    pub provider_wait: Option<ProviderWaitCountdown>,
 }
 
 /// Immutable UI snapshot (read-only for the renderer; built by the dispatcher when ui_dirty=true).
@@ -571,6 +576,8 @@ pub struct UiSnapshot {
     pub slash_menu: Option<SlashMenuState>,
     /// P7c saved chat-session history picker overlay.
     pub saved_session_picker: Option<crate::chat::session::SavedSessionPickerState>,
+    /// The provider wait counted down in the status bar.
+    pub provider_wait: Option<ProviderWaitCountdown>,
 }
 
 #[cfg(feature = "terminal-tui")]
@@ -607,6 +614,7 @@ impl UiSnapshot {
             switcher: None,
             slash_menu: None,
             saved_session_picker: None,
+            provider_wait: None,
         }
     }
 }
@@ -1011,6 +1019,7 @@ struct SnapshotDirtyFields {
     focus: crate::chat::sessions::FocusTarget,
     token_usage_summary: MainSessionTokenUsageSummary,
     main_queue_status: MainQueueStatus,
+    provider_wait: Option<ProviderWaitCountdown>,
 }
 
 impl ChatState {
@@ -1061,6 +1070,7 @@ impl ChatState {
                 slash_menu: None,
                 at_path_candidates: Vec::new(),
                 saved_session_picker: None,
+                provider_wait: None,
             },
             stream: StreamState {
                 visible_drafts: Vec::new(),
@@ -1160,6 +1170,7 @@ impl ChatState {
             switcher: self.ui.switcher.clone(),
             slash_menu: self.ui.slash_menu.clone(),
             saved_session_picker: self.ui.saved_session_picker.clone(),
+            provider_wait: self.ui.provider_wait,
         }
     }
 
@@ -1254,6 +1265,7 @@ impl ChatState {
             focus: self.ui.focus,
             token_usage_summary: self.ui.token_usage_summary,
             main_queue_status: self.ui.main_queue_status,
+            provider_wait: self.ui.provider_wait,
         }
     }
 
@@ -1285,6 +1297,9 @@ impl ChatState {
     pub fn reduce_with_now(&mut self, action: Action, now_ms: u64) -> Vec<Effect> {
         // S2.5 T2.5-2: entry-point metric prx_chat_actions_total{action_kind=...}.
         crate::observability::chat_metrics::inc_action(action.kind());
+        if ends_provider_wait(&action) {
+            self.ui.provider_wait = None;
+        }
         match action {
             // ── Input path ────────────────────────────────────────
             Action::KeyPressed(key) => self.reduce_key_pressed(key, now_ms),
@@ -1448,7 +1463,8 @@ impl ChatState {
                 attempt,
                 class,
                 wait_ms,
-            } => self.reduce_stream_retry_attempt(attempt, class, wait_ms),
+                retry_at,
+            } => self.reduce_stream_retry_attempt(attempt, class, wait_ms, retry_at),
             Action::ProviderFallback { next } => self.reduce_provider_fallback(&next),
 
             // ── Session ───────────────────────────────────────────
@@ -1526,6 +1542,24 @@ impl ChatState {
 }
 
 // ─── Internal helpers ────────────────────────────────────────────────────────
+
+/// Whether `action` ends the countdown of a provider wait: the turn went on
+/// (output arrived) or ended, or a new turn started.
+const fn ends_provider_wait(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::TurnStarted { .. }
+            | Action::StreamChunkReceived { .. }
+            | Action::StreamReasoningReceived { .. }
+            | Action::StreamCompleted { .. }
+            | Action::ProviderTurnReadyForCommit { .. }
+            | Action::StreamFailed { .. }
+            | Action::StreamCancelled { .. }
+            | Action::TurnCommitRequested { .. }
+            | Action::CancelRequested
+            | Action::CancelProviderTurn { .. }
+    )
+}
 
 /// S4-A Commit 1: statically decide whether a given [`Action`] affects the fields the UI needs
 /// (`ui.conversation_lines` / `stream.draft` / `ui.input`).

@@ -36,6 +36,36 @@ impl AdmissionId {
     }
 }
 
+/// A provider wait the status line counts down: what is waited for and when
+/// the wait ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderWaitCountdown {
+    /// The words a person reads for the class of the wait.
+    pub label: &'static str,
+    pub retry_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl ProviderWaitCountdown {
+    /// When a wait of `wait_ms` that starts now ends.
+    #[must_use]
+    pub fn end_of_wait_from_now(wait_ms: u64) -> Option<chrono::DateTime<chrono::Utc>> {
+        i64::try_from(wait_ms)
+            .ok()
+            .and_then(chrono::TimeDelta::try_milliseconds)
+            .and_then(|wait| chrono::Utc::now().checked_add_signed(wait))
+    }
+
+    /// Whole seconds left at `now`, rounded up; `None` once the wait ended.
+    #[must_use]
+    pub fn seconds_left(&self, now: chrono::DateTime<chrono::Utc>) -> Option<u64> {
+        let left_ms = self.retry_at.signed_duration_since(now).num_milliseconds();
+        u64::try_from(left_ms)
+            .ok()
+            .filter(|left_ms| *left_ms > 0)
+            .map(|left_ms| left_ms.div_ceil(1_000))
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MainQueueStatus {
     pub queued: usize,
@@ -514,11 +544,13 @@ pub enum Action {
     ///
     /// `attempt` is counted from 1 (the 1st failure → attempt=1, after which the retry sleep starts).
     /// `class` is the class of the failure and `wait_ms` the wait before the next attempt, when
-    /// the producer knows it. The failure text itself is never carried.
+    /// the producer knows it; `retry_at` is when that wait ends. A retry with an end time shows a
+    /// countdown in the status line until then. The failure text itself is never carried.
     StreamRetryAttempt {
-        attempt: u8,
+        attempt: u32,
         class: crate::providers::retry_notice::ProviderRetryClass,
         wait_ms: Option<u64>,
+        retry_at: Option<chrono::DateTime<chrono::Utc>>,
     },
     /// The resilient provider layer moves on to the next candidate, `next`
     /// (`provider/model`, no URL), after an earlier one failed.

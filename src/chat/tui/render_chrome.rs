@@ -873,6 +873,12 @@ pub(super) fn render_status_bar_text<V: BottomChromeView + ?Sized>(state: &V, wi
         state.context_used_tokens(),
         state.context_window_tokens(),
     );
+    let provider_wait = render_provider_wait(state);
+    let usage = if let Some(wait) = provider_wait.as_deref() {
+        format!("{wait} | {usage}")
+    } else {
+        usage
+    };
     let queue = render_main_queue_status(state.main_queue_status());
     let usage = if let Some(queue) = queue.as_deref() {
         format!("{usage} | {queue}")
@@ -907,7 +913,9 @@ pub(super) fn render_status_bar_text<V: BottomChromeView + ?Sized>(state: &V, wi
         return compact;
     }
 
-    let minimal = if let Some(queue) = queue.as_deref() {
+    let minimal = if let Some(wait) = provider_wait.as_deref() {
+        format!(" PRX | {permissions} | {wait} ")
+    } else if let Some(queue) = queue.as_deref() {
         format!(" PRX | {permissions} | {queue} ")
     } else if let Some(workers) = workers.as_deref() {
         let detailed = format!(" PRX | {permissions} | {workers} ");
@@ -922,6 +930,18 @@ pub(super) fn render_status_bar_text<V: BottomChromeView + ?Sized>(state: &V, wi
         format!(" PRX | {permissions} | {usage} ")
     };
     truncate_chars_with_ellipsis(&minimal, width, state.ascii_fallback())
+}
+
+/// The countdown of the turn's provider wait (`waiting: rate limit 9m58s`),
+/// `None` when the turn does not wait or the wait ended.
+pub(super) fn render_provider_wait<V: BottomChromeView + ?Sized>(state: &V) -> Option<String> {
+    let wait = state.provider_wait()?;
+    let left = wait.seconds_left(chrono::Utc::now())?;
+    Some(format!(
+        "waiting: {} {}",
+        wait.label,
+        crate::chat::sessions::model::format_elapsed_compact(left)
+    ))
 }
 
 pub(super) fn render_main_queue_status(status: MainQueueStatus) -> Option<String> {
@@ -1113,7 +1133,9 @@ pub fn bottom_running_entry_active_for_view<V: BottomChromeView + ?Sized>(state:
 }
 
 pub fn periodic_redraw_active_for_view<V: BottomChromeView + ?Sized>(state: &V) -> bool {
-    execution_activity_active_for_view(state) || bottom_running_entry_active_for_view(state)
+    execution_activity_active_for_view(state)
+        || bottom_running_entry_active_for_view(state)
+        || render_provider_wait(state).is_some()
 }
 
 pub(super) fn render_permission_status(mode: ChatMode, autonomy: AutonomyLevel) -> String {

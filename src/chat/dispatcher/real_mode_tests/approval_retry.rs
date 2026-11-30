@@ -330,7 +330,7 @@ async fn t31_driver_network_timeout_retries_with_backoff_then_succeeds() {
                 })
                 .await;
 
-            let mut retry_attempts: u8 = 0;
+            let mut retry_attempts: u32 = 0;
             let mut saw_completion = false;
             // total time budget: ~3.5s of real sleep + some RTT, with 8s of headroom.
             let deadline = std::time::Instant::now() + Duration::from_secs(8);
@@ -455,7 +455,7 @@ async fn driver_does_not_retry_network_error_after_reasoning_output() {
         })
         .await;
 
-    let mut retry_attempts = 0_u8;
+    let mut retry_attempts = 0_u32;
     let failed = tokio::time::timeout(Duration::from_secs(8), async {
         loop {
             match action_rx.recv().await {

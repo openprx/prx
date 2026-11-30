@@ -621,20 +621,27 @@ impl ChatState {
     }
 
     /// **S3 T3-1**: `Action::StreamRetryAttempt` — a provider retry: one
-    /// status line in the transcript (the attempt, the class of its failure
-    /// and the wait) plus the trace.
+    /// status line in the transcript (the attempt, the class of its failure,
+    /// the wait and its end time) plus the trace. A retry with an end time
+    /// starts the status line's countdown, which runs until that time or
+    /// until the turn goes on or ends.
     ///
     /// The producer keeps its own attempt count; the reducer only shows it.
     pub(super) fn reduce_stream_retry_attempt(
         &mut self,
-        attempt: u8,
+        attempt: u32,
         class: crate::providers::retry_notice::ProviderRetryClass,
         wait_ms: Option<u64>,
+        retry_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Vec<Effect> {
-        let text = super::context_view::retry_notice(attempt, class, wait_ms);
+        let text = super::context_view::retry_notice(attempt, class, wait_ms, retry_at);
         self.ui
             .conversation_lines
             .push(super::system_conversation_line(text.clone()));
+        self.ui.provider_wait = retry_at.map(|retry_at| crate::chat::action::ProviderWaitCountdown {
+            label: class.label(),
+            retry_at,
+        });
         vec![
             Effect::LogTrace {
                 level: tracing::Level::INFO,

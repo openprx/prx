@@ -178,19 +178,28 @@ fn trigger_label(trigger: &str) -> String {
 }
 
 /// The status line of a provider retry: `attempt` counts the retries from
-/// 1, `class` names the failure and `wait_ms` the wait before the next
-/// attempt when the producer knows it.
+/// 1, `class` names the failure, `wait_ms` the wait before the next attempt
+/// when the producer knows it and `retry_at` when that wait ends (shown in
+/// UTC and local time).
 pub(crate) fn retry_notice(
-    attempt: u8,
+    attempt: u32,
     class: crate::providers::retry_notice::ProviderRetryClass,
     wait_ms: Option<u64>,
+    retry_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> String {
     let label = class.label();
+    let until = retry_at.map_or_else(String::new, |retry_at| {
+        format!(
+            ", until {} UTC ({} local)",
+            retry_at.format("%Y-%m-%d %H:%M:%S"),
+            retry_at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S")
+        )
+    });
     wait_ms.map_or_else(
-        || format!("Provider retry {attempt} ({label}); retrying."),
+        || format!("Provider retry {attempt} ({label}); retrying{until}."),
         |wait_ms| {
             format!(
-                "Provider retry {attempt} ({label}); retrying in {}.",
+                "Provider retry {attempt} ({label}); retrying in {}{until}.",
                 format_wait(wait_ms)
             )
         },

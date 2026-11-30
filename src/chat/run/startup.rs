@@ -637,7 +637,9 @@ pub(super) fn tui_operator_notices(
     ))
 }
 
-/// The chat action that shows a retry or fallback of the provider layer.
+/// The chat action that shows a retry or fallback of the provider layer. The
+/// provider layer starts the wait as it sends the notice, so the wait ends
+/// `wait_ms` from now.
 #[cfg(feature = "terminal-tui")]
 fn provider_retry_action(notice: crate::providers::retry_notice::ProviderRetryNotice) -> crate::chat::action::Action {
     match notice {
@@ -646,9 +648,10 @@ fn provider_retry_action(notice: crate::providers::retry_notice::ProviderRetryNo
             class,
             wait_ms,
         } => crate::chat::action::Action::StreamRetryAttempt {
-            attempt: u8::try_from(attempt).unwrap_or(u8::MAX),
+            attempt,
             class,
             wait_ms: Some(wait_ms),
+            retry_at: crate::chat::action::ProviderWaitCountdown::end_of_wait_from_now(wait_ms),
         },
         crate::providers::retry_notice::ProviderRetryNotice::Fallback { next } => {
             crate::chat::action::Action::ProviderFallback { next }

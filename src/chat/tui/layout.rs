@@ -62,6 +62,10 @@ pub trait BottomChromeView {
     fn last_turn_duration_ms(&self) -> Option<u64> {
         None
     }
+    /// The provider wait the status bar counts down, if the turn waits.
+    fn provider_wait(&self) -> Option<crate::chat::action::ProviderWaitCountdown> {
+        None
+    }
     fn input(&self) -> &TuiInput;
     /// Persistent child-session status line (v1b). Empty hides the row.
     fn sessions_status(&self) -> &str;
@@ -200,6 +204,9 @@ impl BottomChromeView for crate::chat::state::UiSnapshot {
     }
     fn last_turn_duration_ms(&self) -> Option<u64> {
         self.last_turn_duration_ms
+    }
+    fn provider_wait(&self) -> Option<crate::chat::action::ProviderWaitCountdown> {
+        self.provider_wait
     }
     fn input(&self) -> &TuiInput {
         &self.input

@@ -117,9 +117,10 @@ impl crate::agent::turn_contracts::ToolLoopEventSink for ReduxToolLoopEventSink 
                 class,
                 wait_ms,
             } => Action::StreamRetryAttempt {
-                attempt,
+                attempt: u32::from(attempt),
                 class,
                 wait_ms,
+                retry_at: wait_ms.and_then(crate::chat::action::ProviderWaitCountdown::end_of_wait_from_now),
             },
             crate::agent::turn_contracts::ToolLoopEvent::ContextCompactionPatch {
                 patch,

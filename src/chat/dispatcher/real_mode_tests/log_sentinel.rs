@@ -286,6 +286,7 @@ async fn stream_failure_retry_and_store_error_logs_carry_no_free_text() {
             attempt: 1,
             class: crate::providers::retry_notice::ProviderRetryClass::Other,
             wait_ms: None,
+            retry_at: None,
         });
         effects.extend(state.reduce(Action::StreamFailed {
             draft_id: "draft-sentinel".to_owned(),
