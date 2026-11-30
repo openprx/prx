@@ -359,7 +359,7 @@ turn in the conversation, as before.
 | --- | --- |
 | `reply.text` | Text. `final` marks the last segment. |
 | `reply.surface` | `create`, `patch`, `stream_append`, or `close`. Blocks are declarative. `fallback_text` is required when blocks are present. |
-| `reply.task_update` | Runtime task and tool state. |
+| `reply.task_update` | Runtime task and tool state. Each tool call is a task (`task_id` = its `tool_call_id`): `running`, then `done`, `failed` or `cancelled`. The tool loop's rounds are one task per turn, `progress:<uuid>`, never reused by another turn: `running` at each new round (`tool.event` `progress` with the same id, `tool_name` `tool_loop` and the round in `iteration`), and `done`, `cancelled` (a cancel, the wall clock, an agent update, an abort) or `failed` right before the turn's terminal `turn.status`. |
 | `reply.task_propose` | Deferred runtime producer; see FOLLOWUPS. |
 | `reply.attachment` | One file the agent attached with `reply_attach`: `{conversation_id, turn_id, attachment_id, name, mime, size, sha256, idempotency_key}` plus either `object_name` (the connection has an `object_dir`) or `bytes_b64` (inline). `size` and `sha256` (lowercase hex) describe the plain bytes. `stream_id` is reserved and never sent. See [Sending files](#sending-files). |
 | `reply.typing` | Typing indicator. |

@@ -207,6 +207,10 @@ pub async fn forward_tool_notification(
     scope(conversation_id, turn_id, rich.on_tool_event(&event)).await;
 }
 
+/// `tool_name` of a progress event: the tool loop itself moved to its next
+/// round, no single tool did.
+pub const PROGRESS_TOOL_NAME: &str = "tool_loop";
+
 fn tool_event_from_notification(
     notification: &crate::agent::turn_contracts::ToolCallNotification,
     iteration: u64,
@@ -243,8 +247,9 @@ fn tool_event_from_notification(
             let iteration = u64::try_from(*iteration).unwrap_or(u64::MAX);
             Some(ToolEvent {
                 kind: ToolEventKind::Progress,
+                // The channel gives the turn's progress task its own id.
                 tool_call_id: format!("progress:{iteration}"),
-                tool_name: String::new(),
+                tool_name: PROGRESS_TOOL_NAME.to_owned(),
                 iteration,
                 duration_ms: None,
                 summary: None,

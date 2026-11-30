@@ -9,6 +9,13 @@
 //! `cancelled`, and its task update `cancelled`. An `approval.resolved` of
 //! the call is written when the ask ends, so it precedes both. No tool frame
 //! follows the terminal status: an event that arrives after it is dropped.
+//!
+//! The progress events of a turn (the tool loop starting its next round) are
+//! one runtime task of that turn, `progress:<uuid>`, minted at the turn's
+//! first round change and never used by another turn. It is `running` while
+//! the turn goes on and ends with the turn, right before its terminal status:
+//! `done`, `cancelled` (a cancel, its wall clock, an agent update, an abort)
+//! or `failed`.
 
 use super::Inner;
 use super::outbound;
@@ -17,10 +24,15 @@ use crate::channels::rich::{TaskUpdateReply, ToolEvent, ToolEventKind, TurnState
 /// Summary and task state of a call closed because its turn ended.
 const CANCELLED: &str = "cancelled";
 
+/// Terminal error codes of a turn that was stopped rather than failing.
+const STOPPED_CODES: &[&str] = &["cancelled", "turn_timeout", "turn_aborted", "agent_updated"];
+
 /// The tool calls of one live turn that reported `started` and no final event.
 #[derive(Default)]
 pub(super) struct OpenTools {
     calls: Vec<OpenCall>,
+    /// The id of the turn's progress task, once it has one.
+    progress: Option<String>,
 }
 
 struct OpenCall {
@@ -37,10 +49,15 @@ pub(super) async fn on_tool_event(inner: &Inner, event: &ToolEvent) {
         return;
     };
     let (conversation_id, turn_id) = (active.conversation_id, active.turn_id);
-    if !track(inner, &conversation_id, &turn_id, event) {
+    let Some(progress_id) = track(inner, &conversation_id, &turn_id, event) else {
         tracing::debug!("ramflux tool event dropped: its turn has ended");
         return;
+    };
+    let mut event = std::borrow::Cow::Borrowed(event);
+    if let Some(id) = progress_id {
+        event.to_mut().tool_call_id = id;
     }
+    let event = event.as_ref();
     let state = match event.kind {
         ToolEventKind::Started | ToolEventKind::Progress => TurnState::ToolRunning,
         ToolEventKind::Finished | ToolEventKind::Failed => TurnState::Thinking,
@@ -67,14 +84,16 @@ pub(super) async fn on_tool_event(inner: &Inner, event: &ToolEvent) {
     send_task_state(inner, &conversation_id, &turn_id, &event.tool_call_id, task_state).await;
 }
 
-/// Record `event` among the open calls of its turn. `false` when the turn is
-/// not bound or its terminal status has left: the event is not sent.
-fn track(inner: &Inner, conversation_id: &str, turn_id: &str, event: &ToolEvent) -> bool {
+/// Record `event` among the open calls of its turn. `None` when the turn is
+/// not bound or its terminal status has left: the event is not sent. For a
+/// progress event, the id of the turn's progress task.
+fn track(inner: &Inner, conversation_id: &str, turn_id: &str, event: &ToolEvent) -> Option<Option<String>> {
     let mut open = inner.open_tools.lock();
     if !inner.turn_running(conversation_id, turn_id) {
-        return false;
+        return None;
     }
-    let calls = &mut open.entry(turn_id.to_owned()).or_default().calls;
+    let tools = open.entry(turn_id.to_owned()).or_default();
+    let calls = &mut tools.calls;
     match event.kind {
         ToolEventKind::Started => calls.push(OpenCall {
             tool_call_id: event.tool_call_id.clone(),
@@ -86,9 +105,15 @@ fn track(inner: &Inner, conversation_id: &str, turn_id: &str, event: &ToolEvent)
                 calls.remove(index);
             }
         }
-        ToolEventKind::Progress => {}
+        ToolEventKind::Progress => {
+            let id = tools
+                .progress
+                .get_or_insert_with(|| format!("progress:{}", uuid::Uuid::new_v4()))
+                .clone();
+            return Some(Some(id));
+        }
     }
-    true
+    Some(None)
 }
 
 /// Close what `status`, the turn's terminal status, leaves open: each open
@@ -120,6 +145,21 @@ pub(super) async fn close_open(inner: &Inner, status: &TurnStatus) {
             CANCELLED,
         )
         .await;
+    }
+    if let Some(progress) = open.progress {
+        let state = match status.state {
+            TurnState::Done => "done",
+            _ if status
+                .error
+                .as_ref()
+                .is_some_and(|error| STOPPED_CODES.contains(&error.code.as_str())) =>
+            {
+                CANCELLED
+            }
+            _ => "failed",
+        };
+        send_task_state(inner, &status.conversation_id, &status.turn_id, &progress, state).await;
+        inner.task_versions.lock().remove(&progress);
     }
 }
 
