@@ -445,12 +445,16 @@ impl RetainedProviderTrace {
 pub(crate) enum ToolLoopEvent {
     TextDelta(String),
     ReasoningDelta(String),
-    /// A network retry of the provider stream: the attempt (from 1), the
-    /// class of the failure and the wait before the next attempt.
+    /// A retry of the provider request: the attempt (from 1), the class of
+    /// the failure and the wait before the next attempt. `wait` is set when
+    /// the provider layer waits out a wait class (rate limit, overload,
+    /// circuit open, shared cool-down): it carries that class, the retry, the
+    /// wait and its end time; a network retry of the stream has none.
     RetryAttempt {
-        attempt: u8,
+        attempt: u32,
         class: crate::providers::retry_notice::ProviderRetryClass,
         wait_ms: Option<u64>,
+        wait: Option<crate::providers::retry_notice::ProviderWait>,
     },
     ContextCompactionPatch {
         patch: CompactionPatch,

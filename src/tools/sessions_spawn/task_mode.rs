@@ -338,6 +338,9 @@ pub(super) async fn run_sub_agent_task(
             crate::runtime::turn_cleanup::CleanupScope::new(cleanup_parent.as_ref(), CancellationToken::new())?
                 .with_acknowledgement(Some(cleanup_ack));
         let spawn_context_owned = SPAWN_EXECUTION_CONTEXT.try_with(Clone::clone).ok();
+        // The provider waits of the child reach the surface of the turn that
+        // spawned it (a bridge turn shows them as its own turn state).
+        let turn_wait_sink = crate::runtime::operator_notice::turn_wait_sink();
         // The child's lifecycle events are the launching turn's events.
         let hook_identity = crate::hooks::current_identity();
         // The child loop is boxed where it is built, so only a pointer moves
@@ -546,7 +549,13 @@ pub(super) async fn run_sub_agent_task(
         });
         let mut loop_handle = spawn_scoped(crate::agent::idle::scope_beat(
             Some(run_beat),
-            crate::hooks::identity_scope_optional(hook_identity, with_spawn_context(spawn_context_owned, child_loop)),
+            crate::hooks::identity_scope_optional(
+                hook_identity,
+                with_spawn_context(
+                    spawn_context_owned,
+                    crate::runtime::operator_notice::with_turn_wait_sink(turn_wait_sink, child_loop),
+                ),
+            ),
         ));
         let _loop_abort = AbortLoopOnDrop(loop_handle.abort_handle());
 

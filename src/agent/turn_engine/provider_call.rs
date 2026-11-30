@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use crate::agent::diagnostics::tool_parse_log_digest;
 use crate::agent::history::build_native_assistant_history;
-use crate::agent::provider_round::run_streaming_provider_turn;
+use crate::agent::provider_round::{run_streaming_provider_turn, with_provider_wait_frames};
 use crate::agent::response_guard::strip_assistant_fabricated_tool_markers;
 use crate::agent::tool_call_parser::{
     looks_like_unparsed_tool_call_syntax, parse_structured_tool_calls, parse_tool_calls,
@@ -130,34 +130,40 @@ pub(super) async fn call_provider(
     }
     let chat_result = if runtime_adapter.stream_provider {
         parameter_capture
-            .scope(run_streaming_provider_turn(
-                provider,
-                &round.prepared_messages.messages,
-                request_tools,
-                provider_name,
-                model,
-                temperature,
-                cancellation_token.as_ref(),
+            .scope(with_provider_wait_frames(
                 &runtime_adapter,
-                !round.guarded_delivery,
+                run_streaming_provider_turn(
+                    provider,
+                    &round.prepared_messages.messages,
+                    request_tools,
+                    provider_name,
+                    model,
+                    temperature,
+                    cancellation_token.as_ref(),
+                    &runtime_adapter,
+                    !round.guarded_delivery,
+                ),
             ))
             .await
     } else {
-        let chat_future = parameter_capture.scope(crate::runtime::experiment_stage::chat_traced(
-            provider,
-            provider_name,
-            runtime_adapter
-                .tool_execution_context
-                .envelope
-                .run_id
-                .as_deref()
-                .unwrap_or(""),
-            ChatRequest {
-                messages: &round.prepared_messages.messages,
-                tools: request_tools,
-            },
-            model,
-            temperature,
+        let chat_future = parameter_capture.scope(with_provider_wait_frames(
+            &runtime_adapter,
+            crate::runtime::experiment_stage::chat_traced(
+                provider,
+                provider_name,
+                runtime_adapter
+                    .tool_execution_context
+                    .envelope
+                    .run_id
+                    .as_deref()
+                    .unwrap_or(""),
+                ChatRequest {
+                    messages: &round.prepared_messages.messages,
+                    tools: request_tools,
+                },
+                model,
+                temperature,
+            ),
         ));
         if let Some(token) = cancellation_token.as_ref() {
             tokio::select! {

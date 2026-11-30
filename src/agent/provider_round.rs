@@ -80,7 +80,7 @@ fn streaming_error_is_network_timeout(
     }
 }
 
-const SHARED_STREAM_NETWORK_RETRIES: u8 = 3;
+const SHARED_STREAM_NETWORK_RETRIES: u32 = 3;
 
 const SHARED_STREAM_BACKOFF_BASE_MS: u64 = 500;
 
@@ -136,6 +136,27 @@ impl SharedToolCallAggregator {
     }
 }
 
+/// Run `future`, one provider request of a turn, with a turn wait sink that
+/// forwards every provider wait to the turn's live frames (the gateway's run
+/// stream, also for a child run on its parent's surface) as a
+/// [`ToolLoopEvent::RetryAttempt`] with its wait. A turn without live frames
+/// keeps the sink its surface installed around the turn (a bridge turn), or
+/// none (the TUI and stderr then show the wait).
+pub(super) async fn with_provider_wait_frames<F: Future>(adapter: &ToolLoopRuntimeAdapter, future: F) -> F::Output {
+    let Some(live) = adapter.live_frames.clone() else {
+        return future.await;
+    };
+    let sink: crate::runtime::operator_notice::ProviderWaitSink = std::sync::Arc::new(move |wait| {
+        live.emit(&ToolLoopEvent::RetryAttempt {
+            attempt: wait.retry,
+            class: wait.class.retry_class(),
+            wait_ms: Some(wait.wait_ms),
+            wait: Some(wait.clone()),
+        });
+    });
+    crate::runtime::operator_notice::with_turn_wait_sink(Some(sink), future).await
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_streaming_provider_turn(
     provider: &dyn Provider,
@@ -151,7 +172,7 @@ pub(super) async fn run_streaming_provider_turn(
     use crate::providers::traits::{ChatResponse, StreamChunk, StreamOptions};
     use futures::StreamExt;
 
-    let mut network_attempt = 0_u8;
+    let mut network_attempt = 0_u32;
     loop {
         if cancellation.is_some_and(CancellationToken::is_cancelled) {
             return Err(ToolLoopCancelled.into());
@@ -321,6 +342,7 @@ pub(super) async fn run_streaming_provider_turn(
                         attempt: network_attempt,
                         class: retry_class,
                         wait_ms: Some(backoff_ms),
+                        wait: None,
                     },
                 )
                 .await?;

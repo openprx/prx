@@ -260,6 +260,15 @@ impl LiveFrameSink for Producer {
                 }
                 self.send(frame);
             }
+            // A provider wait: the run goes on (it stays running) after the
+            // wait, or ends when it is cancelled.
+            ToolLoopEvent::RetryAttempt { wait: Some(wait), .. } => self.send(json!({
+                "kind": "provider_wait",
+                "class": wait.class.as_str(),
+                "retry": wait.retry,
+                "wait_ms": wait.wait_ms,
+                "retry_at": wait.retry_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            })),
             // In particular ReasoningDelta is neither copied nor queued.
             _ => {}
         }
