@@ -747,7 +747,8 @@ async fn real_turn_socket_loss_replays_the_unacked_reply() {
             continue;
         }
         let method = frame["method"].as_str().unwrap_or("");
-        if method.starts_with("reply.") {
+        // `reply.typing` is a progress frame and is not replayed.
+        if method.starts_with("reply.") && method != "reply.typing" {
             idempotency = frame["params"]["idempotency_key"].as_str().map(str::to_string);
             break;
         }

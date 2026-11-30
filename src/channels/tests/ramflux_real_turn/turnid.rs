@@ -724,8 +724,11 @@ async fn turnid_stale_prebind_owner_cannot_release_successor_generation() {
     channel.turnid_retire_unbound();
     channel.turnid_abort_forward();
     channel.turnid_wait_slot_released("conv-1", "same-input").await;
+    // A resent message id is a duplicate at admission (8b45ed033), so the
+    // successor generation of the host ID comes from a new message.
     let entered = channel.turnid_pause_forward();
-    host.send(&message(201, "conv-1", "same-input", "stale-host")).await;
+    host.send(&message(201, "conv-1", "successor-input", "stale-host"))
+        .await;
     assert_eq!(recv_id(&mut host, 201, true).await["result"]["ok"], true);
     entered.await.unwrap();
     drop(old);
