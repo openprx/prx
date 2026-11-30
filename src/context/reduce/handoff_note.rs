@@ -411,10 +411,35 @@ pub(crate) fn validate_context_handoff(content: &str) -> Option<(ValidatedContex
     ))
 }
 
+// The parts of the rule that need `transcript_history_lookup` are literals of
+// their own, so the request-time fit (`crate::agent::tool_mentions`) removes
+// exactly them when the turn cannot call it.
+macro_rules! handoff_lookup {
+    () => {
+        "Before answering a question about anything that may have happened earlier than the visible window, call transcript_history_lookup with that handoff's handoff_event_id and read the result; if the result contains another [context_handoff], look that one up too. "
+    };
+}
+macro_rules! handoff_quote_lookup {
+    () => {
+        " and look up the exact earlier messages before quoting them"
+    };
+}
+
 /// The system-prompt paragraph of a chat session that states what a handoff
 /// in its window means and how earlier turns are reached. Its bytes never
 /// change between turns, so the cacheable prompt prefix stays stable.
-pub(crate) const CONTEXT_HANDOFF_PROMPT_RULE: &str = "A message that starts with [context_handoff] means earlier turns of this session were moved out of this window; their user and assistant messages still exist and can be read back, but the tool calls and tool results of those turns cannot be recovered. Never treat the oldest visible message as the start of the session. Before answering a question about anything that may have happened earlier than the visible window, call transcript_history_lookup with that handoff's handoff_event_id and read the result; if the result contains another [context_handoff], look that one up too. When a handoff carries a summary, use it to continue the work and look up the exact earlier messages before quoting them.";
+pub(crate) const CONTEXT_HANDOFF_PROMPT_RULE: &str = concat!(
+    "A message that starts with [context_handoff] means earlier turns of this session were moved out of this window; their user and assistant messages still exist and can be read back, but the tool calls and tool results of those turns cannot be recovered. Never treat the oldest visible message as the start of the session. ",
+    handoff_lookup!(),
+    "When a handoff carries a summary, use it to continue the work",
+    handoff_quote_lookup!(),
+    "."
+);
+
+/// The handoff rule's sentence naming `transcript_history_lookup`.
+pub(crate) const CONTEXT_HANDOFF_LOOKUP: &str = handoff_lookup!();
+/// The handoff rule's clause that depends on `transcript_history_lookup`.
+pub(crate) const CONTEXT_HANDOFF_QUOTE_LOOKUP: &str = handoff_quote_lookup!();
 
 /// Whether `messages` hold a context handoff, in its stored or its rendered
 /// form: both start with the handoff marker.

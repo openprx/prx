@@ -53,6 +53,31 @@ fn channel_runtime_instructions(channel_name: &str) -> String {
     instructions
 }
 
+// The lines that name a tool are literals of their own, so the request-time
+// fit (`crate::agent::tool_mentions`) removes exactly them when the turn
+// cannot call the tool they name.
+macro_rules! stay_silent_addressed {
+    () => {
+        "- If a reply truly is not warranted, you may call the `stay_silent` tool with a short reason instead of sending a message.\n"
+    };
+}
+macro_rules! stay_silent_unaddressed {
+    () => {
+        "- For small talk, chatter between other people, or anything not relevant to you, call the `stay_silent` tool with a short reason. Staying silent is the DEFAULT and correct choice for most messages — do not feel obliged to reply.\n"
+    };
+}
+
+/// The addressed smart-group line naming `stay_silent`.
+pub(crate) const STAY_SILENT_ADDRESSED: &str = stay_silent_addressed!();
+/// The unaddressed smart-group line naming `stay_silent`.
+pub(crate) const STAY_SILENT_UNADDRESSED: &str = stay_silent_unaddressed!();
+/// The current-conversation line naming `chat_profile_update` and `memory_store`.
+pub(crate) const CHAT_PROFILE_UPDATE: &str =
+    "\n- When you learn what this chat is for, use the chat_profile_update tool (not memory_store).";
+/// [`CHAT_PROFILE_UPDATE`] without the `memory_store` name.
+pub(crate) const CHAT_PROFILE_UPDATE_WITHOUT_MEMORY_STORE: &str =
+    "\n- When you learn what this chat is for, use the chat_profile_update tool.";
+
 /// System-prompt addendum for smart group-reply turns. Overrides the default
 /// "respond directly" guidance: tells the model it is one participant in a group
 /// and that staying silent (via `stay_silent`) is often the correct choice.
@@ -61,20 +86,21 @@ fn channel_runtime_instructions(channel_name: &str) -> String {
 /// it should only speak when it can clearly add value.
 pub(super) const fn smart_group_prompt_addendum(mentioned: bool) -> &'static str {
     if mentioned {
-        "\n## Group Chat Mode (smart)\n\n\
-         - You are ONE participant in a group conversation. This message addresses you directly.\n\
-         - Reply normally — but stay concise and on-topic; do not dominate the conversation.\n\
-         - If a reply truly is not warranted, you may call the `stay_silent` tool with a short reason \
-           instead of sending a message.\n"
+        concat!(
+            "\n## Group Chat Mode (smart)\n\n\
+             - You are ONE participant in a group conversation. This message addresses you directly.\n\
+             - Reply normally — but stay concise and on-topic; do not dominate the conversation.\n",
+            stay_silent_addressed!()
+        )
     } else {
-        "\n## Group Chat Mode (smart)\n\n\
-         - You are ONE participant in a group conversation. This message was NOT addressed to you.\n\
-         - Only speak when you can clearly add value (answer a question aimed at the group, correct a \
-           critical error, or provide help you are uniquely able to give).\n\
-         - For small talk, chatter between other people, or anything not relevant to you, call the \
-           `stay_silent` tool with a short reason. Staying silent is the DEFAULT and correct choice for \
-           most messages — do not feel obliged to reply.\n\
-         - Never reply just to acknowledge; silence is better than noise.\n"
+        concat!(
+            "\n## Group Chat Mode (smart)\n\n\
+             - You are ONE participant in a group conversation. This message was NOT addressed to you.\n\
+             - Only speak when you can clearly add value (answer a question aimed at the group, correct a \
+               critical error, or provide help you are uniquely able to give).\n",
+            stay_silent_unaddressed!(),
+            "- Never reply just to acknowledge; silence is better than noise.\n"
+        )
     }
 }
 
@@ -153,7 +179,7 @@ pub(super) fn build_current_conversation_prompt(
             );
         }
     }
-    block.push_str("\n- When you learn what this chat is for, use the chat_profile_update tool (not memory_store).");
+    block.push_str(CHAT_PROFILE_UPDATE);
     block
 }
 

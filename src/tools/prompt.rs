@@ -129,17 +129,24 @@ pub(crate) fn render_ordered_capability_snapshot<'a>(tools: impl ExactSizeIterat
         return String::new();
     }
     let mut has_search = false;
+    let mut has_shell = false;
     let names = tools
         .map(|tool| {
             has_search |= tool.name == "capability_search";
+            has_shell |= tool.name == "shell";
             format!("`{}`", tool.name)
         })
         .collect::<Vec<_>>()
         .join(", ");
-    let discovery = if has_search {
-        "\nThis is the current slice, not the full capability catalog. If the requested operation is missing, call capability_search with its name or purpose, then use the returned schema through normal admission. For durable memory, discover a memory reader; shell or workspace search is not a substitute. A discovery hit needs no warm-up call."
-    } else {
-        ""
+    // The discovery note names `shell` only when the request can call it.
+    let discovery = match (has_search, has_shell) {
+        (true, true) => {
+            "\nThis is the current slice, not the full capability catalog. If the requested operation is missing, call capability_search with its name or purpose, then use the returned schema through normal admission. For durable memory, discover a memory reader; shell or workspace search is not a substitute. A discovery hit needs no warm-up call."
+        }
+        (true, false) => {
+            "\nThis is the current slice, not the full capability catalog. If the requested operation is missing, call capability_search with its name or purpose, then use the returned schema through normal admission. For durable memory, discover a memory reader; workspace search is not a substitute. A discovery hit needs no warm-up call."
+        }
+        (false, _) => "",
     };
     format!(
         "## Runtime Capabilities\n\n\
@@ -159,7 +166,21 @@ pub fn render_prompt_guided_tool_protocol(tools: &[ToolSpec]) -> String {
 }
 
 /// Preserve the compiler's stable core prefix when rendering tool schemas.
-pub(crate) fn render_ordered_tool_protocol<'a>(tools: impl Iterator<Item = &'a ToolSpec>) -> String {
+///
+/// The example call names `shell` when the snapshot carries it, as it always
+/// did; otherwise it names the first tool of the snapshot, so the example never
+/// names a tool the request cannot call. An empty snapshot gets no example.
+pub(crate) fn render_ordered_tool_protocol<'a>(tools: impl Iterator<Item = &'a ToolSpec> + Clone) -> String {
+    let mut example_tool: Option<&str> = None;
+    for tool in tools.clone() {
+        if tool.name == "shell" {
+            example_tool = Some("shell");
+            break;
+        }
+        if example_tool.is_none() {
+            example_tool = Some(tool.name.as_str());
+        }
+    }
     let mut instructions = String::new();
     instructions.push_str("## Tool Use Protocol\n\n");
     instructions.push_str("To use a tool, wrap a JSON object in <tool_call></tool_call> tags:\n\n");
@@ -167,7 +188,16 @@ pub(crate) fn render_ordered_tool_protocol<'a>(tools: impl Iterator<Item = &'a T
         "```\n<tool_call>\n{\"name\": \"tool_name\", \"arguments\": {\"param\": \"value\"}}\n</tool_call>\n```\n\n",
     );
     instructions.push_str("CRITICAL: Output actual <tool_call> tags—never describe steps or give examples.\n\n");
-    instructions.push_str("Example: User says \"what's the date?\". You MUST respond with:\n<tool_call>\n{\"name\":\"shell\",\"arguments\":{\"command\":\"date\"}}\n</tool_call>\n\n");
+    match example_tool {
+        Some("shell") => instructions.push_str("Example: User says \"what's the date?\". You MUST respond with:\n<tool_call>\n{\"name\":\"shell\",\"arguments\":{\"command\":\"date\"}}\n</tool_call>\n\n"),
+        None => {}
+        Some(name) => {
+            let _ = write!(
+                instructions,
+                "Example: to call `{name}`, you MUST respond with:\n<tool_call>\n{{\"name\":\"{name}\",\"arguments\":{{}}}}\n</tool_call>\nFill \"arguments\" from that tool's parameters below.\n\n"
+            );
+        }
+    }
     instructions.push_str("You may use multiple tool calls in a single response. ");
     instructions.push_str("After tool execution, results appear in <tool_result> tags. ");
     instructions.push_str("Continue reasoning with the results until you can give a final answer.\n\n");

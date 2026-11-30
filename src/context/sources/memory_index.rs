@@ -6,6 +6,32 @@ use std::fmt::Write;
 
 use crate::memory::traits::MemoryEntry;
 
+// The sentences that name memory tools are literals of their own, so the
+// request-time fit (`crate::agent::tool_mentions`) removes exactly them when
+// the turn cannot call the tools they name.
+macro_rules! memory_file_footer_lookup {
+    () => {
+        " Use memory_search, or memory_get with the key, to read them."
+    };
+}
+macro_rules! store_index_read {
+    () => {
+        " Read one in full with memory_get <key>, or search with memory_recall."
+    };
+}
+macro_rules! store_index_transcript {
+    () => {
+        " Search earlier sessions with transcript_search."
+    };
+}
+
+/// The over-cap `MEMORY.md` footer's sentence naming `memory_search` and `memory_get`.
+pub(crate) const MEMORY_FILE_FOOTER_LOOKUP: &str = memory_file_footer_lookup!();
+/// The store index header's sentence naming `memory_get` and `memory_recall`.
+pub(crate) const STORE_INDEX_READ: &str = store_index_read!();
+/// The store index header's sentence naming `transcript_search`.
+pub(crate) const STORE_INDEX_TRANSCRIPT: &str = store_index_transcript!();
+
 /// The preamble (text before the first entry) may use at most `max_chars / PREAMBLE_SHARE`.
 const PREAMBLE_SHARE: usize = 4;
 /// One entry is kept to this many characters; a longer one is cut and marked `...`.
@@ -56,7 +82,8 @@ pub(super) fn render_memory_file(content: &str, max_chars: usize) -> Option<Stri
     if older > 0 {
         let _ = writeln!(
             index,
-            "[{older} older entries not shown. Use memory_search, or memory_get with the key, to read them.]"
+            concat!("[{older} older entries not shown.", memory_file_footer_lookup!(), "]"),
+            older = older
         );
     }
     Some(index)
@@ -127,7 +154,12 @@ pub(crate) const STORE_INDEX_COMPACT_MAX_CHARS: usize = 1_500;
 const STORE_INDEX_CONTENT_CHARS: usize = 160;
 /// Characters of a timestamp shown per entry line (the date part).
 const STORE_INDEX_STAMP_CHARS: usize = 10;
-const STORE_INDEX_HEADER: &str = "## Memory index\nNewest first. Read one in full with memory_get <key>, or search with memory_recall. Search earlier sessions with transcript_search.\n";
+const STORE_INDEX_HEADER: &str = concat!(
+    "## Memory index\nNewest first.",
+    store_index_read!(),
+    store_index_transcript!(),
+    "\n"
+);
 
 /// Render the newest-first store index of `entries` within `max_chars` characters.
 ///

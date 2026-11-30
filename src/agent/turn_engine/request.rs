@@ -184,6 +184,12 @@ pub(super) async fn prepare_request(
         appended_specs,
         &mut state.tool_snapshot_render_cache,
     );
+    // The fixed prompt was compiled before this request's tool set was final:
+    // drop the sentences that name or depend on a tool it does not publish.
+    let prompt_fitted = crate::agent::tool_mentions::fit_system_prompt_to_tools(
+        &mut prepared_messages.messages,
+        compiled_tool_context.tool_specs(),
+    );
     compiled_tool_context.apply_to_messages(&mut prepared_messages.messages);
     let mut execution_adapter = runtime_adapter.clone();
     execution_adapter.allowed_tool_names = Some(compiled_tool_context.allowed_tool_names());
@@ -257,6 +263,14 @@ pub(super) async fn prepare_request(
         .find(|message| message.role == "system");
     let system_prompt_sha256 = final_system_prompt.map(|message| crate::agent::prompt::prompt_sha256(&message.content));
     let system_prompt_chars: usize = final_system_prompt.map_or(0, |message| message.content.chars().count());
+    tracing::debug!(
+        target: "openprx::prompt",
+        system_prompt_sha256 = system_prompt_sha256.as_deref(),
+        system_prompt_chars,
+        tools_count = compiled_tool_context.tool_specs().len(),
+        prompt_fitted,
+        "system prompt fitted to the final tool set"
+    );
     if let Some(brief_hash) = state.decision_brief_sha256.as_deref() {
         tracing::debug!(
             system_prompt_sha256 = system_prompt_sha256.as_deref(),

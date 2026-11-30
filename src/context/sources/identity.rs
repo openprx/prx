@@ -8,6 +8,17 @@ use std::path::Path;
 
 pub const BOOTSTRAP_MAX_CHARS: usize = 60_000;
 
+// A literal of its own so the request-time fit (`crate::agent::tool_mentions`)
+// removes exactly this clause when the turn cannot call `file_read`.
+macro_rules! identity_file_read {
+    () => {
+        "—do NOT suggest reading them with file_read"
+    };
+}
+
+/// The identity preamble's clause naming `file_read`.
+pub(crate) const IDENTITY_FILE_READ: &str = identity_file_read!();
+
 pub struct IdentitySection;
 
 impl Source for IdentitySection {
@@ -54,9 +65,11 @@ pub fn build_identity_prompt(workspace_dir: &Path) -> String {
 }
 
 fn load_openclaw_bootstrap_files(prompt: &mut String, workspace_dir: &Path, max_chars_per_file: usize) {
-    prompt.push_str(
-        "The following workspace files define your identity, behavior, and context. They are ALREADY injected below—do NOT suggest reading them with file_read.\n\n",
-    );
+    prompt.push_str(concat!(
+        "The following workspace files define your identity, behavior, and context. They are ALREADY injected below",
+        identity_file_read!(),
+        ".\n\n"
+    ));
     if crate::identity::root::file_directory(workspace_dir, "SOUL.md") != workspace_dir {
         prompt.push_str(
             "Active role files SOUL.md, AGENTS.md, IDENTITY.md and THINKING.md live under `identities/main/` relative to the workspace. Read or update them there, including when older instructions name only the file. Any root copies are inactive migration backups. Other context files and bootstrap state remain at the workspace root.\n\n",
