@@ -681,6 +681,40 @@ fn classify_stream_retryable_default() {
     assert_eq!(classify_stream_error(&io), StreamFailureClass::Retryable);
 }
 
+/// A streamed request stopped by the operator's wait limit names the failure
+/// it was waiting out, so a caller can still tell an overloaded endpoint from
+/// a model error.
+#[tokio::test]
+async fn streaming_wait_limit_names_the_failure_being_waited_out() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let provider = ReliableProvider::new(
+        vec![(
+            "only".into(),
+            Box::new(StructuredRateLimitStreamMock {
+                calls: Arc::clone(&calls),
+                fail_first: usize::MAX,
+                status: 503,
+                retry_after_ms: None,
+                success_text: "never",
+            }),
+        )],
+        2,
+        1,
+    )
+    // The first overload wait is 2 s or more, past a 1 s limit: it is not started.
+    .with_wait_limit(Some(1));
+
+    let messages = vec![ChatMessage::user("hi")];
+    let s = provider.stream_chat_with_history(&messages, "test", 0.0, enabled_options());
+    let (text, err) = collect_stream(s).await;
+    assert!(text.is_empty());
+    let message = err.unwrap().to_string();
+    assert!(message.contains("provider wait limit of 1 s reached"), "{message}");
+    assert!(message.contains("Last failure: "), "{message}");
+    assert!(message.contains("HTTP 503"), "{message}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn streaming_retries_same_candidate_then_falls_back_on_pre_content_error() {
     let primary_calls = Arc::new(AtomicUsize::new(0));
