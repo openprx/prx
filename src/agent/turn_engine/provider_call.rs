@@ -132,7 +132,9 @@ pub(super) async fn call_provider(
         parameter_capture
             .scope(with_provider_wait_frames(
                 &runtime_adapter,
-                run_streaming_provider_turn(
+                // Boxed: the wrappers move only a pointer, not the request's
+                // state machine (debug builds copy each layer on the stack).
+                Box::pin(run_streaming_provider_turn(
                     provider,
                     &round.prepared_messages.messages,
                     request_tools,
@@ -142,13 +144,14 @@ pub(super) async fn call_provider(
                     cancellation_token.as_ref(),
                     &runtime_adapter,
                     !round.guarded_delivery,
-                ),
+                )),
             ))
             .await
     } else {
         let chat_future = parameter_capture.scope(with_provider_wait_frames(
             &runtime_adapter,
-            crate::runtime::experiment_stage::chat_traced(
+            // Boxed for the same reason as the streaming call above.
+            Box::pin(crate::runtime::experiment_stage::chat_traced(
                 provider,
                 provider_name,
                 runtime_adapter
@@ -163,7 +166,7 @@ pub(super) async fn call_provider(
                 },
                 model,
                 temperature,
-            ),
+            )),
         ));
         if let Some(token) = cancellation_token.as_ref() {
             tokio::select! {

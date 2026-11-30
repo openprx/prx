@@ -160,7 +160,9 @@ const PROVIDER_WAIT_STATUS_QUEUE: usize = 8;
 /// when the peer of `conversation_id` shows it, followed by `thinking` once
 /// the wait is over. The statuses run beside `work` and end with it, so none
 /// follows the turn's terminal status. Another channel, or a peer that does
-/// not show provider waits, gets no new frame.
+/// not show provider waits, gets no new frame. `work` is a boxed future: the
+/// wrappers here hold it by value, and a large state machine copied through
+/// each of them overflows the worker stack in debug builds.
 async fn with_provider_wait_status<F: std::future::Future>(
     channel: Option<&Arc<dyn Channel>>,
     conversation_id: &str,
@@ -1380,9 +1382,10 @@ pub(super) async fn run_channel_turn(
         };
         // Provider waits of this turn (and of the children it spawns) reach
         // the rich channel as turn states while the model work runs; they
-        // stop with it, before the terminal status.
+        // stop with it, before the terminal status. The work is boxed so the
+        // wrappers move a pointer, not the tool loop's state machine.
         let llm_work =
-            with_provider_wait_status(target_channel.as_ref(), &msg.reply_target, &turn_run_id, llm_work);
+            with_provider_wait_status(target_channel.as_ref(), &msg.reply_target, &turn_run_id, Box::pin(llm_work));
         let llm_result = if let Some(owner) = crate::runtime::turn_cleanup::current_tracker() {
             let result = match crate::runtime::turn_cleanup::CleanupScope::new(Some(&owner), CancellationToken::new()) {
                 Ok(cleanup) => cleanup.run(async { Ok(llm_work.await) }).await,

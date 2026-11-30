@@ -141,7 +141,8 @@ impl SharedToolCallAggregator {
 /// stream, also for a child run on its parent's surface) as a
 /// [`ToolLoopEvent::RetryAttempt`] with its wait. A turn without live frames
 /// keeps the sink its surface installed around the turn (a bridge turn), or
-/// none (the TUI and stderr then show the wait).
+/// none (the TUI and stderr then show the wait). Callers pass a boxed
+/// `future`, so the wrappers move a pointer rather than the request's state.
 pub(super) async fn with_provider_wait_frames<F: Future>(adapter: &ToolLoopRuntimeAdapter, future: F) -> F::Output {
     let Some(live) = adapter.live_frames.clone() else {
         return future.await;
