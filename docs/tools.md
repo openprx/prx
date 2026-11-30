@@ -104,7 +104,7 @@ The tool works on Ramflux bridge turns, which send the file as
 `reply.attachment` after the final reply when the turn ends `done` (an
 approval wait keeps it) and erase it
 when the turn fails or is cancelled (see
-[Sending files](ramflux-channel.md#sending-files)). On every other surface, and
+[Sending files](rf-contract/bridge.md#sending-files)). On every other surface, and
 in a child session, it answers that attachments are not available on this
 surface and attaches nothing. The tool sets no size, count or type limit.
 A bridge connection without `object_dir` carries files inline, and the host's

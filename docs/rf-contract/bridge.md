@@ -1,8 +1,11 @@
-# Ramflux channel
+# Ramflux bridge contract
 
 The `ramflux` channel connects prx to a local `ramflux-agent-host` over one
 Unix socket. ramflux is the transport and trust layer. prx is the execution
 layer: model, tool loop, and memory. The socket is the only shared surface.
+What goes over the bridge and what stays on the gateway HTTP API is in
+[architecture.md](architecture.md); the hello capability tokens are in
+[capability-tokens.md](capability-tokens.md#bridge-hello-capabilities).
 
 ## Trust boundary
 
@@ -57,7 +60,31 @@ host is connected. Changing an agent's `rf_account_id` moves the agent to the
 new account's socket; the old account's data stays and is erased only when
 the agent is purged while it names that account (a later purge does not reach
 an account the agent no longer names). The instance takes its persona
-(prompt, provider and model) from the agent record. At start prx removes this
+(prompt, provider and model) from the agent record.
+
+### Agent runtime
+
+A turn on an agent's bridge instance runs as that agent, read from the
+configuration pinned when the turn was admitted (`bridge_agent_runtime_v1`):
+
+- Provider, model and credential. Only when the record sets both a provider
+  and a model does the turn use the agent's own route and credential: its
+  `credential_ref`, else its inline `api_key`, else the main configuration's
+  credential for that provider. When either is blank, the turn takes the main
+  route and the main credential (the persona's non-blank override still
+  applies), as before.
+- Level and presets. The agent's own autonomy level (unset: the main agent's)
+  and its `tool_approvals` preset in place of the main agent's (no merge).
+- Tools. At Full every tool is offered and `allowed_tools` does not narrow
+  the surface. Below Full, `allowed_tools` is the surface (empty or `["*"]`
+  means every tool). When the agent has `agentic = false` the turn is
+  answer-only at every level: no general tools, no `tool.event`.
+- An instance without a bound enabled agent (the unbound `ramflux` instance,
+  or an agent disabled or removed in the pinned generation) runs as the main
+  agent, as before.
+
+The channel's ingress checks, the account's memory scope, the bridge approval
+gate, temperature, skills and the identity directory stay as before. At start prx removes this
 user's own `0600` `*.sock` files in that directory that no agent's account
 owns; it leaves anything else alone. The instance is registered as
 `ramflux:<id_hash(account)>`: turns, queue, replay, waiting rows, erase and
@@ -131,7 +158,10 @@ prx replies `{ok, prx_version, effective_autonomy, capabilities}`.
 `capabilities` is always present; this revision sends
 `["bridge_v1", "bridge_multi_account_v1", "bridge_reply_attachment_v1",
 "bridge_attachment_verify_v1", "bridge_named_agent_v1",
-"bridge_object_ref_v1"]`.
+"bridge_object_ref_v1", "bridge_approval_outcome_v1",
+"bridge_agent_runtime_v1"]`. Every token is explained in
+[capability-tokens.md](capability-tokens.md#bridge-hello-capabilities);
+prx sends all of them on every connection, with no negotiation.
 `bridge_named_agent_v1` means every socket belongs to a named agent whose
 record (`rf_account_id`) defines the account, persona and autonomy. `bridge_multi_account_v1` means one socket
 and one instance per configured account (see Trust boundary).
@@ -170,6 +200,40 @@ turn is cancelled or the bridge disconnects (the turn is reported
 `bridge_lost`). The ask lives only as long as its turn: it is not stored, is
 not offered again after a reconnect or a restart, and the gateway's HTTP
 approval route does not decide it.
+
+At level `full` (the effective default) nothing is asked, so no
+`awaiting_approval`, `approval.request` or `approval.resolved` frame is sent.
+
+When the ask ends while its turn goes on, prx sends `approval.resolved`
+(`bridge_approval_outcome_v1`) with `conversation_id`, `turn_id`,
+`approval_id`, `outcome` and `reason`; all five are always present and the
+frame carries no arguments, hash, sender data or free text. `outcome` and
+`reason` are closed sets:
+
+| `outcome` | `reason` | When | Tool |
+| --- | --- | --- | --- |
+| `approved` | `host_decision` | an accepted `approval.decision` `approved` | runs |
+| `denied` | `host_decision` | an accepted `approval.decision` `denied` | does not run |
+| `expired` | `host_decision` | an accepted `approval.decision` `expired` (the host's own expiry) | does not run |
+| `expired` | `deadline` | prx reached `expires_at_ms` (only when `approval_wait_secs` is set) | does not run |
+| `cancelled` | `request_refused` | the host answered `approval.request` with a JSON-RPC error | does not run |
+
+The model sees the same denial text for every outcome other than `approved`.
+The frame is written in order after `approval.request` and before the tool
+runs or is refused, so it precedes that call's `tool.event` and the turn's
+terminal `turn.status`. prx does not wait for its answer (an error answer is
+logged at debug level and ignored), and it is not stored or replayed. A host
+`expired` decision is reported as `expired`, not `cancelled`.
+
+When the turn ends while the ask is pending (`turn.cancel`,
+`inbound.control`, a newer interrupting message, the wall clock, an agent
+update, a lost bridge, a prx restart), no `approval.resolved` is sent: the
+terminal `turn.status` `failed` closes the ask as cancelled, and its
+`error.code` (`cancelled`, `turn_timeout`, `agent_updated`, `bridge_lost`,
+`prx_restarted`, `turn_aborted`) is the cause. An `approval_id` is therefore
+closed by exactly one frame: its `approval.resolved`, or failing that the
+terminal `turn.status` of its turn. A decision for an ask that is already
+closed (or unknown) is answered `{ok:false}` and produces no frame.
 
 Approval matrix:
 
@@ -279,7 +343,7 @@ turn in the conversation, as before.
 | `inbound.task_event` | Host task intent: `start`, `accept`, `decline`, `cancel`, or `resolve`; see lifecycle mapping below. |
 | `inbound.control` | Membership and presence. `agent_revoked` erases that conversation and keeps the account key. `agent_removed` erases the account, destroys the data key, and leaves a removal marker until `agent_added`. `agent_offline` pauses the account. `agent_online` resumes it. |
 | `inbound.message_deleted` | Hard-delete that message's stored bytes. Reply `{erased: true}`. |
-| `approval.decision` | `approved`, `denied`, or `expired`. |
+| `approval.decision` | `approved`, `denied`, or `expired`. A decision for a closed ask is answered `ok:false`. |
 | `turn.cancel` | Cancel one turn by `turn_id`, or the running turns of the conversation when `turn_id` is absent. |
 
 ### prx to host
@@ -294,6 +358,7 @@ turn in the conversation, as before.
 | `reply.typing` | Typing indicator. |
 | `tool.event` | `started`, `progress`, `finished`, or `failed`. |
 | `approval.request` | Redacted arguments plus `args_hash` (SHA-256 of canonical JSON of the full arguments), `risk`, and `expires_at_ms` (`null` unless `approval_wait_secs` is set). |
+| `approval.resolved` | The end of one ask while its turn goes on: `outcome` `approved`, `denied`, `expired` or `cancelled`, and `reason` `host_decision`, `deadline` or `request_refused`. Not awaited, not replayed. |
 | `attachment.fetch` | Host returns `{bytes_b64, mime}` or, on a connection with an `object_dir`, `{object_name, mime}` (see [Attachments as files](#attachments-as-files)) for one object referenced by the current turn. `max_bytes` is the attachment's declared `size`, unless the operator set `attachment_fetch.max_bytes`. Every attachment of a message is fetched, one at a time, in list order. prx waits for the answer without a deadline; the wait ends on the answer, on disconnect, when the message is deleted, or when the turn is cancelled (`turn.cancel` or its budget), and a fetch that did not finish yields `[attachment <id> was not fetched]`. The bytes must have the declared `size` and, when the message declares a non-empty `sha256`, that digest; otherwise they are neither cached nor used and the model sees `[attachment <name> was not used: attachment_size_mismatch]` or `…: attachment_digest_mismatch]`. |
 | `turn.status` | `started`, `thinking`, `tool_running`, `awaiting_approval`, `done`, or `failed`. |
 
@@ -340,7 +405,7 @@ a stub.
 ## Sending files
 
 The `reply_attach` tool hands a workspace file to the reply of the turn it
-runs in (see [Tools](tools.md)). The turn comes from the runtime's turn scope,
+runs in (see [Tools](../tools.md)). The turn comes from the runtime's turn scope,
 never from the model's arguments, so a call can attach only to its own turn
 in its own conversation and account. The file is copied when the tool is
 called, streamed into a sealed chunked file (see [At rest](#at-rest)) indexed
@@ -478,6 +543,23 @@ before it exists. Deleting the message, erasing the conversation
 agent's account data remove it, overwritten with zeros and unlinked, as other
 files; the walk never follows a symlink. The sealed media-cache copy is kept
 as well (rendering and replays read it).
+
+## History
+
+The earlier turns of a bridge conversation come from the session log, as the
+gateway reads them: cut at the current message's own row (by its event id, or,
+when that row is not in the window, before its row id), with consecutive user
+rows kept apart and the newest context handoff of the session applied. A turn
+that ended without a reply, or a cache in another order, does not send the turn
+back to the cache. When the log read fails, prx logs one warning without
+content and replays the channel cache as before. Other channels keep the cache
+view (see [Channels](../channels.md)).
+
+Bridge conversations (session keys `channel:ramflux:...`) live on the bridge:
+the gateway sync journal and snapshot take no header for an event of such a
+session, and the children and message-woken runs of a bridge turn stay off the
+journal too. A Ramflux client reads a bridge conversation from the bridge, not
+from the sync stream.
 
 ## Ordering
 
@@ -779,7 +861,6 @@ backend produce a JSON-RPC error instead of `{erased:true}`.
 | Item | Status | Boundary |
 | --- | --- | --- |
 | Runtime `reply.task_propose` producer | Deferred | Wire encoding exists; the turn loop does not autonomously propose tasks. |
-| Per-agent tools and full per-agent autonomy in bridge turns | Known gap | A bridge turn uses the process tool registry, not the agent record's `tools`; the record's `autonomy` only decides whether tool calls ask (below `full`: they ask), so `readonly` behaves as `supervised`. Needs the channel turn path to take a per-turn tool set and level. |
 | Remaining low-priority review findings | Deferred | Cursor/action deduplication, metadata hardening, and bounded-resource refinements remain separate followups. |
 | Large inbound file content | Known gap | An inbound file over 50 MiB is stored and verified but the agent cannot read its content yet. |
 

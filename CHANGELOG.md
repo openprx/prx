@@ -310,6 +310,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- ramflux bridge: approval outcomes are reported with `approval.resolved`
+  (approved, denied, expired, cancelled, with the reason `host_decision`,
+  `deadline` or `request_refused`); a host `expired` decision is no longer
+  reported as cancelled. Bridge turns of a named agent now use that agent's
+  credential (when it sets a provider and a model), autonomy level, approval
+  presets and tools. The hello answer adds `bridge_approval_outcome_v1` and
+  `bridge_agent_runtime_v1`. See [bridge contract](docs/rf-contract/bridge.md).
+- ramflux bridge: a bridge conversation reads its earlier turns from the
+  session log like the gateway, so a turn that ended without a reply no longer
+  makes later context switches fail with `turn_unmatched`.
+- ramflux bridge conversations stay off the sync journal and the sync
+  snapshot, together with the children and woken runs of a bridge turn.
 - Refresh the embedded release catalog to revision `2026-11-29.1`: the Codex
   default is `gpt-6.2-sol`, retired Codex rows point at it, and six
   OpenRouter `:free` rows are added.
@@ -474,7 +486,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a deadline; `attachment_fetch.max_per_turn` is removed (a configured key no
   longer loads). `[multimodal] max_images` and `max_image_size_mb` are
   unset by default, with no limit; when an operator sets them they apply
-  unclamped. Fresh installs only. See [ramflux channel](docs/ramflux-channel.md).
+  unclamped. Fresh installs only. See [ramflux channel](docs/rf-contract/bridge.md).
 - Provider clients have no whole-response deadline any more: the 120-second
   limit of the OpenAI, Anthropic, OpenRouter, Gemini, Copilot and Bedrock
   clients and the 300-second limit of Ollama, which cut streams and buffered

@@ -25,13 +25,13 @@ The bridge needs no config table: it runs whenever an enabled named agent
 carries an `rf_account_id`, and `[channels_config.ramflux]` only overrides
 defaults. Each enabled named agent with an `rf_account_id` gets its own instance (`ramflux:<sha256-hex(account
 id)>`) and socket. `prx channel doctor` prints, per account, the socket path,
-the permission check, and the effective mode (`full`, `supervised (config)` or `supervised (host)`). The
+the permission check, and the effective mode (`full`, `supervised (config)`, `supervised (agent)` or `supervised (host)`). The
 bridge has no default turn wall clock, approval expiry, answer deadline,
 replay cap or surface limit; each optional limit applies only when the
 operator sets it.
 
 Protocol, config keys, encryption, and erase behavior are in
-[ramflux-channel.md](ramflux-channel.md).
+[rf-contract/bridge.md](rf-contract/bridge.md).
 
 ```toml
 [channels_config.ramflux]
@@ -147,7 +147,7 @@ The ramflux channel is the exception. PRX supplies
 When that duration elapses, PRX marks the turn budget-expired and cancels it.
 A return without a terminal status then reports `turn.status` `failed` with
 code `turn_timeout`. Explicit cancellation can report `cancelled`. See
-[ramflux-channel.md](ramflux-channel.md).
+[rf-contract/bridge.md](rf-contract/bridge.md).
 
 The `[channels_config] message_timeout_secs` key that used to impose a global
 per-turn budget is retired. A config that still sets it keeps loading and logs
@@ -173,7 +173,10 @@ them; memories of other sessions and memories without a source event are kept.
 When the session log holds exactly the turns the channel cache holds, the
 earlier turns come from the log as the gateway reads them: the newest context
 handoff of the session first, then the turns after it, so a later switch
-records that handoff as its parent. Any mismatch replays the cache.
+records that handoff as its parent. Any mismatch replays the cache. A Ramflux bridge conversation always reads its
+earlier turns from the log, cut at the current message's own row; the cache is
+used only when the log read fails (see
+[rf-contract/bridge.md](rf-contract/bridge.md#history)).
 
 Direct chats keep the session's memory index in the system prompt (recorded
 once per session and replayed on later turns) and see the unseen

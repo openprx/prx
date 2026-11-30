@@ -1319,3 +1319,23 @@ The daemon's gateway binding atomically publishes `<state dir>/runtime.json`
 `prx status --json` returns its `runtime_path`. Clean shutdown removes the
 matching descriptor; a crash can leave one. Consumers check pid/started_at
 and treat a mismatch as stale.
+
+## Bridge hello capabilities
+
+The gateway tokens above are listed by `GET /api/capabilities`. The bridge has
+its own list: the `capabilities` field of the `bridge.hello` answer, which prx
+sends on every connection, with no negotiation (see [bridge.md](bridge.md)).
+The same rules apply: a token never changes meaning, a breaking change gets a
+new suffix, and a host ignores tokens it does not know. The commit areas below
+are the commits that added the token.
+
+| Token | Meaning | Added with |
+|---|---|---|
+| `bridge_v1` | The bridge protocol version 1: the frames, fields and rules of [bridge.md](bridge.md). | the original bridge channel |
+| `bridge_multi_account_v1` | One socket and one channel instance per configured account; a hello for another account is refused with `-32003`. | `ff49c3fee` (multi-account bridge) |
+| `bridge_reply_attachment_v1` | prx sends the files the agent attaches (`reply_attach`) as `reply.attachment` frames after the final reply and before the terminal `turn.status`. | `cd1cb2cb1`, `70bb82b12`, advertised by `699e48252` |
+| `bridge_attachment_verify_v1` | prx uses fetched attachment bytes only when they match the declared `size` and `sha256`, and stores nothing that does not. | `dadc1136c`, `3b53748f3`, advertised by `699e48252` |
+| `bridge_named_agent_v1` | Every socket belongs to a named agent whose record (`rf_account_id`) defines the account, persona and autonomy. | `10c0fe754`, advertised by `987e596e3` |
+| `bridge_object_ref_v1` | prx takes the hello's `object_dir` and moves attachment bytes through files in it, in both directions (`object_name`). | `3ac5347db` |
+| `bridge_approval_outcome_v1` | prx sends `approval.resolved` (outcome `approved`, `denied`, `expired` or `cancelled`; reason `host_decision`, `deadline` or `request_refused`) when an ask ends while its turn goes on. A host `expired` decision is reported as `expired`. | `14ad4067c` |
+| `bridge_agent_runtime_v1` | Bridge turns of a named agent use that agent's credential (when it sets both provider and model), autonomy level, `tool_approvals` preset and tool surface. No frame changes. | `93e8b1c77`, `d67f0cac9` |
