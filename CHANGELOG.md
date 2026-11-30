@@ -109,6 +109,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Ramflux bridge: denied approvals are tool results and the turn ends `done`
+  with the model's reply, however many calls are denied; the model reads a
+  distinct text for declined, expired and host-refused asks. No frame of a
+  turn follows its terminal `turn.status` (a failed turn's notice is the
+  terminal `error.message`, not a late `reply.text`). Every `tool.event`
+  `started` gets one final event, `failed`/`cancelled` when the turn ends
+  first. Each turn has its own `progress:<uuid>` task that ends with the turn,
+  and progress events carry `tool_name` `tool_loop`. A refused first hello
+  (`-32003`) closes the connection so the next one can handshake. The socket
+  directories are created at mode `0700` by the mkdir itself, so concurrent
+  instances no longer refuse a `0755` run directory. The hello answer adds
+  `bridge_terminal_replay_v1`, `bridge_admission_dedupe_v1`,
+  `bridge_client_ai_marker_v1`, `bridge_durable_approvals_v1` and
+  `bridge_reply_replay_durable_v1`.
 - Tool calls no longer fail because a store lock stays held. The configuration
   writer lock (`proxy_config`, `config.patch`, the configuration API and CLI)
   and the skills lifecycle store locks are waited for without a deadline, with

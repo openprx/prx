@@ -36,7 +36,7 @@ impl ChannelStore {
     /// Returns [`StorageError`] when the directory cannot be created.
     pub fn open(workspace: &Path) -> Result<Self, StorageError> {
         let root = workspace.join("ramflux");
-        std::fs::create_dir_all(&root).map_err(|error| StorageError::Io(error.to_string()))?;
+        create_root(workspace, &root).map_err(|error| StorageError::Io(error.to_string()))?;
         delete_legacy_plaintext(&root);
         Ok(Self {
             root,
@@ -389,6 +389,20 @@ impl ChannelStore {
             .join(name(account_id))
             .join(name(conversation_id))
     }
+}
+
+/// Create `root` (`<workspace>/ramflux`) at mode 0700 when it is missing; the
+/// workspace keeps the mode it has (created with the default when missing).
+fn create_root(workspace: &Path, root: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(workspace)?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(root)
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {

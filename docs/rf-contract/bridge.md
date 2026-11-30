@@ -90,8 +90,9 @@ owns; it leaves anything else alone. The instance is registered as
 `ramflux:<id_hash(account)>`: turns, queue, replay, waiting rows, erase and
 health are per account, and a frame of one account is only ever written to
 that account's socket. A host that is not connected only delays its own
-account's frames. The channel creates `ramflux` and `run` at mode `0700` and
-leaves the workspace mode alone. The socket's parent must be mode `0700` and
+account's frames. The channel creates `ramflux` and `run` at mode `0700` (set
+by the mkdir itself, never widened in between) and leaves the workspace mode
+alone; an existing directory keeps its mode. The socket's parent must be mode `0700` and
 owned by this user. prx refuses an existing parent that is looser. Accept uses
 `UnixStream::peer_cred` and refuses a different user. (`socket_path` names the
 socket of an instance built without an account, for library and test use; the

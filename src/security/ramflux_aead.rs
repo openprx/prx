@@ -9,7 +9,7 @@
 //! filesystems (APFS, btrfs) can keep the previous extent; destroying the DEK
 //! is what makes a leftover ciphertext unreadable. The DEK is wrapped by the
 //! secret-store file key, not by the OS keychain. That custody boundary is
-//! recorded in `docs/ramflux-channel.md`.
+//! recorded in `docs/rf-contract/bridge.md`.
 
 use chacha20poly1305::aead::rand_core::RngCore;
 use chacha20poly1305::aead::stream::{self, DecryptorBE32, EncryptorBE32};

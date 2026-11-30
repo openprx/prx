@@ -426,17 +426,13 @@ fn prepare_parent(path: &Path) -> Result<(), SocketError> {
     if parent.as_os_str().is_empty() {
         return Ok(());
     }
-    if !parent.exists() {
-        if let Some(grand) = parent.parent() {
-            if !grand.exists() && grand.file_name().is_some_and(|name| name == "ramflux") {
-                std::fs::create_dir_all(grand)?;
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(grand, std::fs::Permissions::from_mode(0o700))?;
-            }
-        }
-        std::fs::create_dir_all(parent)?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))?;
+    // Each missing directory is created at mode 0700 by the mkdir itself, so
+    // no other instance binding at the same time can see it open (create,
+    // then chmod, left a moment at the umask's 0755 that a second instance
+    // refused). An existing directory is left as it is and checked below.
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
     }
     verify_private_dir(parent)?;
     Ok(())
