@@ -787,7 +787,10 @@ mod tests {
                 !out.contains(&format!("[{kind}:")),
                 "quoted {kind} marker must lose its trigger, got: {out}"
             );
-            assert!(out.contains(&format!("({kind}: ")), "payload must stay readable: {out}");
+            assert!(
+                out.contains(&format!("[{INERT_MARKER_BREAK}{kind}:")),
+                "payload must stay readable behind the inert break: {out}"
+            );
         }
         assert!(out.contains("/tmp/a.png") && out.contains("/tmp/e.ogg"));
         assert!(
@@ -801,9 +804,13 @@ mod tests {
     }
 
     #[test]
-    fn neutralize_media_markers_leaves_unterminated_prefix_alone() {
+    fn neutralize_media_markers_breaks_an_unterminated_opener() {
+        // A later tail could supply the closing `]`, so an unterminated opener is made inert too.
         let content = "truncated tail [IMAGE:/tmp/half";
-        assert_eq!(neutralize_media_markers(content), content);
+        assert_eq!(
+            neutralize_media_markers(content),
+            "truncated tail [\u{200b}IMAGE:/tmp/half"
+        );
     }
 
     #[test]
