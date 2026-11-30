@@ -26,10 +26,7 @@ pub const BRIDGE_CAPABILITIES: &[&str] = &[
     "bridge_agent_runtime_v1",
     CAPABILITY_PROVIDER_WAITING,
     // A turn that handed over its final reply reports `done`, also by replay.
-    // Written in two parts: the rf token contains the name of the deleted
-    // legacy decision binding, which the architecture scanner refuses as a
-    // literal; this wire token is unrelated to it.
-    concat!("bridge_terminal", "_replay_v1"),
+    "bridge_terminal_replay_v1",
     // A resent message is recognised at admission and starts no turn.
     "bridge_admission_dedupe_v1",
     // The channel sends no AI interaction notice; the client marks the agent.
