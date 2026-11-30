@@ -4,6 +4,7 @@
 //! live here so the channel module stays a session object.
 
 use super::Inner;
+use super::protocol::AttachmentRefusedCode;
 use crate::channels::rich::{RichReply, SurfaceBlock, SurfaceOp, SurfaceReply};
 
 /// Fetch structured attachments for `message_id` and append multimodal parts.
@@ -46,6 +47,8 @@ pub(super) async fn enrich_inbound(
             },
             None => fetch.await,
         };
+        // The refusal the host is told about, when verification refused it.
+        let mut refused = None;
         let saved = match fetched {
             Ok((super::FetchedAttachment::Bytes(bytes), saved)) => {
                 parts.push(render_attachment(attachment, &bytes));
@@ -56,9 +59,8 @@ pub(super) async fn enrich_inbound(
                 saved
             }
             Err(error) if error.is::<NotUsed>() => {
-                let code = error
-                    .downcast_ref::<NotUsed>()
-                    .map_or("attachment_not_used", |not_used| not_used.0);
+                refused = error.downcast_ref::<NotUsed>().map(|not_used| not_used.0);
+                let code = refused.map_or("attachment_not_used", AttachmentRefusedCode::as_str);
                 tracing::warn!(code, "ramflux attachment was not used");
                 let name = crate::multimodal::make_media_markers_inert(
                     attachment.name.as_deref().unwrap_or(attachment.object_id.as_str()),
@@ -67,6 +69,9 @@ pub(super) async fn enrich_inbound(
                 None
             }
             Err(error) => {
+                refused = error
+                    .downcast_ref::<super::object_ref::ObjectRefused>()
+                    .map(|object| object.code);
                 tracing::debug!(
                     error = %error,
                     object_len = attachment.object_id.len(),
@@ -77,6 +82,9 @@ pub(super) async fn enrich_inbound(
                 None
             }
         };
+        if let Some(code) = refused {
+            super::outbound::send_attachment_refused(&channel.inner, &attachment.object_id, code).await;
+        }
         match saved {
             Some(path) => parts.push(render_saved(attachment, &path)),
             // No copy this time: none from an earlier run stays either.
@@ -144,10 +152,11 @@ fn render_saved(attachment: &crate::channels::rich::AttachmentRef, path: &str) -
     format!("[attachment {name} saved at {path}]")
 }
 
-/// Fetched bytes that did not match the inbound declaration, with the code.
+/// Fetched bytes that did not match the inbound declaration, with the code
+/// (`attachment_size_mismatch` or `attachment_digest_mismatch`).
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub(super) struct NotUsed(pub &'static str);
+#[error("{}", .0.as_str())]
+pub(super) struct NotUsed(pub AttachmentRefusedCode);
 
 /// Check fetched bytes against what the inbound message declared: the length
 /// against `size`, the digest against `sha256` when one is given (an empty
@@ -159,11 +168,11 @@ pub(super) struct NotUsed(pub &'static str);
 /// `attachment_digest_mismatch`.
 pub(super) fn verify_fetched(attachment: &crate::channels::rich::AttachmentRef, bytes: &[u8]) -> Result<(), NotUsed> {
     if u64::try_from(bytes.len()).ok() != Some(attachment.size) {
-        return Err(NotUsed("attachment_size_mismatch"));
+        return Err(NotUsed(AttachmentRefusedCode::SizeMismatch));
     }
     let declared = attachment.sha256.trim();
     if !declared.is_empty() && !declared.eq_ignore_ascii_case(&sha256_hex(bytes)) {
-        return Err(NotUsed("attachment_digest_mismatch"));
+        return Err(NotUsed(AttachmentRefusedCode::DigestMismatch));
     }
     Ok(())
 }

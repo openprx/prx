@@ -365,6 +365,45 @@ pub(super) async fn send_provider_wait(
     request(&inner.rpc, protocol::METHOD_TURN_STATUS, &params).await
 }
 
+/// Write `attachment.refused` for the inbound attachment `object_id` of the
+/// active turn, in order and without waiting for its answer. Nothing is sent
+/// unless the connected host listed `bridge_attachment_refused_v1` in its
+/// hello, or after the turn's terminal status. The frame is not stored or
+/// replayed; a failure is logged without content and the turn goes on.
+pub(super) async fn send_attachment_refused(inner: &Inner, object_id: &str, code: protocol::AttachmentRefusedCode) {
+    if !inner.auth.attachment_refused() {
+        return;
+    }
+    let Some(turn) = crate::channels::rich_turn::active_turn() else {
+        tracing::debug!("attachment.refused has no active turn");
+        return;
+    };
+    if inner.turn_closed(&turn.conversation_id, &turn.turn_id) {
+        return;
+    }
+    let params = protocol::AttachmentRefusedParams {
+        conversation_id: &turn.conversation_id,
+        turn_id: &turn.turn_id,
+        object_id,
+        code,
+    };
+    let mut value = match serde_json::to_value(&params) {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::debug!(%error, "attachment.refused could not be encoded");
+            return;
+        }
+    };
+    inner.rpc.turn_ids.translate(&mut value);
+    if let Err(error) = inner
+        .rpc
+        .post_as(protocol::METHOD_ATTACHMENT_REFUSED, &value, &turn.turn_id)
+        .await
+    {
+        tracing::debug!(%error, "attachment.refused was not sent");
+    }
+}
+
 /// Write one frame and wait for its answer. A cancelled turn does not wait:
 /// its frame is written (a `reply.*` stays replayable until acknowledged)
 /// and the call returns at once, so cancellation ends a turn that is waiting

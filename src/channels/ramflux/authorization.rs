@@ -67,6 +67,8 @@ pub struct Authority {
     hello: Mutex<Option<HelloAuthorization>>,
     /// The latest hello listed `turn_status_provider_waiting_v1`.
     provider_waiting: std::sync::atomic::AtomicBool,
+    /// The latest hello listed `bridge_attachment_refused_v1`.
+    attachment_refused: std::sync::atomic::AtomicBool,
 }
 
 impl Authority {
@@ -79,6 +81,7 @@ impl Authority {
             agent_supervised,
             hello: Mutex::new(None),
             provider_waiting: std::sync::atomic::AtomicBool::new(false),
+            attachment_refused: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -104,11 +107,25 @@ impl Authority {
         self.provider_waiting.load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Record whether the hello of this connection listed
+    /// `bridge_attachment_refused_v1`.
+    pub fn set_attachment_refused(&self, listed: bool) {
+        self.attachment_refused
+            .store(listed, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the connected host takes `attachment.refused` frames.
+    #[must_use]
+    pub fn attachment_refused(&self) -> bool {
+        self.attachment_refused.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Forget the host's authorization and capabilities. Only the configured
     /// mode applies until the next hello.
     pub fn clear_hello(&self) {
         *self.hello.lock() = None;
         self.set_provider_waiting(false);
+        self.set_attachment_refused(false);
     }
 
     #[must_use]

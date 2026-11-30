@@ -19,6 +19,7 @@
 //! Bytes are streamed in both directions, never held whole in memory.
 
 use super::Inner;
+use super::protocol::AttachmentRefusedCode;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -161,14 +162,53 @@ pub(super) fn remove_object(dir: &Path, name: &str) {
     }
 }
 
+/// An inbound object file refused by its name or file checks, with the code
+/// `attachment.refused` reports. The model reads it as a failed fetch.
+#[derive(Debug, thiserror::Error)]
+#[error("{reason}")]
+pub(super) struct ObjectRefused {
+    pub code: AttachmentRefusedCode,
+    reason: String,
+}
+
+fn refused(code: AttachmentRefusedCode, reason: impl Into<String>) -> anyhow::Error {
+    ObjectRefused {
+        code,
+        reason: reason.into(),
+    }
+    .into()
+}
+
+/// Whether opening without following a symlink failed because the last
+/// component is one (`ELOOP` under `O_NOFOLLOW`; the directory itself is
+/// checked not to be a symlink).
+#[cfg(unix)]
+fn is_symlink_refusal(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ELOOP)
+}
+
+#[cfg(not(unix))]
+const fn is_symlink_refusal(_error: &std::io::Error) -> bool {
+    false
+}
+
 /// Open the host's object file `dir/name` for reading.
 ///
 /// # Errors
 ///
 /// Returns the reason the file is refused: a bad name or directory, a
-/// symlink, not a regular file, or another owner.
-pub(super) fn open_object(dir: &Path, name: &str) -> Result<std::fs::File, String> {
-    let path = object_path(dir, name)?;
+/// symlink, not a regular file, or another owner. A bad name is an
+/// [`ObjectRefused`] `attachment_name_invalid`; a symlink, a file that is not
+/// regular or one of another owner is an [`ObjectRefused`]
+/// `attachment_file_refused`.
+pub(super) fn open_object(dir: &Path, name: &str) -> anyhow::Result<std::fs::File> {
+    if !valid_name(name) {
+        return Err(refused(
+            AttachmentRefusedCode::NameInvalid,
+            "object name is not a single file name",
+        ));
+    }
+    let path = object_path(dir, name).map_err(anyhow::Error::msg)?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -177,17 +217,28 @@ pub(super) fn open_object(dir: &Path, name: &str) -> Result<std::fs::File, Strin
         // No symlink as the last component; a FIFO does not block the open.
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options
-        .open(&path)
-        .map_err(|error| format!("object file cannot be opened: {error}"))?;
+    let file = options.open(&path).map_err(|error| {
+        let reason = format!("object file cannot be opened: {error}");
+        if is_symlink_refusal(&error) {
+            refused(AttachmentRefusedCode::FileRefused, reason)
+        } else {
+            anyhow::Error::msg(reason)
+        }
+    })?;
     let meta = file
         .metadata()
-        .map_err(|error| format!("object file cannot be read: {error}"))?;
+        .map_err(|error| anyhow::anyhow!("object file cannot be read: {error}"))?;
     if !meta.file_type().is_file() {
-        return Err("object file is not a regular file".to_owned());
+        return Err(refused(
+            AttachmentRefusedCode::FileRefused,
+            "object file is not a regular file",
+        ));
     }
     if !owned(&meta) {
-        return Err("object file is not owned by the prx user".to_owned());
+        return Err(refused(
+            AttachmentRefusedCode::FileRefused,
+            "object file is not owned by the prx user",
+        ));
     }
     Ok(file)
 }
@@ -371,7 +422,7 @@ fn read_object(
     expected: Option<&(u64, String)>,
     save_as: Option<&(String, tokio_util::sync::CancellationToken)>,
 ) -> anyhow::Result<(super::FetchedAttachment, Option<String>)> {
-    let file = open_object(dir, name).map_err(anyhow::Error::msg)?;
+    let file = open_object(dir, name)?;
     let digest = DigestReader::new(std::io::BufReader::new(file), INLINE_MAX_BYTES);
     // The plain copy is written in the same pass as the cache and dropped
     // (removed) unless the file matched.
@@ -412,9 +463,9 @@ fn read_object(
     let (size, sha256, kept) = digest.finish();
     if let Some((declared_size, declared_sha)) = expected {
         let code = if size != *declared_size {
-            Some("attachment_size_mismatch")
+            Some(AttachmentRefusedCode::SizeMismatch)
         } else if !declared_sha.is_empty() && !declared_sha.eq_ignore_ascii_case(&sha256) {
-            Some("attachment_digest_mismatch")
+            Some(AttachmentRefusedCode::DigestMismatch)
         } else {
             None
         };

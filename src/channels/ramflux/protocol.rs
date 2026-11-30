@@ -67,6 +67,7 @@ pub const METHOD_APPROVAL_REQUEST: &str = "approval.request";
 pub const METHOD_APPROVAL_RESOLVED: &str = "approval.resolved";
 pub const METHOD_ATTACHMENT_FETCH: &str = "attachment.fetch";
 pub const METHOD_TURN_STATUS: &str = "turn.status";
+pub const METHOD_ATTACHMENT_REFUSED: &str = "attachment.refused";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtocolError {
@@ -576,6 +577,50 @@ pub struct AttachmentFetchResult {
     #[serde(default)]
     pub object_name: Option<String>,
     pub mime: String,
+}
+
+/// Why an inbound attachment was not used, as `attachment.refused` reports
+/// it. A closed set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum AttachmentRefusedCode {
+    /// The bytes do not have the declared `size`.
+    #[serde(rename = "attachment_size_mismatch")]
+    SizeMismatch,
+    /// The bytes do not have the declared, non-empty `sha256`.
+    #[serde(rename = "attachment_digest_mismatch")]
+    DigestMismatch,
+    /// The host's `object_name` is not one plain file name.
+    #[serde(rename = "attachment_name_invalid")]
+    NameInvalid,
+    /// The object file is a symlink, not a regular file, or not owned by
+    /// prx's user.
+    #[serde(rename = "attachment_file_refused")]
+    FileRefused,
+}
+
+impl AttachmentRefusedCode {
+    /// The wire code.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SizeMismatch => "attachment_size_mismatch",
+            Self::DigestMismatch => "attachment_digest_mismatch",
+            Self::NameInvalid => "attachment_name_invalid",
+            Self::FileRefused => "attachment_file_refused",
+        }
+    }
+}
+
+/// `attachment.refused`: one inbound attachment failed verification and was
+/// not used. Sent only to a host that listed
+/// [`CAPABILITY_ATTACHMENT_REFUSED`]. `object_id` is the id the host sent for
+/// the attachment.
+#[derive(Debug, Clone, Serialize)]
+pub struct AttachmentRefusedParams<'a> {
+    pub conversation_id: &'a str,
+    pub turn_id: &'a str,
+    pub object_id: &'a str,
+    pub code: AttachmentRefusedCode,
 }
 
 #[derive(Debug, Clone, Serialize)]
