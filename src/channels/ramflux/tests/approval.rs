@@ -121,7 +121,8 @@ async fn supervised_approved_denied_and_expired() {
         .await
         .expect("test: join")
         .expect("test: task");
-    assert_eq!(outcome, ApprovalOutcome::Cancelled);
+    // bridge.md: prx reaching `expires_at_ms` resolves the ask as `expired` (reason `deadline`).
+    assert_eq!(outcome, ApprovalOutcome::Expired);
 }
 
 #[tokio::test]
