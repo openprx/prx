@@ -135,7 +135,10 @@ async fn turnid_supplied_and_all_outbound_serializers_keep_internal_identity() {
             "ReplyTypingParams",
             "ToolEventParams",
             "ApprovalRequestParams",
+            "ApprovalResolvedParams",
             "AttachmentFetchParams",
+            "AttachmentRefusedParams",
+            "ProviderWaitingParams",
             "TurnStatusParams",
         ])
     );
@@ -164,7 +167,13 @@ async fn turnid_supplied_and_all_outbound_serializers_keep_internal_identity() {
     let ctx = runtime(dir.path(), channel.clone(), hold, vec![], memory, Default::default());
     spawn_turns(channel.clone(), ctx);
     let mut host = Host::connect(channel.socket_path()).await;
-    hello(&mut host, "supervised").await;
+    // The provider-wait and refused-attachment frames go only to a host that listed them.
+    host.send(&json!({"jsonrpc":"2.0","id":1,"method":"bridge.hello","params":{
+        "protocol_version":"1","agent_account_id":"agent-a","authorization":"supervised",
+        "capabilities":["bridge","turn_status_provider_waiting_v1","bridge_attachment_refused_v1"]
+    }}))
+    .await;
+    host.recv().await;
     host.send(&message(102, "conv-1", "all", "wire-host")).await;
     wait_hits(&mut host, &hits, 1, &mut entered).await;
     let internal = channel.turnid_live("conv-1", "wire-host").unwrap();
@@ -228,6 +237,10 @@ async fn turnid_supplied_and_all_outbound_serializers_keep_internal_identity() {
         ] {
             sending.send_rich(&reply).await.unwrap();
         }
+        sending
+            .send_provider_wait(&conv, &run, 10, chrono::Utc::now())
+            .await
+            .unwrap();
         crate::channels::rich_turn::scope_if_rich(Some(&(sending.clone() as Arc<dyn Channel>)), &conv, &run, async {
             sending
                 .on_tool_event(&ToolEvent {
@@ -240,6 +253,7 @@ async fn turnid_supplied_and_all_outbound_serializers_keep_internal_identity() {
                 })
                 .await;
             sending.fetch_attachment("object", 10, None).await.unwrap();
+            sending.turnid_send_attachment_refused("object").await;
             let context = crate::agent::channel_approval::lookup(&run).unwrap();
             let _ = context
                 .resolver
@@ -249,6 +263,7 @@ async fn turnid_supplied_and_all_outbound_serializers_keep_internal_identity() {
         .await;
     });
     let mut methods = BTreeSet::new();
+    let mut provider_waiting = false;
     loop {
         let frame = host.recv().await;
         let method = frame["method"].as_str().unwrap_or("");
@@ -256,6 +271,7 @@ async fn turnid_supplied_and_all_outbound_serializers_keep_internal_identity() {
             continue;
         }
         assert_eq!(frame["params"]["turn_id"], "wire-host", "{frame}");
+        provider_waiting |= frame["params"]["state"] == "provider_waiting";
         methods.insert(method.to_owned());
         if method == "attachment.fetch" {
             host.send(&json!({"jsonrpc":"2.0","id":frame["id"],"result":{"bytes_b64":"YQ==","mime":"text/plain"}}))
@@ -272,6 +288,8 @@ async fn turnid_supplied_and_all_outbound_serializers_keep_internal_identity() {
     release.send(true).unwrap();
     let frames = finish(&mut host, "wire-host").await;
     methods.extend(frames.iter().filter_map(|f| f["method"].as_str().map(str::to_owned)));
+    provider_waiting |= frames.iter().any(|f| f["params"]["state"] == "provider_waiting");
+    assert!(provider_waiting, "the provider-wait status must carry the wire turn id");
     assert_eq!(
         methods,
         BTreeSet::from(
@@ -285,7 +303,9 @@ async fn turnid_supplied_and_all_outbound_serializers_keep_internal_identity() {
                 "reply.attachment",
                 "tool.event",
                 "attachment.fetch",
-                "approval.request"
+                "attachment.refused",
+                "approval.request",
+                "approval.resolved"
             ]
             .map(str::to_owned)
         )
@@ -605,24 +625,19 @@ async fn turnid_unacked_replay_blocks_reuse_and_delayed_cancel_targets_successor
     let (_dir, channel, _memory, mut host, _provider) = identity_boot().await;
     host.send(&message(180, "conv-1", "replay-first", "replayed-host"))
         .await;
-    // Keep one reply unacknowledged, but allow the turn to complete after the
-    // existing request timeout; reconnect replay is a same-runtime operation.
-    let mut unacked = None;
-    loop {
+    // Keep the first reply unacknowledged. prx waits for its answer without a
+    // deadline (bridge.md, "prx to host"), so the turn stays live and keeps
+    // the host ID reserved until the reply is answered.
+    let unacked = loop {
         let f = host.recv().await;
-        if f["method"] == "reply.text" && unacked.is_none() {
-            unacked = Some(f);
-            continue;
+        if f["method"] == "reply.text" {
+            break f;
         }
         if f.get("method").is_some() {
             assert_eq!(f["params"]["turn_id"], "replayed-host");
             ack(&mut host, &f).await;
         }
-        if matches!(f["params"]["state"].as_str(), Some("done" | "failed")) {
-            break;
-        }
-    }
-    released(&channel, "conv-1", "replayed-host").await;
+    };
     host.send(&message(181, "conv-1", "premature", "replayed-host")).await;
     assert_eq!(recv_id(&mut host, 181, true).await["error"]["code"], -32602);
     drop(host);
@@ -630,9 +645,21 @@ async fn turnid_unacked_replay_blocks_reuse_and_delayed_cancel_targets_successor
     let mut host = Host::connect(channel.socket_path()).await;
     hello(&mut host, "full").await;
     let replay = host.recv().await;
-    assert_eq!(replay, unacked.unwrap());
+    assert_eq!(replay, unacked);
     assert_eq!(replay["params"]["turn_id"], "replayed-host");
     ack(&mut host, &replay).await;
+    // The turn's terminal status follows its replayed frames.
+    loop {
+        let f = host.recv().await;
+        if f.get("method").is_some() {
+            assert_eq!(f["params"]["turn_id"], "replayed-host", "{f}");
+            ack(&mut host, &f).await;
+        }
+        if f["method"] == "turn.status" && matches!(f["params"]["state"].as_str(), Some("done" | "failed")) {
+            break;
+        }
+    }
+    released(&channel, "conv-1", "replayed-host").await;
     // This response is ordered after the ACK on the reader.
     host.send(&json!({"jsonrpc":"2.0","id":182,"method":"turn.cancel","params":{"reason":"host request","conversation_id":"conv-1","turn_id":"replayed-host"}})).await;
     assert_eq!(recv_id(&mut host, 182, true).await["result"]["ok"], false);

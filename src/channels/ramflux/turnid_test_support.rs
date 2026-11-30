@@ -97,6 +97,12 @@ impl RamfluxChannel {
         self.inner.rpc.turn_ids.release_unbound(None);
     }
 
+    /// Write `attachment.refused` for the active turn, as a failed
+    /// inbound attachment check does.
+    pub(crate) async fn turnid_send_attachment_refused(&self, object_id: &str) {
+        outbound::send_attachment_refused(&self.inner, object_id, protocol::AttachmentRefusedCode::SizeMismatch).await;
+    }
+
     pub(crate) fn turnid_detach_store(&self) {
         self.inner.store.detach();
     }
@@ -159,6 +165,9 @@ fn shutdown_pump_does_not_reenter_admission() {
         let handle = runtime.handle().clone();
         drop(runtime);
         let _entered = handle.enter();
+        // Admission under a bridge account reads the erasure fence, so the
+        // channel needs the transactional store a daemon attaches.
+        let memory = crate::memory::SqliteMemory::new(dir.path()).expect("test: memory");
         for bind_failure in [true, false] {
             let channel = RamfluxChannel::new(
                 RamfluxConfig {
@@ -171,6 +180,10 @@ fn shutdown_pump_does_not_reenter_admission() {
             // A waiting message is stored sealed under the bridge account.
             channel.inner.set_account("agent-a");
             channel.inner.crypto.unlock("agent-a").expect("test: unlock");
+            channel
+                .inner
+                .store
+                .attach(crate::memory::Memory::erasure_store(&memory).expect("test: erasure store"));
             let prepare = |id: &str| {
                 inbound::prepare_message(&channel.inner, &serde_json::json!({
                     "conversation_id":"conv", "message_id":id, "turn_id":id,
