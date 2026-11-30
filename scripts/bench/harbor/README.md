@@ -66,7 +66,7 @@ Options of `run_tb2.sh` (it passes everything to `run_bench.py`):
 (default 5), `--concurrency` (default 2), `--subset N`, `--tasks a,b`,
 `--agent-timeout-multiplier`, `--proxy-bind`, `--proxy-peers`, `--allow-github`,
 `--allow-unpinned`, `--image-store` (default `/data`), `--container-cli`
-(default `podman`), `--dry-run`.
+(default `podman`), `--oracle`, `--dry-run`.
 
 ```
 # (a) mock dry run: prints the plan, starts nothing
@@ -89,6 +89,41 @@ failure isolation and resume work per trial. A failed, timed-out or crashing
 trial is recorded and the run goes on. A rerun skips every trial whose marker
 `results/<task>__t<n>.json` says `done` and retries the others.
 
+Marker `status` values: `done` (the agent ran and Harbor's `result.json` holds a verifier
+reward), `error` (environment start failure, an exception, or no verifier result; `error_class`
+carries Harbor's exception type or `no_verifier_result` / `no_result_json` / `no_trial_dir` /
+`agent_did_not_run`), `timeout` (the per-task limit, agent timeout plus 30 minutes, expired) and
+`failed` (Harbor exited non-zero, or finalize/scan failed). The marker also records `reward` and
+`verdict` (`pass` for reward 1.0, else `fail`); `done` is not a pass signal by itself. The field
+names read from `result.json` (`verifier_result.rewards.reward`, `exception_info.exception_type`,
+`agent_execution`) are the ones `record.py` already uses; they are unverified against a live
+trial directory and are parsed defensively.
+
+The per-task limit stops the whole process group of `harbor run` (it is started in its own
+session): SIGINT first, SIGKILL after 3 minutes, and a final SIGKILL for stragglers.
+
+## Oracle run
+
+`--oracle` runs Harbor's built-in oracle agent (the reference solutions) through the same
+per-trial path, disk guard and markers. It needs no profile, PRX binary, git sha or key, and no
+PRX finalize step runs. Example:
+
+```
+scripts/bench/harbor/run_tb2.sh --oracle --run-id oracle1 --trials 1 --allow-unpinned
+```
+
+The agent name passed to Harbor is `oracle` (`ORACLE_AGENT` in `run_bench.py`). It is not
+confirmed offline: confirm on the host with `harbor run --help` (agent names) before relying on
+it, and change `ORACLE_AGENT` if Harbor names it differently.
+
+## Known host issue
+
+Rootless podman can fail to unpack an image layer with
+`lchown ...: invalid argument` (seen on `atrx-vep-crispr`). The cause is a user-namespace
+mapping too small for the file owners in the layer: check that `/etc/subuid` and `/etc/subgid`
+give the benchmark user a range of at least 65536 ids (then `podman system migrate`). Check it on
+the host; the harness does not work around it and records the trial as `error`.
+
 ## Disk guard (per-task prune and pause)
 
 Trials run task-major (all trials of a task, then the next). The first trial of
@@ -96,14 +131,19 @@ a task waits while free space is below 4 GiB on the image store (`--image-store`
 default `/data`) or on `/`, logging `pausing: free disk X GB < 4 GB on <path>`
 once a minute; it never skips or fails a task for disk reasons, and the operator
 stops the run to stop the wait. After the task's last trial (any outcome) the
-harness removes only that task's `docker_image` references from `task.toml`
-and the containers created from them (`podman rm -f`, `podman rmi`), and logs
-what it removed. Per task it writes `results/<task>__images.json`: image sizes,
-whether each was present before, bytes pulled, free bytes per path before the
+harness removes only the images that appeared while the task ran and the
+task's own containers, and logs what it removed. The images are found by ID: the
+harness records every local image ID (`podman images -a`) before the task's first
+trial and diffs it afterwards, because Harbor's images end up untagged (`<none>`)
+and a reference match frees nothing. The task's containers (names starting with the
+task name) are removed first (`podman rm -f`), then each new image ID (`podman rmi`).
+An image that existed before the task is never touched, and a new image still used
+by a container of another task is kept. If the image listing fails, nothing is removed. Per task it writes `results/<task>__images.json`: image sizes,
+the new image IDs with sizes, bytes pulled, free bytes per path before the
 task, after its trials and after the prune, the removed images and containers,
 and the bytes freed. Use these to size the next run (image sizes are not known
 in advance). `--dry-run` prints the digest check, the current free space and the
-images each task would remove, without containers or waiting.
+what each task would remove, without containers or waiting.
 
 ## Where results land
 
