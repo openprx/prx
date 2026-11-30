@@ -191,6 +191,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   implements the profile update and seals `purpose`, `notes` and `tags` with
   the account key, and reading the profile opens them again. Before, the tool
   failed on every encrypted conversation.
+- An agent purge erases the agent's current rf account and every account it
+  recorded, except one that another configured agent names now. The agent
+  management write records the account the agent names before and after the
+  write, and the purge removes those records once it completes. An account
+  set by hand-editing the configuration file is recorded only at the next
+  `PUT`. See [the agent purge](docs/rf-contract/capability-tokens.md#agent-purge-agent_memory_purge_v1).
+- A ramflux erase-index row that names an unknown or missing table, or carries
+  an unparseable value, is skipped, logged at `WARN` with its table label and
+  row id only, and kept; the rest of its origin is erased and the origin
+  completes. An account erase continues past an origin that fails, and an
+  agent purge past an account that fails; `503 purge_pending` is answered
+  only while an origin or account really failed.
+- The system prompt is fitted to the request's final tool set. Sentences that
+  name a tool or tell the model to use tools are removed or rewritten when
+  `allowed_tools`, `agentic = false`, the context-window fit or request
+  middleware leave the tool out, so the model is no longer told to call
+  `shell`, `file_read` or `capability_search` when it cannot. With every named
+  tool present the prompt is unchanged.
+- A model configured with `native_tools = false` receives the tool surface as
+  prompt text instead of an empty one, and its tool calls are no longer
+  refused as not exposed.
+- `prx cost` counts every provider send of a turn and its children, including
+  tool rounds, not one request per settled turn. Tokens and cost are unchanged.
+- A user-requested stop of a live child is recorded and listed as `cancelled`
+  instead of `failed`, also after a restart; the `sessions_list` and
+  `subagents` status filter accepts `cancelled`, and `failed` still lists them.
+- A resent ramflux `inbound.message` (same account, conversation and
+  `message_id`) is answered `{"ok":true,"duplicate":true}` at admission, also
+  after a restart, instead of starting another turn.
+- `prx chat` `/tools` prints a compact list, and system lines render in the
+  default foreground.
+- Discovered MCP tool aliases contain only `[A-Za-z0-9_-]` and at most 64
+  characters, so every provider accepts them; a longer or colliding alias gets
+  a hash suffix. Calls still send the original tool name.
 
 ### Added
 
@@ -316,6 +350,106 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   timeout on provider clients. Outside the TUI a timeout retry now prints
   `Provider timed out; retrying (attempt n).` on stderr. See
   [configuration](docs/configuration.md) and [providers](docs/providers.md).
+- Provider waits: a rate-limited (429) or overloaded (502, 503, 504, 529)
+  provider is waited out, not failed. `Retry-After` is honoured uncut; without
+  it the waits are 2, 6, 15, 30 and 60 s, then 60 s each time, with upward
+  jitter. While other candidates remain, a request retries twice and moves on,
+  then runs another pass after the earliest cool-down; the only candidate left
+  retries without a count, an open circuit on it waits for the probe, and
+  `provider_retries = 0` still turns retries off. The retry budgets of 5 and
+  2, the 30 s overload cap and the 120 s `Retry-After` ceiling are removed.
+  `[reliability] provider_wait_max_secs` (unset by default, otherwise at least
+  1) bounds the total wait of one request. A request that waits for hours
+  keeps the 16 latest failed attempts per candidate in its error text. Billing
+  429s and the no-replay-after-output rule are unchanged.
+- Provider waits are shown: `prx chat` prints the retry, the class, the wait
+  and its end time (UTC and local) and counts the wait down in the status bar;
+  other command-line runs print a line with the end time and a "still waiting"
+  line at 60, 120 and 240 s; the gateway run stream sends a `provider_wait`
+  live frame (the run stays `running`); and a ramflux host that lists
+  `turn_status_provider_waiting_v1` in `bridge.hello` gets `turn.status`
+  `provider_waiting` with `wait_ms` and `retry_at`. See
+  [the bridge contract](docs/rf-contract/bridge.md#provider-waits).
+- A named agent takes its own ramflux account: the optional `rf_account_id` of
+  an agent record (set through `PUT /api/agents/{name}`) gives that agent its
+  own bridge instance and socket, `<workspace>/ramflux/run/<hash>.sock`, with
+  the agent's prompt, provider, model and level, and an agent write starts and
+  stops instances without a daemon restart; an instance whose inputs did not
+  change keeps its socket and running turns. One account belongs to one agent.
+  The TOML `accounts` table is removed, and `prx doctor` lists every agent with
+  an account. The hello answer adds `bridge_multi_account_v1` and
+  `bridge_named_agent_v1`.
+- Ramflux bridge defaults: `authorization_mode` is `full` (or `supervised`;
+  `follow_rf` is removed) and the lower of it and the optional
+  `bridge.hello` `authorization` applies. A bridge turn has no wall clock
+  unless `turn_wall_clock_secs` is set, a supervised decision wait has no
+  expiry unless `approval_wait_secs` is set, and prx waits for host answers
+  without a deadline; a pending wait still ends on a cancel or a disconnect.
+- Ramflux bridge attachments are verified and local files: a fetched
+  attachment is checked against its declared size and `sha256` before it is
+  cached; a host that passes `object_dir` in `bridge.hello` exchanges files by
+  `object_name` instead of base64 (`bridge_object_ref_v1`); `reply.attachment`
+  carries the files the agent attaches, sent when the turn is done; a verified
+  inbound attachment is also saved as a file under
+  `<workspace>/ramflux-inbox/<account>/<conversation>/<message>/` and the model
+  is told its relative path. Cached and saved files are sealed in 1 MiB
+  chunks, and the copy is removed by message delete, conversation erase,
+  account erase and the agent purge.
+- Ramflux bridge replay survives a prx restart: every replayable frame is
+  stored sealed before it is written and removed when the host answers it; a
+  turn cut by a restart gets a stored terminal `turn.status` (`failed` with
+  `prx_restarted`, or `done` when its final reply was stored) after a hello.
+  `turn.cancel` takes an optional `turn_id` (without it every running turn of
+  the conversation is cancelled).
+- The text of a ramflux `inbound.message` and of a gateway rf message, and of
+  fetched attachments, has its media markers (`[IMAGE:...]`) made inert at
+  admission, so typed text never makes prx read a file or fetch a URL.
+- Gateway: `GET /api/sessions/{session_id}/runs/{run_id}` reads back an rf run
+  from durable state (`run_readback_v1`), history rows carry
+  `client_message_id` and `run_id`, `agent_hierarchy_v1` and
+  `tool_approval_scope_v1` are advertised, and
+  `GET /api/sessions/spawn:<id>/messages` reads a spawned child's history. The
+  rf approval body takes an optional `scope` (`once` or `session`): a session
+  answer allows the same tool in that session without further prompts until
+  the history is erased or the agent is purged. The Console sends a message
+  that is exactly `/compact` as the compaction command.
+- Named agents have a roster: optional `parent`, `profile`, `skills` (the skills
+  the agent's prompt lists; absent means all, `[]` none) and `tool_approvals`
+  (a per-tool `allow` or `ask`; `allow` skips the Supervised prompt for that
+  tool; Full is unchanged), with `profile` and `tool_approvals` also under
+  `[agent]`. The prompt of an agent lists its enabled sub-agents. Children and
+  scheduled jobs of a named agent decide with that agent's `tool_approvals`.
+- Scheduled work: cron jobs and Xin tasks take `deliver` (`note`, `message` or
+  `none`) and `context`; a successful `message` result is sent to the session of
+  the creating message, and every run records its result. `prx cron add --agent`
+  creates an agent job whose positional text is its prompt.
+- MCP: the client prefers protocol 2026-07-28 and falls back to 2025-11-25;
+  tool lists refresh on `listChanged` and `ttlMs`; `mcp_call` lists and reads
+  resources and subscribes to them (updates reach the subscribing session);
+  HTTP servers take a `headers` table (stored as secrets, masked everywhere);
+  every result block is rendered for the model.
+- MCP tasks and input requests: the client opts in to the tasks extension and
+  declares elicitation. A call answered with a task is polled to its end
+  (`pollIntervalMs` of at least 500 ms; no deadline unless `request_timeout_ms`
+  is set; dropping the wait sends `tasks/cancel`), `background = true` returns
+  the task id at once and its end is delivered into the session, and
+  `mcp_call` `action=task` (`get` or `cancel`) and `action=respond` answer a
+  task or input request by handle. `mcp_call` is logged with its operation
+  and run ids, and `mcp_call` status and `GET /api/mcp/servers` show usage.
+- `memory.message_retention_days` (default 0, keep everything; 1 to 14 run as
+  15) deletes aged message-log runs with a retention notice.
+- `gateway.api_rate_limit_authenticated` and
+  `mcp_server.rate_limit_authenticated` (default `false`): authenticated API
+  and MCP callers are not rate limited; failed authentication stays limited
+  per client address.
+- The `transcript_search` read tool searches the owner's earlier messages with
+  the current agent. Hooks: a hook action may name a `url` (a signed JSON POST
+  of the hook envelope), `security.workspace_hooks` is on by default, and
+  command hooks read `PRX_HOOK_*`.
+- xAI Grok subscription login (`prx auth login`, browser PKCE or device code),
+  `prx service install --dry-run`, and
+  `agent.prompt.share_host_identity` to keep the host name and workspace path
+  out of the system prompt.
 
 ### Security
 
@@ -536,6 +670,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stays. Gemini, Ollama and Bedrock streams now close their connection when
   the turn is abandoned. The OpenAI Codex stream idle timeout is reported as
   a retryable timeout. See [providers](docs/providers.md).
+- BREAKING (operators): command hooks no longer receive `ZERO_HOOK_EVENT`,
+  `ZERO_HOOK_PAYLOAD`, `ZERO_HOOK_PAYLOAD_TRUNCATED` or
+  `ZERO_HOOK_PAYLOAD_FILE`; read the `PRX_HOOK_*` variables, which carry the
+  same values.
+- A default install is unrestricted: every available tool is offered directly
+  (`[tool_tiering] defer_unlisted` unset defers the rest only when the tool
+  definitions exceed a quarter of the model window), `workspace_only` and
+  `forbidden_paths` are unset and apply below Full only,
+  `nodes.server.allowed_commands` is empty (any command from an authenticated
+  caller), `channel_exclude` is empty, remote images are fetched, no cost
+  ceiling is set, `gateway.targeted_agents` is `true`, and a named agent is
+  `agentic` by default with an empty `allowed_tools` meaning all tools.
+  `prx init` writes none of the restrictive keys.
+- The `[agent.compaction.os_paging]` section is retired; an existing file
+  loads with a deprecation warning.
+- A SQLite writer held over 250 ms logs one warning with the duration and the
+  code location on release. Observation only; nothing is limited or aborted.
 
 ### Fixed
 
