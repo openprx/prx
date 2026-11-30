@@ -84,6 +84,11 @@ pub struct RpcHub {
     reserved_to: AtomicU64,
     /// Some pending frame waits for the account key to be stored.
     seal_pending: AtomicBool,
+    /// A connection is open whose hello replay has not been flushed yet.
+    /// A replayable frame produced meanwhile is queued, not written, so it
+    /// cannot overtake an earlier unanswered frame on the wire. Changed only
+    /// under the `pending` lock.
+    replay_due: AtomicBool,
     erased_turns: Mutex<std::collections::HashSet<String>>,
     dedupe: Mutex<VecDeque<DedupeEntry>>,
     #[cfg(test)]
@@ -114,6 +119,7 @@ impl RpcHub {
             frame_log: Mutex::new(None),
             reserved_to: AtomicU64::new(0),
             seal_pending: AtomicBool::new(false),
+            replay_due: AtomicBool::new(false),
             erased_turns: Mutex::new(std::collections::HashSet::new()),
             dedupe: Mutex::new(VecDeque::new()),
             #[cfg(test)]
@@ -269,7 +275,13 @@ impl RpcHub {
         }
     }
 
+    /// Install the writer of a new connection. Replayable frames queue until
+    /// [`Self::flush_replay`] has written the replay set after its hello.
     pub fn set_writer(&self, writer: mpsc::Sender<Vec<u8>>) {
+        {
+            let _pending = self.pending.lock();
+            self.replay_due.store(true, Ordering::Release);
+        }
         *self.writer.lock() = Some(writer);
     }
 
@@ -277,6 +289,9 @@ impl RpcHub {
     pub fn clear_writer(&self) {
         *self.writer.lock() = None;
         let mut pending = self.pending.lock();
+        // Without a connection a frame fails its write and its waiter is
+        // released, as before; the next connection queues again until its replay.
+        self.replay_due.store(false, Ordering::Release);
         let mut replay = self.replay.lock();
         pending.retain(|id, entry| {
             if entry.replayable {
@@ -386,7 +401,7 @@ impl RpcHub {
         let replayable = replays(method, &params);
         let body = encode_bridge_call(&id, method, &params)?;
         let (tx, rx) = oneshot::channel();
-        {
+        let deferred = {
             let erased = self.erased_turns.lock();
             if erased.contains(turn_id) {
                 return Err(RpcFailure::ConnectionLost);
@@ -407,7 +422,8 @@ impl RpcHub {
             if replayable {
                 push_replay(&mut self.replay.lock(), key.clone());
             }
-        }
+            replayable && self.replay_due.load(Ordering::Acquire)
+        };
         if method == protocol::METHOD_TURN_STATUS && params.get("state").and_then(Value::as_str) == Some("started") {
             // The turn is open from here until its terminal status is stored.
             if let Some(log) = self.log() {
@@ -436,6 +452,10 @@ impl RpcHub {
                 final_reply,
                 terminal,
             });
+        }
+        if deferred {
+            // The hello replay of this connection writes it, in order.
+            return Ok((key, rx));
         }
         // Without a writer a replayable frame stays queued for the next hello.
         if let Err(error) = self.emit(body).await {
@@ -536,31 +556,53 @@ impl RpcHub {
         drop(pending);
         drop(erased);
         // The erase removes these rows itself; removing them here as well
-        // keeps a fence without a completed erase from replaying them.
-        if let Some(log) = self.log() {
-            for row in &rows {
-                log.forget(row);
+        // keeps a fence without a completed erase from replaying them. The
+        // removal writes to the store, so it runs off the caller: a fence on
+        // the reader must not wait for a store writer that waits for an
+        // answer only the reader can read.
+        if let Some(log) = self.log().filter(|_| !rows.is_empty()) {
+            let forget = move || {
+                for row in &rows {
+                    log.forget(row);
+                }
+            };
+            if tokio::runtime::Handle::try_current().is_ok() {
+                drop(crate::runtime::blocking::spawn_blocking(forget));
+            } else {
+                forget();
             }
         }
     }
 
     /// Resend unacknowledged replayable frames after a new hello, in
     /// sequence order (stored frames of an earlier process come first).
+    /// Frames produced while this runs are queued and written by a later
+    /// round; once a round finds nothing new, frames are written live again.
     pub async fn flush_replay(&self) {
-        let bodies: Vec<Vec<u8>> = {
-            let pending = self.pending.lock();
-            let mut replay = self.replay.lock();
-            replay
-                .make_contiguous()
-                .sort_by_key(|id| pending.get(id).map_or(u64::MAX, |entry| entry.seq));
-            replay
-                .iter()
-                .filter_map(|id| pending.get(id).map(|entry| entry.body.clone()))
-                .collect()
-        };
-        for body in bodies {
-            if self.emit(body).await.is_err() {
-                break;
+        let mut sent = std::collections::HashSet::new();
+        loop {
+            let bodies: Vec<Vec<u8>> = {
+                let pending = self.pending.lock();
+                let mut replay = self.replay.lock();
+                replay
+                    .make_contiguous()
+                    .sort_by_key(|id| pending.get(id).map_or(u64::MAX, |entry| entry.seq));
+                let bodies: Vec<Vec<u8>> = replay
+                    .iter()
+                    .filter(|id| sent.insert((*id).clone()))
+                    .filter_map(|id| pending.get(id).map(|entry| entry.body.clone()))
+                    .collect();
+                if bodies.is_empty() {
+                    self.replay_due.store(false, Ordering::Release);
+                    return;
+                }
+                bodies
+            };
+            for body in bodies {
+                if self.emit(body).await.is_err() {
+                    // Lost again: the next connection's hello replays the rest.
+                    return;
+                }
             }
         }
     }
