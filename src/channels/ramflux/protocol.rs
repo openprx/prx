@@ -35,11 +35,16 @@ pub const BRIDGE_CAPABILITIES: &[&str] = &[
     "bridge_durable_approvals_v1",
     // Unacknowledged replayable frames are stored and survive a restart.
     "bridge_reply_replay_durable_v1",
+    CAPABILITY_ATTACHMENT_REFUSED,
 ];
 
 /// A host that lists this in `bridge.hello` capabilities gets `turn.status`
 /// `provider_waiting` (with `wait_ms` and `retry_at`) on that connection.
 pub const CAPABILITY_PROVIDER_WAITING: &str = "turn_status_provider_waiting_v1";
+
+/// A host that lists this in `bridge.hello` capabilities gets one
+/// `attachment.refused` per inbound attachment that failed verification.
+pub const CAPABILITY_ATTACHMENT_REFUSED: &str = "bridge_attachment_refused_v1";
 
 pub const METHOD_HELLO: &str = "bridge.hello";
 pub const METHOD_PING: &str = "bridge.ping";
