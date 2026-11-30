@@ -49,12 +49,12 @@ pub(super) async fn on_tool_event(inner: &Inner, event: &ToolEvent) {
         return;
     };
     let (conversation_id, turn_id) = (active.conversation_id, active.turn_id);
-    let Some(progress_id) = track(inner, &conversation_id, &turn_id, event) else {
+    let Some(tracked) = track(inner, &conversation_id, &turn_id, event) else {
         tracing::debug!("ramflux tool event dropped: its turn has ended");
         return;
     };
     let mut event = std::borrow::Cow::Borrowed(event);
-    if let Some(id) = progress_id {
+    if let Tracked::Progress(id) = tracked {
         event.to_mut().tool_call_id = id;
     }
     let event = event.as_ref();
@@ -84,10 +84,18 @@ pub(super) async fn on_tool_event(inner: &Inner, event: &ToolEvent) {
     send_task_state(inner, &conversation_id, &turn_id, &event.tool_call_id, task_state).await;
 }
 
+/// What `track` made of an event whose turn is still running.
+enum Tracked {
+    /// A call event; it is sent under its own id.
+    Call,
+    /// A progress event, sent under the id of the turn's progress task.
+    Progress(String),
+}
+
 /// Record `event` among the open calls of its turn. `None` when the turn is
 /// not bound or its terminal status has left: the event is not sent. For a
 /// progress event, the id of the turn's progress task.
-fn track(inner: &Inner, conversation_id: &str, turn_id: &str, event: &ToolEvent) -> Option<Option<String>> {
+fn track(inner: &Inner, conversation_id: &str, turn_id: &str, event: &ToolEvent) -> Option<Tracked> {
     let mut open = inner.open_tools.lock();
     if !inner.turn_running(conversation_id, turn_id) {
         return None;
@@ -110,10 +118,10 @@ fn track(inner: &Inner, conversation_id: &str, turn_id: &str, event: &ToolEvent)
                 .progress
                 .get_or_insert_with(|| format!("progress:{}", uuid::Uuid::new_v4()))
                 .clone();
-            return Some(Some(id));
+            return Some(Tracked::Progress(id));
         }
     }
-    Some(None)
+    Some(Tracked::Call)
 }
 
 /// Close what `status`, the turn's terminal status, leaves open: each open

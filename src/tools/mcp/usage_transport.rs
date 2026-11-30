@@ -206,23 +206,19 @@ where
         }
     }
 
-    fn receive(&mut self) -> impl Future<Output = Option<ServerJsonRpcMessage>> + Send {
-        async move {
-            let message = self.inner.receive().await;
-            match message.as_ref() {
-                Some(message) => observe_receive(self.connection, message),
-                None => usage::close_connection(self.connection),
-            }
-            message
+    async fn receive(&mut self) -> Option<ServerJsonRpcMessage> {
+        let message = self.inner.receive().await;
+        match message.as_ref() {
+            Some(message) => observe_receive(self.connection, message),
+            None => usage::close_connection(self.connection),
         }
+        message
     }
 
-    fn close(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send {
-        async move {
-            let result = self.inner.close().await;
-            usage::close_connection(self.connection);
-            result
-        }
+    async fn close(&mut self) -> Result<(), Self::Error> {
+        let result = self.inner.close().await;
+        usage::close_connection(self.connection);
+        result
     }
 }
 

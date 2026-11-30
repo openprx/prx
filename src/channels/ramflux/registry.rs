@@ -187,18 +187,14 @@ pub(crate) async fn reconcile(
         .collect();
     let leaving: Vec<(PathBuf, RamfluxChannel)> = {
         let mut entries = ENTRIES.lock();
-        let keys: Vec<PathBuf> = entries
-            .iter()
-            .filter(|(path, entry)| {
+        entries
+            .extract_if(|path, entry| {
                 path.starts_with(&run_dir)
                     && !wanted.iter().any(|(wanted_path, fingerprint, _)| {
-                        wanted_path == *path && fingerprint.same_inputs(&entry.fingerprint)
+                        wanted_path == path && fingerprint.same_inputs(&entry.fingerprint)
                     })
             })
-            .map(|(path, _)| path.clone())
-            .collect();
-        keys.into_iter()
-            .filter_map(|path| entries.remove(&path).map(|entry| (path, entry.channel)))
+            .map(|(path, entry)| (path, entry.channel))
             .collect()
     };
     let stopped = leaving.len();
@@ -245,13 +241,9 @@ pub(crate) async fn stop_all(workspace_dir: &Path) {
     let run_dir = instances::run_dir(workspace_dir);
     let channels: Vec<RamfluxChannel> = {
         let mut entries = ENTRIES.lock();
-        let keys: Vec<PathBuf> = entries
-            .keys()
-            .filter(|path| path.starts_with(&run_dir))
-            .cloned()
-            .collect();
-        keys.into_iter()
-            .filter_map(|path| entries.remove(&path).map(|entry| entry.channel))
+        entries
+            .extract_if(|path, _| path.starts_with(&run_dir))
+            .map(|(_, entry)| entry.channel)
             .collect()
     };
     for channel in &channels {

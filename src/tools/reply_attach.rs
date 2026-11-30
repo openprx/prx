@@ -188,7 +188,7 @@ impl ReplyAttachTool {
     }
 }
 
-fn failure(error: String) -> ToolResult {
+const fn failure(error: String) -> ToolResult {
     ToolResult {
         success: false,
         output: String::new(),
@@ -296,11 +296,12 @@ impl Tool for ReplyAttachTool {
         // Opening, sniffing and copying are blocking work on files of any size.
         let stored = tokio::task::spawn_blocking(move || {
             let file = open_output(&resolved, name, mime).map_err(|error| format!("Failed to read file: {error}"))?;
-            sink.register(file)
-                .map_err(|error| match error.downcast_ref::<OutputRefused>() {
-                    Some(refused) => refused.0.clone(),
-                    None => format!("The attachment was not registered: {error}"),
-                })
+            sink.register(file).map_err(|error| {
+                error.downcast_ref::<OutputRefused>().map_or_else(
+                    || format!("The attachment was not registered: {error}"),
+                    |refused| refused.0.clone(),
+                )
+            })
         })
         .await;
         let mut output = match stored {

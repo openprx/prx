@@ -80,16 +80,16 @@ pub(crate) fn start_on(
     text: &str,
     session: Option<MessageEventScope>,
 ) -> Unsolicited {
-    match super::registry::live_channel(workspace_dir, channel) {
-        Some(channel) => channel.start_unsolicited(conversation_id, text, session),
-        None => {
+    super::registry::live_channel(workspace_dir, channel).map_or_else(
+        || {
             tracing::info!(
                 reason = Unsolicited::Unavailable.reason(),
                 "ramflux unsolicited turn not started; the delivery is recorded locally"
             );
             Unsolicited::Unavailable
-        }
-    }
+        },
+        |channel| channel.start_unsolicited(conversation_id, text, session),
+    )
 }
 
 /// Send `message` on the bridge instance `channel` as

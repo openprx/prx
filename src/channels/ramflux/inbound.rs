@@ -325,7 +325,7 @@ pub(super) enum Admitted {
     Deleted,
     /// The message was already accepted: nothing was reserved or started.
     Duplicate,
-    Admission(super::turn_queue::Admission),
+    Admission(Box<super::turn_queue::Admission>),
 }
 
 impl Admitted {
@@ -335,7 +335,7 @@ impl Admitted {
         match self {
             Self::Deleted => None,
             Self::Duplicate => Some(super::turn_queue::Admission::Queued),
-            Self::Admission(admission) => Some(admission),
+            Self::Admission(admission) => Some(*admission),
         }
     }
 }
@@ -380,14 +380,17 @@ pub(super) async fn resent_message(inner: &Inner, params: &Value) -> bool {
     };
     let key = input_key(&account, &message.conversation_id, &message.message_id);
     let workspace = inner.workspace.to_string_lossy();
-    match memory.find_message_event_by_idempotency_key(&workspace, &key).await {
-        Ok(event) => event.is_some_and(|event| event.idempotency_key.as_deref() == Some(key.as_str())),
-        Err(_) => {
-            // The error text may name the key; keep it out of the log.
-            tracing::warn!("ramflux input receipt lookup failed; message admitted");
-            false
-        }
-    }
+    memory
+        .find_message_event_by_idempotency_key(&workspace, &key)
+        .await
+        .map_or_else(
+            |_| {
+                // The error text may name the key; keep it out of the log.
+                tracing::warn!("ramflux input receipt lookup failed; message admitted");
+                false
+            },
+            |event| event.is_some_and(|event| event.idempotency_key.as_deref() == Some(key.as_str())),
+        )
 }
 
 pub(super) fn prepare_reserved_message(
@@ -551,7 +554,7 @@ fn admit(
     {
         inner.note_slot_message(&message.conversation_id, &message.message_id);
     }
-    Ok(Admitted::Admission(admission))
+    Ok(Admitted::Admission(Box::new(admission)))
 }
 
 /// Fields of `inbound.message` the user writes and the model reads.
@@ -583,7 +586,7 @@ pub(super) async fn on_message(inner: &std::sync::Arc<Inner>, params: &Value) ->
     let admission = match prepare_message(inner, params, resent)? {
         Admitted::Deleted => return Ok(json!({"ok":true,"deleted":true})),
         Admitted::Duplicate => return Ok(json!({"ok":true,"duplicate":true})),
-        Admitted::Admission(admission) => admission,
+        Admitted::Admission(admission) => *admission,
     };
     match admission {
         super::turn_queue::Admission::Interrupt(message, _) => {

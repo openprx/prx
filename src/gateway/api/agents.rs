@@ -792,7 +792,7 @@ async fn put(
     }
     let change = ManagedChange::PutAgent {
         agent: name.as_str().to_owned(),
-        spec,
+        spec: Box::new(spec),
     };
     manage::commit_as_owner(state, &change, &write)
         .await

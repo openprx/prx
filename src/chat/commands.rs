@@ -752,16 +752,22 @@ fn tool_summary(description: &str) -> String {
 fn format_tools_feedback(tools_registry: &[Box<dyn Tool>], name: &str) -> String {
     let catalog = crate::tools::ToolCatalog::from_boxed_registry(tools_registry);
     if !name.is_empty() {
-        return match catalog.descriptors().iter().find(|d| d.public_name == name) {
-            Some(descriptor) => format!(
-                "  {:<20} {} [{}: {}]\n",
-                descriptor.public_name,
-                descriptor.description,
-                descriptor.availability.level.label(),
-                descriptor.availability.reason,
-            ),
-            None => format!("Unknown tool: {name}\nRun /tools for the list."),
-        };
+        return catalog
+            .descriptors()
+            .iter()
+            .find(|d| d.public_name == name)
+            .map_or_else(
+                || format!("Unknown tool: {name}\nRun /tools for the list."),
+                |descriptor| {
+                    format!(
+                        "  {:<20} {} [{}: {}]\n",
+                        descriptor.public_name,
+                        descriptor.description,
+                        descriptor.availability.level.label(),
+                        descriptor.availability.reason,
+                    )
+                },
+            );
     }
     let pad = catalog
         .descriptors()

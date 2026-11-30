@@ -262,7 +262,7 @@ impl ChainPasses {
     }
 
     /// Count `wait_ms` of waiting.
-    pub(super) fn add_waited(&mut self, wait_ms: u64) {
+    pub(super) const fn add_waited(&mut self, wait_ms: u64) {
         self.waited = self.waited.saturating_add(Duration::from_millis(wait_ms));
     }
 
@@ -296,10 +296,10 @@ impl ChainPasses {
     /// fails. `last_in_chain` says whether it is the chain's last candidate,
     /// which decides on the first pass.
     pub(super) fn standing(&self, candidate: CandidateId, last_in_chain: bool) -> Standing {
-        let last = match &self.selected {
-            None => last_in_chain,
-            Some(selected) => selected.last() == Some(&candidate),
-        };
+        let last = self
+            .selected
+            .as_ref()
+            .map_or(last_in_chain, |selected| selected.last() == Some(&candidate));
         if last && self.waiting.is_empty() {
             Standing::Sole
         } else {

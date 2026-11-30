@@ -136,7 +136,13 @@ fn open_key(internal_turn: &str) -> String {
 fn wire_turn_of(body: &[u8]) -> String {
     serde_json::from_slice::<serde_json::Value>(body)
         .ok()
-        .and_then(|value| value["params"]["turn_id"].as_str().map(str::to_owned))
+        .and_then(|value| {
+            value
+                .get("params")
+                .and_then(|params| params.get("turn_id"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
         .unwrap_or_default()
 }
 
@@ -155,10 +161,10 @@ impl Inner {
     }
 
     fn frame_origin(&self, account_id: &str, conversation_id: &str, turn_id: &str) -> ErasureOrigin {
-        match self.turn_sources.lock().get(turn_id) {
-            Some(source) => ErasureOrigin::new(account_id, conversation_id, source),
-            None => ErasureOrigin::new(account_id, conversation_id, "").conversation_owner(),
-        }
+        self.turn_sources.lock().get(turn_id).map_or_else(
+            || ErasureOrigin::new(account_id, conversation_id, "").conversation_owner(),
+            |source| ErasureOrigin::new(account_id, conversation_id, source),
+        )
     }
 
     /// Read every stored frame of the account that opens, oldest first, and

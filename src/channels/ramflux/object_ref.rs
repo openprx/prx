@@ -482,9 +482,9 @@ fn read_object(
     let saved = plain
         .zip(owner)
         .and_then(|(plain, (account, source))| plain.commit(&inner.store, account, conversation_id, source));
-    let fetched = match kept {
-        Some(bytes) => super::FetchedAttachment::Bytes(bytes),
-        None => super::FetchedAttachment::Stored { size, sha256 },
-    };
+    let fetched = kept.map_or_else(
+        || super::FetchedAttachment::Stored { size, sha256 },
+        super::FetchedAttachment::Bytes,
+    );
     Ok((fetched, saved))
 }

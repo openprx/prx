@@ -169,7 +169,11 @@ fn unlink_own_socket(listener: &tokio::net::UnixListener, path: &Path) {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return;
     };
+    // The width of `st_dev` differs by target (`u64` on Linux, `i32` on macOS):
+    // the checked conversion is a no-op on one target and needed on the other.
+    #[allow(clippy::useless_conversion)]
     let same_dev = u64::try_from(stat.st_dev).is_ok_and(|dev| dev == meta.dev());
+    #[allow(clippy::useless_conversion)]
     let same_ino = u64::try_from(stat.st_ino).is_ok_and(|ino| ino == meta.ino());
     if same_dev && same_ino {
         if let Err(error) = std::fs::remove_file(path) {

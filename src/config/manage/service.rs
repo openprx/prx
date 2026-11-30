@@ -133,7 +133,7 @@ pub enum ManagedChange {
     /// fields it does not carry (temperature, identity, depth, memory scope,
     /// spawn flag) are kept, and the credential reference follows
     /// [`AgentSpec::credential`].
-    PutAgent { agent: String, spec: AgentSpec },
+    PutAgent { agent: String, spec: Box<AgentSpec> },
     /// Retire a named agent: it stays configured, disabled, until its purge.
     RetireAgent { agent: String },
     /// Remove a retired agent configuration after its stores are verified
