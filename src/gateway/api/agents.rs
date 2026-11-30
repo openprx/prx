@@ -592,6 +592,16 @@ fn parse_spec(body: &[u8]) -> Outcome<AgentSpec> {
     })
 }
 
+/// The non-empty `rf_account_id` of the named agent `name` in `config`.
+fn rf_account_of(config: &Config, name: &str) -> Option<String> {
+    config
+        .agents
+        .get(name)
+        .and_then(|agent| agent.rf_account_id.as_deref())
+        .filter(|account| !account.trim().is_empty())
+        .map(str::to_owned)
+}
+
 /// `rf_account_id` of a `PUT` body: absent keeps the stored id, `null`
 /// clears it, a non-empty string sets it.
 fn rf_account_change(raw: Option<serde_json::Value>) -> Outcome<RfAccountChange> {
@@ -771,6 +781,15 @@ async fn put(
         ));
     }
     let created = !state.config.desired().config.agents.contains_key(name.as_str());
+    // The account the agent names now is recorded before the write can move
+    // it, so the agent's purge still erases it.
+    let previous = rf_account_of(&state.config.desired().config, name.as_str());
+    if let Some(account) = previous.as_deref() {
+        registry
+            .store
+            .record_rf_account(&registry.workspace, &agent_key(name.as_str()), account)
+            .map_err(|_| Refusal::storage("the agent's rf account history could not be written"))?;
+    }
     let change = ManagedChange::PutAgent {
         agent: name.as_str().to_owned(),
         spec,
@@ -779,6 +798,21 @@ async fn put(
         .await
         .map_err(refusal_of)?;
     let snapshot = snapshot(state)?;
+    // The record names the agent's current account too. The write is done;
+    // a failure here is logged: the purge still reads the current account
+    // from the configuration, and the next write records it as the previous one.
+    if let Some(account) = rf_account_of(&snapshot.config, name.as_str())
+        && previous.as_deref() != Some(account.as_str())
+        && registry
+            .store
+            .record_rf_account(&registry.workspace, &agent_key(name.as_str()), &account)
+            .is_err()
+    {
+        tracing::warn!(
+            agent = name.as_str(),
+            "the agent's rf account history could not be written"
+        );
+    }
     let readback = read_one_named(state, &registry, &snapshot, &name)?
         .ok_or_else(|| Refusal::storage("the agent left the configuration right after it was written"))?;
     let status = if created { StatusCode::CREATED } else { StatusCode::OK };

@@ -445,36 +445,43 @@ pub(super) async fn post_purge(
         Ok(Err(error)) => return failure(&error, true),
         Err(error) => return failure(&error.into(), true),
     }
-    // The agent's bridge account (its rows, outbox, waiting input, files and
-    // data key) goes in the same purge, while the record still names it, so a
-    // repeated purge after a failure here erases it again.
-    let bridge = {
-        let desired = state.config.desired();
-        desired
-            .config
-            .agents
-            .get(&agent)
-            .and_then(|record| record.rf_account_id.clone())
-            .map(|account| (account, desired.config.clone()))
+    // Every bridge account the agent has named (its rows, outbox, waiting
+    // input, files and data key) goes in the same purge. The account records
+    // stay until the purge completes, so a repeated purge after a failure here
+    // erases them again.
+    let desired = state.config.desired();
+    let config = desired.config.clone();
+    let workspace = config.workspace_dir.to_string_lossy().into_owned();
+    let accounts = match bridge_accounts(&state, &config, &workspace, &agent).await {
+        Ok(accounts) => accounts,
+        Err(error) => return failure(&error.context(ErasureStep::EraseSideStores), true),
     };
-    if let Some((account, config)) = bridge {
-        if let Err(error) = crate::channels::ramflux::erase_account_data(&config, &state.mem, &account)
+    let mut first_failure = None;
+    for account in &accounts {
+        if let Err(error) = crate::channels::ramflux::erase_account_data(&config, &state.mem, account)
             .await
             .context(ErasureStep::EraseSideStores)
         {
-            return failure(&error, true);
+            // The other accounts are still erased; the purge is pending.
+            first_failure.get_or_insert(error);
         }
+    }
+    if let Some(error) = first_failure {
+        return failure(&error, true);
     }
     if let Err(response) = super::agents::purge_config(&state, &agent, &headers).await {
         return *response;
     }
     let memory = std::sync::Arc::clone(&state.mem);
+    let agent_key = crate::gateway::agent_lifecycle::agent_key(&agent);
     match crate::runtime::blocking::spawn_blocking(move || {
-        memory
-            .agent_registry()
-            .ok_or(ErasureRefusal::Unsupported)?
-            .finish_agent_purge(&work)
-            .context(ErasureStep::FinishPurge)
+        let registry = memory.agent_registry().ok_or(ErasureRefusal::Unsupported)?;
+        let receipt = registry.finish_agent_purge(&work).context(ErasureStep::FinishPurge)?;
+        // A record left behind only repeats an erase that already ran.
+        if registry.forget_rf_accounts(&workspace, &agent_key).is_err() {
+            tracing::warn!("the purged agent's rf account records could not be removed");
+        }
+        Ok::<_, anyhow::Error>(receipt)
     })
     .await
     {
@@ -482,4 +489,37 @@ pub(super) async fn post_purge(
         Ok(Err(error)) => failure(&error, true),
         Err(error) => failure(&error.into(), true),
     }
+}
+
+/// The rf accounts the purge of `agent` erases: the one its record names now
+/// and every one recorded for it, without an account another configured
+/// agent names now (its data is that agent's).
+async fn bridge_accounts(
+    state: &AppState,
+    config: &crate::config::Config,
+    workspace: &str,
+    agent: &str,
+) -> anyhow::Result<Vec<String>> {
+    let memory = std::sync::Arc::clone(&state.mem);
+    let key = crate::gateway::agent_lifecycle::agent_key(agent);
+    let workspace = workspace.to_owned();
+    let recorded = crate::runtime::blocking::spawn_blocking(move || {
+        memory
+            .agent_registry()
+            .ok_or(ErasureRefusal::Unsupported)?
+            .rf_accounts(&workspace, &key)
+    })
+    .await??;
+    let mut accounts: std::collections::BTreeSet<String> = recorded
+        .into_iter()
+        .filter(|account| {
+            !config
+                .agents
+                .iter()
+                .any(|(name, other)| name != agent && other.rf_account_id.as_deref() == Some(account.as_str()))
+        })
+        .collect();
+    accounts.extend(config.agents.get(agent).and_then(|record| record.rf_account_id.clone()));
+    accounts.retain(|account| !account.trim().is_empty());
+    Ok(accounts.into_iter().collect())
 }

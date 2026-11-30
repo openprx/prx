@@ -452,6 +452,18 @@ impl AgentRegistry for SqliteMemory {
         Ok(())
     }
 
+    fn record_rf_account(&self, workspace_id: &str, agent_key: &str, account_id: &str) -> anyhow::Result<()> {
+        super::rf_account_history::record(self, workspace_id, agent_key, account_id)
+    }
+
+    fn rf_accounts(&self, workspace_id: &str, agent_key: &str) -> anyhow::Result<Vec<String>> {
+        super::rf_account_history::accounts(self, workspace_id, agent_key)
+    }
+
+    fn forget_rf_accounts(&self, workspace_id: &str, agent_key: &str) -> anyhow::Result<()> {
+        super::rf_account_history::forget(self, workspace_id, agent_key)
+    }
+
     fn reconcile(&self, workspace_id: &str, revisions: &BTreeMap<String, String>) -> anyhow::Result<()> {
         let writer = self.pool.write();
         let tx = Transaction::new_unchecked(&writer, TransactionBehavior::Immediate)?;

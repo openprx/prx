@@ -98,4 +98,15 @@ pub trait AgentRegistry: Send + Sync {
     /// key is absent from `revisions`, and refresh the config revision of the
     /// others.
     fn reconcile(&self, workspace_id: &str, revisions: &BTreeMap<String, String>) -> anyhow::Result<()>;
+
+    /// Record that the named agent `agent_key` of the workspace has been
+    /// bound to the rf account `account_id`. Recording the same account
+    /// again is a no-op.
+    fn record_rf_account(&self, workspace_id: &str, agent_key: &str, account_id: &str) -> anyhow::Result<()>;
+
+    /// Every rf account recorded for `agent_key`, sorted; nothing is written.
+    fn rf_accounts(&self, workspace_id: &str, agent_key: &str) -> anyhow::Result<Vec<String>>;
+
+    /// Remove the account records of `agent_key` once its purge completed.
+    fn forget_rf_accounts(&self, workspace_id: &str, agent_key: &str) -> anyhow::Result<()>;
 }

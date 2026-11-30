@@ -28,6 +28,7 @@ const MIGRATION_SOURCES: &[&str] = &[
     include_str!("sync_snapshot.rs"),
     include_str!("rf_delete.rs"),
     include_str!("write_log.rs"),
+    include_str!("rf_account_history.rs"),
     include_str!("rf_forget.rs"),
     include_str!("chat_record_scrub.rs"),
     include_str!("audit_scrub.rs"),
@@ -1262,6 +1263,7 @@ impl SqliteMemory {
         super::rf_attachments::init_schema(conn)?;
         super::agent_erasure::init_schema(conn)?;
         super::agent_purge::init_schema(conn)?;
+        super::rf_account_history::init_schema(conn)?;
         super::agent_erasure::check_manifest(conn)?;
         let unattributed: u64 = super::agent_migration::migrate_legacy_console(conn)?;
         if unattributed > 0 {
