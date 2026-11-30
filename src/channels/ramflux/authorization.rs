@@ -72,7 +72,9 @@ pub struct Authority {
     /// The latest hello of this process listed `bridge_unsolicited_turn_v1`.
     /// Unlike the other flags it is kept across a disconnect, until the next
     /// hello replaces it: a turn started while no host is connected is queued
-    /// for replay as any reply is.
+    /// for replay as any reply is. Whether its queued frames go out is decided
+    /// by the next hello alone: they are dropped when it does not list the
+    /// token.
     unsolicited_turn: std::sync::atomic::AtomicBool,
 }
 

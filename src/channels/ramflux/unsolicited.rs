@@ -12,6 +12,8 @@
 //! for (it has seen inbound traffic there), and never while that
 //! conversation or the account is being erased. Every other case sends
 //! nothing and reports why, so the caller keeps its own local record.
+//! Its queued frames are replayed only after a hello that lists the token;
+//! a hello without it drops them (see `Inner::settle_unsolicited_replay`).
 //!
 //! A started turn whose reply was handed to the bridge is also recorded in
 //! the session of the turn that triggered it (the job's creating message,
@@ -254,6 +256,12 @@ async fn write_turn(
     text: &str,
     session: Option<MessageEventScope>,
 ) {
+    // Before any frame: the outbox rows of the turn carry the unsolicited
+    // marker, which the hello replay checks against the new hello.
+    inner
+        .unsolicited_turns
+        .lock()
+        .insert(turn_id.to_owned(), conversation_id.to_owned());
     let token = CancellationToken::new();
     inner.bind_turn(conversation_id, turn_id, token.clone());
     let _bound = Bound {
@@ -311,6 +319,11 @@ async fn write_turn(
     };
     if let Err(error) = Box::pin(super::outbound::send_reply(inner, &terminal)).await {
         tracing::debug!(%error, "ramflux unsolicited turn status was not answered");
+    }
+    // Every frame answered: nothing of the turn is left to replay. Otherwise
+    // the next hello decides (see `Inner::settle_unsolicited_replay`).
+    if !inner.rpc.has_pending(turn_id) {
+        inner.unsolicited_turns.lock().remove(turn_id);
     }
 }
 

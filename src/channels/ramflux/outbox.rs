@@ -101,6 +101,10 @@ struct StoredFrame {
     wire_turn: String,
     final_reply: bool,
     terminal: bool,
+    /// The frame belongs to an unsolicited turn: it is replayed only after a
+    /// hello that lists `bridge_unsolicited_turn_v1`.
+    #[serde(default)]
+    unsolicited: bool,
     body: String,
 }
 
@@ -116,6 +120,9 @@ struct OpenTurn {
     wire_turn: String,
     /// The turn's final `reply.text` was stored.
     final_reply: bool,
+    /// The turn is unsolicited (see [`StoredFrame`]).
+    #[serde(default)]
+    unsolicited: bool,
 }
 
 fn row_key(seq: u64) -> String {
@@ -217,13 +224,27 @@ impl Inner {
     /// between the two) then gets `turn.status done`. The caller spawns the
     /// `bridge_lost` statuses after this returns. Turns an earlier process
     /// left open get their terminal status between the two.
+    ///
+    /// The frames of an unsolicited turn go out only when the hello just
+    /// processed listed `bridge_unsolicited_turn_v1`. Otherwise every frame
+    /// of such a turn, stored or in memory, is dropped for good with one
+    /// warning per turn, and nothing is sent for it.
     pub(super) async fn flush_durable_replay(&self) {
         let account = self.account_id.lock().clone();
+        let declared = self.auth.unsolicited_turn();
+        let mut dropped = DroppedTurns::default();
         let mut orphans = Vec::new();
         let mut left_open = Vec::new();
         if let Some(account) = account.as_deref() {
             match self.load_outbox(account) {
                 Ok((loaded, floor)) => {
+                    let (loaded, refused): (Vec<_>, Vec<_>) = loaded
+                        .into_iter()
+                        .partition(|(_, stored)| declared || !stored.unsolicited);
+                    for (frame, stored) in refused {
+                        dropped.note(&stored.turn, &stored.conversation_id, &[frame.seq]);
+                        self.forget(&frame.key);
+                    }
                     let (frames, stored): (Vec<_>, Vec<_>) = loaded.into_iter().unzip();
                     let adopted = self.rpc.adopt(frames, floor);
                     orphans = finals_without_terminal(&stored, &adopted);
@@ -232,7 +253,7 @@ impl Inner {
                         .filter(|frame| frame.terminal)
                         .map(|frame| frame.turn.as_str())
                         .collect();
-                    match self.left_open_turns(account, &terminal_turns) {
+                    match self.left_open_turns(account, &terminal_turns, declared, &mut dropped) {
                         Ok(rows) => left_open = rows,
                         Err(error) => tracing::warn!(%error, "ramflux open turns were not read"),
                     }
@@ -240,6 +261,7 @@ impl Inner {
                 Err(error) => tracing::warn!(%error, "ramflux stored replay was not read"),
             }
         }
+        self.settle_unsolicited_replay(account.as_deref(), declared, dropped);
         self.rpc.retry_unsealed();
         self.rpc.flush_replay().await;
         // Before the orphans' `done`, so its record files them under their source.
@@ -307,6 +329,7 @@ impl Inner {
             conversation_id: frame.conversation_id.to_owned(),
             wire_turn: wire_turn.to_owned(),
             final_reply: true,
+            unsolicited: self.is_unsolicited(frame.internal_turn),
         };
         self.put_open_turn(account_id, origin, &row);
     }
@@ -314,8 +337,15 @@ impl Inner {
     /// Open-turn rows left by earlier processes, oldest first. Rows of an
     /// erased origin and rows that do not open are removed; a row whose turn
     /// has a stored terminal frame (`terminal_turns`) is removed without a
-    /// status.
-    fn left_open_turns(&self, account_id: &str, terminal_turns: &HashSet<&str>) -> anyhow::Result<Vec<OpenTurn>> {
+    /// status, and so is the row of an unsolicited turn when the hello did
+    /// not list the token (`declared`), which is added to `dropped`.
+    fn left_open_turns(
+        &self,
+        account_id: &str,
+        terminal_turns: &HashSet<&str>,
+        declared: bool,
+        dropped: &mut DroppedTurns,
+    ) -> anyhow::Result<Vec<OpenTurn>> {
         let backend = self.store.backend()?;
         let account = id_hash(account_id);
         let mut left = Vec::new();
@@ -341,6 +371,11 @@ impl Inner {
             // Erase wins: nothing is reported for an erased source.
             if backend.is_deleted(&origin)? || terminal_turns.contains(row.turn.as_str()) {
                 backend.remove_blob(&account, &conversation, OPEN_KIND, &key)?;
+                continue;
+            }
+            if row.unsolicited && !declared {
+                backend.remove_blob(&account, &conversation, OPEN_KIND, &key)?;
+                dropped.note(&row.turn, &row.conversation_id, &[]);
                 continue;
             }
             left.push(row);
@@ -395,6 +430,92 @@ impl Inner {
         if let Err(error) = self.rpc.post_as(protocol::METHOD_TURN_STATUS, &params, &row.turn).await {
             tracing::debug!(%error, "ramflux restarted turn status was not sent");
         }
+    }
+}
+
+impl Inner {
+    /// Whether `internal_turn` is an unsolicited turn of this process.
+    fn is_unsolicited(&self, internal_turn: &str) -> bool {
+        self.unsolicited_turns.lock().contains_key(internal_turn)
+    }
+
+    /// The hello's answer for the unsolicited turns of this process. When the
+    /// hello listed the token, their frames replay as any reply does and only
+    /// turns with nothing left are forgotten. When it did not, every such
+    /// turn with an unanswered frame (or still running) joins `dropped`.
+    /// Each dropped turn is then fenced (its frames and rows go and nothing
+    /// more of it is written), its open-turn row is removed, and one warning
+    /// names it. The reply already written to the session history stays.
+    fn settle_unsolicited_replay(&self, account_id: Option<&str>, declared: bool, mut dropped: DroppedTurns) {
+        let turns: Vec<(String, String)> = self
+            .unsolicited_turns
+            .lock()
+            .iter()
+            .map(|(turn, conversation)| (turn.clone(), conversation.clone()))
+            .collect();
+        for (turn, conversation_id) in turns {
+            let seqs = self.rpc.replayable_seqs(&turn);
+            let running = self.turn_bound(&conversation_id, &turn);
+            if seqs.is_empty() && !running {
+                self.unsolicited_turns.lock().remove(&turn);
+            } else if !declared {
+                dropped.note(&turn, &conversation_id, &seqs);
+                self.unsolicited_turns.lock().remove(&turn);
+            }
+        }
+        if dropped.turns.is_empty() {
+            return;
+        }
+        let fenced: Vec<String> = dropped.turns.iter().map(|turn| turn.turn.clone()).collect();
+        self.rpc.fence_turns(&fenced);
+        let account = account_id.map(id_hash).unwrap_or_default();
+        for turn in &dropped.turns {
+            let conversation = id_hash(&turn.conversation_id);
+            if account_id.is_some() {
+                let removed = self
+                    .store
+                    .backend()
+                    .and_then(|backend| backend.remove_blob(&account, &conversation, OPEN_KIND, &open_key(&turn.turn)));
+                if let Err(error) = removed {
+                    tracing::warn!(%error, "ramflux open turn row was not removed");
+                }
+            }
+            tracing::warn!(
+                account = %account,
+                conversation = %conversation,
+                turn = %turn.turn,
+                frames = turn.seqs.len(),
+                "ramflux unsolicited turn dropped from replay: the hello did not list \
+                 bridge_unsolicited_turn_v1; its history entry is kept"
+            );
+        }
+    }
+}
+
+/// One unsolicited turn dropped at a hello and its unanswered frames.
+struct DroppedTurn {
+    turn: String,
+    conversation_id: String,
+    seqs: HashSet<u64>,
+}
+
+/// The unsolicited turns dropped at one hello, in the order first seen.
+#[derive(Default)]
+struct DroppedTurns {
+    turns: Vec<DroppedTurn>,
+}
+
+impl DroppedTurns {
+    fn note(&mut self, turn: &str, conversation_id: &str, seqs: &[u64]) {
+        if let Some(entry) = self.turns.iter_mut().find(|entry| entry.turn == turn) {
+            entry.seqs.extend(seqs.iter().copied());
+            return;
+        }
+        self.turns.push(DroppedTurn {
+            turn: turn.to_owned(),
+            conversation_id: conversation_id.to_owned(),
+            seqs: seqs.iter().copied().collect(),
+        });
     }
 }
 
@@ -456,6 +577,7 @@ impl FrameLog for Inner {
             wire_turn,
             final_reply: frame.final_reply,
             terminal: frame.terminal,
+            unsolicited: self.is_unsolicited(frame.internal_turn),
             body: body.to_owned(),
         };
         let Ok(payload) = serde_json::to_vec(&stored) else {
@@ -520,6 +642,7 @@ impl FrameLog for Inner {
             conversation_id: conversation_id.to_owned(),
             wire_turn: wire_turn_of(body),
             final_reply: false,
+            unsolicited: self.is_unsolicited(internal_turn),
         };
         self.put_open_turn(&account, &origin, &row);
     }

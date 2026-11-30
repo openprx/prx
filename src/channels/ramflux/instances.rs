@@ -324,6 +324,7 @@ pub(super) fn build(
         lost_status: Mutex::new(Vec::new()),
         lost_turns: Mutex::new(std::collections::HashSet::new()),
         turn_sources: Mutex::new(HashMap::new()),
+        unsolicited_turns: Mutex::new(HashMap::new()),
         crypto,
         store,
         queue,

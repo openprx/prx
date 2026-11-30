@@ -649,9 +649,10 @@ result in conversation `c1`:
 The usual rules apply: `started` is a progress frame (not awaited, dropped
 without a connection); the `reply.text` and the terminal status are sealed to
 the outbox before they are written and replayed after the next hello, also
-after a prx restart, until the host answers them. Their outbox rows are
-indexed under the conversation, so erasing the conversation or the account
-removes them. A turn cancelled before its reply (`turn.cancel` without or with
+after a prx restart, until the host answers them, but only when that hello
+lists the token (see [Replay of a queued turn](#replay-of-a-queued-turn)).
+Their outbox rows are indexed under the conversation, so erasing the
+conversation or the account removes them. A turn cancelled before its reply (`turn.cancel` without or with
 its `turn_id`, an agent update, a lost bridge) ends as any turn does and sends
 no reply. Muting and notification settings are the host's concern.
 
@@ -660,9 +661,9 @@ for it and the delivery keeps its local record (below):
 
 - the latest hello of this prx process listed the token. A disconnect keeps
   that answer until the next hello replaces it, so a turn started while no
-  host is connected is queued in the outbox and replayed after the next
-  hello, as any reply is. After a prx restart no hello has been seen yet and
-  nothing is started until one lists the token;
+  host is connected is queued in the outbox; the next hello alone decides
+  whether it goes out (below). After a prx restart no hello has been seen yet
+  and nothing is started until one lists the token;
 - the conversation is one prx has seen inbound traffic for on this account:
   prx holds erase-indexed data of it (a message, its waiting row, the chat
   profile). prx never creates a conversation. A conversation never seen, or
@@ -699,6 +700,27 @@ written through the conversation's sealed scope and owned by the
 conversation: `agent_revoked`, `agent_removed` and the agent purge remove it;
 `inbound.message_deleted` does not, as the turn has no source message. A turn
 that was not started records nothing new.
+
+### Replay of a queued turn
+
+Whether the token is in effect depends only on the current hello. At each
+hello, every stored or queued frame that belongs to an unsolicited turn
+(`reply.text` and the terminal `turn.status`, also those an earlier prx
+process stored) is replayed only if that hello listed
+`bridge_unsolicited_turn_v1`. If it did not, prx sends nothing for the turn:
+its frames are removed from the outbox for good, so a later hello that lists
+the token gets nothing of it either, no terminal status is sent for it after
+a restart, and prx logs one warning per turn with the hashed account and
+conversation, the turn id and the number of frames dropped. The reply already
+appended to the triggering session stays. Frames of an ordinary turn (one
+with an inbound message) replay after every hello, as before.
+
+| Queued unsolicited turn | Next hello | Result |
+|---|---|---|
+| queued while disconnected | lists the token | its frames are replayed in order |
+| queued while disconnected | does not list it | nothing of the turn is sent; its outbox rows are removed; one warning; the session row stays |
+| dropped at a hello without the token | a later hello lists it | nothing is sent |
+| an ordinary turn's reply | does not list it | replayed as before |
 
 ## History
 

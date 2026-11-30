@@ -451,6 +451,16 @@ impl RpcHub {
         self.pending.lock().values().any(|entry| entry.turn_id == internal)
     }
 
+    /// Sequence numbers of the unacknowledged replayable frames of `internal`.
+    pub(super) fn replayable_seqs(&self, internal: &str) -> Vec<u64> {
+        self.pending
+            .lock()
+            .values()
+            .filter(|entry| entry.replayable && entry.turn_id == internal)
+            .map(|entry| entry.seq)
+            .collect()
+    }
+
     /// Send a response frame. Failures are logged by the caller.
     ///
     /// # Errors

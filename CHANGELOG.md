@@ -109,6 +109,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Ramflux bridge: the queued frames of an unsolicited turn are replayed only
+  when the current `bridge.hello` lists `bridge_unsolicited_turn_v1`;
+  otherwise they are dropped from the outbox with one warning per turn and
+  the session record is kept.
 - Ramflux bridge: denied approvals are tool results and the turn ends `done`
   with the model's reply, however many calls are denied; the model reads a
   distinct text for declined, expired and host-refused asks. No frame of a

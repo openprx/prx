@@ -197,6 +197,9 @@ pub(crate) struct Inner {
     /// Source message of each turn, kept until its terminal status is stored,
     /// so every outbox row of the turn is indexed for erase under it.
     turn_sources: Mutex<HashMap<String, String>>,
+    /// Unsolicited turns of this process (prx turn id to conversation id),
+    /// so their outbox rows carry the marker the hello replay checks.
+    unsolicited_turns: Mutex<HashMap<String, String>>,
     crypto: Arc<crypto::AccountCrypto>,
     store: storage::ChannelStore,
     queue: turn_queue::TurnQueue,
