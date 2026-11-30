@@ -16,6 +16,7 @@
 use super::crypto::id_hash;
 use super::{Inner, RamfluxChannel};
 use crate::channels::rich::{RichReply, TextReply, TurnError, TurnState, TurnStatus};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio_util::sync::CancellationToken;
@@ -52,6 +53,22 @@ impl Unsolicited {
             Self::NotDeclared => "the bridge host did not declare bridge_unsolicited_turn_v1",
             Self::UnknownConversation => "the agent is not known to be a member of this bridge conversation",
             Self::Unavailable => "the bridge instance or its account is not available",
+        }
+    }
+}
+
+/// Start an unsolicited turn with `text` in `conversation_id` on the live
+/// bridge instance named `channel` (`ramflux:<id_hash(account)>`) of the
+/// workspace. Returns at once; the frames are written by a detached task.
+pub(crate) fn start_on(workspace_dir: &Path, channel: &str, conversation_id: &str, text: &str) -> Unsolicited {
+    match super::registry::live_channel(workspace_dir, channel) {
+        Some(channel) => channel.start_unsolicited(conversation_id, text),
+        None => {
+            tracing::info!(
+                reason = Unsolicited::Unavailable.reason(),
+                "ramflux unsolicited turn not started; the delivery is recorded locally"
+            );
+            Unsolicited::Unavailable
         }
     }
 }

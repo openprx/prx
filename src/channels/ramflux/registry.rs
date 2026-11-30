@@ -126,6 +126,18 @@ pub(crate) fn any_live(workspace_dir: &Path) -> bool {
     ENTRIES.lock().keys().any(|path| path.starts_with(&run_dir))
 }
 
+/// The live instance of `workspace_dir` whose routing name is `name`
+/// (`ramflux:<id_hash(account)>`), if any.
+#[must_use]
+pub(crate) fn live_channel(workspace_dir: &Path, name: &str) -> Option<RamfluxChannel> {
+    let run_dir = instances::run_dir(workspace_dir);
+    ENTRIES
+        .lock()
+        .iter()
+        .find(|(path, entry)| path.starts_with(&run_dir) && entry.channel.inner.name == name)
+        .map(|(_, entry)| entry.channel.clone())
+}
+
 /// Bring the workspace's instances in line with `config` and attach every
 /// live one to `memory` and `histories` (see the module docs). An instance
 /// that fails to build is skipped with a warning that names no account; the

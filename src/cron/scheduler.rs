@@ -1102,6 +1102,15 @@ async fn deliver_if_configured(
             .with_artifact_owner(crate::media::MediaArtifactOwner::for_workspace(&config.workspace_dir));
             channel.send(&SendMessage::new(output, target)).await?;
         }
+        // A Ramflux bridge instance (`ramflux:<id_hash(account)>`): the
+        // result is an unsolicited agent turn in conversation `to`, when the
+        // host takes one. Otherwise nothing is sent and the run keeps its
+        // output, as for any failed delivery.
+        bridge if crate::channels::ramflux::is_bridge_channel(bridge) => {
+            let outcome =
+                crate::channels::ramflux::start_unsolicited_turn(&config.workspace_dir, bridge, target, output);
+            anyhow::ensure!(outcome.is_started(), "ramflux delivery not sent: {}", outcome.reason());
+        }
         other => anyhow::bail!("unsupported delivery channel: {other}"),
     }
 

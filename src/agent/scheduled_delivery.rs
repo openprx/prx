@@ -85,7 +85,23 @@ pub(crate) async fn deliver_text(
     };
     let (owner, session, agent) = if meta.has_owner {
         match creating_session(memory, envelope, meta).await {
-            Some(target) => target,
+            Some(target) => {
+                // Work created in a Ramflux bridge conversation answers there
+                // as an unsolicited agent turn when the host takes one;
+                // otherwise the message goes to the creating session as before.
+                if let Some(bridge) = &target.bridge
+                    && crate::channels::ramflux::start_unsolicited_turn(
+                        &config.workspace_dir,
+                        &bridge.channel,
+                        &bridge.conversation_id,
+                        &text,
+                    )
+                    .is_started()
+                {
+                    return Delivered::Sent;
+                }
+                (target.owner, target.session, target.agent)
+            }
             None => return Delivered::NoTarget,
         }
     } else {
@@ -139,13 +155,29 @@ pub(crate) async fn deliver_text(
     }
 }
 
+/// The session that created owned work.
+struct CreatingSession {
+    owner: String,
+    session: String,
+    agent: String,
+    /// The Ramflux bridge conversation of the creating message, when it came
+    /// in over the bridge.
+    bridge: Option<BridgeConversation>,
+}
+
+/// A bridge instance (`ramflux:<id_hash(account)>`) and its conversation.
+struct BridgeConversation {
+    channel: String,
+    conversation_id: String,
+}
+
 /// The owner, session and agent of the message event that created owned
 /// work, or `None` when it cannot be resolved or is a session nobody reads.
 async fn creating_session(
     memory: &Arc<dyn Memory>,
     envelope: &RuntimeEnvelope,
     meta: &ScheduledResultMeta,
-) -> Option<(String, String, String)> {
+) -> Option<CreatingSession> {
     let source_event_id = meta.source_event_id.as_deref()?;
     let owner = envelope.resolved_owner_id();
     let event = match memory
@@ -169,7 +201,21 @@ async fn creating_session(
         return None;
     }
     let agent = event.agent_id.as_deref().unwrap_or("main").to_owned();
-    Some((owner, session.to_owned(), agent))
+    let bridge = event
+        .channel
+        .as_deref()
+        .filter(|channel| crate::channels::ramflux::is_bridge_channel(channel))
+        .zip(event.recipient.as_deref().filter(|recipient| !recipient.is_empty()))
+        .map(|(channel, conversation_id)| BridgeConversation {
+            channel: channel.to_owned(),
+            conversation_id: conversation_id.to_owned(),
+        });
+    Some(CreatingSession {
+        owner,
+        session: session.to_owned(),
+        agent,
+        bridge,
+    })
 }
 
 /// Whether the creating event belongs to a scheduled run, a heartbeat or a
