@@ -577,6 +577,9 @@ impl ToolLoopOutcome {
 pub enum ApprovalDecision {
     /// Deny the call; the loop substitutes a denial result.
     Deny,
+    /// Deny the call; `reason` is the text the model reads about why (a
+    /// channel gate that knows how the ask ended: denied, expired, refused).
+    Refused { reason: &'static str },
     /// Allow the call and inject a runtime approval grant, mirroring the
     /// interactive `Yes`/`Always` track that mints an `ApprovalGrantV2`.
     Grant,

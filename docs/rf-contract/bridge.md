@@ -218,7 +218,14 @@ frame carries no arguments, hash, sender data or free text. `outcome` and
 | `expired` | `deadline` | prx reached `expires_at_ms` (only when `approval_wait_secs` is set) | does not run |
 | `cancelled` | `request_refused` | the host answered `approval.request` with a JSON-RPC error | does not run |
 
-The model sees the same denial text for every outcome other than `approved`.
+A call that does not run is a tool result the model reads, and the turn goes
+on and ends with the model's reply (`done`), however many calls are denied.
+The model reads one short text per outcome, so it can tell the user which one
+happened: `denied` "the user declined this call when asked to approve it",
+`expired` "the approval request expired before the user answered", and
+`cancelled` (`request_refused`) "the host refused the approval request, so the
+user was not asked", each as `Denied: <text>. The <tool> call did not run and
+produced no output.`
 The frame is written in order after `approval.request` and before the tool
 runs or is refused, so it precedes that call's `tool.event` and the turn's
 terminal `turn.status`. prx does not wait for its answer (an error answer is

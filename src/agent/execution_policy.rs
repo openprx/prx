@@ -230,7 +230,7 @@ impl crate::tools::ApprovalStrategy for AgentToolApprovalStrategy {
             match resolved {
                 Some(ApprovalDecision::Grant) => (ApprovalResponse::Yes, true),
                 Some(ApprovalDecision::GrantForSession) => (ApprovalResponse::Always, true),
-                Some(ApprovalDecision::Deny) | None => (ApprovalResponse::No, false),
+                Some(ApprovalDecision::Deny | ApprovalDecision::Refused { .. }) | None => (ApprovalResponse::No, false),
             }
         } else if self.channel == "cli" {
             (manager.prompt_cli(&approval_request), true)

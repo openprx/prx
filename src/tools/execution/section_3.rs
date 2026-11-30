@@ -585,7 +585,11 @@ impl ToolExecutionService {
                         | crate::agent::turn_contracts::ApprovalDecision::GrantForSession
                 )
             ) {
-                let reason = APPROVAL_DENIED_CHANNEL.to_string();
+                let reason = match resolved {
+                    Some(crate::agent::turn_contracts::ApprovalDecision::Refused { reason }) => reason,
+                    _ => APPROVAL_DENIED_CHANNEL,
+                }
+                .to_string();
                 self.record_approval_resolution(
                     &command,
                     &context,

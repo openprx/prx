@@ -281,10 +281,25 @@ impl ApprovalResolver for ApprovalGate {
     async fn resolve(&self, request: &ApprovalRequest, _channel: &str) -> ApprovalDecision {
         match self.resolve_outcome(request).await {
             ApprovalOutcome::Approved => ApprovalDecision::Grant,
-            ApprovalOutcome::Denied | ApprovalOutcome::Expired | ApprovalOutcome::Cancelled => ApprovalDecision::Deny,
+            ApprovalOutcome::Denied => ApprovalDecision::Refused { reason: DENIED_TEXT },
+            ApprovalOutcome::Expired => ApprovalDecision::Refused { reason: EXPIRED_TEXT },
+            ApprovalOutcome::Cancelled => ApprovalDecision::Refused { reason: REFUSED_TEXT },
         }
     }
 }
+
+// What the model reads for a call that did not run, one text per outcome, so
+// it can tell the user which one happened. The texts avoid the wording the
+// tool loop counts as an unrecoverable refusal ("approval denied", "not
+// allowed", ...): a denial is an answer the model works with, and the turn
+// goes on however many calls are denied.
+
+/// The user answered no.
+const DENIED_TEXT: &str = "the user declined this call when asked to approve it";
+/// No decision came in time (the host's expiry or PRX's deadline).
+const EXPIRED_TEXT: &str = "the approval request expired before the user answered";
+/// The host refused the approval request, so nobody was asked.
+const REFUSED_TEXT: &str = "the host refused the approval request, so the user was not asked";
 
 const fn risk_label(risk: Option<ApprovalRisk>) -> &'static str {
     match risk {
