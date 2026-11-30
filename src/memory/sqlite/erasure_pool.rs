@@ -267,6 +267,75 @@ pub(super) fn install_table_triggers(conn: &rusqlite::Connection, table: &str) -
     Ok(())
 }
 
+/// The erase-index rows of one origin, read without trusting their values.
+struct IndexRows {
+    /// Rows naming an existing indexed table and an integer rowid.
+    rows: Vec<(String, i64)>,
+    /// Labels `(table, rowid)` of the other rows, safe to log: a bounded
+    /// table name or value type, never a stored payload.
+    skipped: Vec<(String, String)>,
+}
+
+/// Longest table label written to the log.
+const SKIPPED_LABEL_CHARS: usize = 64;
+
+fn value_label(value: &rusqlite::types::Value) -> String {
+    use rusqlite::types::Value;
+    match value {
+        Value::Null => "null".to_owned(),
+        Value::Integer(number) => number.to_string(),
+        Value::Real(_) => "real".to_owned(),
+        Value::Text(text) => text.chars().take(SKIPPED_LABEL_CHARS).collect(),
+        Value::Blob(_) => "blob".to_owned(),
+    }
+}
+
+fn index_rows(conn: &rusqlite::Connection, origin: &ErasureOrigin) -> anyhow::Result<IndexRows> {
+    use rusqlite::types::Value;
+    let raw = {
+        let mut stmt = conn.prepare(
+            "SELECT table_name,record_rowid FROM ramflux_erase_index WHERE account=?1 AND conversation=?2 AND message=?3",
+        )?;
+        stmt.query_map(params![origin.account, origin.conversation, origin.message], |row| {
+            Ok((row.get::<_, Value>(0)?, row.get::<_, Value>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    // A lazily created table (the ingress schema) may not exist yet.
+    let mut present = std::collections::HashMap::<&'static str, bool>::new();
+    let mut rows = Vec::with_capacity(raw.len());
+    let mut skipped = Vec::new();
+    for (table, rowid) in raw {
+        let known = match &table {
+            Value::Text(name) => TABLES.iter().copied().find(|known| *known == name.as_str()),
+            _ => None,
+        };
+        let usable = match (known, &rowid) {
+            (Some(name), Value::Integer(id)) => {
+                let exists = match present.get(name) {
+                    Some(exists) => *exists,
+                    None => {
+                        let exists: bool = conn.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+                            [name],
+                            |row| row.get(0),
+                        )?;
+                        present.insert(name, exists);
+                        exists
+                    }
+                };
+                exists.then_some((name.to_owned(), *id))
+            }
+            _ => None,
+        };
+        match usable {
+            Some(row) => rows.push(row),
+            None => skipped.push((value_label(&table), value_label(&rowid))),
+        }
+    }
+    Ok(IndexRows { rows, skipped })
+}
+
 impl Deref for MemoryPool {
     type Target = SqliteConnectionPool;
     fn deref(&self) -> &Self::Target {
@@ -416,13 +485,17 @@ impl ErasureStore for MemoryPool {
             "UPDATE ramflux_tombstones SET sealed=1 WHERE account=?1 AND conversation=?2 AND message=?3",
             params![origin.account, origin.conversation, origin.message],
         )?;
-        let rows = {
-            let mut stmt = tx.prepare("SELECT table_name,record_rowid FROM ramflux_erase_index WHERE account=?1 AND conversation=?2 AND message=?3")?;
-            stmt.query_map(params![origin.account, origin.conversation, origin.message], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-        };
+        let IndexRows { rows, skipped } = index_rows(&tx, origin)?;
+        // A row this erase cannot act on is kept and logged without content;
+        // the rest of the origin is erased.
+        for (count, (table, rowid)) in skipped.iter().enumerate() {
+            tracing::warn!(
+                table = %table,
+                rowid = %rowid,
+                skipped = count + 1,
+                "ramflux erase index row names no erasable record; skipped and kept"
+            );
+        }
         // The memories are read while they still exist; their copies in tool
         // results are rewritten after the delete, in this transaction.
         let probes = super::derived_sweep::memory_probes(
@@ -434,7 +507,6 @@ impl ErasureStore for MemoryPool {
         )?;
         let rebuild_fts = rows.iter().any(|(table, _)| table == "memories");
         for (table, rowid) in rows {
-            anyhow::ensure!(TABLES.contains(&table.as_str()), "invalid erase index table");
             if table == "memories" {
                 super::rf_forget::drop_prefix_rows_of(
                     &tx,
@@ -459,10 +531,15 @@ impl ErasureStore for MemoryPool {
             "UPDATE ramflux_tombstones SET sealed=1 WHERE account=?1 AND conversation=?2 AND message=?3",
             params![origin.account, origin.conversation, origin.message],
         )?;
-        tx.execute(
-            "DELETE FROM ramflux_erase_index WHERE account=?1 AND conversation=?2 AND message=?3",
-            params![origin.account, origin.conversation, origin.message],
-        )?;
+        // Only the rows the erase acted on go; a skipped row stays for a
+        // later repair and never blocks this origin's completion.
+        for (table, rowid) in index_rows(&tx, origin)?.rows {
+            tx.execute(
+                "DELETE FROM ramflux_erase_index
+                 WHERE account=?1 AND conversation=?2 AND message=?3 AND table_name=?4 AND record_rowid=?5",
+                params![origin.account, origin.conversation, origin.message, table, rowid],
+            )?;
+        }
         if origin.is_conversation_owner() {
             // A message tombstone fences replayed input forever. The
             // conversation owner only fences writes while its erase runs; a

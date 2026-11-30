@@ -398,8 +398,9 @@ impl RamfluxChannel {
 ///
 /// # Errors
 ///
-/// Returns an error when the erase store is unavailable or an erase step fails;
-/// the purge then fails and can be repeated.
+/// Returns an error when the erase store is unavailable, a side-store step
+/// fails, or at least one origin could not be erased (every other origin is
+/// still erased first); the purge then fails and can be repeated.
 pub async fn erase_account_data(
     config: &Config,
     memory: &Arc<dyn crate::memory::Memory>,
@@ -416,15 +417,32 @@ pub async fn erase_account_data(
     let account_id = account_id.to_owned();
     crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<()> {
         let account = crypto::id_hash(&account_id);
-        for origin in backend.origins(&account, None)? {
-            backend.begin_delete(&origin)?;
-            backend.erase_rows(&origin)?;
-            backend.finish_delete(&origin)?;
+        // One origin that fails does not stop the others; the purge is
+        // pending only while some origin really failed.
+        let origins = backend.origins(&account, None)?;
+        let total = origins.len();
+        let mut failed = 0_usize;
+        for origin in origins {
+            let erased = backend
+                .begin_delete(&origin)
+                .and_then(|()| backend.erase_rows(&origin))
+                .and_then(|()| backend.finish_delete(&origin));
+            if let Err(error) = erased {
+                failed += 1;
+                tracing::warn!(
+                    error_kind = %crate::agent::diagnostics::error_class(&error),
+                    "ramflux account erase of one origin failed; the other origins continue"
+                );
+            }
         }
         let store = storage::ChannelStore::open(&workspace_dir)?;
         store.attach(backend);
         let keys = crypto::AccountCrypto::new(&secrets, store.root(), encrypt);
         super::erase::erase_account(&store, &keys, &account_id)?;
+        anyhow::ensure!(
+            failed == 0,
+            "ramflux account erase left {failed} of {total} origins pending"
+        );
         Ok(())
     })
     .await??;
