@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -25,12 +26,15 @@ RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 DATASETS = Path("/opt/ops/bench/datasets")
 RUNS = Path("/opt/ops/bench/runs")
 HARBOR = "/opt/ops/bench/venv/bin/harbor"
+ORACLE_AGENT = "oracle"
 
 
 def build_parser():
     p = argparse.ArgumentParser(description="Run Terminal-Bench tasks with PRX (parallel, resumable).",
                                 epilog="Run ids name a run directory; rerunning the same id resumes it.")
-    p.add_argument("--profile", required=True, help="profile name under profiles/ or a TOML path")
+    p.add_argument("--profile", help="profile name under profiles/ or a TOML path (not used with --oracle)")
+    p.add_argument("--oracle", action="store_true",
+                   help="run Harbor's oracle agent (reference solutions): no PRX binary, profile or key")
     p.add_argument("--run-id", required=True)
     p.add_argument("--binary", type=Path)
     p.add_argument("--git-sha")
@@ -64,7 +68,9 @@ def check_args(p, a):
         p.error("timeout multiplier must be finite and positive")
     if a.trials < pins.TRIALS_DEFAULT and not a.dry_run and a.subset is None and not a.tasks:
         p.error(f"a submittable run needs at least {pins.TRIALS_DEFAULT} trials")
-    if not (a.dry_run or a.print_digest) and not (a.binary and a.git_sha):
+    if not a.oracle and not a.profile:
+        p.error("--profile is required (or --oracle)")
+    if not (a.dry_run or a.print_digest or a.oracle) and not (a.binary and a.git_sha):
         p.error("--binary and --git-sha are required")
 
 
@@ -129,6 +135,11 @@ def pending(run_dir, plan):
 
 
 def harbor_command(a, task_dir, name, seconds, digest, block_hosts):
+    if getattr(a, "oracle", False):
+        # The agent name is passed through the same command path; confirm it on the host with `harbor run --help`.
+        return [HARBOR, "run", "-p", str(task_dir), "-a", ORACLE_AGENT, "-n", "1",
+                "-o", str(Path(a.runs_dir) / a.run_id / "jobs"), "--job-name", name,
+                "--agent-timeout-multiplier", str(a.agent_timeout_multiplier)]
     command = [HARBOR, "run", "-p", str(task_dir), "-a", "prx_agent:PrxAgent", "-m",
                "{provider}/{model}".format(**load_profile(a.profile)), "-n", "1",
                "-o", str(Path(a.runs_dir) / a.run_id / "jobs"), "--job-name", name,
@@ -143,27 +154,69 @@ def harbor_command(a, task_dir, name, seconds, digest, block_hosts):
     return command
 
 
-def run_unit(a, run_dir, task, n, dataset, digest, block_hosts, launch=subprocess.Popen, finalize=None, scan=None):
+def launch_group(command):
+    """Start Harbor as the leader of its own process group so a deadline can stop the whole tree."""
+    return subprocess.Popen(command, start_new_session=True)
+
+
+def kill_group(proc, sig, killpg=os.killpg):
+    try:
+        killpg(proc.pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def trial_outcome(trial):
+    """(status, reward, error_class) of one Harbor trial directory, from its result.json.
+
+    Field names follow record.py (`verifier_result.rewards.reward`, `exception_info.exception_type`,
+    `agent_execution`); each is read defensively. `done` needs a verifier result and an agent that ran.
+    """
+    try:
+        result = json.loads((Path(trial) / "result.json").read_text())
+    except (OSError, ValueError):
+        return "error", None, "no_result_json"
+    if not isinstance(result, dict):
+        return "error", None, "no_result_json"
+    info = result.get("exception_info")
+    error_class = (info.get("exception_type") if isinstance(info, dict) else None) or ("exception" if info else "")
+    verifier = result.get("verifier_result")
+    rewards = verifier.get("rewards") if isinstance(verifier, dict) else None
+    reward = rewards.get("reward") if isinstance(rewards, dict) else None
+    if isinstance(reward, bool) or not isinstance(reward, (int, float)):
+        reward = None
+    agent_missing = "agent_execution" in result and not result["agent_execution"]
+    if reward is None:
+        return "error", None, error_class or "no_verifier_result"
+    if agent_missing:
+        return "error", reward, error_class or "agent_did_not_run"
+    return "done", reward, error_class
+
+
+def run_unit(a, run_dir, task, n, dataset, digest, block_hosts, launch=launch_group, finalize=None, scan=None,
+             killpg=os.killpg):
     """One trial as its own Harbor job. Never raises: a failure is recorded and the run goes on."""
     task_dir = (Path(dataset) / task).resolve(strict=True)
     config = tomllib.loads(read_bounded(task_dir / "task.toml").decode())
     seconds = float(config["agent"]["timeout_sec"]) * a.agent_timeout_multiplier
     name = job_name(a.run_id, task, n)
     job = Path(run_dir) / "jobs" / name
-    status, detail = "failed", ""
+    status, detail, reward, error_class, timed_out = "failed", "", None, "", False
     try:
         proc = launch(harbor_command(a, task_dir, name, seconds, digest, block_hosts))
         try:
             rc = proc.wait(timeout=seconds + 1800)
         except subprocess.TimeoutExpired:
-            proc.send_signal(signal.SIGINT)
+            timed_out = True
+            kill_group(proc, signal.SIGINT, killpg)
             try:
                 rc = proc.wait(timeout=180)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                kill_group(proc, signal.SIGKILL, killpg)
                 rc = proc.wait(timeout=30)
+            kill_group(proc, signal.SIGKILL, killpg)  # stragglers that outlived the leader
             detail = "harbor deadline"
-        trials = list(job.glob("*/config.json"))
+        trials = sorted(job.glob("*/config.json"))
         for cfg in trials:
             try:
                 if finalize:
@@ -178,11 +231,24 @@ def run_unit(a, run_dir, task, n, dataset, digest, block_hosts, launch=subproces
                     except ValueError:
                         rc = rc or 1
                         detail = "credential found in trial artifacts"
-        status = "done" if rc == 0 and trials and not detail else "failed"
-        detail = detail or ("" if rc == 0 else f"harbor exit {rc}")
+        if trials:
+            outcome, reward, error_class = trial_outcome(trials[0].parent)
+        else:
+            outcome, error_class = "error", "no_trial_dir"
+        if timed_out:
+            status = "timeout"
+        elif detail:
+            status = "failed"
+        elif rc != 0:
+            status, detail = "failed", f"harbor exit {rc}"
+        else:
+            status = outcome
+            detail = error_class if outcome == "error" else ""
     except Exception as error:  # a broken unit must not stop the run
         detail = f"{type(error).__name__}"
     record = {"task": task, "trial": n, "job": name, "status": status, "detail": detail,
+              "error_class": error_class, "reward": reward,
+              "verdict": None if reward is None else ("pass" if reward == 1.0 else "fail"),
               "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     path = marker(run_dir, task, n)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -217,6 +283,13 @@ def cli_run(command):
         return 127, ""
 
 
+def same_id(iid, others):
+    """True when image ID `iid` equals or is a prefix-form of any ID in `others` (podman prints short and full IDs)."""
+    iid = iid.removeprefix("sha256:")
+    return any(o.removeprefix("sha256:").startswith(iid) or iid.startswith(o.removeprefix("sha256:"))
+               for o in others if o)
+
+
 def gib(n):
     return f"{n / 1024 ** 3:.1f}"
 
@@ -224,7 +297,8 @@ def gib(n):
 class DiskGuard:
     """Per-task disk handling: wait for free space before a task, prune its images after its last trial.
 
-    Only the task's own image references (and containers created from them) are ever removed.
+    Only images that appeared while the task ran (by image ID, diffed against a snapshot taken before its
+    first trial) and the task's own containers are ever removed; an image that existed before is never touched.
     """
 
     def __init__(self, dataset, run_dir, todo, store, cli="podman", floor_gib=pins.DISK_FLOOR_GIB,
@@ -265,12 +339,25 @@ class DiskGuard:
             self.sleep(min(self.interval, 5.0))
 
     def image_size(self, ref):
-        """Bytes of a local image, or None when it is not present."""
+        """Bytes of a local image (reference or ID), or None when it is not present."""
         rc, out = self.run([self.cli, "image", "inspect", "--format", "{{.Size}}", ref])
         try:
             return int(out.strip()) if rc == 0 else None
         except ValueError:
             return None
+
+    def image_ids(self):
+        """IDs of every local image (including untagged and intermediate ones), or None when the listing fails."""
+        rc, out = self.run([self.cli, "images", "-a", "--format", "{{.ID}}"])
+        return set(out.split()) if rc == 0 else None
+
+    def containers(self):
+        """[(container id, name, image id)] of every container, or None when the listing fails."""
+        rc, out = self.run([self.cli, "ps", "-a", "--no-trunc", "--format", "{{.ID}} {{.Names}} {{.ImageID}}"])
+        if rc != 0:
+            return None
+        rows = [line.split() for line in out.splitlines()]
+        return [(r[0], r[1], r[2]) for r in rows if len(r) == 3]
 
     def start(self, task):
         """Called before each unit; the first unit of a task waits for space and records the starting state."""
@@ -284,9 +371,8 @@ class DiskGuard:
             return
         try:
             self.wait_for_space()
-            images = task_images(self.dataset / task)
-            entry["images"] = images
-            entry["present_before"] = {ref: self.image_size(ref) for ref in images}
+            entry["images"] = task_images(self.dataset / task)
+            entry["ids_before"] = self.image_ids()
             entry["free_before"] = self.free_now()
             entry["started_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         finally:
@@ -302,26 +388,38 @@ class DiskGuard:
 
     def prune(self, task):
         entry = self.state[task]
-        refs = entry.get("images", [])
         free_after_trials = self.free_now()
-        sizes = {ref: self.image_size(ref) for ref in refs}
-        removed, containers = [], []
-        for ref in refs:
-            rc, out = self.run([self.cli, "ps", "-a", "-q", "--filter", f"ancestor={ref}"])
-            for cid in out.split() if rc == 0 else []:
-                if self.run([self.cli, "rm", "-f", cid])[0] == 0:
-                    containers.append(cid)
-        for ref in refs:
-            if sizes[ref] is not None and self.run([self.cli, "rmi", ref])[0] == 0:
-                removed.append({"ref": ref, "bytes": sizes[ref]})
+        before, after = entry.get("ids_before"), self.image_ids()
+        removed, containers, kept, note = [], [], [], ""
+        if before is None or after is None:
+            new = []
+            note = "image listing unavailable; nothing removed"
+        else:
+            new = sorted(after - before)
+        rows = self.containers() or []
+        prefix = task.lower() + "__"
+        mine = [row for row in rows if row[1].lower().startswith(prefix)]
+        others = {row[2] for row in rows if row not in mine}
+        sizes = {iid: self.image_size(iid) for iid in new}
+        for cid, _, _ in mine:
+            if self.run([self.cli, "rm", "-f", cid])[0] == 0:
+                containers.append(cid)
+        todo = [iid for iid in new if not same_id(iid, others)]
+        kept = [iid for iid in new if iid not in todo]
+        for _ in range(2):  # a second pass frees parents that a child held on the first
+            for iid in list(todo):
+                if self.run([self.cli, "rmi", iid])[0] == 0:
+                    removed.append({"id": iid, "bytes": sizes[iid] or 0})
+                    todo.remove(iid)
         free_after_prune = self.free_now()
         freed = {p: free_after_prune.get(p, 0) - v for p, v in free_after_trials.items()}
-        pulled = sum(s for ref, s in sizes.items() if s is not None and entry["present_before"].get(ref) is None)
-        record = {"task": task, "images": [{"ref": ref, "present_before": entry["present_before"].get(ref) is not None,
-                                             "bytes": sizes[ref]} for ref in refs],
+        pulled = sum(s for s in sizes.values() if s)
+        record = {"task": task, "images_named_by_task": entry.get("images", []),
+                  "images_new": [{"id": iid, "bytes": sizes[iid]} for iid in new],
                   "image_bytes_pulled": pulled, "free_bytes_before": entry["free_before"],
                   "free_bytes_after_trials": free_after_trials, "free_bytes_after_prune": free_after_prune,
                   "removed_images": removed, "removed_containers": containers,
+                  "kept_images_in_use": kept, "not_removed": todo, "note": note,
                   "bytes_freed": sum(r["bytes"] for r in removed), "disk_bytes_freed": freed,
                   "started_at": entry.get("started_at"),
                   "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
@@ -331,8 +429,9 @@ class DiskGuard:
             path.write_text(json.dumps(record, indent=2) + "\n")
         except OSError:
             pass
-        self.log(f"pruned {task}: {len(removed)} image(s), {len(containers)} container(s), "
-                 f"{gib(record['bytes_freed'])} GB of images removed; pulled {gib(pulled)} GB; "
+        self.log(f"pruned {task}: {len(removed)} image(s) {', '.join(r['id'] for r in removed)}, "
+                 f"{len(containers)} container(s), {gib(record['bytes_freed'])} GB of images removed; "
+                 f"pulled {gib(pulled)} GB; {note or 'ok'}; "
                  f"free {', '.join(f'{p} {gib(v)} GB' for p, v in free_after_prune.items())}")
 
     def run_unit(self, a, run_dir, task, n, dataset, digest, block, **kwargs):
@@ -348,7 +447,7 @@ def main(argv=None):
     p = build_parser()
     a = p.parse_args(argv)
     check_args(p, a)
-    profile = load_profile(a.profile)
+    profile = None if a.oracle else load_profile(a.profile)
     names = list_tasks(a.dataset_dir) if Path(a.dataset_dir).is_dir() else []
     if a.print_digest:
         print(dataset_digest(a.dataset_dir))
@@ -365,8 +464,8 @@ def main(argv=None):
     block = list(pins.SITE_HOSTS) + ([] if a.allow_github else list(pins.GITHUB_HOSTS))
     run_dir = Path(a.runs_dir) / a.run_id
     todo = pending(run_dir, plan)
-    print(f"run {a.run_id}: dataset {pins.DATASET_NAME}@{pins.DATASET_VERSION}, profile {profile['name']} "
-          f"({profile['provider']}/{profile['model']}), harbor {pins.HARBOR_VERSION}")
+    who = f"agent {ORACLE_AGENT} (oracle)" if a.oracle else f"profile {profile['name']} ({profile['provider']}/{profile['model']})"
+    print(f"run {a.run_id}: dataset {pins.DATASET_NAME}@{pins.DATASET_VERSION}, {who}, harbor {pins.HARBOR_VERSION}")
     print(f"{len(tasks)} task(s) x {a.trials} trial(s) = {len(plan)} unit(s), {len(plan) - len(todo)} already done, "
           f"concurrency {a.concurrency}; blocked hosts: {', '.join(block)}")
     for task in tasks:
@@ -394,12 +493,12 @@ def dry_run_report(a, tasks, todo):
             refs = task_images(Path(a.dataset_dir) / task)
         except (OSError, ValueError):
             refs = []
-        print(f"  {task}: would remove after its last trial: {', '.join(refs) or 'no images named'}")
+        print(f"  {task}: would remove after its last trial: images that appear while it runs (by ID) and its containers; named: {', '.join(refs) or 'none'}")
 
 
 def execute(a, run_dir, todo, block):
     from record import finalize, scan_secrets
-    from prx_agent import read_key_file
+    from prx_agent import read_key_file  # the PRX adapter imports Harbor, so it is loaded only on the host
     version = subprocess.run([HARBOR, "--version"], capture_output=True, text=True, timeout=30).stdout
     if pins.HARBOR_VERSION not in version:
         raise SystemExit(f"harbor {pins.HARBOR_VERSION} required, found: {version.strip()[:60]!r}")
@@ -409,23 +508,27 @@ def execute(a, run_dir, todo, block):
     print(f"dataset digest {digest_now} matches the pin" if pins.DATASET_DIGEST else f"dataset digest {digest_now} (unpinned)")
     if not pins.DATASET_DIGEST and not a.allow_unpinned:
         raise SystemExit("pins.DATASET_DIGEST is empty: pin it (--print-digest) or pass --allow-unpinned")
-    sha_file = Path(a.binary).with_name(Path(a.binary).name + ".sha256")
-    digest = read_bounded(sha_file).decode().split()[0]
-    secret = read_key_file(a.key_file) if a.key_file else None
+    if a.oracle:
+        digest, secret = "", None
+    else:
+        sha_file = Path(a.binary).with_name(Path(a.binary).name + ".sha256")
+        digest = read_bounded(sha_file).decode().split()[0]
+        secret = read_key_file(a.key_file) if a.key_file else None
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "run.json").write_text(json.dumps({
         "run_id": a.run_id, "dataset": f"{pins.DATASET_NAME}@{pins.DATASET_VERSION}",
         "dataset_digest": digest_now, "digest_pinned": bool(pins.DATASET_DIGEST),
-        "harbor": pins.HARBOR_VERSION, "profile": a.profile, "trials": a.trials,
+        "harbor": pins.HARBOR_VERSION, "profile": a.profile, "oracle": a.oracle, "trials": a.trials,
         "git_sha": a.git_sha, "binary_sha256": digest, "blocked_hosts": block,
         "image_store": str(a.image_store), "disk_floor_gib": pins.DISK_FLOOR_GIB}, indent=2) + "\n")
     scan = (lambda trial: scan_secrets(trial, secret)) if secret else None
+    finalize = None if a.oracle else finalize
     guard = DiskGuard(a.dataset_dir, run_dir, todo, a.image_store, a.container_cli)
     with ThreadPoolExecutor(max_workers=a.concurrency) as pool:
         results = list(pool.map(lambda u: guard.run_unit(a, run_dir, *u, a.dataset_dir, digest, block,
                                                          finalize=finalize, scan=scan), todo))
     failed = [r for r in results if r["status"] != "done"]
-    print(f"{len(results) - len(failed)} unit(s) done, {len(failed)} failed; rerun the same command to retry the failed ones")
+    print(f"{len(results) - len(failed)} unit(s) done, {len(failed)} not done (failed, error or timeout); rerun the same command to retry the failed ones")
     return 1 if failed else 0
 
 
