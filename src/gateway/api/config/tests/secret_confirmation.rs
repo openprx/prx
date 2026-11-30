@@ -741,11 +741,10 @@ async fn at_full_a_repair_of_a_configuration_that_does_not_load_applies_unconfir
         .replacen("require_pairing = true", "require_pairing = false", 1);
     let (status, reply) = put_file(&base, "config.toml?allow_secret_clear=true", &rewritten).await;
     assert_eq!(status, 200, "unexpected response: {reply}");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&reply).unwrap()["risk"],
-        "high",
-        "{reply}"
-    );
+    let risk = serde_json::from_str::<serde_json::Value>(&reply)
+        .ok()
+        .and_then(|body| body.get("risk").cloned());
+    assert_eq!(risk, Some(serde_json::json!("high")), "{reply}");
     assert!(!reply.contains("sentinel-root-key"), "{reply}");
     assert!(
         disk(&state).contains("require_pairing = false"),
