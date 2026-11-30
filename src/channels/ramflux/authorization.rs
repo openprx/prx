@@ -69,6 +69,11 @@ pub struct Authority {
     provider_waiting: std::sync::atomic::AtomicBool,
     /// The latest hello listed `bridge_attachment_refused_v1`.
     attachment_refused: std::sync::atomic::AtomicBool,
+    /// The latest hello of this process listed `bridge_unsolicited_turn_v1`.
+    /// Unlike the other flags it is kept across a disconnect, until the next
+    /// hello replaces it: a turn started while no host is connected is queued
+    /// for replay as any reply is.
+    unsolicited_turn: std::sync::atomic::AtomicBool,
 }
 
 impl Authority {
@@ -82,6 +87,7 @@ impl Authority {
             hello: Mutex::new(None),
             provider_waiting: std::sync::atomic::AtomicBool::new(false),
             attachment_refused: std::sync::atomic::AtomicBool::new(false),
+            unsolicited_turn: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -120,7 +126,22 @@ impl Authority {
         self.attachment_refused.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// Forget the host's authorization and capabilities. Only the configured
+    /// Record whether the hello of this connection listed
+    /// `bridge_unsolicited_turn_v1`.
+    pub fn set_unsolicited_turn(&self, listed: bool) {
+        self.unsolicited_turn
+            .store(listed, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the latest hello of this process takes unsolicited turns. A
+    /// disconnect keeps the answer; the next hello replaces it.
+    #[must_use]
+    pub fn unsolicited_turn(&self) -> bool {
+        self.unsolicited_turn.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Forget the host's authorization and capabilities, except
+    /// `bridge_unsolicited_turn_v1` (see [`Self::unsolicited_turn`]). Only the configured
     /// mode applies until the next hello.
     pub fn clear_hello(&self) {
         *self.hello.lock() = None;

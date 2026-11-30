@@ -278,6 +278,12 @@ fn on_hello(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
             .iter()
             .any(|capability| capability == protocol::CAPABILITY_ATTACHMENT_REFUSED),
     );
+    inner.auth.set_unsolicited_turn(
+        hello
+            .capabilities
+            .iter()
+            .any(|capability| capability == protocol::CAPABILITY_UNSOLICITED_TURN),
+    );
     inner.set_account(&hello.agent_account_id);
     let persona = inner.bound_persona.clone();
     let prompt_bytes = persona.system_prompt.as_ref().map(String::len).unwrap_or(0);

@@ -26,6 +26,7 @@ mod surface_schema;
 mod tool_events;
 pub(crate) mod turn_ids;
 mod turn_queue;
+mod unsolicited;
 mod waiting;
 
 pub(crate) use instances::{BridgeAgentPlan, agent_plan, bound_agent, is_bridge_channel};
@@ -1184,10 +1185,21 @@ impl Channel for RamfluxChannel {
         true
     }
 
+    /// A message of a turn of this conversation that still holds its slot
+    /// is that turn's reply. Any other message (a child's notice after its
+    /// turn ended, a scheduled run's message) starts an unsolicited turn
+    /// when the host takes one, and otherwise goes nothing on the bridge.
     async fn send(&self, message: &SendMessage) -> anyhow::Result<()> {
-        let turn_id = crate::channels::rich_turn::active_turn()
+        let Some(turn_id) = crate::channels::rich_turn::active_turn()
+            .filter(|turn| {
+                turn.conversation_id == message.recipient && self.inner.turn_bound(&turn.conversation_id, &turn.turn_id)
+            })
             .map(|turn| turn.turn_id)
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        else {
+            let outcome = self.start_unsolicited(&message.recipient, &message.content);
+            anyhow::ensure!(outcome.is_started(), "{}", outcome.reason());
+            return Ok(());
+        };
         let reply_target = self.inner.reply_target_for(&message.recipient);
         self.send_rich(&RichReply::Text(TextReply {
             conversation_id: message.recipient.clone(),
