@@ -87,7 +87,7 @@ impl RamfluxChannel {
             // held by them. No task-local is needed on this task: the turn is
             // addressed by its own conversation and turn id.
             tokio::spawn(Box::pin(async move {
-                run_turn(&inner, &conversation_id, &turn_id, &text).await;
+                write_turn(&inner, &conversation_id, &turn_id, &text).await;
             }));
         } else if matches!(outcome, Unsolicited::UnknownConversation) {
             tracing::warn!(
@@ -170,7 +170,7 @@ impl Drop for Bound<'_> {
 /// ends `failed` with `cancelled` and sends no reply. A host error answer to
 /// the reply is logged and not retried; the turn still ends `done`, since a
 /// final reply means the turn is done.
-async fn run_turn(inner: &Inner, conversation_id: &str, turn_id: &str, text: &str) {
+async fn write_turn(inner: &Inner, conversation_id: &str, turn_id: &str, text: &str) {
     let token = CancellationToken::new();
     inner.bind_turn(conversation_id, turn_id, token.clone());
     let _bound = Bound {
