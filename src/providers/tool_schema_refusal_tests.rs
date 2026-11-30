@@ -147,11 +147,10 @@ async fn a_refusal_is_not_retried_against_the_same_provider() {
         .await
         .expect_err("test: the tool cannot be lowered");
     let text = format!("{error:#}");
-    // The bound counts the first attempt plus each failure kind's retry budget
-    // (5337d3942): 10 for `provider_retries = 2` on the last candidate.
-    assert!(text.contains("attempt 1/10"), "{text}");
+    // Each failed attempt is listed as `attempt <n>:` (docs/providers.md).
+    assert!(text.contains("attempt 1:"), "{text}");
     assert!(
-        !text.contains("attempt 2/"),
+        !text.contains("attempt 2:"),
         "the refusal was retried against the same provider: {text}"
     );
     assert!(stub.bodies().is_empty(), "a refused request reached the endpoint");
@@ -183,7 +182,7 @@ async fn the_rotation_keys_of_a_refusing_endpoint_are_not_tried() {
         .expect_err("test: the tool cannot be lowered");
     let text = format!("{error:#}");
     assert_eq!(
-        text.matches("attempt 1/1").count(),
+        text.matches("attempt 1:").count(),
         1,
         "the same refusal was repeated for a rotation key: {text}"
     );
