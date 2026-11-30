@@ -81,8 +81,17 @@ async fn text_reply_and_message_round_trip() {
     let duplicate = tokio::time::timeout(Duration::from_millis(150), rx.recv()).await;
     assert!(duplicate.is_err(), "test: duplicate idempotency key was delivered");
 
+    // A send is a reply only from inside a bound turn of the conversation;
+    // any other send starts an unsolicited turn (bridge.md, "Unsolicited
+    // turns"), which this host did not opt into.
+    host.channel
+        .as_rich()
+        .expect("test: rich")
+        .bind_turn("conv-1", "turn-1", CancellationToken::new());
     let sending = host.channel.clone();
-    let send = tokio::spawn(async move { sending.send(&SendMessage::new("final answer", "conv-1")).await });
+    let send = tokio::spawn(crate::channels::rich_turn::scope("conv-1", "turn-1", async move {
+        sending.send(&SendMessage::new("final answer", "conv-1")).await
+    }));
     let frame = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             let value = host.recv().await;
