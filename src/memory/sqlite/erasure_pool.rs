@@ -271,23 +271,19 @@ pub(super) fn install_table_triggers(conn: &rusqlite::Connection, table: &str) -
 struct IndexRows {
     /// Rows naming an existing indexed table and an integer rowid.
     rows: Vec<(String, i64)>,
-    /// Labels `(table, rowid)` of the other rows, safe to log: a bounded
-    /// table name or value type, never a stored payload.
-    skipped: Vec<(String, String)>,
+    /// The other rows, kept and logged without their values.
+    skipped: Vec<SkippedRow>,
 }
 
-/// Longest table label written to the log.
-const SKIPPED_LABEL_CHARS: usize = 64;
-
-fn value_label(value: &rusqlite::types::Value) -> String {
-    use rusqlite::types::Value;
-    match value {
-        Value::Null => "null".to_owned(),
-        Value::Integer(number) => number.to_string(),
-        Value::Real(_) => "real".to_owned(),
-        Value::Text(text) => text.chars().take(SKIPPED_LABEL_CHARS).collect(),
-        Value::Blob(_) => "blob".to_owned(),
-    }
+/// What the log says of a skipped index row.
+struct SkippedRow {
+    /// The indexed table it names, or `unknown`.
+    table: &'static str,
+    /// The stored table name when it is not an indexed table (logged only
+    /// as a length and digest), else empty.
+    raw_table: String,
+    /// Its rowid when that is an integer.
+    rowid: Option<i64>,
 }
 
 fn index_rows(conn: &rusqlite::Connection, origin: &ErasureOrigin) -> anyhow::Result<IndexRows> {
@@ -330,7 +326,17 @@ fn index_rows(conn: &rusqlite::Connection, origin: &ErasureOrigin) -> anyhow::Re
         };
         match usable {
             Some(row) => rows.push(row),
-            None => skipped.push((value_label(&table), value_label(&rowid))),
+            None => skipped.push(SkippedRow {
+                table: known.unwrap_or("unknown"),
+                raw_table: match (known, table) {
+                    (None, Value::Text(name)) => name,
+                    _ => String::new(),
+                },
+                rowid: match rowid {
+                    Value::Integer(id) => Some(id),
+                    _ => None,
+                },
+            }),
         }
     }
     Ok(IndexRows { rows, skipped })
@@ -488,11 +494,14 @@ impl ErasureStore for MemoryPool {
         let IndexRows { rows, skipped } = index_rows(&tx, origin)?;
         // A row this erase cannot act on is kept and logged without content;
         // the rest of the origin is erased.
-        for (count, (table, rowid)) in skipped.iter().enumerate() {
+        for (index, row) in skipped.iter().enumerate() {
+            let skipped: usize = index + 1;
+            let table: &'static str = row.table;
             tracing::warn!(
-                table = %table,
-                rowid = %rowid,
-                skipped = count + 1,
+                table,
+                table_text = %crate::agent::diagnostics::text_class(&row.raw_table),
+                rowid = ?row.rowid,
+                skipped,
                 "ramflux erase index row names no erasable record; skipped and kept"
             );
         }

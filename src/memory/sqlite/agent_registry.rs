@@ -245,6 +245,17 @@ fn schema_sql() -> String {
             PRIMARY KEY (workspace_id, owner_id, agent_key, incarnation),
             FOREIGN KEY (workspace_id, owner_id, agent_key, incarnation)
                 REFERENCES agent_incarnations (workspace_id, owner_id, agent_key, incarnation)
+        ) STRICT;
+
+        -- Every rf account a named agent has been bound to, kept until its
+        -- purge completes so the purge erases an account the agent no longer
+        -- names. The id is kept as configured: the bridge erase derives its
+        -- file paths and data key from it.
+        CREATE TABLE IF NOT EXISTS agent_rf_accounts (
+            workspace_id TEXT NOT NULL CHECK({w_ws}),
+            agent_key TEXT NOT NULL CHECK({k_key} AND agent_key GLOB 'n:*'),
+            account_id TEXT NOT NULL CHECK({b_account} BETWEEN 1 AND 1024 AND {n_account}),
+            PRIMARY KEY (workspace_id, agent_key, account_id)
         ) STRICT;",
         manifest = manifest_schema_sql("agent_erase_manifest"),
         w_ws = w("workspace_id"),
@@ -263,6 +274,8 @@ fn schema_sql() -> String {
         n_idem = no_nul("idempotency_key"),
         n_method = no_nul("request_method"),
         n_path = no_nul("canonical_path"),
+        b_account = bytes("account_id"),
+        n_account = no_nul("account_id"),
     )
 }
 
@@ -453,15 +466,38 @@ impl AgentRegistry for SqliteMemory {
     }
 
     fn record_rf_account(&self, workspace_id: &str, agent_key: &str, account_id: &str) -> anyhow::Result<()> {
-        super::rf_account_history::record(self, workspace_id, agent_key, account_id)
+        let writer = self.pool.write();
+        let tx = Transaction::new_unchecked(&writer, TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO agent_rf_accounts (workspace_id, agent_key, account_id) VALUES (?1, ?2, ?3)
+             ON CONFLICT (workspace_id, agent_key, account_id) DO NOTHING",
+            params![workspace_id, agent_key, account_id],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn rf_accounts(&self, workspace_id: &str, agent_key: &str) -> anyhow::Result<Vec<String>> {
-        super::rf_account_history::accounts(self, workspace_id, agent_key)
+        let reader = self.pool.read()?;
+        let conn = reader.connection()?;
+        let mut stmt = conn.prepare(
+            "SELECT account_id FROM agent_rf_accounts WHERE workspace_id = ?1 AND agent_key = ?2
+             ORDER BY account_id",
+        )?;
+        Ok(stmt
+            .query_map(params![workspace_id, agent_key], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     fn forget_rf_accounts(&self, workspace_id: &str, agent_key: &str) -> anyhow::Result<()> {
-        super::rf_account_history::forget(self, workspace_id, agent_key)
+        let writer = self.pool.write();
+        let tx = Transaction::new_unchecked(&writer, TransactionBehavior::Immediate)?;
+        tx.execute(
+            "DELETE FROM agent_rf_accounts WHERE workspace_id = ?1 AND agent_key = ?2",
+            params![workspace_id, agent_key],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     fn reconcile(&self, workspace_id: &str, revisions: &BTreeMap<String, String>) -> anyhow::Result<()> {

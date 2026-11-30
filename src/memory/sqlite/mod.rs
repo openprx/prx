@@ -31,7 +31,6 @@ mod recovery_keys;
 mod recovery_outbox;
 mod recovery_terminal;
 pub(crate) mod remote_tree;
-mod rf_account_history;
 mod rf_attachments;
 mod rf_delete;
 mod rf_forget;
