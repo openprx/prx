@@ -655,8 +655,8 @@ impl CronTool {
                                         "description": "Agent-job result delivery: {mode:'announce',channel,to} or {mode:'none'}.",
                                         "properties": {
                                             "mode": { "type": "string", "enum": ["none", "announce"] },
-                                            "channel": { "type": "string", "enum": ["signal", "telegram", "discord", "slack", "mattermost"] },
-                                            "to": { "type": "string", "description": "E.164 phone, UUID, or group:<groupId>" },
+                                            "channel": { "type": "string", "description": "signal, telegram, discord, slack, mattermost, or a Ramflux bridge instance ramflux:<id_hash(account)>" },
+                                            "to": { "type": "string", "description": "E.164 phone, UUID, or group:<groupId>; for a Ramflux bridge instance, the conversation id" },
                                             "best_effort": { "type": "boolean", "default": true }
                                         }
                                     },
