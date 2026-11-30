@@ -1489,29 +1489,38 @@ fn late_seq_after_stream_retirement_is_seq_stream_retired() {
     );
 }
 
+/// Retention never retires a stream (23ad20d11): after a GC pass and a new
+/// stream from the same sender, the idle old stream keeps its consume cursor,
+/// so its next seq continues it and a seq at or below the cursor is refused.
 #[test]
-fn delayed_old_epoch_message_is_rejected_after_stream_reopen() {
+fn idle_old_stream_continues_after_gc_and_stream_reopen() {
     let f = Fixture::new();
     f.receive(1, 1);
     let first = f.deliver();
     f.store
         .adopt(&first)
-        .expect("test: delayed_old_epoch_message_is_rejected_after_stream_reopen: adopt succeeds");
+        .expect("test: idle_old_stream_continues_after_gc_and_stream_reopen: adopt succeeds");
     drop(first);
     f.clock.advance(604801);
     f.store
         .gc_scope(&f.recipient)
-        .expect("test: delayed_old_epoch_message_is_rejected_after_stream_reopen: gc_scope succeeds");
+        .expect("test: idle_old_stream_continues_after_gc_and_stream_reopen: gc_scope succeeds");
     let mut reopened = f.message(3, 1);
     reopened.stream_id = Some(Uuid::from_u128(501));
     f.store
         .accept(&f.authority, reopened)
-        .expect("test: delayed_old_epoch_message_is_rejected_after_stream_reopen: accept succeeds");
+        .expect("test: idle_old_stream_continues_after_gc_and_stream_reopen: accept succeeds");
     assert_eq!(
-        f.store.accept(&f.authority, f.message(2, 2)).unwrap_err(),
-        MailboxError::SeqStreamRetired,
-        "delayed old epoch message is rejected after stream reopen: expected messaging contract changed"
+        f.store.accept(&f.authority, f.message(4, 1)).unwrap_err(),
+        MailboxError::SeqAlreadyConsumed,
+        "a seq at or below the idle stream's cursor must still be refused"
     );
+    let continued = f
+        .store
+        .accept(&f.authority, f.message(2, 2))
+        .expect("test: idle_old_stream_continues_after_gc_and_stream_reopen: the idle stream continues");
+    assert_eq!(continued.seq, 2);
+    assert_eq!(continued.stream_id, Uuid::from_u128(STREAM));
 }
 
 #[test]
