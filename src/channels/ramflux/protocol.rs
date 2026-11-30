@@ -25,6 +25,16 @@ pub const BRIDGE_CAPABILITIES: &[&str] = &[
     "bridge_approval_outcome_v1",
     "bridge_agent_runtime_v1",
     CAPABILITY_PROVIDER_WAITING,
+    // A turn that handed over its final reply reports `done`, also by replay.
+    "bridge_terminal_replay_v1",
+    // A resent message is recognised at admission and starts no turn.
+    "bridge_admission_dedupe_v1",
+    // The channel sends no AI interaction notice; the client marks the agent.
+    "bridge_client_ai_marker_v1",
+    // Every approval_id is closed by one frame; pending asks end with the turn.
+    "bridge_durable_approvals_v1",
+    // Unacknowledged replayable frames are stored and survive a restart.
+    "bridge_reply_replay_durable_v1",
 ];
 
 /// A host that lists this in `bridge.hello` capabilities gets `turn.status`

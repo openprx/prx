@@ -166,7 +166,10 @@ prx replies `{ok, prx_version, effective_autonomy, capabilities}`.
 `["bridge_v1", "bridge_multi_account_v1", "bridge_reply_attachment_v1",
 "bridge_attachment_verify_v1", "bridge_named_agent_v1",
 "bridge_object_ref_v1", "bridge_approval_outcome_v1",
-"bridge_agent_runtime_v1", "turn_status_provider_waiting_v1"]`. Every token is explained in
+"bridge_agent_runtime_v1", "turn_status_provider_waiting_v1",
+"bridge_terminal_replay_v1", "bridge_admission_dedupe_v1",
+"bridge_client_ai_marker_v1", "bridge_durable_approvals_v1",
+"bridge_reply_replay_durable_v1"]`. Every token is explained in
 [capability-tokens.md](capability-tokens.md#bridge-hello-capabilities);
 prx sends all of them on every connection, with no negotiation.
 `bridge_named_agent_v1` means every socket belongs to a named agent whose
