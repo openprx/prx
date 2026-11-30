@@ -28,6 +28,14 @@ use std::sync::{Arc, Weak};
 /// Returns an error when the bridge write fails or the reply kind is not
 /// available yet. A rejected kind also emits `turn.status`.
 pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> {
+    let (conversation_id, turn_id) = reply_turn(reply);
+    let terminal_status =
+        matches!(reply, RichReply::Status(status) if matches!(status.state, TurnState::Done | TurnState::Failed));
+    if !terminal_status && inner.turn_closed(conversation_id, turn_id) {
+        // Nothing of a turn follows its terminal status.
+        tracing::debug!("ramflux frame dropped: its turn already reported its terminal status");
+        return Ok(());
+    }
     match reply {
         RichReply::Text(text) => {
             if text.is_final {
@@ -45,12 +53,17 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
                 inner.note_turn_started(&status.conversation_id, &status.turn_id);
                 open_outputs(inner, &status.conversation_id, &status.turn_id);
             }
-            let terminal = matches!(status.state, TurnState::Done | TurnState::Failed);
+            let terminal = terminal_status;
             if terminal && !inner.note_final_output(&status.conversation_id, &status.turn_id, true) {
                 // The turn was reported `bridge_lost`; that is its terminal status.
+                super::tool_events::forget_open(inner, &status.turn_id);
                 settle_outputs(inner, &status.turn_id, false).await;
                 inner.terminal_left(&status.conversation_id, &status.turn_id);
                 return Ok(());
+            }
+            if terminal {
+                // Every started tool call gets its final event first.
+                super::tool_events::close_open(inner, status).await;
             }
             if terminal && inner.is_stopped_turn(&status.turn_id) {
                 return send_stopped_terminal(inner, status).await;
@@ -78,6 +91,19 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
         RichReply::TaskUpdate(update) => send_task_update(&inner.rpc, update).await,
         RichReply::TaskPropose(propose) => send_task_propose(&inner.rpc, propose).await,
         RichReply::Attachment(attachment) => send_attachment(&inner.rpc, attachment).await,
+    }
+}
+
+/// The conversation and turn a reply belongs to.
+fn reply_turn(reply: &RichReply) -> (&str, &str) {
+    match reply {
+        RichReply::Text(text) => (&text.conversation_id, &text.turn_id),
+        RichReply::Typing(typing) => (&typing.conversation_id, &typing.turn_id),
+        RichReply::Status(status) => (&status.conversation_id, &status.turn_id),
+        RichReply::Surface(surface) => (&surface.conversation_id, &surface.turn_id),
+        RichReply::TaskUpdate(update) => (&update.conversation_id, &update.turn_id),
+        RichReply::TaskPropose(propose) => (&propose.conversation_id, &propose.turn_id),
+        RichReply::Attachment(attachment) => (&attachment.conversation_id, &attachment.turn_id),
     }
 }
 

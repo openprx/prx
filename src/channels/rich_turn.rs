@@ -140,6 +140,21 @@ pub async fn finish_stream(channel: &dyn Channel, conversation_id: &str, turn_id
     let Some(rich) = channel.as_rich() else {
         return;
     };
+    close_stream(rich, conversation_id, turn_id, version, text).await;
+    let final_text = super::rich::RichReply::Text(super::rich::TextReply {
+        conversation_id: conversation_id.to_string(),
+        turn_id: turn_id.to_string(),
+        text: text.to_string(),
+        is_final: true,
+        reply_target: None,
+    });
+    if let Err(error) = rich.send_rich(&final_text).await {
+        tracing::debug!(error = %error, "ramflux final text was not sent");
+    }
+}
+
+/// Close the streamed surface at `version`, with `text` as its fallback.
+async fn close_stream(rich: &dyn RichChannel, conversation_id: &str, turn_id: &str, version: u64, text: &str) {
     let close = super::rich::RichReply::Surface(super::rich::SurfaceReply {
         conversation_id: conversation_id.to_string(),
         turn_id: turn_id.to_string(),
@@ -157,16 +172,6 @@ pub async fn finish_stream(channel: &dyn Channel, conversation_id: &str, turn_id
     });
     if let Err(error) = rich.send_rich(&close).await {
         tracing::debug!(error = %error, "ramflux stream close was not sent");
-    }
-    let final_text = super::rich::RichReply::Text(super::rich::TextReply {
-        conversation_id: conversation_id.to_string(),
-        turn_id: turn_id.to_string(),
-        text: text.to_string(),
-        is_final: true,
-        reply_target: None,
-    });
-    if let Err(error) = rich.send_rich(&final_text).await {
-        tracing::debug!(error = %error, "ramflux final text was not sent");
     }
 }
 
@@ -287,6 +292,12 @@ fn abort_budget_task(turn_id: &str) {
 }
 
 /// Close a streamed surface at `last_version + 1` and emit terminal status.
+///
+/// A failed turn sends no final `reply.text`: a final reply means the turn
+/// is done (a replay reports a turn whose final reply was stored `done`).
+/// Its stream is closed with `text` as the fallback, and a non-empty `text`
+/// (the user notice) is the terminal status' `error.message`. Nothing of the
+/// turn follows its terminal status.
 pub async fn complete_turn(
     channel: &dyn Channel,
     conversation_id: &str,
@@ -299,8 +310,14 @@ pub async fn complete_turn(
     let Some(rich) = channel.as_rich() else {
         return;
     };
+    let failed = matches!(state, super::rich::TurnState::Failed);
     if last_version > 0 {
-        finish_stream(channel, conversation_id, turn_id, last_version.saturating_add(1), text).await;
+        let version = last_version.saturating_add(1);
+        if failed {
+            close_stream(rich, conversation_id, turn_id, version, text).await;
+        } else {
+            finish_stream(channel, conversation_id, turn_id, version, text).await;
+        }
     }
     let _ = rich
         .send_rich(&super::rich::RichReply::Typing(super::rich::TypingReply {
@@ -319,10 +336,10 @@ pub async fn complete_turn(
         conversation_id: conversation_id.to_string(),
         turn_id: turn_id.to_string(),
         state,
-        error: if matches!(state, super::rich::TurnState::Failed) {
+        error: if failed {
             Some(super::rich::TurnError {
                 code: code.to_string(),
-                message: code.to_string(),
+                message: if text.is_empty() { code } else { text }.to_string(),
             })
         } else {
             None

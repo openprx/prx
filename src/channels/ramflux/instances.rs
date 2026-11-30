@@ -312,6 +312,7 @@ pub(super) fn build(
         history_sessions: Mutex::new(HashMap::new()),
         attachments: Mutex::new(HashMap::new()),
         task_versions: Mutex::new(HashMap::new()),
+        open_tools: Mutex::new(HashMap::new()),
         slot_messages: Mutex::new(std::collections::HashSet::new()),
         slot_turns: Mutex::new(HashMap::new()),
         expected_peer: Mutex::new(None),

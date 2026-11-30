@@ -23,6 +23,7 @@ mod rpc;
 mod socket;
 mod storage;
 mod surface_schema;
+mod tool_events;
 pub(crate) mod turn_ids;
 mod turn_queue;
 mod waiting;
@@ -176,6 +177,9 @@ pub(crate) struct Inner {
     history_sessions: Mutex<HashMap<String, std::collections::HashSet<String>>>,
     attachments: Mutex<HashMap<MessageKey, Vec<super::rich::AttachmentRef>>>,
     task_versions: Mutex<HashMap<String, u64>>,
+    /// Tool calls of each live turn that reported `started` and no final
+    /// event, by internal turn id (see [`tool_events`]).
+    open_tools: Mutex<HashMap<String, tool_events::OpenTools>>,
     slot_messages: Mutex<std::collections::HashSet<MessageKey>>,
     slot_turns: Mutex<HashMap<String, TurnMessage>>,
     expected_peer: Mutex<Option<u32>>,
@@ -834,6 +838,25 @@ impl Inner {
         }
     }
 
+    /// Whether `turn_id` is bound and its terminal status has not left.
+    fn turn_running(&self, conversation_id: &str, turn_id: &str) -> bool {
+        self.turns
+            .lock()
+            .get(conversation_id)
+            .and_then(|slots| slots.iter().find(|slot| slot.turn_id == turn_id))
+            .is_some_and(|slot| !slot.terminal)
+    }
+
+    /// Whether `turn_id` is bound and its terminal status has left: no frame
+    /// of it is sent any more.
+    fn turn_closed(&self, conversation_id: &str, turn_id: &str) -> bool {
+        self.turns
+            .lock()
+            .get(conversation_id)
+            .and_then(|slots| slots.iter().find(|slot| slot.turn_id == turn_id))
+            .is_some_and(|slot| slot.terminal)
+    }
+
     /// A stopped turn that unbinds without having reported `started` never
     /// sends a terminal status: the stop does not wait for one.
     fn note_stopped_unbound(&self, turn_id: &str) {
@@ -1357,52 +1380,7 @@ impl RichChannel for RamfluxChannel {
     }
 
     async fn on_tool_event(&self, event: &super::rich::ToolEvent) {
-        let Some(active) = crate::channels::rich_turn::active_turn() else {
-            tracing::warn!("ramflux tool event dropped because no turn is active");
-            return;
-        };
-        let turn = (active.conversation_id, active.turn_id);
-        let state = match event.kind {
-            super::rich::ToolEventKind::Started | super::rich::ToolEventKind::Progress => TurnState::ToolRunning,
-            super::rich::ToolEventKind::Finished | super::rich::ToolEventKind::Failed => TurnState::Thinking,
-        };
-        let status = TurnStatus {
-            conversation_id: turn.0.clone(),
-            turn_id: turn.1.clone(),
-            state,
-            error: None,
-            approval_id: None,
-        };
-        if let Err(error) = outbound::send_status(&self.inner.rpc, &status).await {
-            tracing::warn!(%error, "ramflux tool lifecycle status was not sent");
-        }
-        self.inner.store_tool_event(&turn.0, event);
-        if let Err(error) = outbound::send_tool_event(&self.inner.rpc, &turn.0, &turn.1, event).await {
-            tracing::warn!(error = %error, tool = %event.tool_name, "ramflux tool event was not sent");
-        }
-        let state = match event.kind {
-            super::rich::ToolEventKind::Started | super::rich::ToolEventKind::Progress => "running",
-            super::rich::ToolEventKind::Finished => "done",
-            super::rich::ToolEventKind::Failed => "failed",
-        };
-        let update = super::rich::TaskUpdateReply {
-            conversation_id: turn.0.clone(),
-            turn_id: turn.1.clone(),
-            task_id: event.tool_call_id.clone(),
-            version: {
-                let mut versions = self.inner.task_versions.lock();
-                let next = versions.entry(event.tool_call_id.clone()).or_insert(0);
-                *next = next.saturating_add(1);
-                *next
-            },
-            state: state.to_string(),
-            steps: Vec::new(),
-            result_ref: None,
-            result_summary: None,
-        };
-        if let Err(error) = outbound::send_task_update(&self.inner.rpc, &update).await {
-            tracing::debug!(error = %error, "ramflux task update was not sent");
-        }
+        tool_events::on_tool_event(&self.inner, event).await;
     }
 
     fn forces_tool_approval(&self) -> bool {

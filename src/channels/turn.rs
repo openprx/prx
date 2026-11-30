@@ -1757,6 +1757,8 @@ pub(super) async fn run_channel_turn(
                     if let Some(status) = rich_status.as_mut() {
                         status.defuse();
                     }
+                    // The notice travels in the terminal status; nothing of
+                    // the turn may follow it on a rich channel.
                     crate::channels::rich_turn::complete_turn(
                         channel.as_ref(),
                         &msg.reply_target,
@@ -1767,8 +1769,7 @@ pub(super) async fn run_channel_turn(
                         code,
                     )
                     .await;
-                }
-                if let Some(ref draft_id) = draft_message_id {
+                } else if let Some(ref draft_id) = draft_message_id {
                     let _ =
                         finalize_draft_recording_activity(channel.as_ref(), &msg.reply_target, draft_id, &error_text)
                             .await;

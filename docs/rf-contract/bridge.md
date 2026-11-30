@@ -356,7 +356,7 @@ turn in the conversation, as before.
 | `reply.task_propose` | Deferred runtime producer; see FOLLOWUPS. |
 | `reply.attachment` | One file the agent attached with `reply_attach`: `{conversation_id, turn_id, attachment_id, name, mime, size, sha256, idempotency_key}` plus either `object_name` (the connection has an `object_dir`) or `bytes_b64` (inline). `size` and `sha256` (lowercase hex) describe the plain bytes. `stream_id` is reserved and never sent. See [Sending files](#sending-files). |
 | `reply.typing` | Typing indicator. |
-| `tool.event` | `started`, `progress`, `finished`, or `failed`. |
+| `tool.event` | `started`, `progress`, `finished`, or `failed`. Every `started` is closed by exactly one final event of the same `tool_call_id`: `finished` or `failed` when the call returns (a denied call is `failed`), or, when the turn ends while the call is open (a cancel, also one while its approval is pending), `failed` with `summary` `cancelled` (its `reply.task_update` is `cancelled`), written before the terminal `turn.status`. |
 | `approval.request` | Redacted arguments plus `args_hash` (SHA-256 of canonical JSON of the full arguments), `risk`, and `expires_at_ms` (`null` unless `approval_wait_secs` is set). |
 | `approval.resolved` | The end of one ask while its turn goes on: `outcome` `approved`, `denied`, `expired` or `cancelled`, and `reason` `host_decision`, `deadline` or `request_refused`. Not awaited, not replayed. |
 | `attachment.fetch` | Host returns `{bytes_b64, mime}` or, on a connection with an `object_dir`, `{object_name, mime}` (see [Attachments as files](#attachments-as-files)) for one object referenced by the current turn. `max_bytes` is the attachment's declared `size`, unless the operator set `attachment_fetch.max_bytes`. Every attachment of a message is fetched, one at a time, in list order. prx waits for the answer without a deadline; the wait ends on the answer, on disconnect, when the message is deleted, or when the turn is cancelled (`turn.cancel` or its budget), and a fetch that did not finish yields `[attachment <id> was not fetched]`. The bytes must have the declared `size` and, when the message declares a non-empty `sha256`, that digest; otherwise they are neither cached nor used and the model sees `[attachment <name> was not used: attachment_size_mismatch]` or `…: attachment_digest_mismatch]`. |
@@ -833,6 +833,12 @@ remaining persisted message identities, without positional matching.
 prx emits `started` on turn entry, `thinking` before model work,
 `tool_running` while tools run, `awaiting_approval` at a real approval wait,
 and `done` after the final surface. Terminal errors emit `failed`.
+
+No frame of a turn follows its terminal `turn.status`: no `reply.*`, no
+`tool.event`, no other state. A failed turn sends no final `reply.text` (a
+final reply means the turn is done); a streamed surface is closed before the
+terminal status, and the user notice of a failure (a fixed sentence and an
+error id) is the terminal status' `error.message`.
 
 ### Provider waits
 
