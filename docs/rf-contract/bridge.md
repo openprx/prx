@@ -239,8 +239,9 @@ happened: `denied` "the user declined this call when asked to approve it",
 user was not asked", each as `Denied: <text>. The <tool> call did not run and
 produced no output.`
 The frame is written in order after `approval.request` and before the tool
-runs or is refused, so it precedes that call's `tool.event` and the turn's
-terminal `turn.status`. prx does not wait for its answer (an error answer is
+runs or is refused, so it precedes that call's final `tool.event` (`finished`
+or `failed`; the `started` event can come earlier) and the turn's terminal
+`turn.status`. prx does not wait for its answer (an error answer is
 logged at debug level and ignored), and it is not stored or replayed. A host
 `expired` decision is reported as `expired`, not `cancelled`.
 

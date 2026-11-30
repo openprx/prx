@@ -39,7 +39,8 @@ The gateway API (`/api`) keeps everything that is not a conversation turn:
   (`GET /api/capabilities`).
 - Catalog: models, providers and their declared capabilities.
 - Erase: history erase and the agent memory purge. The purge also erases the
-  bridge data of the agent's account.
+  bridge data of the agent's current account and of every account it named
+  before.
 - The sync stream: `GET /api/sync/snapshot` and the durable
   `GET /api/sync/ws` for conversations that run through the gateway.
 

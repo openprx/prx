@@ -219,7 +219,11 @@ and `PUT /api/agents/main` stays refused.
   `field_invalid`. An enabled agent with one gets its bridge socket
   `<workspace>/ramflux/run/<first 16 hex of sha256(id)>.sock` as soon as the write is
   applied; every agent write briefly restarts every bridge socket. The purge
-  (`agent_memory_purge_v1`) also erases that account's bridge data.
+  (`agent_memory_purge_v1`) also erases that account's bridge data, and the
+  bridge data of every account the agent named before (see the purge below).
+  A write records the account the agent names before and after it; an
+  account set by hand-editing the configuration file is recorded only at the
+  next `PUT` through this API.
 - `parent`: optional string or `null`: `"main"` or the name of a configured
   top-level agent (one without `parent`), not the agent itself; an agent that
   other agents name as their parent takes none; a retired parent is accepted
@@ -879,6 +883,20 @@ transaction. It preserves shared provider state. The receipt is
 values are rows removed. `completed_at` is RFC 3339 UTC at second precision
 with a `Z` suffix. `503 purge_pending` means incomplete work: retry the same
 key. Progress survives a restart.
+
+The purge also erases the bridge data (rows, outbox, waiting input, files and
+data key) of the agent's current `rf_account_id` and of every account the
+agent named before, which the agent registry recorded at each `PUT`; the
+records are removed once the purge completes. An account that another
+configured agent names now is not erased. The purge continues past an account
+that fails and answers `503 purge_pending` after the others are erased. Within
+one account the erase continues past an origin (a message or conversation) that
+fails, and the account is pending only while some origin really failed. An
+erase-index row that names an unknown or missing table or carries an
+unparseable value is skipped, logged at `WARN` with its table label and row id
+only, and kept; it does not block its origin. An account set by hand-editing
+the configuration file is recorded only at the next `PUT`; until then only the
+purge of the agent that names it now erases it.
 
 Purge is never implicit in agent DELETE. The receipt is permanent and an
 already purged agent returns it under any later key without doing work.
