@@ -20,6 +20,9 @@ const MAX_OUTPUT: u64 = 1024 * 1024;
 const MAX_CONNECTIONS: usize = 16;
 const CHILD_DEADLINE: Duration = Duration::from_secs(90);
 const SOCKET_DEADLINE: Duration = Duration::from_secs(3);
+/// `reliability.provider_wait_max_secs` for the 503 run: room for the 2 s and
+/// 6 s overload waits with their spread (at most 10 s), not for the 15 s one.
+const OVERLOAD_WAIT_LIMIT_SECS: u64 = 12;
 
 type Request = (String, Value);
 
@@ -267,6 +270,21 @@ fn exercise(status: u16) {
         )
         .expect("test: append eligible fallback fixture");
     }
+    if status == 503 {
+        // A 503 is an overload, which PRX waits out without a limit by
+        // default (docs/providers.md). The operator limit bounds this run:
+        // the 2 s and 6 s waits (each with at most a quarter of spread) fit,
+        // the 15 s one does not, so the request fails after two retries.
+        assert!(
+            config.contains("[reliability]\n"),
+            "test: the rendered profile has a reliability table"
+        );
+        config = config.replacen(
+            "[reliability]\n",
+            &format!("[reliability]\nprovider_wait_max_secs = {OVERLOAD_WAIT_LIMIT_SECS}\n"),
+            1,
+        );
+    }
     std::fs::write(&config_path, config).expect("test: write fixture mutation");
     if status == 503 && std::env::var_os("PRX_BENCH_BREAK_FALLBACK").is_some() {
         let mut checker = Command::new("python3");
@@ -329,7 +347,8 @@ fn exercise(status: u16) {
         "stdout={stdout}\nstderr={stderr}\nrequests={requests:?}"
     );
     assert_eq!(
-        // A 503 is an overload: one attempt plus its two overload retries.
+        // A 503 is an overload: one attempt plus the two retries whose waits
+        // fit the operator wait limit.
         requests.len(),
         if status == 503 { 3 } else { 1 },
         "unexpected request count: {requests:?}; stdout={stdout}; stderr={stderr}"
