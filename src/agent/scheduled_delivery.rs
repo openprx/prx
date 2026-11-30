@@ -8,7 +8,7 @@
 use crate::agent::diagnostics::error_class;
 use crate::agent::scheduled_source::ScheduledResultMeta;
 use crate::config::Config;
-use crate::memory::{Memory, MessageEventSource};
+use crate::memory::{Memory, MessageEventScope, MessageEventSource};
 use crate::messaging::runtime::MessagingRuntime;
 use crate::runtime::envelope::RuntimeEnvelope;
 use sha2::{Digest as _, Sha256};
@@ -95,6 +95,7 @@ pub(crate) async fn deliver_text(
                         &bridge.channel,
                         &bridge.conversation_id,
                         &text,
+                        Some(bridge.reply_scope.clone()),
                     )
                     .is_started()
                 {
@@ -169,6 +170,9 @@ struct CreatingSession {
 struct BridgeConversation {
     channel: String,
     conversation_id: String,
+    /// The creating message's session, owner and agent: the unsolicited
+    /// reply is recorded there as that session's assistant message.
+    reply_scope: MessageEventScope,
 }
 
 /// The owner, session and agent of the message event that created owned
@@ -206,9 +210,23 @@ async fn creating_session(
         .as_deref()
         .filter(|channel| crate::channels::ramflux::is_bridge_channel(channel))
         .zip(event.recipient.as_deref().filter(|recipient| !recipient.is_empty()))
-        .map(|(channel, conversation_id)| BridgeConversation {
-            channel: channel.to_owned(),
-            conversation_id: conversation_id.to_owned(),
+        .map(|(channel, conversation_id)| {
+            let mut reply_scope = MessageEventScope::new(event.source.clone(), event.visibility.clone())
+                .with_owner_id(owner.clone())
+                .with_session_key(session)
+                .with_channel(channel)
+                .with_recipient(conversation_id);
+            if let Some(agent_id) = event.agent_id.as_deref() {
+                reply_scope = reply_scope.with_agent_id(agent_id);
+            }
+            if let Some(persona_id) = event.persona_id.as_deref() {
+                reply_scope = reply_scope.with_persona_id(persona_id);
+            }
+            BridgeConversation {
+                channel: channel.to_owned(),
+                conversation_id: conversation_id.to_owned(),
+                reply_scope,
+            }
         });
     Some(CreatingSession {
         owner,

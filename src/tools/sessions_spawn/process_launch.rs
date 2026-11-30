@@ -230,6 +230,8 @@ impl SessionsSpawnTool {
         let process_announce_security = policy_at_level(launch_security, child_level);
         let process_announce_origin = AnnounceOrigin::from_scope(spawn_scope.as_ref());
         let process_announce_history = history_arc.clone();
+        // The spawning turn's session, where a bridge notice is recorded.
+        let process_announce_session = super::announce::bridge_session_scope(caller);
         // The worker's parent is the run its bound input names: the
         // publication's spawn run, or the operator source run. A gateway
         // Console turn seeds no spawn context, so `parent_run_id` alone is
@@ -750,6 +752,7 @@ impl SessionsSpawnTool {
                                 &target,
                                 &announce,
                                 OutboundNotice::ProcessRunResult,
+                                process_announce_session.as_ref(),
                             )
                             .await;
                         }

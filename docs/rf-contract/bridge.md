@@ -686,8 +686,18 @@ line. Before this token a child's notice after its turn ended was written as
 a bare `reply.text` with a stray or fresh turn id; that frame is no longer
 sent.
 
-The unsolicited message is not written into the conversation's session
-history: the agent's next turn in that conversation does not see it.
+Once its `reply.text` is handed to the bridge (written, queued for replay,
+or answered with an error), the reply is appended to the session of the turn
+that triggered it as that session's assistant message, the same log row a
+bridge reply writes (`turn:<turn id>:assistant`), so the agent's next turn in
+that session sees it. That session is the creating message's session for a
+scheduled run or Xin goal, and the spawning turn's session for a child's
+completion notice. A cron `announce`, a kill notice and any other send with no
+known session put the turn on the bridge and record nothing. The row is
+written through the conversation's sealed scope and owned by the
+conversation: `agent_revoked`, `agent_removed` and the agent purge remove it;
+`inbound.message_deleted` does not, as the turn has no source message. A turn
+that was not started records nothing new.
 
 ## History
 

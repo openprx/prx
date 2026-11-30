@@ -151,6 +151,8 @@ impl SessionsSpawnTool {
         // Same handle the run writes its transcript through, so a refused
         // announcement is visible on the run itself and not only in the log.
         let announce_history = history_arc.clone();
+        // The spawning turn's session, where a bridge notice is recorded.
+        let announce_session = super::announce::bridge_session_scope(caller);
         let mut terminal_usage = None;
         let mut task_execution_ctx = SpawnExecutionContext {
             task_input: parent_exec_ctx
@@ -559,6 +561,7 @@ impl SessionsSpawnTool {
                         &target,
                         &announce,
                         OutboundNotice::RunResult,
+                        announce_session.as_ref(),
                     )
                     .await;
                 } else {

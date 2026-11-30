@@ -12,10 +12,19 @@
 //! for (it has seen inbound traffic there), and never while that
 //! conversation or the account is being erased. Every other case sends
 //! nothing and reports why, so the caller keeps its own local record.
+//!
+//! A started turn whose reply was handed to the bridge is also recorded in
+//! the session of the turn that triggered it (the job's creating message,
+//! the spawning turn), as that session's assistant message: the same log row
+//! a bridge reply writes (`turn:<turn id>:assistant`), through the
+//! conversation's sealed scope, owned for erase by the conversation. A turn
+//! without a known session records nothing.
 
 use super::crypto::id_hash;
 use super::{Inner, RamfluxChannel};
 use crate::channels::rich::{RichReply, TextReply, TurnError, TurnState, TurnStatus};
+use crate::channels::traits::{Channel, SendMessage};
+use crate::memory::MessageEventScope;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -60,9 +69,17 @@ impl Unsolicited {
 /// Start an unsolicited turn with `text` in `conversation_id` on the live
 /// bridge instance named `channel` (`ramflux:<id_hash(account)>`) of the
 /// workspace. Returns at once; the frames are written by a detached task.
-pub(crate) fn start_on(workspace_dir: &Path, channel: &str, conversation_id: &str, text: &str) -> Unsolicited {
+/// `session` is the message scope of the session that triggered it, where
+/// the reply is recorded; `None` records nothing.
+pub(crate) fn start_on(
+    workspace_dir: &Path,
+    channel: &str,
+    conversation_id: &str,
+    text: &str,
+    session: Option<MessageEventScope>,
+) -> Unsolicited {
     match super::registry::live_channel(workspace_dir, channel) {
-        Some(channel) => channel.start_unsolicited(conversation_id, text),
+        Some(channel) => channel.start_unsolicited(conversation_id, text, session),
         None => {
             tracing::info!(
                 reason = Unsolicited::Unavailable.reason(),
@@ -73,9 +90,69 @@ pub(crate) fn start_on(workspace_dir: &Path, channel: &str, conversation_id: &st
     }
 }
 
+/// Send `message` on the bridge instance `channel` as
+/// [`RamfluxChannel::send_in_session`] does, recording an unsolicited reply in
+/// `session`. The live instance of that name is used (an agent update may
+/// have replaced the one the caller holds); without one, `channel` sends it
+/// and records nothing.
+///
+/// # Errors
+///
+/// As [`Channel::send`]: the frame was not handed over, or no unsolicited
+/// turn was started (the error names why).
+pub(crate) async fn send_in_session(
+    channel: &dyn Channel,
+    message: &SendMessage,
+    session: Option<&MessageEventScope>,
+) -> anyhow::Result<()> {
+    match super::registry::live_channel_named(channel.name()) {
+        Some(live) => Box::pin(live.send_in_session(message, session.cloned())).await,
+        None => Box::pin(channel.send(message)).await,
+    }
+}
+
 impl RamfluxChannel {
+    /// A message of a turn of this conversation that still holds its slot
+    /// is that turn's reply. Any other message (a child's notice after its
+    /// turn ended, a scheduled run's message) starts an unsolicited turn when
+    /// the host takes one, recorded in `session`; otherwise nothing goes on
+    /// the bridge and the error says why.
+    pub(super) async fn send_in_session(
+        &self,
+        message: &SendMessage,
+        session: Option<MessageEventScope>,
+    ) -> anyhow::Result<()> {
+        let Some(turn_id) = crate::channels::rich_turn::active_turn()
+            .filter(|turn| {
+                turn.conversation_id == message.recipient && self.inner.turn_bound(&turn.conversation_id, &turn.turn_id)
+            })
+            .map(|turn| turn.turn_id)
+        else {
+            let outcome = self.start_unsolicited(&message.recipient, &message.content, session);
+            anyhow::ensure!(outcome.is_started(), "{}", outcome.reason());
+            return Ok(());
+        };
+        let reply_target = self.inner.reply_target_for(&message.recipient);
+        super::outbound::send_reply(
+            &self.inner,
+            &RichReply::Text(TextReply {
+                conversation_id: message.recipient.clone(),
+                turn_id,
+                text: message.content.clone(),
+                is_final: true,
+                reply_target,
+            }),
+        )
+        .await
+    }
+
     /// Start an unsolicited turn in `conversation_id` (see the module docs).
-    pub(crate) fn start_unsolicited(&self, conversation_id: &str, text: &str) -> Unsolicited {
+    pub(crate) fn start_unsolicited(
+        &self,
+        conversation_id: &str,
+        text: &str,
+        session: Option<MessageEventScope>,
+    ) -> Unsolicited {
         let outcome = self.inner.admit_unsolicited(conversation_id);
         if outcome.is_started() {
             let inner = Arc::clone(&self.inner);
@@ -87,7 +164,7 @@ impl RamfluxChannel {
             // held by them. No task-local is needed on this task: the turn is
             // addressed by its own conversation and turn id.
             tokio::spawn(Box::pin(async move {
-                write_turn(&inner, &conversation_id, &turn_id, &text).await;
+                write_turn(&inner, &conversation_id, &turn_id, &text, session).await;
             }));
         } else if matches!(outcome, Unsolicited::UnknownConversation) {
             tracing::warn!(
@@ -170,7 +247,13 @@ impl Drop for Bound<'_> {
 /// ends `failed` with `cancelled` and sends no reply. A host error answer to
 /// the reply is logged and not retried; the turn still ends `done`, since a
 /// final reply means the turn is done.
-async fn write_turn(inner: &Inner, conversation_id: &str, turn_id: &str, text: &str) {
+async fn write_turn(
+    inner: &Inner,
+    conversation_id: &str,
+    turn_id: &str,
+    text: &str,
+    session: Option<MessageEventScope>,
+) {
     let token = CancellationToken::new();
     inner.bind_turn(conversation_id, turn_id, token.clone());
     let _bound = Bound {
@@ -220,9 +303,54 @@ async fn write_turn(inner: &Inner, conversation_id: &str, turn_id: &str, text: &
                 ),
             },
         }
+        match session {
+            Some(session) => Box::pin(record_reply(inner, conversation_id, turn_id, text, session)).await,
+            None => tracing::debug!("ramflux unsolicited turn has no known session; its reply is not recorded"),
+        }
         status(TurnState::Done, None)
     };
     if let Err(error) = Box::pin(super::outbound::send_reply(inner, &terminal)).await {
         tracing::debug!(%error, "ramflux unsolicited turn status was not answered");
+    }
+}
+
+/// Append the reply of unsolicited turn `turn_id` to the triggering session's
+/// log as its assistant message, as the terminal commit of a bridge reply
+/// does (same key, `turn:<turn id>:assistant`, so a repeat writes one row).
+/// It is written through the conversation's sealed scope, owned for erase by
+/// the conversation: a conversation erase (`agent_revoked`), an account erase
+/// (`agent_removed`) and the agent purge remove it; deleting one message does
+/// not, as the turn has none. A failure is logged without content.
+async fn record_reply(inner: &Inner, conversation_id: &str, turn_id: &str, text: &str, session: MessageEventScope) {
+    let Some(account) = inner.account_id.lock().clone() else {
+        tracing::warn!("ramflux unsolicited reply not recorded: the bridge account is not available");
+        return;
+    };
+    let Some(base) = inner.attached_memory.lock().clone() else {
+        tracing::warn!("ramflux unsolicited reply not recorded: no memory is attached");
+        return;
+    };
+    let origin = crate::memory::erasure::ErasureOrigin::new(&account, conversation_id, "").conversation_owner();
+    let memory = match inner
+        .scoped_memory(base, &account, conversation_id)
+        .with_erasure_origin(origin)
+    {
+        Ok(memory) => memory,
+        Err(error) => {
+            tracing::warn!(error = %crate::agent::diagnostics::error_class(&error), "ramflux unsolicited reply not recorded");
+            return;
+        }
+    };
+    let fabric = crate::memory::MemoryFabric::new(memory, inner.workspace.to_string_lossy().to_string());
+    let scope = session.with_sender("prx").with_run_id(turn_id);
+    if let Err(error) = fabric
+        .record_assistant_message_idempotent(
+            scope,
+            crate::agent::terminal::redact_persisted_text(text),
+            format!("turn:{turn_id}:assistant"),
+        )
+        .await
+    {
+        tracing::warn!(error = %crate::agent::diagnostics::error_class(&error), "ramflux unsolicited reply not recorded");
     }
 }

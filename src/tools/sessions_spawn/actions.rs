@@ -297,6 +297,7 @@ impl SessionsSpawnTool {
                 &target,
                 &format!("🤖 Sub-agent `{rid}` was killed by user."),
                 OutboundNotice::KillNotice,
+                None,
             )
             .await;
         } else {

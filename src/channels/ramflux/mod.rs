@@ -32,7 +32,7 @@ mod waiting;
 pub(crate) use instances::{BridgeAgentPlan, agent_plan, bound_agent, is_bridge_channel};
 pub use instances::{bridge_wanted, erase_account_data};
 pub(crate) use registry::{any_live, reconcile, stop_all, turn_tracker};
-pub(crate) use unsolicited::start_on as start_unsolicited_turn;
+pub(crate) use unsolicited::{send_in_session, start_on as start_unsolicited_turn};
 
 #[cfg(test)]
 mod tests;
@@ -41,7 +41,7 @@ mod turnid_test_support;
 #[cfg(test)]
 pub(crate) use turnid_test_support::turnid_code_fixture;
 
-use super::rich::{RichChannel, RichInbound, RichReply, TextReply, TurnError, TurnState, TurnStatus};
+use super::rich::{RichChannel, RichInbound, RichReply, TurnError, TurnState, TurnStatus};
 use super::traits::{Channel, SendMessage};
 use crate::config::RamfluxConfig;
 use approval::ApprovalGate;
@@ -1186,30 +1186,10 @@ impl Channel for RamfluxChannel {
         true
     }
 
-    /// A message of a turn of this conversation that still holds its slot
-    /// is that turn's reply. Any other message (a child's notice after its
-    /// turn ended, a scheduled run's message) starts an unsolicited turn
-    /// when the host takes one, and otherwise goes nothing on the bridge.
+    /// [`Self::send_in_session`] with no known session: an unsolicited turn
+    /// it starts is not recorded in any session.
     async fn send(&self, message: &SendMessage) -> anyhow::Result<()> {
-        let Some(turn_id) = crate::channels::rich_turn::active_turn()
-            .filter(|turn| {
-                turn.conversation_id == message.recipient && self.inner.turn_bound(&turn.conversation_id, &turn.turn_id)
-            })
-            .map(|turn| turn.turn_id)
-        else {
-            let outcome = self.start_unsolicited(&message.recipient, &message.content);
-            anyhow::ensure!(outcome.is_started(), "{}", outcome.reason());
-            return Ok(());
-        };
-        let reply_target = self.inner.reply_target_for(&message.recipient);
-        self.send_rich(&RichReply::Text(TextReply {
-            conversation_id: message.recipient.clone(),
-            turn_id,
-            text: message.content.clone(),
-            is_final: true,
-            reply_target,
-        }))
-        .await
+        Box::pin(self.send_in_session(message, None)).await
     }
 
     async fn listen(&self, tx: mpsc::Sender<crate::channels::traits::ChannelMessage>) -> anyhow::Result<()> {

@@ -202,6 +202,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an ordinary turn in that conversation: `started`, one final `reply.text`,
   `done`, with a fresh turn id, replayed from the outbox like any reply. Only
   a conversation prx has seen inbound traffic for on that account is used.
+  The reply is appended to the triggering session (the job's creating
+  message, the spawning turn) as its assistant message, so the agent's next
+  turn there sees it.
   prx advertises the token in its hello answer (16 tokens). Without the token
   nothing goes on the bridge for such a message: the bare `reply.text` a
   child's late notice used to produce is no longer sent, and the delivery

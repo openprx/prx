@@ -138,6 +138,18 @@ pub(crate) fn live_channel(workspace_dir: &Path, name: &str) -> Option<RamfluxCh
         .map(|(_, entry)| entry.channel.clone())
 }
 
+/// The live instance whose routing name is `name`, in any workspace. Names
+/// carry the account hash, so two live instances share one only when two
+/// workspaces of this process bind the same account.
+#[must_use]
+pub(crate) fn live_channel_named(name: &str) -> Option<RamfluxChannel> {
+    ENTRIES
+        .lock()
+        .values()
+        .find(|entry| entry.channel.inner.name == name)
+        .map(|entry| entry.channel.clone())
+}
+
 /// Bring the workspace's instances in line with `config` and attach every
 /// live one to `memory` and `histories` (see the module docs). An instance
 /// that fails to build is skipped with a warning that names no account; the

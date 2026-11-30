@@ -1108,7 +1108,7 @@ async fn deliver_if_configured(
         // output, as for any failed delivery.
         bridge if crate::channels::ramflux::is_bridge_channel(bridge) => {
             let outcome =
-                crate::channels::ramflux::start_unsolicited_turn(&config.workspace_dir, bridge, target, output);
+                crate::channels::ramflux::start_unsolicited_turn(&config.workspace_dir, bridge, target, output, None);
             anyhow::ensure!(outcome.is_started(), "ramflux delivery not sent: {}", outcome.reason());
         }
         other => anyhow::bail!("unsupported delivery channel: {other}"),

@@ -192,6 +192,12 @@ async fn record_withheld_notice(
 /// `a_model_supplied_recipient_cannot_bypass_send_deny`,
 /// `a_kill_notice_to_a_denied_recipient_is_withheld_and_recorded_on_the_run` and
 /// `a_model_supplied_recipient_cannot_bypass_send_deny_through_the_kill_notice`.
+///
+/// `session` is the message scope of the spawning turn's session. On a
+/// Ramflux bridge channel, a notice that starts an unsolicited turn (the
+/// spawning turn has ended) is recorded there as that session's assistant
+/// message; `None` records nothing. Other channels ignore it.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn deliver_or_withhold_notice(
     security: &SecurityPolicy,
     origin: Option<&AnnounceOrigin>,
@@ -201,13 +207,19 @@ pub(super) async fn deliver_or_withhold_notice(
     recipient: &str,
     text: &str,
     notice: OutboundNotice,
+    session: Option<&crate::memory::MessageEventScope>,
 ) {
     if !announce_is_authorized(security, origin, channel.name(), recipient) {
         record_withheld_notice(history, run_id, channel.name(), recipient, notice).await;
         return;
     }
     let message = SendMessage::new(text, recipient);
-    if let Err(error) = channel.send(&message).await {
+    let sent = if crate::channels::ramflux::is_bridge_channel(channel.name()) {
+        crate::channels::ramflux::send_in_session(channel, &message, session).await
+    } else {
+        channel.send(&message).await
+    };
+    if let Err(error) = sent {
         tracing::error!(run_id = %run_id, "{}: {error}", notice.send_failure_context());
     }
 }
@@ -250,4 +262,17 @@ fn clamp_announce_chars(text: &str, max_chars: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// The message scope of the spawning turn's session when that turn runs on a
+/// Ramflux bridge channel: where an unsolicited completion notice is recorded.
+pub(super) fn bridge_session_scope(
+    caller: &Option<crate::tools::execution::ChildCallContext>,
+) -> Option<crate::memory::MessageEventScope> {
+    let envelope = &caller.as_ref()?.context().envelope;
+    envelope
+        .channel
+        .as_deref()
+        .filter(|channel| crate::channels::ramflux::is_bridge_channel(channel))?;
+    Some(envelope.message_scope())
 }
