@@ -460,6 +460,9 @@ async fn run_claimed_job(
         job.name.as_deref(),
     )
     .await;
+    // Read while the job row exists: the commit below deletes a finished
+    // one-shot job (`delete_after_run`), and its creator with it.
+    let delivery_level = delivery_level(config, job);
     let renew_every = Duration::from_secs((config.scheduler.claim_lease_secs / 3).max(1));
     let mut renewal = time::interval_at(time::Instant::now() + renew_every, renew_every);
     let claim_state = Arc::new(parking_lot::Mutex::new(claim));
@@ -516,7 +519,7 @@ async fn run_claimed_job(
                 schedule_run.finish("failed", &output).await;
                 return (false, output);
             }
-            match deliver_if_configured(config, security, job, &output).await {
+            match deliver_if_configured(config, security, job, &output, delivery_level).await {
                 // A withheld delivery is reported on the job's event stream by
                 // `record_withheld_delivery`, not treated as a run failure: the
                 // job did its work, the operator's rules stopped the message.
@@ -950,17 +953,13 @@ enum DeliveryOutcome {
 /// axes (see [`crate::cron::DeliveryPrincipal`]). That is the least privileged
 /// caller there is, never a bypass.
 fn delivery_is_authorized(
-    config: &Config,
     security: &SecurityPolicy,
     job: &CronJob,
+    level: crate::security::AutonomyLevel,
     dst_channel: &str,
     dst_recipient: &str,
 ) -> bool {
     let principal = &job.delivery_principal;
-    // The delivery runs at the level of the run that sends. A run refused a
-    // level (its creator is gone) is not Full; that refusal is recorded on
-    // the run itself.
-    let level = job_run_level(config, job).unwrap_or(crate::security::AutonomyLevel::Supervised);
     security.is_outbound_allowed(
         level,
         principal.sender(),
@@ -997,6 +996,7 @@ async fn deliver_if_configured(
     security: &SecurityPolicy,
     job: &CronJob,
     raw_output: &str,
+    level: crate::security::AutonomyLevel,
 ) -> Result<DeliveryOutcome> {
     // Cap delivery output to prevent OOM on large command stdout.
     const MAX_DELIVERY_BYTES: usize = 4096;
@@ -1026,7 +1026,7 @@ async fn deliver_if_configured(
     // MUTATION GUARD: authorization happens before any channel object is built,
     // so a refused destination never reaches a network client at all.
     let dst_channel = channel.to_ascii_lowercase();
-    if !delivery_is_authorized(config, security, job, &dst_channel, target) {
+    if !delivery_is_authorized(security, job, level, &dst_channel, target) {
         record_withheld_delivery(config, job, &dst_channel, target);
         return Ok(DeliveryOutcome::Withheld);
     }
@@ -1135,6 +1135,13 @@ fn job_run_level(config: &Config, job: &CronJob) -> Result<crate::security::Auto
         crate::tools::effective_autonomy::current(),
     )
     .map_err(|error| format!("blocked by security policy: {error}"))
+}
+
+/// The level a delivery of `job`'s run sends at: the run's own level. A run
+/// refused a level (its creator is gone) is not Full; that refusal is
+/// recorded on the run itself.
+fn delivery_level(config: &Config, job: &CronJob) -> crate::security::AutonomyLevel {
+    job_run_level(config, job).unwrap_or(crate::security::AutonomyLevel::Supervised)
 }
 
 async fn run_job_command(config: &Config, job: &CronJob) -> (bool, String) {
