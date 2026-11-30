@@ -185,11 +185,31 @@ fn legacy_artifact_violations(files: &[(String, String)]) -> Vec<String> {
         .filter(|(_, source)| {
             strip_cfg_test_items(source).lines().any(|line| {
                 let code = line.split_once("//").map_or(line, |(code, _)| code);
-                LEGACY_DECISION_ARTIFACTS.iter().any(|artifact| code.contains(artifact))
+                LEGACY_DECISION_ARTIFACTS
+                    .iter()
+                    .any(|artifact| names_artifact(code, artifact))
             })
         })
         .map(|(relative, _)| relative.clone())
         .collect()
+}
+
+/// Legacy names matched only as a whole identifier: an occurrence directly
+/// after `[A-Za-z0-9_]` is part of another name (`bridge_terminal_replay_v1`).
+const IDENTIFIER_ARTIFACTS: [&str; 1] = ["terminal_replay_v1"];
+
+/// Whether `code` names `artifact`. The path artifacts match anywhere; an
+/// identifier artifact matches where it is not preceded by an identifier
+/// character.
+fn names_artifact(code: &str, artifact: &str) -> bool {
+    if !IDENTIFIER_ARTIFACTS.contains(&artifact) {
+        return code.contains(artifact);
+    }
+    code.match_indices(artifact).any(|(start, _)| {
+        code.get(..start)
+            .and_then(|head| head.chars().next_back())
+            .is_none_or(|before| !(before.is_ascii_alphanumeric() || before == '_'))
+    })
 }
 
 /// P2-R25: no production code opens, creates or names the deleted decision
@@ -221,7 +241,20 @@ fn no_legacy_decision_artifacts_rejects_a_planted_file() {
             "{artifact}"
         );
     }
+    let exact = vec![(
+        "src/runtime/legacy_planted_probe.rs".to_owned(),
+        "const OLD: &str = \"terminal_replay_v1\";\n".to_owned(),
+    )];
+    assert_eq!(
+        legacy_artifact_violations(&exact),
+        vec!["src/runtime/legacy_planted_probe.rs".to_owned()],
+        "the exact legacy name is still refused"
+    );
     let allowed = vec![
+        (
+            "src/runtime/longer_name_probe.rs".to_owned(),
+            "const TOKEN: &str = \"bridge_terminal_replay_v1\";\n".to_owned(),
+        ),
         (
             LEGACY_ARTIFACT_WARNING.to_owned(),
             "const LEGACY: &str = \"self/causal_tree/decisions.db\";\n".to_owned(),
