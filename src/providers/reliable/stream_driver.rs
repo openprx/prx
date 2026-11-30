@@ -496,9 +496,9 @@ async fn send_wait_limit(
     limit: ProviderWaitLimitReached,
     last_error: Option<&super::super::traits::StreamError>,
 ) {
-    let message = match last_error {
-        Some(error) => redact_provider_text(&format!("{limit}. Last failure: {error}")),
-        None => limit.to_string(),
-    };
+    let message = last_error.map_or_else(
+        || limit.to_string(),
+        |error| redact_provider_text(&format!("{limit}. Last failure: {error}")),
+    );
     let _ = tx.send(Err(super::super::traits::StreamError::Provider(message))).await;
 }

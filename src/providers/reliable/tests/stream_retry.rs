@@ -707,7 +707,7 @@ async fn streaming_wait_limit_names_the_failure_being_waited_out() {
     let messages = vec![ChatMessage::user("hi")];
     let s = provider.stream_chat_with_history(&messages, "test", 0.0, enabled_options());
     let (text, err) = collect_stream(s).await;
-    assert!(text.is_empty());
+    assert_eq!(text, "");
     let message = err.unwrap().to_string();
     assert!(message.contains("provider wait limit of 1 s reached"), "{message}");
     assert!(message.contains("Last failure: "), "{message}");
