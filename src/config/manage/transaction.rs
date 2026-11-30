@@ -81,6 +81,9 @@ pub struct ConfigPlan {
     /// loadable was stored); every selection the change affects is resolved
     /// against it before anything is written (PMM-D-5).
     current: Option<Arc<Config>>,
+    /// Whether the running (desired) configuration is at the `Full` level:
+    /// the effective level when the stored configuration does not load.
+    running_at_full: bool,
 }
 
 impl std::fmt::Debug for ConfigPlan {
@@ -121,15 +124,22 @@ impl ConfigPlan {
     /// write that raises the level to `Full` is judged at the lower level it
     /// leaves; one that lowers it from `Full` is judged at `Full`). At
     /// `Full` no high-risk confirmation is demanded; the revision guard of
-    /// the commit still refuses a stale write. A stored configuration that
-    /// could not be loaded is not `Full`; with nothing stored yet (no
+    /// the commit still refuses a stale write. With nothing stored yet (no
     /// `config.toml`, so no planned revision) the install runs at the default
-    /// level.
+    /// level; when the stored configuration exists but does not load, the
+    /// level the running configuration enforces decides, so repairing a
+    /// broken file at `Full` is not held for a confirmation either.
     #[must_use]
     pub fn applies_at_full(&self) -> bool {
         let full = crate::security::AutonomyLevel::Full;
         self.current.as_ref().map_or_else(
-            || self.planned_revision.is_none() && crate::config::AutonomyConfig::default().level == full,
+            || {
+                if self.planned_revision.is_none() {
+                    crate::config::AutonomyConfig::default().level == full
+                } else {
+                    self.running_at_full
+                }
+            },
             |current| current.autonomy.level == full,
         )
     }
@@ -691,6 +701,7 @@ impl ConfigTransactions {
             summary,
             planned_revision,
             current: current.map(Arc::new),
+            running_at_full: desired.config.autonomy.level == crate::security::AutonomyLevel::Full,
         })
     }
 
@@ -786,6 +797,7 @@ impl ConfigTransactions {
             summary: planned_summary,
             planned_revision: _,
             current: _,
+            running_at_full: _,
         } = plan;
         let slot: Arc<parking_lot::Mutex<Option<HistoryRecord>>> = Arc::new(parking_lot::Mutex::new(None));
         let hook = {

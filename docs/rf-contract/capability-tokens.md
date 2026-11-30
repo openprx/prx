@@ -299,7 +299,10 @@ and `PUT /api/agents/main` stays refused.
   that raises the level to `full` from a lower level, and any write below
   `full`, still answer `428` as before. `POST /api/config/rollback` at
   `full` no longer answers `428 confirm`; `restore_credentials` and
-  `disable_encryption` still apply.
+  `disable_encryption` still apply. While the stored configuration does not
+  load, the running configuration's level decides (a repair at `full` does
+  not answer `428 baseline_unavailable`). `PUT /api/decision-engine/credential`
+  at `full` does not require `If-Match`.
 - `500 storage_unavailable`: the configuration, the registry or a reload
   failed.
 

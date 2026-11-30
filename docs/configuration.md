@@ -2755,7 +2755,9 @@ an agent that rewrites it.
 
 Offline, edit the file and start again. With the daemon running, fix it
 through `POST /api/config` (it merges onto the loaded configuration) or the
-raw file API, confirming the `baseline_unavailable` change with
+raw file API. At `Full` (judged on the running configuration while the
+stored one does not load) the repair applies without confirmation; below
+`Full` confirm the `baseline_unavailable` change with
 `?confirm_high_risk=true` and the `If-Match` revision from the `428`.
 
 ### Configuration transactions, history and rollback
@@ -2924,8 +2926,9 @@ transaction layer: `POST /api/config`,
      `none`, `cloudflare`, `tailscale`, `ngrok`, `custom` exactly.
    - `baseline_unavailable`: when the stored configuration exists but does
      not load, a change cannot be compared with what it replaces, so every
-     change is high risk until it loads again; repairing it needs the
-     confirmation.
+     change is high risk until it loads again; below `Full` repairing it
+     needs the confirmation (at `Full` the reason is recorded and nothing is
+     confirmed).
    Bind addresses that still authenticate every request
    (`mcp_server.bind`, `webhook.bind`, `a2a.bind`,
    `channels_config.wacli.webhook_listen`) stay low. A change of
@@ -3333,7 +3336,12 @@ Rules that hold on every endpoint:
   `prx config brave-key`, `prx providers migrate --apply`, ...). The level is
   read before the change: a write that raises the level from supervised or
   read-only to `full` still confirms; a write made at `full`, including one
-  that lowers the level, does not. `?confirm_high_risk=true`, `If-Match`,
+  that lowers the level, does not. When the stored configuration exists but
+  does not load, the level of the running configuration decides, so a repair
+  at `Full` is not held either. The risk class and its reasons are still
+  computed and written to the history record.
+  `PUT /api/decision-engine/credential` at `Full` takes `If-Match` but does
+  not require it. `?confirm_high_risk=true`, `If-Match`,
   `--confirm-high-risk <revision>` and `--allow-credential-clear` stay
   accepted so existing clients and scripts keep working; the first three are
   simply not required at `Full`. A stale revision still answers `409`;

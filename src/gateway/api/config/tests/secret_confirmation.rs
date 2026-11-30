@@ -720,6 +720,40 @@ async fn a_stored_configuration_that_does_not_load_makes_every_change_high_risk(
     server.abort();
 }
 
+/// At `Full` the same repair of a configuration that does not load needs no
+/// confirmation: the level the running configuration enforces decides, the
+/// plan still records `baseline_unavailable`, and the write applies.
+#[tokio::test]
+async fn at_full_a_repair_of_a_configuration_that_does_not_load_applies_unconfirmed() {
+    let (dir, state, base, server) = on_disk(|config| {
+        config.autonomy.level = AutonomyLevel::Full;
+        config.api_key = Some("sentinel-root-key".into());
+    })
+    .await;
+    let good = disk(&state);
+    assert!(good.contains("require_pairing = true"), "test precondition: {good}");
+    std::fs::remove_file(dir.path().join(".secret_key")).expect("test: remove the secret key");
+    let rewritten = good
+        .lines()
+        .filter(|line| !line.starts_with("api_key"))
+        .map(|line| format!("{line}\n"))
+        .collect::<String>()
+        .replacen("require_pairing = true", "require_pairing = false", 1);
+    let (status, reply) = put_file(&base, "config.toml?allow_secret_clear=true", &rewritten).await;
+    assert_eq!(status, 200, "unexpected response: {reply}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&reply).unwrap()["risk"],
+        "high",
+        "{reply}"
+    );
+    assert!(!reply.contains("sentinel-root-key"), "{reply}");
+    assert!(
+        disk(&state).contains("require_pairing = false"),
+        "the repair is written"
+    );
+    server.abort();
+}
+
 #[tokio::test]
 async fn raw_file_secret_clear_commits_only_with_permission_confirmation_and_current_revision() {
     let (_dir, state, base, server) = on_disk(|config| {

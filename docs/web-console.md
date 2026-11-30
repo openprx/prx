@@ -77,7 +77,8 @@ See [Management interfaces](decision-engine.md#management-interfaces).
 
 The credential replacement panel accepts a new secret in a password field.
 Submission sends it only in the write-only `PUT /api/decision-engine/credential`
-request body with `If-Match`; it never loads the existing secret. The input is
+request body with `If-Match` (required below `Full`, optional at `Full`); it
+never loads the existing secret. The input is
 cleared on submission, cancellation and page teardown. Failures use a generic
 message and are not retried automatically. A changed revision requires
 preparing the change again.

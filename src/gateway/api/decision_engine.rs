@@ -285,7 +285,9 @@ pub(super) struct CredentialBody {
 
 /// `PUT /api/decision-engine/credential`: store a new credential for the
 /// effective engine backend and reference it. Write-only; High; bound to
-/// `If-Match`. Success is `204`; the value is never echoed or logged.
+/// `If-Match` below `Full` (at `Full` an absent `If-Match` stores against
+/// the current revision). Success is `204`; the value is never echoed or
+/// logged.
 pub(super) async fn put_credential(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -307,7 +309,12 @@ pub(super) async fn put_credential(
         Err(response) => return *response,
     };
     let service = manage::service(&state);
-    let Some(revision) = write.if_match().map(str::to_string) else {
+    // At an effective `Full` level the credential is stored without
+    // `If-Match`, against the current revision; a stale `If-Match` is still
+    // a `409`. Below `Full` the request names the revision it confirms.
+    let at_full = service.config().autonomy.level == crate::security::AutonomyLevel::Full;
+    let revision = write.if_match().map(str::to_string);
+    if revision.is_none() && !at_full {
         return (
             StatusCode::PRECONDITION_REQUIRED,
             Json(json!({
@@ -317,7 +324,7 @@ pub(super) async fn put_credential(
             })),
         )
             .into_response();
-    };
+    }
     let scrub = {
         let value = secret.expose().to_string();
         move |message: &str| -> String {
@@ -329,7 +336,7 @@ pub(super) async fn put_credential(
         }
     };
     match service
-        .store_decision_credential(secret, ConfigActor::GatewayCredential, Some(revision.as_str()))
+        .store_decision_credential(secret, ConfigActor::GatewayCredential, revision.as_deref())
         .await
     {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
@@ -513,33 +520,123 @@ mod tests {
     /// `latency_budget_ms` is refused on plan and apply, with the engine on
     /// or off, naming both values; the stored configuration is unchanged.
     /// Raising the budget explicitly in the change admits the selection.
-    #[tokio::test]
-    async fn config_apply_refuses_a_backend_below_its_latency_recommendation() {
-        let seed = |enabled: bool| {
-            move |config: &mut crate::config::Config| {
-                config.decision_engine.enabled = enabled;
-                config
-                    .decision_engine
-                    .backend
-                    .get_or_insert_with(Default::default)
-                    .credential_ref = crate::config::schema::decision_engine::CredentialRefSetting::Profile(
-                    "cred-openrouter-decision".to_string(),
-                );
-                config.providers.models.push(
-                    serde_json::from_value(json!({
-                        "provider": "openrouter",
-                        "model": "typesafe/jev-1.13",
-                        "operations": ["decision_endpoint"],
-                    }))
-                    .expect("test: declaration"),
-                );
-            }
-        };
-        let selection = json!({"changes": {
+    /// A configuration whose decision backend references a credential and
+    /// whose `typesafe/jev-1.13` is declared for `decision_endpoint`.
+    fn seed(enabled: bool) -> impl FnOnce(&mut crate::config::Config) {
+        move |config: &mut crate::config::Config| {
+            config.decision_engine.enabled = enabled;
+            config
+                .decision_engine
+                .backend
+                .get_or_insert_with(Default::default)
+                .credential_ref = crate::config::schema::decision_engine::CredentialRefSetting::Profile(
+                "cred-openrouter-decision".to_string(),
+            );
+            config.providers.models.push(
+                serde_json::from_value(json!({
+                    "provider": "openrouter",
+                    "model": "typesafe/jev-1.13",
+                    "operations": ["decision_endpoint"],
+                }))
+                .expect("test: declaration"),
+            );
+        }
+    }
+
+    /// The OpenRouter backend selection of `seed`.
+    fn selection() -> Value {
+        json!({"changes": {
             "backend.kind": "openrouter",
             "backend.model": "typesafe/jev-1.13",
             "backend.pinned_snapshot": "typesafe/jev-1.13-20260917",
-        }});
+        }})
+    }
+
+    /// Select the OpenRouter backend of `seed` through plan and apply.
+    async fn select_backend(served: &super::super::test_support::Served) {
+        let mut raised = selection();
+        raised["changes"]["latency_budget_ms"] = json!(3000);
+        let (status, response) = served
+            .call(Method::POST, "/api/decision-engine/config/plan", Some(raised.clone()))
+            .await;
+        assert_eq!(status, 200, "{response}");
+        let revision = json(&response)["revision"]
+            .as_str()
+            .expect("test: plan revision")
+            .to_string();
+        let (status, response) = served
+            .call_if_match(
+                Method::POST,
+                "/api/decision-engine/config/apply",
+                &revision,
+                Some(raised),
+            )
+            .await;
+        assert_eq!(status, 200, "{response}");
+    }
+
+    /// At `Full` (the default) the credential PUT needs no `If-Match`: it
+    /// stores against the current revision and answers `204`; a stale
+    /// `If-Match` is still `409`.
+    #[tokio::test]
+    async fn a_decision_credential_at_full_needs_no_if_match() {
+        const SECRET: &str = "sk-or-v1-DECISION-FULL-SENTINEL-0001";
+        let served = serve_config(seed(false)).await;
+        select_backend(&served).await;
+        let (status, reply) = served
+            .call_if_match(
+                Method::PUT,
+                "/api/decision-engine/credential",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                Some(json!({"value": SECRET})),
+            )
+            .await;
+        assert_eq!(status, 409, "{reply}");
+        let (status, reply) = served
+            .call(
+                Method::PUT,
+                "/api/decision-engine/credential",
+                Some(json!({"value": SECRET})),
+            )
+            .await;
+        assert_eq!(status, 204, "{reply}");
+        assert!(!reply.contains(SECRET), "{reply}");
+        let backend = crate::config::schema::decision_engine::effective_engine_backend(&served.loaded()).clone();
+        assert!(
+            matches!(
+                &backend.credential_ref,
+                crate::config::schema::decision_engine::CredentialRefSetting::Profile(id) if id.contains("decision-")
+            ),
+            "{:?}",
+            backend.credential_ref
+        );
+    }
+
+    /// Below `Full` the credential PUT without `If-Match` still answers
+    /// `428` naming `if_match`, and nothing is stored.
+    #[tokio::test]
+    async fn a_decision_credential_below_full_still_needs_if_match() {
+        let served = serve_config(|config| {
+            seed(false)(config);
+            config.autonomy.level = crate::security::AutonomyLevel::Supervised;
+        })
+        .await;
+        let before = served.loaded();
+        let (status, reply) = served
+            .call(
+                Method::PUT,
+                "/api/decision-engine/credential",
+                Some(json!({"value": "sk-or-v1-DECISION-SUPERVISED-SENTINEL"})),
+            )
+            .await;
+        assert_eq!(status, 428, "{reply}");
+        assert_eq!(json(&reply)["required"], "if_match", "{reply}");
+        assert_eq!(served.loaded().decision_engine, before.decision_engine);
+    }
+
+    #[tokio::test]
+    async fn config_apply_refuses_a_backend_below_its_latency_recommendation() {
+        let selection = selection();
         for enabled in [false, true] {
             let served = serve_config(seed(enabled)).await;
             let before = served.loaded();

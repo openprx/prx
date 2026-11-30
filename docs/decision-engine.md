@@ -108,8 +108,11 @@ Queue depth excludes the write currently in progress.
   `GET …/analyses?limit=N` and `GET …/outcomes?limit=N` (`N` absent means 20;
   otherwise 1–100), `POST …/config/plan` and `POST …/config/apply` with
   `{"changes": {key: value}}` over the same allowlist, and
-  `PUT …/credential`, which is write-only, high risk, bound to `If-Match` and
-  answers `204`. A bad `limit`, an unknown or secret key, or a malformed body
+  `PUT …/credential`, which is write-only, high risk and answers `204`. Below
+  `Full` it is bound to `If-Match` (without one it answers `428`,
+  `required: "if_match"`); at `Full` (the default) `If-Match` is optional and
+  an absent one stores against the current revision. A stale `If-Match` is
+  `409` at every level. A bad `limit`, an unknown or secret key, or a malformed body
   answers `400 {"error":"invalid_request","field":…}`. No response carries
   user input text, backend free text or a secret; briefs are shown only in
   their redacted form.
