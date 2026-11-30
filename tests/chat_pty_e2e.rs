@@ -76,6 +76,8 @@ mod guarded_delivery;
 mod loopback_openai;
 #[path = "support/plain_chat.rs"]
 mod plain_chat;
+#[path = "chat_pty_e2e/screen.rs"]
+mod screen;
 #[path = "chat_pty_e2e/search_reachability.rs"]
 mod search_reachability;
 #[path = "chat_pty_e2e/supervised_file_edit.rs"]
@@ -682,6 +684,8 @@ struct TrackedSession {
     phase: String,
     /// Output read so far, bounded by MAX_CAPTURE_BYTES, for failure reports.
     capture: Vec<u8>,
+    /// The screen the output so far leaves in a 120x40 terminal.
+    screen: screen::Screen,
 }
 
 impl TrackedSession {
@@ -698,6 +702,7 @@ impl TrackedSession {
     fn record(&mut self, bytes: &[u8]) {
         let room = MAX_CAPTURE_BYTES.saturating_sub(self.capture.len());
         self.capture.extend_from_slice(&bytes[..bytes.len().min(room)]);
+        self.screen.process(bytes);
     }
 
     fn confirmed_exit(&mut self) -> std::io::Result<bool> {
@@ -747,6 +752,7 @@ impl SessionGuard {
                 deadline,
                 phase: "spawned".to_owned(),
                 capture: Vec::new(),
+                screen: screen::Screen::new(),
             }),
         }
     }
@@ -862,6 +868,17 @@ fn read_until_all_with_dsr(session: &mut TrackedSession, needles: &[&str], total
                 if needles.iter().all(|needle| view.contains(needle)) {
                     return view.into_owned();
                 }
+                // The ratatui path skips blank cells it does not need to
+                // repaint, so text in the default style can be on screen
+                // without being in the raw stream. Match the visible screen
+                // too, and hand it back after the raw capture.
+                let visible = session.screen.contents();
+                if needles
+                    .iter()
+                    .all(|needle| view.contains(needle) || visible.contains(needle))
+                {
+                    return format!("{view}\n{visible}");
+                }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 if exited {
@@ -884,9 +901,10 @@ fn read_until_all_with_dsr(session: &mut TrackedSession, needles: &[&str], total
             let s = String::from_utf8_lossy(&accum).into_owned();
             let needle = missing_pty_needle(&s, needles);
             panic!(
-                "timeout in phase `{}` waiting for `{needle}` after {total:?}. Captured ({} bytes):\n----\n{s}\n----",
+                "timeout in phase `{}` waiting for `{needle}` after {total:?}. Captured ({} bytes):\n----\n{s}\n----\nScreen:\n----\n{}\n----",
                 session.phase,
-                accum.len()
+                accum.len(),
+                session.screen.contents()
             );
         }
     }
