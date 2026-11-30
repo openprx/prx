@@ -1009,7 +1009,10 @@ Live frames use `{type:"stream",session,agent,incarnation,run_id,idx,kind,...}`.
 The immutable admission supplies identity; descendants also carry all four
 parent/root links. Each run has a monotonic index. Root turns emit sanitized
 `delta{text}`; task-mode spawn and delegate children emit only `tool_status`
-and `typing{state:"thinking"}`. Reasoning is never copied into this transport.
+and `typing{state:"thinking"}`. Root and child runs also emit
+`provider_wait{class,retry,wait_ms,retry_at}` once per provider wait (`class`
+`rate_limit`, `overload`, `circuit_open` or `shared_cooldown`; `retry_at` UTC,
+RFC 3339); the run stays running. Reasoning is never copied into this transport.
 Providers without streaming support emit status frames and the durable final.
 Deltas coalesce on a 50 ms pacing boundary or 4 KiB; every stream kind shares
 the run's 20 frames/second pacing. Structured tool-call candidates are held
@@ -1339,3 +1342,4 @@ are the commits that added the token.
 | `bridge_object_ref_v1` | prx takes the hello's `object_dir` and moves attachment bytes through files in it, in both directions (`object_name`). | `3ac5347db` |
 | `bridge_approval_outcome_v1` | prx sends `approval.resolved` (outcome `approved`, `denied`, `expired` or `cancelled`; reason `host_decision`, `deadline` or `request_refused`) when an ask ends while its turn goes on. A host `expired` decision is reported as `expired`. | `14ad4067c` |
 | `bridge_agent_runtime_v1` | Bridge turns of a named agent use that agent's credential (when it sets both provider and model), autonomy level, `tool_approvals` preset and tool surface. No frame changes. | `93e8b1c77`, `d67f0cac9` |
+| `turn_status_provider_waiting_v1` | Read from the host's hello as well as advertised: a host that lists it gets `turn.status` `provider_waiting` with `wait_ms` (integer ms) and `retry_at` (UTC, RFC 3339) while the provider makes a turn wait, then `thinking` (see [bridge.md](bridge.md#provider-waits)). A host that does not list it gets no new frame. | `36e673c1b`, `dac056310` |

@@ -241,7 +241,18 @@ revisions, the active generation, participants, and `last_config_reload_failure`
 when those fields are present.
 
 Job status is one of `running`, `succeeded`, `failed`, `cancelled`. Finished
-jobs are retained for one hour; running jobs are never evicted. The `work_id` in
+jobs are retained for one hour; running jobs are never evicted.
+
+When the provider makes a run wait (a rate limit, an overload, an open
+circuit, or a cool-down another request learned), the run waits it out and
+stays `running`; nothing times out by default. Each wait appears on the run's
+live stream as one frame
+`{"kind":"provider_wait","class":"rate_limit","retry":3,"wait_ms":600000,"retry_at":"2026-11-30T04:10:00Z"}`:
+`class` is `rate_limit`, `overload`, `circuit_open` or `shared_cooldown`,
+`retry` the retry the wait precedes (`0` for a first request deferred behind a
+cool-down), `wait_ms` the wait in milliseconds and `retry_at` its end (UTC,
+RFC 3339). A task-mode child's waits appear on the child run.
+`POST /api/jobs/{job_id}/cancel` ends a waiting job at once. The `work_id` in
 a job's payload is its runtime-registry id, so `prx tasks list` and
 `prx tasks kill <work_id>` operate on the same item from the CLI.
 
