@@ -155,12 +155,18 @@ async fn r3fg_all_open_fails_fast_and_successful_probe_recovers() {
     );
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
+/// Each retry asks the circuit again. Once the failures open it, the only
+/// candidate waits for the probe time before every further attempt (30, 60
+/// and 120 s as failed probes double the window) instead of failing, and the
+/// ordinary retry budget still ends the request (docs/providers.md, "Provider
+/// circuit breaker").
 #[tokio::test(start_paused = true)]
 async fn r3i_each_retry_needs_fresh_admission() {
     let registry = Arc::new(CircuitBreakerRegistry::default());
     let calls = Arc::new(AtomicUsize::new(0));
     let provider = chain(&registry, &calls, usize::MAX, 4, 2);
     let messages = [ChatMessage::user("ping")];
+    let started = Instant::now();
     let error = provider
         .chat_traced(request(&messages), "model", 0.0)
         .await
@@ -172,10 +178,15 @@ async fn r3i_each_retry_needs_fresh_admission() {
     );
     assert_eq!(
         calls.load(Ordering::SeqCst),
-        2,
-        "retries must stop at breaker threshold"
+        5,
+        "every retry is attempted once the circuit admits it"
     );
-    assert!(error.to_string().contains("circuit open"));
+    assert!(
+        started.elapsed() >= Duration::from_secs(30 + 60 + 120),
+        "each retry after the circuit opened waited for its probe time: {:?}",
+        started.elapsed()
+    );
+    assert!(error.to_string().contains("All providers/models failed"), "{error}");
 }
 fn deferrals(name: &str) -> u64 {
     rate_limit::snapshot()
@@ -183,53 +194,71 @@ fn deferrals(name: &str) -> u64 {
         .get(name)
         .map_or(0, |r| r.gate_deferrals_total)
 }
+/// Breaker parameters whose open window outlasts the 60 s gate cool-downs
+/// below, so the circuit is still open when the gate clears.
+const fn long_open(threshold: u32) -> BreakerParams {
+    BreakerParams {
+        failure_threshold: threshold,
+        open_for: Duration::from_secs(120),
+        max_open_for: Duration::from_secs(300),
+    }
+}
+/// The shared cool-down is waited out first and circuit admission follows it,
+/// so no probe slot is held while waiting; with `provider_retries = 0` the
+/// circuit that is still open then fails the request at once.
 #[tokio::test(start_paused = true)]
-async fn r3j_open_circuit_refuses_before_gate_wait() {
+async fn r3j_gate_wait_comes_before_circuit_admission() {
     let registry = Arc::new(CircuitBreakerRegistry::default());
     let gate = Arc::new(RateLimitGate::new());
     let calls = Arc::new(AtomicUsize::new(0));
     let other_calls = Arc::new(AtomicUsize::new(0));
     let build = |calls: &Arc<AtomicUsize>| {
         ReliableProvider::new(vec![("prx_before_gate_r3j".into(), mock(calls, usize::MAX))], 0, 50)
-            .with_circuit_breaker(Arc::clone(&registry), params(1))
+            .with_circuit_breaker(Arc::clone(&registry), long_open(1))
     };
     let provider = build(&calls).with_rate_limit_gate(Arc::clone(&gate));
     let opener = build(&other_calls);
     assert!(opener.chat_with_system(None, "ping", "model", 0.0).await.is_err());
-    gate.note_rate_limited("prx_before_gate_r3j", 60_000);
+    let key = Arc::<str>::from("prx_before_gate_r3j");
+    gate.note_rate_limited(&key, 60_000);
     let before = deferrals("prx_before_gate_r3j");
-    let started = Instant::now();
-    let messages = [ChatMessage::user("ping")];
-    let result = tokio::time::timeout(
-        Duration::from_secs(1),
-        provider.chat_traced(request(&messages), "model", 0.0),
-    )
-    .await;
-    assert!(
-        result.is_ok(),
-        "open circuit must complete before the one-second timeout"
-    );
-    assert!(result.unwrap().unwrap_err().to_string().contains("circuit open"));
-    assert!(started.elapsed() < Duration::from_secs(1));
-    assert_eq!(deferrals("prx_before_gate_r3j"), before);
+    let task = tokio::spawn(async move {
+        let messages = [ChatMessage::user("ping")];
+        provider.chat_traced(request(&messages), "model", 0.0).await
+    });
+    // Polling the task reaches the gate's first yielding sleep.
+    tokio::task::yield_now().await;
+    assert!(!task.is_finished(), "the gate is waited out before admission");
+    // The production gate uses std::time::Instant. Clear it via a test-only
+    // hook, so this fixture never waits on wall time or changes gate semantics.
+    gate.clear_for_circuit_test(&key);
+    advance(Duration::from_secs(61)).await;
+    let result = task.await.unwrap();
+    assert!(result.unwrap_err().to_string().contains("circuit open"));
+    assert_eq!(deferrals("prx_before_gate_r3j"), before + 1);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
+/// A circuit that opens while a request waits out the shared cool-down is
+/// honoured: admission is asked only after the gate clears, so the request
+/// never reaches upstream with a permit taken before the wait.
 #[tokio::test(start_paused = true)]
 async fn r1k_gate_wait_revalidates_permit_before_transport() {
     let registry = Arc::new(CircuitBreakerRegistry::default());
     let gate = Arc::new(RateLimitGate::new());
     let calls = Arc::new(AtomicUsize::new(0));
-    let provider = chain(&registry, &calls, 0, 0, 1).with_rate_limit_gate(Arc::clone(&gate));
+    let provider = ReliableProvider::new(vec![("prx_primary".into(), mock(&calls, 0))], 0, 50)
+        .with_circuit_breaker(Arc::clone(&registry), long_open(1))
+        .with_rate_limit_gate(Arc::clone(&gate));
     let key = Arc::<str>::from("prx_primary");
     gate.note_rate_limited(&key, 60_000);
     let task = tokio::spawn(async move {
         let messages = [ChatMessage::user("ping")];
         provider.chat_traced(request(&messages), "model", 0.0).await
     });
-    // Polling the task reaches admission and the gate's first yielding sleep.
+    // Polling the task reaches the gate's first yielding sleep.
     tokio::task::yield_now().await;
     registry
-        .admit(&key, params(1))
+        .admit(&key, long_open(1))
         .unwrap()
         .unwrap()
         .complete(BreakerOutcome::Failure);
@@ -241,7 +270,7 @@ async fn r1k_gate_wait_revalidates_permit_before_transport() {
     assert_eq!(
         calls.load(Ordering::SeqCst),
         0,
-        "stale gate-waiting permit must not reach upstream"
+        "a circuit opened during the gate wait must stop the attempt"
     );
     assert!(result.unwrap_err().to_string().contains("circuit open"));
 }
