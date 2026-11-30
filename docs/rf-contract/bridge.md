@@ -158,7 +158,7 @@ The host sends `bridge.hello`:
 | --- | --- |
 | `protocol_version` | Must be `"1"`. |
 | `agent_account_id` | AI account this connection serves. |
-| `capabilities` | Optional. Host capability names. prx reads two: `turn_status_provider_waiting_v1` (see [Provider waits](#provider-waits)) and `bridge_attachment_refused_v1` (see [Refused attachments](#refused-attachments)). |
+| `capabilities` | Optional. Host capability names. prx reads three: `turn_status_provider_waiting_v1` (see [Provider waits](#provider-waits)), `bridge_attachment_refused_v1` (see [Refused attachments](#refused-attachments)) and `bridge_unsolicited_turn_v1` (see [Unsolicited turns](#unsolicited-turns)). |
 | `authorization` | Optional and deprecated: the agent record's `autonomy` is the source. `full` or `supervised`; absent means `full`. Still accepted; it can only lower the mode. |
 | `object_dir` | Optional. Absolute path of a directory the host created for this connection; attachments then travel as files in it (see [Attachments as files](#attachments-as-files)). |
 
@@ -170,7 +170,8 @@ prx replies `{ok, prx_version, effective_autonomy, capabilities}`.
 "bridge_agent_runtime_v1", "turn_status_provider_waiting_v1",
 "bridge_terminal_replay_v1", "bridge_admission_dedupe_v1",
 "bridge_client_ai_marker_v1", "bridge_durable_approvals_v1",
-"bridge_reply_replay_durable_v1", "bridge_attachment_refused_v1"]`. Every token is explained in
+"bridge_reply_replay_durable_v1", "bridge_attachment_refused_v1",
+"bridge_unsolicited_turn_v1"]`. Every token is explained in
 [capability-tokens.md](capability-tokens.md#bridge-hello-capabilities);
 prx sends all of them on every connection, with no negotiation.
 `bridge_named_agent_v1` means every socket belongs to a named agent whose
@@ -607,6 +608,86 @@ logged at debug level and ignored); it is not stored or replayed, and without
 a connection it is dropped. The flag belongs to the connection: it is read
 from each hello and forgotten on disconnect. A host that did not list it gets
 no new frame.
+
+## Unsolicited turns
+
+A host that listed `bridge_unsolicited_turn_v1` in the `capabilities` of its
+`bridge.hello` takes unsolicited agent turns: an agent message with no
+inbound message before it. prx starts one for:
+
+- the result of a scheduled agent run or a Xin goal with `deliver =
+  "message"` whose creating message came in over the bridge (the job's
+  creating conversation);
+- a cron `announce` delivery whose `delivery.channel` is a bridge instance
+  (`ramflux:<id_hash(account)>`) and whose `delivery.to` is a conversation id;
+- the completion notice (or kill notice) of a `sessions_spawn` child launched
+  from a bridge turn, when that turn has ended;
+- any other message the channel is asked to send to a bridge conversation
+  that no bound turn of that conversation owns (for example a
+  `message_send` to the bridge instance from outside such a turn).
+
+A message of a turn of the same conversation that is still bound stays that
+turn's reply, as before.
+
+On the wire it is an ordinary agent turn with a fresh prx turn id (a v4
+UUID; no host `turn_id`, no inbound message id): `turn.status` `started`,
+one final `reply.text`, then `turn.status` `done`. Example, for a cron
+result in conversation `c1`:
+
+```json
+{"jsonrpc": "2.0", "id": "prx-80", "method": "turn.status",
+ "params": {"conversation_id": "c1", "turn_id": "6f1c…", "state": "started"}}
+{"jsonrpc": "2.0", "id": "prx-81", "method": "reply.text",
+ "params": {"conversation_id": "c1", "turn_id": "6f1c…",
+            "text": "[Scheduled result] daily-report finished at …", "final": true,
+            "idempotency_key": "6f1c…:81"}}
+{"jsonrpc": "2.0", "id": "prx-82", "method": "turn.status",
+ "params": {"conversation_id": "c1", "turn_id": "6f1c…", "state": "done"}}
+```
+
+The usual rules apply: `started` is a progress frame (not awaited, dropped
+without a connection); the `reply.text` and the terminal status are sealed to
+the outbox before they are written and replayed after the next hello, also
+after a prx restart, until the host answers them. Their outbox rows are
+indexed under the conversation, so erasing the conversation or the account
+removes them. A turn cancelled before its reply (`turn.cancel` without or with
+its `turn_id`, an agent update, a lost bridge) ends as any turn does and sends
+no reply. Muting and notification settings are the host's concern.
+
+prx starts the turn only when all of these hold; otherwise it sends nothing
+for it and the delivery keeps its local record (below):
+
+- the latest hello of this prx process listed the token. A disconnect keeps
+  that answer until the next hello replaces it, so a turn started while no
+  host is connected is queued in the outbox and replayed after the next
+  hello, as any reply is. After a prx restart no hello has been seen yet and
+  nothing is started until one lists the token;
+- the conversation is one prx has seen inbound traffic for on this account:
+  prx holds erase-indexed data of it (a message, its waiting row, the chat
+  profile). prx never creates a conversation. A conversation never seen, or
+  erased by `agent_revoked`, is not sent to and prx logs a warning without
+  ids;
+- the account is not paused (`agent_offline`), removed, or being erased, and
+  the instance is not stopping.
+
+A host that answers the `reply.text` with an error (the conversation is
+unknown, the agent is no longer a member) gets the turn's `done` all the
+same, since a final reply means the turn is done; prx logs a warning and does
+not retry. An unsolicited turn does not take the conversation's queue slot: a
+message that arrives while it runs is admitted and started as usual, and the
+frames of the two turns may interleave on the wire, each turn's frames in
+their own order.
+
+Without the token nothing goes on the bridge for such a message. Its local
+record is the one it had before: the scheduled run's result row (and its
+mailbox message into the creating session), the cron run's output with a
+warning that names the reason, the child run's history with an error log
+line. Before this token a child's notice after its turn ended was written as
+a bare `reply.text` with a stray or fresh turn id; that frame is no longer
+sent.
+
+The unsolicited message is not written into the conversation's session
+history: the agent's next turn in that conversation does not see it.
 
 ## History
 

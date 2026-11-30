@@ -194,6 +194,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The ramflux bridge can start an agent turn with no user message before
+  it: a host that lists `bridge_unsolicited_turn_v1` in its `bridge.hello`
+  gets the result of a scheduled run or Xin goal created in a bridge
+  conversation (`deliver = "message"`), a cron `announce` delivery to a
+  bridge instance, and a child's completion notice after its turn ended as
+  an ordinary turn in that conversation: `started`, one final `reply.text`,
+  `done`, with a fresh turn id, replayed from the outbox like any reply. Only
+  a conversation prx has seen inbound traffic for on that account is used.
+  prx advertises the token in its hello answer (16 tokens). Without the token
+  nothing goes on the bridge for such a message: the bare `reply.text` a
+  child's late notice used to produce is no longer sent, and the delivery
+  keeps its local record. See
+  [the bridge contract](docs/rf-contract/bridge.md#unsolicited-turns).
+
 - The ramflux bridge tells the host about every inbound attachment it did
   not use because it failed verification: a host that lists
   `bridge_attachment_refused_v1` in its `bridge.hello` gets one

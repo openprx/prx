@@ -188,7 +188,11 @@ task owner, so such a run stays visible at the owner's next turn. A job created
 inside a delegate that carries its caller's creating message is delivered to the
 caller's session. The message continues the mailbox chain of the creating turn,
 so a turn woken by a delivered result counts toward the existing wake-depth
-limit. A message to a
+limit. A job created in a Ramflux bridge conversation is delivered there instead,
+as an unsolicited agent turn with the same text, when the bridge host lists
+`bridge_unsolicited_turn_v1` (see
+[the bridge contract](rf-contract/bridge.md#unsolicited-turns)); without it
+the mailbox message goes to the creating session as described here. A message to a
 Console session with no live receiver is stored and is taken at the session's
 next submission or at the gateway's restart. A note that was delivered as a
 message is not repeated at the next turn, unless an older successful run of the
