@@ -62,7 +62,11 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
                 TurnState::Failed => settle_outputs(inner, &status.turn_id, false).await,
                 // Mid-turn states, `awaiting_approval` included (the turn
                 // waits at the bridge gate and continues): outputs stay.
-                TurnState::Started | TurnState::Thinking | TurnState::ToolRunning | TurnState::AwaitingApproval => {}
+                TurnState::Started
+                | TurnState::Thinking
+                | TurnState::ToolRunning
+                | TurnState::AwaitingApproval
+                | TurnState::ProviderWaiting => {}
             }
             let sent = send_status(&inner.rpc, status).await;
             if terminal {
@@ -301,6 +305,30 @@ pub async fn send_status(rpc: &RpcHub, status: &TurnStatus) -> anyhow::Result<()
         approval_id: status.approval_id.as_deref(),
     };
     request(rpc, protocol::METHOD_TURN_STATUS, &params).await
+}
+
+/// Send `turn.status` `provider_waiting` for turn `turn_id`: it waits
+/// `wait_ms` for the provider, until `retry_at`. Nothing is sent unless the
+/// connected host listed `turn_status_provider_waiting_v1` in its hello: an
+/// unannounced state would break its parser.
+pub(super) async fn send_provider_wait(
+    inner: &Inner,
+    conversation_id: &str,
+    turn_id: &str,
+    wait_ms: u64,
+    retry_at: chrono::DateTime<chrono::Utc>,
+) -> anyhow::Result<()> {
+    if !inner.auth.provider_waiting() {
+        return Ok(());
+    }
+    let params = protocol::ProviderWaitingParams {
+        conversation_id,
+        turn_id,
+        state: TurnState::ProviderWaiting,
+        wait_ms,
+        retry_at: retry_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+    };
+    request(&inner.rpc, protocol::METHOD_TURN_STATUS, &params).await
 }
 
 /// Write one frame and wait for its answer. A cancelled turn does not wait:

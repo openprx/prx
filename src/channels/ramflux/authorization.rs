@@ -65,6 +65,8 @@ pub struct Authority {
     /// The bound agent record's level is below full (supervised or read-only).
     agent_supervised: bool,
     hello: Mutex<Option<HelloAuthorization>>,
+    /// The latest hello listed `turn_status_provider_waiting_v1`.
+    provider_waiting: std::sync::atomic::AtomicBool,
 }
 
 impl Authority {
@@ -76,6 +78,7 @@ impl Authority {
             mode: config.authorization_mode,
             agent_supervised,
             hello: Mutex::new(None),
+            provider_waiting: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -88,9 +91,24 @@ impl Authority {
         *self.hello.lock() = Some(hello);
     }
 
-    /// Forget the host's authorization. Only the configured mode applies until the next hello.
+    /// Record whether the hello of this connection listed
+    /// `turn_status_provider_waiting_v1`.
+    pub fn set_provider_waiting(&self, listed: bool) {
+        self.provider_waiting
+            .store(listed, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the connected host shows `provider_waiting` turn states.
+    #[must_use]
+    pub fn provider_waiting(&self) -> bool {
+        self.provider_waiting.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Forget the host's authorization and capabilities. Only the configured
+    /// mode applies until the next hello.
     pub fn clear_hello(&self) {
         *self.hello.lock() = None;
+        self.set_provider_waiting(false);
     }
 
     #[must_use]

@@ -151,6 +151,71 @@ pub(super) async fn process_channel_message(
     }
 }
 
+/// Provider waits queued for a turn's status; a wait that finds the queue
+/// full is not shown (the provider still waits it out).
+const PROVIDER_WAIT_STATUS_QUEUE: usize = 8;
+
+/// Run `work`, the model work of a channel turn, under a turn wait sink that
+/// shows every provider wait as the rich channel's `provider_waiting` state,
+/// when the peer of `conversation_id` shows it, followed by `thinking` once
+/// the wait is over. The statuses run beside `work` and end with it, so none
+/// follows the turn's terminal status. Another channel, or a peer that does
+/// not show provider waits, gets no new frame.
+async fn with_provider_wait_status<F: std::future::Future>(
+    channel: Option<&Arc<dyn Channel>>,
+    conversation_id: &str,
+    turn_id: &str,
+    work: F,
+) -> F::Output {
+    let Some(channel) = channel.filter(|channel| channel.as_rich().is_some()) else {
+        return work.await;
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<(u64, chrono::DateTime<chrono::Utc>)>(PROVIDER_WAIT_STATUS_QUEUE);
+    let sink: crate::runtime::operator_notice::ProviderWaitSink = Arc::new(move |wait| {
+        if tx.try_send((wait.wait_ms, wait.retry_at)).is_err() {
+            tracing::debug!("provider wait status not shown: the turn's status queue is full or closed");
+        }
+    });
+    let work = crate::runtime::operator_notice::with_turn_wait_sink(Some(sink), work);
+    tokio::pin!(work);
+    let statuses = async {
+        let mut resume_at: Option<tokio::time::Instant> = None;
+        loop {
+            tokio::select! {
+                biased;
+                wait = rx.recv() => {
+                    let (Some((wait_ms, retry_at)), Some(rich)) = (wait, channel.as_rich()) else {
+                        return;
+                    };
+                    if !rich.shows_provider_waits(conversation_id) {
+                        continue;
+                    }
+                    if let Err(error) = rich.send_provider_wait(conversation_id, turn_id, wait_ms, retry_at).await {
+                        tracing::warn!(%error, "provider wait status was not sent");
+                    }
+                    resume_at = tokio::time::Instant::now().checked_add(std::time::Duration::from_millis(wait_ms));
+                }
+                () = tokio::time::sleep_until(resume_at.unwrap_or_else(tokio::time::Instant::now)), if resume_at.is_some() => {
+                    resume_at = None;
+                    crate::channels::rich_turn::emit_status(
+                        channel.as_ref(),
+                        conversation_id,
+                        turn_id,
+                        crate::channels::rich::TurnState::Thinking,
+                    )
+                    .await;
+                }
+            }
+        }
+    };
+    tokio::pin!(statuses);
+    tokio::select! {
+        biased;
+        () = &mut statuses => work.await,
+        output = &mut work => output,
+    }
+}
+
 // Construct the large channel-work future outside the caller's async poll
 // frame. One Box is owned by the unchanged registry scope through completion
 // or cancellation; constructing it does not poll the channel work.
@@ -1313,6 +1378,11 @@ pub(super) async fn run_channel_turn(
                     } => LlmExecutionResult::Completed(Box::new(result)),
             }
         };
+        // Provider waits of this turn (and of the children it spawns) reach
+        // the rich channel as turn states while the model work runs; they
+        // stop with it, before the terminal status.
+        let llm_work =
+            with_provider_wait_status(target_channel.as_ref(), &msg.reply_target, &turn_run_id, llm_work);
         let llm_result = if let Some(owner) = crate::runtime::turn_cleanup::current_tracker() {
             let result = match crate::runtime::turn_cleanup::CleanupScope::new(Some(&owner), CancellationToken::new()) {
                 Ok(cleanup) => cleanup.run(async { Ok(llm_work.await) }).await,

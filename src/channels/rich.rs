@@ -129,6 +129,10 @@ pub enum TurnState {
     Thinking,
     ToolRunning,
     AwaitingApproval,
+    /// The provider asked the turn to wait (rate limit, overload, circuit
+    /// open or a shared cool-down); sent only through
+    /// [`RichChannel::send_provider_wait`], with the wait and its end.
+    ProviderWaiting,
     Done,
     Failed,
 }
@@ -355,6 +359,24 @@ pub trait RichChannel: Channel {
 
     /// Send one structured reply on the bridge.
     async fn send_rich(&self, reply: &RichReply) -> anyhow::Result<()>;
+
+    /// Whether the peer of `conversation_id` shows provider waits as a turn
+    /// state. A channel that does not keeps every turn's frames as they are.
+    fn shows_provider_waits(&self, _conversation_id: &str) -> bool {
+        false
+    }
+
+    /// Tell the peer that turn `turn_id` waits `wait_ms` for the provider,
+    /// until `retry_at`. Sent only when [`Self::shows_provider_waits`].
+    async fn send_provider_wait(
+        &self,
+        _conversation_id: &str,
+        _turn_id: &str,
+        _wait_ms: u64,
+        _retry_at: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
 
     /// Resolver for supervised tool calls. `None` keeps the caller's default.
     fn approval_resolver(&self) -> Option<Arc<dyn ApprovalResolver>> {

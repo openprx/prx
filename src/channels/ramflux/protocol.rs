@@ -24,7 +24,12 @@ pub const BRIDGE_CAPABILITIES: &[&str] = &[
     "bridge_object_ref_v1",
     "bridge_approval_outcome_v1",
     "bridge_agent_runtime_v1",
+    CAPABILITY_PROVIDER_WAITING,
 ];
+
+/// A host that lists this in `bridge.hello` capabilities gets `turn.status`
+/// `provider_waiting` (with `wait_ms` and `retry_at`) on that connection.
+pub const CAPABILITY_PROVIDER_WAITING: &str = "turn_status_provider_waiting_v1";
 
 pub const METHOD_HELLO: &str = "bridge.hello";
 pub const METHOD_PING: &str = "bridge.ping";
@@ -568,6 +573,18 @@ pub struct TurnStatusParams<'a> {
     /// Present when `state` is `awaiting_approval`. This is the prx decision id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub approval_id: Option<&'a str>,
+}
+
+/// `turn.status` `provider_waiting`: the turn waits `wait_ms` for the
+/// provider, until `retry_at` (UTC, RFC 3339). Sent only to a host that
+/// listed [`CAPABILITY_PROVIDER_WAITING`].
+#[derive(Debug, Clone, Serialize)]
+pub struct ProviderWaitingParams<'a> {
+    pub conversation_id: &'a str,
+    pub turn_id: &'a str,
+    pub state: TurnState,
+    pub wait_ms: u64,
+    pub retry_at: String,
 }
 
 /// Canonical JSON: object keys sorted, no insignificant whitespace.

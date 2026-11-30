@@ -250,6 +250,12 @@ fn on_hello(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     }
     let authorization = hello.authorization.unwrap_or(HelloAuthorization::Full);
     inner.auth.set_hello(authorization);
+    inner.auth.set_provider_waiting(
+        hello
+            .capabilities
+            .iter()
+            .any(|capability| capability == protocol::CAPABILITY_PROVIDER_WAITING),
+    );
     inner.set_account(&hello.agent_account_id);
     let persona = inner.bound_persona.clone();
     let prompt_bytes = persona.system_prompt.as_ref().map(String::len).unwrap_or(0);

@@ -1329,6 +1329,20 @@ impl RichChannel for RamfluxChannel {
         outbound::send_reply(&self.inner, reply).await
     }
 
+    fn shows_provider_waits(&self, _conversation_id: &str) -> bool {
+        self.inner.auth.provider_waiting()
+    }
+
+    async fn send_provider_wait(
+        &self,
+        conversation_id: &str,
+        turn_id: &str,
+        wait_ms: u64,
+        retry_at: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<()> {
+        outbound::send_provider_wait(&self.inner, conversation_id, turn_id, wait_ms, retry_at).await
+    }
+
     fn approval_resolver(&self) -> Option<Arc<dyn crate::agent::turn_contracts::ApprovalResolver>> {
         Some(Arc::clone(&self.inner.approvals) as Arc<dyn crate::agent::turn_contracts::ApprovalResolver>)
     }
