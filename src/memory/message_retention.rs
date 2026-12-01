@@ -61,6 +61,9 @@ fn continue_in_background(store: Arc<dyn SyncStore>, days: u32) {
     }
     let spawned = crate::runtime::blocking::spawn_detached_thread("prx-retention", move || {
         let shutdown = store.shutdown_signal();
+        let started = std::time::Instant::now();
+        let mut passes: u32 = 0;
+        let mut events: u64 = 0;
         while !shutdown.is_cancelled() {
             std::thread::sleep(CONTINUE_PAUSE);
             let Some(cutoff) = cutoff_for(days) else {
@@ -69,9 +72,18 @@ fn continue_in_background(store: Arc<dyn SyncStore>, days: u32) {
             match guarded_pass(store.as_ref(), cutoff, CONTINUE_BATCHES, TrimMode::Hourly) {
                 // Another pass runs now; look again after the pause.
                 None => {}
+                // A pass skipped while an rf snapshot is open deleted
+                // nothing and decided nothing: look again after the pause.
+                Some(Ok(trim)) if trim.skipped != TrimSkipped::No => log_pass(cutoff, &trim),
                 Some(Ok(trim)) => {
-                    log_pass(cutoff, &trim);
+                    passes = passes.saturating_add(1);
+                    events = events.saturating_add(trim.events);
+                    // Every continued pass is logged, one that deleted
+                    // nothing too, so the operator sees the backlog shrink.
+                    log_counts(cutoff, &trim);
                     if !trim.more {
+                        let elapsed_ms: u64 = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                        tracing::info!(passes, events, elapsed_ms, "message log retention backlog drained");
                         break;
                     }
                 }
@@ -214,21 +226,26 @@ fn log_pass(cutoff: DateTime<Utc>, trim: &MessageTrim) {
         + trim.compactions
         + trim.notices;
     if deleted > 0 {
-        let cutoff_unix_secs: i64 = cutoff.timestamp();
-        tracing::info!(
-            cutoff_unix_secs,
-            events = trim.events,
-            runs = trim.runs,
-            turns = trim.turns,
-            attempts = trim.attempts,
-            links = trim.links,
-            documents = trim.documents,
-            traces = trim.traces,
-            compactions = trim.compactions,
-            notices = trim.notices,
-            batches = trim.batches,
-            more = trim.more,
-            "message log retention pass"
-        );
+        log_counts(cutoff, trim);
     }
+}
+
+/// The counts line of one pass (see [`log_pass`]).
+fn log_counts(cutoff: DateTime<Utc>, trim: &MessageTrim) {
+    let cutoff_unix_secs: i64 = cutoff.timestamp();
+    tracing::info!(
+        cutoff_unix_secs,
+        events = trim.events,
+        runs = trim.runs,
+        turns = trim.turns,
+        attempts = trim.attempts,
+        links = trim.links,
+        documents = trim.documents,
+        traces = trim.traces,
+        compactions = trim.compactions,
+        notices = trim.notices,
+        batches = trim.batches,
+        more = trim.more,
+        "message log retention pass"
+    );
 }
