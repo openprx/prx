@@ -25,6 +25,12 @@ use std::time::{Duration, Instant, SystemTime};
 /// The shortest rediscovery interval a `ttlMs` hint can ask for.
 const MIN_TTL: Duration = Duration::from_secs(60);
 
+/// The first wait after the stream ends, doubled after each short-lived or failed attempt.
+const BACKOFF_FIRST: Duration = Duration::from_secs(1);
+const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// A stream that lived this long counts as healthy.
+const STABLE_AFTER: Duration = Duration::from_secs(60);
+
 /// Servers marked stale by a listener, waiting for the next catalog refresh.
 pub(super) type StaleSet = Arc<parking_lot::Mutex<HashSet<String>>>;
 
@@ -57,29 +63,74 @@ pub(super) fn spawn_tools_listener(
     let stale = Arc::clone(stale);
     let server = server.to_string();
     let task = tokio::spawn(async move {
-        let filter = SubscriptionFilter::builder().tools_list_changed().build();
-        let mut subscription = match peer.listen(filter).await {
-            Ok(subscription) => subscription,
+        let mut subscription = match open_tools_subscription(&peer).await {
+            Ok(Some(subscription)) => subscription,
+            Ok(None) => {
+                // An empty acknowledgment (a token without push) keeps no stream;
+                // dropping the subscription cancels it on the wire.
+                tracing::debug!(server = %server, "MCP tools listener not acknowledged; closed");
+                return;
+            }
             Err(error) => {
-                let error = redact_provider_text(&error.to_string());
+                let error = redact_provider_text(&error);
                 tracing::warn!(server = %server, error = %error, "MCP tools listener did not start");
                 return;
             }
         };
-        if subscription.acknowledged().tools_list_changed != Some(true) {
-            // An empty acknowledgment (a token without push) keeps no stream;
-            // dropping the subscription cancels it on the wire.
-            tracing::debug!(server = %server, "MCP tools listener not acknowledged; closed");
-            return;
-        }
-        while let Ok(Some(notification)) = subscription.next().await {
-            if matches!(notification, ServerNotification::ToolListChangedNotification(_)) {
-                stale.lock().insert(server.clone());
+        let mut backoff = BACKOFF_FIRST;
+        loop {
+            let started = Instant::now();
+            while let Ok(Some(notification)) = subscription.next().await {
+                if matches!(notification, ServerNotification::ToolListChangedNotification(_)) {
+                    stale.lock().insert(server.clone());
+                }
             }
+            drop(subscription);
+            tracing::info!(target: "mcp_usage", server = ?super::usage::label(&server), "mcp.listen.closed");
+            // A stream that lived long enough was healthy: the next outage starts again at 1 s.
+            backoff = if started.elapsed() >= STABLE_AFTER {
+                BACKOFF_FIRST
+            } else {
+                backoff.saturating_mul(2).min(BACKOFF_MAX)
+            };
+            subscription = loop {
+                if peer.is_transport_closed() {
+                    return;
+                }
+                tokio::time::sleep(jittered(backoff)).await;
+                if peer.is_transport_closed() {
+                    return;
+                }
+                match open_tools_subscription(&peer).await {
+                    Ok(Some(next)) => break next,
+                    // The server stopped acknowledging push: nothing to reopen.
+                    Ok(None) => return,
+                    Err(_) => {
+                        tracing::debug!(server = %server, "MCP tools listener reopen failed; retrying");
+                        backoff = backoff.saturating_mul(2).min(BACKOFF_MAX);
+                    }
+                }
+            };
+            // A change may have been missed while the stream was down.
+            stale.lock().insert(server.clone());
+            tracing::debug!(server = %server, "MCP tools listener reopened");
         }
-        tracing::info!(target: "mcp_usage", server = ?super::usage::label(&server), "mcp.listen.closed");
     });
     Some(task.abort_handle())
+}
+
+/// Open the `toolsListChanged` subscription. `Ok(None)` when the server
+/// acknowledges no push; `Err` carries the failure text.
+async fn open_tools_subscription(peer: &rmcp::Peer<RoleClient>) -> Result<Option<rmcp::service::Subscription>, String> {
+    let filter = SubscriptionFilter::builder().tools_list_changed().build();
+    let subscription = peer.listen(filter).await.map_err(|error| error.to_string())?;
+    Ok((subscription.acknowledged().tools_list_changed == Some(true)).then_some(subscription))
+}
+
+/// `base` with +/-20% random jitter, so reopens of many listeners do not align.
+fn jittered(base: Duration) -> Duration {
+    let factor = 0.4_f64.mul_add(rand::random::<f64>(), 0.8);
+    Duration::try_from_secs_f64(base.as_secs_f64() * factor).unwrap_or(base)
 }
 
 /// Whether a connection can still carry a call.
