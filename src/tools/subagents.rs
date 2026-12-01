@@ -1244,7 +1244,10 @@ mod tests {
         let tool = SubagentsTool::new(Arc::new(RwLock::new(runs)));
         let result = tool.execute(json!({"action": "kill", "run_id": "r1"})).await.unwrap();
         assert!(!result.success);
-        assert!(result.error.as_deref().unwrap_or("").contains("completed"));
+        assert_eq!(
+            result.error.as_deref(),
+            Some("Subagent `r1` had already finished; nothing was running.")
+        );
     }
 
     #[tokio::test]
