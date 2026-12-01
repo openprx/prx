@@ -252,9 +252,16 @@ pub async fn handle_command(command: XinCommands, config: &Config) -> Result<()>
 }
 
 fn run_output(run: &runner::XinManualRun) -> serde_json::Value {
-    serde_json::json!({
-        "task_id": run.task_id,
-        "success": run.success,
-        "output": run.output,
-    })
+    match run.state {
+        runner::XinManualRunState::Ran => serde_json::json!({
+            "task_id": run.task_id,
+            "success": run.success,
+            "output": run.output,
+        }),
+        runner::XinManualRunState::AlreadyRunning => serde_json::json!({
+            "task_id": run.task_id,
+            "status": "running",
+            "reason": run.output,
+        }),
+    }
 }

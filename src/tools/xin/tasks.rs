@@ -488,6 +488,15 @@ impl XinTool {
                     return Ok(tool_error("Missing 'task_id' parameter"));
                 };
                 match crate::xin::runner::run_task_now(cfg, &self.security, task_id).await {
+                    Ok(run) if run.state == crate::xin::runner::XinManualRunState::AlreadyRunning => Ok(ToolResult {
+                        success: true,
+                        output: serde_json::to_string_pretty(&json!({
+                            "task_id": run.task_id,
+                            "status": "running",
+                            "reason": run.output,
+                        }))?,
+                        error: None,
+                    }),
                     Ok(run) => Ok(ToolResult {
                         success: run.success,
                         output: serde_json::to_string_pretty(&json!({
@@ -497,7 +506,16 @@ impl XinTool {
                         }))?,
                         error: (!run.success).then(|| "xin task execution failed".to_string()),
                     }),
-                    Err(error) => Ok(tool_error(error.to_string())),
+                    // The reason goes in the result as well as the error.
+                    Err(error) => Ok(ToolResult {
+                        success: false,
+                        output: serde_json::to_string_pretty(&json!({
+                            "task_id": task_id,
+                            "status": "error",
+                            "reason": error.to_string(),
+                        }))?,
+                        error: Some(error.to_string()),
+                    }),
                 }
             }
 

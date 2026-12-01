@@ -40,7 +40,32 @@ pub struct XinManualRun {
     pub task_id: String,
     pub success: bool,
     pub output: String,
+    pub state: XinManualRunState,
 }
+
+/// What a manual run did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XinManualRunState {
+    /// The run was claimed and executed here; `success` and `output` are its.
+    Ran,
+    /// The task was already claimed (by the scheduler or another manual run)
+    /// and runs there; its result is recorded in its runs. Nothing ran here.
+    AlreadyRunning,
+}
+
+impl XinManualRun {
+    fn already_running(task_id: String) -> Self {
+        Self {
+            task_id,
+            success: true,
+            output: ALREADY_RUNNING_REASON.to_owned(),
+            state: XinManualRunState::AlreadyRunning,
+        }
+    }
+}
+
+/// The reason a manual run of a task that already runs reports.
+pub const ALREADY_RUNNING_REASON: &str = "already claimed by the scheduler; its result is recorded in its runs";
 
 tokio::task_local! {
     pub(super) static CONFIG_GENERATION: Arc<crate::config::ConfigGeneration>;
@@ -151,7 +176,7 @@ pub(crate) fn runner_interval_minutes(config: &Config) -> u32 {
 pub async fn run_task_now(config: &Config, security: &SecurityPolicy, task_id: &str) -> Result<XinManualRun> {
     let task = store::get_task(config, task_id)?;
     if task.status == crate::xin::types::TaskStatus::Running {
-        anyhow::bail!("Xin task '{task_id}' is already running");
+        return Ok(XinManualRun::already_running(task.id));
     }
     if task.status == crate::xin::types::TaskStatus::Cancelled {
         anyhow::bail!("Xin task '{task_id}' is cancelled; resume it before running");
@@ -171,6 +196,13 @@ pub async fn run_task_now(config: &Config, security: &SecurityPolicy, task_id: &
                 (false, format!("xin run did not complete: {error}"))
             })
         }
+        // Claimed by someone else between the read and the claim.
+        Ok(None)
+            if store::get_task(config, &task.id)
+                .is_ok_and(|current| current.status == crate::xin::types::TaskStatus::Running) =>
+        {
+            return Ok(XinManualRun::already_running(task.id));
+        }
         Ok(None) => (false, "task is already running, disabled, or cancelled".to_string()),
         Err(e) => {
             tracing::warn!(target: "xin", task_id = %task.id, "failed to claim task: {e}");
@@ -181,6 +213,7 @@ pub async fn run_task_now(config: &Config, security: &SecurityPolicy, task_id: &
         task_id: task.id,
         success,
         output,
+        state: XinManualRunState::Ran,
     })
 }
 

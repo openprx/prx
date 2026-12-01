@@ -411,7 +411,12 @@ one-shot, on `once`. `POST /api/cron/jobs/{id}/run` ("run now") runs a job
 the way the scheduler runs it when it is due: on a task of its own, listed by
 `prx tasks`, with the same creator, level and delivery. A shell job's command
 passes the command policy first; an agent job has no command and is not
-checked. A request that is dropped does not cancel the run.
+checked. A request that is dropped does not cancel the run. A Xin `run`
+(the xin tool's action or `prx xin run`) of a task that is already running, for
+example because the dispatcher claimed a task due at once right after `add`,
+succeeds with `{"task_id", "status": "running", "reason": "already claimed by
+the scheduler; its result is recorded in its runs"}`; any other failure carries
+its reason in the result.
 Retiring a named agent (`DELETE /api/agents/{name}`) pauses every cron job,
 Xin task and Xin goal that agent created, and its purge removes them: the
 jobs are chosen by their recorded creator agent, so jobs the agent created in
