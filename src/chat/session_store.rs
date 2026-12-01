@@ -610,7 +610,6 @@ fn safe_branch_session_id() -> String {
     id
 }
 
-#[cfg(feature = "terminal-tui")]
 pub(super) fn rewound_chat_session_from(current: &session::ChatSession, keep_turns: usize) -> session::ChatSession {
     let mut rewound = current.clone();
     rewound.turns.truncate(keep_turns);

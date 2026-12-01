@@ -505,21 +505,83 @@ fn test_chat_plain_branch_forks_prefix_no_tui_chrome() {
     );
 }
 
-#[test]
-#[serial(prx_chat_pty)]
-fn test_chat_plain_rewind_env_override_cannot_bypass_interactive_confirmation() {
-    let guard = new_harness_guard().expect("harness guard");
+/// Write `level` as `[autonomy] level` into the harness config, keeping every
+/// other key; the defaults are serialized first when no config exists yet.
+fn set_chat_autonomy_level(guard: &HarnessGuard, level: &str) {
+    let path = guard.config_dir.join("config.toml");
+    let mut document = if path.exists() {
+        toml::from_str::<toml::Value>(&std::fs::read_to_string(&path).expect("test: read chat config"))
+            .expect("test: parse chat config")
+    } else {
+        toml::Value::try_from(openprx::config::Config::default()).expect("test: serialize chat defaults")
+    };
+    document
+        .as_table_mut()
+        .expect("test: chat config table")
+        .entry("autonomy")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .expect("test: autonomy table")
+        .insert("level".to_string(), toml::Value::String(level.to_string()));
+    std::fs::write(&path, toml::to_string(&document).expect("test: encode chat config"))
+        .expect("test: write chat config");
+}
 
+/// Save a one-exchange (two-message) plain chat session and return its id.
+fn saved_two_message_session(guard: &HarnessGuard) -> String {
     let _ = run_chat_script_in(
-        &guard,
+        guard,
         &["--plain"],
         &[("OPENPRX_MOCK_RESPONSE", "REWIND_SOURCE_REPLY")],
         "rewind source\n/exit\n",
     );
-    let source_id = first_saved_session_id(&list_sessions_in(&guard));
+    first_saved_session_id(&list_sessions_in(guard))
+}
 
+fn assert_no_tui_chrome(output: &str, what: &str) {
+    assert!(
+        !output.contains("PRX Chat |")
+            && !output.contains("Ctrl+G sessions")
+            && !output.contains("attached #")
+            && !output.contains("diff workspace diff"),
+        "--plain {what} must not render TUI chrome; output:\n{output}"
+    );
+}
+
+/// At Full, plain `/rewind` trims the session at once, with no prompt; below
+/// Full, plain mode has no prompt to show and an env override cannot stand in
+/// for one, so the session stays unchanged.
+#[test]
+#[serial(prx_chat_pty)]
+fn test_chat_plain_rewind_applies_at_full_and_fails_closed_below() {
+    let full = new_harness_guard().expect("harness guard");
+    set_chat_autonomy_level(&full, "full");
+    let source_id = saved_two_message_session(&full);
     let output = run_chat_script_in(
-        &guard,
+        &full,
+        &["--plain"],
+        &[("PRX_TUI", "1"), ("OPENPRX_MOCK_RESPONSE", "REWIND_UNUSED_REPLY")],
+        &format!("/resume {source_id}\n/rewind 1\n/cost\n/exit\n"),
+    );
+    assert!(
+        output.contains(&format!("Rewound chat session {source_id} to 1 messages.")),
+        "plain /rewind at Full must report the applied rewind; output:\n{output}"
+    );
+    assert!(
+        output.contains("Turns:        1"),
+        "plain /rewind 1 at Full must leave one message before the next prompt; output:\n{output}"
+    );
+    assert!(
+        !output.contains("Confirm rewind") && !output.contains("requires interactive confirmation"),
+        "plain /rewind at Full must not ask for confirmation; output:\n{output}"
+    );
+    assert_no_tui_chrome(&output, "/rewind at Full");
+
+    let supervised = new_harness_guard().expect("harness guard");
+    set_chat_autonomy_level(&supervised, "supervised");
+    let source_id = saved_two_message_session(&supervised);
+    let output = run_chat_script_in(
+        &supervised,
         &["--plain"],
         &[
             ("PRX_TUI", "1"),
@@ -528,34 +590,55 @@ fn test_chat_plain_rewind_env_override_cannot_bypass_interactive_confirmation() 
         ],
         &format!("/resume {source_id}\n/rewind 0\n/cost\n/exit\n"),
     );
-
     assert!(
-        output.contains("Rewind requires interactive confirmation"),
-        "plain rewind must fail closed before any env override path; output:\n{output}"
+        output
+            .contains("Rewind requires interactive confirmation; unavailable in this mode. Current session unchanged."),
+        "plain /rewind below Full must fail closed before any env override path; output:\n{output}"
     );
     assert!(
         output.contains("Turns:        2"),
-        "plain rewind must leave the resumed two-turn session unchanged; output:\n{output}"
+        "plain /rewind below Full must leave the resumed two-message session unchanged; output:\n{output}"
     );
-    assert!(
-        !output.contains("PRX Chat |")
-            && !output.contains("Ctrl+G sessions")
-            && !output.contains("attached #")
-            && !output.contains("diff workspace diff"),
-        "--plain /rewind fail-closed path must not render TUI chrome; output:\n{output}"
-    );
+    assert_no_tui_chrome(&output, "/rewind below Full");
 }
 
+/// At Full, plain `/apply` writes the proposed diff at once, with no prompt;
+/// below Full, plain mode has no prompt to show and an env override cannot
+/// stand in for one, so the workspace stays unchanged.
 #[test]
 #[serial(prx_chat_pty)]
-fn test_chat_plain_apply_env_override_cannot_bypass_interactive_confirmation() {
-    let guard = new_harness_guard().expect("harness guard");
-    let target = guard.workspace_dir.join("apply.txt");
-    std::fs::write(&target, "old\n").expect("seed apply target");
+fn test_chat_plain_apply_applies_at_full_and_fails_closed_below() {
     let assistant_patch = "```diff\n--- a/apply.txt\n+++ b/apply.txt\n@@ -1 +1 @@\n-old\n+new\n```";
 
+    let full = new_harness_guard().expect("harness guard");
+    set_chat_autonomy_level(&full, "full");
+    let target = full.workspace_dir.join("apply.txt");
+    std::fs::write(&target, "old\n").expect("seed apply target");
     let output = run_chat_script_in(
-        &guard,
+        &full,
+        &["--plain"],
+        &[("PRX_TUI", "1"), ("OPENPRX_MOCK_RESPONSE", assistant_patch)],
+        "please propose a patch\n/apply\n/exit\n",
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("read target"),
+        "new\n",
+        "plain /apply at Full must write the diff before the next prompt; output:\n{output}"
+    );
+    assert!(
+        !output.contains("Confirm diff apply")
+            && !output.contains("requires interactive TUI approval")
+            && !output.contains("Workspace unchanged"),
+        "plain /apply at Full must not ask for confirmation or report an unchanged workspace; output:\n{output}"
+    );
+    assert_no_tui_chrome(&output, "/apply at Full");
+
+    let supervised = new_harness_guard().expect("harness guard");
+    set_chat_autonomy_level(&supervised, "supervised");
+    let target = supervised.workspace_dir.join("apply.txt");
+    std::fs::write(&target, "old\n").expect("seed apply target");
+    let output = run_chat_script_in(
+        &supervised,
         &["--plain"],
         &[
             ("PRX_TUI", "1"),
@@ -564,27 +647,16 @@ fn test_chat_plain_apply_env_override_cannot_bypass_interactive_confirmation() {
         ],
         "please propose a patch\n/apply\n/exit\n",
     );
-
     assert!(
-        output.contains("Diff apply requires interactive TUI approval"),
-        "plain /apply must fail closed through the real sessions_redraw_handle gate; output:\n{output}"
-    );
-    assert!(
-        output.contains("Workspace unchanged"),
-        "plain /apply must visibly report unchanged workspace; output:\n{output}"
+        output.contains("Diff apply requires interactive TUI approval; unavailable in this mode. Workspace unchanged."),
+        "plain /apply below Full must fail closed through the real sessions_redraw_handle gate; output:\n{output}"
     );
     assert_eq!(
         std::fs::read_to_string(&target).expect("read target"),
         "old\n",
-        "OPENPRX_APPROVAL_OVERRIDE=allow must not let plain /apply mutate files"
+        "OPENPRX_APPROVAL_OVERRIDE=allow must not let plain /apply below Full mutate files"
     );
-    assert!(
-        !output.contains("PRX Chat |")
-            && !output.contains("Ctrl+G sessions")
-            && !output.contains("attached #")
-            && !output.contains("diff workspace diff"),
-        "--plain /apply fail-closed path must not render TUI chrome; output:\n{output}"
-    );
+    assert_no_tui_chrome(&output, "/apply below Full");
 }
 
 /// 6. East Asian wide (CJK) characters in the mock response must appear contiguously

@@ -73,34 +73,6 @@ pub(super) struct PendingDiffApply {
     pub(super) approval_rx: tokio::sync::oneshot::Receiver<bool>,
 }
 
-/// A rewind to `target_session` that needs no prompt (effective level
-/// Full): its approval has already answered yes, so the chat loop applies
-/// it on its next turn through the approved-rewind path.
-#[cfg(feature = "terminal-tui")]
-pub(super) fn pre_approved_rewind(target_session: session::ChatSession) -> PendingChatRewind {
-    let (approval_tx, approval_rx) = tokio::sync::oneshot::channel::<bool>();
-    // The receiver is held right here, so the send cannot fail.
-    let _ = approval_tx.send(true);
-    PendingChatRewind {
-        tool_id: format!("chat_rewind:{}", uuid::Uuid::new_v4()),
-        target_session,
-        approval_rx,
-    }
-}
-
-/// A diff apply of `plan` that needs no prompt (effective level Full), as
-/// [`pre_approved_rewind`].
-pub(super) fn pre_approved_diff_apply(plan: diff_apply::DiffApplyPlan) -> PendingDiffApply {
-    let (approval_tx, approval_rx) = tokio::sync::oneshot::channel::<bool>();
-    // The receiver is held right here, so the send cannot fail.
-    let _ = approval_tx.send(true);
-    PendingDiffApply {
-        tool_id: format!("diff_apply:{}", uuid::Uuid::new_v4()),
-        plan,
-        approval_rx,
-    }
-}
-
 pub(super) fn approval_in_progress(
     approval_router: Option<&Arc<dispatcher::ApprovalRouter>>,
     pending_chat_rewind: &Option<PendingChatRewind>,

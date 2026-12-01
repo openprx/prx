@@ -710,11 +710,55 @@ Retry with a compatible model: /provider {shown} <model>",
                                 emit_chat_output(approval_already_pending_message());
                                 continue;
                             }
-                            // At Full nothing is asked: the rewind is queued
-                            // already approved and applied by the same path an
-                            // approved prompt takes.
-                            let rewind_unasked = ctx.security.autonomy == crate::security::AutonomyLevel::Full;
-                            if sessions_redraw_handle.is_none() && !rewind_unasked {
+                            // At Full nothing is asked: the rewind runs now, in
+                            // every mode, through the switch an approved prompt
+                            // takes, and its result is shown.
+                            if ctx.security.autonomy == crate::security::AutonomyLevel::Full {
+                                let target_session = rewound_chat_session_from(&chat_session.session(), keep_turns);
+                                let target_id = target_session.id.clone();
+                                let target_turns = target_session.turn_count();
+                                match apply_chat_session_switch(
+                                    ChatSwitchCtx {
+                                    chat_session: &mut chat_session,
+                                    commits: &turn_signal,
+                                    chat_session_key: &mut chat_session_key,
+                                    fabric_turn_seq: &mut fabric_turn_seq,
+                                    history: &mut history,
+                                    approval_router: approval_router.as_ref(),
+                                    pending_chat_rewind: &mut pending_chat_rewind,
+                                    pending_diff_apply: &mut pending_diff_apply,
+                                    chat_sessions: &mut chat_sessions,
+                                    ignored_session_events: &mut ignored_session_events,
+                                    session_rings: &mut session_rings,
+                                    reported_sessions: &mut reported_sessions,
+                                    announced_started_sessions: &mut announced_started_sessions,
+                                    last_sessions_summary: &mut last_sessions_summary,
+                                    last_sessions_entries: &mut last_sessions_entries,
+                                    attached_follow: &mut attached_follow,
+                                    attached_follow_seq: &mut attached_follow_seq,
+                                    chat_dispatcher: &chat_dispatcher,
+                                    redraw_handle: sessions_redraw_handle.as_ref(),
+                                    config: &config,
+                                    provider_name,
+                                    model_name,
+                                    #[cfg(feature = "terminal-tui")]
+                                    chat_mirror: &chat_mirror,
+                                    },
+                                    target_session,
+                                    true,
+                                )
+                                .await
+                                {
+                                    Ok(()) => emit_chat_output(&format!(
+                                        "Rewound chat session {target_id} to {target_turns} messages."
+                                    )),
+                                    Err(e) => {
+                                        emit_chat_output(&format!("Rewind aborted: failed to save trimmed session: {e}"));
+                                    }
+                                }
+                                continue;
+                            }
+                            if sessions_redraw_handle.is_none() {
                                 emit_chat_output(
                                     "Rewind requires interactive confirmation; unavailable in this mode. Current session unchanged.",
                                 );
@@ -729,14 +773,6 @@ Retry with a compatible model: /provider {shown} <model>",
                             }
                             #[cfg(feature = "terminal-tui")]
                             {
-                                if rewind_unasked {
-                                    pending_chat_rewind = Some(pre_approved_rewind(rewound_chat_session_from(
-                                        &chat_session.session(),
-                                        keep_turns,
-                                    )));
-                                    emit_chat_output(&format!("Rewinding to {keep_turns} messages."));
-                                    continue;
-                                }
                                 let Some(router) = approval_router.as_ref() else {
                                     emit_chat_output(
                                         "Rewind requires interactive confirmation; approval router unavailable. Current session unchanged.",
@@ -804,12 +840,15 @@ Retry with a compatible model: /provider {shown} <model>",
                             continue;
                         }
                     };
-                    // At Full nothing is asked: the plan is queued already
-                    // approved and applied by the same path an approved
-                    // prompt takes.
+                    // At Full nothing is asked: the plan is applied now, in
+                    // every mode, as an approved prompt applies it, and its
+                    // result is shown.
                     if ctx.security.autonomy == crate::security::AutonomyLevel::Full {
-                        pending_diff_apply = Some(pre_approved_diff_apply(plan));
-                        emit_chat_output("Applying the diff.");
+                        let security = crate::runtime::bootstrap::build_security_policy(&config);
+                        match diff_apply::execute_plan(&plan, security.as_ref()).await {
+                            Ok(message) => emit_chat_output(&message),
+                            Err(error) => emit_chat_output(&format!("Diff apply aborted: {error}. Workspace unchanged.")),
+                        }
                         continue;
                     }
                     #[cfg(not(feature = "terminal-tui"))]
