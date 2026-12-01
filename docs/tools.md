@@ -273,7 +273,28 @@ once with the legacy handshake. A connection that fails drops the kept version.
 An HTTP MCP server keeps one connection for its listing and its calls, so the
 `x-mcp-header` parameters of a tool are mirrored into `Mcp-Param-*` headers. Its
 static headers (`mcp.servers.<name>.headers`) are sent with every request; see
-[configuration](configuration.md#mcp-server-http-headers).
+[configuration](configuration.md#mcp-server-http-headers). A 401 or 403 challenge is
+reported as `MCP server '<name>' requires authorization: set mcp.servers.<name>.headers`
+when no headers are configured, and as `MCP server '<name>' rejected the configured
+credential (mcp.servers.<name>.headers); check or replace it` when they are. Neither
+text shows a header value or the challenge.
+
+## MCP list freshness
+
+Each connection to a 2026-07-28 server opens one `subscriptions/listen` stream for list
+changes. It asks for `toolsListChanged` when the server declares `tools.listChanged` and
+for `resourcesListChanged` when it declares `resources.listChanged`; a server that declares
+neither gets no stream. A notification (logged as `mcp.notify` with its method) marks that
+list of the server stale, and the next MCP refresh (the next `mcp_call` or turn that uses
+MCP) lists it again: `tools/list` republishes the server's tools when they changed, and
+`resources/list` over the live connection records the server's resource count, shown as
+`resource_count` in `mcp_call {"action":"status"}`. Resource reads stay live and are never
+served from that listing. A stream that ends is reopened on the same connection with the
+backoff of resource subscriptions (1 s doubling to 60 s, +/-20% jitter) until the
+connection is closed or reset; after a reopen both lists are marked stale, because a change
+may have been missed. A new connection, for example after a reset or a changed credential,
+opens its own stream. A tool list that came with a `ttlMs` hint is listed again once that
+time has passed (at least 60 s), with or without a stream.
 
 ## MCP usage records
 
@@ -340,14 +361,18 @@ request key (the form fields and schema, or the URL to give the user) and the ex
 The model answers with `mcp_call` `{"action":"respond","handle":"<uuid>","responses":{"<key>":{"action":"accept","content":{...}}}}`;
 `"decline"` or `"cancel"` (no content) refuses a key, and a URL request is answered with
 `{"action":"accept"}` once the user finished there. PRX then retries the original request (same server, tool and
-arguments, or same URI) with the responses and the server's `requestState` exactly as received, and returns
-the server's answer. A retry that is answered with `input_required` again gets a new handle; there is no
-round limit. No PRX prompt or confirmation is added.
+arguments, or same URI) with the responses and the server's latest `requestState` exactly as received, and
+returns the server's answer. A retry that is answered with `input_required` again (for example an approval
+that is not done yet) keeps the same handle, and the result starts with `input still required: handle
+<uuid>`; the handle now holds the server's newest `requestState` and requests, so the next `respond`, also one
+after an approval page or a URL step, sends the latest state. There is no round limit. Every such result
+ends with one line saying to answer the handle again to retry the pending request, because a new call of the
+tool is a new request without any `requestState`. No PRX prompt or confirmation is added.
 
 - A handle lives in memory until it is answered or the process ends; there is no expiry and no cap. It is
   not bound to the session that made the call. A second answer, or an unknown handle, is the tool error
   `unknown or already answered input handle`, and nothing is sent.
-- The handle is consumed once the server answers the retry. A reply with a missing key, a key the server did
+- The handle is consumed once the server answers the retry with a result or an error. A reply with a missing key, a key the server did
   not ask or a value that is not an elicitation result is refused before anything is sent, and the handle
   stays valid; so does a retry that gets no answer (connect or transport failure, operator-set timeout).
 - Sampling (`sampling/createMessage`) and roots (`roots/list`) requests, both deprecated, are answered by PRX
@@ -355,7 +380,8 @@ round limit. No PRX prompt or confirmation is added.
 - The retry of a call has no deadline unless `request_timeout_ms` is set; the retry of a read uses the
   bounded request timeout of `read`. A read-only autonomy level refuses the retry of a call, as it refuses
   the call itself.
-- `requestState` never reaches the model, a log line or a transcript.
+- `requestState` never reaches the model or a transcript. Debug log lines name it only by the first 12 hex
+  characters of its SHA-256 (`request_state=`, `-` when the server sent none), the digest servers commonly log.
 - Servers that speak the legacy revision (2025-11-25) never answer with `input_required`. They also see the
   elicitation capability; an `elicitation/create` request they send during a call is declined by the MCP
   client library.
@@ -379,7 +405,9 @@ that does not, or a server that chooses not to, answers as before and PRX sends 
   returns `{"server":...,"task_id":"<id>","status":"working",...}` at once when the server starts a task (a
   server that answers with a result returns the result as usual). The model checks the task with
   `{"action":"task","server":"<name>","task_id":"<id>","op":"get"}`, which returns the state while it runs and
-  the final result once it ended, and cancels it with `"op":"cancel"`. Neither `cancel` nor `respond` on a
+  the final result once it ended, and cancels it with `"op":"cancel"`. `background` is PRX-side only: the
+  tasks extension lets the server alone decide whether a call becomes a task, so the request sent is the
+  same with and without it. Neither `cancel` nor `respond` on a
   task's input handle takes the read-only check: both continue or stop a call that was already authorized.
 - A task that asks for input (`input_required`) gives the model an input handle as described in
   [MCP input requests](#mcp-input-requests); `respond` sends the answers with `tasks/update`. An inline task
