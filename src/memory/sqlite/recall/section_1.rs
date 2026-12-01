@@ -47,6 +47,19 @@ pub(super) const fn vector_candidate_cap(limit: usize, configured: usize) -> usi
     if limit > configured { limit } else { configured }
 }
 
+/// The saved terminal chat records (`chat_session:<id>`) are session-restore
+/// state, loaded by exact key or by listing, never recall memory: every recall
+/// candidate statement leaves them out with this conjunct on `memories.key`
+/// (`{alias}` is the table alias with its dot, or empty).
+fn not_a_session_snapshot(alias: &str) -> String {
+    format!("{alias}key NOT GLOB 'chat_session:*'")
+}
+
+/// Whether `key` names a saved terminal chat record (see [`not_a_session_snapshot`]).
+fn is_session_snapshot_key(key: &str) -> bool {
+    key.starts_with("chat_session:")
+}
+
 pub(super) struct VectorCandidateQuery {
     pub(super) sql: String,
     pub(super) params: Vec<Box<dyn rusqlite::types::ToSql>>,
@@ -62,12 +75,15 @@ pub(super) fn vector_candidate_query(
     session_id: Option<&str>,
     configured_candidate_cap: usize,
 ) -> VectorCandidateQuery {
-    let mut sql = "SELECT id, embedding FROM memories
+    let mut sql = format!(
+        "SELECT id, embedding FROM memories
                    WHERE embedding IS NOT NULL
                      AND embedding_provider = ?1
                      AND embedding_model = ?2
-                     AND embedding_dimensions = ?3"
-        .to_string();
+                     AND embedding_dimensions = ?3
+                     AND {}",
+        not_a_session_snapshot("")
+    );
     let mut params: Vec<Box<dyn rusqlite::types::ToSql>> = vec![
         Box::new(provider.to_string()),
         Box::new(model.to_string()),
@@ -979,14 +995,17 @@ impl SqliteMemory {
             return Ok(Vec::new());
         }
 
-        let sql = "SELECT m.id, bm25(memories_fts) as score
+        let sql = format!(
+            "SELECT m.id, bm25(memories_fts) as score
                    FROM memories_fts f
                    JOIN memories m ON m.rowid = f.rowid
-                   WHERE memories_fts MATCH ?1
+                   WHERE memories_fts MATCH ?1 AND {}
                    ORDER BY score
-                   LIMIT ?2";
+                   LIMIT ?2",
+            not_a_session_snapshot("m.")
+        );
 
-        let mut stmt = conn.prepare(sql)?;
+        let mut stmt = conn.prepare(&sql)?;
         #[allow(clippy::cast_possible_wrap)]
         let limit_i64 = limit as i64;
 

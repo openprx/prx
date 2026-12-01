@@ -341,9 +341,10 @@ impl SqliteMemory {
                     let where_clause = conditions.join(" OR ");
                     let sql = format!(
                         "SELECT id, key, content, category, created_at, session_id, useful_count FROM memories
-                         WHERE {where_clause}
+                         WHERE ({where_clause}) AND {}
                          ORDER BY updated_at DESC
                          LIMIT ?{}",
+                        not_a_session_snapshot(""),
                         keywords.len() * 2 + 1
                     );
                     let mut stmt = conn.prepare(&sql)?;
@@ -495,8 +496,9 @@ impl SqliteMemory {
             let sql = format!(
                 "SELECT m.content FROM memories_fts f JOIN memories m ON m.rowid = f.rowid \
                  WHERE memories_fts MATCH ? AND ({scope_sql}){partition_sql} \
-                 AND length(CAST(m.content AS BLOB)) <= 4096 \
-                 ORDER BY bm25(memories_fts) LIMIT ?"
+                 AND length(CAST(m.content AS BLOB)) <= 4096 AND {snapshot} \
+                 ORDER BY bm25(memories_fts) LIMIT ?",
+                snapshot = not_a_session_snapshot("m.")
             );
             let mut params = Vec::with_capacity(scope_params.len() + partition_params.len() + 2);
             params.push(Value::from(fts_query));
@@ -554,8 +556,9 @@ impl SqliteMemory {
                  AND (m.source_event_id IS NULL OR length(CAST(m.source_event_id AS BLOB)) <= 128) \
                  AND length(CAST(m.key AS BLOB)) <= 1024 AND length(CAST(m.category AS BLOB)) <= 128 \
                  AND (m.session_id IS NULL OR length(CAST(m.session_id AS BLOB)) <= 512) \
-                 AND (? IS NULL OR m.session_id = ?) \
-                 ORDER BY bm25(memories_fts) LIMIT ?"
+                 AND (? IS NULL OR m.session_id = ?) AND {snapshot} \
+                 ORDER BY bm25(memories_fts) LIMIT ?",
+                snapshot = not_a_session_snapshot("m.")
             );
             let mut params = Vec::with_capacity(scope_params.len() + partition_params.len() + 4);
             params.push(Value::from(fts_query));
@@ -658,6 +661,7 @@ impl SqliteMemory {
                         });
                     }
                 }
+                rows.retain(|entry| !is_session_snapshot_key(&entry.key));
                 let rows = retain_partition_entries(&conn, rows, context.agent_partition.as_ref())?;
                 Ok((rows, principal))
             })

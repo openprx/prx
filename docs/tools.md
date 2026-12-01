@@ -1203,8 +1203,12 @@ forgotten value, in the same transaction: every autosave (the `user_msg:` rows
 and the other conversation autosaves) of the memory's workspace and owner whose
 stored text contains the value exactly, with its embeddings, links and index
 entries, so the value does not come back through recall or `memory_search`.
-The saved terminal chat record (`chat_session:<id>`) and the transcript itself
-are not rewritten. A value shorter than 8 characters is not searched for (it
+Because the match is on the value alone, forgetting a value of 8 or more
+characters removes every autosave of that owner that contains it, also
+autosaves of unrelated turns. The saved terminal chat record
+(`chat_session:<id>`) and the transcript itself are not rewritten; the saved
+chat record is session-restore state and is never a recall or search candidate
+(it is loaded by its exact key or by listing). A value shorter than 8 characters is not searched for (it
 would match unrelated text); a sealed value is not searched for either; a sealed
 copy that cannot be read is left. The tool result says how many copies it
 removed, or why none were searched for, and how many sealed copies were left.
