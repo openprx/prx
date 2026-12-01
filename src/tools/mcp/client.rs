@@ -208,7 +208,11 @@ impl McpTool {
                 if http_session::is_transport_failure(&error) {
                     http_session::reset_if_current(slot, &client).await;
                 }
-                Err(http_session::with_authorization_hint(server_name, error.into()))
+                Err(http_session::with_authorization_hint(
+                    server_name,
+                    !server.headers.is_empty(),
+                    error.into(),
+                ))
             }
             Err(_) => {
                 http_session::reset_if_current(slot, &client).await;

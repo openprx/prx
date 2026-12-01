@@ -51,6 +51,8 @@ enum Attachment {
     Http {
         slot: HttpSessionSlot,
         client: Arc<McpClient>,
+        /// The server's configuration sends headers (a credential).
+        credentialed: bool,
     },
 }
 
@@ -142,7 +144,11 @@ impl McpTool {
                         self.record_server_era(server, Some(learnt));
                         Ok(AttachedPeer {
                             peer: client.peer().clone(),
-                            attachment: Attachment::Http { slot, client },
+                            attachment: Attachment::Http {
+                                slot,
+                                client,
+                                credentialed: !config.headers.is_empty(),
+                            },
                             _lifecycle: lifecycle,
                         })
                     }
@@ -173,7 +179,7 @@ impl McpTool {
 /// The slot lock is held only for the check and the take, never across a read.
 pub(super) async fn reset_attached(attached: &AttachedPeer<'_>) {
     match &attached.attachment {
-        Attachment::Http { slot, client } => http_session::reset_if_current(slot, client).await,
+        Attachment::Http { slot, client, .. } => http_session::reset_if_current(slot, client).await,
         Attachment::Stdio { slot, generation } => {
             let failed = {
                 let mut guard = slot.lock().await;
@@ -292,7 +298,7 @@ async fn list_items(peer: &Peer<RoleClient>) -> Result<(Vec<Resource>, Vec<Resou
 /// same authorization hint as the call path.
 pub(super) fn request_error(server: &str, attached: &AttachedPeer<'_>, error: anyhow::Error) -> anyhow::Error {
     match attached.attachment {
-        Attachment::Http { .. } => http_session::with_authorization_hint(server, error),
+        Attachment::Http { credentialed, .. } => http_session::with_authorization_hint(server, credentialed, error),
         Attachment::Stdio { .. } => error,
     }
 }

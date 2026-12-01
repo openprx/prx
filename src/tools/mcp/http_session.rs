@@ -109,8 +109,10 @@ fn transport_headers(
 }
 
 /// The error for a 401 or 403 challenge: it names the server and the setting
-/// to fill, never the challenge text.
-pub(super) fn with_authorization_hint(server_name: &str, error: anyhow::Error) -> anyhow::Error {
+/// to fill, or, when the server is `credentialed` (its configuration sends
+/// headers), says the server rejected that credential. Never the challenge
+/// text or a header value.
+pub(super) fn with_authorization_hint(server_name: &str, credentialed: bool, error: anyhow::Error) -> anyhow::Error {
     let challenged = error
         .downcast_ref::<ClientInitializeError>()
         .is_some_and(|error| error.auth_challenge().is_some())
@@ -119,7 +121,14 @@ pub(super) fn with_authorization_hint(server_name: &str, error: anyhow::Error) -
             .is_some_and(|error| error.auth_challenge().is_some());
     if challenged {
         let server = server_name.escape_default();
-        anyhow::anyhow!("MCP server '{server}' requires authorization: set mcp.servers.{server}.headers")
+        if credentialed {
+            anyhow::anyhow!(
+                "MCP server '{server}' rejected the configured credential (mcp.servers.{server}.headers); \
+                 check or replace it"
+            )
+        } else {
+            anyhow::anyhow!("MCP server '{server}' requires authorization: set mcp.servers.{server}.headers")
+        }
     } else {
         error
     }
@@ -184,7 +193,7 @@ pub(super) async fn acquire(
     let (client, learnt) =
         McpTool::connect_http_retrying(server_name, url, headers, server.startup_timeout_ms, full, era)
             .await
-            .map_err(|error| with_authorization_hint(server_name, error))?;
+            .map_err(|error| with_authorization_hint(server_name, !server.headers.is_empty(), error))?;
     // Bounded by the request timeout: discovery holds the lifecycle write lock
     // here. A timeout closes the new connection like a failed listing does,
     // and the slot stays empty.
@@ -193,7 +202,11 @@ pub(super) async fn acquire(
         Ok(Ok(list)) => (list.items, list.ttl_ms),
         Ok(Err(error)) => {
             let _ = client.cancel().await;
-            return Err(with_authorization_hint(server_name, error.into()));
+            return Err(with_authorization_hint(
+                server_name,
+                !server.headers.is_empty(),
+                error.into(),
+            ));
         }
         Err(_) => {
             let _ = client.cancel().await;
