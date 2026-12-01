@@ -2281,9 +2281,9 @@ Discovery publishes metadata and schemas; it never grants execution authority.
 
 ### Reload a trusted plugin in a running gateway
 
-`prx plugin reload NAME --gateway-url https://gateway.example.com` previews a
-reload without reading a token or contacting the gateway. Add
-`--token-from-stdin --yes` and pipe an already-paired token to apply it. Tokens
+`prx plugin reload NAME --gateway-url https://gateway.example.com --dry-run` previews a
+reload without reading a token or contacting the gateway. Without `--dry-run`, pass
+`--token-from-stdin` and pipe an already-paired token to apply it. Tokens
 are never accepted as command arguments or printed. HTTP is accepted only for
 numeric loopback addresses; redirects and ambient proxies are disabled. Both
 local ReadOnly mode and the gateway's authorization policy can refuse the
@@ -2291,9 +2291,9 @@ request. Success reports the gateway's new plugin generation. Trust/revoke
 alone does not reload a running owner; this command calls its existing reload
 endpoint and does not restart it or change configuration.
 
-`prx plugin enable NAME --gateway-url https://gateway.example.com` previews a
-disabled-enable without reading a token or contacting the gateway. Add
-`--token-from-stdin --yes` and pipe an already-paired token to post
+`prx plugin enable NAME --gateway-url https://gateway.example.com --dry-run` previews a
+disabled-enable without reading a token or contacting the gateway. Without `--dry-run`, pass
+`--token-from-stdin` and pipe an already-paired token to post
 `POST /api/plugins/NAME/enable` with body `{}`. The command reports the
 gateway's plugin generation. It does not build a local plugin runtime, does
 not write trust, and does not change `[plugins] enabled`. Read-only autonomy

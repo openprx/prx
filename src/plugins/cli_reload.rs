@@ -76,10 +76,10 @@ pub(super) async fn reload(
     name: &str,
     gateway_url: &str,
     token_from_stdin: bool,
-    yes: bool,
+    apply: bool,
 ) -> Result<serde_json::Value> {
     let url = endpoint(gateway_url, name)?;
-    if !yes {
+    if !apply {
         return Ok(serde_json::json!({"applied":false,"name":name,"gateway":gateway_url,"action":"reload"}));
     }
     anyhow::ensure!(
@@ -96,7 +96,7 @@ pub(super) async fn reload(
 
 /// Move one disabled plugin back into service on the running gateway.
 ///
-/// Dry-run validates the origin and does not connect. `--yes` posts
+/// Dry-run validates the origin and does not connect. Otherwise it posts
 /// `POST /api/plugins/{name}/enable` and returns that gateway's generation.
 /// This command does not build a local runtime, write trust, or change
 /// `[plugins] enabled`.
@@ -105,17 +105,17 @@ pub(super) async fn enable(
     name: &str,
     gateway_url: &str,
     token_from_stdin: bool,
-    yes: bool,
+    apply: bool,
 ) -> Result<serde_json::Value> {
     let url = plugin_endpoint(gateway_url, name, "enable")?;
-    if !yes {
+    if !apply {
         return Ok(serde_json::json!({
             "applied": false,
             "name": name,
             "enabled": false,
             "gateway": gateway_url,
             "action": "enable",
-            "activation": "pass --token-from-stdin --yes to post enable to the gateway; this command does not refresh a local runtime"
+            "activation": "run without --dry-run and pass --token-from-stdin to post enable to the gateway; this command does not refresh a local runtime"
         }));
     }
     anyhow::ensure!(

@@ -12,8 +12,12 @@ pub enum PluginCommand {
         gateway_url: String,
         #[arg(long)]
         token_from_stdin: bool,
+        /// Preview the change and write or post nothing.
         #[arg(long)]
-        yes: bool,
+        dry_run: bool,
+        /// Accepted for compatibility and ignored: the command applies without it.
+        #[arg(long = "yes")]
+        _yes: bool,
     },
     /// List installed artifact identities and their current trust records (no guest execution).
     List,
@@ -28,18 +32,26 @@ pub enum PluginCommand {
         manifest_sha256: String,
         #[arg(long = "permission")]
         permissions: Vec<String>,
+        /// Preview the change and write or post nothing.
         #[arg(long)]
-        yes: bool,
+        dry_run: bool,
+        /// Accepted for compatibility and ignored: the command applies without it.
+        #[arg(long = "yes")]
+        _yes: bool,
     },
     /// Revoke standing trust; reload or restart running owners to apply it.
     Revoke {
         name: String,
+        /// Preview the change and write or post nothing.
         #[arg(long)]
-        yes: bool,
+        dry_run: bool,
+        /// Accepted for compatibility and ignored: the command applies without it.
+        #[arg(long = "yes")]
+        _yes: bool,
     },
     /// Ask a running gateway to enable one disabled plugin.
     ///
-    /// Dry-run does not connect. `--token-from-stdin --yes` posts to that
+    /// `--dry-run` does not connect. `--token-from-stdin` posts to that
     /// gateway. This command does not write trust and it does not change
     /// `[plugins] enabled`.
     Enable {
@@ -48,8 +60,12 @@ pub enum PluginCommand {
         gateway_url: String,
         #[arg(long)]
         token_from_stdin: bool,
+        /// Preview the change and write or post nothing.
         #[arg(long)]
-        yes: bool,
+        dry_run: bool,
+        /// Accepted for compatibility and ignored: the command applies without it.
+        #[arg(long = "yes")]
+        _yes: bool,
     },
 }
 
@@ -60,14 +76,16 @@ pub async fn handle(config: &crate::config::Config, command: PluginCommand) -> a
             name,
             gateway_url,
             token_from_stdin,
-            yes,
-        } => super::cli_reload::reload(config, &name, &gateway_url, token_from_stdin, yes).await?,
+            dry_run,
+            _yes: _,
+        } => super::cli_reload::reload(config, &name, &gateway_url, token_from_stdin, !dry_run).await?,
         PluginCommand::Enable {
             name,
             gateway_url,
             token_from_stdin,
-            yes,
-        } => super::cli_reload::enable(config, &name, &gateway_url, token_from_stdin, yes).await?,
+            dry_run,
+            _yes: _,
+        } => super::cli_reload::enable(config, &name, &gateway_url, token_from_stdin, !dry_run).await?,
         other => run(config, other)?,
     };
     println!("{}", serde_json::to_string_pretty(&result)?);
@@ -103,8 +121,10 @@ fn run(config: &crate::config::Config, command: PluginCommand) -> anyhow::Result
             sha256,
             manifest_sha256,
             permissions,
-            yes,
+            dry_run,
+            _yes: _,
         } => {
+            let apply = !dry_run;
             let material = PluginMaterial::read(&source)?;
             anyhow::ensure!(material.wasm_bytes.is_some(), "plugin component is missing");
             anyhow::ensure!(
@@ -112,26 +132,29 @@ fn run(config: &crate::config::Config, command: PluginCommand) -> anyhow::Result
                 "plugin hashes differ from the reviewed artifacts"
             );
             let record = material.record_for(&permissions)?;
-            if yes {
+            if apply {
                 anyhow::ensure!(
                     config.autonomy.level != crate::security::AutonomyLevel::ReadOnly,
                     "read-only mode refuses plugin trust changes"
                 );
                 policy.record(record.clone())?;
             }
-            Ok(serde_json::json!({"applied":yes, "trust":record, "activation":"reload or restart the owning runtime"}))
+            Ok(
+                serde_json::json!({"applied":apply, "trust":record, "activation":"reload or restart the owning runtime"}),
+            )
         }
-        PluginCommand::Revoke { name, yes } => {
+        PluginCommand::Revoke { name, dry_run, _yes: _ } => {
+            let apply = !dry_run;
             let previous = policy.record_for_name(&name)?;
             anyhow::ensure!(previous.is_some(), "plugin has no trust record");
-            if yes {
+            if apply {
                 anyhow::ensure!(
                     config.autonomy.level != crate::security::AutonomyLevel::ReadOnly,
                     "read-only mode refuses plugin trust changes"
                 );
                 policy.restore(&name, None)?;
             }
-            Ok(serde_json::json!({"applied":yes,"name":name,"activation":"reload or restart the owning runtime"}))
+            Ok(serde_json::json!({"applied":apply,"name":name,"activation":"reload or restart the owning runtime"}))
         }
     }
 }
@@ -167,12 +190,13 @@ mod tests {
         config.config_path = temp.path().join("config.toml");
         config.autonomy.level = crate::security::AutonomyLevel::Full;
         let material = PluginMaterial::read(&source).unwrap();
-        let command = |hash: &str, permissions: Vec<String>, yes| PluginCommand::Trust {
+        let command = |hash: &str, permissions: Vec<String>, yes: bool| PluginCommand::Trust {
             source: source.clone(),
             sha256: hash.into(),
             manifest_sha256: material.manifest_sha256.clone(),
             permissions,
-            yes,
+            dry_run: !yes,
+            _yes: false,
         };
         assert!(run(&config, command("wrong", vec!["log".into()], true)).is_err());
         assert!(run(&config, command(&material.wasm_sha256, vec![], true)).is_err());
@@ -185,7 +209,8 @@ mod tests {
             &config,
             PluginCommand::Revoke {
                 name: "prx_fixture".into(),
-                yes: true,
+                dry_run: false,
+                _yes: true,
             },
         )
         .unwrap();

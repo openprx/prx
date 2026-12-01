@@ -426,12 +426,12 @@ and xin agent runs have no review adapter. Ordinary Chat uses its interactive ex
 approval prompt and does not use this Console review panel.
 
 An operator can call the authenticated plugin reload route through
-`prx plugin reload NAME --gateway-url URL --token-from-stdin --yes`. The command
+`prx plugin reload NAME --gateway-url URL --token-from-stdin`. The command
 uses an existing paired token supplied on stdin and reports the returned plugin
 generation. It does not start or restart the gateway.
 
-`prx plugin enable NAME --gateway-url URL` previews a disabled-enable and does
-not contact the gateway. `--token-from-stdin --yes` posts
+`prx plugin enable NAME --gateway-url URL --dry-run` previews a disabled-enable and does
+not contact the gateway. `--token-from-stdin` posts
 `POST /api/plugins/NAME/enable` with body `{}` and reports the gateway's plugin
 generation. It does not build a local plugin runtime, does not write trust, and
 does not change `[plugins] enabled`. Read-only autonomy refuses before the

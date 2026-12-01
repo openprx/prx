@@ -416,14 +416,14 @@ except through a running gateway reload/enable.
 |---------|--------|
 | `prx plugin list` | Artifact identities and trust; no guest execution |
 | `prx plugin inspect SOURCE` | Same for one bundle |
-| `prx plugin trust SOURCE --sha256 HASH --manifest-sha256 HASH --permission P` | Preview; `--yes` writes the record |
-| `prx plugin revoke NAME` | Preview; `--yes` removes the record |
-| `prx plugin reload NAME --gateway-url URL` | Preview; `--token-from-stdin --yes` posts `POST /api/plugins/NAME/reload` |
-| `prx plugin enable NAME --gateway-url URL` | Preview; `--token-from-stdin --yes` posts `POST /api/plugins/NAME/enable`; does not write trust or change `[plugins] enabled` |
+| `prx plugin trust SOURCE --sha256 HASH --manifest-sha256 HASH --permission P` | Writes the record; `--dry-run` previews |
+| `prx plugin revoke NAME` | Removes the record; `--dry-run` previews |
+| `prx plugin reload NAME --gateway-url URL` | `--token-from-stdin` posts `POST /api/plugins/NAME/reload`; `--dry-run` previews |
+| `prx plugin enable NAME --gateway-url URL` | `--token-from-stdin` posts `POST /api/plugins/NAME/enable`; `--dry-run` previews; does not write trust or change `[plugins] enabled` |
 
 Reload and enable require HTTPS, or HTTP to a numeric loopback origin, with
 no path, query, fragment or userinfo. The token is piped on stdin (max 4096
-bytes). Read-only autonomy refuses `--yes` on trust, reload and enable. A name
+bytes). Read-only autonomy refuses trust, reload and enable. `--yes` is accepted and ignored. A name
 absent from the loaded generation is not first-discovered by enable or reload.
 Apply a local trust change with reload or by restarting the owning runtime.
 
