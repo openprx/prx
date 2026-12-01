@@ -106,6 +106,7 @@ pub fn handle_command(command: crate::CronCommands, config: &Config) -> Result<(
                 println!("  Expr  : {}", job.expression);
                 println!("  Next  : {}", job.next_run.to_rfc3339());
                 println!("  Prompt: {command}");
+                print_no_scheduler_note();
                 return Ok(());
             }
             let job =
@@ -114,6 +115,7 @@ pub fn handle_command(command: crate::CronCommands, config: &Config) -> Result<(
             println!("  Expr: {}", job.expression);
             println!("  Next: {}", job.next_run.to_rfc3339());
             println!("  Cmd : {}", job.command);
+            print_no_scheduler_note();
             Ok(())
         }
         crate::CronCommands::AddAt { at, command } => {
@@ -126,6 +128,7 @@ pub fn handle_command(command: crate::CronCommands, config: &Config) -> Result<(
             println!("✅ Added one-shot cron job {}", job.id);
             println!("  At  : {}", job.next_run.to_rfc3339());
             println!("  Cmd : {}", job.command);
+            print_no_scheduler_note();
             Ok(())
         }
         crate::CronCommands::AddEvery { every_ms, command } => {
@@ -136,6 +139,7 @@ pub fn handle_command(command: crate::CronCommands, config: &Config) -> Result<(
             println!("  Every(ms): {every_ms}");
             println!("  Next     : {}", job.next_run.to_rfc3339());
             println!("  Cmd      : {}", job.command);
+            print_no_scheduler_note();
             Ok(())
         }
         crate::CronCommands::Once { delay, command } => {
@@ -143,6 +147,7 @@ pub fn handle_command(command: crate::CronCommands, config: &Config) -> Result<(
             println!("✅ Added one-shot cron job {}", job.id);
             println!("  At  : {}", job.next_run.to_rfc3339());
             println!("  Cmd : {}", job.command);
+            print_no_scheduler_note();
             Ok(())
         }
         crate::CronCommands::Update {
@@ -433,6 +438,14 @@ pub(crate) fn parse_delay(input: &str) -> Result<chrono::Duration> {
         _ => anyhow::bail!("unsupported delay unit '{unit}', use s/m/h/d"),
     };
     Ok(duration)
+}
+
+/// Say so when no scheduler runs in this process: a stored job runs only while
+/// `prx daemon` is up.
+fn print_no_scheduler_note() {
+    if !crate::health::snapshot().components.contains_key("scheduler") {
+        println!("  Note: no scheduler is running in this process; scheduled jobs run only under `prx daemon`");
+    }
 }
 
 #[cfg(test)]
