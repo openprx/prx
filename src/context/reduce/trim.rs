@@ -44,10 +44,14 @@ impl<'a> Reducer<Round<'a>> for RoundTrim {
         )
         .await;
         state.budget = Some(budget);
+        let items = messages_before.saturating_sub(state.history.len());
+        if items == 0 {
+            return Ok(Outcome::not_needed());
+        }
         Ok(Outcome {
             reason: Reason::OverHardLimit,
             removed: Removed {
-                items: messages_before.saturating_sub(state.history.len()),
+                items,
                 ..Removed::default()
             },
         })

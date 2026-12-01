@@ -62,6 +62,9 @@ pub(crate) enum Reason {
     OverWarning,
     /// The request is over the hard limit of the window.
     OverHardLimit,
+    /// The step was entered on every round, looked at the request and found
+    /// nothing to do: it changed nothing.
+    NotNeeded,
 }
 
 impl Reason {
@@ -70,6 +73,7 @@ impl Reason {
         match self {
             Self::OverWarning => "over_warning",
             Self::OverHardLimit => "over_hard_limit",
+            Self::NotNeeded => "not_needed",
         }
     }
 }
@@ -91,6 +95,25 @@ pub(crate) struct Removed {
 pub(crate) struct Outcome {
     pub(crate) reason: Reason,
     pub(crate) removed: Removed,
+}
+
+impl Outcome {
+    /// A step that ran and changed nothing.
+    pub(crate) const fn not_needed() -> Self {
+        Self {
+            reason: Reason::NotNeeded,
+            removed: Removed {
+                items: 0,
+                tokens: None,
+                bytes: None,
+            },
+        }
+    }
+
+    /// Whether the step changed the request.
+    pub(crate) fn changed(&self) -> bool {
+        !matches!(self.reason, Reason::NotNeeded)
+    }
 }
 
 /// One entry of a [`Report`].

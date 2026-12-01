@@ -117,12 +117,17 @@ impl<'a> Reducer<Round<'a>> for RoundCompact {
             "pre_provider_call",
         )
         .await?;
+        let adopted = compaction.source.is_some();
         state.compaction =
             adopt_preflight_compaction(state.history, state.turn_history, state.config, services, compaction).await?;
+        let items = messages_before.saturating_sub(state.history.len());
+        if !adopted && items == 0 {
+            return Ok(Outcome::not_needed());
+        }
         Ok(Outcome {
             reason: Reason::OverHardLimit,
             removed: Removed {
-                items: messages_before.saturating_sub(state.history.len()),
+                items,
                 ..Removed::default()
             },
         })

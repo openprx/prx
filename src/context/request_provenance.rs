@@ -138,7 +138,7 @@ impl ReducerNote {
         json!({
             "reducer": self.reducer,
             "tier": self.tier.name(),
-            "applied": self.outcome.is_some(),
+            "applied": self.outcome.is_some_and(|outcome| outcome.changed()),
             "reason": self.outcome.map(|outcome| outcome.reason.name()),
             "items_removed": self.outcome.map(|outcome| outcome.removed.items),
             "tokens_removed": self.outcome.and_then(|outcome| outcome.removed.tokens),
