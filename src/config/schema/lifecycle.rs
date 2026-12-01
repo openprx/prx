@@ -1,8 +1,10 @@
+#[cfg(unix)]
+use super::fs;
 use super::{
     Config, Context, EMBEDDING_DEFAULT_UPGRADE_NOTICE, EuAiActRiskClassification, InteractionNoticeApplicability,
     IntoDeserializer, MAX_EVOLUTION_JUDGE_TIMEOUT_SECS, Path, PathBuf, REPORTED_DUPLICATE_EMBEDDING_HINTS,
     REPORTED_TOOL_DIALECTS_DEPRECATION, REPORTED_UNUSED_TOOL_DIALECTS, Result, build_split_tables, codex_effort,
-    config_dir_creation_error, default_config_and_workspace_dirs, duplicate_embedding_route_hints, fs,
+    config_dir_creation_error, default_config_and_workspace_dirs, duplicate_embedding_route_hints,
     migrate_config_legacy_secrets, migrate_legacy_config_keys, read_merged_toml_with_gate, resolve_runtime_config_dirs,
     stored_tree_encrypts_secrets, validate_credential_references,
 };

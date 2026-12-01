@@ -20,7 +20,9 @@ use std::fs;
 use std::fs::File;
 #[cfg(any(test, not(unix)))]
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
+use std::io::Read;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 

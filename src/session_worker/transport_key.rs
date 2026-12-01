@@ -5,6 +5,7 @@
 //! override (exactly 32 bytes) or of one persisted 32-byte file that PRX writes
 //! once and never rewrites, chmods, rotates or deletes. There is no fallback key:
 //! any failure refuses the launch or the verification.
+#[cfg(unix)]
 use std::io;
 use std::path::{Path, PathBuf};
 

@@ -9,7 +9,6 @@ pub mod control_ladder;
 pub(crate) mod cost_recovery;
 pub(crate) mod decision_accounting;
 pub(crate) mod decision_advisory;
-#[cfg(unix)]
 pub(crate) mod descendant_groups;
 pub mod docker;
 pub mod envelope;

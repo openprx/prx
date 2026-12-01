@@ -7,6 +7,7 @@
 //! links are gone) and signals every group found in it. Nothing here depends on
 //! the worker running code after `SIGKILL`.
 
+#[cfg(unix)]
 use std::collections::{HashMap, HashSet};
 
 /// One row of the process table.

@@ -13,6 +13,7 @@ mod tools;
 mod validate;
 
 pub(crate) use self::capability::AuthenticatedWorkerTransport;
+#[cfg(unix)]
 use self::capability::capability_expiry_from_env;
 use self::paths::parse_tools_override;
 use self::run::run_authenticated_manifest;
