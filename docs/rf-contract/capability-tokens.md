@@ -1298,7 +1298,9 @@ fields (goal `status`, `steps_total`, `steps_completed`, `steps_failed`,
 schedule or next-run timestamp. Unknown or foreign-owner Xin ids return
 `404 xin_task_unknown` / `xin_goal_unknown` / `xin_step_unknown`; missing owner
 bearer returns `401 auth_failed`. Retiring an agent pauses
-its jobs with the retired reason. Purge removes jobs, runs, events, outboxes,
+its jobs with the retired reason. Its jobs are the ones whose `creator_agent`
+names that agent, whichever conversation owns them (rf conversations
+included). Purge removes those jobs, runs, events, outboxes,
 steps and retained ownership records; content-free side-store
 receipts keep purge counts stable across retries.
 
