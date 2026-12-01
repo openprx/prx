@@ -1,0 +1,120 @@
+# PRX 0.9 release notes
+
+PRX 0.9 ends the development stage and is the first beta. It is a fresh-install
+release: there is no upgrade path, no downgrade path and no legacy-data
+migration. The complete list of changes is in the [changelog](../CHANGELOG.md).
+
+## Highlights
+
+### Context engine
+
+- Provider requests are built from one unified turn context with a hard budget
+  preflight, tool-round admission, and a keep-progress trim: the newest tool
+  round of the current turn survives lossy trims and the overflow retry.
+- Compaction reports its token figures on the provider view.
+- See [unified turn context](unified-turn-context.md).
+
+### Agents and delegation
+
+- Named agents carry their own credential, autonomy level, tools and
+  conversation partition; children of a bridge turn serve the bound agent
+  (`serving_agent`).
+- Delegate runs have a live registry row under their run id and show as running
+  inside their caller; `/msg` accepts a child's run id.
+- Recursive delegation is on by default. Full autonomy has no permission limits.
+- Agent profile and prompt text that carries a credential is refused with
+  `400 field_invalid`.
+
+### Scheduled work (cron and Xin)
+
+- Xin runs on an event-driven dispatcher; goals are dependency graphs with
+  `prx xin goals|steps|runs` and API routes.
+- A Xin task records `origin_provider` and `origin_model`; the model order is
+  explicit, named agent, recorded origin, default. A manual run of a running
+  task reports `running`.
+- Cron one-shots are deleted after their run, agent jobs run through
+  `cron run`, a scheduled result is delivered back to the creating conversation
+  and addressed to the creating session's agent.
+- See [scheduled work](scheduled-work.md).
+
+### Memory and erase
+
+- A history erase returns its receipt once the rows are deleted; index clean-up
+  continues in the background (`index_cleanup: "background"`).
+- Message retention logs every pass and a final `backlog drained` line and sizes
+  its batches adaptively.
+- `memory_forget` removes autosave copies of the forgotten value.
+- Inbound user messages are masked before they are stored and in the live
+  history of later requests.
+
+### Providers and liveness
+
+- A provider call that sends only keep-alives and no content is ended after
+  `provider_stall_secs` (120 s by default) and retried.
+- Rate limits and overloads are waited out with visible notices; total waiting
+  on one call is bounded by `reliability.provider_wait_max_secs` (600 s by
+  default) and each single wait stays capped by `provider_stall_secs`.
+- Tool calls have no default total deadline; a running call is never ended by
+  time alone.
+- See [providers](providers.md).
+
+### rf bridge integration
+
+- Conversations, progress, in-turn approvals and two-way attachments run over
+  the bridge channel; agent management stays on the gateway HTTP API.
+- Bridge task ids are unique per turn (`<turn>.<tool>-<n>`,
+  `<turn>.progress-<uuid>`); scheduled results arrive as unsolicited turns when
+  the host declares `bridge_unsolicited_turn_v1`.
+- See the [bridge contract](rf-contract/bridge.md).
+
+### CLI and configuration
+
+- Management commands apply without `--yes`; `--dry-run` prints the plan and
+  writes nothing.
+- The default `[webhook] bind` is `127.0.0.1:16899`.
+- The `gateway` tool's `restart` inside a chat or session-worker process sends
+  no signal to the process itself; `/rewind` and `/apply` ask for no approval at
+  Full.
+
+## Breaking changes
+
+The changelog marks each of these as BREAKING. Install fresh; no migration is
+offered.
+
+- The legacy decision plane and `[causal_tree]` are gone; the decision engine
+  gives advice only and is off by default.
+- The git-specific shell rules and the `git_operations` tool are removed.
+- The Xin store is schema version 4 with no migration; an older store fails with
+  `xin_store_schema_outdated`.
+- Worker relaunch is removed; the session-worker transport secret is strict;
+  the runtime key moved to `<ws>/self/runtime/runtime.key`.
+- `allow_recursive_delegation` and the recursive depth keys are removed.
+- The Matrix channel is removed; `router.automix` is removed.
+- `proxy.scope = "environment"` is inactive and the previous general scope value
+  is no longer accepted; PRX no longer writes the process environment.
+- The approval resume route
+  `POST /api/sessions/{id}/approvals/{decision_id}/resume` is removed.
+- Tool calls no longer end by time alone (MCP, `http_request`, `web_search`,
+  `web_fetch`, nodes and skill commands have no default total deadline).
+- The ramflux channel no longer refuses input for capacity (`queue_full` is
+  retired).
+- Command hooks read the `PRX_HOOK_*` variables; the `ZERO_HOOK_*` variables are
+  gone.
+- `web_fetch` and `http_request` connect only to the checked address.
+- Skill discovery answers `400 unsupported_source` for unsupported sources.
+
+## Known limits
+
+- The Postgres backend is deferred; SQLite is the supported backend.
+- Third-party IM channels are out of scope of 0.9.
+- `workspace_dir` over the rf bridge is not in 0.9.
+- A process that deliberately leaves its session (`setsid`) is out of reach of
+  the child kill.
+- A non-TUI build keeps the raw user text in the live history of the running
+  process.
+- Index clean-up after a large history erase runs in the background at roughly
+  80-130 rows/s.
+
+## Benchmark
+
+Terminal-Bench score: to be added with the promotion.

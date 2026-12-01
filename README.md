@@ -138,6 +138,7 @@ cargo build --release --locked --bin prx
 | [WASM Plugins](docs/plugin-developer-guide.md) | Plugin developer guide (Rust/Python/JS/Go) |
 | [Host Function Reference](docs/host-function-reference.md) | WASM plugin host API reference |
 | [Plugin Runtime Lifecycle](docs/plugin-runtime-lifecycle.md) | Atomic generations, subscriber pumps, trust and hook bounds |
+| [Release notes 0.9](docs/release-notes-0.9.md) | Highlights, breaking changes and known limits of 0.9 |
 | [Release Gate](docs/release-gate.md) | Exact-SHA CI/security gate that guards release publication |
 
 ## Links
