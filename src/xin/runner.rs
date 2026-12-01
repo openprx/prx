@@ -23,6 +23,7 @@ mod host;
 mod lease_watch;
 mod maintenance;
 mod origin_wait;
+mod own_task;
 mod spawn;
 mod step_run;
 mod task_run;
@@ -145,7 +146,8 @@ pub(crate) fn runner_interval_minutes(config: &Config) -> u32 {
 }
 
 /// Execute one task immediately through the same claim, heartbeat, security and
-/// persistence path used by the dispatcher, in the calling task.
+/// persistence path used by the dispatcher, on a task of its own
+/// ([`own_task::run_on_own_task`]); the caller awaits the result.
 pub async fn run_task_now(config: &Config, security: &SecurityPolicy, task_id: &str) -> Result<XinManualRun> {
     let task = store::get_task(config, task_id)?;
     if task.status == crate::xin::types::TaskStatus::Running {
@@ -154,9 +156,21 @@ pub async fn run_task_now(config: &Config, security: &SecurityPolicy, task_id: &
     if task.status == crate::xin::types::TaskStatus::Cancelled {
         anyhow::bail!("Xin task '{task_id}' is cancelled; resume it before running");
     }
-    let registry = BuiltinRegistry::new();
     let (success, output) = match task_run::claim(config, &task.id, true) {
-        Ok(Some(lease)) => task_run::run_claimed(config, security, &registry, &task, lease).await,
+        Ok(Some(lease)) => {
+            let run_config = config.clone();
+            let run_security = security.clone();
+            let run_task = task.clone();
+            own_task::run_on_own_task(async move {
+                let registry = BuiltinRegistry::new();
+                task_run::run_claimed(&run_config, &run_security, &registry, &run_task, lease).await
+            })
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(target: "xin", task_id = %task.id, "manual xin run did not complete: {error}");
+                (false, format!("xin run did not complete: {error}"))
+            })
+        }
         Ok(None) => (false, "task is already running, disabled, or cancelled".to_string()),
         Err(e) => {
             tracing::warn!(target: "xin", task_id = %task.id, "failed to claim task: {e}");
