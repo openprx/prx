@@ -35,6 +35,23 @@ fn check_config_semantics(config: &Config, items: &mut Vec<DiagItem>) {
         ));
     }
 
+    // Hand-written config.d files are never loaded; list them, informational only.
+    match crate::config::files::list_unmanaged_fragment_paths(&config.config_path) {
+        Ok(paths) => {
+            for path in paths {
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                );
+                items.push(DiagItem::configured(
+                    cat,
+                    format!("config.d/{name}: skipped: not a managed fragment"),
+                ));
+            }
+        }
+        Err(error) => tracing::debug!(%error, "doctor could not list config.d fragments"),
+    }
+
     // Provider validity
     if let Some(ref provider) = config.default_provider {
         if let Some(reason) = provider_validation_error(
