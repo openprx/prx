@@ -800,6 +800,10 @@ impl ConfigTransactions {
             running_at_full: _,
         } = plan;
         let slot: Arc<parking_lot::Mutex<Option<HistoryRecord>>> = Arc::new(parking_lot::Mutex::new(None));
+        // A plan made while the stored configuration did not load keeps that
+        // reason in its record: the before-image does not load either, so
+        // the recomputed summary alone would read as a first write.
+        let baseline_unavailable = planned_summary.risk_reasons.contains(&RiskReason::BaselineUnavailable);
         let hook = {
             let slot = Arc::clone(&slot);
             let history = history.clone();
@@ -808,7 +812,11 @@ impl ConfigTransactions {
             let base_revision = expected.clone();
             move |before: &ConfigBeforeImage| -> anyhow::Result<()> {
                 let previous = load_before_image(&config_path, &workspace_dir, before);
-                let summary = ConfigChangeSummary::between(previous.as_ref(), &candidate)?;
+                let mut summary = ConfigChangeSummary::between(previous.as_ref(), &candidate)?;
+                if previous.is_none() && baseline_unavailable {
+                    summary.risk = ConfigChangeRisk::High;
+                    summary.risk_reasons.push(RiskReason::BaselineUnavailable);
+                }
                 *slot.lock() = Some(history.create_pending(
                     NewRecord {
                         actor,
