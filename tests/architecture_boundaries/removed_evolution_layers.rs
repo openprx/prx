@@ -33,7 +33,7 @@ fn operator_docs_describe_only_lifecycle_evolution() {
     }
     let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
     let unreleased = changelog
-        .split("## [Unreleased]")
+        .split("## [0.9.0]")
         .nth(1)
         .unwrap()
         .split("\n## ")

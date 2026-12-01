@@ -93,13 +93,7 @@ fn assert_no_reference(path: &str) {
 #[test]
 fn removed_modules_changelog_records_removal() {
     let text = read_source(&repository_root().join("CHANGELOG.md"));
-    let unreleased = text
-        .split("## [Unreleased]")
-        .nth(1)
-        .unwrap()
-        .split("\n## [")
-        .next()
-        .unwrap();
+    let unreleased = text.split("## [0.9.0]").nth(1).unwrap().split("\n## [").next().unwrap();
     let removed = unreleased
         .split("### Removed\n")
         .nth(1)
