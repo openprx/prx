@@ -2,6 +2,7 @@
 //! provider call: the summary or handoff first, the lossy trim of this
 //! request's view after it.
 
+use super::keep_progress::{newest_round_start, shorten_newest_round, trim_keeping_newest_round};
 use crate::agent::compaction::{
     CompactionApply, apply_configurable_compaction_over_view, persist_context_switch_degradation,
 };
@@ -182,13 +183,32 @@ pub(crate) async fn preflight_trim_projection(
     };
     let trimmed: bool = turn_history.reshape(view, |view| {
         let current_request = capture_current_turn_request(view);
-        let applied = if let Some(replacement_len) = replacement_len {
-            trim_history_to_context_budget_preserving_compaction_replacement_with_floor(view, config, replacement_len)
-        } else {
-            trim_history_to_context_budget(view, config)
+        // The newest tool round of this turn is the work the model just asked
+        // for: it stays, in preference to everything older, or the model asks
+        // for it again every round (see `keep_progress`).
+        let keep_from = current_request
+            .as_ref()
+            .and_then(|request| newest_round_start(view, request.index_in(view.len()).saturating_add(1)));
+        let applied = match (keep_from, replacement_len) {
+            (Some(keep_from), _) => trim_keeping_newest_round(view, config, replacement_len, keep_from),
+            (None, Some(replacement_len)) => {
+                trim_history_to_context_budget_preserving_compaction_replacement_with_floor(
+                    view,
+                    config,
+                    replacement_len,
+                )
+            }
+            (None, None) => trim_history_to_context_budget(view, config),
         };
         restore_current_turn_request(view, current_request, trigger, restore_position);
-        applied
+        // Still over with only the kept round left to give: its results are
+        // shortened, never removed.
+        let shortened = if keep_from.is_some() {
+            shorten_newest_round(view, config)
+        } else {
+            0
+        };
+        applied || shortened > 0
     });
     let after = plan_context_budget(view, config, PRE_TURN_FLUSH_THRESHOLD);
     tracing::warn!(

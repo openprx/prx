@@ -62,6 +62,12 @@ impl CapturedTurnRequest {
     pub(crate) fn into_message(self) -> ChatMessage {
         self.message
     }
+
+    /// The request's position in a history of `history_len` messages that is
+    /// still the one it was captured from.
+    pub(crate) const fn index_in(&self, history_len: usize) -> usize {
+        history_len.saturating_sub(self.messages_after).saturating_sub(1)
+    }
 }
 
 /// Where a restored request goes back into history.

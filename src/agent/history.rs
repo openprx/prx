@@ -88,6 +88,19 @@ impl ProtectedHandoff {
     /// keeping track of where the protected handoff now is. Nothing happens
     /// when `index` is outside the history.
     pub(crate) fn remove_at(&mut self, history: &mut Vec<ChatMessage>, index: usize) {
+        self.remove_at_before_kept_tail(history, index, 0);
+    }
+
+    /// [`Self::remove_at`] that leaves the last `kept_tail` messages of the
+    /// view standing: the leading-round cut stops before them. The caller
+    /// passes an `index` in front of that tail; with a `kept_tail` of zero it
+    /// is [`Self::remove_at`].
+    pub(crate) fn remove_at_before_kept_tail(
+        &mut self,
+        history: &mut Vec<ChatMessage>,
+        index: usize,
+        kept_tail: usize,
+    ) {
         let before = history.len();
         if index >= before {
             return;
@@ -96,7 +109,7 @@ impl ProtectedHandoff {
         drop_orphan_tool_results_at(history, index);
         // A round is cut as one unit: when the removed message was the user
         // message in front of one, the round does not stay as the head.
-        crate::context::reduce::normalize::drop_leading_round_at(history, index);
+        crate::context::reduce::normalize::drop_leading_round_before_kept_tail(history, index, kept_tail);
         let removed = before.saturating_sub(history.len());
         self.0 = match self.0 {
             Some(protected) if protected == index => None,

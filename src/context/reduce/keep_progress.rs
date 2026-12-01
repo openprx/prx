@@ -1,0 +1,196 @@
+//! The current turn's progress under a lossy trim.
+//!
+//! The trim of the hard budget preflight removes the oldest non-system messages
+//! first. Within a turn the oldest of them is the turn's own request, then the
+//! turn's tool rounds, so on a view whose fixed part (system prompt, handoff,
+//! request) leaves little room the trim took the tool round the model had just
+//! asked for, every round: the request was put back, the results were not, and
+//! the model asked for the same results again without end.
+//!
+//! The newest tool round of the current turn is therefore kept, call and
+//! results together, in preference to everything older; when even that round
+//! does not fit, its tool results are shortened (head and tail with an
+//! explicit marker), never removed. A view without a tool round of the current
+//! turn trims exactly as before.
+
+use super::normalize::is_tool_call_envelope;
+use crate::agent::context_budget::{PRE_TURN_FLUSH_THRESHOLD, plan_context_budget};
+use crate::agent::history::{ProtectedHandoff, drop_orphan_tool_results_at, history_non_system_start};
+use crate::agent::turn_contracts::TOOL_RESULTS_PREFIX;
+use crate::providers::ChatMessage;
+
+/// A shortened tool result keeps at least this many bytes of its text; a
+/// result of no more than twice this size is left whole, since its marker
+/// would cost about what the cut saves.
+const MIN_KEPT_RESULT_BYTES: usize = 256;
+
+/// The prompt-guided form of a round's results: one `user` message.
+fn is_prompt_results_block(message: &ChatMessage) -> bool {
+    message.role == "user" && message.content.starts_with(TOOL_RESULTS_PREFIX)
+}
+
+/// Where the newest tool round of `view` starts, when it starts at or after
+/// `floor`: the assistant message that carries the native tool calls, or the
+/// assistant turn in front of a prompt-guided `[Tool results]` block.
+pub(crate) fn newest_round_start(view: &[ChatMessage], floor: usize) -> Option<usize> {
+    let native = view.iter().rposition(is_tool_call_envelope);
+    let prompt = view
+        .iter()
+        .rposition(is_prompt_results_block)
+        .and_then(|block| block.checked_sub(1))
+        .filter(|start| view.get(*start).is_some_and(|message| message.role == "assistant"));
+    native.into_iter().chain(prompt).max().filter(|start| *start >= floor)
+}
+
+fn over_hard_limit(view: &[ChatMessage], config: &crate::config::AgentCompactionConfig) -> bool {
+    plan_context_budget(view, config, PRE_TURN_FLUSH_THRESHOLD).over_hard_limit
+}
+
+/// The token-aware trim of the preflight with the messages from `keep_from`
+/// to the end (the newest tool round of the current turn) left standing.
+/// Everything in front of them is removed as the unprotected trims remove it:
+/// with a summary or handoff replacement of `replacement_len` messages, what
+/// follows the replacement goes first and the replacement after it; the newest
+/// context handoff goes last ([`ProtectedHandoff`]); a removed round takes its
+/// results with it. Stops when the view fits or nothing in front of the kept
+/// round is left. Returns whether a message was removed.
+pub(crate) fn trim_keeping_newest_round(
+    view: &mut Vec<ChatMessage>,
+    config: &crate::config::AgentCompactionConfig,
+    replacement_len: Option<usize>,
+    keep_from: usize,
+) -> bool {
+    let before_len = view.len();
+    let kept_tail = view.len().saturating_sub(keep_from);
+    let start = history_non_system_start(view);
+    let mut handoff = ProtectedHandoff::of(view);
+    if let Some(replacement_len) = replacement_len {
+        let preserve_until = start.saturating_add(replacement_len);
+        while over_hard_limit(view, config) {
+            let keep_from = view.len().saturating_sub(kept_tail);
+            if preserve_until >= keep_from {
+                break;
+            }
+            let index = handoff.removal_index(preserve_until, keep_from);
+            handoff.remove_at_before_kept_tail(view, index, kept_tail);
+        }
+    }
+    while over_hard_limit(view, config) {
+        let keep_from = view.len().saturating_sub(kept_tail);
+        if start >= keep_from {
+            break;
+        }
+        let index = handoff.removal_index(start, keep_from);
+        handoff.remove_at_before_kept_tail(view, index, kept_tail);
+    }
+    drop_orphan_tool_results_at(view, start);
+    view.len() != before_len
+}
+
+/// One tool result of the kept round that can be shortened.
+struct Shortenable {
+    index: usize,
+    /// The result text as the round recorded it.
+    original: String,
+    /// The native result object the text sits in; `None` for a prompt-guided
+    /// block, whose whole content is the text.
+    native: Option<serde_json::Value>,
+    kept: usize,
+    shortened: bool,
+}
+
+impl Shortenable {
+    fn of(index: usize, message: &ChatMessage) -> Option<Self> {
+        let shortenable = |text: &str| text.len() > MIN_KEPT_RESULT_BYTES.saturating_mul(2);
+        if message.role == "tool" {
+            let native: serde_json::Value = serde_json::from_str(&message.content).ok()?;
+            let original = native
+                .get("content")?
+                .as_str()
+                .filter(|text| shortenable(text))?
+                .to_owned();
+            let kept = original.len();
+            return Some(Self {
+                index,
+                original,
+                native: Some(native),
+                kept,
+                shortened: false,
+            });
+        }
+        (is_prompt_results_block(message) && shortenable(&message.content)).then(|| Self {
+            index,
+            original: message.content.clone(),
+            native: None,
+            kept: message.content.len(),
+            shortened: false,
+        })
+    }
+
+    fn render(&self) -> String {
+        let text = head_and_tail(&self.original, self.kept);
+        match &self.native {
+            Some(native) => {
+                let mut native = native.clone();
+                if let Some(content) = native.get_mut("content") {
+                    *content = serde_json::Value::String(text);
+                }
+                native.to_string()
+            }
+            None => text,
+        }
+    }
+}
+
+/// `text` cut to about `kept` bytes: its head and its tail, with a marker that
+/// names the bytes left out between them. Cuts fall on character boundaries.
+fn head_and_tail(text: &str, kept: usize) -> String {
+    if text.len() <= kept {
+        return text.to_owned();
+    }
+    let head_bytes = kept / 2;
+    let tail_bytes = kept.saturating_sub(head_bytes);
+    let head_end = (0..=head_bytes)
+        .rev()
+        .find(|index| text.is_char_boundary(*index))
+        .unwrap_or(0);
+    let tail_start = (text.len().saturating_sub(tail_bytes)..=text.len())
+        .find(|index| text.is_char_boundary(*index))
+        .unwrap_or(text.len());
+    let head = text.get(..head_end).unwrap_or_default();
+    let tail = text.get(tail_start..).unwrap_or_default();
+    let removed = text.len().saturating_sub(head.len()).saturating_sub(tail.len());
+    format!("{head}\n[truncated {removed} bytes]\n{tail}")
+}
+
+/// Shorten the tool results of the newest round of `view` until the view fits
+/// or every result is down to its minimum: each step halves the longest
+/// result still above [`MIN_KEPT_RESULT_BYTES`], cut from its full text. The
+/// call and its results stay paired; no message is removed. Returns the
+/// number of results shortened.
+pub(crate) fn shorten_newest_round(view: &mut [ChatMessage], config: &crate::config::AgentCompactionConfig) -> usize {
+    let Some(round_start) = newest_round_start(view, 0) else {
+        return 0;
+    };
+    let mut results: Vec<Shortenable> = view
+        .iter()
+        .enumerate()
+        .skip(round_start)
+        .filter_map(|(index, message)| Shortenable::of(index, message))
+        .collect();
+    while over_hard_limit(view, config) {
+        let Some(result) = results
+            .iter_mut()
+            .filter(|result| result.kept > MIN_KEPT_RESULT_BYTES)
+            .max_by_key(|result| result.kept)
+        else {
+            break;
+        };
+        result.kept = (result.kept / 2).max(MIN_KEPT_RESULT_BYTES);
+        result.shortened = true;
+        if let Some(message) = view.get_mut(result.index) {
+            message.content = result.render();
+        }
+    }
+    results.iter().filter(|result| result.shortened).count()
+}

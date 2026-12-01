@@ -21,6 +21,7 @@ pub(crate) mod compact;
 pub(crate) mod engine;
 pub(crate) mod handoff_note;
 pub(crate) mod handoff_summary;
+pub(crate) mod keep_progress;
 pub(crate) mod normalize;
 pub(crate) mod patch;
 pub(crate) mod preflight;

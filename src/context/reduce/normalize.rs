@@ -123,6 +123,13 @@ fn results_end(messages: &[ChatMessage], from: usize) -> usize {
 /// caller puts it back above what is left (`restore_current_turn_request`):
 /// the rounds stay, because they are the work the turn has done.
 pub(crate) fn drop_leading_round_at(history: &mut Vec<ChatMessage>, from: usize) {
+    drop_leading_round_before_kept_tail(history, from, 0);
+}
+
+/// [`drop_leading_round_at`] that never reaches into the last `kept_tail`
+/// messages of the view: a round that ends inside them stays. With a
+/// `kept_tail` of zero it is [`drop_leading_round_at`].
+pub(crate) fn drop_leading_round_before_kept_tail(history: &mut Vec<ChatMessage>, from: usize, kept_tail: usize) {
     while history.get(from).is_some_and(is_tool_call_envelope)
         && history
             .iter()
@@ -130,6 +137,9 @@ pub(crate) fn drop_leading_round_at(history: &mut Vec<ChatMessage>, from: usize)
             .is_some_and(|user| user > from)
     {
         let end = results_end(history, from.saturating_add(1));
+        if end > history.len().saturating_sub(kept_tail) {
+            break;
+        }
         history.drain(from..end);
     }
 }
