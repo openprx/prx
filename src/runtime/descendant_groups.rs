@@ -100,10 +100,12 @@ fn process_table() -> Option<HashMap<i32, ProcessRow>> {
 #[cfg(all(unix, not(target_os = "linux")))]
 fn process_table() -> Option<HashMap<i32, ProcessRow>> {
     let mut table = HashMap::new();
-    let output = std::process::Command::new("ps")
+    let Ok(output) = std::process::Command::new("ps")
         .args(["-ax", "-o", "pid=,ppid=,pgid=,stat="])
         .output()
-        .ok()?;
+    else {
+        return None;
+    };
     if !output.status.success() {
         return None;
     }
