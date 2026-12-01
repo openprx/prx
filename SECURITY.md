@@ -9,7 +9,7 @@
 
 ## Known Vulnerability Status
 
-Current package version is `0.8.171`. Advisories that remain ignored are listed
+Current package version is `0.9.0`. Advisories that remain ignored are listed
 in `deny.toml` with a documented reason. New unsuppressed advisories fail CI.
 
 ### Closed (historical)
