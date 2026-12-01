@@ -1516,7 +1516,10 @@ pub(super) async fn run_channel_turn(
                 "superseded_by_newer_message"
             } else if crate::channels::rich_turn::budget_was_marked(&turn_run_id) {
                 "turn_budget_expired"
-            } else if target_channel.as_ref().is_some_and(|channel| channel.as_rich().is_some()) {
+            } else if target_channel
+                .as_ref()
+                .is_some_and(|channel| channel.as_rich().is_some())
+            {
                 "client_cancel"
             } else {
                 "unknown"
