@@ -1,6 +1,6 @@
 use super::Provider;
 use super::circuit_breaker::{self, AttemptPermit, BreakerOutcome, BreakerParams, ChainLease, CircuitBreakerRegistry};
-use super::liveness::notice_while;
+use super::liveness::{buffered_cut_applies, watch_buffered};
 use super::rate_limit::{self, RateLimitGate};
 use super::retry_notice::candidate_label;
 use super::traits::{
@@ -792,8 +792,9 @@ impl Provider for ReliableProvider {
                                 break;
                             }
                         };
-                        match notice_while(
-                            &candidate_label(provider_name, current_model),
+                        match watch_buffered(
+                            candidate_label(provider_name, current_model),
+                            buffered_cut_applies(provider_id),
                             provider.chat_with_system(system_prompt, message, current_model, temperature),
                         )
                         .await
@@ -994,8 +995,9 @@ impl Provider for ReliableProvider {
                                 break;
                             }
                         };
-                        match notice_while(
-                            &candidate_label(provider_name, current_model),
+                        match watch_buffered(
+                            candidate_label(provider_name, current_model),
+                            buffered_cut_applies(provider_id),
                             provider.chat_with_history(messages, current_model, temperature),
                         )
                         .await
@@ -1221,8 +1223,9 @@ impl Provider for ReliableProvider {
                             }
                         };
                         let attempt_started_at = chrono::Utc::now();
-                        match notice_while(
-                            &candidate_label(provider_name, current_model),
+                        match watch_buffered(
+                            candidate_label(provider_name, current_model),
+                            buffered_cut_applies(provider_id),
                             provider.chat_traced(request, current_model, temperature),
                         )
                         .await
@@ -1505,8 +1508,9 @@ impl Provider for ReliableProvider {
                                 break;
                             }
                         };
-                        match notice_while(
-                            &candidate_label(provider_name, current_model),
+                        match watch_buffered(
+                            candidate_label(provider_name, current_model),
+                            buffered_cut_applies(provider_id),
                             provider.chat_with_tools(messages, tools, current_model, temperature),
                         )
                         .await

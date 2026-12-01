@@ -24,6 +24,11 @@ pub(super) fn is_tool_schema_refusal(err: &anyhow::Error) -> bool {
 
 /// Check if an error is non-retryable (client errors that won't resolve with retries).
 pub(super) fn is_non_retryable(err: &anyhow::Error) -> bool {
+    // A call PRX ended for silence is a retryable timeout; its text carries
+    // the silence in seconds, which the status scan below would misread.
+    if crate::providers::liveness::is_provider_stall(err) {
+        return false;
+    }
     if crate::recovery::overflow::is_context_overflow_error(err) || is_tool_schema_refusal(err) {
         return true;
     }
@@ -122,6 +127,9 @@ pub(super) fn is_non_retryable_provider_response_parse_error(msg_lower: &str) ->
 
 /// Check if an error is a rate-limit (429) error.
 pub(super) fn is_rate_limited(err: &anyhow::Error) -> bool {
+    if crate::providers::liveness::is_provider_stall(err) {
+        return false;
+    }
     if let Some(reqwest_err) = err.downcast_ref::<reqwest::Error>() {
         if let Some(status) = reqwest_err.status() {
             return status.as_u16() == 429;
@@ -168,7 +176,9 @@ pub(super) fn is_overload(err: &anyhow::Error) -> bool {
 /// Classify a retryable buffered failure. Callers have already ruled out
 /// non-retryable errors, business 429s included.
 pub(super) fn retry_kind(err: &anyhow::Error) -> RetryKind {
-    if is_rate_limited(err) {
+    if crate::providers::liveness::is_provider_stall(err) {
+        RetryKind::Ordinary
+    } else if is_rate_limited(err) {
         RetryKind::RateLimited
     } else if is_overload(err) {
         RetryKind::Overload

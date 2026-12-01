@@ -52,6 +52,18 @@ const ARMING_KEEPALIVES: u32 = 2;
 /// An armed response may stay silent for this many times its longest pause.
 const LONGEST_GAP_FACTOR: u32 = 4;
 
+/// A buffered (non-streaming) call may stay pending for this many times
+/// `provider_stall_secs`, counted from its start, before it is ended. A
+/// buffered call sends nothing until the whole answer exists, and a slow
+/// model may legitimately need longer than a streaming silence; ending such
+/// a call makes every retry fail the same way, so this factor is never set
+/// below the slowest answer time measured for the configured models.
+const BUFFERED_SILENCE_FACTOR: u32 = 1;
+
+/// The label a buffered call's no-data error carries; the failure log names
+/// the provider and model beside it.
+const BUFFERED_CALL_LABEL: &str = "buffered provider call";
+
 /// Bytes kept from the start of each line, enough to recognise
 /// `event: ping` followed by a carriage return.
 const LINE_HEAD_CAP: usize = 16;
@@ -78,6 +90,12 @@ impl LivenessPolicy {
             read_timeout: config.provider_read_timeout_secs.and_then(seconds),
             notice: seconds(config.provider_silence_notice_secs),
         }
+    }
+
+    /// How long a buffered call may stay pending; `None` when the stall
+    /// watch is off.
+    fn buffered_limit(&self) -> Option<Duration> {
+        self.stall.map(|stall| stall.saturating_mul(BUFFERED_SILENCE_FACTOR))
     }
 }
 
@@ -107,25 +125,67 @@ pub(crate) fn apply_client_policy(builder: reqwest::ClientBuilder) -> reqwest::C
     }
 }
 
-/// A provider response that stopped sending bytes after it had shown it
-/// sends keep-alives. It names the provider label and the silence only.
-#[derive(Debug, thiserror::Error)]
-#[error("{label}: provider stream stalled, no data for {silent_secs} s after keep-alives")]
+/// Which silence ended a provider call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StallKind {
+    /// An armed response fell silent after its keep-alives.
+    AfterKeepalives,
+    /// No byte came within the no-data limit: no response, no headers, or an
+    /// un-armed body that stopped.
+    NoData,
+}
+
+/// A provider call ended for silence. It names the provider label and the
+/// silence only.
+#[derive(Debug)]
 pub(crate) struct ProviderStall {
     label: &'static str,
     silent_secs: u64,
+    kind: StallKind,
 }
 
-/// The stall as a stream error: an I/O timeout, which both retry layers
-/// treat as a retryable timeout before any output.
-pub(crate) fn stall_error(label: &'static str, silent: Duration) -> StreamError {
+impl std::fmt::Display for ProviderStall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.kind {
+            StallKind::AfterKeepalives => write!(
+                f,
+                "{}: provider stream stalled, no data for {} s after keep-alives",
+                self.label, self.silent_secs
+            ),
+            StallKind::NoData => write!(f, "{}: no data for {} s, call ended", self.label, self.silent_secs),
+        }
+    }
+}
+
+impl std::error::Error for ProviderStall {}
+
+/// A silence of `kind` as a stream error: an I/O timeout, which both retry
+/// layers treat as a retryable timeout before any output.
+fn silence_error(label: &'static str, silent: Duration, kind: StallKind) -> StreamError {
     StreamError::Io(std::io::Error::new(
         std::io::ErrorKind::TimedOut,
         ProviderStall {
             label,
             silent_secs: silent.as_secs(),
+            kind,
         },
     ))
+}
+
+/// The stall of an armed response as a stream error.
+pub(crate) fn stall_error(label: &'static str, silent: Duration) -> StreamError {
+    silence_error(label, silent, StallKind::AfterKeepalives)
+}
+
+/// Whether `error` is a call PRX ended for silence ([`ProviderStall`]). The
+/// buffered classifiers read error text for HTTP statuses; a silence such as
+/// "420 s" must not read as one, so they ask this first.
+pub(crate) fn is_provider_stall(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.downcast_ref::<StreamError>().is_some_and(|stream| {
+            matches!(stream, StreamError::Io(io) if io.get_ref().is_some_and(|inner| inner.is::<ProviderStall>()))
+        }) || cause.is::<ProviderStall>()
+    })
 }
 
 /// Tell the operator that `label` has sent nothing for `silent`.
@@ -136,29 +196,71 @@ fn silence_notice(label: &str, silent: Duration) {
     ));
 }
 
+/// Tell the operator that the call to `label` was ended after `silent`.
+fn cut_notice(label: &str, silent: Duration) {
+    tracing::warn!(
+        provider = %crate::security::redaction::redact_provider_text(label),
+        silent_secs = silent.as_secs(),
+        "provider sent no data within the limit; ending this call for retry or fallback"
+    );
+    crate::runtime::operator_notice::emit(&format!(
+        "{label}: no data from the provider for {} s; call ended, retrying",
+        silent.as_secs()
+    ));
+}
+
+/// Whether a buffered call to the chain member `id` is ended when it stays
+/// silent. Ollama is exempt: loading a local model sends nothing for
+/// minutes, and that silence is normal.
+pub(crate) fn buffered_cut_applies(id: &super::ProviderId) -> bool {
+    id.catalog_name() != Some("ollama")
+}
+
 /// Run the buffered provider call `call`, telling the operator while it is
 /// pending: after the notice silence and at doubling intervals, counted from
-/// the call start. Ends nothing.
-pub(crate) async fn notice_while<F: Future>(label: &str, call: F) -> F::Output {
-    let Some(first) = current_policy().notice else {
-        return call.await;
-    };
-    tokio::pin!(call);
-    let started = Instant::now();
-    let mut next = first;
-    loop {
-        let Some(deadline) = started.checked_add(next) else {
-            return call.await;
-        };
-        tokio::select! {
-            biased;
-            output = &mut call => return output,
-            () = tokio::time::sleep_until(deadline) => {
-                silence_notice(label, next);
-                next = next.saturating_mul(2);
+/// the call start. When `cut` holds and the call is still pending at
+/// `provider_stall_secs` x [`BUFFERED_SILENCE_FACTOR`], it is dropped and
+/// answered with the same retryable timeout an armed stall gets. Only the
+/// call itself is measured: retry and rate-limit waits happen outside it.
+pub(crate) fn watch_buffered<'a, T, F>(
+    label: String,
+    cut: bool,
+    call: F,
+) -> std::pin::Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send + 'a>>
+where
+    T: Send + 'a,
+    F: Future<Output = anyhow::Result<T>> + Send + 'a,
+{
+    Box::pin(async move {
+        let policy = current_policy();
+        let limit = if cut { policy.buffered_limit() } else { None };
+        tokio::pin!(call);
+        let started = Instant::now();
+        let mut next_notice = policy.notice;
+        loop {
+            let notice_at = next_notice.and_then(|silence| started.checked_add(silence));
+            let cut_at = limit.and_then(|silence| started.checked_add(silence));
+            let Some(deadline) = [notice_at, cut_at].into_iter().flatten().min() else {
+                return call.await;
+            };
+            tokio::select! {
+                biased;
+                output = &mut call => return output,
+                () = tokio::time::sleep_until(deadline) => {
+                    if let Some(limit) = limit
+                        && cut_at.is_some_and(|at| at <= deadline)
+                    {
+                        cut_notice(&label, limit);
+                        return Err(silence_error(BUFFERED_CALL_LABEL, limit, StallKind::NoData).into());
+                    }
+                    if let Some(notice) = next_notice {
+                        silence_notice(&label, notice);
+                        next_notice = Some(notice.saturating_mul(2));
+                    }
+                }
             }
         }
-    }
+    })
 }
 
 /// The body bytes of `response`, watched for a stall and long silence.
