@@ -398,14 +398,14 @@ impl SessionsSpawnTool {
             process_work_id,
             SPAWN_EXECUTION_CONTEXT.scope(
                 process_execution_ctx,
-                crate::agent::idle::scope_beat(Some(Arc::clone(&monitor_progress)), async move {
+                crate::agent::idle::scope_beat(Some(Arc::clone(&monitor_progress)), Box::pin(async move {
                     let _message_permit=message_permit;
                     let _message_input=message_input;
                     let _message_turn=message_turn;
-                    async {
+                    Box::pin(async {
                         tracing::info!(run_id = %rid, "Sub-agent process starting");
 
-                        let worker_result = run_sub_agent_process(
+                        let worker_result = Box::pin(run_sub_agent_process(
                             &rid,
                             &task_owned,
                             &provider_name,
@@ -450,7 +450,7 @@ impl SessionsSpawnTool {
                             process_approval_relay,
                             #[cfg(test)]
                             test_worker_executable.as_ref(),
-                        )
+                        ))
                         .await;
 
                         // The worker's own account that its work was cancelled; the run's
@@ -758,9 +758,9 @@ impl SessionsSpawnTool {
                         }
 
                         tracing::info!(run_id = %rid, "Sub-agent process finished");
-                    }
+                    })
                     .await;
-                }),
+                })),
             ),
         ));
 
