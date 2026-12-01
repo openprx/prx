@@ -46,6 +46,8 @@ def build_parser():
     p.add_argument("--subset", type=int, help="evenly spaced sample of N tasks (dry runs)")
     p.add_argument("--tasks", help="comma-separated task names (overrides the dataset listing)")
     p.add_argument("--agent-timeout-multiplier", type=float, default=1)
+    p.add_argument("--verifier-timeout-multiplier", type=float, default=1,
+                   help="multiplier for the verifier timeout, passed to Harbor (default 1)")
     p.add_argument("--proxy-bind")
     p.add_argument("--proxy-peers")
     p.add_argument("--image-store", type=Path, default=Path(pins.IMAGE_STORE_DEFAULT),
@@ -66,6 +68,8 @@ def check_args(p, a):
         p.error("trials, concurrency and subset must be positive")
     if not math.isfinite(a.agent_timeout_multiplier) or a.agent_timeout_multiplier <= 0:
         p.error("timeout multiplier must be finite and positive")
+    if not math.isfinite(a.verifier_timeout_multiplier) or a.verifier_timeout_multiplier <= 0:
+        p.error("verifier timeout multiplier must be finite and positive")
     if a.trials < pins.TRIALS_DEFAULT and not a.dry_run and a.subset is None and not a.tasks:
         p.error(f"a submittable run needs at least {pins.TRIALS_DEFAULT} trials")
     if not a.oracle and not a.profile:
@@ -139,11 +143,13 @@ def harbor_command(a, task_dir, name, seconds, digest, block_hosts):
         # The agent name is passed through the same command path; confirm it on the host with `harbor run --help`.
         return [HARBOR, "run", "-p", str(task_dir), "-a", ORACLE_AGENT, "-n", "1",
                 "-o", str(Path(a.runs_dir) / a.run_id / "jobs"), "--job-name", name,
-                "--agent-timeout-multiplier", str(a.agent_timeout_multiplier)]
+                "--agent-timeout-multiplier", str(a.agent_timeout_multiplier),
+                "--verifier-timeout-multiplier", str(getattr(a, "verifier_timeout_multiplier", 1))]
     command = [HARBOR, "run", "-p", str(task_dir), "-a", "prx_agent:PrxAgent", "-m",
                "{provider}/{model}".format(**load_profile(a.profile)), "-n", "1",
                "-o", str(Path(a.runs_dir) / a.run_id / "jobs"), "--job-name", name,
-               "--agent-timeout-multiplier", str(a.agent_timeout_multiplier)]
+               "--agent-timeout-multiplier", str(a.agent_timeout_multiplier),
+               "--verifier-timeout-multiplier", str(getattr(a, "verifier_timeout_multiplier", 1))]
     options = {"binary_path": str(Path(a.binary).resolve()), "binary_sha256": digest, "git_sha": a.git_sha,
                "agent_timeout_sec": seconds, "profile": a.profile, "block_hosts": ",".join(block_hosts)}
     for key in ("key_file", "proxy_bind", "proxy_peers"):

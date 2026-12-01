@@ -64,7 +64,7 @@ needs, so it is unchanged; `openai-codex` (Responses API, OAuth) bypasses it.
 Options of `run_tb2.sh` (it passes everything to `run_bench.py`):
 `--profile`, `--run-id`, `--binary`, `--git-sha`, `--key-file`, `--trials`
 (default 5), `--concurrency` (default 2), `--subset N`, `--tasks a,b`,
-`--agent-timeout-multiplier`, `--proxy-bind`, `--proxy-peers`, `--allow-github`,
+`--agent-timeout-multiplier`, `--verifier-timeout-multiplier` (Harbor's verifier timeout multiplier, default 1), `--proxy-bind`, `--proxy-peers`, `--allow-github`,
 `--allow-unpinned`, `--image-store` (default `/data`), `--container-cli`
 (default `podman`), `--oracle`, `--dry-run`.
 
