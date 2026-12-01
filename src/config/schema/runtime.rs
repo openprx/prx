@@ -265,11 +265,13 @@ pub struct ReliabilityConfig {
     /// remain controlled by `provider_retries`.
     #[serde(default = "default_scheduler_retries")]
     pub scheduler_retries: u32,
-    /// Silence in seconds after which a provider response that has already
-    /// sent at least two keep-alives is ended and retried as a timeout. The
-    /// limit grows to four times the longest pause seen in that response.
-    /// A response without keep-alives is never ended. `0` turns it off;
-    /// otherwise at least 30.
+    /// Seconds of provider silence after which a call is ended and retried as a
+    /// timeout: a streamed call without response headers, counted from its start;
+    /// an SSE body without a keep-alive cadence, counted from its last byte; a
+    /// buffered call without an answer, counted from its start. An SSE body that
+    /// has sent two keep-alives may stay silent four times its longest pause if
+    /// that is longer. Ollama calls, Bedrock and Ollama bodies and rate-limit waits
+    /// are never measured. `0` turns it off; otherwise at least 30.
     #[serde(default = "default_provider_stall_secs")]
     pub provider_stall_secs: u64,
     /// Read timeout in seconds for provider clients: the wait for headers and
