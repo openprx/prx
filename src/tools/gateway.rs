@@ -214,12 +214,15 @@ impl GatewayTool {
         patched.workspace_dir = desired.config.workspace_dir.clone();
         patched.config_path = desired.config.config_path.clone();
         // The model capability tables decide what a model is allowed to do (and
-        // what schema a tool is enforced against); an agent tool may not
-        // grant capabilities to itself. The resulting tables are compared, so
-        // an addition, a change, and a deletion through `null` on the table
-        // or on any parent key are all refused.
-        if patched.providers.models != desired.config.providers.models
-            || patched.providers.tool_dialects != desired.config.providers.tool_dialects
+        // what schema a tool is enforced against). Below Full an agent tool may
+        // not grant capabilities to itself: the resulting tables are compared,
+        // so an addition, a change, and a deletion through `null` on the table
+        // or on any parent key are all refused. At an effective Full level
+        // (the default) the tables are edited like any other key, through the
+        // transaction below.
+        if !full
+            && (patched.providers.models != desired.config.providers.models
+                || patched.providers.tool_dialects != desired.config.providers.tool_dialects)
         {
             return Ok(refused(
                 "config.patch does not edit `[[providers.models]]` or `[[providers.tool_dialects]]`: they declare \
@@ -227,11 +230,13 @@ impl GatewayTool {
                     .to_string(),
             ));
         }
-        // A model never changes the decision engine: its switch, backend,
-        // remote processing or turn limits (CDP 15, CDP-04). The resulting
-        // section is compared, so a change to any key, and a deletion through
-        // `null` on it or a parent, are all refused.
-        if patched.decision_engine != desired.config.decision_engine {
+        // Below Full a model never changes the decision engine: its switch,
+        // backend, remote processing or turn limits (CDP 15, CDP-04). The
+        // resulting section is compared, so a change to any key, and a deletion
+        // through `null` on it or a parent, are all refused. At an effective
+        // Full level (the default) the section goes through the transaction
+        // below like any other key.
+        if !full && patched.decision_engine != desired.config.decision_engine {
             return Ok(refused(
                 "config.patch does not change `[decision_engine]`: its switch, backend, remote processing and \
                  limits are set by the operator with `prx decision-engine config set`. Nothing was written."
@@ -383,8 +388,8 @@ impl Tool for GatewayTool {
          'restart' (send SIGHUP for graceful restart). \
          'config.patch' and 'restart' are available only to the local operator in the terminal UI; \
          they are refused for remote channels, gateway/webhook, console and external MCP callers. \
-         'config.patch' never changes `[decision_engine]` (its switch, backend, remote processing and \
-         limits are the operator's)."
+         Below Full autonomy 'config.patch' does not change `[decision_engine]`, `[[providers.models]]` \
+         or `[[providers.tool_dialects]]`; at Full (the default) it edits them like any other key."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
