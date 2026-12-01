@@ -14,9 +14,9 @@ struct OverflowProvider {
     compaction_calls: AtomicUsize,
     rounds: usize,
     always_overflow: bool,
-    /// From the first call on, every second call is refused as an overflow
-    /// and every other one asks for a tool round.
-    overflow_every_other_call: bool,
+    /// From the first call on, every third call is refused as an overflow
+    /// and the two before it ask for a tool round each.
+    overflow_every_third_call: bool,
     requests: Mutex<Vec<Vec<ChatMessage>>>,
     summary_sizes: Mutex<VecDeque<usize>>,
 }
@@ -25,10 +25,10 @@ impl OverflowProvider {
     fn response(&self, messages: &[ChatMessage]) -> anyhow::Result<ChatResponse> {
         self.requests.lock().expect("captured requests").push(messages.to_vec());
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.overflow_every_other_call && call % 2 == 1 {
+        if self.overflow_every_third_call && call % 3 == 2 {
             anyhow::bail!("context window exceeded by scripted provider");
         }
-        if call < self.rounds || self.overflow_every_other_call {
+        if call < self.rounds || self.overflow_every_third_call {
             return Ok(ChatResponse {
                 text: None,
                 tool_calls: vec![ToolCall {
@@ -219,7 +219,7 @@ async fn provider_overflow_retry_keeps_current_request() {
                     compaction_calls: AtomicUsize::new(0),
                     rounds: 9,
                     always_overflow: false,
-                    overflow_every_other_call: false,
+                    overflow_every_third_call: false,
                     requests: Mutex::new(Vec::new()),
                     summary_sizes: Mutex::new(VecDeque::from(summary_sizes)),
                 };
@@ -415,7 +415,7 @@ async fn provider_overflow_irreducible_request_stops() {
                     compaction_calls: AtomicUsize::new(0),
                     rounds,
                     always_overflow: true,
-                    overflow_every_other_call: false,
+                    overflow_every_third_call: false,
                     requests: Mutex::new(Vec::new()),
                     summary_sizes: Mutex::new(VecDeque::new()),
                 };
@@ -461,17 +461,19 @@ async fn provider_overflow_recovery_stops_after_three_passes() {
         for streaming in [false, true] {
             let tmp = TempDir::new().expect("pass cap workspace");
             std::fs::write(tmp.path().join("overflow-probe.txt"), PROBE_CONTENT).expect("probe file");
-            // Every second call overflows and every other one asks for a tool
-            // round, so each recovery pass has a round to trim away and makes
-            // progress; the fourth overflow meets the cap. (The shrinking
-            // summaries that drove this before are gone with the summary
-            // modes, 58cc67aae; a switch without a durable scope trims.)
+            // Every third call overflows and the two before it ask for a tool
+            // round each, so each recovery pass has an older round of the turn
+            // to trim away behind the newest one, which the retry keeps
+            // (24867c8c5), and makes progress; the fourth overflow meets the
+            // cap. (The shrinking summaries that drove this before are gone
+            // with the summary modes, 58cc67aae; a switch without a durable
+            // scope trims.)
             let provider = OverflowProvider {
                 calls: AtomicUsize::new(0),
                 compaction_calls: AtomicUsize::new(0),
                 rounds: 0,
                 always_overflow: false,
-                overflow_every_other_call: true,
+                overflow_every_third_call: true,
                 requests: Mutex::new(Vec::new()),
                 summary_sizes: Mutex::new(VecDeque::new()),
             };
@@ -503,8 +505,8 @@ async fn provider_overflow_recovery_stops_after_three_passes() {
             );
             assert_eq!(
                 provider.calls.load(Ordering::SeqCst),
-                8,
-                "four tool rounds and four overflows: three recovered, the fourth meets the cap"
+                12,
+                "eight tool rounds and four overflows: three recovered, the fourth meets the cap"
             );
             for request in provider.requests.lock().expect("requests").iter() {
                 assert_eq!(
