@@ -60,10 +60,13 @@ fn posts_result(job: &CronJob) -> bool {
         && (job.deliver == ScheduledDeliver::Message || job.delivery.mode.eq_ignore_ascii_case("announce"))
 }
 
-/// The note for a job created or updated from a conversation turn that will
-/// never post to that conversation, as a suffix of the tool's result.
+/// The note for a job that will never post its result, as a suffix of the
+/// tool's result: an agent job stored with `deliver = none` and no announce
+/// gets it from every entry (terminal chat, gateway, channel, bridge); any
+/// other job only from a conversation turn that it will never post to.
 pub(super) fn silent_job_suffix(args: &serde_json::Value, job: &CronJob) -> String {
-    if from_conversation_turn(args) && !posts_result(job) {
+    let silent_agent_job = job.job_type == JobType::Agent && job.deliver == ScheduledDeliver::None;
+    if !posts_result(job) && (silent_agent_job || from_conversation_turn(args)) {
         let note = if job.job_type == JobType::Agent {
             SILENT_AGENT_JOB_NOTE
         } else {

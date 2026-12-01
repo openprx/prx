@@ -438,8 +438,8 @@ impl CronTool {
                         job.next_run.to_rfc3339(),
                         job.command,
                         context_note,
-                        Self::scheduler_inactive_notice(cfg),
-                        conversation::silent_job_suffix(args, &job)
+                        conversation::silent_job_suffix(args, &job),
+                        Self::scheduler_inactive_notice(cfg)
                     ),
                     error: None,
                 })
@@ -1113,8 +1113,8 @@ impl Tool for CronTool {
                                     job.id,
                                     job.next_run.to_rfc3339(),
                                     job.command,
-                                    Self::scheduler_inactive_notice(&cfg),
-                                    conversation::silent_job_suffix(&args, &job)
+                                    conversation::silent_job_suffix(&args, &job),
+                                    Self::scheduler_inactive_notice(&cfg)
                                 ),
                                 error: None,
                             }),
@@ -1150,8 +1150,8 @@ impl Tool for CronTool {
                                     job.id,
                                     job.next_run.to_rfc3339(),
                                     job.command,
-                                    Self::scheduler_inactive_notice(&cfg),
-                                    conversation::silent_job_suffix(&args, &job)
+                                    conversation::silent_job_suffix(&args, &job),
+                                    Self::scheduler_inactive_notice(&cfg)
                                 ),
                                 error: None,
                             }),

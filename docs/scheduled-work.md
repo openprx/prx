@@ -251,7 +251,11 @@ shell job, or an agent job with neither `deliver = message` nor an `announce`
 delivery), the job is still created as asked and the tool's result ends with:
 "Note: this job will not send any message to this conversation. To tell the user
 later, create an agent job instead." For an agent job the second sentence reads
-"To tell the user later, set deliver to 'message'." The xin job routes return it; the cron
+"To tell the user later, set deliver to 'message'." An agent job stored with
+`deliver = none` and no `announce` gets that note from every entry, a terminal
+`prx chat` turn included, not only from a conversation turn. When the process
+runs no scheduler, the note comes first and the notice
+"[no scheduler is running in this process: ...]" follows it. The xin job routes return it; the cron
 job routes return it with the rest of the job. A route write has no creating
 session, so a route job without `deliver` is a `note`. The Postgres cron store
 refuses `message` and `none` at create and patch, as it refuses `fresh`; there the
