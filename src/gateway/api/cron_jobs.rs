@@ -820,7 +820,11 @@ pub(super) async fn run_job(
     if let Err(response) = authorize_cron(&state, "gateway_api:cron:run", ResourceRiskLevel::High) {
         return response;
     }
-    if let Err(response) = authorize_stored_command(&config, &job.command) {
+    // An agent job has no shell command, so the command policy does not apply
+    // to it; the scheduler runs it without one as well.
+    if job.job_type == crate::cron::JobType::Shell
+        && let Err(response) = authorize_stored_command(&config, &job.command)
+    {
         return response;
     }
     let Ok(lease_secs) = i64::try_from(config.scheduler.claim_lease_secs) else {
@@ -848,8 +852,9 @@ pub(super) async fn run_job(
         }
     };
     let started = Utc::now();
-    let (success, output) =
-        cron::scheduler::execute_claimed_job_preauthorized_for_tool(&config, &job, claim, "cron").await;
+    // The run takes the scheduler's shape: its own task, so a dropped request
+    // does not cancel it between its commit and its delivery.
+    let (success, output) = cron::scheduler::execute_claimed_job_on_own_task(&config, &job, claim).await;
     let duration_ms = (Utc::now() - started).num_milliseconds();
     let status = if success { "ok" } else { "error" };
     (

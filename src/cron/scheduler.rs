@@ -1183,6 +1183,9 @@ async fn run_job_command_with_adapter(
 }
 
 #[allow(clippy::indexing_slicing)]
+mod manual_run;
+pub(crate) use manual_run::execute_claimed_job_on_own_task;
+
 #[cfg(test)]
 mod tests;
 

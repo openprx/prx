@@ -382,7 +382,11 @@ creates an agent job whose prompt is the positional text, with the same
 defaults the cron tool uses (isolated session, default model, no delivery).
 Other agent jobs are created through the cron tool with `job_type` `agent`, or
 `payload.kind` `agentTurn` or `systemEvent`, on `add`/`schedule` or, for a
-one-shot, on `once`.
+one-shot, on `once`. `POST /api/cron/jobs/{id}/run` ("run now") runs a job
+the way the scheduler runs it when it is due: on a task of its own, listed by
+`prx tasks`, with the same creator, level and delivery. A shell job's command
+passes the command policy first; an agent job has no command and is not
+checked. A request that is dropped does not cancel the run.
 
 ```bash
 prx cron add '0 9 * * *' 'echo good-morning'
