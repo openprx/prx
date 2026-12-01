@@ -292,20 +292,25 @@ fn recovered_matches_filter(run: &RecoveredTaskRun, status_filter: &str) -> bool
 }
 
 fn format_recovered_run(run: &RecoveredTaskRun) -> String {
+    // A finished run never prints a live state word as its detail.
+    let finished_detail = run
+        .status_detail
+        .as_deref()
+        .filter(|detail| !matches!(detail.trim(), "running" | "started" | "pending" | "queued"));
     let status = match run.status {
         RecoveredTaskStatus::Running => format!("🔄 running (memory: {})", run.last_event_type),
         RecoveredTaskStatus::Completed => {
-            let detail = run.status_detail.as_deref().unwrap_or("completed");
+            let detail = finished_detail.unwrap_or("completed");
             let preview = detail.chars().take(60).collect::<String>();
             let ellipsis = if detail.len() > 60 { "…" } else { "" };
             format!("✅ completed (memory): {preview}{ellipsis}")
         }
         RecoveredTaskStatus::Failed => {
-            let detail = run.status_detail.as_deref().unwrap_or(run.last_event_type.as_str());
+            let detail = finished_detail.unwrap_or(run.last_event_type.as_str());
             format!("❌ failed (memory): {detail}")
         }
         RecoveredTaskStatus::Cancelled => {
-            let detail = run.status_detail.as_deref().unwrap_or(run.last_event_type.as_str());
+            let detail = finished_detail.unwrap_or(run.last_event_type.as_str());
             format!("⏹ cancelled (memory): {detail}")
         }
     };

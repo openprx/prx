@@ -534,9 +534,12 @@ fn task_runs_from_events_and_messages(
 }
 
 /// Turn-level segment runs of a child (`child-segment:` for ordinary
-/// children, `operator-worker-segment:` for operator ones).
+/// children, `operator-segment:` and `operator-worker-segment:` for operator
+/// task and process children).
 fn is_segment_run(run: &str) -> bool {
-    run.starts_with("child-segment:") || run.starts_with("operator-worker-segment:")
+    run.starts_with("child-segment:")
+        || run.starts_with("operator-segment:")
+        || run.starts_with("operator-worker-segment:")
 }
 
 /// The child run a segment row belongs to: the `task_run_id` its input row
@@ -669,14 +672,20 @@ fn merge_recovered_run(current: &mut RecoveredTaskRun, next: &RecoveredTaskRun) 
     if next.source_message_event_id.is_some() {
         current.source_message_event_id = next.source_message_event_id.clone();
     }
-    if next.status_detail.is_some() {
-        current.status_detail = next.status_detail.clone();
-    }
+    // The detail describes the state it was written in: a newer event's
+    // detail replaces it (a change of state without one clears it), and an
+    // older event's detail only fills a gap in the same state. An older
+    // `status: running` never sits beside a newer completion again.
     if next.last_event_id >= current.last_event_id {
+        if next.status_detail.is_some() || next.status != current.status {
+            current.status_detail = next.status_detail.clone();
+        }
         current.status = next.status;
         current.last_event_id = next.last_event_id;
         current.last_event_type = next.last_event_type.clone();
         current.last_event_at = next.last_event_at.clone();
+    } else if current.status_detail.is_none() && next.status == current.status {
+        current.status_detail = next.status_detail.clone();
     }
 }
 
