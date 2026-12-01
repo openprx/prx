@@ -458,9 +458,15 @@ impl RpcHub {
             return Ok((key, rx));
         }
         // Without a writer a replayable frame stays queued for the next hello.
-        if let Err(error) = self.emit(body).await {
-            self.fail_emit(&key);
-            return Err(error);
+        match self.emit_live(body).await {
+            // A connection opened since `deferred` was read: its hello replay
+            // writes the frame, in order.
+            Ok(LiveWrite::Queued) => return Ok((key, rx)),
+            Ok(LiveWrite::Sent) => {}
+            Err(error) => {
+                self.fail_emit(&key);
+                return Err(error);
+            }
         }
         #[cfg(test)]
         self.hold_writer_for_ack().await;
@@ -648,6 +654,18 @@ impl RpcHub {
     }
 
     async fn emit(&self, body: Vec<u8>) -> Result<(), RpcFailure> {
+        self.write(body, false).await.map(|_| ())
+    }
+
+    /// Write a newly produced frame. On a connection whose hello replay has
+    /// not run yet, a replayable frame is left queued for that replay and a
+    /// progress frame is dropped as without a connection, so nothing of a
+    /// turn precedes the hello answer or the replayed frames.
+    async fn emit_live(&self, body: Vec<u8>) -> Result<LiveWrite, RpcFailure> {
+        self.write(body, true).await
+    }
+
+    async fn write(&self, body: Vec<u8>, live: bool) -> Result<LiveWrite, RpcFailure> {
         let writer = self.writer.lock().clone();
         let Some(writer) = writer else {
             return Err(RpcFailure::ConnectionLost);
@@ -656,17 +674,25 @@ impl RpcHub {
         let value: Value = serde_json::from_slice(&body).map_err(ProtocolError::Json)?;
         let erased = self.erased_turns.lock();
         let pending = self.pending.lock();
-        if value.get("method").is_some()
-            && value
-                .get("id")
-                .and_then(Value::as_str)
-                .and_then(|id| pending.get(id))
-                .is_none_or(|entry| erased.contains(&entry.turn_id))
-        {
+        let entry = value.get("id").and_then(Value::as_str).and_then(|id| pending.get(id));
+        if let Some(method) = value.get("method").and_then(Value::as_str) {
+            if entry.is_none_or(|entry| erased.contains(&entry.turn_id)) {
+                return Err(RpcFailure::ConnectionLost);
+            }
+            // `replay_due` changes only under the pending lock, which is held.
+            if live && self.replay_due.load(Ordering::Acquire) {
+                if entry.is_some_and(|entry| entry.replayable) {
+                    return Ok(LiveWrite::Queued);
+                }
+                if is_progress(method, value.get("params").unwrap_or(&Value::Null)) {
+                    return Err(RpcFailure::ConnectionLost);
+                }
+            }
+        } else if value.get("method").is_some() {
             return Err(RpcFailure::ConnectionLost);
         }
         permit.send(body);
-        Ok(())
+        Ok(LiveWrite::Sent)
     }
 
     fn fail_emit(&self, key: &str) {
@@ -694,6 +720,14 @@ impl RpcHub {
         }
         pending.remove(key);
     }
+}
+
+/// What [`RpcHub::emit_live`] did with a frame.
+enum LiveWrite {
+    /// Written to the connection.
+    Sent,
+    /// Left in the replay queue for this connection's hello replay.
+    Queued,
 }
 
 fn reply_params_with_key(method: &str, params: &Value, key: &str) -> Value {
