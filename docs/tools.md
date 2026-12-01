@@ -187,6 +187,25 @@ incomplete if bounded draining cannot reach EOF. The cancellation remains a
 cancelled outcome, not a successful completion. Idempotent replay returns the
 same recorded process facts and output without rerunning the command.
 
+A command that puts a job in the background (`sleep 300 &`,
+`nohup server &`) returns when its shell exits, even though the job still holds
+the shell's stdout and stderr. While the shell runs, output is collected as
+before with no deadline. Once the shell has exited, collection stops when both
+streams reach end of file or stay quiet for 500 ms, whichever comes first. The
+exit status is the shell's; the background job keeps running, and PRX keeps
+reading and discarding what it writes so the job is not ended by a broken pipe.
+The `shell` result then ends with one line saying that collection stopped
+because a background job still holds the output, and the output is marked
+incomplete. A job that keeps writing to the inherited streams keeps the call
+open; redirect its output (`> file 2>&1`) to return at once.
+
+A sub-agent run's normal exit leaves such background jobs running. A `kill` of
+the run by its id (`sessions_spawn` or `subagents`) after it finished ends the
+process groups its worker reported that still have a live member in the
+worker's session, and says how many it ended; when none is left, it says the
+run had already finished and nothing was running. The groups are kept for as
+long as the run is listed.
+
 The process adapter shares output capture and cleanup with its existing
 execution paths. Legacy direct callers retain their error contract. No command
 deadline, interactive shell session, or permission setting is added by this
