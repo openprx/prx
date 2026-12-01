@@ -222,6 +222,12 @@ pub(super) async fn send_command(
             .await
             .ok_or_else(|| anyhow::anyhow!("message target is not a child session"))?;
         target = run.session_scope_key.into();
+    } else if let Some(name) = target.as_str()
+        && let Some(run) = sessions.child_run(name).await
+    {
+        // A child's run id names its session, as it does for `sessions_send`,
+        // whether the child is running or finished.
+        target = run.session_scope_key.into();
     }
     let target = runtime.alias(&source, &target)?;
     let sender = runtime.bind(source, None)?;
