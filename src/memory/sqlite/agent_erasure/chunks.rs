@@ -162,7 +162,7 @@ pub(super) fn delete_transcript(
         std::thread::sleep(duration.clamp(MIN_PAUSE, MAX_PAUSE));
     }
     if total > 0 {
-        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let elapsed_ms: u64 = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         tracing::info!(
             rows = total,
             chunks,
