@@ -246,8 +246,8 @@ All contributors (human or agent) must follow the same collaboration flow:
 - While coding, commit checkpoints on the branch. A lane does not push, open a PR or land.
 - A lane writes no test code (owner 2026-11-20). When the module passes the lane's gates (the scoped checks; a lane runs no `cargo test` — the existing suite runs once in the controller's full gate), the lane reports and the branch gets a real test on a debug binary. The full gate is the controller's local full gate (the ci-run.yml gate set plus supply-chain checks, run on the build hosts).
 - There is no code review after coding. Each test must exercise the changed path through real components; there are no break-the-fix checks.
-- When the local full gate is green on the branch rebased onto the live `origin/main`, the controller pushes `main` directly (fast-forward) and deletes the branch. There is no PR, no merge queue and no post-submit stage. GitHub CI runs on `main` after the push. A change to Windows-only code, installers or `.github/workflows` goes through a PR and GitHub CI first.
-- A red `main` becomes the next task.
+- Work is cut from and rebased onto `origin/next`. When the local full gate is green on the branch rebased onto the live `origin/next`, the controller lands it in `next` by fast-forward and deletes the branch. `main` only receives `next`, through a promotion PR, after the full gate and GitHub CI are green. GitHub CI runs on `next` after the push. A change to Windows-only code, installers or `.github/workflows` goes through a PR and GitHub CI first.
+- A red `next` becomes the next task.
 
 ### 6.2 Worktree Workflow (Required for Multi-Track Agent Work)
 
