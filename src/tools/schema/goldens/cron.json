@@ -427,7 +427,7 @@
       "type": "string"
     },
     "job_type": {
-      "description": "Legacy alternative to 'payload'. 'agent' runs an LLM turn.",
+      "description": "Legacy alternative to 'payload'. 'agent' runs an LLM turn whose result is delivered to the conversation that created it; a 'shell' job never posts anything to the conversation.",
       "enum": [
         "shell",
         "agent"

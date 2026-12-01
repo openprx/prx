@@ -420,13 +420,14 @@ impl CronTool {
                 Ok(ToolResult {
                     success: true,
                     output: format!(
-                        "Created job {} (expr: {}, next: {}, cmd: {}){}{}",
+                        "Created job {} (expr: {}, next: {}, cmd: {}){}{}{}",
                         job.id,
                         job.expression,
                         job.next_run.to_rfc3339(),
                         job.command,
                         context_note,
-                        Self::scheduler_inactive_notice(cfg)
+                        Self::scheduler_inactive_notice(cfg),
+                        conversation::silent_job_suffix(args, &job)
                     ),
                     error: None,
                 })
@@ -635,7 +636,7 @@ impl CronTool {
                                     "job_type": {
                                         "type": "string",
                                         "enum": ["shell", "agent"],
-                                        "description": "Legacy alternative to 'payload'. 'agent' runs an LLM turn."
+                                        "description": "Legacy alternative to 'payload'. 'agent' runs an LLM turn whose result is delivered to the conversation that created it; a 'shell' job never posts anything to the conversation."
                                     },
                                     "prompt": {
                                         "type": "string",
@@ -780,7 +781,10 @@ impl Tool for CronTool {
          operations. Actions: 'add'/'schedule' (recurring job: `expression`+`command`, or a \
          `schedule` object with `payload`/`job_type`); 'once' (one-shot shell job via `delay` \
          or `run_at`); 'list'; 'get'; 'remove'/'cancel'; 'update'/'patch'; 'run'; \
-         'runs'/'history'; 'events'; 'pause'; 'resume'; 'status'."
+         'runs'/'history'; 'events'; 'pause'; 'resume'; 'status'. To tell the user something later \
+         in this conversation, create a job with job_type 'agent' whose prompt says what to tell \
+         them; its result is delivered to this conversation. A 'shell' job never posts anything to \
+         the conversation."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -1088,11 +1092,12 @@ impl Tool for CronTool {
                             Ok(job) => Ok(ToolResult {
                                 success: true,
                                 output: format!(
-                                    "Created one-shot job {} (runs at: {}, cmd: {}){}",
+                                    "Created one-shot job {} (runs at: {}, cmd: {}){}{}",
                                     job.id,
                                     job.next_run.to_rfc3339(),
                                     job.command,
-                                    Self::scheduler_inactive_notice(&cfg)
+                                    Self::scheduler_inactive_notice(&cfg),
+                                    conversation::silent_job_suffix(&args, &job)
                                 ),
                                 error: None,
                             }),
@@ -1124,11 +1129,12 @@ impl Tool for CronTool {
                             Ok(job) => Ok(ToolResult {
                                 success: true,
                                 output: format!(
-                                    "Created one-shot job {} (runs at: {}, cmd: {}){}",
+                                    "Created one-shot job {} (runs at: {}, cmd: {}){}{}",
                                     job.id,
                                     job.next_run.to_rfc3339(),
                                     job.command,
-                                    Self::scheduler_inactive_notice(&cfg)
+                                    Self::scheduler_inactive_notice(&cfg),
+                                    conversation::silent_job_suffix(&args, &job)
                                 ),
                                 error: None,
                             }),
@@ -1255,7 +1261,11 @@ impl Tool for CronTool {
                 match cron::update_job(&cfg, job_id, patch) {
                     Ok(job) => Ok(ToolResult {
                         success: true,
-                        output: serde_json::to_string_pretty(&job)?,
+                        output: format!(
+                            "{}{}",
+                            serde_json::to_string_pretty(&job)?,
+                            conversation::silent_job_suffix(&args, &job)
+                        ),
                         error: None,
                     }),
                     Err(e) => Ok(ToolResult {
@@ -1429,6 +1439,8 @@ impl Tool for CronTool {
         &[ToolCategory::Scheduling]
     }
 }
+
+mod conversation;
 
 #[cfg(test)]
 mod tests;
