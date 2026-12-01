@@ -332,7 +332,7 @@ pub(crate) fn with_consistent_config_snapshot<T>(config_path: &Path, mut read: i
 }
 
 /// Return whether a config.d fragment is unmanaged. All managed fragments load;
-/// unknown and legacy filenames remain fail-closed.
+/// unknown and legacy filenames are skipped, with a WARN naming the file.
 pub fn should_skip_fragment(file_name: &str) -> bool {
     if SPLIT_FILE_LAYOUT.iter().any(|(managed, _)| *managed == file_name) {
         return false;
@@ -350,11 +350,11 @@ pub fn should_skip_fragment(file_name: &str) -> bool {
         }
     }
 
-    // Fail closed for fragments outside the managed layout.
+    // Fragments outside the managed layout are never loaded; say so by name.
     tracing::warn!(
         file = file_name,
-        "Unknown config fragment not in managed config layout — skipping. \
-         If this file was created by an older PRX version, check LEGACY_FRAGMENT_MAP for the correct new name."
+        "config.d/{file_name}: skipped, not a managed fragment (only the managed fragment names load; \
+         put these settings in config.toml or in the matching managed fragment)"
     );
     true
 }

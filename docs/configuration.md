@@ -368,7 +368,9 @@ the stable generation is republished.
 `prx init --force` owns only the recognized managed fragment names. It removes
 managed files that are obsolete for the selected preset, but never deletes
 unknown operator-owned files under `config.d/`; unknown fragments remain
-fail-closed and are not loaded as configuration. A process that finds an odd
+skipped and are not loaded as configuration: startup logs one WARN line naming each
+such file (`skipped, not a managed fragment`). Put those settings in `config.toml`
+or in the managed fragment that owns the section. A process that finds an odd
 generation left by an interrupted commit fails closed; restore the last
 known-good configuration and an even generation before restarting.
 
