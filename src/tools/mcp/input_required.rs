@@ -12,14 +12,21 @@
 //! - A pending request lives in a process-wide map until it is answered or the
 //!   process ends. There is no expiry and no cap. Handles are random UUIDs and
 //!   are not bound to the calling session: whoever holds the handle may answer.
-//! - A handle is consumed when the server answers the retry (with a result, a
-//!   new `input_required` that gets a new handle, or a JSON-RPC error). When
-//!   the retry gets no answer (connect failure, transport failure, timeout) or
-//!   the model's reply is malformed, the handle stays valid.
+//! - A handle stands for one pending call or read. It is consumed when the
+//!   server answers the retry with a result or a JSON-RPC error. When the
+//!   server answers the retry with `input_required` again (for example an
+//!   approval that is not done yet), the same handle stays valid and now holds
+//!   the server's newest `requestState` and requests, so every later retry
+//!   (also one after an out-of-band step such as an approval page) sends the
+//!   latest state. When the retry gets no answer (connect failure, transport
+//!   failure, timeout) or the model's reply is malformed, the handle stays
+//!   valid unchanged. A new call of the tool is a new request without state;
+//!   the result text tells the model to answer the handle instead.
 //! - Sampling and roots requests (deprecated) are answered by PRX with an error
 //!   for their key; the model answers only elicitation requests.
 //! - `requestState` may encode server secrets. It is held in a type without
-//!   `Debug` or `Display`, and is never rendered, logged or returned.
+//!   `Debug` or `Display`, and is never rendered or returned. Debug logs name
+//!   it only by the first 12 hex of its SHA-256.
 
 use super::McpTool;
 use super::resources::{self, AttachedPeer};
@@ -31,7 +38,7 @@ use anyhow::{anyhow, bail};
 use parking_lot::Mutex;
 use rmcp::model::{
     CallToolRequestParams, ElicitRequestParams, ElicitResult, InputRequest, InputRequests, InputRequiredResult,
-    InputResponses, JsonObject, ReadResourceRequestParams, UpdateTaskParams,
+    InputResponses, JsonObject, ReadResourceRequestParams, ReadResourceResponse, UpdateTaskParams,
 };
 use rmcp::service::ServiceError;
 use serde::Deserialize;
@@ -115,9 +122,23 @@ pub(super) fn settle_call(
     tool: String,
     arguments: Option<JsonObject>,
 ) -> anyhow::Result<(bool, String)> {
+    settle_call_under(result, server, tool, arguments, None)
+}
+
+/// [`settle_call`], keeping a new `input_required` under `handle` when one is
+/// given (the retry of that handle), else under a new handle.
+fn settle_call_under(
+    result: anyhow::Result<(bool, String)>,
+    server: &str,
+    tool: String,
+    arguments: Option<JsonObject>,
+    handle: Option<Uuid>,
+) -> anyhow::Result<(bool, String)> {
     match result {
         Err(error) => match error.downcast::<InputRequiredSignal>() {
-            Ok(signal) => issue(PendingKind::Call { tool, arguments }, server, signal.0).map(|text| (true, text)),
+            Ok(signal) => {
+                issue_under(PendingKind::Call { tool, arguments }, server, signal.0, handle).map(|text| (true, text))
+            }
             Err(error) => Err(error),
         },
         done @ Ok(_) => done,
@@ -126,14 +147,31 @@ pub(super) fn settle_call(
 
 /// Keep `result` under a new handle and render what the server asks.
 pub(super) fn issue(kind: PendingKind, server: &str, result: InputRequiredResult) -> anyhow::Result<String> {
+    issue_under(kind, server, result, None)
+}
+
+/// Keep `result` under `handle` (a retry answered with `input_required`
+/// again: the handle now holds the newest state) or under a new handle.
+fn issue_under(
+    kind: PendingKind,
+    server: &str,
+    result: InputRequiredResult,
+    handle: Option<Uuid>,
+) -> anyhow::Result<String> {
     let input_requests = result.input_requests.unwrap_or_default();
-    issue_with(kind, server, input_requests, result.request_state.map(RequestState))
+    issue_with(
+        kind,
+        server,
+        input_requests,
+        result.request_state.map(RequestState),
+        handle,
+    )
 }
 
 /// Keep the input requests of a running task under a new handle; a task has
 /// no `requestState`.
 pub(super) fn issue_requests(kind: PendingKind, server: &str, input_requests: InputRequests) -> anyhow::Result<String> {
-    issue_with(kind, server, input_requests, None)
+    issue_with(kind, server, input_requests, None, None)
 }
 
 fn issue_with(
@@ -141,15 +179,19 @@ fn issue_with(
     server: &str,
     input_requests: InputRequests,
     request_state: Option<RequestState>,
+    reuse: Option<Uuid>,
 ) -> anyhow::Result<String> {
     if input_requests.is_empty() && request_state.is_none() {
         bail!("MCP server '{server}' asked for client input without any request or request state");
     }
-    let handle = Uuid::new_v4();
-    let text = render(handle, server, &input_requests);
+    let again = reuse.is_some();
+    let handle = reuse.unwrap_or_else(Uuid::new_v4);
+    let text = render(handle, server, &input_requests, again);
     tracing::debug!(
         server = server,
         requests = input_requests.len(),
+        request_state = %state_digest(request_state.as_ref()),
+        again = again,
         "MCP server asked for client input; handle issued"
     );
     PENDING.lock().insert(
@@ -162,6 +204,12 @@ fn issue_with(
         },
     );
     Ok(text)
+}
+
+/// The first 12 hex of the SHA-256 of a `requestState`, or `-` without one;
+/// matches the digests the server side logs.
+fn state_digest(state: Option<&RequestState>) -> String {
+    state.map_or_else(|| "-".to_owned(), |state| super::usage::opaque_hash(&state.0))
 }
 
 /// How a retry ended.
@@ -223,10 +271,11 @@ impl McpTool {
 
         tracing::debug!(
             server = pending.server.as_str(),
+            request_state = %state_digest(pending.request_state.as_ref()),
             "MCP client input answered; retrying the request"
         );
         self.refresh_runtime_state(false).await;
-        match self.retry(&pending, input_responses).await {
+        match self.retry(handle, &pending, input_responses).await {
             Outcome::Answered(result) => result,
             Outcome::Unanswered(error) => {
                 restore(handle, pending);
@@ -236,8 +285,9 @@ impl McpTool {
     }
 
     /// Send the original request again with `input_responses` and the
-    /// server's request state.
-    async fn retry(&self, pending: &Pending, input_responses: InputResponses) -> Outcome {
+    /// server's latest request state. A call or read the server answers with
+    /// `input_required` again stays pending under the same `handle`.
+    async fn retry(&self, handle: Uuid, pending: &Pending, input_responses: InputResponses) -> Outcome {
         let server = pending.server.as_str();
         let attached = match self.attach_peer(server).await {
             Ok(attached) => attached,
@@ -275,7 +325,13 @@ impl McpTool {
                         let rendered = self
                             .settle_task(render_call_response(server, response), server, false)
                             .await;
-                        Outcome::Answered(settle_call(rendered, server, tool.clone(), arguments.clone()))
+                        Outcome::Answered(settle_call_under(
+                            rendered,
+                            server,
+                            tool.clone(),
+                            arguments.clone(),
+                            Some(handle),
+                        ))
                     }
                     Err(outcome) => outcome,
                 }
@@ -330,6 +386,10 @@ impl McpTool {
                 )
                 .await
                 {
+                    Ok(ReadResourceResponse::InputRequired(result)) => Outcome::Answered(
+                        issue_under(PendingKind::Read { uri: uri.clone() }, server, result, Some(handle))
+                            .map(|text| (true, text)),
+                    ),
                     Ok(response) => Outcome::Answered(
                         resources::render_read_response(server, uri, response).map(|text| (true, text)),
                     ),
@@ -455,9 +515,11 @@ const fn request_method(request: &InputRequest) -> &'static str {
     }
 }
 
-/// The text the model receives for a new handle: a one-line summary, one
-/// block per request key, and the exact shape of the reply.
-fn render(handle: Uuid, server: &str, requests: &InputRequests) -> String {
+/// The text the model receives for a handle: a one-line summary, one block
+/// per request key, the exact shape of the reply, and one line on retrying
+/// this pending request. `again`: the server answered a retry of the same
+/// handle with `input_required` once more.
+fn render(handle: Uuid, server: &str, requests: &InputRequests, again: bool) -> String {
     let mut asks = Vec::new();
     let mut details = Vec::new();
     let mut example = Map::new();
@@ -510,8 +572,13 @@ fn render(handle: Uuid, server: &str, requests: &InputRequests) -> String {
         asks.join(", ")
     };
     let reply = json!({"action": "respond", "handle": handle.to_string(), "responses": example});
+    let lead = if again {
+        "input still required"
+    } else {
+        "input required"
+    };
     let mut text = format!(
-        "input required: handle {handle}; server asks: {summary}\nMCP server '{server}' needs input before it can finish this request."
+        "{lead}: handle {handle}; server asks: {summary}\nMCP server '{server}' needs input before it can finish this request."
     );
     for detail in details {
         text.push('\n');
@@ -520,6 +587,10 @@ fn render(handle: Uuid, server: &str, requests: &InputRequests) -> String {
     text.push_str(&format!(
         "\nAnswer with mcp_call {reply}. An action of \"decline\" or \"cancel\" (no content) refuses a key. \
          The handle stays valid until it is answered."
+    ));
+    text.push_str(&format!(
+        "\nTo retry this pending request (also after an approval or a step at a URL), answer handle {handle} again; \
+         calling the tool anew starts a new request."
     ));
     text
 }

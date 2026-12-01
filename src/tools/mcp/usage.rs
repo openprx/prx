@@ -237,6 +237,12 @@ fn hex_prefix(raw: &[u8], len: usize) -> String {
     digest.get(..len).map_or_else(|| digest.clone(), str::to_owned)
 }
 
+/// The 12-hex SHA-256 prefix that stands for an opaque server value (a
+/// `requestState`) in log lines; the same digest as [`session_hash`].
+pub(super) fn opaque_hash(raw: &str) -> String {
+    hex_prefix(raw.as_bytes(), SESSION_HASH_HEX)
+}
+
 /// The 12-hex SHA-256 prefix that stands for an HTTP session id in lines and
 /// read-outs. Matches `printf %s "$id" | shasum -a 256 | cut -c1-12`.
 pub(super) fn session_hash(raw: &str) -> String {
