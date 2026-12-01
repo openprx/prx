@@ -182,12 +182,19 @@ fn build_xin_task_event_mirror(
 /// Deliver committed Xin event-outbox rows into the shared memory event spine.
 /// The outbox event id is reused as the mirror event id, so a crash after the
 /// external insert but before `delivered_at` is safe to replay.
+///
+/// Every pending row targets the same `brain.db`, so the drain stops at the
+/// first failed delivery and the next store call retries from there: a store
+/// that refuses writes costs one attempt per call, not one per pending row.
+/// Rows that failed fewer times go first, so one row that keeps failing does
+/// not hold back the rows behind it. A failure is logged on the 1st, 2nd,
+/// 4th, 8th, ... attempt of its row; `last_error` keeps the latest one.
 pub(super) fn deliver_pending_xin_event_outbox(conn: &Connection) -> Result<usize> {
     let mut stmt = conn.prepare(
-        "SELECT event_id, workspace_id, task_id, event_type, payload_json
+        "SELECT event_id, workspace_id, task_id, event_type, payload_json, attempt_count
          FROM xin_event_outbox
          WHERE delivered_at IS NULL
-         ORDER BY created_at ASC
+         ORDER BY attempt_count ASC, created_at ASC
          LIMIT 100",
     )?;
     let pending = stmt
@@ -198,13 +205,14 @@ pub(super) fn deliver_pending_xin_event_outbox(conn: &Connection) -> Result<usiz
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(stmt);
 
     let mut delivered = 0;
-    for (event_id, workspace_id, task_id, event_type, payload_json) in pending {
+    for (event_id, workspace_id, task_id, event_type, payload_json, attempt_count) in pending {
         let result = crate::memory::sqlite::append_task_event_mirror_idempotent(
             std::path::Path::new(&workspace_id),
             &event_id,
@@ -236,11 +244,27 @@ pub(super) fn deliver_pending_xin_event_outbox(conn: &Connection) -> Result<usiz
                      WHERE event_id = ?2 AND delivered_at IS NULL",
                     params![error, event_id],
                 )?;
-                tracing::warn!(task_id, event_type, "failed to deliver Xin event outbox row: {error}");
+                let attempts = attempt_count.saturating_add(1);
+                if is_logged_attempt(attempts) {
+                    tracing::warn!(
+                        task_id,
+                        event_type,
+                        attempts,
+                        "failed to deliver Xin event outbox row: {error}"
+                    );
+                }
+                break;
             }
         }
     }
     Ok(delivered)
+}
+
+/// Whether a failed delivery's attempt number is one that is logged: the
+/// powers of two, so a row that keeps failing logs about `log2(attempts)`
+/// times instead of once per store call.
+pub(super) fn is_logged_attempt(attempts: i64) -> bool {
+    u64::try_from(attempts).is_ok_and(u64::is_power_of_two)
 }
 
 pub(super) fn map_task_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<XinTaskEvent> {

@@ -375,6 +375,98 @@ fn event_outbox_recovers_cross_database_delivery_idempotently() {
     assert_eq!(mirrored_after_replay, 1);
 }
 
+/// `(event_id, attempt_count)` of every undelivered outbox row, oldest first.
+fn pending_outbox_attempts(config: &Config) -> Vec<(String, i64)> {
+    let conn = open_xin_test_connection(config);
+    let mut stmt = conn
+        .prepare(
+            "SELECT event_id, attempt_count FROM xin_event_outbox
+             WHERE delivered_at IS NULL ORDER BY created_at ASC, event_id ASC",
+        )
+        .unwrap();
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+#[test]
+fn failed_outbox_drain_makes_one_attempt_per_store_call() {
+    let tmp = TempDir::new().unwrap();
+    let config = test_config(&tmp);
+    let memory_path = config.workspace_dir.join("memory");
+    std::fs::write(&memory_path, "block memory directory creation").unwrap();
+
+    let first = add_task(&config, &sample_task()).unwrap();
+    add_task(&config, &sample_task()).unwrap();
+    let before: i64 = pending_outbox_attempts(&config).iter().map(|(_, n)| n).sum();
+    assert_eq!(pending_outbox_attempts(&config).len(), 2);
+
+    for _ in 0..3 {
+        list_task_events(&config, &first.id).unwrap();
+    }
+    let pending = pending_outbox_attempts(&config);
+    let after: i64 = pending.iter().map(|(_, n)| n).sum();
+    assert_eq!(pending.len(), 2, "nothing is delivered while brain.db is unavailable");
+    assert_eq!(
+        after - before,
+        3,
+        "one delivery attempt per store call, not one per pending row"
+    );
+    // The least-tried row goes first, so both rows keep being retried.
+    let counts: Vec<i64> = pending.iter().map(|(_, n)| *n).collect();
+    assert!(
+        counts.iter().max().unwrap() - counts.iter().min().unwrap() <= 1,
+        "{counts:?}"
+    );
+
+    std::fs::remove_file(&memory_path).unwrap();
+    std::fs::create_dir_all(&memory_path).unwrap();
+    list_task_events(&config, &first.id).unwrap();
+    assert_eq!(pending_outbox_attempts(&config), Vec::<(String, i64)>::new());
+}
+
+#[tokio::test]
+async fn failed_outbox_drain_does_not_wake_the_dispatcher() {
+    use std::time::Duration;
+    let tmp = TempDir::new().unwrap();
+    let config = test_config(&tmp);
+    std::fs::write(config.workspace_dir.join("memory"), "block memory directory creation").unwrap();
+    let task = add_task(&config, &sample_task()).unwrap();
+    let notifier = crate::xin::wake::notifier(&xin_db_path(&config));
+    // Consume the permit the add left.
+    let _ = tokio::time::timeout(Duration::from_millis(50), notifier.notified()).await;
+
+    // A read whose only writes are the failed drain's bookkeeping.
+    list_task_events(&config, &task.id).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), notifier.notified())
+            .await
+            .is_err(),
+        "a failed outbox delivery must not wake the dispatcher"
+    );
+
+    // Gate open: a real task write still wakes it.
+    let patch = XinTaskPatch {
+        name: Some("renamed".into()),
+        ..XinTaskPatch::default()
+    };
+    update_task(&config, &task.id, &patch).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), notifier.notified())
+            .await
+            .is_ok(),
+        "a committed task write wakes the dispatcher"
+    );
+}
+
+#[test]
+fn outbox_failures_are_logged_on_power_of_two_attempts() {
+    let logged: Vec<i64> = (0..=20).filter(|n| super::rows::is_logged_attempt(*n)).collect();
+    assert_eq!(logged, vec![1, 2, 4, 8, 16]);
+    assert!(!super::rows::is_logged_attempt(-4));
+}
+
 #[test]
 fn local_event_and_outbox_enqueue_are_an_atomic_pair() {
     let tmp = TempDir::new().unwrap();

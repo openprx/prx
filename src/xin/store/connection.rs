@@ -324,8 +324,8 @@ pub(crate) fn xin_db_path(config: &Config) -> PathBuf {
 }
 
 /// Open the store, run `f`, then drain the event outbox. When `f` succeeded
-/// and this connection changed any row (including the drain), the store's
-/// waiter is woken ([`crate::xin::wake`]); a call that wrote nothing wakes
+/// and changed any row, the store's waiter is woken ([`crate::xin::wake`]);
+/// a call that wrote nothing, or whose only writes were the drain's, wakes
 /// nobody.
 pub(super) fn with_connection<T>(config: &Config, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     let db_path = xin_db_path(config);
@@ -349,23 +349,26 @@ pub(super) fn with_connection<T>(config: &Config, f: impl FnOnce(&Connection) ->
     ensure_schema(&conn, &db_path)?;
 
     let result = f(&conn);
+    // Counted before the drain: `total_changes()` covers every row this
+    // connection changed since it was opened, and the drain's own bookkeeping
+    // (`delivered_at`, `attempt_count`) creates no Xin work. Counting it made a
+    // failing delivery wake the dispatcher, whose next pass drained and failed
+    // again: a busy loop for as long as the memory store refused the rows.
+    let changes = result
+        .is_ok()
+        .then(|| conn.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0)));
     if let Err(error) = deliver_pending_xin_event_outbox(&conn) {
         tracing::warn!("failed to drain Xin event outbox: {error}");
     }
-    if result.is_ok() {
-        // `total_changes()` counts every row this connection inserted,
-        // updated or deleted since it was opened, so it covers the closure's
-        // committed writes and the outbox drain.
-        match conn.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0)) {
-            Ok(changes) if changes > 0 => crate::xin::wake::notify(&db_path),
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(
-                    error = %crate::agent::diagnostics::error_class(&error),
-                    "xin store change count unavailable; waking the dispatcher"
-                );
-                crate::xin::wake::notify(&db_path);
-            }
+    match changes {
+        Some(Ok(changes)) if changes > 0 => crate::xin::wake::notify(&db_path),
+        Some(Ok(_)) | None => {}
+        Some(Err(error)) => {
+            tracing::warn!(
+                error = %crate::agent::diagnostics::error_class(&error),
+                "xin store change count unavailable; waking the dispatcher"
+            );
+            crate::xin::wake::notify(&db_path);
         }
     }
     result
