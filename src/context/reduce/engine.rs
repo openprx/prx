@@ -3,9 +3,7 @@
 //! round and after a round's tool results.
 
 use super::preflight::PreflightCompaction;
-use crate::agent::context_budget::{
-    ContextBudgetSnapshot, PRE_TURN_FLUSH_THRESHOLD, estimate_history_tokens, plan_context_budget_local,
-};
+use crate::agent::context_budget::{ContextBudgetSnapshot, PRE_TURN_FLUSH_THRESHOLD, plan_context_budget_local};
 use crate::agent::document_ingest::DocumentIngestRuntime;
 use crate::agent::turn_context::RequestToolMeasurement;
 use crate::agent::turn_contracts::{ToolLoopEvent, ToolLoopRuntimeAdapter, emit_tool_loop_event};
@@ -81,6 +79,20 @@ pub(crate) fn history_before_change(
     runtime_adapter.events.as_ref().map(|_| canonical.clone())
 }
 
+/// The tokens `history` occupies in the provider view, as the switch weighs
+/// its fold ([`CanonicalHistory::provider_weights`]): a handoff note in its
+/// compact form and an acknowledged reply together with the tool rounds it
+/// replays. The stored text alone leaves those rounds out and counts the note
+/// in its long form, so a switch that folded a large replayed round read as
+/// growth. Both sides of a compaction report are measured with it; the request
+/// enrichment of the live turn is in neither.
+fn view_tokens(history: &CanonicalHistory) -> usize {
+    history
+        .provider_weights()
+        .iter()
+        .fold(0usize, |total, weight| total.saturating_add(*weight))
+}
+
 /// Report one durable in-turn compaction (a handoff, a summary or an evicted
 /// page applied by the loop on its own: pre-turn, per-provider preflight,
 /// overflow recovery) to the session authority, in order with the turn's
@@ -109,8 +121,8 @@ pub(crate) async fn report_durable_compaction(
         HookEvent::ReductionFinished,
         serde_json::json!({
             "step": "compaction",
-            "tokens_before": estimate_history_tokens(source_history.messages()),
-            "tokens_after": estimate_history_tokens(compacted.messages()),
+            "tokens_before": view_tokens(&source_history),
+            "tokens_after": view_tokens(compacted),
             "turns_before": source_history.len().saturating_sub(skipped_system(source_history.messages())),
             "turns_after": compacted.messages().len().saturating_sub(skipped_system(compacted.messages())),
         }),
@@ -137,7 +149,7 @@ pub(crate) async fn report_durable_compaction(
             turns_before: source_history
                 .len()
                 .saturating_sub(system_messages(source_history.messages())),
-            tokens_before: estimate_history_tokens(source_history.messages()),
+            tokens_before: view_tokens(&source_history),
             source_history,
             compacted_history: Box::new(compacted.clone()),
             patch,
@@ -145,7 +157,7 @@ pub(crate) async fn report_durable_compaction(
             turns_after: compacted_messages
                 .len()
                 .saturating_sub(system_messages(compacted_messages)),
-            tokens_after: estimate_history_tokens(compacted_messages),
+            tokens_after: view_tokens(compacted),
             used_context_tokens,
         },
     )
