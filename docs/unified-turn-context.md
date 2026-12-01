@@ -501,6 +501,23 @@ as a `context.compaction.degraded` row. A failed summary never fails the turn:
 the step falls through to the trim. The trigger recorded on these is
 `after_tools`.
 
+The projection trim (at `next_round` and `after_tools` alike) keeps the
+current turn's progress. Everything older than the newest tool round of the
+current turn (earlier turns, the handoff, the request, the turn's earlier
+rounds) is removed first, in the usual front-first order; that newest round,
+the assistant tool-call message and its results together, is never removed.
+When even that round does not fit, its tool results are shortened: each step
+halves the longest result still above 256 bytes, keeping its head and its tail
+with a `[truncated N bytes]` marker between them, until the view fits or every
+result is at that floor. The request goes back as before. A view under the
+hard limit, or one with no tool round after the request, is trimmed exactly as
+before. Without this the trim took the round the model had just asked for on
+every round, and the model repeated the same calls without end. The view a
+trim adopts is logged at debug level (`context budget trim adopted the
+provider view`) as counts and positions only: message count, planned tokens,
+hard limit, the kept round's start index and length, the kept rounds and the
+shortened results.
+
 The turn ends through `commit`, which is the turn finalizer
 (`agent::terminal::finalize_turn`): it commits the outcome, prices the turn and
 records the receipt.
@@ -857,7 +874,7 @@ prompt text, no message text, no file path and no memory key. Code:
 | `tools` | `published` (the snapshot's tool count), `deferred` (registered tools this turn did not route; callable through `capability_search`), `surface_sha256` (the snapshot hash already in `tool_snapshot`) |
 | `history` | messages before the live user message: `messages` by role (`user`, `assistant`, `tool`, `other`), `tool_rounds` (runs of tool results), `stubbed_results` (results replaced by a stub), `attachments_replayed` (stored attachments replayed; `null` where the surface does not count them), `chars`, `bytes`, and `after_live` (messages and chars after the live message, this turn's own tool rounds) |
 | `live` | the live user message: `chars`, `bytes`, and `attachment` (`prefix_chars`, `tail_chars`, and the counts of `events`, `memories` and `documents` it quotes) or `null` when the surface noted none or the message was changed after it was built |
-| `reducers` | the ladder steps considered since the previous request row of the turn: `reducer`, `tier`, `applied`, `reason` (`over_warning`, `over_hard_limit`, or `not_needed` for a step that was entered on every round and changed nothing, recorded with `applied: false` and `items_removed: 0`), `items_removed`, `tokens_removed`, `bytes_removed` (each `null` when the step was skipped or did not measure it) |
+| `reducers` | the ladder steps considered since the previous request row of the turn: `reducer`, `tier`, `applied`, `reason` (`over_warning`, `over_hard_limit`, or `not_needed` for a step that was entered on every round and changed nothing, recorded with `applied: false` and `items_removed: 0`), `items_removed`, `tokens_removed`, `bytes_removed` (each `null` when the step was skipped or did not measure it), and for `round_trim` and `mid_turn_trim` `current_turn_tool_rounds_kept` (the current turn's tool rounds the trim left in the view) and `tool_results_shortened` (results of the kept newest round cut to a head and a tail), both `null` when the view held no tool round of the current turn to keep or the step did not trim |
 | `hooks` | always empty today; context-contributing hooks do not exist yet and the key keeps the shape stable |
 
 The segment hashes are computed once per compile of the system prompt (the

@@ -89,6 +89,12 @@ pub(crate) struct Removed {
     pub(crate) tokens: Option<usize>,
     /// Bytes the step took out, when the step measured it.
     pub(crate) bytes: Option<usize>,
+    /// The current turn's tool rounds a trim left in the view, when the view
+    /// held one to keep.
+    pub(crate) current_turn_tool_rounds_kept: Option<usize>,
+    /// Tool results of the kept newest round a trim shortened instead of
+    /// removing, when the view held a round to keep.
+    pub(crate) tool_results_shortened: Option<usize>,
 }
 
 /// The result of one step that ran.
@@ -107,6 +113,8 @@ impl Outcome {
                 items: 0,
                 tokens: None,
                 bytes: None,
+                current_turn_tool_rounds_kept: None,
+                tool_results_shortened: None,
             },
         }
     }

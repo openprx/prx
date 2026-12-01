@@ -143,6 +143,10 @@ impl ReducerNote {
             "items_removed": self.outcome.map(|outcome| outcome.removed.items),
             "tokens_removed": self.outcome.and_then(|outcome| outcome.removed.tokens),
             "bytes_removed": self.outcome.and_then(|outcome| outcome.removed.bytes),
+            "current_turn_tool_rounds_kept": self
+                .outcome
+                .and_then(|outcome| outcome.removed.current_turn_tool_rounds_kept),
+            "tool_results_shortened": self.outcome.and_then(|outcome| outcome.removed.tool_results_shortened),
         })
     }
 }

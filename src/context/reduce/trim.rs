@@ -34,7 +34,7 @@ impl<'a> Reducer<Round<'a>> for RoundTrim {
     async fn apply(&self, state: &mut Round<'a>) -> Result<Outcome> {
         let messages_before = state.history.len();
         let reserved_config = preflight_config(state.config, state.tool_surface);
-        let budget = preflight_trim_projection(
+        let projection = preflight_trim_projection(
             state.history,
             state.turn_history,
             &reserved_config,
@@ -43,15 +43,18 @@ impl<'a> Reducer<Round<'a>> for RoundTrim {
             "pre_provider_call",
         )
         .await;
-        state.budget = Some(budget);
+        state.budget = Some(projection.budget);
         let items = messages_before.saturating_sub(state.history.len());
-        if items == 0 {
+        let shortened = projection.kept.map(|kept| kept.tool_results_shortened);
+        if items == 0 && shortened.unwrap_or(0) == 0 {
             return Ok(Outcome::not_needed());
         }
         Ok(Outcome {
             reason: Reason::OverHardLimit,
             removed: Removed {
                 items,
+                current_turn_tool_rounds_kept: projection.kept.map(|kept| kept.current_turn_tool_rounds_kept),
+                tool_results_shortened: shortened,
                 ..Removed::default()
             },
         })
@@ -131,7 +134,7 @@ impl<'a> Reducer<AfterTools<'a>> for MidTurnTrim {
             }
         };
         // A projection: the canonical history keeps the trimmed turns.
-        preflight_trim_projection(
+        let projection = preflight_trim_projection(
             state.history,
             state.turn_history,
             &reserved_config,
@@ -145,6 +148,8 @@ impl<'a> Reducer<AfterTools<'a>> for MidTurnTrim {
             removed: Removed {
                 items: messages_before.saturating_sub(state.history.len()),
                 tokens: Some(tokens_before.saturating_sub(estimate_history_tokens(state.history))),
+                current_turn_tool_rounds_kept: projection.kept.map(|kept| kept.current_turn_tool_rounds_kept),
+                tool_results_shortened: projection.kept.map(|kept| kept.tool_results_shortened),
                 ..Removed::default()
             },
         })

@@ -46,7 +46,11 @@ pub(super) async fn preflight_context_budget_before_provider_call(
         let projected = turn_history.project(history);
         turn_history.reshape(history, |view| *view = projected);
     }
-    Ok(preflight_trim_projection(history, &mut turn_history, &config, &compaction, audit, trigger).await)
+    Ok(
+        preflight_trim_projection(history, &mut turn_history, &config, &compaction, audit, trigger)
+            .await
+            .budget,
+    )
 }
 
 /// The turn's own request, captured before a context-budget removal can take

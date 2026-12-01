@@ -15,6 +15,7 @@
 
 use super::normalize::is_tool_call_envelope;
 use crate::agent::context_budget::{PRE_TURN_FLUSH_THRESHOLD, plan_context_budget};
+use crate::agent::context_preflight::capture_current_turn_request;
 use crate::agent::history::{ProtectedHandoff, drop_orphan_tool_results_at, history_non_system_start};
 use crate::agent::turn_contracts::TOOL_RESULTS_PREFIX;
 use crate::providers::ChatMessage;
@@ -23,6 +24,15 @@ use crate::providers::ChatMessage;
 /// result of no more than twice this size is left whole, since its marker
 /// would cost about what the cut saves.
 const MIN_KEPT_RESULT_BYTES: usize = 256;
+
+/// What a trim kept of the current turn's work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct KeptProgress {
+    /// The current turn's tool rounds left in the view.
+    pub(crate) current_turn_tool_rounds_kept: usize,
+    /// Tool results of the newest round whose text was shortened.
+    pub(crate) tool_results_shortened: usize,
+}
 
 /// The prompt-guided form of a round's results: one `user` message.
 fn is_prompt_results_block(message: &ChatMessage) -> bool {
@@ -193,4 +203,15 @@ pub(crate) fn shorten_newest_round(view: &mut [ChatMessage], config: &crate::con
         }
     }
     results.iter().filter(|result| result.shortened).count()
+}
+
+/// The current turn's tool rounds in `view`: the rounds after its request.
+pub(crate) fn current_turn_rounds(view: &[ChatMessage]) -> usize {
+    let Some(request) = capture_current_turn_request(view) else {
+        return 0;
+    };
+    view.iter()
+        .skip(request.index_in(view.len()).saturating_add(1))
+        .filter(|message| is_tool_call_envelope(message) || is_prompt_results_block(message))
+        .count()
 }
