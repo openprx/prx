@@ -382,14 +382,22 @@ is required once a cost limit is set.
 A rate limit or an overload is a reason to wait, never a reason to fail.
 An HTTP 429 that is not a billing or quota error, and an overload (HTTP 502,
 503, 504 or 529, or an overloaded error body such as `overloaded_error`), are
-waited out until the provider answers or the turn is cancelled. Nothing times
-out by default.
+waited out until the provider answers or the turn is cancelled, one bounded
+wait at a time.
 
-- **The wait.** A positive `Retry-After` is honored exactly, however long (a
-  daily quota's ten hours included), plus a small additive spread. Without
-  one, or with `Retry-After: 0`, the waits are 2, 6, 15, 30 and 60 seconds,
-  then 60 seconds each time, with the same spread. The number of retries is
-  not counted.
+- **The wait.** A positive `Retry-After` up to
+  `[reliability] provider_stall_secs` (120 s by default) is honored exactly,
+  plus a small additive spread. Without one, or with `Retry-After: 0`, the
+  waits are 2, 6, 15, 30 and 60 seconds, then 60 seconds each time, with the
+  same spread, never longer than `provider_stall_secs`. The number of
+  retries is not counted.
+- **A longer `Retry-After`** is not waited for: that candidate is given up
+  for this request, with one log line and one operator line
+  `<provider>/<model>: the provider is rate limited or overloaded and asked to
+  wait <n> s, longer than the <limit> s limit; giving up this model for this
+  request`, and the next candidate is tried. When none is left, the request
+  fails with an error that names the condition and the requested wait. With
+  `provider_stall_secs = 0` every `Retry-After` is honored, however long.
 - **With a fallback candidate.** While another candidate can take the request,
   a rate limit or overload gets at most two short retries (2 and 6 seconds),
   and only when no `Retry-After` above 6 seconds came; otherwise the chain
@@ -489,7 +497,13 @@ runs as `{}`.
   network retries, each shown as a retry line with class `timeout`. After
   output the no-replay rule above applies. Ollama calls, and Bedrock and
   Ollama bodies (no keep-alive form), are never ended this way, and a
-  rate-limit or `Retry-After` wait is never measured. OpenAI Codex keeps its
+  rate-limit or `Retry-After` wait is never measured (it is capped instead;
+  see the next section). Keep-alives are not content: an SSE response that
+  has delivered no content line (only blank lines, comment lines such as
+  OpenRouter's `: OPENROUTER PROCESSING`, or Anthropic pings) that long after
+  its headers is ended the same way, with the line `<provider>: only
+  keep-alives and no content from the provider for <n> s; call ended,
+  retrying`. Once content has arrived, the silence rules above apply. OpenAI Codex keeps its
   own idle timeout for its body,
   `[runtime] codex_stream_idle_timeout_secs` (45 s by default), classified as
   a timeout too.

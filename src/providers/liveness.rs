@@ -10,6 +10,13 @@
 //! between received bytes is measured; time to the response headers, total
 //! response time, tools, approvals and child sessions are never measured.
 //!
+//! Keep-alives are not content. An SSE response that has delivered no content
+//! line (anything but a blank line, a comment or an `event: ping` event) for
+//! `provider_stall_secs` since its headers is ended as a stall although its
+//! keep-alives still arrive (OpenRouter sends `: OPENROUTER PROCESSING` while
+//! a model is queued, for as long as the upstream lets it). A response that
+//! has delivered content keeps the silence rule above.
+//!
 //! A long silence is also shown to the operator, doubling from
 //! `provider_silence_notice_secs`, and the notice ends nothing.
 
@@ -106,6 +113,13 @@ pub(crate) fn current_policy() -> LivenessPolicy {
     *POLICY.read()
 }
 
+/// The longest wait a provider may impose before a retry (`Retry-After` or
+/// the wait schedule): `provider_stall_secs`, so no wait outlasts the silence
+/// a call itself may keep. `None` when the stall watch is off.
+pub(crate) fn wait_cap() -> Option<Duration> {
+    current_policy().stall
+}
+
 /// Publish `policy` for every provider response that starts from now on.
 /// A changed read timeout drops the cached provider clients, so the next
 /// request builds its client with the new timeout.
@@ -133,6 +147,8 @@ enum StallKind {
     /// No byte came within the no-data limit: no response, no headers, or an
     /// un-armed body that stopped.
     NoData,
+    /// Only keep-alives came within the no-data limit: no content line.
+    KeepalivesOnly,
 }
 
 /// A provider call ended for silence. It names the provider label and the
@@ -153,6 +169,11 @@ impl std::fmt::Display for ProviderStall {
                 self.label, self.silent_secs
             ),
             StallKind::NoData => write!(f, "{}: no data for {} s, call ended", self.label, self.silent_secs),
+            StallKind::KeepalivesOnly => write!(
+                f,
+                "{}: only keep-alives and no content for {} s, call ended",
+                self.label, self.silent_secs
+            ),
         }
     }
 }
@@ -205,6 +226,20 @@ fn cut_notice(label: &str, silent: Duration) {
     );
     crate::runtime::operator_notice::emit(&format!(
         "{label}: no data from the provider for {} s; call ended, retrying",
+        silent.as_secs()
+    ));
+}
+
+/// Tell the operator that the call to `label` was ended after `silent` of
+/// keep-alives without content.
+fn keepalive_cut_notice(label: &str, silent: Duration) {
+    tracing::warn!(
+        provider = %crate::security::redaction::redact_provider_text(label),
+        silent_secs = silent.as_secs(),
+        "provider sent only keep-alives and no content within the limit; ending this call for retry or fallback"
+    );
+    crate::runtime::operator_notice::emit(&format!(
+        "{label}: only keep-alives and no content from the provider for {} s; call ended, retrying",
         silent.as_secs()
     ));
 }
@@ -336,6 +371,7 @@ pub(crate) fn watch(
     framing: Framing,
 ) -> BoxStream<'static, StreamResult<Bytes>> {
     let policy = current_policy();
+    let started = Instant::now();
     let state = Watch {
         inner: response.bytes_stream().boxed(),
         label,
@@ -343,10 +379,13 @@ pub(crate) fn watch(
         policy,
         keepalives: 0,
         longest_gap: Duration::ZERO,
-        last_byte: Instant::now(),
+        started,
+        last_byte: started,
         next_notice: policy.notice,
         line_head: Vec::with_capacity(LINE_HEAD_CAP),
         line_overflow: false,
+        in_ping_event: false,
+        content_seen: false,
         ended: false,
     };
     stream::unfold(state, Watch::next_item).boxed()
@@ -366,6 +405,8 @@ struct Watch {
     policy: LivenessPolicy,
     keepalives: u32,
     longest_gap: Duration,
+    /// When the body started (the response headers arrived).
+    started: Instant,
     last_byte: Instant,
     /// Silence at which the next notice is shown; doubles after each one
     /// and resets with every byte.
@@ -374,6 +415,11 @@ struct Watch {
     line_head: Vec<u8>,
     /// The current line is longer than [`LINE_HEAD_CAP`].
     line_overflow: bool,
+    /// The current SSE event is an `event: ping`, so its data line is a
+    /// keep-alive too.
+    in_ping_event: bool,
+    /// An SSE content line has arrived; until then only keep-alives came.
+    content_seen: bool,
     ended: bool,
 }
 
@@ -395,10 +441,24 @@ impl Watch {
         }
     }
 
+    /// The instant an SSE response that has delivered no content is ended,
+    /// whatever keep-alives it sends; `None` once content came, for an
+    /// opaque body or with the stall watch off.
+    fn content_deadline(&self) -> Option<Instant> {
+        if self.content_seen || self.framing != Framing::Sse {
+            return None;
+        }
+        self.started.checked_add(self.policy.stall?)
+    }
+
     /// The next instant a timer must fire, if any.
     fn next_deadline(&self) -> Option<Instant> {
-        let silence = [self.stall_limit(), self.next_notice].into_iter().flatten().min()?;
-        self.last_byte.checked_add(silence)
+        let silence = [self.stall_limit(), self.next_notice]
+            .into_iter()
+            .flatten()
+            .min()
+            .and_then(|silence| self.last_byte.checked_add(silence));
+        [silence, self.content_deadline()].into_iter().flatten().min()
     }
 
     async fn next_item(mut self) -> Option<(StreamResult<Bytes>, Self)> {
@@ -433,6 +493,13 @@ impl Watch {
                     return None;
                 }
                 Wake::Timer => {
+                    if let Some(limit) = self.policy.stall
+                        && self.content_deadline().is_some_and(|at| at <= Instant::now())
+                    {
+                        self.ended = true;
+                        keepalive_cut_notice(self.label, limit);
+                        return Some((Err(silence_error(self.label, limit, StallKind::KeepalivesOnly)), self));
+                    }
                     let silent = self.last_byte.elapsed();
                     if let Some(limit) = self.stall_limit()
                         && silent >= limit
@@ -489,13 +556,22 @@ impl Watch {
         }
     }
 
-    /// A line ended: count it when it is a keep-alive.
+    /// A line ended: count it when it is a keep-alive, and note content when
+    /// it is neither a keep-alive nor an event separator.
     fn end_line(&mut self) {
         let line = self.line_head.trim_ascii_end();
+        let blank = line.is_empty() && !self.line_overflow;
         let comment = line.first() == Some(&b':');
         let ping = !self.line_overflow && line == PING_EVENT_LINE;
         if comment || ping {
             self.keepalives = self.keepalives.saturating_add(1);
+        }
+        if blank {
+            self.in_ping_event = false;
+        } else if ping {
+            self.in_ping_event = true;
+        } else if !comment && !self.in_ping_event {
+            self.content_seen = true;
         }
         self.line_head.clear();
         self.line_overflow = false;

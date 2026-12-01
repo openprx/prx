@@ -908,6 +908,9 @@ provider_silence_notice_secs = 60  # 0 = no notice
   - a streamed SSE response without that keep-alive cadence is ended when it
     sends no byte for the limit, counted from its last byte, or from the
     response headers when no byte came;
+  - a streamed SSE response that has delivered nothing but keep-alives
+    (blank lines, comment lines, Anthropic pings) for the limit, counted from
+    its response headers, is ended although its keep-alives still arrive;
   - the wait for the response headers of a streamed call is ended at the
     limit, counted from the call start;
   - a buffered (non-streaming) call that has not answered within the limit,
@@ -917,7 +920,9 @@ provider_silence_notice_secs = 60  # 0 = no notice
 
   `0` turns all of this off. Ollama calls and Bedrock and Ollama response
   bodies are never ended this way, and rate-limit, overload and
-  `Retry-After` waits are waits between calls, never measured. Total turn
+  `Retry-After` waits are waits between calls, never measured. The same
+  value caps each of those waits: a `Retry-After` longer than it gives that
+  candidate up for the request instead of being waited for. Total turn
   time, tools, approvals and child sessions are never measured, and a turn
   is never ended by it. Each cut shows one line such as
   `OpenAI-compatible: no data from the provider for 120 s; call ended,
@@ -941,7 +946,8 @@ fails as a timeout.
 
 A rate limit (HTTP 429) or an overload (HTTP 502, 503, 504 or 529) is waited
 out until the provider answers or the turn is cancelled: `Retry-After` is
-honored exactly, however long, and nothing times out by default (see
+honored exactly up to `provider_stall_secs`, and a longer one gives that
+candidate up for the request (see
 [Retries for rate limits and overload](providers.md#retries-for-rate-limits-and-overload)).
 One optional key lets an operator bound that:
 

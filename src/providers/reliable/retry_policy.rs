@@ -8,7 +8,9 @@
 //! [`SHORT_WAIT_RETRIES`] short retries before the chain moves on, and the
 //! chain comes back to it on a later pass ([`ChainPasses`]); the only
 //! candidate left is retried without a count. `max_retries = 0` turns every
-//! retry off, wait classes and later passes included.
+//! retry off, wait classes and later passes included. No wait is longer than
+//! `provider_stall_secs` ([`hint_over_wait_cap`]): the wait schedule stops
+//! there, and a `Retry-After` past it gives the candidate up for the request.
 
 use crate::providers::retry_notice::ProviderWaitClass;
 use crate::security::redaction::redact_provider_text;
@@ -98,6 +100,7 @@ impl RetryCounts {
         match kind {
             RetryKind::Ordinary => self.ordinary < max_retries,
             _ if max_retries == 0 => false,
+            _ if hint_over_wait_cap(hint_ms).is_some() => false,
             _ if standing == Standing::Sole => true,
             _ => {
                 self.taken(kind) < max_retries.min(SHORT_WAIT_RETRIES)
@@ -138,21 +141,74 @@ impl RetryCounts {
 }
 
 /// The unjittered wait before wait-class retry `retry` (1-based) when the
-/// upstream sent no `Retry-After`.
+/// upstream sent no `Retry-After`, never longer than the wait cap
+/// ([`liveness::wait_cap`](crate::providers::liveness::wait_cap)).
 pub(super) fn wait_schedule_ms(retry: u32) -> u64 {
     let index = usize::try_from(retry.saturating_sub(1)).unwrap_or(usize::MAX);
     // The table is never empty, so the final fallback is never taken.
-    WAIT_SCHEDULE_MS
+    let scheduled = WAIT_SCHEDULE_MS
         .get(index)
         .or_else(|| WAIT_SCHEDULE_MS.last())
         .copied()
-        .unwrap_or(0)
+        .unwrap_or(0);
+    crate::providers::liveness::wait_cap().map_or(scheduled, |cap| {
+        scheduled.min(u64::try_from(cap.as_millis()).unwrap_or(u64::MAX))
+    })
+}
+
+/// The wait cap, when the upstream's `Retry-After` `hint_ms` asks for a
+/// longer wait than it: the candidate is then given up for this request
+/// instead of waited for. `None` for a shorter or absent hint, or with the
+/// stall watch off.
+pub(super) fn hint_over_wait_cap(hint_ms: Option<u64>) -> Option<Duration> {
+    let cap = crate::providers::liveness::wait_cap()?;
+    let cap_ms = u64::try_from(cap.as_millis()).unwrap_or(u64::MAX);
+    hint_ms.filter(|hint| *hint > cap_ms).map(|_| cap)
+}
+
+/// Report a candidate given up for this request because the upstream asked
+/// for a wait (`hint_ms`) longer than the wait cap: one log line and one
+/// operator line. The chain moves on to its next candidate.
+pub(super) fn notice_wait_over_cap(provider_name: &str, model: &str, hint_ms: u64, cap: Duration) {
+    let hint_secs = hint_ms.div_ceil(1_000);
+    tracing::warn!(
+        provider = %redact_provider_text(provider_name),
+        model,
+        retry_after_ms = hint_ms,
+        cap_secs = cap.as_secs(),
+        "Provider asked for a wait longer than the wait cap; giving up this provider/model for this request"
+    );
+    crate::runtime::operator_notice::emit(&format!(
+        "{}: the provider is rate limited or overloaded and asked to wait {hint_secs} s, longer than the {} s \
+         limit; giving up this model for this request",
+        crate::providers::retry_notice::candidate_label(provider_name, model),
+        cap.as_secs()
+    ));
+}
+
+/// The error a request ends with when its last candidate was given up for a
+/// wait over the cap, naming the condition and the upstream failure.
+pub(super) fn wait_over_cap_message(
+    provider_name: &str,
+    model: &str,
+    hint_ms: u64,
+    cap: Duration,
+    error: &str,
+) -> String {
+    redact_provider_text(&format!(
+        "{}: rate limited or overloaded; the provider asked to wait {} s, longer than the {} s limit \
+         (reliability.provider_stall_secs). Last failure: {error}",
+        crate::providers::retry_notice::candidate_label(provider_name, model),
+        hint_ms.div_ceil(1_000),
+        cap.as_secs()
+    ))
 }
 
 /// Report a candidate the chain moved on from. `left` is the kind of its last
 /// failure and the attempts made up to it. A wait class is not abandoned
 /// while it waits for a later pass (`waits_for_pass`); only with retries off
-/// (`max_retries = 0`) does the chain leave it for good.
+/// (`max_retries = 0`) or a requested wait over the cap does the chain leave
+/// it for good.
 pub(super) fn log_candidate_left(
     provider_name: &str,
     model: &str,
@@ -174,7 +230,7 @@ pub(super) fn log_candidate_left(
                 provider = %redact_provider_text(provider_name),
                 model,
                 attempts = made,
-                "Provider rate limit with provider retries off; abandoning this candidate"
+                "Provider rate limit; abandoning this candidate (provider retries off, or its wait is over the cap)"
             );
         }
         Some((RetryKind::Overload, made)) => {
@@ -182,7 +238,7 @@ pub(super) fn log_candidate_left(
                 provider = %redact_provider_text(provider_name),
                 model,
                 attempts = made,
-                "Provider overload with provider retries off; abandoning this candidate"
+                "Provider overload; abandoning this candidate (provider retries off, or its wait is over the cap)"
             );
         }
         Some((RetryKind::Ordinary, _)) | None => {}

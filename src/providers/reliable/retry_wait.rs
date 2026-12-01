@@ -11,7 +11,10 @@ use super::super::retry_notice::{
     ProviderRetryClass, ProviderRetryNotice, ProviderWait, ProviderWaitClass, candidate_label,
 };
 use super::ReliableProvider;
-use super::retry_policy::{CandidateId, ChainPasses, ProviderWaitLimitReached, RetryCounts, RetryKind, Standing};
+use super::retry_policy::{
+    CandidateId, ChainPasses, ProviderWaitLimitReached, RetryCounts, RetryKind, Standing, hint_over_wait_cap,
+    notice_wait_over_cap,
+};
 use super::wait::{plan_retry_wait, wait_class_wait_ms};
 use crate::security::redaction::redact_provider_text;
 use std::time::Duration;
@@ -244,11 +247,16 @@ impl ReliableProvider {
 
     /// A wait-class failure that is not retried in place: publish its
     /// cool-down to the shared gate and keep the candidate for a later pass
-    /// (unless retries are off).
+    /// (unless retries are off). A `Retry-After` past the wait cap is not
+    /// waited for: the candidate is given up for this request.
     pub(super) fn leave_for_pass(&self, passes: &mut ChainPasses, ctx: &RetryContext<'_>, backoff_ms: u64) {
         let target = ctx.target;
         if ctx.rate_limited {
             rate_limit::record_rate_limited(target.provider_name, target.model, false, ctx.hint_ms.is_some());
+        }
+        if let Some((hint, cap)) = ctx.hint_ms.zip(hint_over_wait_cap(ctx.hint_ms)) {
+            notice_wait_over_cap(target.provider_name, target.model, hint, cap);
+            return;
         }
         let wait = wait_class_wait_ms(passes.pass_retry(), backoff_ms, ctx.hint_ms);
         self.rate_limit_gate.note_rate_limited(target.gate_key, wait);

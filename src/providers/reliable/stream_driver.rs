@@ -10,7 +10,10 @@ use super::classify::{
     StreamFailureClass, classify_stream_error, skips_in_place_retry, stream_error_is_tool_schema_refusal,
     stream_retry_kind,
 };
-use super::retry_policy::{ChainPasses, ProviderWaitLimitReached, RetryCounts, RetrySettings, Standing};
+use super::retry_policy::{
+    ChainPasses, ProviderWaitLimitReached, RetryCounts, RetrySettings, Standing, hint_over_wait_cap,
+    notice_wait_over_cap, wait_over_cap_message,
+};
 use super::retry_wait::{notice_fallback, notice_retry, wait_class_of, wait_out, wait_out_gate};
 use super::wait::{parse_stream_retry_after_ms, plan_wait_from_hint, wait_class_wait_ms};
 use super::{RefusedCandidates, circuit_reason, complete_circuit};
@@ -337,7 +340,23 @@ where
                                     continue 'candidate; // Retry the same candidate.
                                 }
 
-                                if recoverable && kind.is_wait_class() {
+                                // A Retry-After past the wait cap is not waited
+                                // for at all: this candidate is given up for the
+                                // request, and the error names the condition.
+                                let over_cap = (recoverable && kind.is_wait_class())
+                                    .then(|| hint_ms.zip(hint_over_wait_cap(hint_ms)))
+                                    .flatten()
+                                    .map(|(hint, cap)| {
+                                        notice_wait_over_cap(&attempt.provider_name, &attempt.model, hint, cap);
+                                        wait_over_cap_message(
+                                            &attempt.provider_name,
+                                            &attempt.model,
+                                            hint,
+                                            cap,
+                                            &err.to_string(),
+                                        )
+                                    });
+                                if over_cap.is_none() && recoverable && kind.is_wait_class() {
                                     // Not waited out in place: publish the
                                     // cool-down so concurrent streams defer too,
                                     // and come back on a later pass.
@@ -361,6 +380,7 @@ where
                                         );
                                     }
                                 }
+                                let err = over_cap.map_or(err, super::super::traits::StreamError::Provider);
 
                                 let can_fallback = !is_last
                                     && (class.allows_fallback() || tool_schema_refusal)
