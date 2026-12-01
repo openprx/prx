@@ -866,10 +866,13 @@ from its old generation are refused; erased snapshots are never restored.
 zero residue. `409 incarnation_mismatch` includes `current_incarnation`.
 `409 idempotency_conflict` refuses a changed request under a retained key.
 `404 agent_unknown` is reconciliation only. Keys are retained at least seven
-days; terminal receipts and fences are permanent. SQLite payload removal,
-FTS rebuilds, the removal of the transcript-index entries of the erased rows
-(in short follow-up transactions) and a successful WAL truncation precede a
-successful receipt.
+days; terminal receipts and fences are permanent. SQLite payload removal and
+the FTS rebuilds precede a successful receipt; from the receipt on, no search
+returns an erased row. The transcript-index entries of the erased rows and the
+WAL frames that held them are removed after the receipt, in the background
+(short write transactions, then a WAL truncation; a stop resumes it at the next
+start). While that clean-up still runs when the receipt commits, the receipt
+adds `index_cleanup: "background"`.
 
 ## Agent purge (`agent_memory_purge_v1`)
 

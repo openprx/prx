@@ -89,8 +89,6 @@ pub enum ErasureStep {
     CommitRows,
     #[error("erase_side_stores")]
     EraseSideStores,
-    #[error("truncate_wal")]
-    TruncateWal,
     #[error("commit_receipt")]
     CommitReceipt,
     #[error("finish_purge")]

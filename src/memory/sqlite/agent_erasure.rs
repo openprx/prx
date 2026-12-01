@@ -1,6 +1,8 @@
 //! Scope-fenced erase orchestration. Payload removal and progress commit together;
-//! terminal receipts follow independent coverage checks and WAL truncation.
+//! terminal receipts follow independent coverage checks; the index purge and WAL
+//! truncation of the erased rows follow the receipt (see `cleanup`).
 mod chunks;
+mod cleanup;
 
 use super::{SqliteMemory, agent_registry::MANIFEST_STORES};
 use crate::memory::agent_erasure::{ErasePrepared, EraseWork, ErasureRefusal, ErasureStep, HistoryErase};
@@ -659,15 +661,9 @@ pub(super) fn finish_history(memory: &SqliteMemory, work: &EraseWork) -> anyhow:
         tx.commit().context(ErasureStep::CommitRows)?;
     }
     erase_side_stores(memory, &work, &scopes).context(ErasureStep::EraseSideStores)?;
-    super::memory_impl::truncate_wal(&memory.pool, Duration::from_secs(4))
-        .map_err(|error| {
-            tracing::warn!(
-                error = %crate::agent::diagnostics::error_class(&error),
-                "history erase WAL truncation or index purge failed; the erase stays pending"
-            );
-            ErasureRefusal::Pending
-        })
-        .context(ErasureStep::TruncateWal)?;
+    // The receipt does not wait for the transcript-index purge or the WAL
+    // truncation: the erased text is unreachable once the rows are gone, and
+    // both clean-ups follow the receipt (see `cleanup`).
     let conn = memory.pool.write();
     let tx = begin_immediate(&conn)?;
     verify(&tx, &scopes, !work.purge, !work.purge && !work.forget_writes).context(ErasureStep::VerifyCoverage)?;
@@ -692,6 +688,16 @@ pub(super) fn finish_history(memory: &SqliteMemory, work: &EraseWork) -> anyhow:
             .context("erase receipt must be an object")?
             .insert("retained".into(), super::history_retention::list(&tx, &scopes)?);
     }
+    let queued = super::transcript_index::purge_pending(&tx)?;
+    if queued {
+        receipt
+            .as_object_mut()
+            .context("erase receipt must be an object")?
+            .insert("index_cleanup".into(), serde_json::json!("background"));
+    }
+    // The WAL still holds the erased rows: the scrub mark makes the next
+    // scrub (after the purge, or at the next start) truncate it.
+    super::rf_delete::mark_scrub(&tx, &chrono::Utc::now().to_rfc3339())?;
     if work.forget_writes {
         let counts: crate::memory::RfForgetCounts = serde_json::from_str(&forgotten)?;
         receipt.as_object_mut().context("erase receipt must be an object")?.insert("forgotten".to_owned(),serde_json::json!({"created":counts.memories_created+counts.documents_created,"touched":counts.memories_touched+counts.documents_touched}));
@@ -736,6 +742,8 @@ pub(super) fn finish_history(memory: &SqliteMemory, work: &EraseWork) -> anyhow:
         )?;
     }
     tx.commit().context(ErasureStep::CommitReceipt)?;
+    drop(conn);
+    cleanup::start(&memory.pool, queued);
     Ok(receipt)
 }
 
