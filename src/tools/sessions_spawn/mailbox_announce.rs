@@ -91,11 +91,22 @@ impl MailboxAnnouncement {
                 return None;
             }
         };
+        // The parent session's receiver is the agent its turn runs as. A turn
+        // targeted at a named agent carries it as its partition, not as
+        // `agent_id` (the gateway registers that session's inbox the same
+        // way); addressing `main` there is refused as an agent mismatch.
+        let parent_agent = match &envelope.agent_partition {
+            Some(crate::memory::AgentPartition {
+                key: crate::memory::PartitionKey::Named { name, .. },
+                ..
+            }) => name.as_str().to_owned(),
+            _ => envelope.agent_id.clone().unwrap_or_else(|| "main".to_owned()),
+        };
         Some(Self {
             runtime,
             owner: envelope.resolved_owner_id(),
             parent_session: envelope.session_key.clone(),
-            parent_agent: envelope.agent_id.clone().unwrap_or_else(|| "main".to_owned()),
+            parent_agent,
             child_session: child_session.to_owned(),
             child_agent: child_agent.unwrap_or("main").to_owned(),
             source_event: envelope.source_message_event_id.clone(),
