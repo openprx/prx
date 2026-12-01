@@ -899,18 +899,32 @@ provider_stall_secs = 120          # 0 = off; otherwise at least 30
 provider_silence_notice_secs = 60  # 0 = no notice
 ```
 
-- `provider_stall_secs` judges only a streamed response that has already sent
-  at least two keep-alives (SSE comment lines or Anthropic `event: ping`).
-  When such a response then sends no byte for the limit, or for four times the
-  longest pause it made, whichever is longer, that provider round ends with a
-  retryable timeout and goes through the usual retry and fallback path. A
-  response that sends no keep-alives is never ended, so a model that thinks
-  for minutes without a byte keeps its connection. The wait for response
-  headers, total response time, tools, approvals and child sessions are never
-  measured, and a turn is never ended by it. After any text, reasoning or
-  tool-call output the round is not replayed: the turn ends with the partial
-  text kept and no tool call of that response runs. OpenAI Codex keeps its
-  own `[runtime] codex_stream_idle_timeout_secs`.
+- `provider_stall_secs` ends a provider call that sends nothing, with a
+  retryable timeout that goes through the usual retry and fallback path:
+  - a streamed response that has already sent at least two keep-alives (SSE
+    comment lines or Anthropic `event: ping`) is ended when it then sends no
+    byte for the limit, or for four times the longest pause it made,
+    whichever is longer;
+  - a streamed SSE response without that keep-alive cadence is ended when it
+    sends no byte for the limit, counted from its last byte, or from the
+    response headers when no byte came;
+  - the wait for the response headers of a streamed call is ended at the
+    limit, counted from the call start;
+  - a buffered (non-streaming) call that has not answered within the limit,
+    counted from its start, is ended. A buffered answer arrives only when
+    generation ends, so a model that needs longer than the limit for a whole
+    answer fails every attempt; raise the value for such a model.
+
+  `0` turns all of this off. Ollama calls and Bedrock and Ollama response
+  bodies are never ended this way, and rate-limit, overload and
+  `Retry-After` waits are waits between calls, never measured. Total turn
+  time, tools, approvals and child sessions are never measured, and a turn
+  is never ended by it. Each cut shows one line such as
+  `OpenAI-compatible: no data from the provider for 120 s; call ended,
+  retrying`. After any text, reasoning or tool-call output the round is not
+  replayed: the turn ends with the partial text kept and no tool call of
+  that response runs. OpenAI Codex keeps its own
+  `[runtime] codex_stream_idle_timeout_secs` for its response body.
 - `provider_read_timeout_secs` sets a read timeout on every provider client:
   it covers the wait for headers and every body read, and a timeout retries
   like any other. Unset by default, because a buffered answer arrives only

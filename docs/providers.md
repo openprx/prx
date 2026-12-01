@@ -195,10 +195,10 @@ subscription marker and is then billed as a token price.
   Face, and custom endpoints use the OpenAI-compatible adapter.
 - OpenAI-compatible calls have a ten-second connection timeout but no
   whole-response deadline, in both buffered and streaming modes: a queued local
-  request or healthy generation may run for hours. A streamed response that
-  has sent keep-alives and then falls silent is ended by
-  `[reliability] provider_stall_secs` and retried as a timeout (see
-  [configuration](configuration.md)).
+  request or healthy generation may run for hours unless it falls silent: a
+  call that sends no byte for `[reliability] provider_stall_secs` (a buffered
+  call that has not answered within it) is ended and retried as a timeout
+  (see [configuration](configuration.md)).
 - A transport error fails the current attempt explicitly. Responses API
   fallback is attempted only after an HTTP 404 proves that Chat Completions is
   unavailable; an ambiguous disconnect is never replayed through another API.
@@ -476,18 +476,23 @@ runs as `{}`.
   connection timeout and no whole-response deadline. A dead connection is
   ended by TCP keepalive. `[reliability] provider_read_timeout_secs`, unset by
   default, adds a read timeout for operators who know their endpoint.
-- **Stalled streams.** A streamed response that has sent at least two
-  keep-alives (SSE comment lines, Anthropic `event: ping`) and then sends
-  nothing for `[reliability] provider_stall_secs` (120 s by default, or four
-  times its longest pause if that is longer) ends with a retryable timeout.
-  Before any output the round is retried in place, then on the next fallback
-  candidate, then by the agent loop's network retries, each shown as a retry
-  line with class `timeout`. After output the no-replay rule above applies.
-  A response that never sent keep-alives is never ended this way. Bedrock and
-  Ollama bodies have no keep-alive form and are never ended this way. OpenAI
-  Codex keeps its own idle timeout,
-  `[runtime] codex_stream_idle_timeout_secs` (45 s by default), now
-  classified as a timeout too.
+- **Silent calls.** `[reliability] provider_stall_secs` (120 s by default,
+  `0` = off) ends a call that sends nothing with a retryable timeout: a
+  streamed response that has sent at least two keep-alives (SSE comment
+  lines, Anthropic `event: ping`) after that much silence, or four times its
+  longest pause if that is longer; an SSE response without that cadence
+  after that much silence since its last byte (or since its headers when no
+  byte came); a streamed call whose response headers have not arrived that
+  long after the call started; and a buffered call that has not answered
+  that long after it started. Before any output the round is retried in
+  place, then on the next fallback candidate, then by the agent loop's
+  network retries, each shown as a retry line with class `timeout`. After
+  output the no-replay rule above applies. Ollama calls, and Bedrock and
+  Ollama bodies (no keep-alive form), are never ended this way, and a
+  rate-limit or `Retry-After` wait is never measured. OpenAI Codex keeps its
+  own idle timeout for its body,
+  `[runtime] codex_stream_idle_timeout_secs` (45 s by default), classified as
+  a timeout too.
 - **Silence notices.** After `[reliability] provider_silence_notice_secs`
   (60 s by default) without a byte, and again at doubling intervals, the
   operator sees a line like
