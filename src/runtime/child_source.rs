@@ -269,6 +269,7 @@ impl ChildInputReceipt {
         envelope.parent_run_id = event.parent_run_id.clone();
         envelope.root_run_id = crate::memory::write_provenance::child_root(event.parent_run_id.as_deref());
         envelope.parent_session_key = event.parent_session_key.clone();
+        envelope.parent_source_message_event_id = event.causation_event_id.clone();
         envelope.agent_id = event.agent_id.clone();
         envelope.persona_id = event.persona_id.clone();
         envelope.channel = Some(proof.policy_channel().to_owned());

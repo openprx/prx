@@ -59,6 +59,10 @@ pub(crate) struct RecallScope {
     /// `[Current session context]`: its own session holds nothing yet.
     /// `None` for every turn that is not a child.
     parent_session: Option<String>,
+    /// The parent's input that issued the child run
+    /// (`envelope.parent_source_message_event_id`). Its row is left out of the
+    /// session copy: it is the request the child was issued for, not context.
+    parent_source_event: Option<String>,
 }
 
 impl RecallScope {
@@ -106,6 +110,10 @@ impl RecallScope {
                 .parent_session_key
                 .clone()
                 .filter(|key| child_runtime_source(envelope.source) && !key.trim().is_empty()),
+            parent_source_event: envelope
+                .parent_source_message_event_id
+                .clone()
+                .filter(|_| child_runtime_source(envelope.source)),
         }
     }
 }
@@ -248,7 +256,7 @@ async fn recall_with_session(
         scope.child_task.as_deref(),
         include_current_session,
         scope.excluded_session.as_deref(),
-        scope.parent_session.as_deref(),
+        (scope.parent_session.as_deref(), scope.parent_source_event.as_deref()),
     )
     .await;
     let semantic_first = budget <= SMALL_WINDOW_RECALL_BUDGET;
@@ -1034,7 +1042,7 @@ pub(crate) async fn build_agent_context_with_semantic_scope(
         None,
         true,
         None,
-        None,
+        (None, None),
     )
     .await
 }
@@ -1051,13 +1059,16 @@ async fn build_agent_context(
     child_task: Option<&str>,
     include_current_session: bool,
     excluded_session: Option<&str>,
-    parent_session: Option<&str>,
+    parent: (Option<&str>, Option<&str>),
 ) -> AgentContextBundle {
     let (excluded_key, excluded_event) = exclusion;
+    let (parent_session, parent_source_event) = parent;
     // A child that replays no turn quotes the session that issued it as its
     // `[Current session context]`: its own session holds nothing yet. The
     // child task gate, the deleted and erased row exclusions and the redaction
-    // of the preamble apply to those rows as to any other.
+    // of the preamble apply to those rows as to any other. The parent's input
+    // that issued the child is left out: it is the request the child was
+    // issued for, and quoting it makes the child act on it again.
     let session_copy = parent_session.filter(|_| include_current_session);
     let session_principal = session_copy.map_or(Cow::Borrowed(&principal), |parent| {
         Cow::Owned(MemoryPrincipal {
@@ -1135,6 +1146,9 @@ async fn build_agent_context(
     if let Some(event_id) = excluded_event {
         current_session_events.retain(|event| event.event_id != event_id);
         shared_events.retain(|event| event.event_id != event_id);
+    }
+    if let Some(trigger) = parent_source_event.filter(|_| session_copy.is_some()) {
+        current_session_events.retain(|event| event.event_id != trigger);
     }
     if let Some(gate) = gate.as_ref() {
         current_session_events.retain(|event| child_event_visible(event, gate.task_id));

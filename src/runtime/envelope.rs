@@ -40,6 +40,10 @@ pub struct RuntimeEnvelope {
     /// session worker, delegate). `None` for every root origin. A child's
     /// terminal carries it so its lineage equals its launch (CR-CI-3).
     pub parent_session_key: Option<String>,
+    /// The parent's input that issued a child turn: the causation of the
+    /// child's recorded input. The child's own `source_message_event_id`
+    /// names that recorded input instead. `None` for every root origin.
+    pub parent_source_message_event_id: Option<String>,
     pub attempt_id: Option<String>,
     pub lease_epoch: Option<i64>,
     pub config_generation_id: Option<u64>,
@@ -124,6 +128,7 @@ impl RuntimeEnvelope {
             parent_run_id: None,
             root_run_id: None,
             parent_session_key: None,
+            parent_source_message_event_id: None,
             attempt_id: None,
             lease_epoch: None,
             config_generation_id: None,
