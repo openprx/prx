@@ -1058,33 +1058,38 @@ impl DelegateTool {
         let parent_work = crate::runtime::registry::current_work_id();
         let progress = crate::agent::idle::current_beat();
         let span = tracing::debug_span!("delegate_child_segment");
-        let work = async move {
-            owner
-                .scope(async move {
-                    let agent_config = config
-                        .agents
-                        .get(&agent_name)
-                        .ok_or_else(|| anyhow::anyhow!("delegate admitted agent configuration missing"))?;
-                    crate::providers::model_settings::with_temperature(
-                        agent_config.temperature,
-                        resources.boxed_delegate_loop(DelegateLoopRequest {
-                            agent_name: &agent_name,
-                            agent_config,
-                            effective_provider: &effective_provider,
-                            effective_model: &effective_model,
-                            provider: provider.as_ref(),
-                            full_prompt: &full_prompt,
-                            temperature,
-                            scope: None,
-                            child_source: Some(child_source),
-                            task_context: Some(task_context),
-                        }),
-                    )
+        // Box the child segment where it is built: the scope wrappers below and
+        // the spawned task then move a pointer, not the segment, so their debug
+        // frames stay small on the child's worker stack.
+        let work = boxed_delegate_field(move || {
+            async move {
+                owner
+                    .scope(async move {
+                        let agent_config = config
+                            .agents
+                            .get(&agent_name)
+                            .ok_or_else(|| anyhow::anyhow!("delegate admitted agent configuration missing"))?;
+                        crate::providers::model_settings::with_temperature(
+                            agent_config.temperature,
+                            resources.boxed_delegate_loop(DelegateLoopRequest {
+                                agent_name: &agent_name,
+                                agent_config,
+                                effective_provider: &effective_provider,
+                                effective_model: &effective_model,
+                                provider: provider.as_ref(),
+                                full_prompt: &full_prompt,
+                                temperature,
+                                scope: None,
+                                child_source: Some(child_source),
+                                task_context: Some(task_context),
+                            }),
+                        )
+                        .await
+                    })
                     .await
-                })
-                .await
-        }
-        .instrument(span);
+            }
+            .instrument(span)
+        });
         // Keep ambient scope wrappers pointer-sized while polling the child loop.
         let work = Box::pin(async move {
             let work = async move {

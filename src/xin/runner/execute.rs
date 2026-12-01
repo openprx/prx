@@ -73,8 +73,11 @@ pub(super) async fn run_agent(
     let scheduled_tool_scope = task
         .origin
         .scheduled_tool_scope(runtime_envelope.clone(), config, level);
-    match scheduled_origin(config, task, step)
-        .scope(crate::agent::run_with_runtime_envelope(
+    // An agent task can run from a tool call deep inside another turn (a
+    // delegate calling `xin run`): build the whole turn in a helper frame and
+    // keep only its box in this one.
+    let run = boxed_agent_run(move || {
+        scheduled_origin(config, task, step).scope(crate::agent::run_with_runtime_envelope(
             match (
                 CONFIG_GENERATION.try_with(Arc::clone),
                 CONFIG_MANAGER.try_with(Arc::clone),
@@ -92,8 +95,8 @@ pub(super) async fn run_agent(
             Some(runtime_envelope),
             scheduled_tool_scope,
         ))
-        .await
-    {
+    });
+    match run.await {
         Ok(response) => (
             true,
             if response.trim().is_empty() {
@@ -105,6 +108,18 @@ pub(super) async fn run_agent(
         Err(e) if e.is::<crate::runtime::agent_admission::AdmissionError>() => (false, e.to_string()),
         Err(e) => (false, format!("agent task failed: {e}")),
     }
+}
+
+/// Box `make()`'s future in this helper's frame, so a caller's frame holds
+/// only the pointer while the run is polled.
+#[inline(never)]
+fn boxed_agent_run<'a, F>(
+    make: impl FnOnce() -> F,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>>
+where
+    F: std::future::Future + Send + 'a,
+{
+    Box::pin(make())
 }
 
 #[cfg(test)]
@@ -176,5 +191,21 @@ pub(super) async fn run_shell_with_adapter(
         Err(ShellProcessError::Timeout(timeout)) => (false, format!("task timed out after {timeout:?}")),
         Err(ShellProcessError::Cancelled) => (false, "task cancelled after lease loss".into()),
         Err(error) => (false, format!("spawn error: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::boxed_agent_run;
+
+    #[tokio::test]
+    async fn a_boxed_agent_run_leaves_a_pointer_in_the_caller_frame() {
+        let payload = [3_u8; 64 * 1024];
+        let run = boxed_agent_run(|| async move {
+            tokio::task::yield_now().await;
+            payload.iter().map(|byte| usize::from(*byte)).sum::<usize>()
+        });
+        assert!(std::mem::size_of_val(&run) <= 2 * std::mem::size_of::<usize>());
+        assert_eq!(run.await, 3 * 64 * 1024);
     }
 }
