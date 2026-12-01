@@ -59,7 +59,6 @@ pub use router_history::{
 };
 pub use sqlite::SqliteMemory;
 pub use traits::CALLER_KEYED_SESSION_CHANNEL;
-pub use traits::{CopySweep, ForgetReport};
 pub use traits::LifecycleState;
 pub use traits::Memory;
 pub use traits::SealedLedgerPayload;
@@ -72,6 +71,7 @@ pub use traits::{
     MessageEventSource, MessageEventSubject, PartitionKey, RetrievalTrace, RetrievalTraceInput, RetrievedContextItem,
     SessionClaim, SessionContextQuery, SharedContextQuery,
 };
+pub use traits::{CopySweep, ForgetReport};
 
 #[cfg(test)]
 mod agent_scope_tests;
