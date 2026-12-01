@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-02
+
 ### Removed
 
 - The tool scheduler's shared-resource barriers are removed. Tool calls of
@@ -347,8 +349,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it off, otherwise at least 30; four times the longest pause when that is
   longer) ends that provider round with a retryable timeout, which the
   existing retry and fallback path handles with a visible `timeout` retry
-  line. A stream that sends no keep-alives is never ended, and after output
-  the round is not replayed. `[reliability] provider_silence_notice_secs`
+  line. After output the round is not replayed. `[reliability] provider_silence_notice_secs`
   (60 s by default) shows that PRX is still waiting and ends nothing;
   `[reliability] provider_read_timeout_secs` (unset by default) sets a read
   timeout on provider clients. Outside the TUI a timeout retry now prints
@@ -454,6 +455,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `prx service install --dry-run`, and
   `agent.prompt.share_host_identity` to keep the host name and workspace path
   out of the system prompt.
+- Delegate and process children of a bridge turn serve the turn's named agent:
+  the worker manifest carries an optional `serving_agent`, so scheduled work a
+  child creates is attributed to the agent bound to the rf account instead of
+  `main`.
+- A running delegate has its own row in the live registry under its run id:
+  `sessions_list` shows it as `source=runtime(delegate)`, running inside its
+  caller's delegate call, instead of a run recovered from memory.
+- `/msg` accepts a child's run id (running or finished) and delivers to the
+  child's session, as `sessions_send` does; before, it answered
+  `receiver_unknown`.
+- `prx cron add` and the cron tool say that scheduled jobs run only while the
+  daemon (or another scheduler) runs, and a cron run outside the daemon says
+  when it delivers to the mailbox.
+- A cron job created in a channel, Console or gateway conversation with
+  neither `deliver` nor `delivery` given defaults to `deliver = "message"`, so
+  its result reaches that conversation (an unsolicited turn on a Ramflux
+  bridge conversation, a mailbox message otherwise). A silent agent job
+  (`deliver = "none"`, no announce) gets a note to set `deliver` to `message`
+  from every entry, and a once call that names an agent job creates an agent
+  one-shot with the same defaults.
+- The `xin` tool and `prx xin run` answer a manual run of a task the scheduler
+  already claimed with status `running`, the task id and the reason, instead
+  of `failed`.
+- A history erase answers with its receipt as soon as the rows are deleted and
+  verified; the transcript index clean-up continues in the background, and the
+  receipt then carries the optional field `index_cleanup: "background"`. The
+  background drain removes the queued index entries, then truncates the WAL.
+- `memory_forget` also removes the conversation autosave copies (`user_msg:`
+  rows) that contain the forgotten value exactly, in the same transaction; the
+  tool result reports how many were removed and how many were unreadable.
+- Message retention logs every continued pass with its counts and, at the end
+  of a backlog, one `message log retention backlog drained` line with the
+  passes, deleted events and elapsed time. Batch sizes adapt to the writer
+  time of the last batch, so a batch stays well under 250 ms.
+- The mailbox idle-scope sweep collects expired rows of owners whose traffic
+  used one stream; the daemon tick starts it, at most 64 scopes per tick.
+- MCP: a 401 or 403 from an HTTP server that is configured with headers says
+  the server rejected the configured credential; an `input_required` answer
+  keeps its handle with the newest `requestState`; a server that declares
+  `resources.listChanged` is listened to for it and its resources are
+  relisted.
+- A bridge turn repeats `turn.status thinking` every 60 s while its provider
+  call is silent, and repeats the shown `provider_waiting` frame during a
+  scheduled wait, so the host's per-turn silence timer is fed.
 
 ### Security
 
@@ -691,6 +736,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loads with a deprecation warning.
 - A SQLite writer held over 250 ms logs one warning with the duration and the
   code location on release. Observation only; nothing is limited or aborted.
+- Provider calls that send only keep-alives and no content are ended after
+  `provider_stall_secs` (120 s by default) and retried: a streaming call whose
+  headers or SSE body deliver no content for that long, and a buffered call
+  that stays pending past the no-data limit, end with the same retryable
+  timeout and the existing retry and fallback path. `provider_stall_secs = 0`
+  turns it off; Ollama is exempt. Every wait before a retry is capped at
+  `provider_stall_secs`; a `Retry-After` past it gives that candidate up for
+  the request.
+- Total waiting on a rate-limited or overloaded provider is bounded:
+  `reliability.provider_wait_max_secs` defaults to 600 seconds, after which the
+  call ends with an error that names the key; each single wait stays capped by
+  `reliability.provider_stall_secs` (120 s).
+- Rf bridge progress and tool task ids on the wire are `<turn>.<tool>-<n>` and
+  `<turn>.progress-<uuid>`: unique per turn and limited to `[A-Za-z0-9_.-]`
+  (any other byte is sent as `-`, at most 512 bytes). A resent id of an
+  earlier turn no longer collides with a new one.
+- The `gateway` tool's `restart` inside a chat or session-worker process sends
+  no signal to the process itself: it answers that nothing was restarted and
+  when written configuration changes take effect. `prx chat` no longer exits
+  with 129 in the middle of the call.
+- `/rewind` and `/apply` ask for no approval at the Full level; lower levels
+  keep their prompt.
+- A committed user message that carried a credential is replaced by its masked
+  stored text in the live history of later requests (terminal chat turns and
+  provider view, channel conversation cache); the current turn still sees the
+  text as typed. The redactor also masks a credential written after a secret
+  word without `=` or `:` (`token abc123zz`), including in the autosaved
+  `user_msg:` copy written by `prx agent` and the embedded Agent API.
+- Cron: a one-shot shell job is deleted after its successful run, as an agent
+  one-shot is; `POST /api/cron/jobs/{id}/run` runs an agent job (and `prx cron
+  run`) without the command check that applies to shell jobs only; an announce
+  to the conversation that already received the run's message sends one
+  delivery; the high-frequency warning applies only to agent jobs more
+  frequent than every five minutes.
+- A scheduled result and a child's completion notice are addressed to the
+  named agent of the creating session, so they are no longer refused with
+  `receiver_agent_mismatch`. Retiring or purging a named agent pauses or
+  removes every cron job, Xin task and Xin goal it created, rf conversations
+  included.
+- Xin: a task records the provider and model of the creating turn
+  (`origin_provider`, `origin_model`; Xin store schema version 4, no
+  migration) and runs on, in order, the explicit job or step model, the
+  creating named agent's model, the recorded origin model, then the default. A
+  manual run from a tool call runs on its own task.
+- `PUT` of a named agent answers 400 `field_invalid` naming the field when
+  `profile.display_name`, `profile.description`, `profile.avatar` or the
+  system prompt carries a credential; nothing is written.
+- `prx config ...`, `prx providers migrate --apply`, `prx plugin
+  trust|revoke|reload|enable` and the other management commands apply their
+  plan without `--yes`; `--dry-run` prints the plan and writes nothing.
+  `--yes` and `--confirm-high-risk` are still accepted.
+- The default of `[webhook] bind` is `127.0.0.1:16899`.
+- `memory_search` no longer returns the running turn's own prompt autosave,
+  and saved terminal chat records (`chat_session:<id>`) are kept out of
+  recall, `memory_search` and `/memory`.
+- A shell call returns once the shell has exited and a background job holds
+  the output pipes (collection stops when both pipes reach EOF or are quiet
+  for 500 ms). A kill of a finished run by run id ends the background process
+  groups its workers recorded.
+- At Full, `config.patch` edits `[[providers.models]]`,
+  `[[providers.tool_dialects]]` and `[decision_engine]`, and a config write
+  against a broken stored configuration or the decision credential answers no
+  `428`.
 
 ### Fixed
 
@@ -715,6 +823,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Existing stored history and proposal drafts remain readable. The main config
   schema is unchanged. Rollback: revert this change; existing target files and
   legacy rollback directories remain on disk.
+- Terminal chat: Ctrl-C exits when idle with an empty input line.
+- The provider unverified-model warning is shown once per process instead of
+  once per tool call, and the compatible provider's buffered errors carry
+  `Retry-After`, so the retry honours it.
+- `sessions_list` shows a child once (segment runs fold into the child's row)
+  and a finished run never shows a live state as its detail.
+- A lossy context trim and the overflow retry trims keep the current turn's
+  newest tool round, so the model no longer repeats the same calls without
+  converging.
+- Memory tool-output document sweeps stay inside their own workspace: a forget
+  or delete in one workspace no longer removes another workspace's identical
+  tool-output document.
 
 ## [0.8.171] - 2026-10-31
 
