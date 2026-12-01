@@ -1,5 +1,7 @@
 //! Scope-fenced erase orchestration. Payload removal and progress commit together;
 //! terminal receipts follow independent coverage checks and WAL truncation.
+mod chunks;
+
 use super::{SqliteMemory, agent_registry::MANIFEST_STORES};
 use crate::memory::agent_erasure::{ErasePrepared, EraseWork, ErasureRefusal, ErasureStep, HistoryErase};
 use crate::runtime::sqlite_pool::begin_immediate;
@@ -13,10 +15,22 @@ pub(super) fn init_schema(conn: &Connection) -> anyhow::Result<()> {
         "CREATE TABLE IF NOT EXISTS agent_erase_work (
             erase_id TEXT PRIMARY KEY REFERENCES agent_erase_receipts(erase_id),
             work TEXT NOT NULL, main_erased INTEGER NOT NULL DEFAULT 0,
-            counts TEXT NOT NULL DEFAULT '{}', forgotten TEXT, receipt TEXT
+            counts TEXT NOT NULL DEFAULT '{}', forgotten TEXT, receipt TEXT,
+            listing TEXT, chunk_counts TEXT
         ) STRICT;
         CREATE TABLE IF NOT EXISTS agent_erase_side_applied(erase_id TEXT NOT NULL,store_path TEXT NOT NULL,PRIMARY KEY(erase_id,store_path)) STRICT;",
     )?;
+    // The columns of the chunked phase (`chunks`), on a store whose table predates them.
+    for column in ["listing", "chunk_counts"] {
+        let present: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('agent_erase_work') WHERE name = ?1)",
+            [column],
+            |row| row.get(0),
+        )?;
+        if !present {
+            conn.execute_batch(&format!("ALTER TABLE agent_erase_work ADD COLUMN {column} TEXT"))?;
+        }
+    }
     Ok(())
 }
 
@@ -455,6 +469,7 @@ fn listing_identifiers(conn: &Connection, scopes: &str) -> anyhow::Result<Option
 }
 
 /// Identifiers read before the erase deletes its rows.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct ListingIdentifiers {
     run_ids: Vec<String>,
     session_keys: Vec<String>,
@@ -562,6 +577,10 @@ pub(super) fn finish_history(memory: &SqliteMemory, work: &EraseWork) -> anyhow:
             return Err(anyhow::Error::new(ErasureRefusal::Pending).context(ErasureStep::DrainLeases));
         }
     }
+    // The bulk of the transcript rows goes in bounded transactions first; the
+    // main transaction below finds the rest (see `chunks`).
+    chunks::delete_transcript(memory, &work, &scopes, !work.purge && !work.forget_writes)
+        .context(ErasureStep::EraseRows)?;
     {
         let conn = memory.pool.write();
         let tx = begin_immediate(&conn)?;
@@ -591,7 +610,7 @@ pub(super) fn finish_history(memory: &SqliteMemory, work: &EraseWork) -> anyhow:
                     forgotten.documents_touched += found.documents_touched;
                 }
             }
-            let listing = listing_identifiers(&tx, &scopes)?;
+            let listing = chunks::listing_for_main(&tx, &work.erase_id, &scopes)?;
             // The memories `erase_rows` deletes (one probe scan for all of them).
             let probes = super::derived_sweep::memory_probes(
                 &tx,
@@ -610,6 +629,7 @@ pub(super) fn finish_history(memory: &SqliteMemory, work: &EraseWork) -> anyhow:
                 !work.purge && !work.forget_writes,
             )
             .context(ErasureStep::EraseRows)?;
+            chunks::merge_chunk_counts(&tx, &work.erase_id, &mut counts)?;
             if let Some(found) = listing {
                 let erased = erased_identifiers(&tx, &work.workspace, found)?;
                 super::derived_sweep::rewrite_listings(
