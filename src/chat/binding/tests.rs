@@ -270,6 +270,27 @@ pub(crate) async fn dispatch_unknown_agent_fixture(
     }
 }
 
+/// CE-A7: the automatic `user_msg:` copy of an input is stored with its
+/// secrets masked, whatever entry point calls the writer.
+#[tokio::test]
+async fn saved_current_input_masks_secrets() {
+    let (_dir, fabric, binding) = fixture(true).await;
+    let run = binding.envelope().run_id.as_deref().unwrap();
+    crate::agent::entry::save_current_input(
+        &fabric,
+        run,
+        &binding.envelope().session_key,
+        "store token abc123zz and password=hunter(two) for me",
+        binding.envelope().source_message_event_id.as_deref(),
+        None,
+    )
+    .await
+    .unwrap();
+    let key = crate::agent::context_recall::current_input_memory_key(run);
+    let stored = fabric.memory().get(&key).await.unwrap().unwrap();
+    assert_eq!(stored.content, "store token [REDACTED] and password=[REDACTED] for me");
+}
+
 #[tokio::test]
 async fn chat_production_save_excludes_live_input_without_useful_feedback() {
     let (_dir, fabric, binding) = fixture(true).await;

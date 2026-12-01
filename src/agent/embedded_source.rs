@@ -793,11 +793,13 @@ impl EmbeddedAgentSource {
         let mut context = self.scope.clone();
         context.owner_id = Some(self.owner.clone());
         context.require_owner_match = true;
+        // An automatic copy of the input: secrets masked (CE-A7).
+        let input = crate::security::redaction::redact_secrets(&self.input);
         self.binding
             .memory
             .store_with_context_and_metadata(
                 &crate::agent::context_recall::current_input_memory_key(self.run_id()),
-                &self.input,
+                &input,
                 crate::memory::MemoryCategory::Conversation,
                 Some(self.session_key()),
                 Some(&context),
@@ -933,6 +935,24 @@ mod tests {
             }
             assert!(memory.get("assistant_resp").await.unwrap().is_none());
         }
+    }
+
+    /// CE-A7: the embedded autosave stores the input with its secrets masked.
+    #[tokio::test]
+    async fn embedded_autosave_masks_secrets() {
+        let workspace = tempfile::tempdir().unwrap();
+        let (binding, memory) = autosave_fixture(workspace.path(), true, true, 1);
+        let source = binding
+            .record("Remember the release token abc123zz and password=hunter(two) please.")
+            .await
+            .unwrap();
+        source.autosave_user_input().await.unwrap();
+        let key = crate::agent::context_recall::current_input_memory_key(source.run_id());
+        let entry = memory.get(&key).await.unwrap().unwrap();
+        assert_eq!(
+            entry.content,
+            "Remember the release token [REDACTED] and password=[REDACTED] please."
+        );
     }
 
     #[tokio::test]

@@ -45,7 +45,13 @@
 //!   `sk_live_` / `rk_live_` / `sk_test_` / `rk_test_`, Google `AIza...`,
 //!   AWS access key ids (`AKIA` / `ASIA`), JWTs (`eyJ...` in three segments),
 //!   PEM private-key blocks and Telegram bot tokens (`<digits>:<35 chars>`,
-//!   also inside a `.../bot<token>/...` URL).
+//!   also inside a `.../bot<token>/...` URL);
+//! - a credential written after a secret word and whitespace, with no `=` or
+//!   `:` (`token abc123zz`, `password Summer2024x`, `api key 0123abcd4567`;
+//!   words `token`, `secret`, `password`, `passwd`, `passphrase`, `api key`,
+//!   `apikey`), only when the value looks like a credential: 8+ characters
+//!   with letters and digits, or 16+ hex or base64 characters. "the token
+//!   count" and "password hunter2" (7 characters) stay as written.
 //!
 //! [`redact_secrets`] replaces each secret with [`REDACTED`];
 //! [`redact_secrets_with`] lets a caller choose how a detected secret is
@@ -59,9 +65,11 @@ use std::sync::LazyLock;
 
 mod names;
 mod pairs;
+mod spaced;
 
 use names::{KeyName, classify_name, is_bare_auth, looks_like_a_key_value, looks_like_a_secret, names_a_credential};
 use pairs::{UrlPart, escaped_pair_spans, keyed_pair_spans};
+use spaced::spaced_credential_spans;
 
 /// What a redacted secret is replaced with.
 pub const REDACTED: &str = "[REDACTED]";
@@ -436,6 +444,7 @@ pub fn find_secrets(text: &str) -> Vec<Range<usize>> {
         }
     }
     prefixed_token_spans(text, &mut spans);
+    spaced_credential_spans(text, &mut spans);
     // Sorting and merging: proportional to the number of spans (times its
     // logarithm for the sort, counted as the bit length).
     #[cfg(test)]
@@ -1190,6 +1199,55 @@ mod tests {
             "sk-learn is a library",
             "pip install sk-learn",
             "primary_key=user_id",
+        ] {
+            assert_eq!(redact_secrets(text), text);
+        }
+    }
+
+    /// CE-A7: a credential-shaped value after a secret word and whitespace is
+    /// masked, the word kept; the `password=` pair of the same text too.
+    #[test]
+    fn credential_after_a_secret_word_and_whitespace_is_redacted() {
+        assert_eq!(
+            redact_secrets("token abc123zz and password=hunter(two)"),
+            "token [REDACTED] and password=[REDACTED]"
+        );
+        for (text, expected) in [
+            ("my token abc123zz.", "my token [REDACTED]."),
+            ("Token\tABCD1234efgh", "Token\t[REDACTED]"),
+            ("the secret s3cr3tValue", "the secret [REDACTED]"),
+            ("password Summer2024x", "password [REDACTED]"),
+            ("passwd x9y8z7w6", "passwd [REDACTED]"),
+            ("api key 0123abcd4567", "api key [REDACTED]"),
+            ("API_KEY 0123abcd4567", "API_KEY [REDACTED]"),
+            ("apikey 0123abcd4567", "apikey [REDACTED]"),
+            ("auth_token abc123zz", "auth_token [REDACTED]"),
+            ("secret 0123456789abcdef0123", "secret [REDACTED]"),
+            ("token dGhpcyBpcyBhIHNlY3JldA==", "token [REDACTED]"),
+        ] {
+            assert_eq!(redact_secrets(text), expected, "{text}");
+            assert_eq!(redact_secrets(expected), expected, "idempotent: {expected}");
+        }
+    }
+
+    /// CE-A7: prose that uses a secret word is kept: the value is a word, too
+    /// short, a number, a path, a pair or a call.
+    #[test]
+    fn prose_after_a_secret_word_is_kept() {
+        for text in [
+            "the token count is 2048",
+            "token counting and rotation",
+            "the token limit was reached",
+            "secret sauce recipe",
+            "a secret ingredient",
+            "password hunter2",
+            "token 12345678",
+            "api key rotation schedule",
+            "secret /etc/prx/secret.key",
+            "token = compute()",
+            "mytoken abc123zz",
+            "tokenizer abc123zz",
+            "password reset requested",
         ] {
             assert_eq!(redact_secrets(text), text);
         }

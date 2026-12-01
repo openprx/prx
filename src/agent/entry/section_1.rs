@@ -85,6 +85,10 @@ pub(crate) async fn run_quiet_controlled(
 }
 
 /// Persist a live CLI or chat input under its per-run semantic identity.
+///
+/// The row is an automatic copy of the input, not a memory the user asked to
+/// keep, so its secrets are masked like every other derived store (CE-A7);
+/// an explicit `memory_store` keeps its content as given.
 pub(crate) async fn save_current_input(
     fabric: &crate::memory::MemoryFabric,
     run: &str,
@@ -94,10 +98,11 @@ pub(crate) async fn save_current_input(
     partition: Option<crate::memory::AgentPartition>,
 ) -> anyhow::Result<()> {
     let key = current_input_memory_key(run);
+    let input = crate::security::redaction::redact_secrets(input);
     fabric
         .record_semantic_memory_from_event(
             &key,
-            input,
+            &input,
             MemoryCategory::Conversation,
             Some(session_key),
             event,
