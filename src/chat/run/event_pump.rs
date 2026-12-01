@@ -461,7 +461,7 @@ loop {
                             Ok(()) => surface_session_message(
                                 &chat_dispatcher,
                                 sessions_redraw_handle.as_ref(),
-                                &format!("Rewound chat session {target_id} to {target_turns} turns."),
+                                &format!("Rewound chat session {target_id} to {target_turns} messages."),
                             ),
                             Err(e) => surface_session_message(
                                 &chat_dispatcher,

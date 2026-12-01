@@ -291,14 +291,14 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         name: "/branch",
         aliases: &[],
         args_hint: "[N]",
-        description: "List turn boundaries or fork the first N turns",
+        description: "List turn boundaries or fork the first N messages",
         arg: NO_ARG,
     },
     CommandSpec {
         name: "/rewind",
         aliases: &[],
         args_hint: "<N>",
-        description: "Trim this session to the first N turns with approval",
+        description: "Trim this session to the first N messages with approval",
         arg: NO_ARG,
     },
     CommandSpec {

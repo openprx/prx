@@ -688,7 +688,7 @@ Retry with a compatible model: /provider {shown} <model>",
                                 continue;
                             }
                             emit_chat_output(&format!(
-                                "Created branch {branch_id} from the first {branch_turns} turns and switched to it."
+                                "Created branch {branch_id} from the first {branch_turns} messages and switched to it."
                             ));
                         }
                         commands::HistoryCommand::Rewind(raw) => {
@@ -701,7 +701,7 @@ Retry with a compatible model: /provider {shown} <model>",
                             };
                             if keep_turns == chat_session.session().turn_count() {
                                 emit_chat_output(&format!(
-                                    "Rewind skipped: session already has exactly {keep_turns} turns."
+                                    "Rewind skipped: session already has exactly {keep_turns} messages."
                                 ));
                                 continue;
                             }
@@ -734,7 +734,7 @@ Retry with a compatible model: /provider {shown} <model>",
                                         &chat_session.session(),
                                         keep_turns,
                                     )));
-                                    emit_chat_output(&format!("Rewinding to {keep_turns} turns."));
+                                    emit_chat_output(&format!("Rewinding to {keep_turns} messages."));
                                     continue;
                                 }
                                 let Some(router) = approval_router.as_ref() else {
@@ -777,7 +777,7 @@ Retry with a compatible model: /provider {shown} <model>",
                                     approval_rx,
                                 });
                                 emit_chat_output(&format!(
-                                    "Confirm rewind to {keep_turns} turns in the approval prompt."
+                                    "Confirm rewind to {keep_turns} messages in the approval prompt."
                                 ));
                             }
                         }

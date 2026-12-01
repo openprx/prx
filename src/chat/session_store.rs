@@ -563,7 +563,7 @@ pub(super) fn parse_turn_boundary(raw: &str, turn_count: usize, command: &str) -
         .map_err(|_| format!("Invalid turn boundary '{trimmed}'. Use a number between 0 and {turn_count}."))?;
     if boundary > turn_count {
         return Err(format!(
-            "Turn boundary {boundary} is out of range. This session has {turn_count} turns."
+            "Turn boundary {boundary} is out of range. This session has {turn_count} messages."
         ));
     }
     Ok(boundary)
@@ -589,7 +589,7 @@ pub(super) fn branched_chat_session_from(
     let mut branch = session::ChatSession::new(provider_name, model_name);
     branch.id = safe_branch_session_id();
     branch.title = if current.title.is_empty() {
-        format!("Branch at {keep_turns} turns")
+        format!("Branch at {keep_turns} messages")
     } else {
         format!("{} (branch at {keep_turns})", current.title)
     };
@@ -621,7 +621,7 @@ pub(super) fn rewound_chat_session_from(current: &session::ChatSession, keep_tur
 
 pub(super) fn format_turn_boundaries(session: &session::ChatSession) -> String {
     let mut out = format!(
-        "Turn boundaries for session {} ({} turns):\n",
+        "Turn boundaries for session {} ({} messages):\n",
         session.id,
         session.turn_count()
     );

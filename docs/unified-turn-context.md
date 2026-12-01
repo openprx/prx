@@ -1124,6 +1124,10 @@ copies, so the branch's lookups read its own rows; the original session's rows
 stay refused there. If the copy fails, the branch is aborted and nothing is
 saved.
 
+Chat commands: `/branch` and `/rewind`. In `/branch N` and `/rewind N`, N counts
+messages, one user or one assistant message each, not exchanges: after three
+exchanges, `/rewind 2` keeps the first user message and its answer.
+
 The recovery tool of the switch is a hard runtime dependency: PRX restores the canonical lookup spec after decision/model
 selection and request middleware, and restricted worker, spawn, and delegate
 registries inherit it whenever their parent registry provides it. A missing
