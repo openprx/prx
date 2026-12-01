@@ -325,20 +325,38 @@ fn event_view(event: &CronJobEvent) -> Value {
 }
 
 /// Whether `owner` may see and manage `job`. A job stored under the owner id
-/// is the owner's. A job the local operator created from the command line
-/// carries no owner id and belongs to the install owner, so a paired bearer
-/// sees it; a request with pairing off (`api:local`) does not.
-fn owns(job: &CronJob, owner: &str) -> bool {
-    job.owner_id.as_deref().map_or_else(
-        || owner != super::LOCAL_OWNER_ID && job.origin == crate::cron::JobOrigin::LocalOperator,
-        |job_owner| job_owner == owner,
-    )
+/// is the owner's. A paired bearer is the install owner: a job the local
+/// operator created from the command line carries no owner id and is its, and
+/// so is a job any named agent created, whichever conversation owns it (a
+/// bridge conversation stores the job under its sender). A request with
+/// pairing off (`api:local`) sees only jobs stored under its own id.
+fn owns(config: &crate::config::Config, job: &CronJob, owner: &str) -> Result<bool, ApiResponse> {
+    if job.owner_id.as_deref() == Some(owner) {
+        return Ok(true);
+    }
+    if owner == super::LOCAL_OWNER_ID {
+        return Ok(false);
+    }
+    if job.owner_id.is_none() && job.origin == crate::cron::JobOrigin::LocalOperator {
+        return Ok(true);
+    }
+    match cron::job_creator(config, &job.id) {
+        Ok((_, creator)) => Ok(crate::cron::agent_jobs::creator_name(&creator).is_some()),
+        Err(error) if missing_job(&error, &job.id) => Ok(false),
+        Err(error) => {
+            tracing::warn!(job_id = %job.id, %error, "cron job creator unreadable");
+            Err(unavailable("cron jobs are unavailable"))
+        }
+    }
 }
 
 fn visible_job(config: &crate::config::Config, owner: &str, id: &str) -> Result<CronJob, ApiResponse> {
     match cron::get_job(config, id) {
-        Ok(job) if owns(&job, owner) => Ok(job),
-        Ok(_) => Err(not_found(id)),
+        Ok(job) => match owns(config, &job, owner) {
+            Ok(true) => Ok(job),
+            Ok(false) => Err(not_found(id)),
+            Err(response) => Err(response),
+        },
         Err(error) if missing_job(&error, id) => Err(not_found(id)),
         Err(error) => {
             tracing::warn!(job_id = %id, %error, "cron job unreadable");
@@ -379,7 +397,12 @@ pub(super) async fn list_jobs(
     match cron::list_jobs(&config) {
         Ok(jobs) => {
             let mut visible = Vec::new();
-            for job in jobs.into_iter().filter(|job| owns(job, owner)) {
+            for job in jobs {
+                match owns(&config, &job, owner) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(response) => return response,
+                }
                 match redact_job(&config, &job) {
                     Ok(value) => {
                         if query
@@ -489,7 +512,17 @@ pub(super) async fn status(
         Err(response) => return response,
     };
     let jobs = match cron::list_jobs(&config) {
-        Ok(jobs) => jobs.into_iter().filter(|job| owns(job, owner)).collect::<Vec<_>>(),
+        Ok(jobs) => {
+            let mut visible = Vec::with_capacity(jobs.len());
+            for job in jobs {
+                match owns(&config, &job, owner) {
+                    Ok(true) => visible.push(job),
+                    Ok(false) => {}
+                    Err(response) => return response,
+                }
+            }
+            visible
+        }
         Err(error) => {
             tracing::warn!(%error, "cron status failed");
             return unavailable("cron jobs are unavailable");

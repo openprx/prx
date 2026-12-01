@@ -1434,10 +1434,15 @@ pub(crate) fn trusted_scope_read_partition(
     })
 }
 
+/// The trusted scope key of [`crate::runtime::envelope::RuntimeEnvelope::serving_agent`].
+const SCOPE_SERVING_AGENT_KEY: &str = "serving_agent";
+
 /// Who is creating scheduled work with this call, and at what level: the
 /// call's level from the execution service's carrier (`None` off the service
-/// path) and the agent from the trusted scope's partition. A trusted scope
-/// without a partition is Main's; an untrusted one names nobody.
+/// path) and the agent from the trusted scope's partition, else from the
+/// named agent the turn serves outside its partition (a bridge turn of the
+/// agent bound to the rf account). A trusted scope naming neither is Main's;
+/// an untrusted one names nobody.
 #[must_use]
 pub(crate) fn creator_stamp_from_trusted_args(args: &serde_json::Value) -> crate::security::agent_level::CreatorStamp {
     use crate::memory::PartitionKey;
@@ -1450,13 +1455,30 @@ pub(crate) fn creator_stamp_from_trusted_args(args: &serde_json::Value) -> crate
     let agent = trusted.then(
         || match trusted_scope_agent_partition(args).map(|partition| partition.key) {
             Some(PartitionKey::Named { name, incarnation }) => creator_agent_named(name.as_str(), &incarnation),
-            Some(PartitionKey::Main) | None => CREATOR_MAIN.to_owned(),
+            Some(PartitionKey::Main) | None => trusted_scope_serving_agent(args).unwrap_or_else(|| CREATOR_MAIN.to_owned()),
         },
     );
     CreatorStamp {
         level: super::effective_autonomy::current(),
         agent,
     }
+}
+
+/// The serving agent's creator spelling from a trusted scope, when it is a
+/// well-formed `n:<name>:<incarnation>`.
+fn trusted_scope_serving_agent(args: &serde_json::Value) -> Option<String> {
+    let raw = args
+        .get("_zc_scope")
+        .and_then(|scope| scope.get(SCOPE_SERVING_AGENT_KEY))
+        .and_then(serde_json::Value::as_str)?;
+    let (name, incarnation) = raw.strip_prefix("n:")?.split_once(':')?;
+    let well_formed =
+        crate::config::agent_name::AgentName::parse(name).is_ok() && uuid::Uuid::parse_str(incarnation).is_ok();
+    if !well_formed {
+        tracing::warn!("ignoring a malformed trusted serving_agent in _zc_scope");
+        return None;
+    }
+    Some(raw.to_owned())
 }
 
 /// Read the owner-isolation marker back out of tool arguments.
@@ -1604,6 +1626,7 @@ fn normalize_arguments(
                 serde_json::to_value(partition).map_err(|error| error.to_string())?,
             );
         }
+        insert_optional(scope, SCOPE_SERVING_AGENT_KEY, context.envelope.serving_agent.as_deref());
         insert_optional(scope, "topic_id", context.envelope.topic_id.as_deref());
         insert_optional(scope, "task_id", context.envelope.task_id.as_deref());
         insert_optional(scope, "run_id", context.envelope.run_id.as_deref());

@@ -29,7 +29,7 @@ mod turn_queue;
 mod unsolicited;
 mod waiting;
 
-pub(crate) use instances::{BridgeAgentPlan, agent_plan, bound_agent, is_bridge_channel};
+pub(crate) use instances::{BridgeAgentPlan, agent_plan, bound_agent, is_bridge_channel, serving_agent};
 pub use instances::{bridge_wanted, erase_account_data};
 pub(crate) use registry::{any_live, reconcile, stop_all, turn_tracker};
 pub(crate) use unsolicited::{send_in_session, start_on as start_unsolicited_turn};

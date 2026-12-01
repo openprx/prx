@@ -54,6 +54,11 @@ pub struct RuntimeEnvelope {
     /// Agent partition the turn runs under (MA-01b3). Set only by the console
     /// submit path; `None` for every other origin.
     pub agent_partition: Option<crate::memory::AgentPartition>,
+    /// The named agent this turn runs as when its memory stays outside that
+    /// agent's partition (a bridge turn of the agent bound to the rf account),
+    /// as its creator spelling `n:<name>:<incarnation>`. Scheduled work the
+    /// turn creates records it as `creator_agent`. `None` everywhere else.
+    pub serving_agent: Option<String>,
     /// The workflow (Xin goal) and step this run works for. Attribution only:
     /// written on every row as `message_events.goal_id` and, on the row types
     /// that carry it, as the `workflow_id` / `step_id` payload keys. `None`
@@ -131,6 +136,7 @@ impl RuntimeEnvelope {
             recipient: None,
             visibility,
             agent_partition: None,
+            serving_agent: None,
             workflow: None,
         }
     }
@@ -753,6 +759,14 @@ impl RuntimeEnvelope {
     #[must_use]
     pub fn with_agent_partition(mut self, agent_partition: crate::memory::AgentPartition) -> Self {
         self.agent_partition = Some(agent_partition);
+        self
+    }
+
+    /// Bind the named agent the turn runs as outside its partition; see
+    /// [`Self::serving_agent`].
+    #[must_use]
+    pub fn with_serving_agent(mut self, serving_agent: Option<String>) -> Self {
+        self.serving_agent = serving_agent;
         self
     }
 

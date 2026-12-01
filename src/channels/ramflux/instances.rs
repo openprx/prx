@@ -122,6 +122,54 @@ pub(crate) fn bound_agent<'a>(config: &'a Config, channel: &str) -> Option<(&'a 
     })
 }
 
+/// The creator spelling (`n:<name>:<incarnation>`) of the agent bound to the
+/// instance `channel`, its incarnation resolved for `owner_id` as a targeted
+/// turn's is, so scheduled work the turn creates belongs to that agent and a
+/// later named run of it finds the same incarnation. `None` when no enabled
+/// agent is bound (the turn runs as the main agent), when the backend keeps no
+/// agent registry, or when the agent's incarnation is retiring.
+pub(crate) fn serving_agent(
+    config: &Config,
+    registry: Option<&dyn crate::memory::agent_registry::AgentRegistry>,
+    workspace_id: &str,
+    owner_id: &str,
+    channel: &str,
+) -> Option<String> {
+    let (name, agent) = bound_agent(config, channel)?;
+    let Some(registry) = registry else {
+        tracing::warn!("the memory backend keeps no agent registry; bridge work is recorded as the main agent's");
+        return None;
+    };
+    let revision = match crate::config::agent_revision::config_revision(agent) {
+        Ok(revision) => revision,
+        Err(error) => {
+            tracing::warn!(%error, "bridge agent revision unavailable; bridge work is recorded as the main agent's");
+            return None;
+        }
+    };
+    let key = format!("n:{name}");
+    match registry.resolve_incarnation(workspace_id, owner_id, &key, &revision, &|| Ok(())) {
+        Ok(Ok(raw)) => uuid::Uuid::parse_str(&raw).map_or_else(
+            |_| {
+                tracing::warn!("bridge agent incarnation is not a UUID; bridge work is recorded as the main agent's");
+                None
+            },
+            |incarnation| Some(crate::security::agent_level::creator_agent_named(name, &incarnation)),
+        ),
+        Ok(Err(refusal)) => {
+            tracing::info!(
+                ?refusal,
+                "bridge agent incarnation is not active; bridge work is recorded as the main agent's"
+            );
+            None
+        }
+        Err(error) => {
+            tracing::warn!(%error, "bridge agent registry unavailable; bridge work is recorded as the main agent's");
+            None
+        }
+    }
+}
+
 /// How a bridge turn of a bound agent runs: the agent's own policy (its
 /// level, unset: the main agent's, and its `tool_approvals` preset in place
 /// of the main agent's) and its tool surface. The same rule as the gateway's

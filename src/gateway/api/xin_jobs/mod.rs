@@ -140,30 +140,72 @@ async fn respond(
     }
 }
 
-/// Whether `principal` may see and manage a row stored with `owner_id` and
-/// `origin`.
-fn owns(owner_id: Option<&str>, origin: &JobOrigin, principal: &ApiPrincipal) -> bool {
-    owner_id.map_or_else(
-        || !principal.is_local() && *origin == JobOrigin::LocalOperator,
-        |owner| owner == principal.owner_id,
-    )
+/// Whether `principal` may see and manage the row `id` stored with
+/// `owner_id` and `origin`. A paired bearer is the install owner: rows the
+/// local operator created carry no owner id and are its, and so is work any
+/// named agent created, whichever conversation owns it (a bridge conversation
+/// stores it under its sender). With pairing off only rows stored under
+/// `api:local` are visible.
+fn owns(
+    config: &Config,
+    id: &str,
+    kind: Kind,
+    owner_id: Option<&str>,
+    origin: &JobOrigin,
+    principal: &ApiPrincipal,
+) -> anyhow::Result<bool> {
+    if owner_id == Some(principal.owner_id.as_str()) {
+        return Ok(true);
+    }
+    if principal.is_local() {
+        return Ok(false);
+    }
+    if owner_id.is_none() && *origin == JobOrigin::LocalOperator {
+        return Ok(true);
+    }
+    let (creator, _) = crate::cron::agent_jobs::metadata(config, id, kind)?;
+    Ok(crate::cron::agent_jobs::creator_name(&creator).is_some())
 }
 
 fn visible_task(config: &Config, principal: &ApiPrincipal, id: &str) -> anyhow::Result<Option<XinTask>> {
     let task = store::get_task(config, id)?;
-    Ok(owns(task.owner_id.as_deref(), &task.origin, principal).then_some(task))
+    Ok(owns(
+        config,
+        &task.id,
+        Kind::XinTask,
+        task.owner_id.as_deref(),
+        &task.origin,
+        principal,
+    )?
+    .then_some(task))
 }
 
 fn visible_goal(config: &Config, principal: &ApiPrincipal, id: &str) -> anyhow::Result<Option<XinGoal>> {
     let goal = store::get_goal(config, id)?;
-    Ok(owns(goal.owner_id.as_deref(), &goal.origin, principal).then_some(goal))
+    Ok(owns(
+        config,
+        &goal.id,
+        Kind::XinGoal,
+        goal.owner_id.as_deref(),
+        &goal.origin,
+        principal,
+    )?
+    .then_some(goal))
 }
 
 /// A step and its goal, when the principal owns the goal.
 fn visible_step(config: &Config, principal: &ApiPrincipal, id: &str) -> anyhow::Result<Option<(XinStep, XinGoal)>> {
     let step = store::get_step(config, id)?;
     let goal = store::get_goal(config, &step.goal_id)?;
-    Ok(owns(goal.owner_id.as_deref(), &goal.origin, principal).then_some((step, goal)))
+    Ok(owns(
+        config,
+        &goal.id,
+        Kind::XinGoal,
+        goal.owner_id.as_deref(),
+        &goal.origin,
+        principal,
+    )?
+    .then_some((step, goal)))
 }
 
 /// A body that is absent or `{}`.
@@ -331,14 +373,28 @@ async fn list(state: AppState, principal: ApiPrincipal, filter: Filter, kind: Ki
         match kind {
             Kind::XinTask => {
                 for task in store::list_tasks(&config)? {
-                    if owns(task.owner_id.as_deref(), &task.origin, &principal) {
+                    if owns(
+                        &config,
+                        &task.id,
+                        kind,
+                        task.owner_id.as_deref(),
+                        &task.origin,
+                        &principal,
+                    )? {
                         jobs.push(views::task_view(&config, &task)?);
                     }
                 }
             }
             Kind::XinGoal => {
                 for goal in store::list_goals(&config)? {
-                    if owns(goal.owner_id.as_deref(), &goal.origin, &principal) {
+                    if owns(
+                        &config,
+                        &goal.id,
+                        kind,
+                        goal.owner_id.as_deref(),
+                        &goal.origin,
+                        &principal,
+                    )? {
                         jobs.push(views::goal_view(&config, &goal)?);
                     }
                 }

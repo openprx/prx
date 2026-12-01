@@ -132,6 +132,15 @@ impl ChannelSourceReceipt {
             )
             .with_run_id(&run)
             .with_config_generation(&generation);
+            // The named agent bound to a bridge instance, so the scheduled
+            // work this turn creates is recorded as that agent's.
+            let serving = super::ramflux::serving_agent(
+                &generation.effective,
+                ctx.memory.agent_registry(),
+                &envelope.workspace_id,
+                &envelope.resolved_owner_id(),
+                &message.channel,
+            );
             let input_key = ctx
                 .channels_by_name
                 .get(&message.channel)
@@ -155,8 +164,17 @@ impl ChannelSourceReceipt {
                         "channel input idempotency identity changed"
                     );
                 }
-                let source =
-                    Arc::new(Self::issue(persist_memory.as_ref(), &generation, &message, &run, event.as_ref()).await?);
+                let source = Arc::new(
+                    Self::issue(
+                        persist_memory.as_ref(),
+                        &generation,
+                        &message,
+                        &run,
+                        event.as_ref(),
+                        serving.clone(),
+                    )
+                    .await?,
+                );
                 admission = Some(ChannelAdmissionGuard {
                     source: Some(Arc::clone(&source)),
                     fabric: fabric.clone(),
@@ -220,7 +238,15 @@ impl ChannelSourceReceipt {
                                 event.idempotency_key.as_deref() == Some(input_key.as_str()),
                                 "channel recovery input identity changed"
                             );
-                            Self::issue(persist_memory.as_ref(), &generation, &message, &run, Some(&event)).await
+                            Self::issue(
+                                persist_memory.as_ref(),
+                                &generation,
+                                &message,
+                                &run,
+                                Some(&event),
+                                serving.clone(),
+                            )
+                            .await
                         };
                         if let Ok(source) = recovery.await {
                             admission = Some(ChannelAdmissionGuard {
@@ -374,8 +400,9 @@ impl ChannelSourceReceipt {
         message: &super::traits::ChannelMessage,
         run_id: &str,
         recorded: Option<&MessageEvent>,
+        serving_agent: Option<String>,
     ) -> anyhow::Result<Self> {
-        let mut envelope = Self::source_envelope(generation, message, run_id)?;
+        let mut envelope = Self::source_envelope(generation, message, run_id)?.with_serving_agent(serving_agent);
         if let Some(recorded) = recorded.filter(|event| event.id > 0 && !event.event_id.is_empty()) {
             let scope = envelope.message_scope();
             anyhow::ensure!(
@@ -589,6 +616,6 @@ pub(crate) async fn recorded_fixture_source(
     let event = fabric
         .record_inbound_user_message(envelope.message_scope(), &message.content, None, None)
         .await?;
-    let source = ChannelSourceReceipt::issue(memory.as_ref(), generation, message, run_id, Some(&event)).await?;
+    let source = ChannelSourceReceipt::issue(memory.as_ref(), generation, message, run_id, Some(&event), None).await?;
     Ok((source.bind_model(selection.0, selection.1)?, source.envelope().clone()))
 }
