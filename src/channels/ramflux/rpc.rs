@@ -106,6 +106,8 @@ pub struct RpcHub {
     /// a turn waiting on a silent provider. Kept from bind to unbind.
     turn_frames: Mutex<HashMap<String, FrameMarks>>,
     #[cfg(test)]
+    keepalive_interval: Mutex<Option<Duration>>,
+    #[cfg(test)]
     writer_hold: Mutex<Option<crate::memory::sqlite::WriterHold>>,
     #[cfg(test)]
     writer_release: std::sync::Arc<crate::memory::sqlite::WriterRelease>,
@@ -137,6 +139,8 @@ impl RpcHub {
             erased_turns: Mutex::new(std::collections::HashSet::new()),
             dedupe: Mutex::new(VecDeque::new()),
             turn_frames: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            keepalive_interval: Mutex::new(None),
             #[cfg(test)]
             writer_hold: Mutex::new(None),
             #[cfg(test)]
@@ -516,6 +520,18 @@ impl RpcHub {
     /// Frame marks of bound turn `internal`; `None` once it is unbound.
     pub(super) fn turn_frame_marks(&self, internal: &str) -> Option<FrameMarks> {
         self.turn_frames.lock().get(internal).copied()
+    }
+
+    /// The keepalive interval a test set, if any.
+    #[cfg(test)]
+    pub(super) fn keepalive_override(&self) -> Option<Duration> {
+        *self.keepalive_interval.lock()
+    }
+
+    /// Shorten the keepalive interval of this hub's turns.
+    #[cfg(test)]
+    pub(super) fn set_keepalive_interval(&self, interval: Duration) {
+        *self.keepalive_interval.lock() = Some(interval);
     }
 
     pub(super) fn has_pending(&self, internal: &str) -> bool {

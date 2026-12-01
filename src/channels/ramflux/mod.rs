@@ -1072,6 +1072,12 @@ impl RamfluxChannel {
             .unwrap_or_default()
     }
 
+    /// Shorten the interval of the provider-wait keepalive of this channel.
+    #[cfg(test)]
+    pub(crate) fn set_turn_keepalive_interval(&self, interval: std::time::Duration) {
+        self.inner.rpc.set_keepalive_interval(interval);
+    }
+
     #[cfg(test)]
     pub(crate) fn set_expected_peer(&self, uid: Option<u32>) {
         *self.inner.expected_peer.lock() = uid;
@@ -1364,8 +1370,16 @@ impl RichChannel for RamfluxChannel {
 
     fn turn_keepalive(&self, _conversation_id: &str, turn_id: &str) -> Option<super::rich::TurnKeepalive> {
         let marks = self.inner.rpc.turn_frame_marks(turn_id)?;
+        #[cfg(not(test))]
+        let interval = rpc::TURN_KEEPALIVE_INTERVAL;
+        #[cfg(test)]
+        let interval = self
+            .inner
+            .rpc
+            .keepalive_override()
+            .unwrap_or(rpc::TURN_KEEPALIVE_INTERVAL);
         Some(super::rich::TurnKeepalive {
-            interval: rpc::TURN_KEEPALIVE_INTERVAL,
+            interval,
             last_frame: marks.last_frame,
             last_content: marks.last_content,
         })

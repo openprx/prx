@@ -144,3 +144,113 @@ async fn hello_progress_flows_after_an_empty_replay_on_first_and_new_connections
     let mut host = reconnect(&channel).await;
     held_turn_shows_progress(&mut host, &provider, 4, "m2").await;
 }
+
+/// Keepalive interval of the test channel, in place of the 60 s default.
+const KEEPALIVE: Duration = Duration::from_millis(300);
+/// Keepalive frames the held turn must repeat.
+const KEEPALIVES_WANTED: usize = 2;
+
+/// Receive one frame within `wait`, acknowledging requests.
+async fn next_frame(host: &mut Host, wait: Duration) -> Option<Value> {
+    let frame = tokio::time::timeout(wait, host.recv()).await.ok()?;
+    if frame.get("method").is_some() {
+        ack(host, &frame).await;
+    }
+    Some(frame)
+}
+
+fn is_status(frame: &Value, state: &str) -> bool {
+    frame["method"] == "turn.status" && frame["params"]["state"] == state
+}
+
+/// A turn whose provider stays silent repeats `turn.status` `thinking` with
+/// its own turn id, one interval after its last frame, until the provider
+/// answers; nothing of the turn follows its terminal status.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hello_progress_repeats_thinking_while_the_provider_is_silent() {
+    let provider = Arc::new(GateProvider {
+        entered: AtomicUsize::new(0),
+        permits: tokio::sync::Semaphore::new(0),
+    });
+    let (_dir, channel, _memory, mut host) = boot(
+        |_| RamfluxConfig::default(),
+        Arc::clone(&provider) as Arc<dyn Provider>,
+        Vec::new(),
+        crate::config::ToolTieringConfig::default(),
+        crate::security::AutonomyLevel::Full,
+        "full",
+    )
+    .await;
+    channel.set_turn_keepalive_interval(KEEPALIVE);
+    host.send(&inbound_message(3, "conv-1", "m1", "hold the provider", 3))
+        .await;
+
+    let deadline = tokio::time::Instant::now() + DEADLINE;
+    let mut seen = Vec::new();
+    let mut turn_id = Value::Null;
+    let mut keepalives: Vec<tokio::time::Instant> = Vec::new();
+    while keepalives.len() < KEEPALIVES_WANTED && tokio::time::Instant::now() < deadline {
+        let Some(frame) = next_frame(&mut host, Duration::from_millis(200)).await else {
+            continue;
+        };
+        if is_status(&frame, "started") {
+            turn_id = frame["params"]["turn_id"].clone();
+        }
+        // Lifecycle `thinking` precedes the provider call; only a `thinking`
+        // sent while the call is held is a keepalive.
+        if is_status(&frame, "thinking") && provider.entered.load(Ordering::SeqCst) > 0 {
+            assert_eq!(
+                frame["params"]["turn_id"], turn_id,
+                "a keepalive must carry the turn id of its turn; frames: {seen:?}"
+            );
+            assert_eq!(
+                frame["params"]["conversation_id"], "conv-1",
+                "a keepalive must carry the conversation of its turn"
+            );
+            keepalives.push(tokio::time::Instant::now());
+        }
+        seen.push(frame);
+    }
+    assert!(
+        keepalives.len() >= KEEPALIVES_WANTED,
+        "a turn held on a silent provider must repeat turn.status thinking; frames: {seen:?}"
+    );
+    if let [first, second, ..] = keepalives.as_slice() {
+        assert!(
+            second.saturating_duration_since(*first) >= KEEPALIVE / 2,
+            "keepalives must be an interval apart, not sent back to back; frames: {seen:?}"
+        );
+    }
+    assert!(
+        !seen.iter().any(|frame| frame["method"] == "reply.text"),
+        "the held turn replied before its provider answered: {seen:?}"
+    );
+
+    provider.permits.add_permits(1);
+    let deadline = tokio::time::Instant::now() + DEADLINE;
+    let mut done = false;
+    while !done && tokio::time::Instant::now() < deadline {
+        let Some(frame) = next_frame(&mut host, DEADLINE).await else {
+            break;
+        };
+        done = is_status(&frame, "done");
+        seen.push(frame);
+    }
+    assert!(
+        done,
+        "the released turn did not end with turn.status done; frames: {seen:?}"
+    );
+
+    // Several intervals after the terminal status: no keepalive follows it.
+    let quiet_until = tokio::time::Instant::now() + KEEPALIVE * 4;
+    while tokio::time::Instant::now() < quiet_until {
+        let remain = quiet_until.saturating_duration_since(tokio::time::Instant::now());
+        let Some(frame) = next_frame(&mut host, remain).await else {
+            break;
+        };
+        assert!(
+            !(frame["method"] == "turn.status" && frame["params"]["turn_id"] == turn_id),
+            "a turn.status of the turn followed its terminal status: {frame:?}"
+        );
+    }
+}
