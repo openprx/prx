@@ -1361,14 +1361,21 @@ impl Tool for CronTool {
                 let finished_at = Utc::now();
                 let duration_ms = (finished_at - started_at).num_milliseconds();
                 let status = if success { "ok" } else { "error" };
+                let mut result = json!({
+                    "job_id": job.id,
+                    "status": status,
+                    "duration_ms": duration_ms,
+                    "output": output
+                });
+                if success
+                    && let Some(note) = conversation::no_bridge_run_note(&cfg.workspace_dir, &job)
+                    && let Some(fields) = result.as_object_mut()
+                {
+                    fields.insert("delivery_note".to_string(), json!(note));
+                }
                 Ok(ToolResult {
                     success,
-                    output: serde_json::to_string_pretty(&json!({
-                        "job_id": job.id,
-                        "status": status,
-                        "duration_ms": duration_ms,
-                        "output": output
-                    }))?,
+                    output: serde_json::to_string_pretty(&result)?,
                     error: if success {
                         None
                     } else {

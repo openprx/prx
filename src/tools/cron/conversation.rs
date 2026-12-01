@@ -74,3 +74,17 @@ pub(super) fn silent_job_suffix(args: &serde_json::Value, job: &CronJob) -> Stri
         String::new()
     }
 }
+
+/// Said by a `run` of a `message` agent job created in a Ramflux bridge
+/// conversation when no bridge instance is live in this process (the run is
+/// not in the daemon): the result cannot answer in the conversation and goes
+/// as a mailbox message to the creating session instead.
+pub(super) const NO_BRIDGE_RUN_NOTE: &str = "No bridge channel runs in this process (the daemon does not run this job here), so the result went to the creating session's mailbox instead of the bridge conversation. Run the job from the daemon (its schedule, or the gateway run route) to answer in the conversation.";
+
+/// [`NO_BRIDGE_RUN_NOTE`] when it applies to a run of `job` in this process.
+pub(super) fn no_bridge_run_note(workspace_dir: &std::path::Path, job: &CronJob) -> Option<&'static str> {
+    let bridge_job = job.job_type == JobType::Agent
+        && job.deliver == ScheduledDeliver::Message
+        && crate::channels::ramflux::is_bridge_channel(job.delivery_principal.channel());
+    (bridge_job && !crate::channels::ramflux::any_live(workspace_dir)).then_some(NO_BRIDGE_RUN_NOTE)
+}

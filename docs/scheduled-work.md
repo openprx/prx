@@ -194,7 +194,13 @@ limit. A job created in a Ramflux bridge conversation is delivered there instead
 as an unsolicited agent turn with the same text, when the bridge host lists
 `bridge_unsolicited_turn_v1` (see
 [the bridge contract](rf-contract/bridge.md#unsolicited-turns)); without it
-the mailbox message goes to the creating session as described here. Each
+the mailbox message goes to the creating session as described here. A bridge
+conversation is reached only from the process that runs the bridge, the
+daemon: when the cron tool's `run` action runs such a job in another process
+(a `prx chat` or `prx agent` turn without a daemon in it), the result goes to
+the creating session's mailbox, and the tool's result adds a `delivery_note`
+that says so and names the daemon's paths (the job's schedule, or
+`POST /api/cron/jobs/{id}/run`). Each
 delivery attempt logs one info line, `scheduled result delivery`, with the job
 id, `deliver`, `route` (`bridge`, `mailbox` or `none`), a short hash of the
 target, `bridge` (why the bridge was not used, or `none`), `outcome`
