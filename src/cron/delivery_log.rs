@@ -61,6 +61,22 @@ pub(crate) fn emit_unrouted(job: &CronJob) {
     .emit();
 }
 
+/// Logs that the result message of job `job_id` was refused by the mailbox.
+/// `error_class` is the error's payload-free class (`error_class`).
+pub(crate) fn warn_message_refused(job_id: &str, error_class: &str) {
+    tracing::warn!(job_id, error = error_class, "Scheduled result message refused");
+}
+
+/// Logs that the creator of job `job_id` could not be read while addressing
+/// its result, so the result goes to the creating event's agent.
+pub(crate) fn warn_creator_unreadable(job_id: &str, error_class: &str) {
+    tracing::warn!(
+        job_id,
+        error = error_class,
+        "Scheduled result creator unreadable; the result is addressed to the creating event's agent"
+    );
+}
+
 /// First 8 hex digits of the SHA-256 of `value`: enough to match log lines,
 /// not to recover an id.
 fn short_hash(value: &str) -> String {

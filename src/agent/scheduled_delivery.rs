@@ -149,7 +149,7 @@ async fn attempt_text(
         return Delivered::NoTarget;
     };
     let (owner, session, agent) = if meta.has_owner {
-        match creating_session(memory, envelope, meta).await {
+        match creating_session(memory, config, envelope, meta).await {
             Some(target) => {
                 // Work created in a Ramflux bridge conversation answers there
                 // as an unsolicited agent turn when the host takes one;
@@ -247,7 +247,7 @@ async fn attempt_text(
             Delivered::Sent
         }
         Err(error) => {
-            tracing::warn!(error = %error_class(&error), "Scheduled result message refused");
+            crate::cron::delivery_log::warn_message_refused(&meta.task_id, &error_class(&error).to_string());
             route.reason = Some("message_refused");
             Delivered::Failed
         }
@@ -277,6 +277,7 @@ struct BridgeConversation {
 /// work, or `None` when it cannot be resolved or is a session nobody reads.
 async fn creating_session(
     memory: &Arc<dyn Memory>,
+    config: &Config,
     envelope: &RuntimeEnvelope,
     meta: &ScheduledResultMeta,
 ) -> Option<CreatingSession> {
@@ -302,7 +303,11 @@ async fn creating_session(
     if is_non_interactive_creator(session, &event.source) {
         return None;
     }
-    let agent = event.agent_id.as_deref().unwrap_or("main").to_owned();
+    let bridge_event = event
+        .channel
+        .as_deref()
+        .is_some_and(crate::channels::ramflux::is_bridge_channel);
+    let agent = receiving_agent(config, envelope, meta, event.agent_id.as_deref(), bridge_event);
     let bridge = event
         .channel
         .as_deref()
@@ -332,6 +337,46 @@ async fn creating_session(
         agent,
         bridge,
     })
+}
+
+/// The agent whose inbox receives the result in the creating session: the
+/// agent that owns that session's partition, which the mailbox checks the
+/// receiver against.
+///
+/// A turn targeted at a named agent runs in that agent's partition and leaves
+/// the event's `agent_id` unset; the work it created records the agent as its
+/// creator (`n:<name>:<incarnation>`). A child or delegate turn inherits its
+/// parent's partition, so a named creator also names the partition of a
+/// caller event a delegate copied. A Ramflux bridge turn keeps the Main
+/// partition while its work records the serving agent, so a bridge event keeps
+/// its own `agent_id`, else `main`.
+fn receiving_agent(
+    config: &Config,
+    envelope: &RuntimeEnvelope,
+    meta: &ScheduledResultMeta,
+    event_agent: Option<&str>,
+    bridge_event: bool,
+) -> String {
+    let event_agent = || event_agent.unwrap_or("main").to_owned();
+    if bridge_event {
+        return event_agent();
+    }
+    let creator = match envelope.source {
+        crate::runtime::envelope::RuntimeSource::Cron => {
+            crate::cron::job_creator(config, &meta.task_id).map(|(_, stamp)| stamp)
+        }
+        crate::runtime::envelope::RuntimeSource::Xin => {
+            crate::xin::store::task_creator(config, &meta.task_id).map(|(_, stamp)| stamp)
+        }
+        _ => return event_agent(),
+    };
+    match creator {
+        Ok(stamp) => crate::cron::agent_jobs::creator_name(&stamp).map_or_else(event_agent, str::to_owned),
+        Err(error) => {
+            crate::cron::delivery_log::warn_creator_unreadable(&meta.task_id, &error_class(&error).to_string());
+            event_agent()
+        }
+    }
 }
 
 /// Whether the creating event belongs to a scheduled run, a heartbeat or a
