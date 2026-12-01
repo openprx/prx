@@ -1018,6 +1018,16 @@ prx emits `started` on turn entry, `thinking` before model work,
 `tool_running` while tools run, `awaiting_approval` at a real approval wait,
 and `done` after the final surface. Terminal errors emit `failed`.
 
+While a turn waits on a provider that has sent nothing yet (before its first
+content frame, and again at each later provider call of the turn), and prx has
+sent no frame of that turn for 60 s, prx sends `turn.status` `thinking` again
+with the same `turn_id`, every 60 s, until the turn's next frame: its first
+content frame (`reply.text`, `reply.surface`, ...), its terminal status, or a
+cancel. A repeated `thinking` is idempotent and adds no field or state; it is
+a progress frame like any other (not awaited, not replayed, dropped without a
+connection). It is not sent while a shown `provider_waiting` lasts. Nothing
+ends the wait: the user can cancel the turn.
+
 No frame of a turn follows its terminal `turn.status`: no `reply.*`, no
 `tool.event`, no other state. A failed turn sends no final `reply.text` (a
 final reply means the turn is done); a streamed surface is closed before the
