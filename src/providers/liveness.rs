@@ -300,12 +300,13 @@ impl CallStart {
             let Some(deadline) = self.started.checked_add(limit) else {
                 return Ok(send.await);
             };
-            if let Ok(output) = tokio::time::timeout_at(deadline, send).await {
-                Ok(output)
-            } else {
-                cut_notice(label, limit);
-                Err(silence_error(label, limit, StallKind::NoData))
-            }
+            tokio::time::timeout_at(deadline, send).await.map_or_else(
+                |_elapsed| {
+                    cut_notice(label, limit);
+                    Err(silence_error(label, limit, StallKind::NoData))
+                },
+                Ok,
+            )
         })
     }
 }

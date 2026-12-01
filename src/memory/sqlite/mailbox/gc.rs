@@ -2,7 +2,9 @@
 use super::{
     SqliteMailbox,
     model::{OutboxMeta, decode},
-    receipt, storage_error, stream,
+    receipt,
+    runtime::SweepStart,
+    storage_error, stream,
 };
 use crate::messaging::DeliveryState;
 use crate::messaging::mailbox::{MailboxError, MailboxResult, MailboxScope, REPLAY_SECONDS};
@@ -22,7 +24,7 @@ impl MailboxGc {
         self.bodies == 0 && self.receipts == 0 && self.outboxes == 0 && self.parents == 0
     }
 
-    fn add(&mut self, other: &Self) {
+    const fn add(&mut self, other: &Self) {
         self.bodies = self.bodies.saturating_add(other.bodies);
         self.receipts = self.receipts.saturating_add(other.receipts);
         self.outboxes = self.outboxes.saturating_add(other.outboxes);
@@ -200,8 +202,10 @@ impl SqliteMailbox {
             return Err(MailboxError::InvalidMetadata);
         }
         let runtime = &self.memory.mailbox_runtime;
-        let Some(after) = runtime.sweep_start(now) else {
-            return Ok(MailboxGc::default());
+        let after = match runtime.sweep_start(now) {
+            SweepStart::NotDue => return Ok(MailboxGc::default()),
+            SweepStart::NewCycle => None,
+            SweepStart::After(cursor) => Some(cursor),
         };
         let listed = self.idle_sweep_batch(after.as_deref());
         let (report, next) = match listed {

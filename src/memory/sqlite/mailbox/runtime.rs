@@ -50,6 +50,18 @@ struct Sweep {
     started_at: Option<i64>,
 }
 
+/// Answer of [`Runtime::sweep_start`]: whether an idle-scope sweep starts now
+/// and where.
+pub(in crate::memory::sqlite) enum SweepStart {
+    /// A sweep is running, or the last cycle started less than one retention
+    /// interval ago; nothing starts.
+    NotDue,
+    /// A new cycle starts at the first scope.
+    NewCycle,
+    /// The unfinished cycle continues after this scope id.
+    After(String),
+}
+
 /// Seconds between two retention passes of one owner, run by its next accept or
 /// publish, and between two cycles of the idle-scope sweep run off the daemon
 /// tick. Housekeeping only: nothing waits for it and nothing is refused.
@@ -169,27 +181,26 @@ impl Runtime {
             .gc_at
             .insert((workspace.to_owned(), owner.to_owned()), now);
     }
-    /// Start an idle-scope sweep at `now` when one is due. Returns the scope
-    /// id to continue after (`None` starts a new cycle), or `None` when a
-    /// sweep is running or the last cycle started less than one retention
-    /// interval ago. Every start is followed by [`Self::sweep_finish`].
-    pub fn sweep_start(&self, now: i64) -> Option<Option<String>> {
+    /// Start an idle-scope sweep at `now` when one is due and say where it
+    /// starts ([`SweepStart`]). Every start other than
+    /// [`SweepStart::NotDue`] is followed by [`Self::sweep_finish`].
+    pub fn sweep_start(&self, now: i64) -> SweepStart {
         let mut state = self.state.lock();
         let sweep = &mut state.sweep;
         if sweep.running {
-            return None;
+            return SweepStart::NotDue;
         }
         if sweep.cursor.is_none() {
             if sweep
                 .started_at
                 .is_some_and(|last| now.saturating_sub(last) < GC_INTERVAL_SECONDS)
             {
-                return None;
+                return SweepStart::NotDue;
             }
             sweep.started_at = Some(now);
         }
         sweep.running = true;
-        Some(sweep.cursor.clone())
+        sweep.cursor.clone().map_or(SweepStart::NewCycle, SweepStart::After)
     }
     /// End the running sweep; `next` is where the cycle continues, `None` when
     /// it finished.
