@@ -216,7 +216,7 @@ fn cost_right_after_a_reply_reports_that_turns_exact_usage() {
 
     let report = report.split_whitespace().collect::<Vec<_>>().join(" ");
     for line in [
-        "Metered requests: 1".to_owned(),
+        "Metered turns: 1".to_owned(),
         format!("Prompt tokens: {} (incl. cache)", USAGE.0),
         format!("Completion tokens: {}", USAGE.1),
         format!("Total tokens: {}", USAGE.0 + USAGE.1),

@@ -663,7 +663,7 @@ pub(crate) fn format_cost_feedback(chat_session: &session::ChatSession) -> Strin
     };
 
     format!(
-        "Session cost:\n  Turns:        {}\n  Metered requests:  {}\n  Prompt tokens:     {} (incl. cache)\n  Completion tokens: {}\n  Total tokens:      {total_prefix}{}\n  Source split:      real {}, est ~{}\n  Cost:              {cost}{cache_detail}",
+        "Session cost:\n  Turns:        {}\n  Metered turns:     {}\n  Prompt tokens:     {} (incl. cache)\n  Completion tokens: {}\n  Total tokens:      {total_prefix}{}\n  Source split:      real {}, est ~{}\n  Cost:              {cost}{cache_detail}",
         chat_session.turn_count(),
         summary.request_count,
         session::format_token_count_compact(summary.prompt_tokens),
