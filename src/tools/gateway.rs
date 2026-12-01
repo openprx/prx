@@ -5,7 +5,9 @@
 //!  - `config.patch` — apply a JSON merge patch to the configuration as one
 //!    validated, activated and recorded configuration transaction
 //!  - `status`     — show uptime, model, provider, and channel info
-//!  - `restart`    — trigger a graceful daemon restart via SIGHUP
+//!  - `restart`    — trigger a daemon restart via SIGHUP (the service
+//!    manager starts it again); in a process with no daemon to restart
+//!    (`prx chat`) it sends nothing and says when changes take effect
 //!  - `version`    — return OpenPRX version info
 //!  - `components` — list active runtime components
 //!
@@ -23,6 +25,13 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// What `restart` answers in a process with no daemon to restart. The
+/// activation wording is the one `prx config set` prints.
+const NO_DAEMON_RESTART: &str = "No daemon runs in this process, so nothing was restarted and no signal was sent. \
+     A config.patch made here is already active in this process. A running PRX daemon activates written changes \
+     through its configuration watcher, otherwise at its next start; keys listed in a config.patch result's \
+     restart_required take effect after a restart of that daemon (`prx service restart`).";
+
 pub struct GatewayTool {
     config: SharedConfig,
     /// Provider name (e.g. "anthropic", "openrouter")
@@ -37,6 +46,10 @@ pub struct GatewayTool {
     security: Arc<SecurityPolicy>,
     /// Process start time for uptime calculation
     started_at: Instant,
+    /// Whether `restart` signals this process. PRX installs no SIGHUP
+    /// handler, so the signal ends the process and only a service manager
+    /// starts it again; a chat process has none and would just end.
+    restart_signal: bool,
 }
 
 impl GatewayTool {
@@ -58,7 +71,15 @@ impl GatewayTool {
             tools_count: 0,
             security: Arc::new(SecurityPolicy::default()),
             started_at: Instant::now(),
+            restart_signal: true,
         }
+    }
+
+    /// For a process with no daemon to restart (`prx chat`): `restart`
+    /// sends no signal and reports when configuration changes take effect.
+    pub const fn without_restart_signal(mut self) -> Self {
+        self.restart_signal = false;
+        self
     }
 
     pub const fn with_tools_count(mut self, tools_count: usize) -> Self {
@@ -593,16 +614,25 @@ impl Tool for GatewayTool {
                 })
             }
 
+            "restart" if !self.restart_signal => Ok(ToolResult {
+                success: true,
+                output: NO_DAEMON_RESTART.to_string(),
+                error: None,
+            }),
+
             "restart" => {
-                // Send SIGHUP to self for graceful restart
+                // Send SIGHUP to self; the service manager starts PRX again.
                 #[cfg(unix)]
                 {
                     let pid = std::process::id();
 
                     // Verify the PID still belongs to us by checking /proc/self/cmdline.
                     // This guards against PID reuse in the unlikely event the process
-                    // table wraps between id() and kill().
+                    // table wraps between id() and kill(). Only Linux has /proc;
+                    // elsewhere the own PID from id() is used as is.
+                    #[cfg(target_os = "linux")]
                     let cmdline_path = format!("/proc/{pid}/cmdline");
+                    #[cfg(target_os = "linux")]
                     match std::fs::read(&cmdline_path) {
                         Ok(data) => {
                             let cmdline = String::from_utf8_lossy(&data);
@@ -623,8 +653,8 @@ impl Tool for GatewayTool {
                         }
                     }
 
-                    // SAFETY: We send SIGHUP to our own PID (verified above via
-                    // /proc/{pid}/cmdline).  kill(2) is safe for signal delivery
+                    // SAFETY: We send SIGHUP to our own PID (on Linux verified above
+                    // via /proc/{pid}/cmdline).  kill(2) is safe for signal delivery
                     // to the calling process.
                     let ret = unsafe { libc::kill(pid as libc::pid_t, libc::SIGHUP) };
                     if ret == 0 {

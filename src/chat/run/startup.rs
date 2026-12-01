@@ -155,7 +155,8 @@ pub(super) fn session_tools(
                     model_name,
                     vec![terminal.name().to_string()],
                 )
-                .with_security(Arc::clone(security)),
+                .with_security(Arc::clone(security))
+                .without_restart_signal(),
             ));
         }
         // Sibling tools share the same single-source registry (only the v1a four;

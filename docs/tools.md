@@ -216,7 +216,13 @@ that the user's whole task succeeded or validate arbitrary assistant prose.
 
 At Full autonomy, plain and TUI `prx chat` publish the `gateway` management tool.
 Its `config.patch` and `restart` actions accept the local operator and its
-children or local jobs. Full `config.patch` skips high-risk confirmation while
+children or local jobs. In a chat process `restart` sends no signal (a chat has
+no daemon to restart, and the signal would end the chat): it answers that
+nothing was restarted, that a `config.patch` made in the chat is already active
+there, and that a running daemon activates written changes through its
+configuration watcher, otherwise at its next start. In a daemon it sends
+SIGHUP to its own process, which ends it for the service manager to start
+again. Full `config.patch` skips high-risk confirmation while
 retaining revision binding, and edits `[[providers.models]]`,
 `[[providers.tool_dialects]]` and `[decision_engine]` like any other key;
 below Full those three sections are refused. A `config.patch` or `proxy_config set` that loses a
