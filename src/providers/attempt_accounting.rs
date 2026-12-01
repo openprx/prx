@@ -131,6 +131,13 @@ impl Response {
             Self::Accounted { status, .. } => *status,
         }
     }
+    /// The response's `Retry-After` in milliseconds, when it sent one.
+    pub(crate) fn retry_after_ms(&self) -> Option<u64> {
+        match self {
+            Self::Live(r) => super::traits::retry_after_ms_from_headers(r.headers()),
+            Self::Accounted { retry_after_ms, .. } => *retry_after_ms,
+        }
+    }
     pub(crate) async fn text(self) -> anyhow::Result<String> {
         match self {
             Self::Live(r) => Ok(r.text().await?),

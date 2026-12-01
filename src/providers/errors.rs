@@ -120,7 +120,15 @@ pub async fn api_error(provider: &str, response: reqwest::Response) -> anyhow::E
     let retry_after_ms = traits::retry_after_ms_from_headers(response.headers());
     let body = read_error_body(response).await;
     let sanitized = sanitized_provider_error(provider, &body);
-    let message = format!("{provider} API error ({status}): {sanitized}");
+    with_retry_after(format!("{provider} API error ({status}): {sanitized}"), retry_after_ms)
+}
+
+/// A provider error displayed as `message`, carrying the response's
+/// `Retry-After` (already parsed by
+/// [`retry_after_ms_from_headers`](traits::retry_after_ms_from_headers)) as a
+/// structured [`RetryAfterHint`](rate_limit::RetryAfterHint) source when the
+/// upstream sent one, as [`api_error`] does.
+pub(crate) fn with_retry_after(message: String, retry_after_ms: Option<u64>) -> anyhow::Error {
     match retry_after_ms {
         Some(millis) => anyhow::Error::new(rate_limit::RetryAfterHint { millis }).context(message),
         None => anyhow::anyhow!("{message}"),

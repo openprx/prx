@@ -688,8 +688,12 @@ impl OpenAiCompatibleProvider {
         .await?;
 
         if !response.status().is_success() {
+            let retry_after_ms = response.retry_after_ms();
             let error = super::sanitize_api_error(&response.error_body().await);
-            anyhow::bail!("{} Responses API error: {error}", self.name);
+            return Err(super::with_retry_after(
+                format!("{} Responses API error: {error}", self.name),
+                retry_after_ms,
+            ));
         }
 
         let body = response.text().await?;
@@ -1038,6 +1042,7 @@ impl OpenAiCompatibleProvider {
 
         if !response.status().is_success() {
             let status = response.status();
+            let retry_after_ms = response.retry_after_ms();
             let error = response.error_body().await;
             let sanitized = super::sanitize_api_error(&error);
 
@@ -1097,7 +1102,7 @@ impl OpenAiCompatibleProvider {
             {
                 return Err(RootCombinatorRejection { upstream, hint }.into());
             }
-            anyhow::bail!("{upstream}");
+            return Err(super::with_retry_after(upstream, retry_after_ms));
         }
 
         let native_response: ApiChatResponse = response.parse_native().await?;
@@ -1292,6 +1297,7 @@ impl Provider for OpenAiCompatibleProvider {
 
         if !response.status().is_success() {
             let status = response.status();
+            let retry_after_ms = super::traits::retry_after_ms_from_headers(response.headers());
             let error = super::read_error_body(response).await;
             let sanitized = super::sanitize_api_error(&error);
 
@@ -1307,7 +1313,10 @@ impl Provider for OpenAiCompatibleProvider {
                     });
             }
 
-            anyhow::bail!("{} API error ({status}): {sanitized}", self.name);
+            return Err(super::with_retry_after(
+                format!("{} API error ({status}): {sanitized}", self.name),
+                retry_after_ms,
+            ));
         }
 
         let body = response.text().await?;
