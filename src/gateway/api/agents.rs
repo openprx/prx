@@ -30,7 +30,7 @@ use super::{ApiPrincipal, AppState};
 use crate::config::agent_name::AgentName;
 use crate::config::manage::credentials::{CredentialReferenceError, CredentialReferences};
 use crate::config::manage::service::{RfAccountChange, redact_provider_text};
-use crate::config::manage::validate::agent_roster::{RosterRefusal, sub_agents_of};
+use crate::config::manage::validate::agent_roster::{RosterRefusal, credential_text_field, sub_agents_of};
 use crate::config::manage::{
     AgentSpec, ConfigTransactionError, ConfigTransactions, CredentialChange, ManageError, ManagedChange,
     NotAppliedOutcome,
@@ -571,6 +571,13 @@ fn parse_spec(body: &[u8]) -> Outcome<AgentSpec> {
     }
     if !(1..=86400).contains(&body.approval_wait_secs) {
         return Err(Refusal::field("approval_wait_secs must be within 1..=86400"));
+    }
+    // Secret protection: free text that carries a credential is refused
+    // before anything is written. The refusal names the field, never the value.
+    if let Some(field) = credential_text_field(body.profile.as_ref(), body.prompt.as_deref()) {
+        return Err(Refusal::field(format!(
+            "{field} must not carry a credential; nothing was written"
+        )));
     }
     let limits = body.limits.unwrap_or_default();
     limits.validate().map_err(Refusal::field)?;

@@ -200,7 +200,7 @@ and `PUT /api/agents/main` stays refused.
 - `provider`: a provider PRX can construct; `model`: non-empty
   (`field_invalid`);
 - `prompt`: a string of at most 32,768 bytes (the config schema has no bound
-  of its own); `null` is refused (`field_invalid`);
+  of its own), nothing credential-shaped; `null` is refused (`field_invalid`);
 - `autonomy`: exactly `readonly`, `supervised` or `full` (`read_only` is
   refused, `field_invalid`);
 - `tools`: `["*"]`, `[]`, or distinct names from the catalog's `tools`, so at
@@ -232,9 +232,14 @@ and `PUT /api/agents/main` stays refused.
   any agent may still start any sub-agent.
 - `profile`: optional object or `null` with optional `display_name` (at most
   128 bytes, no control characters), `avatar` (opaque, at most 2048 bytes, no
-  control characters, nothing credential-shaped; PRX never fetches it) and
-  `description` (at most 512 bytes); any other key or a bound broken is
+  control characters; PRX never fetches it) and `description` (at most 512
+  bytes), none of them credential-shaped; any other key or a bound broken is
   `field_invalid`.
+- Credential-shaped means anything secret redaction would mask, or URL
+  userinfo (for example a value shaped like `sk-or-FAKE0000000000`). The
+  `field_invalid` message names the field, never its value, and nothing is
+  written: no configuration change and no `.config-history` record. This is
+  secret protection, not a permission check.
 - `skills`: optional array or `null`: at most 256 distinct skill names (1 to
   128 bytes, no `/`, `\`, control characters, `.` or `..`); `[]` advertises
   none. Names that are not installed are accepted and stored, and read back

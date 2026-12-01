@@ -5,8 +5,10 @@
 //! None of it is a permission. Each refusal names input PRX cannot store as
 //! given: a parent that is not Main or a configured top-level agent (the
 //! config mirror of child depth one), a malformed skill list, a malformed
-//! tool name, or profile text outside its bounds. A refusal names the key,
-//! never the value it holds.
+//! tool name, or profile text outside its bounds. Free text (`profile` and
+//! `system_prompt`) that carries a credential is refused too: secret
+//! protection, never a permission. A refusal names the key, never the value
+//! it holds.
 //!
 //! Only refusals a change introduces are reported ([`check`]), so a
 //! hand-written configuration that already breaks a rule still accepts
@@ -141,6 +143,16 @@ fn refusals(config: &Config) -> Vec<Finding> {
         if let Some(profile) = agent.profile.as_ref() {
             found.extend(profile_refusals(profile, &path));
         }
+        if agent.system_prompt.as_deref().is_some_and(credential_shaped) {
+            found.push(Finding {
+                refusal: refusal(
+                    RosterCode::FieldInvalid,
+                    format!("{path}.system_prompt (the `prompt` field) must not carry a credential"),
+                ),
+                path: path.clone(),
+                key: "system_prompt",
+            });
+        }
         found.extend(Finding::new(
             tools_refusal(&agent.tool_approvals, &path),
             &path,
@@ -236,8 +248,8 @@ fn tools_refusal(approvals: &ToolApprovals, path: &str) -> Option<RosterRefusal>
 }
 
 /// The profile bounds: `display_name` at most 128 bytes without control
-/// characters, `avatar` at most 2048 bytes without control characters and
-/// nothing credential-shaped, `description` at most 512 bytes.
+/// characters, `avatar` at most 2048 bytes without control characters,
+/// `description` at most 512 bytes; none of them credential-shaped.
 fn profile_refusals(profile: &AgentProfile, path: &str) -> Vec<Finding> {
     let mut found = Vec::new();
     let mut refuse = |key: &'static str, message: String| {
@@ -247,16 +259,14 @@ fn profile_refusals(profile: &AgentProfile, path: &str) -> Vec<Finding> {
             key,
         });
     };
-    if profile
-        .display_name
-        .as_deref()
-        .is_some_and(|text| text.len() > PROFILE_DISPLAY_NAME_MAX_BYTES || text.chars().any(char::is_control))
-    {
+    if profile.display_name.as_deref().is_some_and(|text| {
+        text.len() > PROFILE_DISPLAY_NAME_MAX_BYTES || text.chars().any(char::is_control) || credential_shaped(text)
+    }) {
         refuse(
             "profile.display_name",
             format!(
                 "{path}.profile.display_name must be at most {PROFILE_DISPLAY_NAME_MAX_BYTES} bytes without control \
-             characters"
+             characters, and must not carry a credential"
             ),
         );
     }
@@ -274,14 +284,38 @@ fn profile_refusals(profile: &AgentProfile, path: &str) -> Vec<Finding> {
     if profile
         .description
         .as_deref()
-        .is_some_and(|text| text.len() > PROFILE_DESCRIPTION_MAX_BYTES)
+        .is_some_and(|text| text.len() > PROFILE_DESCRIPTION_MAX_BYTES || credential_shaped(text))
     {
         refuse(
             "profile.description",
-            format!("{path}.profile.description must be at most {PROFILE_DESCRIPTION_MAX_BYTES} bytes"),
+            format!(
+                "{path}.profile.description must be at most {PROFILE_DESCRIPTION_MAX_BYTES} bytes, and must not carry \
+                 a credential"
+            ),
         );
     }
     found
+}
+
+/// The first free-text field of an agent write that carries a credential,
+/// named as the agent routes spell it: `profile.display_name`,
+/// `profile.description`, `profile.avatar` or `prompt`. Secret protection,
+/// not a permission: the agent routes refuse such a write before anything is
+/// written.
+pub(crate) fn credential_text_field(profile: Option<&AgentProfile>, prompt: Option<&str>) -> Option<&'static str> {
+    let carries = |text: Option<&str>| text.is_some_and(credential_shaped);
+    if let Some(profile) = profile {
+        if carries(profile.display_name.as_deref()) {
+            return Some("profile.display_name");
+        }
+        if carries(profile.description.as_deref()) {
+            return Some("profile.description");
+        }
+        if carries(profile.avatar.as_deref()) {
+            return Some("profile.avatar");
+        }
+    }
+    carries(prompt).then_some("prompt")
 }
 
 /// Whether `text` carries URL userinfo or anything the secret redaction
