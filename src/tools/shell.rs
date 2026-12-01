@@ -9,6 +9,11 @@ use serde_json::json;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+/// The line a result carries when output collection stopped after the shell
+/// exited because a job it put in the background still held the output pipes.
+const BACKGROUND_HELD_OUTPUT_NOTE: &str =
+    "[shell exited; output collection stopped because a background job still holds its output; the job keeps running]";
+
 /// Direct host shell command execution tool.
 ///
 /// Authorization belongs to the orchestration boundary. This executor passes
@@ -107,11 +112,17 @@ impl ShellTool {
             .await
         {
             Ok(output) => {
-                let stdout = Self::legacy_truncation_marker(
+                let mut stdout = Self::legacy_truncation_marker(
                     output.stdout,
                     output.stdout_truncated,
                     "\n... [output truncated at 1MB]",
                 );
+                if output.output_held_by_background {
+                    if !stdout.is_empty() && !stdout.ends_with('\n') {
+                        stdout.push('\n');
+                    }
+                    stdout.push_str(BACKGROUND_HELD_OUTPUT_NOTE);
+                }
                 let stderr = Self::legacy_truncation_marker(
                     output.stderr,
                     output.stderr_truncated,
@@ -128,7 +139,7 @@ impl ShellTool {
                     process: Some(Box::new(ProcessExecutionDetails {
                         termination: ProcessTermination::Exited,
                         started: true,
-                        output_complete: true,
+                        output_complete: !output.output_held_by_background,
                         diagnostic: None,
                         exit_code: output.status.code(),
                         signal,

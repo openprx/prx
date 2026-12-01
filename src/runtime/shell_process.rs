@@ -11,8 +11,10 @@ use std::io;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 #[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
@@ -55,6 +57,12 @@ pub const MAX_SHELL_OUTPUT_BYTES: usize = 1_048_576;
 /// Stable suffix appended when a captured stream exceeds its retention limit.
 pub const SHELL_OUTPUT_TRUNCATED_MARKER: &str = "\n... [output truncated at 1MiB]";
 const OUTPUT_DRAIN_KILL_GRACE: Duration = Duration::from_secs(1);
+/// After the shell itself has exited, how long the output pipes may stay quiet
+/// before collection stops. A job the command put in the background
+/// (`sleep 300 &`, `nohup server &`) inherits the pipes and would otherwise
+/// keep the call open for as long as it runs. This is not a command deadline:
+/// it starts only once the shell has exited.
+const BACKGROUND_OUTPUT_SETTLE: Duration = Duration::from_millis(500);
 
 /// A single shell execution request. Policy decisions are intentionally absent.
 pub struct ShellProcessRequest<'a> {
@@ -73,6 +81,9 @@ pub struct ShellProcessOutcome {
     pub stderr: String,
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
+    /// Output collection stopped after the shell exited because a background
+    /// job still held the output pipes; that job keeps running.
+    pub output_held_by_background: bool,
 }
 
 /// Captured bytes remain available even when process execution is interrupted.
@@ -326,12 +337,14 @@ impl ShellProcessAdapter {
             let stdout_task = spawn_output_drain(
                 process.take_stdout(),
                 Arc::clone(&captures.stdout),
+                Arc::clone(&captures.activity),
                 #[cfg(test)]
                 Arc::clone(&self.active_output_readers),
             );
             let stderr_task = spawn_output_drain(
                 process.take_stderr(),
                 Arc::clone(&captures.stderr),
+                Arc::clone(&captures.activity),
                 #[cfg(test)]
                 Arc::clone(&self.active_output_readers),
             );
@@ -379,18 +392,42 @@ impl ShellProcessAdapter {
                 Complete(Result<io::Result<()>, tokio::task::JoinError>),
                 Cancelled,
                 TimedOut(Duration),
+                HeldByBackground,
             }
-            let drain_result = tokio::select! {
-                biased;
-                () = &mut cancellation => DrainResult::Cancelled,
-                timeout = &mut deadline => DrainResult::TimedOut(timeout),
-                output = &mut drains => DrainResult::Complete(output),
+            // The shell has exited. Collect until both pipes reach EOF, or until
+            // they have been quiet for the settle time: then a background job
+            // the command started holds them, and the call returns without it.
+            let drain_result = loop {
+                let seen = captures.activity.load(Ordering::Relaxed);
+                let settle = tokio::time::sleep(BACKGROUND_OUTPUT_SETTLE);
+                let step = tokio::select! {
+                    biased;
+                    () = &mut cancellation => Some(DrainResult::Cancelled),
+                    timeout = &mut deadline => Some(DrainResult::TimedOut(timeout)),
+                    output = &mut drains => Some(DrainResult::Complete(output)),
+                    () = settle => (captures.activity.load(Ordering::Relaxed) == seen)
+                        .then_some(DrainResult::HeldByBackground),
+                };
+                if let Some(result) = step {
+                    break result;
+                }
             };
-            match drain_result {
+            let output_held_by_background = match drain_result {
                 DrainResult::Complete(output) => {
                     drain_guard.disarm();
                     let output = output.map_err(|error| ShellProcessError::Output(io::Error::other(error)))?;
-                    output.map_err(ShellProcessError::Output)?
+                    output.map_err(ShellProcessError::Output)?;
+                    false
+                }
+                DrainResult::HeldByBackground => {
+                    // The drains keep reading, and discard, until the job closes
+                    // the pipes: closing our read ends would end the job with
+                    // SIGPIPE on its next write. Dropping the join handle at the
+                    // end of this scope detaches the drain task; it does not
+                    // abort it.
+                    drain_guard.disarm();
+                    tracing::debug!("shell exited; a background job still holds its output pipes");
+                    true
                 }
                 DrainResult::Cancelled => {
                     let reaped = process.terminate_and_reap().await;
@@ -413,14 +450,15 @@ impl ShellProcessAdapter {
             };
             process.mark_complete();
 
-            let (stdout, stdout_truncated) = captures.take_stdout().into_string();
-            let (stderr, stderr_truncated) = captures.take_stderr().into_string();
+            let (stdout, stdout_truncated) = captures.detach_stdout().into_string();
+            let (stderr, stderr_truncated) = captures.detach_stderr().into_string();
             Ok(ShellProcessOutcome {
                 status,
                 stdout,
                 stderr,
                 stdout_truncated,
                 stderr_truncated,
+                output_held_by_background,
             })
         }
         .await;
@@ -522,6 +560,9 @@ async fn wait_for_timeout(timeout: Option<Duration>) -> Duration {
 struct CapturedOutput {
     bytes: Vec<u8>,
     truncated: bool,
+    /// The call has returned; a drain still reading for a background job
+    /// discards what it reads.
+    detached: bool,
 }
 
 impl CapturedOutput {
@@ -541,6 +582,8 @@ impl CapturedOutput {
 struct OutputCaptures {
     stdout: Arc<parking_lot::Mutex<CapturedOutput>>,
     stderr: Arc<parking_lot::Mutex<CapturedOutput>>,
+    /// Bytes read from either pipe so far, retained or not.
+    activity: Arc<AtomicU64>,
 }
 
 impl OutputCaptures {
@@ -549,6 +592,19 @@ impl OutputCaptures {
     }
     fn take_stderr(&self) -> CapturedOutput {
         std::mem::take(&mut *self.stderr.lock())
+    }
+    /// Take the captured stream and make any drain still running discard.
+    fn detach_stdout(&self) -> CapturedOutput {
+        Self::detach(&self.stdout)
+    }
+    fn detach_stderr(&self) -> CapturedOutput {
+        Self::detach(&self.stderr)
+    }
+    fn detach(stream: &parking_lot::Mutex<CapturedOutput>) -> CapturedOutput {
+        let mut captured = stream.lock();
+        let taken = std::mem::take(&mut *captured);
+        captured.detached = true;
+        taken
     }
 
     fn interrupted(&self, reason: ShellProcessError, complete: bool) -> ShellProcessError {
@@ -570,6 +626,7 @@ impl OutputCaptures {
 fn spawn_output_drain<R>(
     stream: Option<R>,
     captured: Arc<parking_lot::Mutex<CapturedOutput>>,
+    activity: Arc<AtomicU64>,
     #[cfg(test)] active_readers: Arc<AtomicUsize>,
 ) -> JoinHandle<io::Result<()>>
 where
@@ -587,8 +644,12 @@ where
             if count == 0 {
                 break;
             }
+            activity.fetch_add(u64::try_from(count).unwrap_or(u64::MAX), Ordering::Relaxed);
             // Only bounded byte copying holds the lock; no await or decoding.
             let mut captured = captured.lock();
+            if captured.detached {
+                continue;
+            }
             let remaining = MAX_SHELL_OUTPUT_BYTES.saturating_sub(captured.bytes.len());
             let retained = remaining.min(count);
             let bytes = buffer
