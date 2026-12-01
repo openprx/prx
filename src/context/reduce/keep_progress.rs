@@ -12,10 +12,19 @@
 //! does not fit, its tool results are shortened (head and tail with an
 //! explicit marker), never removed. A view without a tool round of the current
 //! turn trims exactly as before.
+//!
+//! Every lossy trim of a provider view goes through here: the projection trim
+//! of the hard budget preflight, the overflow retry and the terminal chat's
+//! rollover trim.
 
 use super::normalize::is_tool_call_envelope;
-use crate::agent::context_budget::{PRE_TURN_FLUSH_THRESHOLD, plan_context_budget};
-use crate::agent::context_preflight::capture_current_turn_request;
+use crate::agent::context_budget::{
+    PRE_TURN_FLUSH_THRESHOLD, plan_context_budget, trim_history_to_context_budget,
+    trim_history_to_context_budget_preserving_compaction_replacement_with_floor,
+};
+use crate::agent::context_preflight::{
+    CapturedTurnRequest, RestoredRequestPosition, capture_current_turn_request, restore_current_turn_request,
+};
 use crate::agent::history::{ProtectedHandoff, drop_orphan_tool_results_at, history_non_system_start};
 use crate::agent::turn_contracts::TOOL_RESULTS_PREFIX;
 use crate::providers::ChatMessage;
@@ -214,4 +223,115 @@ pub(crate) fn current_turn_rounds(view: &[ChatMessage]) -> usize {
         .skip(request.index_in(view.len()).saturating_add(1))
         .filter(|message| is_tool_call_envelope(message) || is_prompt_results_block(message))
         .count()
+}
+
+/// Where the newest tool round of the current turn starts in `view`, when the
+/// view holds one after the turn's `request` (captured from this `view`).
+pub(crate) fn current_turn_round_start(view: &[ChatMessage], request: Option<&CapturedTurnRequest>) -> Option<usize> {
+    request.and_then(|request| newest_round_start(view, request.index_in(view.len()).saturating_add(1)))
+}
+
+/// The token-aware trim of one request's projection: with a current-turn
+/// round from `keep_from`, [`trim_keeping_newest_round`]; without one, the
+/// unprotected trims, preserving a summary or handoff replacement of
+/// `replacement_len` messages. Returns whether a message was removed.
+pub(crate) fn budget_trim_keeping_round(
+    view: &mut Vec<ChatMessage>,
+    config: &crate::config::AgentCompactionConfig,
+    replacement_len: Option<usize>,
+    keep_from: Option<usize>,
+) -> bool {
+    match (keep_from, replacement_len) {
+        (Some(keep_from), _) => trim_keeping_newest_round(view, config, replacement_len, keep_from),
+        (None, Some(replacement_len)) => {
+            trim_history_to_context_budget_preserving_compaction_replacement_with_floor(view, config, replacement_len)
+        }
+        (None, None) => trim_history_to_context_budget(view, config),
+    }
+}
+
+/// How many recent non-system messages a count-based trim keeps so that the
+/// current-turn round from `keep_from` stays whole: `keep_recent`, or the
+/// round and the one message in front of it when the round is longer. The
+/// count-based trim moves a protected handoff into the first kept slot, so
+/// that slot must not be the round's tool-call message.
+pub(crate) fn recent_messages_covering_round(view_len: usize, keep_from: Option<usize>, keep_recent: usize) -> usize {
+    keep_from.map_or(keep_recent, |start| {
+        keep_recent.max(view_len.saturating_sub(start).saturating_add(1))
+    })
+}
+
+/// What a trim that kept the current turn's progress did to the view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ProgressTrim {
+    /// Whether a message was removed or a tool result shortened.
+    pub(crate) applied: bool,
+    /// What of the current turn's work the trim kept; `None` when the view
+    /// held no tool round of the current turn to keep.
+    pub(crate) kept: Option<KeptProgress>,
+}
+
+/// The end of a trim that kept the current turn's round (`kept_round`): when
+/// the view is still over the hard limit of `config`, the kept round's results
+/// are shortened, never removed; then what is left of the turn's work is
+/// counted. `None` without a kept round. Without a `config` (a retry that has
+/// no budget to plan against) nothing is shortened.
+pub(crate) fn finish_kept_round(
+    view: &mut [ChatMessage],
+    config: Option<&crate::config::AgentCompactionConfig>,
+    kept_round: bool,
+) -> Option<KeptProgress> {
+    kept_round.then(|| KeptProgress {
+        tool_results_shortened: config.map_or(0, |config| shorten_newest_round(view, config)),
+        current_turn_tool_rounds_kept: current_turn_rounds(view),
+    })
+}
+
+/// The lossy projection trim of one request with the current turn's newest
+/// tool round kept: [`budget_trim_keeping_round`], the turn's `request`
+/// (captured from this `view`) put back at `restore_position`, then
+/// [`finish_kept_round`]. A view under the hard limit is left as it is, apart
+/// from the request restore.
+pub(crate) fn trim_projection_keeping_progress(
+    view: &mut Vec<ChatMessage>,
+    config: &crate::config::AgentCompactionConfig,
+    replacement_len: Option<usize>,
+    request: Option<CapturedTurnRequest>,
+    trigger: &'static str,
+    restore_position: RestoredRequestPosition,
+) -> ProgressTrim {
+    let keep_from = current_turn_round_start(view, request.as_ref());
+    let removed = budget_trim_keeping_round(view, config, replacement_len, keep_from);
+    restore_current_turn_request(view, request, trigger, restore_position);
+    let kept = finish_kept_round(view, Some(config), keep_from.is_some());
+    ProgressTrim {
+        applied: removed || kept.is_some_and(|kept| kept.tool_results_shortened > 0),
+        kept,
+    }
+}
+
+/// Log the view a lossy trim adopted, as counts and positions only (no
+/// message text): whether the turn's latest work survived is decided from
+/// here. `used_tokens` and `hard_limit` are `None` where the caller has no
+/// budget to plan against.
+pub(crate) fn log_adopted_view(
+    trigger: &'static str,
+    view: &[ChatMessage],
+    used_tokens: Option<usize>,
+    hard_limit: Option<usize>,
+    trim: ProgressTrim,
+) {
+    let kept_from = newest_round_start(view, 0).filter(|_| trim.kept.is_some());
+    tracing::debug!(
+        trigger,
+        trimmed = trim.applied,
+        view_messages = view.len(),
+        used_tokens,
+        hard_limit,
+        kept_round_start = kept_from,
+        kept_round_messages = kept_from.map(|start| view.len().saturating_sub(start)),
+        current_turn_tool_rounds_kept = trim.kept.map(|kept| kept.current_turn_tool_rounds_kept),
+        tool_results_shortened = trim.kept.map(|kept| kept.tool_results_shortened),
+        "context budget trim adopted the provider view"
+    );
 }

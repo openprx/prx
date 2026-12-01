@@ -2,20 +2,15 @@
 //! provider call: the summary or handoff first, the lossy trim of this
 //! request's view after it.
 
-use super::keep_progress::{
-    KeptProgress, current_turn_rounds, newest_round_start, shorten_newest_round, trim_keeping_newest_round,
-};
+use super::keep_progress::{KeptProgress, log_adopted_view, trim_projection_keeping_progress};
 use crate::agent::compaction::{
     CompactionApply, apply_configurable_compaction_over_view, persist_context_switch_degradation,
 };
 use crate::agent::context_budget::{
     ContextBudgetSnapshot, PRE_TURN_FLUSH_THRESHOLD, budgeted_request_tool_tokens, budgeted_tokens,
     estimate_budgeted_request_tokens, plan_context_budget, reserve_request_tool_surface, token_source_label,
-    trim_history_to_context_budget, trim_history_to_context_budget_preserving_compaction_replacement_with_floor,
 };
-use crate::agent::context_preflight::{
-    RestoredRequestPosition, capture_current_turn_request, restore_current_turn_request,
-};
+use crate::agent::context_preflight::{RestoredRequestPosition, capture_current_turn_request};
 use crate::agent::document_ingest::DocumentIngestRuntime;
 use crate::agent::turn_history::TurnHistory;
 use crate::providers::{ChatMessage, Provider};
@@ -193,37 +188,18 @@ pub(crate) async fn preflight_trim_projection(
     } else {
         RestoredRequestPosition::AboveEverythingLeftStanding
     };
-    let (trimmed, kept_from, kept): (bool, Option<usize>, Option<KeptProgress>) = turn_history.reshape(view, |view| {
+    // The newest tool round of this turn is the work the model just asked
+    // for: it stays, in preference to everything older, or the model asks for
+    // it again every round (see `keep_progress`).
+    let trim = turn_history.reshape(view, |view| {
         let current_request = capture_current_turn_request(view);
-        // The newest tool round of this turn is the work the model just asked
-        // for: it stays, in preference to everything older, or the model asks
-        // for it again every round (see `keep_progress`).
-        let keep_from = current_request
-            .as_ref()
-            .and_then(|request| newest_round_start(view, request.index_in(view.len()).saturating_add(1)));
-        let applied = match (keep_from, replacement_len) {
-            (Some(keep_from), _) => trim_keeping_newest_round(view, config, replacement_len, keep_from),
-            (None, Some(replacement_len)) => {
-                trim_history_to_context_budget_preserving_compaction_replacement_with_floor(
-                    view,
-                    config,
-                    replacement_len,
-                )
-            }
-            (None, None) => trim_history_to_context_budget(view, config),
-        };
-        restore_current_turn_request(view, current_request, trigger, restore_position);
-        // Still over with only the kept round left to give: its results are
-        // shortened, never removed.
-        let kept = keep_from.map(|_| KeptProgress {
-            tool_results_shortened: shorten_newest_round(view, config),
-            current_turn_tool_rounds_kept: current_turn_rounds(view),
-        });
-        let shortened = kept.is_some_and(|kept| kept.tool_results_shortened > 0);
-        (
-            applied || shortened,
-            newest_round_start(view, 0).filter(|_| kept.is_some()),
-            kept,
+        trim_projection_keeping_progress(
+            view,
+            config,
+            replacement_len,
+            current_request,
+            trigger,
+            restore_position,
         )
     });
     let after = plan_context_budget(view, config, PRE_TURN_FLUSH_THRESHOLD);
@@ -231,23 +207,16 @@ pub(crate) async fn preflight_trim_projection(
         before_used_tokens = budget.used_tokens,
         after_used_tokens = after.used_tokens,
         hard_limit = after.available_input_tokens,
-        trimmed,
+        trimmed = trim.applied,
         mode = ?config.mode,
         "context budget preflight applied token-aware trim"
     );
-    // The view this request adopts after the trim, as counts and positions
-    // (no message text): whether the turn's latest work survived is decided
-    // from here.
-    tracing::debug!(
+    log_adopted_view(
         trigger,
-        view_messages = view.len(),
-        used_tokens = after.used_tokens,
-        hard_limit = after.available_input_tokens,
-        kept_round_start = kept_from,
-        kept_round_messages = kept_from.map(|start| view.len().saturating_sub(start)),
-        current_turn_tool_rounds_kept = kept.map(|kept| kept.current_turn_tool_rounds_kept),
-        tool_results_shortened = kept.map(|kept| kept.tool_results_shortened),
-        "context budget trim adopted the provider view"
+        view,
+        Some(after.used_tokens),
+        Some(after.available_input_tokens),
+        trim,
     );
     if let Some(degraded) = degraded_reason {
         let reason: &'static str = degraded;
@@ -266,5 +235,8 @@ pub(crate) async fn preflight_trim_projection(
         )
         .await;
     }
-    TrimProjection { budget: after, kept }
+    TrimProjection {
+        budget: after,
+        kept: trim.kept,
+    }
 }

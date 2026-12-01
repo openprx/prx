@@ -7,23 +7,30 @@ use crate::agent::compaction::{
     COMPACTION_KEEP_RECENT_MESSAGES, CompactionBuild, build_configurable_compaction_patch_with_source_history,
     persist_context_switch_degradation,
 };
-use crate::agent::context_budget::{
-    PRE_TURN_FLUSH_THRESHOLD, estimate_history_tokens, plan_context_budget, trim_history_to_context_budget,
-    trim_history_to_context_budget_preserving_compaction_replacement_with_floor,
-};
+use crate::agent::context_budget::{PRE_TURN_FLUSH_THRESHOLD, estimate_history_tokens, plan_context_budget};
 use crate::agent::context_preflight::{
-    RestoredRequestPosition, capture_current_turn_request, restore_current_turn_request,
+    CapturedTurnRequest, RestoredRequestPosition, capture_current_turn_request, restore_current_turn_request,
 };
 use crate::agent::history::apply_aggressive_trim;
 use crate::agent::turn_history::TurnHistory;
 use crate::context::reduce::engine::report_durable_compaction;
+use crate::context::reduce::keep_progress::{
+    ProgressTrim, budget_trim_keeping_round, current_turn_round_start, finish_kept_round, log_adopted_view,
+    recent_messages_covering_round, trim_projection_keeping_progress,
+};
 use crate::providers::ChatMessage;
 
 use super::rederive_provider_view;
 use super::state::{TurnInputs, TurnState};
 
+/// The trigger the overflow retry records on a handoff, a restored request
+/// and a degradation.
+const OVERFLOW_TRIGGER: &str = "overflow_retry";
+
 /// Recover from one provider overflow: compact the canonical history, trim
 /// this retry's projection, and fail the turn when no progress is possible.
+/// Every trim keeps the current turn's newest tool round, call and results
+/// together ([`crate::context::reduce::keep_progress`]).
 pub(super) async fn recover_from_overflow(
     turn: &TurnInputs<'_>,
     state: &mut TurnState,
@@ -59,6 +66,8 @@ pub(super) async fn recover_from_overflow(
     // this retry's projection of the provider view only, so the session
     // keeps the turns a later handoff can still recover.
     let mut durable_applied = false;
+    // The last trim of this retry's projection, for the adopted-view log.
+    let mut adopted: Option<ProgressTrim> = None;
     if let Some(config) = compaction_config {
         let mut before_trim = plan_context_budget(history, config, PRE_TURN_FLUSH_THRESHOLD);
         let mut degraded_reason = None;
@@ -73,7 +82,7 @@ pub(super) async fn recover_from_overflow(
             model,
             config,
             document_ingest.as_ref(),
-            "overflow_retry",
+            OVERFLOW_TRIGGER,
         )
         .await
         {
@@ -87,7 +96,7 @@ pub(super) async fn recover_from_overflow(
                         // view would leave the saved history without it. A
                         // refresh aside moves into the projection when the
                         // compaction is finished.
-                        compacted.restore_request_at_tail(canonical_request, "overflow_retry");
+                        compacted.restore_request_at_tail(canonical_request, OVERFLOW_TRIGGER);
                         Some((std::mem::replace(canonical, compacted), patch.replacement.len()))
                     }
                     Err(error) => {
@@ -129,40 +138,46 @@ pub(super) async fn recover_from_overflow(
                     degraded_reason = Some("over_hard_limit_after_handoff");
                 }
                 if !switch_mode || budget.over_hard_limit {
-                    turn_history.reshape(history, |view| {
+                    adopted = Some(turn_history.reshape(history, |view| {
                         let request = capture_current_turn_request(view);
-                        trim_history_to_context_budget_preserving_compaction_replacement_with_floor(
+                        trim_projection_keeping_progress(
                             view,
                             config,
-                            replacement_floor,
-                        );
-                        restore_current_turn_request(view, request, "overflow_retry", RestoredRequestPosition::Tail);
-                    });
+                            Some(replacement_floor),
+                            request,
+                            OVERFLOW_TRIGGER,
+                            RestoredRequestPosition::Tail,
+                        )
+                    }));
                 }
             }
         } else {
             let stream_provider = runtime_adapter.stream_provider;
             let handoff_failed = degraded_reason == Some("handoff_failed");
-            turn_history.reshape(history, |view| {
+            adopted = Some(turn_history.reshape(history, |view| {
                 let request = capture_current_turn_request(view);
                 if handoff_failed {
-                    apply_aggressive_trim(view, config.keep_recent_messages);
+                    aggressive_trim_keeping_round(
+                        view,
+                        Some(config),
+                        config.keep_recent_messages,
+                        request,
+                        RestoredRequestPosition::AboveEverythingLeftStanding,
+                    )
                 } else {
                     trim_overflow_without_handoff(
                         view,
                         config,
-                        stream_provider,
-                        messages_before_compaction,
-                        tokens_before_compaction,
-                    );
+                        OverflowBaseline {
+                            stream_provider,
+                            messages: messages_before_compaction,
+                            tokens: tokens_before_compaction,
+                        },
+                        request,
+                        RestoredRequestPosition::AboveEverythingLeftStanding,
+                    )
                 }
-                restore_current_turn_request(
-                    view,
-                    request,
-                    "overflow_retry",
-                    RestoredRequestPosition::AboveEverythingLeftStanding,
-                );
-            });
+            }));
         }
         if matches!(config.mode, crate::config::AgentCompactionMode::Switch)
             && let Some(reason) = degraded_reason
@@ -170,7 +185,7 @@ pub(super) async fn recover_from_overflow(
             let after_trim = plan_context_budget(history, config, PRE_TURN_FLUSH_THRESHOLD);
             persist_context_switch_degradation(
                 document_ingest.as_ref(),
-                "overflow_retry",
+                OVERFLOW_TRIGGER,
                 reason,
                 before_trim.used_tokens,
                 after_trim.used_tokens,
@@ -179,16 +194,16 @@ pub(super) async fn recover_from_overflow(
             .await;
         }
     } else {
-        turn_history.reshape(history, |view| {
+        adopted = Some(turn_history.reshape(history, |view| {
             let request = capture_current_turn_request(view);
-            apply_aggressive_trim(view, COMPACTION_KEEP_RECENT_MESSAGES);
-            restore_current_turn_request(
+            aggressive_trim_keeping_round(
                 view,
+                None,
+                COMPACTION_KEEP_RECENT_MESSAGES,
                 request,
-                "overflow_retry",
                 RestoredRequestPosition::AboveEverythingLeftStanding,
-            );
-        });
+            )
+        }));
     }
     // A view re-derived from the compacted canonical history can be
     // larger than the view that overflowed, which held this turn's
@@ -199,17 +214,30 @@ pub(super) async fn recover_from_overflow(
         && estimate_history_tokens(history) >= tokens_before_compaction
     {
         let stream_provider = runtime_adapter.stream_provider;
-        turn_history.reshape(history, |view| {
+        adopted = Some(turn_history.reshape(history, |view| {
             let request = capture_current_turn_request(view);
             trim_overflow_without_handoff(
                 view,
                 config,
-                stream_provider,
-                messages_before_compaction,
-                tokens_before_compaction,
-            );
-            restore_current_turn_request(view, request, "overflow_retry", RestoredRequestPosition::Tail);
-        });
+                OverflowBaseline {
+                    stream_provider,
+                    messages: messages_before_compaction,
+                    tokens: tokens_before_compaction,
+                },
+                request,
+                RestoredRequestPosition::Tail,
+            )
+        }));
+    }
+    if let Some(trim) = adopted {
+        let budget = compaction_config.map(|config| plan_context_budget(history, config, PRE_TURN_FLUSH_THRESHOLD));
+        log_adopted_view(
+            OVERFLOW_TRIGGER,
+            history,
+            budget.map(|budget| budget.used_tokens),
+            budget.map(|budget| budget.available_input_tokens),
+            trim,
+        );
     }
     let made_progress =
         history.len() < messages_before_compaction || estimate_history_tokens(history) < tokens_before_compaction;
@@ -249,21 +277,73 @@ fn warn_overflow_patch_refused(error: &crate::agent::turn_contracts::CompactionP
     }
 }
 
+/// The view an overflow retry measures its progress against, and whether the
+/// provider streams (only then is the token-aware trim tried first).
+#[derive(Clone, Copy)]
+struct OverflowBaseline {
+    stream_provider: bool,
+    messages: usize,
+    tokens: usize,
+}
+
+/// The count-based fallback trim of the overflow retry: the most recent
+/// `keep_recent` non-system messages stay, widened to the current turn's
+/// newest tool round when that round is longer; the turn's `request` goes back
+/// at `restore_position`; the kept round's results are shortened when a
+/// `config` is there to plan against and the view is still over its hard
+/// limit.
+fn aggressive_trim_keeping_round(
+    view: &mut Vec<ChatMessage>,
+    config: Option<&crate::config::AgentCompactionConfig>,
+    keep_recent: usize,
+    request: Option<CapturedTurnRequest>,
+    restore_position: RestoredRequestPosition,
+) -> ProgressTrim {
+    let before = view.len();
+    let keep_from = current_turn_round_start(view, request.as_ref());
+    apply_aggressive_trim(view, recent_messages_covering_round(view.len(), keep_from, keep_recent));
+    let removed = view.len() != before;
+    restore_current_turn_request(view, request, OVERFLOW_TRIGGER, restore_position);
+    let kept = finish_kept_round(view, config, keep_from.is_some());
+    ProgressTrim {
+        applied: removed || kept.is_some_and(|kept| kept.tool_results_shortened > 0),
+        kept,
+    }
+}
+
 /// The overflow retry's trim when no handoff can be applied: budget trim for
-/// streaming providers, aggressive trim when that made no progress.
+/// streaming providers, aggressive trim when that made no progress. Both keep
+/// the current turn's newest tool round; the turn's `request` goes back at
+/// `restore_position`.
 fn trim_overflow_without_handoff(
     history: &mut Vec<ChatMessage>,
     config: &crate::config::AgentCompactionConfig,
-    stream_provider: bool,
-    messages_before_compaction: usize,
-    tokens_before_compaction: usize,
-) {
-    if stream_provider {
-        trim_history_to_context_budget(history, config);
+    baseline: OverflowBaseline,
+    request: Option<CapturedTurnRequest>,
+    restore_position: RestoredRequestPosition,
+) -> ProgressTrim {
+    let before = history.len();
+    let keep_from = current_turn_round_start(history, request.as_ref());
+    // The kept round is the view's tail: counted from the end, it stays put
+    // while the trims remove messages in front of it.
+    let kept_tail = keep_from.map(|start| history.len().saturating_sub(start));
+    if baseline.stream_provider {
+        budget_trim_keeping_round(history, config, None, keep_from);
     }
-    if !stream_provider
-        || history.len() == messages_before_compaction && estimate_history_tokens(history) >= tokens_before_compaction
+    if !baseline.stream_provider
+        || history.len() == baseline.messages && estimate_history_tokens(history) >= baseline.tokens
     {
-        apply_aggressive_trim(history, config.keep_recent_messages);
+        let keep_from = kept_tail.map(|tail| history.len().saturating_sub(tail));
+        apply_aggressive_trim(
+            history,
+            recent_messages_covering_round(history.len(), keep_from, config.keep_recent_messages),
+        );
+    }
+    let removed = history.len() != before;
+    restore_current_turn_request(history, request, OVERFLOW_TRIGGER, restore_position);
+    let kept = finish_kept_round(history, Some(config), keep_from.is_some());
+    ProgressTrim {
+        applied: removed || kept.is_some_and(|kept| kept.tool_results_shortened > 0),
+        kept,
     }
 }
