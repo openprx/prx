@@ -1062,27 +1062,32 @@ impl OpenAiCodexProvider {
                 tools,
             };
 
-            let response = match client
-                .post(CODEX_RESPONSES_URL)
-                .header("Authorization", format!("Bearer {access_token}"))
-                .header("chatgpt-account-id", account_id)
-                .header("OpenAI-Beta", "responses=experimental")
-                .header("originator", "pi")
-                .header("accept", "text/event-stream")
-                .header("accept-encoding", "identity")
-                .header("Content-Type", "application/json")
-                .json(&super::parameter_wire::request(
-                    "openai-codex",
-                    super::parameter_wire::Format::Responses,
-                    &request.model,
-                    &request,
-                ))
-                .send()
+            let response = match super::liveness::CallStart::now()
+                .headers(
+                    STREAM_DECODER_LABEL,
+                    client
+                        .post(CODEX_RESPONSES_URL)
+                        .header("Authorization", format!("Bearer {access_token}"))
+                        .header("chatgpt-account-id", account_id)
+                        .header("OpenAI-Beta", "responses=experimental")
+                        .header("originator", "pi")
+                        .header("accept", "text/event-stream")
+                        .header("accept-encoding", "identity")
+                        .header("Content-Type", "application/json")
+                        .json(&super::parameter_wire::request(
+                            "openai-codex",
+                            super::parameter_wire::Format::Responses,
+                            &request.model,
+                            &request,
+                        ))
+                        .send(),
+                )
                 .await
+                .and_then(|sent| sent.map_err(StreamError::from))
             {
                 Ok(response) => response,
                 Err(err) => {
-                    let _ = tx.send(Err(StreamError::from(err))).await;
+                    let _ = tx.send(Err(err)).await;
                     return;
                 }
             };

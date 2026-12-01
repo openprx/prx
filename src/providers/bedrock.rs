@@ -1390,10 +1390,17 @@ impl Provider for BedrockProvider {
 
         let (tx, rx) = tokio::sync::mpsc::channel::<StreamResult<StreamChunk>>(100);
         super::parameter_capture::spawn(async move {
-            let response = match Self::send_converse_stream_request(client, credentials, model, request).await {
+            let response = match super::liveness::CallStart::now()
+                .headers(
+                    "Bedrock",
+                    Self::send_converse_stream_request(client, credentials, model, request),
+                )
+                .await
+                .and_then(|sent| sent.map_err(|err| StreamError::Provider(err.to_string())))
+            {
                 Ok(response) => response,
                 Err(err) => {
-                    let _ = tx.send(Err(StreamError::Provider(err.to_string()))).await;
+                    let _ = tx.send(Err(err)).await;
                     return;
                 }
             };

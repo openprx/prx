@@ -1022,22 +1022,27 @@ impl Provider for OpenAiProvider {
 
         let parameter_provider = self.parameter_provider.clone();
         crate::providers::compatible::spawn_until_closed(tx.clone(), async move {
-            let response = match client
-                .post(&url)
-                .header("Authorization", format!("Bearer {credential}"))
-                .header("Accept", "text/event-stream")
-                .json(&super::parameter_wire::request_for(
-                    &parameter_provider,
-                    super::parameter_wire::Format::OpenAiChat,
-                    &request_body.model,
-                    &request_body,
-                ))
-                .send()
+            let response = match super::liveness::CallStart::now()
+                .headers(
+                    STREAM_DECODER_LABEL,
+                    client
+                        .post(&url)
+                        .header("Authorization", format!("Bearer {credential}"))
+                        .header("Accept", "text/event-stream")
+                        .json(&super::parameter_wire::request_for(
+                            &parameter_provider,
+                            super::parameter_wire::Format::OpenAiChat,
+                            &request_body.model,
+                            &request_body,
+                        ))
+                        .send(),
+                )
                 .await
+                .and_then(|sent| sent.map_err(StreamError::from))
             {
                 Ok(r) => r,
                 Err(e) => {
-                    let _ = tx.send(Err(StreamError::from(e))).await;
+                    let _ = tx.send(Err(e)).await;
                     return;
                 }
             };

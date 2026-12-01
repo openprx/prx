@@ -1630,6 +1630,7 @@ impl Provider for OpenAiCompatibleProvider {
         let (tx, rx) = tokio::sync::mpsc::channel::<StreamResult<StreamChunk>>(100);
 
         crate::providers::compatible::spawn_until_closed(tx.clone(), async move {
+            let call = super::liveness::CallStart::now();
             // Build request with auth
             let mut req_builder = client.post(&url).json(&super::parameter_wire::request(
                 &parameter_provider,
@@ -1645,10 +1646,14 @@ impl Provider for OpenAiCompatibleProvider {
             req_builder = req_builder.header("Accept", "text/event-stream");
 
             // Send request
-            let mut response = match req_builder.send().await {
+            let mut response = match call
+                .headers(STREAM_DECODER_LABEL, req_builder.send())
+                .await
+                .and_then(|sent| sent.map_err(StreamError::from))
+            {
                 Ok(r) => r,
                 Err(e) => {
-                    let _ = tx.send(Err(StreamError::from(e))).await;
+                    let _ = tx.send(Err(e)).await;
                     return;
                 }
             };
@@ -1674,10 +1679,14 @@ impl Provider for OpenAiCompatibleProvider {
                 fallback_builder =
                     Self::apply_auth_header_with_style(fallback_builder, &auth_header, credential.as_deref());
                 fallback_builder = fallback_builder.header("Accept", "text/event-stream");
-                response = match fallback_builder.send().await {
+                response = match call
+                    .headers(STREAM_DECODER_LABEL, fallback_builder.send())
+                    .await
+                    .and_then(|sent| sent.map_err(StreamError::from))
+                {
                     Ok(r) => r,
                     Err(e) => {
-                        let _ = tx.send(Err(StreamError::from(e))).await;
+                        let _ = tx.send(Err(e)).await;
                         return;
                     }
                 };
@@ -1738,6 +1747,7 @@ impl Provider for OpenAiCompatibleProvider {
         let (tx, rx) = tokio::sync::mpsc::channel::<StreamResult<StreamChunk>>(100);
 
         crate::providers::compatible::spawn_until_closed(tx.clone(), async move {
+            let call = super::liveness::CallStart::now();
             let mut req_builder = client.post(&url).json(&super::parameter_wire::request(
                 &parameter_provider,
                 super::parameter_wire::Format::Compatible,
@@ -1747,10 +1757,14 @@ impl Provider for OpenAiCompatibleProvider {
             req_builder = Self::apply_auth_header_with_style(req_builder, &auth_header, credential.as_deref());
             req_builder = req_builder.header("Accept", "text/event-stream");
 
-            let mut response = match req_builder.send().await {
+            let mut response = match call
+                .headers(STREAM_DECODER_LABEL, req_builder.send())
+                .await
+                .and_then(|sent| sent.map_err(StreamError::from))
+            {
                 Ok(r) => r,
                 Err(e) => {
-                    let _ = tx.send(Err(StreamError::from(e))).await;
+                    let _ = tx.send(Err(e)).await;
                     return;
                 }
             };
@@ -1776,10 +1790,14 @@ impl Provider for OpenAiCompatibleProvider {
                 fallback_builder =
                     Self::apply_auth_header_with_style(fallback_builder, &auth_header, credential.as_deref());
                 fallback_builder = fallback_builder.header("Accept", "text/event-stream");
-                response = match fallback_builder.send().await {
+                response = match call
+                    .headers(STREAM_DECODER_LABEL, fallback_builder.send())
+                    .await
+                    .and_then(|sent| sent.map_err(StreamError::from))
+                {
                     Ok(r) => r,
                     Err(e) => {
-                        let _ = tx.send(Err(StreamError::from(e))).await;
+                        let _ = tx.send(Err(e)).await;
                         return;
                     }
                 };

@@ -1086,10 +1086,14 @@ impl Provider for GeminiProvider {
                 .with_default_output_limit(),
             );
 
-            let response = match request_builder.send().await {
+            let response = match super::liveness::CallStart::now()
+                .headers(STREAM_DECODER_LABEL, request_builder.send())
+                .await
+                .and_then(|sent| sent.map_err(StreamError::from))
+            {
                 Ok(r) => r,
                 Err(e) => {
-                    let _ = tx.send(Err(StreamError::from(e))).await;
+                    let _ = tx.send(Err(e)).await;
                     return;
                 }
             };

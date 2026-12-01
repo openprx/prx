@@ -263,6 +263,53 @@ where
     })
 }
 
+/// The start of one streaming provider call. Its wait for the response
+/// headers, over every request the call sends, may last
+/// `provider_stall_secs` from this start.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CallStart {
+    started: Instant,
+    limit: Option<Duration>,
+}
+
+impl CallStart {
+    /// A call that starts now, under the policy in force.
+    pub(crate) fn now() -> Self {
+        Self {
+            started: Instant::now(),
+            limit: current_policy().stall,
+        }
+    }
+
+    /// Await `send`, a request up to its response headers. When the limit
+    /// from the call start passes first, the request is dropped and the
+    /// call answers with the retryable no-data timeout.
+    pub(crate) fn headers<'a, T, F>(
+        self,
+        label: &'static str,
+        send: F,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<T, StreamError>> + Send + 'a>>
+    where
+        T: Send + 'a,
+        F: Future<Output = T> + Send + 'a,
+    {
+        Box::pin(async move {
+            let Some(limit) = self.limit else {
+                return Ok(send.await);
+            };
+            let Some(deadline) = self.started.checked_add(limit) else {
+                return Ok(send.await);
+            };
+            if let Ok(output) = tokio::time::timeout_at(deadline, send).await {
+                Ok(output)
+            } else {
+                cut_notice(label, limit);
+                Err(silence_error(label, limit, StallKind::NoData))
+            }
+        })
+    }
+}
+
 /// The body bytes of `response`, watched for a stall and long silence.
 /// Reqwest errors pass through [`StreamError::from`], which strips the URL.
 pub(crate) fn watch(
@@ -313,10 +360,21 @@ struct Watch {
 }
 
 impl Watch {
-    /// The silence an armed response may keep; `None` while not armed.
+    /// Whether the response has shown a keep-alive cadence.
+    const fn armed(&self) -> bool {
+        self.keepalives >= ARMING_KEEPALIVES
+    }
+
+    /// The silence the response may keep: an armed one by its pauses, an
+    /// un-armed SSE one `provider_stall_secs`; `None` for an opaque body or
+    /// with the stall watch off.
     fn stall_limit(&self) -> Option<Duration> {
         let stall = self.policy.stall?;
-        (self.keepalives >= ARMING_KEEPALIVES).then(|| stall.max(self.longest_gap.saturating_mul(LONGEST_GAP_FACTOR)))
+        if self.armed() {
+            Some(stall.max(self.longest_gap.saturating_mul(LONGEST_GAP_FACTOR)))
+        } else {
+            (self.framing == Framing::Sse).then_some(stall)
+        }
     }
 
     /// The next instant a timer must fire, if any.
@@ -361,13 +419,17 @@ impl Watch {
                     if let Some(limit) = self.stall_limit()
                         && silent >= limit
                     {
+                        self.ended = true;
+                        if !self.armed() {
+                            cut_notice(self.label, silent);
+                            return Some((Err(silence_error(self.label, silent, StallKind::NoData)), self));
+                        }
                         tracing::warn!(
                             decoder = self.label,
                             keepalives = self.keepalives,
                             silent_secs = silent.as_secs(),
                             "provider stream stalled after keep-alives; ending this round"
                         );
-                        self.ended = true;
                         return Some((Err(stall_error(self.label, silent)), self));
                     }
                     if let Some(notice) = self.next_notice
