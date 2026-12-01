@@ -75,11 +75,13 @@ use super::session_store::{
     upsert_leading_system_prompt,
 };
 #[cfg(feature = "terminal-tui")]
+use super::session_switch::pre_approved_rewind;
+#[cfg(feature = "terminal-tui")]
 use super::session_switch::request_diff_apply_approval;
 use super::session_switch::{
     ChatControlEvent, ChatSwitchCtx, PendingChatRewind, PendingDiffApply, RewindApprovalOutcome,
     apply_chat_session_switch, approval_already_pending_message, approval_in_progress, await_metadata_change,
-    record_child_summaries_awaited, resolve_rewind_approval, resume_saved_session_by_id,
+    pre_approved_diff_apply, record_child_summaries_awaited, resolve_rewind_approval, resume_saved_session_by_id,
     should_ignore_session_event_after_chat_resume, start_new_chat_session,
 };
 #[cfg(feature = "terminal-tui")]

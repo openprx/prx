@@ -710,7 +710,11 @@ Retry with a compatible model: /provider {shown} <model>",
                                 emit_chat_output(approval_already_pending_message());
                                 continue;
                             }
-                            if sessions_redraw_handle.is_none() {
+                            // At Full nothing is asked: the rewind is queued
+                            // already approved and applied by the same path an
+                            // approved prompt takes.
+                            let rewind_unasked = ctx.security.autonomy == crate::security::AutonomyLevel::Full;
+                            if sessions_redraw_handle.is_none() && !rewind_unasked {
                                 emit_chat_output(
                                     "Rewind requires interactive confirmation; unavailable in this mode. Current session unchanged.",
                                 );
@@ -725,6 +729,14 @@ Retry with a compatible model: /provider {shown} <model>",
                             }
                             #[cfg(feature = "terminal-tui")]
                             {
+                                if rewind_unasked {
+                                    pending_chat_rewind = Some(pre_approved_rewind(rewound_chat_session_from(
+                                        &chat_session.session(),
+                                        keep_turns,
+                                    )));
+                                    emit_chat_output(&format!("Rewinding to {keep_turns} turns."));
+                                    continue;
+                                }
                                 let Some(router) = approval_router.as_ref() else {
                                     emit_chat_output(
                                         "Rewind requires interactive confirmation; approval router unavailable. Current session unchanged.",
@@ -792,6 +804,14 @@ Retry with a compatible model: /provider {shown} <model>",
                             continue;
                         }
                     };
+                    // At Full nothing is asked: the plan is queued already
+                    // approved and applied by the same path an approved
+                    // prompt takes.
+                    if ctx.security.autonomy == crate::security::AutonomyLevel::Full {
+                        pending_diff_apply = Some(pre_approved_diff_apply(plan));
+                        emit_chat_output("Applying the diff.");
+                        continue;
+                    }
                     #[cfg(not(feature = "terminal-tui"))]
                     let _ = &plan;
                     if sessions_redraw_handle.is_none() {
