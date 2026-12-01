@@ -254,3 +254,151 @@ async fn hello_progress_repeats_thinking_while_the_provider_is_silent() {
         );
     }
 }
+
+/// Scheduled wait the held provider reports; far longer than the test.
+const SCHEDULED_WAIT_MS: u64 = 600_000;
+
+/// Reports one scheduled provider wait for the turn, then holds like
+/// [`GateProvider`].
+struct WaitingProvider {
+    gate: GateProvider,
+}
+
+impl WaitingProvider {
+    async fn wait_then_hold(&self) -> anyhow::Result<String> {
+        let wait = crate::providers::retry_notice::ProviderWait::starting_now(
+            crate::providers::retry_notice::ProviderWaitClass::RateLimit,
+            1,
+            SCHEDULED_WAIT_MS,
+            "prx_service".to_string(),
+        );
+        crate::runtime::operator_notice::emit_provider_wait(&wait, None);
+        self.gate.hold().await
+    }
+}
+
+#[async_trait::async_trait]
+impl Provider for WaitingProvider {
+    async fn chat_with_system(&self, _: Option<&str>, _: &str, _: &str, _: f64) -> anyhow::Result<String> {
+        self.wait_then_hold().await
+    }
+
+    async fn chat_with_history(&self, _: &[ChatMessage], _: &str, _: f64) -> anyhow::Result<String> {
+        self.wait_then_hold().await
+    }
+}
+
+/// Connect again with a hello that lists `turn_status_provider_waiting_v1`.
+/// A connection refused while the previous one is torn down is closed by
+/// prx, so a failed write or an empty read means: try again.
+async fn reconnect_showing_waits(channel: &RamfluxChannel) -> Host {
+    let hello = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "bridge.hello",
+        "params": {
+            "protocol_version": "1",
+            "agent_account_id": "agent-a",
+            "capabilities": ["bridge", "turn_status_provider_waiting_v1"],
+            "authorization": "full"
+        }
+    }))
+    .expect("test: encode hello");
+    for _ in 0..RECONNECT_ATTEMPTS {
+        let mut host = Host::connect(channel.socket_path()).await;
+        let written = async {
+            host.write.write_all(&hello).await?;
+            host.write.write_all(b"\n").await?;
+            host.write.flush().await
+        }
+        .await;
+        if written.is_ok() {
+            let mut line = Vec::new();
+            let read = tokio::time::timeout(DEADLINE, host.read.read_until(b'\n', &mut line)).await;
+            if matches!(read, Ok(Ok(len)) if len > 0)
+                && serde_json::from_slice::<Value>(&line).is_ok_and(|answer| answer["result"]["ok"] == true)
+            {
+                return host;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("test: no hello listing provider waits was accepted");
+}
+
+/// During a scheduled provider wait the host was shown, the keepalive
+/// repeats that same `provider_waiting` (same `wait_ms` and `retry_at`), not
+/// `thinking`, so the host keeps its countdown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hello_progress_repeats_the_shown_provider_wait_while_it_lasts() {
+    let provider = Arc::new(WaitingProvider {
+        gate: GateProvider {
+            entered: AtomicUsize::new(0),
+            permits: tokio::sync::Semaphore::new(0),
+        },
+    });
+    let (_dir, channel, _memory, host) = boot(
+        |_| RamfluxConfig::default(),
+        Arc::clone(&provider) as Arc<dyn Provider>,
+        Vec::new(),
+        crate::config::ToolTieringConfig::default(),
+        crate::security::AutonomyLevel::Full,
+        "full",
+    )
+    .await;
+    drop(host);
+    let mut host = reconnect_showing_waits(&channel).await;
+    channel.set_turn_keepalive_interval(KEEPALIVE);
+    host.send(&inbound_message(3, "conv-1", "m1", "hold the provider", 3))
+        .await;
+
+    let deadline = tokio::time::Instant::now() + DEADLINE;
+    let mut seen = Vec::new();
+    let mut waits: Vec<Value> = Vec::new();
+    while waits.len() <= KEEPALIVES_WANTED && tokio::time::Instant::now() < deadline {
+        let Some(frame) = next_frame(&mut host, Duration::from_millis(200)).await else {
+            continue;
+        };
+        if is_status(&frame, "provider_waiting") {
+            waits.push(frame["params"].clone());
+        }
+        assert!(
+            waits.is_empty() || !is_status(&frame, "thinking"),
+            "thinking was sent while the shown provider wait lasted; frames: {seen:?}"
+        );
+        seen.push(frame);
+    }
+    assert!(
+        waits.len() > KEEPALIVES_WANTED,
+        "the shown provider wait must be repeated while it lasts; frames: {seen:?}"
+    );
+    if let [first, rest @ ..] = waits.as_slice() {
+        assert_eq!(
+            first["wait_ms"], SCHEDULED_WAIT_MS,
+            "the shown wait carries its wait_ms"
+        );
+        for again in rest {
+            for field in ["conversation_id", "turn_id", "wait_ms", "retry_at"] {
+                assert_eq!(
+                    again[field], first[field],
+                    "a repeated provider_waiting must carry the shown {field}; frames: {seen:?}"
+                );
+            }
+        }
+    }
+
+    provider.gate.permits.add_permits(1);
+    let deadline = tokio::time::Instant::now() + DEADLINE;
+    let mut done = false;
+    while !done && tokio::time::Instant::now() < deadline {
+        let Some(frame) = next_frame(&mut host, DEADLINE).await else {
+            break;
+        };
+        done = is_status(&frame, "done");
+        seen.push(frame);
+    }
+    assert!(
+        done,
+        "the released turn did not end with turn.status done; frames: {seen:?}"
+    );
+}

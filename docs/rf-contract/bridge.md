@@ -1025,8 +1025,11 @@ with the same `turn_id`, every 60 s, until the turn's next frame: its first
 content frame (`reply.text`, `reply.surface`, ...), its terminal status, or a
 cancel. A repeated `thinking` is idempotent and adds no field or state; it is
 a progress frame like any other (not awaited, not replayed, dropped without a
-connection). It is not sent while a shown `provider_waiting` lasts. Nothing
-ends the wait: the user can cancel the turn.
+connection). While a `provider_waiting` the host was shown lasts, prx
+re-sends that same `provider_waiting` (same `turn_id`, `wait_ms` and
+`retry_at`) every 60 s with no other frame of the turn instead, so the
+countdown stays; `thinking` follows when the wait is over. Nothing ends the
+wait: the user can cancel the turn.
 
 No frame of a turn follows its terminal `turn.status`: no `reply.*`, no
 `tool.event`, no other state. A failed turn sends no final `reply.text` (a

@@ -162,8 +162,9 @@ const PROVIDER_WAIT_STATUS_QUEUE: usize = 8;
 /// follows the turn's terminal status. Another channel, or a peer that does
 /// not show provider waits, gets no new frame. While the turn waits on a
 /// silent provider and has sent no frame for the channel's keepalive
-/// interval, `thinking` is repeated ([`super::turn_keepalive`]); not while a
-/// shown `provider_waiting` lasts. `work` is a boxed future: the
+/// interval, `thinking` is repeated ([`super::turn_keepalive`]); while a
+/// shown `provider_waiting` lasts, that same frame is repeated instead.
+/// `work` is a boxed future: the
 /// wrappers here hold it by value, and a large state machine copied through
 /// each of them overflows the worker stack in debug builds.
 async fn with_provider_wait_status<F: std::future::Future>(
@@ -189,6 +190,7 @@ async fn with_provider_wait_status<F: std::future::Future>(
     tokio::pin!(work);
     let statuses = async {
         let mut resume_at: Option<tokio::time::Instant> = None;
+        let mut shown_wait: Option<super::turn_keepalive::ShownWait> = None;
         let keepalive = channel.as_rich().map(|rich| super::turn_keepalive::TurnKeepalive {
             rich,
             conversation_id,
@@ -212,9 +214,12 @@ async fn with_provider_wait_status<F: std::future::Future>(
                         tracing::warn!(%error, "provider wait status was not sent");
                     }
                     resume_at = tokio::time::Instant::now().checked_add(std::time::Duration::from_millis(wait_ms));
+                    shown_wait = Some((wait_ms, retry_at));
+                    keepalive_at = keepalive.as_ref().and_then(super::turn_keepalive::TurnKeepalive::next_check);
                 }
                 () = tokio::time::sleep_until(resume_at.unwrap_or_else(tokio::time::Instant::now)), if resume_at.is_some() => {
                     resume_at = None;
+                    shown_wait = None;
                     crate::channels::rich_turn::emit_status(
                         channel.as_ref(),
                         conversation_id,
@@ -228,10 +233,10 @@ async fn with_provider_wait_status<F: std::future::Future>(
                     keepalive_at = keepalive.as_ref().and_then(super::turn_keepalive::TurnKeepalive::next_check);
                 }
                 () = tokio::time::sleep_until(keepalive_at.unwrap_or_else(tokio::time::Instant::now)),
-                    if keepalive_at.is_some() && resume_at.is_none() =>
+                    if keepalive_at.is_some() =>
                 {
                     keepalive_at = match keepalive.as_ref() {
-                        Some(keepalive) => keepalive.tick().await,
+                        Some(keepalive) => keepalive.tick(shown_wait).await,
                         None => None,
                     };
                 }
