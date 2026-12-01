@@ -54,6 +54,9 @@ pub(super) struct MemoryPool {
     raw: Arc<SqliteConnectionPool>,
     active: Arc<Mutex<Option<ErasureOrigin>>>,
     origin: Option<ErasureOrigin>,
+    /// The database's one transcript-index purge drainer (see `purge_drain`),
+    /// shared by every view of this pool.
+    purge: Arc<super::purge_drain::PurgeDrain>,
 }
 
 impl MemoryPool {
@@ -83,7 +86,13 @@ impl MemoryPool {
             raw,
             active,
             origin: None,
+            purge: Arc::default(),
         })
+    }
+
+    /// The purge drainer state of this database.
+    pub fn purge_drain(&self) -> &Arc<super::purge_drain::PurgeDrain> {
+        &self.purge
     }
 
     pub fn with_origin(&self, origin: ErasureOrigin) -> Self {
@@ -91,6 +100,7 @@ impl MemoryPool {
             raw: Arc::clone(&self.raw),
             active: Arc::clone(&self.active),
             origin: Some(origin),
+            purge: Arc::clone(&self.purge),
         }
     }
 
@@ -103,6 +113,7 @@ impl MemoryPool {
             raw: Arc::clone(&self.raw),
             active: Arc::clone(&self.active),
             origin: None,
+            purge: Arc::clone(&self.purge),
         }
     }
 
@@ -115,6 +126,7 @@ impl MemoryPool {
             raw: Arc::clone(&self.raw),
             active: Arc::clone(&self.active),
             origin: self.origin.as_ref().map(ErasureOrigin::conversation_owner),
+            purge: Arc::clone(&self.purge),
         }
     }
 

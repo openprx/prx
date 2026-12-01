@@ -307,7 +307,7 @@ impl SqliteMemory {
             tx.commit()?;
             drop(conn);
             if dropped > 0 {
-                super::transcript_index::drain_after_commit(&pool);
+                super::purge_drain::drain_after_commit(&pool);
             }
             Ok(Some(draft))
         })

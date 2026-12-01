@@ -43,7 +43,12 @@ fn checkpoint_truncate(conn: &mut rusqlite::Connection) -> anyhow::Result<i64> {
 /// queued text is deleted content, so the bytes are not gone until its index
 /// entries are. A drain error is returned like a failed checkpoint.
 pub(super) fn truncate_wal(pool: &super::SqliteConnectionPool, budget: std::time::Duration) -> anyhow::Result<()> {
-    super::transcript_index::drain_fts_purge(pool)?;
+    // The queued index entries of deleted rows go first, within the budget; a
+    // larger queue drains in the background and this truncation is pending.
+    if !super::purge_drain::drain(pool, Some(std::time::Instant::now() + budget))?.empty {
+        super::purge_drain::drain_in_background(pool);
+        anyhow::bail!("the transcript index purge queue is not empty; the background purge continues");
+    }
     let deadline = std::time::Instant::now() + budget;
     let mut last_busy = -1_i64;
     loop {
@@ -73,7 +78,7 @@ fn scrub_after_delete(pool: &super::SqliteConnectionPool) {
     match super::rf_delete::scrub(pool) {
         Ok(true) => {}
         Ok(false) => tracing::warn!(
-            "deleted rf content stays in brain.db-wal until a reader releases its snapshot; the next settle retries"
+            "deleted rf content stays in brain.db-wal until the background purge or a reader's release lets the scrub finish"
         ),
         Err(error) => tracing::warn!(
             error = %crate::agent::diagnostics::error_class(&error),
@@ -533,7 +538,7 @@ impl Memory for SqliteMemory {
             tx.commit()?;
             drop(conn);
             if dropped > 0 {
-                super::transcript_index::drain_after_commit(&pool);
+                super::purge_drain::drain_after_commit(&pool);
             }
             Ok(affected > 0)
         })
@@ -550,7 +555,7 @@ impl Memory for SqliteMemory {
             )?;
             drop(conn);
             if deleted > 0 {
-                super::transcript_index::drain_after_commit(&pool);
+                super::purge_drain::drain_after_commit(&pool);
             }
             Ok(deleted)
         })
@@ -582,7 +587,7 @@ impl Memory for SqliteMemory {
             tx.commit()?;
             drop(conn);
             if affected > 0 {
-                super::transcript_index::drain_after_commit(&pool);
+                super::purge_drain::drain_after_commit(&pool);
             }
             Ok(affected)
         })

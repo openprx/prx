@@ -1007,7 +1007,7 @@ impl SqliteMemory {
             let (forgotten, dropped) = Self::forget_row(&conn, &principal, &key, &memory_id)?;
             drop(conn);
             if dropped > 0 {
-                crate::memory::sqlite::transcript_index::drain_after_commit(&pool);
+                crate::memory::sqlite::purge_drain::drain_after_commit(&pool);
             }
             Ok(forgotten)
         })
@@ -1079,7 +1079,7 @@ impl SqliteMemory {
             let (forgotten, dropped) = Self::forget_row(&conn, &principal, &key, &memory_id)?;
             drop(conn);
             if dropped > 0 {
-                crate::memory::sqlite::transcript_index::drain_after_commit(&pool);
+                crate::memory::sqlite::purge_drain::drain_after_commit(&pool);
             }
             Ok(forgotten)
         })

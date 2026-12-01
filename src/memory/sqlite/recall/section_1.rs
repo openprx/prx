@@ -228,7 +228,7 @@ impl SqliteMemory {
             tx.commit()?;
             drop(conn);
             if dropped > 0 {
-                crate::memory::sqlite::transcript_index::drain_after_commit(&pool);
+                crate::memory::sqlite::purge_drain::drain_after_commit(&pool);
             }
             Ok(affected)
         })
@@ -675,7 +675,7 @@ impl SqliteMemory {
                 tx.commit()?;
                 drop(conn);
                 if dropped > 0 {
-                    crate::memory::sqlite::transcript_index::drain_after_commit(&pool);
+                    crate::memory::sqlite::purge_drain::drain_after_commit(&pool);
                 }
                 Ok(WriteOutcome::Done)
             })

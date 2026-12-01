@@ -1548,10 +1548,11 @@ pub(super) fn scrub(pool: &super::SqliteConnectionPool) -> anyhow::Result<bool> 
 
 /// [`scrub`] for the open path: it must not delay start-up, and draining the
 /// transcript-index purge queue (left by a crash or a deferred scrub) can take
-/// long. With a non-empty queue it returns `false` and leaves the mark; the
-/// background warm-up drains the queue and then scrubs.
+/// long. With a non-empty queue it starts the background drain, which scrubs
+/// when the queue is empty, and returns `false` with the mark left.
 pub(super) fn scrub_at_open(pool: &super::SqliteConnectionPool) -> anyhow::Result<bool> {
     if super::transcript_index::purge_pending(&pool.write())? {
+        super::purge_drain::drain_in_background(pool);
         return Ok(false);
     }
     scrub(pool)

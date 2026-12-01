@@ -24,6 +24,7 @@ mod memory_impl;
 mod message_retention;
 mod mirror;
 mod owner_event_type;
+mod purge_drain;
 mod recall;
 mod recovery_authority;
 mod recovery_backup;
