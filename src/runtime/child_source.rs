@@ -778,9 +778,14 @@ impl ChildProviderBinding {
             .envelope
             .write_provenance()
             .map(|caller_run| caller_run.root_run_id().to_owned());
+        // A child serves the same named agent as the turn that issued it (a
+        // bridge turn of the agent bound to the rf account); a parent without
+        // one gives a child without one. The durable input does not carry it.
+        let serving_agent = caller.context().envelope.serving_agent.clone();
         if let Some(receipt) = receipt {
             let mut execution = receipt.execution_context(proof.as_ref())?;
             execution.live_turn = caller.context().live_turn.clone();
+            execution.envelope.serving_agent = serving_agent;
             if root_run_id.is_some() {
                 execution.envelope.root_run_id = root_run_id;
             }
@@ -820,6 +825,7 @@ impl ChildProviderBinding {
         envelope.config_generation_id = Some(proof.config_generation_id());
         envelope.config_source_revision = Some(proof.config_source_revision().to_owned());
         envelope.agent_partition = inherited_partition(proof.memory_scope().agent_partition.as_ref());
+        envelope.serving_agent = serving_agent;
         let mut execution = crate::tools::ToolExecutionContext::new(envelope, proof.policy_chat_type())
             .with_dispatch_origin(crate::tools::DispatchOrigin::ModelTurn)
             .with_incoming_child(proof.as_ref())?;
