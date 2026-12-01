@@ -198,7 +198,9 @@ that the user's whole task succeeded or validate arbitrary assistant prose.
 At Full autonomy, plain and TUI `prx chat` publish the `gateway` management tool.
 Its `config.patch` and `restart` actions accept the local operator and its
 children or local jobs. Full `config.patch` skips high-risk confirmation while
-retaining revision binding. A `config.patch` or `proxy_config set` that loses a
+retaining revision binding, and edits `[[providers.models]]`,
+`[[providers.tool_dialects]]` and `[decision_engine]` like any other key;
+below Full those three sections are refused. A `config.patch` or `proxy_config set` that loses a
 race with another configuration writer reloads the configuration files and
 applies its own change again on top of that write, also in a process without a
 configuration file watcher; when the reload fails, its error is returned and

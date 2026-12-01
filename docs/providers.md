@@ -308,10 +308,13 @@ choice the operator makes: it refuses only a model the evidence rules out
 names) and accepts an id-only model marked unverified. Quick setup reads PRX's
 embedded release models for the provider, and `POST /api/config` answers with a `warning`
 field. "Model-made durable" refuses an id-only model until it is declared in
-`[[providers.models]]` or confirmed by catalog metadata. `config.patch` never
-changes `[[providers.models]]` or `[[providers.tool_dialects]]`: any patch
-whose result differs from them — an addition, an edit, or a deletion through
-`null` on the table or a parent key — is refused. `prx doctor` and
+`[[providers.models]]` or confirmed by catalog metadata. At an effective
+autonomy level of `Full` (the default), `config.patch` edits
+`[[providers.models]]`, `[[providers.tool_dialects]]` and `[decision_engine]`
+through the configuration transaction like any other key. Below `Full` it
+does not change them: any patch whose result differs from them — an
+addition, an edit, or a deletion through `null` on the table or a parent
+key — is refused. `prx doctor` and
 `prx models list` report how the configured default resolves. The `prx
 agent` command's own selection is resolved when the agent loop is
 restructured.
