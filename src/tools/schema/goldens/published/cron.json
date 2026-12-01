@@ -23,7 +23,7 @@
       "type": "string"
     },
     "command": {
-      "description": "Shell command to run; required by 'once' and one way to give 'add'/'schedule' its work.",
+      "description": "Shell command to run: the work of a shell job on 'add'/'schedule' or 'once'. Ignored when the call asks for an agent job.",
       "minLength": 1,
       "type": "string"
     },
@@ -125,7 +125,7 @@
           ]
         }
       ],
-      "description": "'add'/'schedule' payload: {kind:agentTurn,message} runs an isolated LLM turn; {kind:systemEvent,text} injects text into the main session.",
+      "description": "'add'/'schedule'/'once' payload: {kind:agentTurn,message} runs an isolated LLM turn; {kind:systemEvent,text} injects text into the main session.",
       "properties": {
         "kind": {
           "enum": [
@@ -151,7 +151,7 @@
       "type": "object"
     },
     "prompt": {
-      "description": "LLM prompt for agent jobs on 'add'/'schedule'; overridden by payload.",
+      "description": "LLM prompt for agent jobs on 'add'/'schedule'/'once'; overridden by payload. On 'once' it makes the job an agent one-shot.",
       "minLength": 1,
       "type": "string"
     },

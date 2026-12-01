@@ -218,8 +218,17 @@ defaults to `note`, except that a built-in system task (the three Xin tasks
 above and the tasks materialized from `HEARTBEAT.md`) is created with `none`, so
 its runs leave no result row. A one-time migration at store open rewrote the
 `note` of existing system tasks to `none`; a value set afterwards is kept.
+The cron tool's `once` action creates an agent one-shot when the call names
+one (`job_type` `agent`, a non-empty `prompt`, or `payload.kind` `agentTurn` or
+`systemEvent`): it is the job `add` creates with an `at` schedule at the run
+time from `delay` or `run_at`, with the same `deliver` default and result line,
+and it is removed after its run. A `command` given with it is not used, and the
+result says so. Without such a field `once` creates a shell one-shot from
+`command`; a call with neither is refused with "once needs 'command' (shell
+job) or 'prompt' / payload (agent job)". To tell the user something later in
+the conversation, the model creates an agent one-shot.
 An explicit `deliver` always wins. It is set by the xin tool
-on `add` and `update`, by the cron tool on `add` and in the `update` patch, and
+on `add` and `update`, by the cron tool on `add`, `once` and in the `update` patch, and
 by `POST` and `PATCH` `/api/cron/jobs`. When the cron tool creates or updates a
 job from a conversation turn and the job will never post to that conversation (a
 shell job, or an agent job with neither `deliver = message` nor an `announce`
@@ -366,7 +375,8 @@ autonomous interval work and durable ordered workflows. `prx cron add`,
 creates an agent job whose prompt is the positional text, with the same
 defaults the cron tool uses (isolated session, default model, no delivery).
 Other agent jobs are created through the cron tool with `job_type` `agent`, or
-`payload.kind` `agentTurn` or `systemEvent`.
+`payload.kind` `agentTurn` or `systemEvent`, on `add`/`schedule` or, for a
+one-shot, on `once`.
 
 ```bash
 prx cron add '0 9 * * *' 'echo good-morning'

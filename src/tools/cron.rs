@@ -552,200 +552,208 @@ impl CronTool {
                 crate::tools::schema::with_action_exclusive_alternatives(
                     crate::tools::schema::with_action_alternatives(
                         crate::tools::schema::with_action_alternatives(
-                            crate::tools::schema::with_action_requirements(
-                                json!({
-                                "type": "object",
-                                "properties": {
-                                    "action": {
-                                        "type": "string",
-                                        "enum": [
-                                            "add", "schedule", "once",
-                                            "list",
-                                            "get",
-                                            "remove", "cancel",
-                                            "update", "patch",
-                                            "run",
-                                            "runs", "history",
-                                            "events",
-                                            "pause", "resume",
-                                            "status"
-                                        ],
-                                        "description": "Create a job with 'add'/'schedule' (recurring) or 'once' \
-                                                        (one-shot); inspect with 'list'/'get'/'runs'/'history'/'events'/'status'; \
-                                                        change one with 'update'/'patch'; trigger it now with 'run'; \
-                                                        halt or resume it with 'pause'/'resume'; delete it with 'remove'/'cancel'."
-                                    },
-                                    "job_id": {
-                                        "type": "string",
-                                        "description": "Job ID for 'get'/'runs'/'history'/'events'/'update'/'patch'/'run'/'pause'/'resume'/'remove'/'cancel'."
-                                    },
-                                    "expression": {
-                                        "type": "string",
-                                        "description": "Cron expression (e.g. `*/5 * * * *`) for 'add'/'schedule'; alternative to 'schedule'."
-                                    },
-                                    "command": {
-                                        "type": "string",
-                                        "description": "Shell command to run; required by 'once' and one way to give 'add'/'schedule' its work."
-                                    },
-                                    "delay": {
-                                        "type": "string",
-                                        "description": "One-shot delay for 'once' (e.g. `30m`, `2h`); alternative to 'run_at'."
-                                    },
-                                    "run_at": {
-                                        "type": "string",
-                                        "description": "One-shot absolute RFC3339 time for 'once'; alternative to 'delay'."
-                                    },
-                                    "schedule": {
-                                        "type": "object",
-                                        "description": "'add'/'schedule': {kind:cron,expr,tz?} | {kind:at,at} | {kind:every,every_ms}. Alternative to 'expression'.",
-                                        "properties": {
-                                            "kind": { "type": "string", "enum": ["cron", "at", "every"] },
-                                            "expr": { "type": "string", "minLength": 1 },
-                                            "tz": { "type": "string", "minLength": 1 },
-                                            "at": { "type": "string", "minLength": 1 },
-                                            "every_ms": { "type": "integer", "minimum": 1 }
+                            crate::tools::schema::with_action_alternatives(
+                                crate::tools::schema::with_action_requirements(
+                                    json!({
+                                    "type": "object",
+                                    "properties": {
+                                        "action": {
+                                            "type": "string",
+                                            "enum": [
+                                                "add", "schedule", "once",
+                                                "list",
+                                                "get",
+                                                "remove", "cancel",
+                                                "update", "patch",
+                                                "run",
+                                                "runs", "history",
+                                                "events",
+                                                "pause", "resume",
+                                                "status"
+                                            ],
+                                            "description": "Create a job with 'add'/'schedule' (recurring) or 'once' \
+                                                            (one-shot); inspect with 'list'/'get'/'runs'/'history'/'events'/'status'; \
+                                                            change one with 'update'/'patch'; trigger it now with 'run'; \
+                                                            halt or resume it with 'pause'/'resume'; delete it with 'remove'/'cancel'."
                                         },
-                                        "required": ["kind"],
-                                        "allOf": [
-                                            {
-                                                "if": { "properties": { "kind": { "const": "cron" } }, "required": ["kind"] },
-                                                "then": { "required": ["expr"] }
+                                        "job_id": {
+                                            "type": "string",
+                                            "description": "Job ID for 'get'/'runs'/'history'/'events'/'update'/'patch'/'run'/'pause'/'resume'/'remove'/'cancel'."
+                                        },
+                                        "expression": {
+                                            "type": "string",
+                                            "description": "Cron expression (e.g. `*/5 * * * *`) for 'add'/'schedule'; alternative to 'schedule'."
+                                        },
+                                        "command": {
+                                            "type": "string",
+                                            "description": "Shell command to run: the work of a shell job on 'add'/'schedule' or 'once'. Ignored when the call asks for an agent job."
+                                        },
+                                        "delay": {
+                                            "type": "string",
+                                            "description": "One-shot delay for 'once' (e.g. `30m`, `2h`); alternative to 'run_at'."
+                                        },
+                                        "run_at": {
+                                            "type": "string",
+                                            "description": "One-shot absolute RFC3339 time for 'once'; alternative to 'delay'."
+                                        },
+                                        "schedule": {
+                                            "type": "object",
+                                            "description": "'add'/'schedule': {kind:cron,expr,tz?} | {kind:at,at} | {kind:every,every_ms}. Alternative to 'expression'.",
+                                            "properties": {
+                                                "kind": { "type": "string", "enum": ["cron", "at", "every"] },
+                                                "expr": { "type": "string", "minLength": 1 },
+                                                "tz": { "type": "string", "minLength": 1 },
+                                                "at": { "type": "string", "minLength": 1 },
+                                                "every_ms": { "type": "integer", "minimum": 1 }
                                             },
-                                            {
-                                                "if": { "properties": { "kind": { "const": "at" } }, "required": ["kind"] },
-                                                "then": { "required": ["at"] }
+                                            "required": ["kind"],
+                                            "allOf": [
+                                                {
+                                                    "if": { "properties": { "kind": { "const": "cron" } }, "required": ["kind"] },
+                                                    "then": { "required": ["expr"] }
+                                                },
+                                                {
+                                                    "if": { "properties": { "kind": { "const": "at" } }, "required": ["kind"] },
+                                                    "then": { "required": ["at"] }
+                                                },
+                                                {
+                                                    "if": { "properties": { "kind": { "const": "every" } }, "required": ["kind"] },
+                                                    "then": { "required": ["every_ms"] }
+                                                }
+                                            ]
+                                        },
+                                        "name": {
+                                            "type": "string",
+                                            "description": "Human-readable job name."
+                                        },
+                                        "payload": {
+                                            "type": "object",
+                                            "description": "'add'/'schedule'/'once' payload: {kind:agentTurn,message} runs an isolated LLM turn; {kind:systemEvent,text} injects text into the main session.",
+                                            "properties": {
+                                                "kind": { "type": "string", "enum": ["agentTurn", "systemEvent"] },
+                                                "message": { "type": "string", "minLength": 1, "description": "agentTurn prompt." },
+                                                "text": { "type": "string", "minLength": 1, "description": "systemEvent text." }
                                             },
-                                            {
-                                                "if": { "properties": { "kind": { "const": "every" } }, "required": ["kind"] },
-                                                "then": { "required": ["every_ms"] }
+                                            "required": ["kind"],
+                                            "anyOf": [
+                                                { "required": ["message"] },
+                                                { "required": ["text"] }
+                                            ]
+                                        },
+                                        "job_type": {
+                                            "type": "string",
+                                            "enum": ["shell", "agent"],
+                                            "description": "Legacy alternative to 'payload'. 'agent' runs an LLM turn whose result is delivered to the conversation that created it; a 'shell' job never posts anything to the conversation."
+                                        },
+                                        "prompt": {
+                                            "type": "string",
+                                            "description": "LLM prompt for agent jobs on 'add'/'schedule'/'once'; overridden by payload. On 'once' it makes the job an agent one-shot."
+                                        },
+                                        "session_target": {
+                                            "type": "string",
+                                            "enum": ["isolated", "main"],
+                                            "description": "Agent-job target: isolated=new context (default), main=inject into main session."
+                                        },
+                                        "model": {
+                                            "type": "string",
+                                            "description": "Model override for agent jobs."
+                                        },
+                                        "delivery": {
+                                            "type": "object",
+                                            "description": "Agent-job result announcement to a named channel: {mode:'announce',channel,to} or {mode:'none'}. Leave it out to deliver the result to the conversation that created the job.",
+                                            "properties": {
+                                                "mode": { "type": "string", "enum": ["none", "announce"] },
+                                                "channel": { "type": "string", "description": "signal, telegram, discord, slack, mattermost, or a Ramflux bridge instance ramflux:<id_hash(account)>" },
+                                                "to": { "type": "string", "description": "E.164 phone, UUID, or group:<groupId>; for a Ramflux bridge instance, the conversation id" },
+                                                "best_effort": { "type": "boolean", "default": true }
                                             }
-                                        ]
-                                    },
-                                    "name": {
-                                        "type": "string",
-                                        "description": "Human-readable job name."
-                                    },
-                                    "payload": {
-                                        "type": "object",
-                                        "description": "'add'/'schedule' payload: {kind:agentTurn,message} runs an isolated LLM turn; {kind:systemEvent,text} injects text into the main session.",
-                                        "properties": {
-                                            "kind": { "type": "string", "enum": ["agentTurn", "systemEvent"] },
-                                            "message": { "type": "string", "minLength": 1, "description": "agentTurn prompt." },
-                                            "text": { "type": "string", "minLength": 1, "description": "systemEvent text." }
                                         },
-                                        "required": ["kind"],
-                                        "anyOf": [
-                                            { "required": ["message"] },
-                                            { "required": ["text"] }
-                                        ]
+                                        "delete_after_run": {
+                                            "type": "boolean",
+                                            "description": "Auto-delete one-shot jobs after success (default true for 'at')."
+                                        },
+                                        "context": {
+                                            "type": "string",
+                                            "enum": ["task", "fresh"],
+                                            "description": "Agent jobs on 'add'/'schedule': 'task' (default) replays the earlier runs of this job's session; 'fresh' starts every run without them. Also accepted inside 'patch' for 'update'."
+                                        },
+                                        "deliver": {
+                                            "type": "string",
+                                            "enum": ["note", "message", "none"],
+                                            "description": "How the owner hears about a finished run: note at the next turn, message into the creating session or conversation, or none. An agent job created from a conversation, or a one-shot agent job ('at') created from a session, defaults to message when 'delivery' is not given; other jobs default to note. Also accepted inside 'patch' for 'update'."
+                                        },
+                                        "patch": {
+                                            "type": "object",
+                                            "description": "Fields to update for 'update'/'patch': name, command, prompt, enabled, model, delivery, delete_after_run, schedule, context ('task' or 'fresh'), or deliver ('note', 'message' or 'none')."
+                                        },
+                                        "limit": {
+                                            "type": "integer",
+                                            "description": "Max entries for 'runs' (default 10)."
+                                        },
                                     },
-                                    "job_type": {
-                                        "type": "string",
-                                        "enum": ["shell", "agent"],
-                                        "description": "Legacy alternative to 'payload'. 'agent' runs an LLM turn whose result is delivered to the conversation that created it; a 'shell' job never posts anything to the conversation."
-                                    },
-                                    "prompt": {
-                                        "type": "string",
-                                        "description": "LLM prompt for agent jobs on 'add'/'schedule'; overridden by payload."
-                                    },
-                                    "session_target": {
-                                        "type": "string",
-                                        "enum": ["isolated", "main"],
-                                        "description": "Agent-job target: isolated=new context (default), main=inject into main session."
-                                    },
-                                    "model": {
-                                        "type": "string",
-                                        "description": "Model override for agent jobs."
-                                    },
-                                    "delivery": {
-                                        "type": "object",
-                                        "description": "Agent-job result announcement to a named channel: {mode:'announce',channel,to} or {mode:'none'}. Leave it out to deliver the result to the conversation that created the job.",
-                                        "properties": {
-                                            "mode": { "type": "string", "enum": ["none", "announce"] },
-                                            "channel": { "type": "string", "description": "signal, telegram, discord, slack, mattermost, or a Ramflux bridge instance ramflux:<id_hash(account)>" },
-                                            "to": { "type": "string", "description": "E.164 phone, UUID, or group:<groupId>; for a Ramflux bridge instance, the conversation id" },
-                                            "best_effort": { "type": "boolean", "default": true }
-                                        }
-                                    },
-                                    "delete_after_run": {
-                                        "type": "boolean",
-                                        "description": "Auto-delete one-shot jobs after success (default true for 'at')."
-                                    },
-                                    "context": {
-                                        "type": "string",
-                                        "enum": ["task", "fresh"],
-                                        "description": "Agent jobs on 'add'/'schedule': 'task' (default) replays the earlier runs of this job's session; 'fresh' starts every run without them. Also accepted inside 'patch' for 'update'."
-                                    },
-                                    "deliver": {
-                                        "type": "string",
-                                        "enum": ["note", "message", "none"],
-                                        "description": "How the owner hears about a finished run: note at the next turn, message into the creating session or conversation, or none. An agent job created from a conversation, or a one-shot agent job ('at') created from a session, defaults to message when 'delivery' is not given; other jobs default to note. Also accepted inside 'patch' for 'update'."
-                                    },
-                                    "patch": {
-                                        "type": "object",
-                                        "description": "Fields to update for 'update'/'patch': name, command, prompt, enabled, model, delivery, delete_after_run, schedule, context ('task' or 'fresh'), or deliver ('note', 'message' or 'none')."
-                                    },
-                                    "limit": {
-                                        "type": "integer",
-                                        "description": "Max entries for 'runs' (default 10)."
-                                    },
-                                },
-                                        "required": ["action"]
-                                    }),
+                                            "required": ["action"]
+                                        }),
+                                    "action",
+                                    &[
+                                        crate::tools::schema::ActionRequirement {
+                                            action: "get",
+                                            required: &["job_id"],
+                                        },
+                                        crate::tools::schema::ActionRequirement {
+                                            action: "runs",
+                                            required: &["job_id"],
+                                        },
+                                        crate::tools::schema::ActionRequirement {
+                                            action: "history",
+                                            required: &["job_id"],
+                                        },
+                                        crate::tools::schema::ActionRequirement {
+                                            action: "events",
+                                            required: &["job_id"],
+                                        },
+                                        crate::tools::schema::ActionRequirement {
+                                            action: "remove",
+                                            required: &["job_id"],
+                                        },
+                                        crate::tools::schema::ActionRequirement {
+                                            action: "cancel",
+                                            required: &["job_id"],
+                                        },
+                                        crate::tools::schema::ActionRequirement {
+                                            action: "update",
+                                            required: &["job_id", "patch"],
+                                        },
+                                        crate::tools::schema::ActionRequirement {
+                                            action: "patch",
+                                            required: &["job_id", "patch"],
+                                        },
+                                        crate::tools::schema::ActionRequirement {
+                                            action: "run",
+                                            required: &["job_id"],
+                                        },
+                                        crate::tools::schema::ActionRequirement {
+                                            action: "pause",
+                                            required: &["job_id"],
+                                        },
+                                        crate::tools::schema::ActionRequirement {
+                                            action: "resume",
+                                            required: &["job_id"],
+                                        },
+                                    ],
+                                ),
                                 "action",
+                                "add",
                                 &[
-                                    crate::tools::schema::ActionRequirement {
-                                        action: "get",
-                                        required: &["job_id"],
-                                    },
-                                    crate::tools::schema::ActionRequirement {
-                                        action: "runs",
-                                        required: &["job_id"],
-                                    },
-                                    crate::tools::schema::ActionRequirement {
-                                        action: "history",
-                                        required: &["job_id"],
-                                    },
-                                    crate::tools::schema::ActionRequirement {
-                                        action: "events",
-                                        required: &["job_id"],
-                                    },
-                                    crate::tools::schema::ActionRequirement {
-                                        action: "once",
-                                        required: &["command"],
-                                    },
-                                    crate::tools::schema::ActionRequirement {
-                                        action: "remove",
-                                        required: &["job_id"],
-                                    },
-                                    crate::tools::schema::ActionRequirement {
-                                        action: "cancel",
-                                        required: &["job_id"],
-                                    },
-                                    crate::tools::schema::ActionRequirement {
-                                        action: "update",
-                                        required: &["job_id", "patch"],
-                                    },
-                                    crate::tools::schema::ActionRequirement {
-                                        action: "patch",
-                                        required: &["job_id", "patch"],
-                                    },
-                                    crate::tools::schema::ActionRequirement {
-                                        action: "run",
-                                        required: &["job_id"],
-                                    },
-                                    crate::tools::schema::ActionRequirement {
-                                        action: "pause",
-                                        required: &["job_id"],
-                                    },
-                                    crate::tools::schema::ActionRequirement {
-                                        action: "resume",
-                                        required: &["job_id"],
-                                    },
+                                    &["expression", "command"],
+                                    &["schedule", "command"],
+                                    &["expression", "prompt"],
+                                    &["schedule", "prompt"],
+                                    &["expression", "payload"],
+                                    &["schedule", "payload"],
                                 ],
                             ),
                             "action",
-                            "add",
+                            "schedule",
                             &[
                                 &["expression", "command"],
                                 &["schedule", "command"],
@@ -756,15 +764,8 @@ impl CronTool {
                             ],
                         ),
                         "action",
-                        "schedule",
-                        &[
-                            &["expression", "command"],
-                            &["schedule", "command"],
-                            &["expression", "prompt"],
-                            &["schedule", "prompt"],
-                            &["expression", "payload"],
-                            &["schedule", "payload"],
-                        ],
+                        "once",
+                        &[&["command"], &["prompt"], &["payload"]],
                     ),
                     "action",
                     "once",
@@ -785,12 +786,13 @@ impl Tool for CronTool {
     fn description(&self) -> &str {
         "Unified cron/scheduler management — the single entry point for ALL scheduled-task \
          operations. Actions: 'add'/'schedule' (recurring job: `expression`+`command`, or a \
-         `schedule` object with `payload`/`job_type`); 'once' (one-shot shell job via `delay` \
-         or `run_at`); 'list'; 'get'; 'remove'/'cancel'; 'update'/'patch'; 'run'; \
+         `schedule` object with `payload`/`job_type`); 'once' (one-shot via `delay` or `run_at`: \
+         a shell job from `command`, or an agent job with job_type 'agent', `prompt` or \
+         `payload`); 'list'; 'get'; 'remove'/'cancel'; 'update'/'patch'; 'run'; \
          'runs'/'history'; 'events'; 'pause'; 'resume'; 'status'. To tell the user something later \
-         in this conversation, create a job with job_type 'agent' whose prompt says what to tell \
-         them; its result is delivered to this conversation. A 'shell' job never posts anything to \
-         the conversation."
+         in this conversation (e.g. \"in 2 minutes, tell me X\"), create an agent one-shot: \
+         'once' with `delay` and a `prompt` that says what to tell them; its result is delivered \
+         to this conversation. A 'shell' job never posts anything to the conversation."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
