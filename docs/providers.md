@@ -382,8 +382,8 @@ is required once a cost limit is set.
 A rate limit or an overload is a reason to wait, never a reason to fail.
 An HTTP 429 that is not a billing or quota error, and an overload (HTTP 502,
 503, 504 or 529, or an overloaded error body such as `overloaded_error`), are
-waited out until the provider answers or the turn is cancelled, one bounded
-wait at a time.
+waited out until the provider answers, the turn is cancelled or the total
+wait limit (600 s by default) is reached, one bounded wait at a time.
 
 - **The wait.** A positive `Retry-After` up to
   `[reliability] provider_stall_secs` (120 s by default) is honored exactly,
@@ -413,8 +413,11 @@ wait at a time.
   429s, authentication, bad requests, context overflow.
 - **Retries off.** `provider_retries = 0` still means one attempt per
   candidate and no later pass.
-- **Operator limit.** No limit is set by default; see
-  `reliability.provider_wait_max_secs` in the configuration reference.
+- **Total wait limit.** One request waits at most 600 seconds in all by
+  default, then fails with `provider wait limit of 600 s reached (operator
+  setting reliability.provider_wait_max_secs)` and the last failure; `0`
+  sets no limit. See `reliability.provider_wait_max_secs` in the
+  configuration reference.
 
 Other retryable errors (timeouts, connection failures, other 5xx) use the
 configured `max_retries`. Each kind is counted on its own on a candidate. When

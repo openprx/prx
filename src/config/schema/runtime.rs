@@ -285,15 +285,22 @@ pub struct ReliabilityConfig {
     pub provider_silence_notice_secs: u64,
     /// Most seconds one provider request may spend waiting out rate limits,
     /// overloads and open circuits, over all its retries and passes; at the
-    /// limit the request fails. Unset (the default) sets no limit: PRX waits
-    /// until the provider answers or the turn is cancelled. When set, at
-    /// least 1.
-    #[serde(default)]
-    pub provider_wait_max_secs: Option<u64>,
+    /// limit the request fails, so a turn always ends by itself. 600 by
+    /// default; `0` sets no limit: PRX then waits until the provider answers
+    /// or the turn is cancelled.
+    #[serde(default = "default_provider_wait_max_secs")]
+    pub provider_wait_max_secs: u64,
 }
 
 /// Default of `reliability.provider_stall_secs`.
 pub const DEFAULT_PROVIDER_STALL_SECS: u64 = 120;
+
+/// Default of `reliability.provider_wait_max_secs`.
+pub const DEFAULT_PROVIDER_WAIT_MAX_SECS: u64 = 600;
+
+pub(super) const fn default_provider_wait_max_secs() -> u64 {
+    DEFAULT_PROVIDER_WAIT_MAX_SECS
+}
 
 /// Smallest `reliability.provider_stall_secs` other than `0`.
 pub const MIN_PROVIDER_STALL_SECS: u64 = 30;
@@ -354,20 +361,14 @@ impl Default for ReliabilityConfig {
             provider_stall_secs: default_provider_stall_secs(),
             provider_read_timeout_secs: None,
             provider_silence_notice_secs: default_provider_silence_notice_secs(),
-            provider_wait_max_secs: None,
+            provider_wait_max_secs: default_provider_wait_max_secs(),
         }
     }
 }
 
 impl ReliabilityConfig {
-    /// Reject a provider stall limit too short to tell a stall from a pause,
-    /// and a provider wait limit of `0`.
+    /// Reject a provider stall limit too short to tell a stall from a pause.
     pub fn validate_liveness(&self) -> anyhow::Result<()> {
-        if self.provider_wait_max_secs == Some(0) {
-            anyhow::bail!(
-                "reliability.provider_wait_max_secs must be at least 1 when set; delete the key for no limit"
-            );
-        }
         if self.provider_stall_secs != 0 && self.provider_stall_secs < MIN_PROVIDER_STALL_SECS {
             anyhow::bail!(
                 "reliability.provider_stall_secs must be 0 (off) or at least {MIN_PROVIDER_STALL_SECS}; fix the key or delete it to restore the default"
