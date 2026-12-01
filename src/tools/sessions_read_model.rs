@@ -505,9 +505,22 @@ fn task_runs_from_events_and_messages(
         .collect::<HashMap<_, _>>();
 
     for message_event in message_events {
-        let Some(next) = recovered_run_from_message_event(&message_event) else {
+        let Some(mut next) = recovered_run_from_message_event(&message_event) else {
             continue;
         };
+        // A segment run is one turn of a child, never a run of its own: its
+        // rows fold into the child's run so the list shows one row per child.
+        if is_segment_run(&next.run_id) {
+            let Some(child) = segment_child_run(&message_event) else {
+                continue;
+            };
+            next.run_id = child;
+            by_run
+                .entry(next.run_id.clone())
+                .and_modify(|current| merge_message_backfill(current, &next))
+                .or_insert(next);
+            continue;
+        }
         by_run
             .entry(next.run_id.clone())
             .and_modify(|current| merge_message_backfill(current, &next))
@@ -518,6 +531,32 @@ fn task_runs_from_events_and_messages(
     sort_recovered_runs(&mut runs);
     runs.truncate(limit);
     runs
+}
+
+/// Turn-level segment runs of a child (`child-segment:` for ordinary
+/// children, `operator-worker-segment:` for operator ones).
+fn is_segment_run(run: &str) -> bool {
+    run.starts_with("child-segment:") || run.starts_with("operator-worker-segment:")
+}
+
+/// The child run a segment row belongs to: the `task_run_id` its input row
+/// records, else the run of its `spawn:<run>` session. `None` when the row
+/// names neither.
+fn segment_child_run(event: &MessageEvent) -> Option<String> {
+    let recorded = event
+        .raw_payload_json
+        .as_deref()
+        .and_then(|payload| serde_json::from_str::<Value>(payload).ok())
+        .and_then(|payload| payload.get("task_run_id").and_then(Value::as_str).map(str::to_owned))
+        .filter(|run| !run.is_empty());
+    recorded.or_else(|| {
+        event
+            .session_key
+            .as_deref()
+            .and_then(|key| key.strip_prefix("spawn:"))
+            .filter(|run| !run.is_empty())
+            .map(str::to_owned)
+    })
 }
 
 fn sort_recovered_runs(runs: &mut [RecoveredTaskRun]) {
