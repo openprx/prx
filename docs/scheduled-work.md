@@ -345,8 +345,16 @@ doubling, at most 15 minutes; `[xin] step_retry_backoff_secs` and
 `step_retry_backoff_max_secs`) and no attempt limit, unless the step sets
 `max_attempts`. Each step runs with the goal's owner, topic, parent,
 source-message, kind and priority in its runtime envelope, and on its own
-requested provider and model, else the goal's defaults, else the configured
-default model.
+requested provider and model; else, for a goal a named agent created, on that
+agent's provider and model; else on the goal's defaults (the model of the turn
+that created the goal); else on the configured default model. A Xin agent task
+follows the same order: a task a named agent created runs on that agent's
+model; any other task created by a model turn records that turn's provider and
+model on the task row (a child session's own model, when a child created it)
+and runs on them; a task created by the CLI, a route or a built-in runs on the
+configured default model. A cron agent job's own `model` likewise wins over the
+model of the named agent that created it. The Xin store's schema version is 4;
+an older development store is refused at open and must be deleted.
 
 A goal records its result once, when it is `completed` or `failed`: step runs
 write no result row of their own (`deliver = none`). The dispatcher finds the
@@ -393,6 +401,11 @@ the way the scheduler runs it when it is due: on a task of its own, listed by
 `prx tasks`, with the same creator, level and delivery. A shell job's command
 passes the command policy first; an agent job has no command and is not
 checked. A request that is dropped does not cancel the run.
+Retiring a named agent (`DELETE /api/agents/{name}`) pauses every cron job,
+Xin task and Xin goal that agent created, and its purge removes them: the
+jobs are chosen by their recorded creator agent, so jobs the agent created in
+an rf conversation (owned by that conversation's owner) are included, while
+jobs another agent or the install owner created are not touched.
 
 ```bash
 prx cron add '0 9 * * *' 'echo good-morning'
@@ -407,11 +420,6 @@ prx cron remove <job-id>
 prx cron mark-operator <job-id>
 
 prx xin status
-Retiring a named agent (`DELETE /api/agents/{name}`) pauses every cron job,
-Xin task and Xin goal that agent created, and its purge removes them: the
-jobs are chosen by their recorded creator agent, so jobs the agent created in
-an rf conversation (owned by that conversation's owner) are included, while
-jobs another agent or the install owner created are not touched.
 prx xin list
 prx xin add health-watch "Inspect service health" --recurring --interval-secs 3600
 prx xin update <task-id> --priority high

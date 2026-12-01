@@ -56,7 +56,7 @@ fn warn_wal_once(db_path: &Path, reason: &str) {
 }
 
 /// Schema version of the Xin store (`PRAGMA user_version`).
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// Create the schema on a fresh file, accept the current version, and refuse
 /// anything else: an older development store has no migration path and must
@@ -149,7 +149,9 @@ const SCHEMA_SQL: &str =
             creator_level    TEXT,
             creator_agent    TEXT,
             context          TEXT NOT NULL DEFAULT 'task',
-            deliver          TEXT NOT NULL DEFAULT 'note'
+            deliver          TEXT NOT NULL DEFAULT 'note',
+            origin_provider  TEXT,
+            origin_model     TEXT
          );
          CREATE INDEX idx_xin_tasks_next_run ON xin_tasks(next_run_at);
          CREATE INDEX idx_xin_tasks_status ON xin_tasks(status);

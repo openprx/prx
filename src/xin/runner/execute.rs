@@ -19,9 +19,11 @@ pub(super) async fn run_internal(config: &Config, registry: &BuiltinRegistry, ta
 
 /// Run an agent turn for `task`, or for the goal step `step` bridged into it.
 ///
-/// A step runs on its own requested provider and model, else its goal's
-/// defaults, else the configured default model; a plain task runs on the
-/// configured default model.
+/// The model follows the child sessions' order: a step's own requested model
+/// (with its provider, else its goal's default provider); else the named
+/// agent that created the work runs on its own model; else the model of the
+/// turn that created it (a plain task's recorded `origin_model`, a step's goal
+/// defaults); else the configured default model.
 pub(super) async fn run_agent(
     config: &Config,
     security: &SecurityPolicy,
@@ -29,10 +31,9 @@ pub(super) async fn run_agent(
     step: Option<(&XinStep, &XinGoal)>,
     authority: XinRuntimeAuthority,
 ) -> (bool, String) {
-    if !security.can_act()
-        && !crate::xin::store::task_creator(config, &task.id)
-            .is_ok_and(|(_, creator)| creator.agent.as_deref().is_some_and(|agent| agent.starts_with("n:")))
-    {
+    let named_creator = crate::xin::store::task_creator(config, &task.id)
+        .is_ok_and(|(_, creator)| creator.agent.as_deref().is_some_and(|agent| agent.starts_with("n:")));
+    if !security.can_act() && !named_creator {
         return (false, "blocked by security policy: autonomy is read-only".into());
     }
     let level = match task_run_level(config, task) {
@@ -51,18 +52,24 @@ pub(super) async fn run_agent(
     // The model is resolved once, by the agent entry
     // (`agent_provider_selection`): a model that cannot chat fails the task
     // there, before any provider exists, and nothing is sent.
-    let (provider_override, model_override) = step.map_or_else(
-        || (None, config.default_model.clone()),
-        |(step, goal)| {
+    // `None` lets the agent entry pick the named agent's model, else the
+    // configured default (`resolve_agent_model_choice`).
+    let explicit = step.and_then(|(step, goal)| {
+        step.model.clone().map(|model| {
             (
                 step.provider.clone().or_else(|| goal.default_provider.clone()),
-                step.model
-                    .clone()
-                    .or_else(|| goal.default_model.clone())
-                    .or_else(|| config.default_model.clone()),
+                Some(model),
             )
-        },
-    );
+        })
+    });
+    let (provider_override, model_override) = match explicit {
+        Some(explicit) => explicit,
+        None if named_creator => (None, None),
+        None => step.map_or_else(
+            || (task.origin_provider.clone(), task.origin_model.clone()),
+            |(_, goal)| (goal.default_provider.clone(), goal.default_model.clone()),
+        ),
+    };
 
     // Background xin run: no cooperative shutdown signal of its own; the run
     // is dropped when its lease is lost or its dispatcher stops.

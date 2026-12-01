@@ -208,5 +208,8 @@ pub(super) fn step_as_task(step: &XinStep, goal: &XinGoal) -> XinTask {
         origin: goal.origin.clone(),
         context: crate::cron::ScheduledContext::Task,
         deliver: crate::cron::ScheduledDeliver::None,
+        // A step's fallback model is its goal's recorded default.
+        origin_provider: None,
+        origin_model: None,
     }
 }

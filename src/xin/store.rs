@@ -145,6 +145,12 @@ pub fn add_task_with_stored_options(
     let origin = origin.to_stored()?;
     let id = Uuid::new_v4().to_string();
     let now = Utc::now();
+    // The creating turn's provider and model (a child session's own, when a
+    // child creates the task), read from the call context of the tool call
+    // this insert runs in; `None` off a model turn.
+    let (origin_provider, origin_model) = crate::context::call::model().map_or((None, None), |(provider, model)| {
+        (Some(provider.to_string()), Some(model.to_string()))
+    });
     let next_run = if new.recurring && new.interval_secs > 0 {
         now + chrono::Duration::seconds(i64::min(new.interval_secs as i64, i64::MAX))
     } else {
@@ -159,13 +165,13 @@ pub fn add_task_with_stored_options(
                 payload, recurring, interval_secs, created_at, updated_at,
                 last_run_at, next_run_at, last_status, last_output,
                 run_count, fail_count, origin_session_key, enabled, approval_grant_json, origin, created_via,
-                creator_level, creator_agent, context, deliver, origin_run_id
+                creator_level, creator_agent, context, deliver, origin_run_id, origin_provider, origin_model
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5,
                 ?6, ?7, ?8, 'pending', ?9, ?10,
                 ?11, ?12, ?13, ?14, ?15,
                 NULL, ?16, NULL, NULL,
-                0, 0, ?17, 1, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
+                0, 0, ?17, 1, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27
              )",
             params![
                 id,
@@ -193,6 +199,8 @@ pub fn add_task_with_stored_options(
                 context.as_str(),
                 deliver.as_str(),
                 link.run_id,
+                origin_provider,
+                origin_model,
             ],
         )
         .context("Failed to insert xin task")?;

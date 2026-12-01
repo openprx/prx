@@ -177,6 +177,13 @@ pub struct XinTask {
     /// Where this task's finished result is surfaced to the owner.
     #[serde(default)]
     pub deliver: crate::cron::ScheduledDeliver,
+    /// The provider and model of the turn that created the task, recorded at
+    /// creation; `None` off a model turn (CLI, gateway, built-in work). An
+    /// agent run uses them unless a named agent created the task.
+    #[serde(default)]
+    pub origin_provider: Option<String>,
+    #[serde(default)]
+    pub origin_model: Option<String>,
 }
 
 /// Input for creating a new task.

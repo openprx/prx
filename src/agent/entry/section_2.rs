@@ -152,6 +152,11 @@ impl AgentModelBinding {
 /// (D-034). The chain the entry builds is routed, so every `[[model_routes]]`
 /// destination is resolved when the routed provider is built, and a `hint:`
 /// model is checked as the destination it names (D-035).
+///
+/// The order is the child sessions' order: an explicit provider or model
+/// (`*_override`, from the job or step) wins over the creating named agent's
+/// own, which wins over the configured default. A provider other than the
+/// named agent's resolves its own credential.
 pub(crate) fn resolve_agent_model_choice(
     config: &Config,
     provider_override: Option<&str>,
@@ -162,15 +167,13 @@ pub(crate) fn resolve_agent_model_choice(
     let named = creator_agent
         .map(|name| config.agents.get(name).ok_or_else(|| anyhow::anyhow!("creator_gone")))
         .transpose()?;
-    let provider_name = named.map_or_else(
-        || provider_override.unwrap_or_else(|| providers::selection::default_provider(config)),
-        |agent| agent.provider.as_str(),
-    );
-    let model_name = named.map_or_else(
-        || model_override.unwrap_or_else(|| providers::selection::default_model(config)),
-        |agent| agent.model.as_str(),
-    );
-    let credential = named.map_or_else(
+    let provider_name = provider_override
+        .or_else(|| named.map(|agent| agent.provider.as_str()))
+        .unwrap_or_else(|| providers::selection::default_provider(config));
+    let model_name = model_override
+        .or_else(|| named.map(|agent| agent.model.as_str()))
+        .unwrap_or_else(|| providers::selection::default_model(config));
+    let credential = named.filter(|agent| agent.provider == provider_name).map_or_else(
         || providers::selection::credential_for(config, provider_name),
         |agent| {
             agent.credential_ref.as_ref().map_or_else(
