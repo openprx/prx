@@ -786,8 +786,13 @@ impl Memory for EncryptedScope {
         title: Option<&str>,
     ) -> anyhow::Result<()> {
         let id = self.chat_profile_id(channel, chat_id)?;
+        // The platform chat title is conversation content: sealed like the
+        // other profile fields, under its own record id.
+        let title = title
+            .map(|value| self.seal_profile_field(&id, ProfileField::Title, value))
+            .transpose()?;
         self.inner
-            .upsert_chat_profile_metadata(channel, &id, chat_kind, title)
+            .upsert_chat_profile_metadata(channel, &id, chat_kind, title.as_deref())
             .await
     }
 
