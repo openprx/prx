@@ -894,12 +894,13 @@ fn warn_if_high_frequency_agent_job(job: &CronJob) {
         Schedule::Every { every_ms } => *every_ms < 5 * 60 * 1000,
         Schedule::Cron { .. } => {
             let now = Utc::now();
-            match (
-                next_run_for_schedule(&job.schedule, now),
-                next_run_for_schedule(&job.schedule, now + chrono::Duration::seconds(1)),
-            ) {
-                (Ok(a), Ok(b)) => (b - a).num_minutes() < 5,
-                _ => false,
+            // Two consecutive occurrences: `next_run_for_schedule` is strictly
+            // after `from`, so the second starts from the first. Exactly five
+            // minutes apart is not more frequent than every five minutes.
+            match next_run_for_schedule(&job.schedule, now) {
+                Ok(first) => next_run_for_schedule(&job.schedule, first)
+                    .is_ok_and(|second| second - first < chrono::Duration::minutes(5)),
+                Err(_) => false,
             }
         }
         Schedule::At { .. } => false,
@@ -1182,10 +1183,10 @@ async fn run_job_command_with_adapter(
     }
 }
 
-#[allow(clippy::indexing_slicing)]
 mod manual_run;
 pub(crate) use manual_run::execute_claimed_job_on_own_task;
 
+#[allow(clippy::indexing_slicing)]
 #[cfg(test)]
 mod tests;
 
