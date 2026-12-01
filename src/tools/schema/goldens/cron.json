@@ -383,7 +383,7 @@
       "type": "boolean"
     },
     "deliver": {
-      "description": "How the owner hears about a finished run: note at the next turn (default), message into the creating session, or none. A one-shot agent job ('at') an agent creates from a session defaults to message. Also accepted inside 'patch' for 'update'.",
+      "description": "How the owner hears about a finished run: note at the next turn, message into the creating session or conversation, or none. An agent job created from a conversation, or a one-shot agent job ('at') created from a session, defaults to message when 'delivery' is not given; other jobs default to note. Also accepted inside 'patch' for 'update'.",
       "enum": [
         "note",
         "message",
@@ -392,7 +392,7 @@
       "type": "string"
     },
     "delivery": {
-      "description": "Agent-job result delivery: {mode:'announce',channel,to} or {mode:'none'}.",
+      "description": "Agent-job result announcement to a named channel: {mode:'announce',channel,to} or {mode:'none'}. Leave it out to deliver the result to the conversation that created the job.",
       "properties": {
         "best_effort": {
           "default": true,

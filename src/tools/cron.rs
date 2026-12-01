@@ -264,15 +264,19 @@ impl CronTool {
         };
         let approval_grant = ApprovalGrant::from_runtime_args(self.name(), args);
         let mut lineage = cron::lineage_from_trusted_scope(cfg, args);
-        // A one-shot agent job an agent creates from a session reports back into
-        // that session (K-R3b); every other job defaults to a note.
+        // An agent job an agent creates in a conversation, and a one-shot agent
+        // job it creates from any session (K-R3b), reports back into that
+        // conversation or session; every other job defaults to a note. An
+        // explicit `delivery` is honoured as the only delivery the model asked for.
         let deliver = match args.get("deliver").filter(|value| !value.is_null()) {
             None => {
+                let reports_back = conversation::from_conversation_turn(args)
+                    || (matches!(schedule, Schedule::At { .. }) && lineage.source_message_event_id.is_some());
                 // The default falls back to note on a store that cannot keep a
                 // message (Postgres); an explicit value is still refused by the store.
                 if job_type == JobType::Agent
-                    && matches!(schedule, Schedule::At { .. })
-                    && lineage.source_message_event_id.is_some()
+                    && reports_back
+                    && args.get("delivery").is_none_or(serde_json::Value::is_null)
                     && !cron::store_keeps_only_note_deliver(cfg)?
                 {
                     ScheduledDeliver::Message
@@ -653,7 +657,7 @@ impl CronTool {
                                     },
                                     "delivery": {
                                         "type": "object",
-                                        "description": "Agent-job result delivery: {mode:'announce',channel,to} or {mode:'none'}.",
+                                        "description": "Agent-job result announcement to a named channel: {mode:'announce',channel,to} or {mode:'none'}. Leave it out to deliver the result to the conversation that created the job.",
                                         "properties": {
                                             "mode": { "type": "string", "enum": ["none", "announce"] },
                                             "channel": { "type": "string", "description": "signal, telegram, discord, slack, mattermost, or a Ramflux bridge instance ramflux:<id_hash(account)>" },
@@ -673,7 +677,7 @@ impl CronTool {
                                     "deliver": {
                                         "type": "string",
                                         "enum": ["note", "message", "none"],
-                                        "description": "How the owner hears about a finished run: note at the next turn (default), message into the creating session, or none. A one-shot agent job ('at') an agent creates from a session defaults to message. Also accepted inside 'patch' for 'update'."
+                                        "description": "How the owner hears about a finished run: note at the next turn, message into the creating session or conversation, or none. An agent job created from a conversation, or a one-shot agent job ('at') created from a session, defaults to message when 'delivery' is not given; other jobs default to note. Also accepted inside 'patch' for 'update'."
                                     },
                                     "patch": {
                                         "type": "object",
