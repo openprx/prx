@@ -10,8 +10,13 @@ use crate::cron::{CronJob, JobType, ScheduledDeliver};
 use crate::runtime::envelope::RuntimeSource;
 
 /// Appended to a successful create or update result from a conversation turn
-/// when the job will never post to that conversation.
+/// when a shell job will never post to that conversation.
 pub(super) const SILENT_JOB_NOTE: &str = "Note: this job will not send any message to this conversation. To tell the user later, create an agent job instead.";
+
+/// [`SILENT_JOB_NOTE`] for an agent job: it already is one, and posts once
+/// its `deliver` is `message`.
+pub(super) const SILENT_AGENT_JOB_NOTE: &str =
+    "Note: this job will not send any message to this conversation. To tell the user later, set deliver to 'message'.";
 
 /// Whether the call comes from a turn of a conversation a person reads: a
 /// channel, Console or gateway turn the runtime vouched for, created by a
@@ -59,7 +64,12 @@ fn posts_result(job: &CronJob) -> bool {
 /// never post to that conversation, as a suffix of the tool's result.
 pub(super) fn silent_job_suffix(args: &serde_json::Value, job: &CronJob) -> String {
     if from_conversation_turn(args) && !posts_result(job) {
-        format!("\n{SILENT_JOB_NOTE}")
+        let note = if job.job_type == JobType::Agent {
+            SILENT_AGENT_JOB_NOTE
+        } else {
+            SILENT_JOB_NOTE
+        };
+        format!("\n{note}")
     } else {
         String::new()
     }

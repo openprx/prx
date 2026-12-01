@@ -237,7 +237,8 @@ job from a conversation turn and the job will never post to that conversation (a
 shell job, or an agent job with neither `deliver = message` nor an `announce`
 delivery), the job is still created as asked and the tool's result ends with:
 "Note: this job will not send any message to this conversation. To tell the user
-later, create an agent job instead." The xin job routes return it; the cron
+later, create an agent job instead." For an agent job the second sentence reads
+"To tell the user later, set deliver to 'message'." The xin job routes return it; the cron
 job routes return it with the rest of the job. A route write has no creating
 session, so a route job without `deliver` is a `note`. The Postgres cron store
 refuses `message` and `none` at create and patch, as it refuses `fresh`; there the
