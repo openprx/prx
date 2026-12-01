@@ -36,3 +36,23 @@ pub fn frame(frame: &super::protocol::WorkerOutputFrame) -> Result<()> {
 pub(crate) fn is_authenticated() -> bool {
     FRAME_AUTH.get().is_some()
 }
+
+/// Set once this process runs as a session worker whose stdout is the frame
+/// pipe its parent reads.
+static REPORT_PROCESS_GROUPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Report every managed shell process group to the parent from now on.
+pub(crate) fn enable_process_group_reports() {
+    REPORT_PROCESS_GROUPS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+/// Tell the parent that a managed shell command now leads process group
+/// `pgid`. A no-op outside a session worker. A report that cannot be written
+/// (the terminal result already went out, or stdout closed) is logged and
+/// dropped: the parent's process-tree walk still covers a live command.
+pub(crate) fn process_group_started(pgid: i32) {
+    if !REPORT_PROCESS_GROUPS.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    if let Err(error) = frame(&super::protocol::WorkerOutputFrame::ProcessGroupStarted { pgid }) {
+        tracing::debug!(pgid, error = %error, "process group report not sent to the parent");
+    }
+}

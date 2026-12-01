@@ -104,6 +104,10 @@ pub(crate) async fn read_worker_frames_authenticated<R: AsyncRead + Unpin>(
                 None => value,
             };
             let frame: WorkerOutputFrame = serde_json::from_value(value).context("invalid worker output frame")?;
+            if let WorkerOutputFrame::ProcessGroupStarted { pgid } = frame {
+                tracing::debug!(pgid, "worker process group report has no recorder on this reader");
+                continue;
+            }
             if let Some(frames) = &frames {
                 frames.send(frame).await.context("worker frame receiver closed")?;
             } else {

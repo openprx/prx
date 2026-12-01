@@ -76,6 +76,12 @@ async fn run_manifest(
     if let Some(auth) = &frame_auth {
         super::stdout::authenticate(auth.clone())?;
     }
+    if read_stdin_control_frames {
+        // Stdout is the parent's frame pipe from here on (signed when the
+        // frame authentication above is installed); every managed shell
+        // command reports its process group so the parent's kill reaches it.
+        super::stdout::enable_process_group_reports();
+    }
     let steer_rx = read_stdin_control_frames.then(|| {
         let (steer_tx, steer_rx) = tokio::sync::mpsc::channel::<String>(STEER_CHANNEL_CAPACITY);
         spawn_stdin_control_reader(steer_tx, mailbox_tx, frame_auth);

@@ -839,6 +839,12 @@ pub(crate) fn spawn_managed_shell_child(mut cmd: tokio::process::Command) -> io:
     // Registered with the group id, not just the pid: a child that forks its
     // own workers can only be ended as a whole through `killpg`.
     let registration = crate::runtime::registry::register_process(&label, child.id(), pgid);
+    // In a session worker the parent records the group, so a kill of the
+    // worker still ends it after this shell exits and leaves background
+    // processes reparented to init.
+    if let Some(pgid) = pgid {
+        crate::session_worker::stdout::process_group_started(pgid);
+    }
 
     Ok(ManagedShellChild {
         child: Some(child),

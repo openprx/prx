@@ -162,7 +162,8 @@ impl WorkerMailboxParent {
             WorkerOutputFrame::BrokerCall { .. }
             | WorkerOutputFrame::BrokerCancel { .. }
             | WorkerOutputFrame::ApprovalRequest(_)
-            | WorkerOutputFrame::ApprovalWithdraw { .. } => Err(crate::messaging::mailbox::unauthorized(
+            | WorkerOutputFrame::ApprovalWithdraw { .. }
+            | WorkerOutputFrame::ProcessGroupStarted { .. } => Err(crate::messaging::mailbox::unauthorized(
                 crate::messaging::mailbox::UnauthorizedReason::WorkerSenderMismatch,
             )),
         }

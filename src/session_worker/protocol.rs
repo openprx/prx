@@ -492,6 +492,14 @@ pub enum WorkerOutputFrame {
     ApprovalRequest(super::approval::ApprovalRequestPayload),
     /// The worker stopped waiting for its outstanding approvals.
     ApprovalWithdraw { request_id: u64 },
+    /// The worker started a managed shell command in process group `pgid`.
+    ///
+    /// Sent once per spawn. The parent records the group for the whole run so
+    /// its kill can still reach the group after the command's shell exited and
+    /// its background processes were reparented to init, where a walk of the
+    /// worker's process tree no longer finds them. Handled by the stdout reader
+    /// itself; it never reaches a runtime frame receiver.
+    ProcessGroupStarted { pgid: i32 },
 }
 
 /// Issued capability kind on a broker call.
