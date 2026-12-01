@@ -745,39 +745,78 @@ fn evidence_message(id: &str, content: &str) -> traits::ChannelMessage {
     }
 }
 
-/// Answers only after a stretch of wall clock far beyond the deleted per-turn
-/// budget, and — like any provider that is genuinely working — keeps the turn
-/// visibly alive while it does.
-struct GlacialProvider {
+/// Works for a stretch of wall clock far beyond the deleted per-turn budget,
+/// and — like any tool that is genuinely working — keeps the turn visibly
+/// alive while it does.
+///
+/// The two hours are spent in a tool, not in one provider call: a buffered
+/// provider call sends nothing until its whole answer exists, and the
+/// provider no-data limit (`reliability.provider_stall_secs`) ends such a
+/// call once it stays silent past that limit, on purpose. That watch covers
+/// only the wait for provider data; a long turn whose time goes into its
+/// tools must never meet it.
+struct GlacialTool {
     delay: Duration,
-    calls: Arc<AtomicUsize>,
+    runs: Arc<AtomicUsize>,
 }
 
-impl GlacialProvider {
-    /// Longest the provider stays quiet between signs of life.
+impl GlacialTool {
+    /// Longest the tool stays quiet between signs of life.
     ///
-    /// A slow provider is not a *silent* one: it streams tokens, or reports
-    /// a retry, or at minimum keeps a connection producing something. This
-    /// models that at the coarsest end of plausible — one signal every ten
-    /// minutes — which is comfortably inside any idle window an operator
-    /// would set, so the turn below is long without ever being silent.
+    /// A slow tool is not a *silent* one: it reports the sub-task it waits on
+    /// as alive. This models that at the coarsest end of plausible — one
+    /// signal every ten minutes — which is comfortably inside any idle window
+    /// an operator would set, so the turn below is long without ever being
+    /// silent.
     const PROGRESS_SLICE: Duration = Duration::from_mins(10);
+}
 
-    async fn answer_slowly(&self) -> String {
-        self.calls.fetch_add(1, Ordering::SeqCst);
+#[async_trait::async_trait]
+impl Tool for GlacialTool {
+    fn name(&self) -> &str {
+        "glacial_work"
+    }
+
+    fn description(&self) -> &str {
+        "Do two hours of work"
+    }
+
+    fn parameters_schema(&self) -> serde_json::Value {
+        serde_json::json!({ "type": "object", "properties": {}, "additionalProperties": false })
+    }
+
+    async fn execute(&self, _args: serde_json::Value) -> anyhow::Result<ToolResult> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
         let mut remaining = self.delay;
         while !remaining.is_zero() {
             let slice = remaining.min(Self::PROGRESS_SLICE);
             tokio::time::sleep(slice).await;
             remaining = remaining.saturating_sub(slice);
-            crate::agent::idle::beat(crate::agent::idle::ProgressKind::ProviderStream);
+            crate::agent::idle::beat(crate::agent::idle::ProgressKind::SubtaskAlive);
         }
-        "here is the slow answer".to_string()
+        Ok(ToolResult {
+            success: true,
+            output: "the slow work is finished".to_string(),
+            error: None,
+        })
     }
 }
 
+/// Asks for the glacial tool, then answers once the tool result is in the
+/// history. Every provider call answers at once.
+struct GlacialTurnProvider {
+    calls: Arc<AtomicUsize>,
+}
+
+fn glacial_tool_call_payload() -> String {
+    r#"<tool_call>
+{"name":"glacial_work","arguments":{}}
+</tool_call>"#
+        .to_string()
+}
+
 #[async_trait::async_trait]
-impl Provider for GlacialProvider {
+impl Provider for GlacialTurnProvider {
     async fn chat_with_system(
         &self,
         _system_prompt: Option<&str>,
@@ -785,16 +824,25 @@ impl Provider for GlacialProvider {
         _model: &str,
         _temperature: f64,
     ) -> anyhow::Result<String> {
-        Ok(self.answer_slowly().await)
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(glacial_tool_call_payload())
     }
 
     async fn chat_with_history(
         &self,
-        _messages: &[ChatMessage],
+        messages: &[ChatMessage],
         _model: &str,
         _temperature: f64,
     ) -> anyhow::Result<String> {
-        Ok(self.answer_slowly().await)
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if messages
+            .iter()
+            .any(|message| message.content.contains("the slow work is finished"))
+        {
+            Ok("here is the slow answer".to_string())
+        } else {
+            Ok(glacial_tool_call_payload())
+        }
     }
 }
 
@@ -808,14 +856,15 @@ impl Provider for GlacialProvider {
 /// the turn was aborted at 1200s, the whole turn was replayed once, and the
 /// user was sent "⚠️ Request timed out. Please try again shortly."
 ///
-/// The turn is long *and progressing*: the provider signals every ten
-/// virtual minutes, the way one that is genuinely working does. That
-/// distinction is the whole contract, and it is the only one left — duration
-/// is not a fault, silence is, and with the wall clock deleted the idle
-/// (no-progress) detector is the sole mechanism that can still end a turn.
-/// A fixture that instead sat mute for two hours would not be testing the
-/// absence of a wall clock; it would be a stall, and evidence 2 below is
-/// what a stall is supposed to look like.
+/// The turn is long *and progressing*: its tool signals every ten virtual
+/// minutes, the way one that is genuinely working does. That distinction is
+/// the whole contract — duration is not a fault, silence is, and with the
+/// wall clock deleted the idle (no-progress) detector is the sole mechanism
+/// on the channel path that can still end a turn. The provider no-data limit
+/// measures only the wait for provider data, so two hours of tool work stay
+/// outside it. A fixture that instead sat mute for two hours would not be
+/// testing the absence of a wall clock; it would be a stall, and evidence 2
+/// below is what a stall is supposed to look like.
 ///
 /// MUTATION: wrapping the tool loop in `process_channel_message` in a
 /// `tokio::time::timeout` again turns this test red.
@@ -824,14 +873,18 @@ async fn channel_turn_running_far_past_the_deleted_wall_clock_still_answers() {
     let dir = TempDir::new().expect("test: tempdir");
     let channel_impl = Arc::new(RecordingChannel::default());
     let calls = Arc::new(AtomicUsize::new(0));
-    let provider = Arc::new(GlacialProvider {
-        delay: Duration::from_hours(2),
+    let runs = Arc::new(AtomicUsize::new(0));
+    let provider = Arc::new(GlacialTurnProvider {
         calls: Arc::clone(&calls),
     });
+    let tool = GlacialTool {
+        delay: Duration::from_hours(2),
+        runs: Arc::clone(&runs),
+    };
     let ctx = evidence_runtime_ctx(
         &dir,
         Arc::clone(&provider) as Arc<dyn Provider>,
-        Vec::new(),
+        vec![Box::new(tool) as Box<dyn Tool>],
         Arc::clone(&channel_impl) as Arc<dyn Channel>,
     );
 
@@ -855,9 +908,14 @@ async fn channel_turn_running_far_past_the_deleted_wall_clock_still_answers() {
         "nothing may report a timeout any more: {replies:?}"
     );
     assert_eq!(
-        calls.load(Ordering::SeqCst),
+        runs.load(Ordering::SeqCst),
         1,
-        "the turn must run once; a wall clock would have aborted and replayed it"
+        "the two-hour tool must run once; a wall clock would have aborted and replayed the turn"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "the turn must run once: one call asks for the tool, one answers"
     );
 }
 
