@@ -1146,6 +1146,15 @@ async fn commit_completed_provider_turn(
     turn_signal: &dispatcher::TurnCompletionSignal,
 ) -> bool {
     let mut pending = pending_commit.context;
+    // The turn is over: from its commit on, the request is the text stored for
+    // it, secrets masked, in the session's turns and in the provider view the
+    // next turn starts from. Text without a secret is left as it is.
+    if let Some(stored) = crate::runtime::turn_source::masked_live_input(
+        crate::tools::capability::turn_state::TurnSurfaceKind::Interactive,
+        &pending.user_input,
+    ) {
+        pending.user_input = stored;
+    }
     let ProviderTurnTerminalPlan::Completed {
         final_text,
         reasoning,

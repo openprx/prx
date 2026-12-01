@@ -950,7 +950,13 @@ pub(super) async fn run_channel_turn(
     // does, cut at the current message's own row. Every other channel, and a
     // bridge turn whose log read fails, replays the conversation cache (CH1),
     // which the log replaces only when it holds the same turns (CH2).
-    let current_text = crate::agent::turn_contracts::inbound_user_message(&msg.content).content;
+    // The current message as stored and cached (secrets masked): the cache and
+    // the log are cut at it. The request itself carries `msg.content`.
+    let current_text = crate::runtime::turn_source::persisted_input(
+        crate::tools::capability::turn_state::TurnSurfaceKind::Channel,
+        &msg.content,
+    )
+    .into_owned();
     let bridge_turns = match runtime_envelope
         .source_message_event_id
         .as_deref()

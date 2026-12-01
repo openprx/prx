@@ -64,6 +64,15 @@ pub(crate) fn persisted_input(surface: TurnSurfaceKind, raw_input: &str) -> std:
     }
 }
 
+/// The stored text of an input of `surface` ([`persisted_input`]) when its
+/// secrets were masked, for a live history that must hold what was stored once
+/// the input's own turn is over; `None` when the input holds no secret and
+/// stays as it is.
+pub(crate) fn masked_live_input(surface: TurnSurfaceKind, raw_input: &str) -> Option<String> {
+    (crate::security::redaction::redact_secrets(raw_input) != raw_input)
+        .then(|| persisted_input(surface, raw_input).into_owned())
+}
+
 /// Select the persistence transform from the service-issued surface, never
 /// from an untrusted marker field. The raw routing input remains in memory.
 pub(crate) fn recorded_input_matches(
