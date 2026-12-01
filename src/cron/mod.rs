@@ -260,8 +260,7 @@ pub fn add_once_with_lineage_and_approval_grant(
 }
 
 pub fn add_once_at(config: &Config, at: chrono::DateTime<chrono::Utc>, command: &str) -> Result<CronJob> {
-    let schedule = Schedule::At { at };
-    add_shell_job(config, None, schedule, command)
+    add_once_at_with_approval_grant(config, at, command, None)
 }
 
 pub fn add_once_at_with_approval_grant(
@@ -270,8 +269,7 @@ pub fn add_once_at_with_approval_grant(
     command: &str,
     approval_grant_json: Option<String>,
 ) -> Result<CronJob> {
-    let schedule = Schedule::At { at };
-    add_shell_job_with_approval_grant(config, None, schedule, command, approval_grant_json)
+    add_once_at_with_lineage_and_approval_grant(config, at, command, approval_grant_json, CronJobLineage::default())
 }
 
 pub fn add_once_at_with_lineage_and_approval_grant(
@@ -281,8 +279,10 @@ pub fn add_once_at_with_lineage_and_approval_grant(
     approval_grant_json: Option<String>,
     lineage: CronJobLineage,
 ) -> Result<CronJob> {
+    // A one-shot shell job is removed after its successful run, as an agent
+    // one-shot is: the run-commit transaction deletes the row.
     let schedule = Schedule::At { at };
-    add_shell_job_with_lineage_and_approval_grant(config, None, schedule, command, approval_grant_json, lineage)
+    add_shell_job_with_lineage_approval_and_delete(config, None, schedule, command, approval_grant_json, true, lineage)
 }
 
 pub fn pause_job(config: &Config, id: &str) -> Result<CronJob> {

@@ -226,7 +226,8 @@ one (`job_type` `agent`, a non-empty `prompt`, or `payload.kind` `agentTurn` or
 time from `delay` or `run_at`, with the same `deliver` default and result line,
 and it is removed after its run. A `command` given with it is not used, and the
 result says so. Without such a field `once` creates a shell one-shot from
-`command`; a call with neither is refused with "once needs 'command' (shell
+`command`, which is removed after its successful run as well (a failed one
+stays, with its run history); a call with neither is refused with "once needs 'command' (shell
 job) or 'prompt' / payload (agent job)". To tell the user something later in
 the conversation, the model creates an agent one-shot.
 An explicit `deliver` always wins. It is set by the xin tool
@@ -373,7 +374,9 @@ drains at most 100 pending outbox rows.
 
 Calendar, timezone, and delayed schedules stay on `prx cron`. Xin owns
 autonomous interval work and durable ordered workflows. `prx cron add`,
-`add-at`, `add-every`, and `once` create shell jobs. `prx cron add --agent`
+`add-at`, `add-every`, and `once` create shell jobs; a `once` job, like a
+`once` job of the cron tool or a `delay` job of `POST /api/cron/jobs`, is
+removed after its successful run. `prx cron add --agent`
 creates an agent job whose prompt is the positional text, with the same
 defaults the cron tool uses (isolated session, default model, no delivery).
 Other agent jobs are created through the cron tool with `job_type` `agent`, or
