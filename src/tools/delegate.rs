@@ -650,6 +650,7 @@ impl Tool for DelegateTool {
         // non-agentic children. Their G7 constraints forbid tool execution.
         let execution = self
             .spawn_delegate_loop(DelegateTaskRequest {
+                run_id: delegate_run_id.clone(),
                 agent_name: agent_name.to_owned(),
                 effective_provider: effective_provider.clone(),
                 effective_model: effective_model.clone(),
@@ -696,6 +697,7 @@ impl Tool for DelegateTool {
 // Only shared immutable resource handles cross the task boundary. All turn
 // state, admission, cancellation and cleanup ownership move into the task.
 struct DelegateTaskRequest {
+    run_id: String,
     agent_name: String,
     effective_provider: String,
     effective_model: String,
@@ -786,6 +788,7 @@ impl DelegateTool {
 
     async fn spawn_delegate_loop(&self, request: DelegateTaskRequest) -> anyhow::Result<DelegateAgenticExecution> {
         let DelegateTaskRequest {
+            run_id,
             agent_name,
             effective_provider,
             effective_model,
@@ -824,6 +827,17 @@ impl DelegateTool {
             })
             .ok();
         let parent_work = crate::runtime::registry::current_work_id();
+        // The run's own live-registry row, under the caller's work: it tells
+        // `sessions_list` the run is live. The guard moves into the child task
+        // and drops with it on every exit (result, error, cancellation, abort
+        // of the task when the caller is dropped), so it never outlives the
+        // loop. Its token is the loop's own, so a cascade kill of the caller
+        // stops the delegate as the caller's cancellation already does.
+        let run_guard = crate::runtime::registry::register_tool_call(
+            "delegate run",
+            Some(&run_id),
+            Some(task_context.cancellation.clone()),
+        );
         let progress = crate::agent::idle::current_beat();
         let span = tracing::debug_span!("delegate_child_segment");
         // Box the child segment where it is built: the scope wrappers below and
@@ -860,6 +874,7 @@ impl DelegateTool {
         });
         // Keep ambient scope wrappers pointer-sized while polling the child loop.
         let work = Box::pin(async move {
+            let _run_guard = run_guard;
             let work = async move {
                 match spawn_metadata {
                     Some(metadata) => {
