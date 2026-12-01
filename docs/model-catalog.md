@@ -309,8 +309,8 @@ Inspect the catalog and plan a change before applying it:
 prx models levels openai/gpt-5.6
 prx models settings openai/gpt-5.6
 prx models settings openai/gpt-5.6 --level high --set max_output_tokens=64000
-prx models settings openai/gpt-5.6 --level high --set max_output_tokens=64000 --yes
-prx models default set openai gpt-5.6 --level high --yes
+prx models settings openai/gpt-5.6 --level high --set max_output_tokens=64000
+prx models default set openai gpt-5.6 --level high
 ```
 
 `--set` accepts a declared parameter name and a JSON value, or an unquoted
@@ -371,8 +371,7 @@ replacement.
 
 `prx models migrate-retired` previews published replacements in defaults,
 routes, agent bindings, fallback maps, router selections and model settings.
-`--yes` applies the plan through PMM; high-risk changes also require the revision
-confirmation printed by the plan. The transaction preserves provider and
+The command applies the plan through PMM (`--dry-run` only plans). The transaction preserves provider and
 credential ownership, validates settings against the replacement, and refuses
 colliding settings, collapsed fallback models or ambiguous shared fallbacks. Missing replacement metadata
 leaves the reference intact. Inspect the plan before applying it.

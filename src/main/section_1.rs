@@ -765,14 +765,14 @@ Examples:
 List, configure and test AI providers and their credentials.
 
 With no subcommand, lists the supported providers and the configured ones. \
-Every change prints its plan first and writes nothing without --yes. \
+Every change prints its plan and applies it; --dry-run prints the plan and writes nothing. \
 A credential is never taken on the command line: it is read from a hidden \
 prompt, standard input (--from-stdin) or an environment variable (--from-env).
 
 Examples:
   prx providers
   prx providers show anthropic
-  prx providers add anthropic --fallback --yes
+  prx providers add anthropic --fallback
   prx providers credential status openai   # which key PRX uses today
   prx auth paste-token --provider openai --from-stdin
   prx providers test openrouter --live")]
@@ -1048,9 +1048,12 @@ enum ConfigCommands {
         /// Undo the most recent recorded change
         #[arg(long)]
         last: bool,
-        /// Apply the rollback (without it, only what it would do is shown)
+        /// Show what the rollback would do and change nothing
         #[arg(long)]
-        yes: bool,
+        dry_run: bool,
+        /// Accepted for compatibility and ignored: the rollback applies without it
+        #[arg(long = "yes")]
+        _yes: bool,
         /// Allow restoring a credential the current configuration no longer holds
         #[arg(long)]
         restore_credentials: bool,
@@ -1070,11 +1073,14 @@ enum ConfigCommands {
 /// How a mutating management command applies its plan.
 #[derive(Args, Debug, Clone, Default)]
 struct ApplyArgs {
-    /// Apply the plan (without it, the plan is shown and nothing is written)
+    /// Print the plan and change nothing (without it, the change is applied)
     #[arg(long)]
-    yes: bool,
-    /// Confirm a high-risk plan; names the revision the plan reported
-    #[arg(long, value_name = "REVISION", requires = "yes")]
+    dry_run: bool,
+    /// Accepted for compatibility and ignored: the change applies without it
+    #[arg(long = "yes")]
+    _yes: bool,
+    /// Accepted for compatibility; names the revision a plan reported
+    #[arg(long, value_name = "REVISION")]
     confirm_high_risk: Option<String>,
 }
 
@@ -1097,9 +1103,12 @@ enum HistoryCommands {
     },
     /// Remove every history record (after a leaked credential was rotated)
     Purge {
-        /// Remove them (required)
+        /// Show how many records would be removed and change nothing
         #[arg(long)]
-        yes: bool,
+        dry_run: bool,
+        /// Accepted for compatibility and ignored: the records are removed without it
+        #[arg(long = "yes")]
+        _yes: bool,
     },
 }
 
@@ -1193,7 +1202,7 @@ enum ProvidersCommands {
     /// Report legacy provider configuration (inline route, embedding-route and agent keys, the
     /// `[[providers.tool_dialects]]` table, unverified selections, tokens stored under an alias).
     /// With --apply, plan moving the inline keys into credential references and the dialect rows
-    /// into `[[providers.models]]`; --yes writes it through the configuration transaction
+    /// into `[[providers.models]]`; it is written through the configuration transaction
     /// (`prx config rollback` undoes it)
     Migrate {
         /// Plan the migration instead of only reporting
@@ -1222,10 +1231,13 @@ const fn read_only_management_command(command: &Commands) -> bool {
                 )
             ) || matches!(
                 providers_command,
-                Some(ProvidersCommands::Migrate {
-                    write: ApplyArgs { yes: false, .. },
-                    ..
-                })
+                Some(
+                    ProvidersCommands::Migrate { apply: false, .. }
+                        | ProvidersCommands::Migrate {
+                            write: ApplyArgs { dry_run: true, .. },
+                            ..
+                        }
+                )
             )
         }
         Commands::Config { config_command } => matches!(
@@ -1432,7 +1444,7 @@ enum ModelCommands {
         #[command(subcommand)]
         catalog_command: CatalogCommands,
     },
-    /// Plan published model replacements; --yes applies one PMM transaction
+    /// Plan published model replacements and apply them in one PMM transaction (--dry-run only plans)
     MigrateRetired {
         #[command(flatten)]
         apply: ApplyArgs,

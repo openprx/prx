@@ -40,7 +40,7 @@ pub enum DecisionEngineCommands {
     /// Show the effective engine backend and the builtin
     Backends,
     /// Change one allowlisted `[decision_engine]` key; the plan is shown and
-    /// written only with --yes
+    /// applied unless --dry-run is given
     Config {
         #[command(subcommand)]
         command: DecisionEngineConfigCommands,
@@ -69,11 +69,14 @@ pub enum DecisionEngineConfigCommands {
 /// every `prx` management change.
 #[derive(Debug, Clone, Args)]
 pub struct DecisionEngineApplyArgs {
-    /// Apply the plan (without it, the plan is shown and nothing is written)
+    /// Print the plan and change nothing (without it, the change is applied)
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Accepted for compatibility and ignored: the change applies without it
     #[arg(long)]
     pub yes: bool,
-    /// Confirm a high-risk plan; names the revision the plan reported
-    #[arg(long, value_name = "REVISION", requires = "yes")]
+    /// Accepted for compatibility; names the revision a plan reported
+    #[arg(long, value_name = "REVISION")]
     pub confirm_high_risk: Option<String>,
 }
 
@@ -662,8 +665,7 @@ impl DecisionSetup {
         if !plan.applies_at_full() && !self.confirms(&plan.summary().risk_reasons, hosted) {
             anyhow::bail!(
                 "the change is high risk beyond a local decision endpoint ({}), and setup never confirms it: review \
-                 it with `prx decision-engine config set backend.kind {}`{}{} and apply it with `--yes \
-                 --confirm-high-risk {}`",
+                 it with `prx decision-engine config set backend.kind {}`{}{} and apply it with `--confirm-high-risk {}`",
                 plan.summary()
                     .risk_reasons
                     .iter()

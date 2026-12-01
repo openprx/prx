@@ -280,7 +280,7 @@ bootstrap completion state remain workspace-scoped.
 ```bash
 # Preview creation, then apply the same operation.
 prx config agents new reviewer --provider openrouter --model openai/gpt-5-mini
-prx config agents new reviewer --provider openrouter --model openai/gpt-5-mini --yes
+prx config agents new reviewer --provider openrouter --model openai/gpt-5-mini
 ```
 
 Creation automatically writes `identity_dir = "identities/reviewer"` and
@@ -3034,8 +3034,8 @@ or a `user:password@` in a provider URL that was changed since) or to turn
 installation's key cannot unseal or decrypt is refused. On the command line:
 `prx config history` lists the records, `prx config history show <id>` shows
 one (its redacted plan and reason), `prx config rollback <id>` or
-`prx config rollback --last` shows what is undone and rolls back with
-`--yes` (plus `--restore-credentials` or `--disable-encryption` when the
+`prx config rollback --last` shows what is undone and rolls back
+(`--dry-run` only shows it; add `--restore-credentials` or `--disable-encryption` when the
 refusal names them), and `prx config status` shows the revision, how the
 default model resolves, and any `pending` or `not_restored` record. The
 Gateway exposes authenticated `GET /api/config/history` and
@@ -3105,7 +3105,7 @@ record while that record is being created. A change in another process
 updates its record once more after activation, outside the writer lock; a
 purge that lands in between removes the record, and that last update is
 lost and logged, nothing else. The command is
-`prx config history purge --yes`.
+`prx config history purge` (`--dry-run` shows the count only).
 
 Each record and each successful response carries the risk class (`low` or
 `high`) and its reasons.
@@ -3123,11 +3123,12 @@ their change (it answers `409`), but they can overwrite a transaction's.
 
 The management commands call the same service the Gateway uses, in-process:
 the same validation, the same plan and the same refusal text for the same
-change. Every mutating command prints its plan and writes nothing without
-`--yes`; a high-risk plan (a credential, an endpoint, a stdio MCP launch, …)
-also needs, below `Full`, `--confirm-high-risk <REVISION>`, where the revision is the one
-the plan printed, so a change made in between is refused (`409`-style)
-instead of being confirmed unseen. The CLI writes through the transaction
+change. Every mutating command prints its plan and applies it; `--dry-run` prints
+the plan and writes nothing. `--yes` and `--confirm-high-risk <REVISION>` are
+accepted and need not be given at `Full`; below `Full`, a high-risk plan (a
+credential, an endpoint, a stdio MCP launch, …) still needs
+`--confirm-high-risk <REVISION>` naming the revision the plan printed, so a change
+made in between is refused (`409`-style) instead of being confirmed unseen. The CLI writes through the transaction
 (revision check, history record, load validation); a running PRX picks the
 change up through its configuration watcher. An operator's command accepts a
 model PRX cannot verify and lists it under `Unverified:`; a model the
@@ -3144,14 +3145,14 @@ evidence rules out is refused.
 | `prx providers credential set <provider> [--name <n>] [--from-stdin \| --from-env VAR]` | stores the credential reference `cred-<name>` (default name: the catalog provider's name) in the encrypted auth-profile store; the value comes from a hidden prompt, standard input or an environment variable, never an argument. A model route, embedding route or agent of that provider uses it once it names it in `credential_ref` (see below); an enabled decision backend can use a configured reference. The output also names the key PRX sends the provider when nothing names a reference (`prx auth paste-token --provider <p> --from-stdin`, or the root `api_key`). Replacing an existing reference is recorded in the configuration history (by id, never the value) |
 | `prx providers credential remove <name>` | removes it; refused while the stored configuration names it in a `credential_ref`, listing where |
 | `prx providers credential status [<provider>]` | nothing: every reference and who names it, or one provider's root connection, inline keys, auth profiles and references |
-| `prx providers migrate [--apply [--yes --confirm-high-risk <revision>]]` | without `--apply` nothing: a redacted report of what is legacy (inline keys of routes, embedding routes and agents, the root connection, `[[providers.tool_dialects]]` rows, selections the evidence does not verify or no longer resolves, auth profiles stored under a catalog alias such as `google`, which no provider reads). With `--apply` the plan; with `--yes` it stores each inline key as a credential reference (`cred-<kind>-<name>-<hash>`, owned by the selection's provider), writes the selections with `credential_ref` instead of `api_key`, and moves the dialect rows into `[[providers.models]]`, through the configuration transaction (high risk: it rewrites credentials). `prx config rollback <record> --yes --restore-credentials` restores the files byte for byte; a second run has nothing to migrate. The root connection stays; alias-stored tokens are reported only |
+| `prx providers migrate [--apply [--dry-run]]` | without `--apply` nothing: a redacted report of what is legacy (inline keys of routes, embedding routes and agents, the root connection, `[[providers.tool_dialects]]` rows, selections the evidence does not verify or no longer resolves, auth profiles stored under a catalog alias such as `google`, which no provider reads). With `--apply` the plan, and unless `--dry-run` is given it stores each inline key as a credential reference (`cred-<kind>-<name>-<hash>`, owned by the selection's provider), writes the selections with `credential_ref` instead of `api_key`, and moves the dialect rows into `[[providers.models]]`, through the configuration transaction (high risk: it rewrites credentials). `prx config rollback <record> --restore-credentials` restores the files byte for byte; a second run has nothing to migrate. The root connection stays; alias-stored tokens are reported only |
 | `prx models add\|update --provider <p> [--model <m>] [--operations chat,embedding] [--native-tools true] …` | one `[[providers.models]]` declaration (update replaces only the facts given) |
 | `prx models remove --provider <p> [--model <m>]` | removes that declaration |
 | `prx models list --operation <op> [--executable]` / `prx models show <provider> <model>` | nothing: every model PRX knows of (configured selections, declarations, the `prx models refresh` cache) with what the evidence says it can do; `--operation` leaves out models the evidence rules out for it, `--executable` keeps only models the evidence proves can execute it (unverified ones are left out). `prx models list` without these flags prints the cached catalog as before |
 | `prx models default show` / `set <provider> <model> [--operation chat\|embedding]` | `default_provider`/`default_model`, or `memory.embedding_provider`/`embedding_model` |
 | `prx routes list\|add\|update\|remove [--operation chat\|embedding]` | `[[model_routes]]` or `[[embedding_routes]]`, by hint; removing a route a selection names is refused |
 | `prx config agents list\|set <agent> <provider> <model>` | `agents.<name>.provider`/`model` of an existing agent |
-| `prx config plan --file <path> [--target <name>]` / `prx config apply … --yes` | one raw configuration file, checked like the raw editor's `PUT` (a TOML error is reported by position only; no message quotes a secret the file carried) |
+| `prx config plan --file <path> [--target <name>]` / `prx config apply …` | one raw configuration file, checked like the raw editor's `PUT` (a TOML error is reported by position only; no message quotes a secret the file carried) |
 
 If `prx providers migrate --apply` would change `[[embedding_routes]]`, make
 their hints unique first. An existing configuration with duplicate hints still
@@ -3202,7 +3203,7 @@ started on the files marks the record `activated` when its watcher starts.
 superseded ones.
 
 Commands that only read (`prx doctor`, `prx providers` list/show/test,
-`prx providers migrate` without `--yes`, `prx providers credential status`,
+`prx providers migrate` without `--apply` or with `--dry-run`, `prx providers credential status`,
 `prx config status|show|history|plan|schema`, `prx config agents list`,
 `prx models list|show`, `prx routes list`) load an existing
 configuration read-only and write nothing. Every other command upgrades a
@@ -3348,14 +3349,14 @@ Rules that hold on every endpoint:
   `--confirm-high-risk <revision>` and `--allow-credential-clear` stay
   accepted so existing clients and scripts keep working; the first three are
   simply not required at `Full`. A stale revision still answers `409`;
-  `--yes` still gates a CLI write. `--allow-credential-clear` (and
+  a CLI write applies without `--yes`. `--allow-credential-clear` (and
   `allow_secret_clear=true` on the raw file API) is not a confirmation: it
   permits a raw-file replacement that would drop stored secrets and stays
   required. Below `Full` the rules below apply unchanged. A rollback at `Full`
   needs no `confirm` (`POST /api/config/rollback`) and no further
   confirmation; its `restore_credentials` and `disable_encryption` flags are
   secret protection and stay required when they apply. `prx config rollback`
-  still needs `--yes`.
+  needs no `--yes`.
 - **High-risk confirmation (below `Full`).** A high-risk plan answers `428` with
   `required`, `risk_reasons`, `revision` and the `plan` text. Examples: an
   endpoint change, clearing the root key, or moving the root key to another
@@ -3790,8 +3791,8 @@ report never changes the configured ceiling.
 ### Brave credential intake
 
 Run `prx config brave-key --from-stdin` to inspect the current revision without
-reading stdin. Then pipe the key to the same command with `--yes
---confirm-high-risk REVISION` (at `Full` the flag is optional). The confirmed transaction accepts at most 16 KiB,
+reading stdin. Then pipe the key to the same command (below `Full`, add
+`--confirm-high-risk REVISION`; use `--dry-run` to only inspect). The confirmed transaction accepts at most 16 KiB,
 validates the credential, and stores it through the existing secret encryption
 policy. The key is never a CLI argument or part of plan output. A stale revision
 is refused before stdin is consumed. Replacing or clearing it uses the same
@@ -4032,10 +4033,10 @@ owner on each instance, even when the instances have different default owners.
 Restart running daemons and chats after A2A setup or listener/identity changes.
 Peer grants and revocations are also rechecked during live delivery.
 
-`prx config autonomy supervised --yes` selects Supervised through the shared
+`prx config autonomy supervised` selects Supervised through the shared
 configuration transaction; `readonly` and `full` are also accepted. An increase
 prints the revision required by `--confirm-high-risk`. Restart running sessions
-to apply it. `prx config agents new NAME --provider kimi-code --model k3 --yes`
+to apply it. `prx config agents new NAME --provider kimi-code --model k3`
 creates a named role; apply the printed high-risk revision if required.
 For a peer, `--owner` is the LOCAL owner allowed to send to and receive from that
 peer; the remote destination owner is learned from the receiver's pins response.

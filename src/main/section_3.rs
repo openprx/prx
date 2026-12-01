@@ -800,8 +800,8 @@ mod tests {
                 "--confirm-high-risk",
                 "r"
             ])
-            .is_err(),
-            "a confirmation without --yes"
+            .is_ok(),
+            "a confirmation without --yes is accepted"
         );
     }
 

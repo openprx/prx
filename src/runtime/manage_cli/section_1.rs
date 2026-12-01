@@ -5,9 +5,9 @@
 // (`config::manage::ManagementService`) in-process: the same candidate
 // building, the same validation and the same plan renderer the Gateway uses,
 // so an equal change prints the same plan and the same refusal on every
-// surface. A mutating command prints its plan and writes nothing unless
-// `--yes` is given; a high-risk plan also needs `--confirm-high-risk
-// <REVISION>`, naming the revision the plan reported (D-049 B).
+// surface. A mutating command prints its plan and applies it; `--dry-run`
+// prints the plan and writes nothing. `--yes` and `--confirm-high-risk
+// <REVISION>` are accepted; the service still checks the revision it names.
 //
 // The CLI writes the files through the configuration transaction (revision
 // guard, history record, validation of the load); a running PRX picks the
@@ -93,7 +93,7 @@ const fn operation(arg: OperationArg) -> SelectionOperation {
     }
 }
 
-/// Plan `change`, print the plan, and apply it when `apply.yes`.
+/// Plan `change`, print the plan, and apply it unless `apply.dry_run`.
 async fn change(service: &ManagementService, change: ManagedChange, apply: &ApplyArgs, io: &mut Io<'_>) -> Result<()> {
     let plan = service
         .plan(&change, ConfigActor::Cli)
@@ -102,25 +102,15 @@ async fn change(service: &ManagementService, change: ManagedChange, apply: &Appl
     finish(service, plan, apply, io).await
 }
 
-/// Print `plan`, then apply it when `apply.yes`.
+/// Print `plan`, then apply it unless `apply.dry_run`.
 async fn finish(service: &ManagementService, plan: ManagedPlan, apply: &ApplyArgs, io: &mut Io<'_>) -> Result<()> {
     write!(io.out, "{}", plan.text())?;
     if plan.summary().is_empty() {
         writeln!(io.out, "Nothing to change.")?;
         return Ok(());
     }
-    let revision = plan.revision().unwrap_or("none").to_string();
-    let high_risk = !plan.summary().risk_reasons.is_empty() && !plan.applies_at_full();
-    if !apply.yes {
-        if high_risk {
-            writeln!(
-                io.out,
-                "Dry run: nothing was written. This change is high risk: apply it with --yes --confirm-high-risk \
-                 {revision}"
-            )?;
-        } else {
-            writeln!(io.out, "Dry run: nothing was written. Apply it with --yes")?;
-        }
+    if apply.dry_run {
+        writeln!(io.out, "Dry run: nothing was written.")?;
         return Ok(());
     }
     match service
@@ -167,7 +157,7 @@ fn refusal(error: ManageError) -> anyhow::Error {
                 _ => String::new(),
             };
             anyhow::anyhow!(
-                "{}. Review the plan above and confirm with --yes --confirm-high-risk {revision}",
+                "{}. Review the plan above and confirm with --confirm-high-risk {revision}",
                 error.to_string().trim_end_matches('.')
             )
         }
@@ -195,7 +185,8 @@ async fn run_decision_engine(
         .await
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let apply = ApplyArgs {
-        yes: apply.yes,
+        dry_run: apply.dry_run,
+        _yes: apply.yes,
         confirm_high_risk: apply.confirm_high_risk,
     };
     finish(&service, plan, &apply, io).await
@@ -264,15 +255,12 @@ async fn run_providers(command: ProvidersCommands, config: Config, io: &mut Io<'
 // ── prx providers migrate ─────────────────────────────────────────────
 
 /// `prx providers migrate`: the report (always), then with `--apply` the
-/// plan, and with `--yes` the write (SP-PMM §2.7, PMM-H).
+/// plan, and the write unless `--dry-run` (SP-PMM §2.7, PMM-H).
 async fn run_migrate(config: Config, apply: bool, write: &ApplyArgs, io: &mut Io<'_>) -> Result<()> {
     let service = service(config);
     let report = service.migration_report().map_err(|error| anyhow::anyhow!("{error}"))?;
     write!(io.out, "{}", report.text())?;
     if !apply {
-        if write.yes {
-            bail!("--yes writes the migration only together with --apply; nothing was written");
-        }
         if report.nothing_to_apply() {
             writeln!(io.out, "Nothing to migrate.")?;
         } else {
@@ -301,17 +289,8 @@ async fn run_migrate(config: Config, apply: bool, write: &ApplyArgs, io: &mut Io
             references.join(", ")
         )?;
     }
-    if !write.yes {
-        let revision = plan.revision().unwrap_or("none");
-        if plan.summary().risk_reasons.is_empty() || plan.applies_at_full() {
-            writeln!(io.out, "Dry run: nothing was written. Apply it with --apply --yes")?;
-        } else {
-            writeln!(
-                io.out,
-                "Dry run: nothing was written. This change is high risk: apply it with --apply --yes \
-                 --confirm-high-risk {revision}"
-            )?;
-        }
+    if write.dry_run {
+        writeln!(io.out, "Dry run: nothing was written.")?;
         return Ok(());
     }
     let outcome = service
@@ -323,7 +302,7 @@ async fn run_migrate(config: Config, apply: bool, write: &ApplyArgs, io: &mut Io
             if outcome.record_id.is_some() && !references.is_empty() {
                 writeln!(
                     io.out,
-                    "Undoing it brings the inline keys back: `prx config rollback <record> --yes \
+                    "Undoing it brings the inline keys back: `prx config rollback <record> \
                      --restore-credentials`."
                 )?;
             }

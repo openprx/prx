@@ -67,8 +67,8 @@ fail locally. No parameter setting can change a provider's credential owner.
 
 Provider add/update/remove, model declarations, defaults and routes use the
 management change flow. For example, `prx providers add <PROVIDER> --fallback`
-previews adding that provider to the fallback chain; `--yes` applies the plan.
-High-risk changes also require confirmation naming the reported revision.
+adds that provider to the fallback chain; `--dry-run` prints the plan and writes nothing.
+`--yes` and `--confirm-high-risk` are accepted and need not be given.
 Provider or route removal is refused while an active selection references it.
 Credential set/remove are separate explicit mutations: use protected standard
 input, an environment-variable name or the hidden prompt for set. They are not
@@ -140,7 +140,7 @@ Console browser acceptance remains a separate requirement from route presence.
 
 `prx providers migrate` reports legacy inline keys, dialect declarations,
 unverified selections and alias-stored tokens. `--apply` constructs a migration
-plan; `--yes` writes it through the transaction flow. Inspect the plan before
+plan and writes it through the transaction flow unless `--dry-run` is given. Inspect the plan before
 adopting it and retain its rollback record. Migration does not create evidence
 that a provider supports an unverified model capability.
 
@@ -165,6 +165,6 @@ existing plan/apply protocol. See [commands and API examples](model-catalog.md#s
 counts. Startup and doctor warn about deprecated, retired and absent model
 references without rewriting stored selections. New retired selections are
 refused. `prx models migrate-retired` previews published replacements;
-`--yes` applies through PMM with normal validation, confirmation and history.
+It applies through PMM with normal validation and history (`--dry-run` only plans).
 See [catalog lifecycle and migration](model-catalog.md#release-catalog-lifecycle)
 for replacement conflicts, credential ownership and binary rollback.

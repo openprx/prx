@@ -13,16 +13,13 @@ pub(crate) async fn run_config(command: ConfigCommands, config: Config, io: &mut
             let at_full = config.autonomy.level == openprx::security::AutonomyLevel::Full;
             let service = service(config);
             let revision = service.revision().unwrap_or_else(|| "none".to_owned());
-            if !apply.yes || (!at_full && apply.confirm_high_risk.is_none()) {
-                if at_full {
-                    writeln!(
-                        io.out,
-                        "Dry run: stdin was not read. Set web_search.brave_api_key with --from-stdin --yes"
-                    )?;
+            if apply.dry_run || (!at_full && apply.confirm_high_risk.is_none()) {
+                if apply.dry_run {
+                    writeln!(io.out, "Dry run: stdin was not read; nothing was written.")?;
                 } else {
                     writeln!(
                         io.out,
-                        "Dry run: stdin was not read. Set web_search.brave_api_key with --from-stdin --yes --confirm-high-risk {revision}"
+                        "Nothing was written and stdin was not read: at this autonomy level pass --from-stdin --confirm-high-risk {revision}"
                     )?;
                 }
                 return Ok(());
@@ -84,7 +81,8 @@ pub(crate) async fn run_config(command: ConfigCommands, config: Config, io: &mut
         ConfigCommands::Rollback {
             id,
             last,
-            yes,
+            dry_run,
+            _yes: _,
             restore_credentials,
             disable_encryption,
         } => {
@@ -124,10 +122,8 @@ pub(crate) async fn run_config(command: ConfigCommands, config: Config, io: &mut
                 Some(revision) => revision,
                 None => config::files::current_config_revision(&service.config().config_path)?,
             };
-            // At Full the transaction asks for no confirmation; `--yes` still
-            // gates the CLI write.
-            if !yes && service.config().autonomy.level == openprx::security::AutonomyLevel::Full {
-                writeln!(io.out, "Dry run: nothing was written. Roll back with --yes")?;
+            if dry_run {
+                writeln!(io.out, "Dry run: nothing was written.")?;
                 return Ok(());
             }
             let outcome = service
@@ -135,7 +131,7 @@ pub(crate) async fn run_config(command: ConfigCommands, config: Config, io: &mut
                 .rollback(RollbackRequest {
                     record_id: &record.id,
                     expected_revision: &revision,
-                    confirm: yes,
+                    confirm: true,
                     restore_credentials,
                     disable_encryption,
                 })
@@ -155,8 +151,7 @@ pub(crate) async fn run_config(command: ConfigCommands, config: Config, io: &mut
                 Err(ConfigTransactionError::ConfirmationRequired {
                     required: "confirm", ..
                 }) => {
-                    writeln!(io.out, "Dry run: nothing was written. Roll back with --yes")?;
-                    Ok(())
+                    bail!("the rollback was refused: it needs a confirmation; nothing was written")
                 }
                 Err(ConfigTransactionError::ConfirmationRequired { required, .. }) => bail!(
                     "the rollback needs --{}: {}",
@@ -231,12 +226,8 @@ pub(crate) async fn run_config(command: ConfigCommands, config: Config, io: &mut
                 let plan =
                     openprx::identity::roles::NewRolePlan::prepare(service(config), &agent, &provider, &model).await?;
                 writeln!(io.out, "{}", plan.text())?;
-                if !apply.yes {
-                    writeln!(
-                        io.out,
-                        "Dry run: nothing was written. Apply with --yes; if required, use --confirm-high-risk {}",
-                        plan.revision().unwrap_or("none")
-                    )?;
+                if apply.dry_run {
+                    writeln!(io.out, "Dry run: nothing was written.")?;
                     return Ok(());
                 }
                 let outcome = plan.apply(apply.confirm_high_risk.as_deref()).await?;
@@ -314,9 +305,10 @@ async fn run_history(command: HistoryCommands, config: Config, io: &mut Io<'_>) 
             }
             write!(io.out, "{}", render_plan(&record.summary, &[]))?;
         }
-        HistoryCommands::Purge { yes } => {
-            if !yes {
-                bail!("purging removes every history record and cannot be undone; confirm with --yes");
+        HistoryCommands::Purge { dry_run, _yes: _ } => {
+            if dry_run {
+                writeln!(io.out, "Dry run: nothing was written; purging removes every history record.")?;
+                return Ok(());
             }
             let removed = service.transactions().purge_history().await?;
             writeln!(io.out, "Removed {removed} history records.")?;
@@ -720,7 +712,7 @@ mod tests {
             "{out}"
         );
 
-        let (result, out) = run_cli(&["config", "rollback", "--last"], reload(&dir).await, "", &[]).await;
+        let (result, out) = run_cli(&["config", "rollback", "--last", "--dry-run"], reload(&dir).await, "", &[]).await;
         let error = result.expect_err("test: nothing restorable to roll back");
         assert!(
             error.to_string().contains("no recorded change to roll back"),
@@ -987,7 +979,8 @@ mod tests {
                 }),
             ),
         ];
-        for (args, change) in cases {
+        for (mut args, change) in cases {
+            args.push("--dry-run");
             let service = ManagementService::new(config::new_shared(config.clone()));
             let expected = service
                 .plan(&change, ConfigActor::Cli)
@@ -1002,7 +995,7 @@ mod tests {
             );
             assert_eq!(
                 &out[expected.len()..],
-                "Dry run: nothing was written. Apply it with --yes\n",
+                "Dry run: nothing was written.\n",
                 "{args:?}"
             );
             assert_eq!(stored(&dir), before, "{args:?}: a dry run wrote");
@@ -1044,10 +1037,10 @@ mod tests {
         assert_ne!(text.as_bytes(), before.as_slice(), "test: the edit changes the file");
         std::fs::write(&posted, text).expect("test: write");
         let path = posted.to_str().expect("test: path");
-        let (result, out) = run_cli(&["config", "apply", "--file", path], config.clone(), "", &[]).await;
+        let (result, out) = run_cli(&["config", "apply", "--file", path, "--dry-run"], config.clone(), "", &[]).await;
         result.expect("test: dry run");
         assert!(
-            out.ends_with("Dry run: nothing was written. Apply it with --yes\n"),
+            out.ends_with("Dry run: nothing was written.\n"),
             "{out}"
         );
         assert_eq!(
@@ -1480,11 +1473,11 @@ mod tests {
 
         // Without --yes nothing is written.
         let changed = stored(&dir);
-        let (result, out) = run_cli(&["config", "rollback", "--last"], reload(&dir).await, "", &[]).await;
+        let (result, out) = run_cli(&["config", "rollback", "--last", "--dry-run"], reload(&dir).await, "", &[]).await;
         result.expect("test: dry rollback");
         assert!(out.contains("  + model_routes[0].hint = \"fast\"\n"), "{out}");
         assert!(
-            out.ends_with("Dry run: nothing was written. Roll back with --yes\n"),
+            out.ends_with("Dry run: nothing was written.\n"),
             "{out}"
         );
         assert_eq!(stored(&dir), changed);

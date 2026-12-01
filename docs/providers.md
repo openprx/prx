@@ -887,8 +887,8 @@ never executed.
 ## Managing a model fallback
 
 `prx providers add openai --fallback --model MODEL` plans an addition to
-`reliability.model_fallbacks` for the current explicit default model. Apply it
-with `--yes` and the revision confirmation printed by the plan. The model list
+`reliability.model_fallbacks` for the current explicit default model. The change
+applies directly; add `--dry-run` to print the plan only. The model list
 is shared by the provider chain; it is not a provider-specific binding. Adding
 the default provider does not duplicate it in `fallback_providers`. Each affected
 provider/model pair must pass the normal capability and credential validation.
@@ -1306,7 +1306,7 @@ generation prepares its settings again and can warn again.
 counts. Startup and doctor warn about deprecated, retired and absent model
 references without rewriting stored selections. New retired selections are
 refused. `prx models migrate-retired` previews published replacements;
-`--yes` applies through PMM with normal validation, confirmation and history.
+It applies through PMM with normal validation and history (`--dry-run` only plans).
 See [catalog lifecycle and migration](model-catalog.md#release-catalog-lifecycle)
 for replacement conflicts, credential ownership and binary rollback.
 
