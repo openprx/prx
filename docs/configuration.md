@@ -1834,8 +1834,11 @@ The pass runs at the start of each process that builds the memory backend
 (at most 2 batches), and hourly in the gateway (at most 20 batches, reading the
 live configuration each hour). A pass that uses all its batches with expired
 rows left is followed by further passes of 20 batches, 2 seconds apart, on one
-background thread of the process, until a pass finds no expired row; the log
-line `message log retention pass` carries `more=true` while rows remain. A start-up pass is skipped when a pass completed
+background thread of the process, until a pass finds no expired row. Each of
+those passes logs `message log retention pass` (with `more=true` while rows
+remain), and the last one adds `message log retention backlog drained` with the
+number of passes and deleted events. A batch aims at 100 ms of writer time and
+shrinks after a batch that took longer. A start-up pass is skipped when a pass completed
 less than 55 minutes ago, and also when any pass started less than 15 minutes
 ago, so a pass that keeps failing is retried at most every 15 minutes rather
 than at every start. The hourly tick is not held back by that rule. A pass is

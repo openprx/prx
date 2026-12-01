@@ -53,8 +53,11 @@ const MAX_DRAIN_PAUSE: Duration = Duration::from_millis(250);
 /// with the chunk size (about 2.7 ms per row at 8 to 4,096 rows per chunk on a
 /// 300k-row store), so the duty cycle is what sets the drain speed. A chunk
 /// still aims far below the 500 ms writer bound, and other writers find the
-/// lock free between chunks.
-const BACKGROUND_TARGET: Duration = Duration::from_millis(120);
+/// lock free between chunks. The target leaves room under the 250 ms writer
+/// bound for a chunk whose cost per row is about three times the last chunk's
+/// (the sizing follows the last chunk, so it cannot foresee a jump; a chunk of
+/// 120 ms overran to 375 ms on a loaded host).
+const BACKGROUND_TARGET: Duration = Duration::from_millis(75);
 const BACKGROUND_MAX_ROWS: usize = 512;
 const BACKGROUND_MIN_PAUSE: Duration = Duration::from_millis(20);
 const BACKGROUND_MAX_PAUSE: Duration = Duration::from_millis(100);

@@ -19,8 +19,17 @@ const BACKOFF_SECS: i64 = 15 * 60;
 const MIN_RETENTION_DAYS: u64 = 15;
 /// Rows scanned per batch.
 const SCAN_ROWS: i64 = 2_000;
-/// Eligible units deleted per batch.
+/// Most eligible units deleted per batch.
 const BATCH_UNITS: usize = 200;
+/// Units of the first batch of a pass, and the fewest of any batch.
+const FIRST_UNITS: usize = 50;
+const MIN_UNITS: usize = 4;
+/// The writer time one batch transaction aims at. The next batch takes as many
+/// units as fit it at the last batch's cost per unit (at most twice the last
+/// batch and [`BATCH_UNITS`]), so a batch that overran is followed by a
+/// smaller one; the 250 ms writer bound leaves room for a cost per unit about
+/// 2.5 times the last batch's.
+const BATCH_TARGET: std::time::Duration = std::time::Duration::from_millis(100);
 
 const INDEXES: &str = "
     CREATE INDEX IF NOT EXISTS idx_message_events_retention_run
@@ -205,8 +214,9 @@ pub(super) fn trim(
     let mut cursor = start;
     let mut resweep = true;
     let mut finished = false;
+    let mut units = FIRST_UNITS;
     for _ in 0..max_batches {
-        if batch(memory, &cutoff_text, &mut cursor, &mut trim)? {
+        if batch(memory, &cutoff_text, &mut cursor, &mut trim, &mut units)? {
             continue;
         }
         // A unit kept only because a later row named it as its cause (E5) is
@@ -265,10 +275,10 @@ struct Scan {
 }
 
 /// Reads the rows older than the cutoff after `cursor` (at most `SCAN_ROWS`) and
-/// decides each unit with [`eligible`] on this reader, up to `BATCH_UNITS`
+/// decides each unit with [`eligible`] on this reader, up to `units`
 /// candidates. The decision is provisional: the writer re-checks every candidate.
 /// Returns `None` when no row is left (the sweep is complete).
-fn scan(conn: &Connection, cutoff: &str, cursor: i64) -> anyhow::Result<Option<Scan>> {
+fn scan(conn: &Connection, cutoff: &str, cursor: i64, units: usize) -> anyhow::Result<Option<Scan>> {
     let tables = tables(conn)?;
     let rows = {
         let mut statement = conn.prepare(
@@ -300,7 +310,7 @@ fn scan(conn: &Connection, cutoff: &str, cursor: i64) -> anyhow::Result<Option<S
         };
         if !decided.contains_key(&unit) {
             let keep = eligible(conn, &unit, cutoff, tables)?;
-            if keep && candidates.len() >= BATCH_UNITS {
+            if keep && candidates.len() >= units {
                 more = true;
                 break;
             }
@@ -328,16 +338,26 @@ fn tables(conn: &Connection) -> anyhow::Result<Tables> {
 /// the writer. Returns `false` when the scan reached the last row older than the
 /// cutoff (the sweep is complete). The open-snapshot check (E6) and the throttle
 /// are made once per pass in `trim`, not per batch.
-fn batch(memory: &SqliteMemory, cutoff: &str, cursor: &mut i64, trim: &mut MessageTrim) -> anyhow::Result<bool> {
+///
+/// `limit` is the unit limit of this batch; it is set for the next batch from
+/// this batch's writer time (see [`BATCH_TARGET`]).
+fn batch(
+    memory: &SqliteMemory,
+    cutoff: &str,
+    cursor: &mut i64,
+    trim: &mut MessageTrim,
+    limit: &mut usize,
+) -> anyhow::Result<bool> {
     let scanned = {
         let reader = memory.pool.read()?;
-        scan(reader.connection()?, cutoff, *cursor)?
+        scan(reader.connection()?, cutoff, *cursor, *limit)?
     };
     let Some(Scan { candidates, more, next }) = scanned else {
         return Ok(false);
     };
     trim.batches += 1;
     let writer = memory.pool.write();
+    let held_from = std::time::Instant::now();
     let tx = begin_immediate(&writer)?;
     let tables = tables(&tx)?;
     let mut units = Vec::new();
@@ -349,6 +369,7 @@ fn batch(memory: &SqliteMemory, cutoff: &str, cursor: &mut i64, trim: &mut Messa
     if units.is_empty() {
         tx.commit()?;
         *cursor = next;
+        *limit = next_units(*limit, 0, held_from.elapsed());
         return Ok(more);
     }
 
@@ -402,7 +423,25 @@ fn batch(memory: &SqliteMemory, cutoff: &str, cursor: &mut i64, trim: &mut Messa
     }
     tx.commit()?;
     *cursor = next;
+    *limit = next_units(*limit, units.len(), held_from.elapsed());
     Ok(more)
+}
+
+/// The unit limit of the next batch: as many units as fit [`BATCH_TARGET`] at
+/// the cost per unit of the last batch (`done` units in `held`), at most twice
+/// the last `limit` and [`BATCH_UNITS`], at least [`MIN_UNITS`]. A batch that
+/// deleted nothing (`done` 0) leaves the limit as it was unless it overran.
+fn next_units(limit: usize, done: usize, held: std::time::Duration) -> usize {
+    if done == 0 {
+        return if held > BATCH_TARGET {
+            (limit / 2).max(MIN_UNITS)
+        } else {
+            limit
+        };
+    }
+    let per_unit = (held.as_micros() / u128::try_from(done).unwrap_or(1)).max(1);
+    let fit = usize::try_from(BATCH_TARGET.as_micros() / per_unit).unwrap_or(BATCH_UNITS);
+    fit.clamp(MIN_UNITS, limit.saturating_mul(2).clamp(MIN_UNITS, BATCH_UNITS))
 }
 
 /// Rules E1-E8 for one unit, evaluated by the scan and again in the batch
