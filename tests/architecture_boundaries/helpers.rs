@@ -509,31 +509,11 @@ pub(super) fn test_module_files_of(files: &[(String, String)]) -> BTreeSet<Strin
     let mut edges = Vec::new();
     let mut test_only = BTreeSet::new();
     for (relative, raw_text) in files {
-        if is_test_only_file(raw_text) {
+        let loaders = file_module_loaders(relative, raw_text);
+        if loaders.test_only {
             test_only.insert(relative.clone());
         }
-        let raw: Vec<char> = raw_text.chars().collect();
-        let masked_text = blank_comments_and_literals(raw_text);
-        let masked: Vec<char> = masked_text.chars().collect();
-        let production: Vec<char> = strip_cfg_test_items(&masked_text).chars().collect();
-        let dir = relative.rsplit_once('/').map_or("", |(dir, _)| dir);
-        let file = relative.rsplit('/').next().unwrap_or_default();
-        let module_dir = if matches!(file, "mod.rs" | "lib.rs" | "main.rs") {
-            dir.to_string()
-        } else {
-            format!("{dir}/{}", file.trim_end_matches(".rs"))
-        };
-        collect_module_loaders(
-            relative,
-            &raw,
-            &masked,
-            &production,
-            0,
-            masked.len(),
-            &module_dir,
-            dir,
-            &mut edges,
-        );
+        edges.extend(loaders.edges.iter().cloned());
     }
     loop {
         let before = test_only.clone();
@@ -551,6 +531,75 @@ pub(super) fn test_module_files_of(files: &[(String, String)]) -> BTreeSet<Strin
             return test_only;
         }
     }
+}
+
+/// What [`test_module_files_of`] reads from one file: whether the file is
+/// test-only by its own marker, and the `(parent, child, locally test-only)`
+/// loader edges its `mod` declarations make.
+struct FileModuleLoaders {
+    test_only: bool,
+    edges: Vec<(String, String, bool)>,
+}
+
+/// Per-file results of [`file_module_loaders`], shared by every thread of the
+/// process: every tree scanner, and every scenario of every planted-violation
+/// probe, classifies the same disk files again. An entry is found by the
+/// relative path and a hash of the text and returned only when the stored
+/// text is byte-identical, so a memo hit is always the exact result.
+type LoaderMemo =
+    std::collections::HashMap<(String, u64), Vec<(std::sync::Arc<str>, std::sync::Arc<FileModuleLoaders>)>>;
+
+static LOADER_MEMO: std::sync::LazyLock<parking_lot::Mutex<LoaderMemo>> = std::sync::LazyLock::new(Default::default);
+
+/// The loader edges and the test-only marker of the file `relative` with text
+/// `raw_text` (memoized in [`LOADER_MEMO`]).
+fn file_module_loaders(relative: &str, raw_text: &str) -> std::sync::Arc<FileModuleLoaders> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    raw_text.hash(&mut hasher);
+    let key = (relative.to_string(), hasher.finish());
+    let hit = LOADER_MEMO.lock().get(&key).and_then(|entries| {
+        entries
+            .iter()
+            .find(|(stored, _)| stored.as_ref() == raw_text)
+            .map(|(_, loaders)| std::sync::Arc::clone(loaders))
+    });
+    if let Some(loaders) = hit {
+        return loaders;
+    }
+    let raw: Vec<char> = raw_text.chars().collect();
+    let masked_text = blank_comments_and_literals(raw_text);
+    let masked: Vec<char> = masked_text.chars().collect();
+    let production: Vec<char> = strip_cfg_test_items(&masked_text).chars().collect();
+    let dir = relative.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let file = relative.rsplit('/').next().unwrap_or_default();
+    let module_dir = if matches!(file, "mod.rs" | "lib.rs" | "main.rs") {
+        dir.to_string()
+    } else {
+        format!("{dir}/{}", file.trim_end_matches(".rs"))
+    };
+    let mut edges = Vec::new();
+    collect_module_loaders(
+        relative,
+        &raw,
+        &masked,
+        &production,
+        0,
+        masked.len(),
+        &module_dir,
+        dir,
+        &mut edges,
+    );
+    let loaders = std::sync::Arc::new(FileModuleLoaders {
+        test_only: is_test_only_file(raw_text),
+        edges,
+    });
+    LOADER_MEMO
+        .lock()
+        .entry(key)
+        .or_default()
+        .push((std::sync::Arc::from(raw_text), std::sync::Arc::clone(&loaders)));
+    loaders
 }
 
 /// The production source files: every file under `src/` that
