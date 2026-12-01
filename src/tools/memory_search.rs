@@ -73,6 +73,25 @@ fn parse_min_score(args: &serde_json::Value) -> f64 {
 /// `require_owner_match` is deliberately **not** read here: the caller sets it
 /// from [`crate::tools::execution::scope_requires_owner_match`] so the bit
 /// survives even a missing or malformed scope block.
+/// The autosave key of the running turn's input (`user_msg:<run id>`), from
+/// the run id of the runtime-trusted scope block; `None` without one.
+fn current_input_key(args: &serde_json::Value) -> Option<String> {
+    let trusted = args
+        .get("_zc_scope_trusted")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if !trusted {
+        return None;
+    }
+    let run_id = args
+        .get("_zc_scope")?
+        .get("run_id")?
+        .as_str()
+        .map(str::trim)
+        .filter(|run_id| !run_id.is_empty())?;
+    Some(crate::agent::context_recall::current_input_memory_key(run_id))
+}
+
 fn parse_scope_ctx(args: &serde_json::Value) -> Option<MemoryWriteContext> {
     let trusted = args
         .get("_zc_scope_trusted")
@@ -200,6 +219,12 @@ impl Tool for MemorySearchTool {
             .await?;
         if base_read {
             entries.retain(|entry| !crate::memory::is_ramflux_scoped_key(&entry.key));
+        }
+        // The autosave of the turn running this search holds the query itself:
+        // the prompt must not find itself. Named by the run id of the trusted
+        // scope, never by text.
+        if let Some(own_input) = current_input_key(&args) {
+            entries.retain(|entry| entry.key != own_input);
         }
         entries.retain(|entry| {
             let score = entry

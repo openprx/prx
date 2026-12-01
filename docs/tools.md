@@ -1212,6 +1212,9 @@ chat record is session-restore state and is never a recall or search candidate
 would match unrelated text); a sealed value is not searched for either; a sealed
 copy that cannot be read is left. The tool result says how many copies it
 removed, or why none were searched for, and how many sealed copies were left.
+`memory_search` never returns the autosave of the turn that runs the search
+(`user_msg:<run id>` of the running turn), so a query never finds the prompt
+that asked it.
 
 The write is bounded the same way. `memory_store` is not on the default MCP
 surface either, but it is on the owner-isolation-aware list, so an operator
