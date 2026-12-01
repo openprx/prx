@@ -161,6 +161,76 @@ impl MessagingRuntime {
         Ok(runtime)
     }
 
+    /// Start the mailbox retention sweep for idle scopes from the daemon tick
+    /// (a writer's own pass skips the stream it writes, so an owner with one
+    /// stream is collected only here). Only rows the retention rule already
+    /// expired go; the bound per tick is [`SqliteMailbox::sweep_idle_scopes`]'s.
+    ///
+    /// The sweep runs on the blocking pool and is not awaited. It reads no
+    /// task-local state (hook identity, approval context), so leaving the
+    /// tick's task loses nothing. At most one sweep runs at a time. The
+    /// runtime it opens is kept for the process, so a tick never reopens the
+    /// store; a failed open is retried after one retention interval.
+    pub fn spawn_idle_gc(config: &Arc<crate::config::Config>) {
+        use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        static OPEN_AFTER: AtomicI64 = AtomicI64::new(0);
+        static HELD: OnceLock<Mutex<Option<Arc<MessagingRuntime>>>> = OnceLock::new();
+        const OPEN_RETRY_SECONDS: i64 = 300;
+        struct Running;
+        impl Drop for Running {
+            fn drop(&mut self) {
+                RUNNING.store(false, Ordering::Release);
+            }
+        }
+        if config.memory.backend != "sqlite" || RUNNING.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let config = Arc::clone(config);
+        drop(crate::runtime::blocking::spawn_blocking(move || {
+            let _running = Running;
+            let workspace = config.workspace_dir.to_string_lossy();
+            let runtime = {
+                let mut held = HELD.get_or_init(Mutex::default).lock();
+                match held.as_ref().filter(|runtime| runtime.workspace == workspace) {
+                    Some(runtime) => Arc::clone(runtime),
+                    None => {
+                        let now = chrono::Utc::now().timestamp();
+                        if now < OPEN_AFTER.load(Ordering::Acquire) {
+                            return;
+                        }
+                        let opened = Self::running(&config.workspace_dir).map_or_else(|| Self::for_config(&config), Ok);
+                        match opened {
+                            Ok(runtime) => {
+                                *held = Some(Arc::clone(&runtime));
+                                runtime
+                            }
+                            Err(error) => {
+                                OPEN_AFTER.store(now.saturating_add(OPEN_RETRY_SECONDS), Ordering::Release);
+                                tracing::warn!(
+                                    error = %crate::agent::diagnostics::error_class(&error),
+                                    "mailbox retention sweep could not open the mailbox store"
+                                );
+                                return;
+                            }
+                        }
+                    }
+                }
+            };
+            match runtime.store.sweep_idle_scopes() {
+                Ok(report) if !report.is_empty() => tracing::info!(
+                    bodies = report.bodies,
+                    receipts = report.receipts,
+                    outboxes = report.outboxes,
+                    parents = report.parents,
+                    "mailbox retention sweep collected expired rows"
+                ),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(error = %error, "mailbox retention sweep failed"),
+            }
+        }));
+    }
+
     /// The runtime already serving `workspace_dir` in this process, if any,
     /// without replacing its configuration (unlike [`Self::for_config`]).
     pub(crate) fn running(workspace_dir: &std::path::Path) -> Option<Arc<Self>> {

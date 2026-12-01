@@ -36,10 +36,23 @@ struct State {
     executions: HashMap<SessionAddr, (MailboxScope, String)>,
     /// `(workspace, owner)` -> clock second of its last committed retention pass.
     gc_at: HashMap<(String, String), i64>,
+    sweep: Sweep,
+}
+
+/// Progress of the idle-scope retention sweep run off the daemon tick.
+#[derive(Default)]
+struct Sweep {
+    /// A sweep is running; another tick does not start a second one.
+    running: bool,
+    /// Last scope id visited by an unfinished cycle; `None` starts a cycle.
+    cursor: Option<String>,
+    /// Clock second the last cycle started.
+    started_at: Option<i64>,
 }
 
 /// Seconds between two retention passes of one owner, run by its next accept or
-/// publish. Housekeeping only: nothing waits for it and nothing is refused.
+/// publish, and between two cycles of the idle-scope sweep run off the daemon
+/// tick. Housekeeping only: nothing waits for it and nothing is refused.
 const GC_INTERVAL_SECONDS: i64 = 300;
 
 pub(in crate::memory::sqlite) struct Lease {
@@ -155,5 +168,34 @@ impl Runtime {
             .lock()
             .gc_at
             .insert((workspace.to_owned(), owner.to_owned()), now);
+    }
+    /// Start an idle-scope sweep at `now` when one is due. Returns the scope
+    /// id to continue after (`None` starts a new cycle), or `None` when a
+    /// sweep is running or the last cycle started less than one retention
+    /// interval ago. Every start is followed by [`Self::sweep_finish`].
+    pub fn sweep_start(&self, now: i64) -> Option<Option<String>> {
+        let mut state = self.state.lock();
+        let sweep = &mut state.sweep;
+        if sweep.running {
+            return None;
+        }
+        if sweep.cursor.is_none() {
+            if sweep
+                .started_at
+                .is_some_and(|last| now.saturating_sub(last) < GC_INTERVAL_SECONDS)
+            {
+                return None;
+            }
+            sweep.started_at = Some(now);
+        }
+        sweep.running = true;
+        Some(sweep.cursor.clone())
+    }
+    /// End the running sweep; `next` is where the cycle continues, `None` when
+    /// it finished.
+    pub fn sweep_finish(&self, next: Option<String>) {
+        let mut state = self.state.lock();
+        state.sweep.running = false;
+        state.sweep.cursor = next;
     }
 }

@@ -433,6 +433,7 @@ fn spawn_state_writer(config: Config, shared_config: crate::config::SharedConfig
         loop {
             interval.tick().await;
             crate::health::touch_component("daemon");
+            crate::messaging::runtime::MessagingRuntime::spawn_idle_gc(&shared_config.load_full());
             let mut json = crate::health::snapshot_json();
             if let Some(obj) = json.as_object_mut() {
                 obj.insert("written_at".into(), serde_json::json!(Utc::now().to_rfc3339()));
