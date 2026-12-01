@@ -855,7 +855,7 @@ async fn delete(
         revision,
     };
     let pause_jobs = || {
-        crate::cron::agent_jobs::retire(&state.config.load_full(), &principal.owner_id, name.as_str())
+        crate::cron::agent_jobs::retire(&state.config.load_full(), name.as_str())
             .map_err(|_| Refusal::storage("the agent jobs could not be paused"))
     };
     if registry.live(&key)?.is_some_and(|(_, retired)| retired) {

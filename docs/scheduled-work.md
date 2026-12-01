@@ -401,6 +401,11 @@ prx cron remove <job-id>
 prx cron mark-operator <job-id>
 
 prx xin status
+Retiring a named agent (`DELETE /api/agents/{name}`) pauses every cron job,
+Xin task and Xin goal that agent created, and its purge removes them: the
+jobs are chosen by their recorded creator agent, so jobs the agent created in
+an rf conversation (owned by that conversation's owner) are included, while
+jobs another agent or the install owner created are not touched.
 prx xin list
 prx xin add health-watch "Inspect service health" --recurring --interval-secs 3600
 prx xin update <task-id> --priority high

@@ -57,7 +57,13 @@ fn open_existing(path: &Path) -> Result<Option<Connection>> {
 }
 
 /// The name is a validated stable name; all incarnations of that name are paused.
-pub(crate) fn retire(config: &Config, owner: &str, name: &str) -> Result<()> {
+///
+/// Rows are selected by `creator_agent` alone: a named agent is one per
+/// install, and the work it created in an rf conversation is owned by that
+/// conversation's owner, not by the install owner who retires it. Work no
+/// named agent of this name created (the install owner's own, another
+/// agent's) never matches the `n:<name>:` prefix.
+pub(crate) fn retire(config: &Config, name: &str) -> Result<()> {
     let prefix = format!("n:{name}:");
     for (path, tables) in [
         (config.workspace_dir.join("cron/jobs.db"), &["cron_jobs"][..]),
@@ -72,9 +78,10 @@ pub(crate) fn retire(config: &Config, owner: &str, name: &str) -> Result<()> {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for table in tables {
             let goals = if *table == "xin_goals" {
-                let mut query = tx.prepare("SELECT id FROM xin_goals WHERE owner_id=?1 AND substr(creator_agent,1,length(?2))=?2 AND enabled<>0")?;
+                let mut query =
+                    tx.prepare("SELECT id FROM xin_goals WHERE substr(creator_agent,1,length(?1))=?1 AND enabled<>0")?;
                 query
-                    .query_map(params![owner, prefix], |row| row.get::<_, String>(0))?
+                    .query_map(params![prefix], |row| row.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?
             } else {
                 Vec::new()
@@ -85,7 +92,7 @@ pub(crate) fn retire(config: &Config, owner: &str, name: &str) -> Result<()> {
             } else {
                 ",last_status='retired'"
             };
-            tx.execute(&format!("UPDATE {table} SET enabled=0,version=version+1{status} WHERE owner_id=?1 AND substr(creator_agent,1,length(?2))=?2 AND enabled<>0"),params![owner,prefix])?;
+            tx.execute(&format!("UPDATE {table} SET enabled=0,version=version+1{status} WHERE substr(creator_agent,1,length(?1))=?1 AND enabled<>0"),params![prefix])?;
             for id in goals {
                 crate::xin::store::record_retired_goal(&tx, config, &id)?;
             }
@@ -113,6 +120,11 @@ const XIN_STORES: &[(&str, &str)] = &[
 ];
 
 /// Per-side-store receipts keep row counts stable across a crash between databases.
+///
+/// The purged jobs are selected by `creator_agent` alone, as [`retire`]
+/// pauses them: every job the named agent created, whichever conversation
+/// (the install owner's or an rf conversation's) owns it. The receipt stays
+/// keyed by the purging owner.
 pub(crate) fn purge(work: &crate::memory::agent_erasure::EraseWork) -> Result<BTreeMap<String, u64>> {
     let workspace = std::path::Path::new(&work.workspace);
     let mut counts = BTreeMap::new();
@@ -141,7 +153,12 @@ pub(crate) fn purge(work: &crate::memory::agent_erasure::EraseWork) -> Result<BT
             serde_json::from_str::<BTreeMap<String, u64>>(&saved)?
         } else {
             tx.execute_batch("CREATE TEMP TABLE purge_job_ids(id TEXT PRIMARY KEY);")?;
-            tx.execute(&format!("INSERT INTO purge_job_ids SELECT job_id FROM {owners} WHERE owner_id=?1 AND substr(creator_agent,1,length(?2))=?2"),params![work.owner,format!("n:{}:",work.agent)])?;
+            tx.execute(
+                &format!(
+                    "INSERT INTO purge_job_ids SELECT job_id FROM {owners} WHERE substr(creator_agent,1,length(?1))=?1"
+                ),
+                params![format!("n:{}:", work.agent)],
+            )?;
             if owners == "xin_job_owners" {
                 tx.execute("INSERT OR IGNORE INTO purge_job_ids SELECT id FROM xin_steps WHERE goal_id IN(SELECT id FROM purge_job_ids)",[])?;
             }
