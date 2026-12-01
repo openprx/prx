@@ -269,6 +269,9 @@ impl TurnRuntimeService {
         } else {
             fit.full_tokens
         };
+        if proof.child_scope().is_some() {
+            log_child_surface(proof, turn_level(&self.security, proof), &catalog, &published, &facts);
+        }
         // The turn's one accounting scope, created at opening. Without the
         // prediction hop nothing has been charged to it yet.
         let accounting = accounting_scope(self, proof, budgets, deadline);
@@ -456,6 +459,33 @@ impl TurnRuntimeService {
 
         Ok(context)
     }
+}
+
+/// Log the tool surface a child turn (task or process worker) publishes, by
+/// public name, so a worker log shows what the child's model could call.
+/// Tool names only; no arguments, identities or secrets.
+fn log_child_surface(
+    proof: &dyn TurnSourceProof,
+    level: crate::security::AutonomyLevel,
+    catalog: &crate::tools::capability::catalog::CatalogView<'_>,
+    published: &BTreeSet<crate::tools::capability::contract::CapabilityRef>,
+    facts: &PublicationFacts,
+) {
+    let tools = published
+        .iter()
+        .filter_map(|reference| catalog.entry_any(&reference.id))
+        .map(|entry| entry.public_name.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    tracing::info!(
+        surface = ?proof.surface(),
+        level = ?level,
+        fit_defers = facts.fit_defers,
+        child_discovery = facts.child_discovery,
+        count = published.len(),
+        tools = %tools,
+        "child turn published tool surface"
+    );
 }
 
 /// The turn's one accounting scope, created at opening (R9). The scope is
