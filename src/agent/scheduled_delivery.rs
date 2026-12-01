@@ -18,6 +18,28 @@ use uuid::Uuid;
 /// Characters of the reply carried by the message, after redaction.
 const MESSAGE_CHARS: usize = 16_000;
 
+/// The bridge conversation each cron run's `message` delivery started an
+/// unsolicited turn in, keyed by the run id (`cron:{job}:{attempt}`). The
+/// scheduler takes the entry after the run's commit, so an `announce` to the
+/// same conversation is not sent a second time. Only cron runs are recorded,
+/// and every claimed cron run takes its entry, so the map holds in-flight runs.
+static CRON_BRIDGE_DELIVERIES: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<String, BridgeTarget>>,
+> = std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+
+/// A bridge instance name (`ramflux:<id_hash(account)>`) and a conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BridgeTarget {
+    pub channel: String,
+    pub conversation_id: String,
+}
+
+/// The bridge conversation the `message` delivery of cron run `run_id`
+/// reached, if it reached one. Removes the record.
+pub(crate) fn take_cron_bridge_delivery(run_id: &str) -> Option<BridgeTarget> {
+    CRON_BRIDGE_DELIVERIES.lock().remove(run_id)
+}
+
 /// The outcome of one delivery attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Delivered {
@@ -144,6 +166,15 @@ async fn attempt_text(
                     if started.is_started() {
                         route.kind = "bridge";
                         route.reason = Some("unsolicited_turn_started");
+                        if run_id.starts_with("cron:") {
+                            CRON_BRIDGE_DELIVERIES.lock().insert(
+                                run_id.to_owned(),
+                                BridgeTarget {
+                                    channel: bridge.channel.clone(),
+                                    conversation_id: bridge.conversation_id.clone(),
+                                },
+                            );
+                        }
                         return Delivered::Sent;
                     }
                     route.bridge_note = Some(started.reason());

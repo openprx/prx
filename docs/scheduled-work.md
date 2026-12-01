@@ -208,7 +208,14 @@ target, `bridge` (why the bridge was not used, or `none`), `outcome`
 finished cron run that posts its result nowhere logs the same line with
 `route=none` and `outcome=skipped`: a shell job with `reason=shell_job`, and an
 agent job whose `deliver` is `note` or `none` with `reason=delivery_none`. A
-job with an `announce` delivery is not logged there. A message to a
+job with an `announce` delivery is not logged there. When a cron run's
+`message` delivery started a turn in the creating bridge conversation and the
+job also announces to that same conversation, the announce is not sent: the
+message is the one delivery, and the log says `cron announce not sent`. The
+decision follows what the run delivered, not the job's settings: a job with
+`deliver = none`, a run whose message went to the creating session's mailbox
+instead of the bridge, and a run whose message was not delivered still send the
+announce, and an announce to any other conversation is unchanged. A message to a
 Console session with no live receiver is stored and is taken at the session's
 next submission or at the gateway's restart. A note that was delivered as a
 message is not repeated at the next turn, unless an older successful run of the

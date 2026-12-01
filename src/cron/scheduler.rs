@@ -468,6 +468,9 @@ async fn run_claimed_job(
     let claim_state = Arc::new(parking_lot::Mutex::new(claim));
     let workflow_claim = Arc::clone(&claim_state);
     let workflow_authority = claim_state.lock().clone();
+    // The run id the agent run's envelope carries (`RuntimeEnvelope::cron`),
+    // under which its `message` delivery records a bridge conversation.
+    let run_id = format!("cron:{}:{}", job.id, workflow_authority.attempt_id);
     let mut workflow = Box::pin(async move {
         let (success, output) = execute_job_with_retry_internal(config, security, job, Some(&workflow_authority)).await;
         let finished_at = Utc::now();
@@ -503,6 +506,7 @@ async fn run_claimed_job(
     .await;
     match drive_result {
         LeaseDriveResult::Completed((committed, output)) => {
+            let message_bridge = crate::agent::scheduled_delivery::take_cron_bridge_delivery(&run_id);
             // Delivery is the run's one externally visible act, so it happens
             // strictly after the fencing compare-and-set above has committed.
             // Announcing first meant a worker whose lease had already been
@@ -520,7 +524,7 @@ async fn run_claimed_job(
                 return (false, output);
             }
             super::delivery_log::emit_unrouted(job);
-            match deliver_if_configured(config, security, job, &output, delivery_level).await {
+            match deliver_if_configured(config, security, job, &output, delivery_level, message_bridge.as_ref()).await {
                 // A withheld delivery is reported on the job's event stream by
                 // `record_withheld_delivery`, not treated as a run failure: the
                 // job did its work, the operator's rules stopped the message.
@@ -544,6 +548,8 @@ async fn run_claimed_job(
             detected_at,
             reason,
         } => {
+            // A lost run announces nothing; drop its record.
+            drop(crate::agent::scheduled_delivery::take_cron_bridge_delivery(&run_id));
             let lost = after_workflow_drop(workflow, || {
                 record_lost_claim_best_effort(config, job, &claim, detected_at, reason);
                 tracing::warn!(job_id = %job.id, attempt_id = %claim.attempt_id, reason, "cron claim authority lost; cancelling workflow");
@@ -999,6 +1005,7 @@ async fn deliver_if_configured(
     job: &CronJob,
     raw_output: &str,
     level: crate::security::AutonomyLevel,
+    message_bridge: Option<&crate::agent::scheduled_delivery::BridgeTarget>,
 ) -> Result<DeliveryOutcome> {
     // Cap delivery output to prevent OOM on large command stdout.
     const MAX_DELIVERY_BYTES: usize = 4096;
@@ -1027,6 +1034,12 @@ async fn deliver_if_configured(
 
     // MUTATION GUARD: authorization happens before any channel object is built,
     // so a refused destination never reaches a network client at all.
+    // The run's own `message` delivery already started a turn in this very
+    // conversation: that durable delivery is the one delivery.
+    if message_bridge.is_some_and(|reached| reached.channel == channel && reached.conversation_id == target) {
+        tracing::info!(job_id = %job.id, "cron announce not sent: the run's message delivery reached the same conversation");
+        return Ok(DeliveryOutcome::Sent);
+    }
     let dst_channel = channel.to_ascii_lowercase();
     if !delivery_is_authorized(security, job, level, &dst_channel, target) {
         record_withheld_delivery(config, job, &dst_channel, target);

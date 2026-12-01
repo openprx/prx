@@ -131,9 +131,16 @@ async fn a_denied_announce_destination_is_withheld_and_recorded_on_the_job() {
     let job = announcing_job(&config, telegram_creator(), "telegram", "12345");
     let security = outbound_policy(vec![outbound_rule(None, &[], &["telegram:12345"])]);
 
-    let outcome = deliver_if_configured(&config, &security, &job, "daily report", delivery_level(&config, &job))
-        .await
-        .expect("test: a withheld delivery is not an error");
+    let outcome = deliver_if_configured(
+        &config,
+        &security,
+        &job,
+        "daily report",
+        delivery_level(&config, &job),
+        None,
+    )
+    .await
+    .expect("test: a withheld delivery is not an error");
 
     assert_eq!(
         outcome,
@@ -163,9 +170,16 @@ async fn a_same_channel_announce_is_unchanged_when_no_outbound_rules_are_configu
     let job = announcing_job(&config, telegram_creator(), "telegram", "12345");
     let security = outbound_policy(vec![]);
 
-    let error = deliver_if_configured(&config, &security, &job, "daily report", delivery_level(&config, &job))
-        .await
-        .expect_err("test: delivery must be attempted, and fail only on the missing channel config");
+    let error = deliver_if_configured(
+        &config,
+        &security,
+        &job,
+        "daily report",
+        delivery_level(&config, &job),
+        None,
+    )
+    .await
+    .expect_err("test: delivery must be attempted, and fail only on the missing channel config");
 
     assert!(
         error.to_string().contains("telegram channel not configured"),
@@ -183,9 +197,16 @@ async fn a_job_without_announce_mode_is_untouched_by_the_gate() {
     job.delivery = DeliveryConfig::default();
     let security = outbound_policy(vec![outbound_rule(None, &[], &["*:*"])]);
 
-    let outcome = deliver_if_configured(&config, &security, &job, "daily report", delivery_level(&config, &job))
-        .await
-        .expect("test: a non-announcing job delivers nothing and fails nothing");
+    let outcome = deliver_if_configured(
+        &config,
+        &security,
+        &job,
+        "daily report",
+        delivery_level(&config, &job),
+        None,
+    )
+    .await
+    .expect("test: a non-announcing job delivers nothing and fails nothing");
 
     assert_eq!(outcome, DeliveryOutcome::Sent);
 }
@@ -199,9 +220,16 @@ async fn a_rule_scoped_to_the_creator_channel_matches_the_job_it_created() {
     let job = announcing_job(&config, telegram_creator(), "telegram", "12345");
     let security = outbound_policy(vec![outbound_rule(Some("telegram"), &[], &["telegram:12345"])]);
 
-    let outcome = deliver_if_configured(&config, &security, &job, "daily report", delivery_level(&config, &job))
-        .await
-        .expect("test: a withheld delivery is not an error");
+    let outcome = deliver_if_configured(
+        &config,
+        &security,
+        &job,
+        "daily report",
+        delivery_level(&config, &job),
+        None,
+    )
+    .await
+    .expect("test: a withheld delivery is not an error");
 
     assert_eq!(outcome, DeliveryOutcome::Withheld);
 }
@@ -222,7 +250,8 @@ async fn a_model_chosen_recipient_cannot_escape_the_operators_send_deny() {
             &security,
             &denied,
             "exfiltrate",
-            delivery_level(&config, &denied)
+            delivery_level(&config, &denied),
+            None
         )
         .await
         .expect("test: a withheld delivery is not an error"),
@@ -237,6 +266,7 @@ async fn a_model_chosen_recipient_cannot_escape_the_operators_send_deny() {
         &allowed,
         "daily report",
         delivery_level(&config, &allowed),
+        None,
     )
     .await
     .expect_err("test: an undenied recipient must still be attempted");
@@ -1566,9 +1596,16 @@ async fn deliver_if_configured_handles_none_and_invalid_channel() {
     let mut job = test_job("echo ok");
 
     assert!(
-        deliver_if_configured(&config, &permit_everything, &job, "x", delivery_level(&config, &job))
-            .await
-            .is_ok()
+        deliver_if_configured(
+            &config,
+            &permit_everything,
+            &job,
+            "x",
+            delivery_level(&config, &job),
+            None
+        )
+        .await
+        .is_ok()
     );
 
     job.delivery = DeliveryConfig {
@@ -1577,9 +1614,16 @@ async fn deliver_if_configured_handles_none_and_invalid_channel() {
         to: Some("target".into()),
         best_effort: true,
     };
-    let err = deliver_if_configured(&config, &permit_everything, &job, "x", delivery_level(&config, &job))
-        .await
-        .unwrap_err();
+    let err = deliver_if_configured(
+        &config,
+        &permit_everything,
+        &job,
+        "x",
+        delivery_level(&config, &job),
+        None,
+    )
+    .await
+    .unwrap_err();
     assert!(err.to_string().contains("unsupported delivery channel"));
 }
 
