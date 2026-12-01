@@ -349,17 +349,12 @@ impl ProcessRunControl {
         }
         #[cfg(unix)]
         {
-            match tokio::task::spawn_blocking(move || {
-                groups.iter().map(|recorded| recorded.kill_recorded()).sum::<usize>()
-            })
-            .await
-            {
-                Ok(ended) => ended,
-                Err(_) => {
+            tokio::task::spawn_blocking(move || groups.iter().map(|recorded| recorded.kill_recorded()).sum::<usize>())
+                .await
+                .unwrap_or_else(|_| {
                     tracing::warn!("ending a finished run's recorded process groups did not complete");
                     0
-                }
-            }
+                })
         }
         #[cfg(not(unix))]
         {
