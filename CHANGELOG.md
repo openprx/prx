@@ -363,8 +363,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retries without a count, an open circuit on it waits for the probe, and
   `provider_retries = 0` still turns retries off. The retry budgets of 5 and
   2, the 30 s overload cap and the 120 s `Retry-After` ceiling are removed.
-  `[reliability] provider_wait_max_secs` (unset by default, otherwise at least
-  1) bounds the total wait of one request. A request that waits for hours
+  `[reliability] provider_wait_max_secs` (default 600 seconds; the configuration
+  reference describes the other values) bounds the total wait of one request. A request that waits for hours
   keeps the 16 latest failed attempts per candidate in its error text. Billing
   429s and the no-replay-after-output rule are unchanged.
 - Provider waits are shown: `prx chat` prints the retry, the class, the wait
