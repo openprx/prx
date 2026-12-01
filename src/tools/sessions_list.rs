@@ -315,6 +315,19 @@ fn format_recovered_run(run: &RecoveredTaskRun) -> String {
         .as_deref()
         .map(|owner| format!("\n  owner: {owner}"))
         .unwrap_or_default();
+    // A delegate run is never in the spawn registry; a live one has its own
+    // row in the process work registry for as long as its loop runs.
+    let live_delegate = run
+        .session_key
+        .as_deref()
+        .is_some_and(|key| key.starts_with("delegate:"))
+        && crate::runtime::registry::resolve_address(&run.run_id).is_some();
+    if live_delegate {
+        return format!(
+            "• `{}` [source=runtime(delegate), manageable=false, usage=unknown, memory at {}] 🔄 running\n  task: {task}{owner}\n  note: running inside its caller's delegate call",
+            run.run_id, run.last_event_at
+        );
+    }
     format!(
         "• `{}` [source=memory, manageable=false, usage=unknown, memory at {}] {status}\n  task: {task}{owner}\n  note: recovered from memory only; not killable/steerable in the current runtime registry",
         run.run_id, run.last_event_at
