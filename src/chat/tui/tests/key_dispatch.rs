@@ -738,7 +738,7 @@ fn dispatch_typing_and_enter_yields_submission() {
 fn dispatch_ctrl_c_signals_interrupt_turn() {
     let mut state = TuiState::new("p", "m");
     let out = dispatch_global_key(key_mod(KeyCode::Char('c'), KeyModifiers::CONTROL), &mut state);
-    assert_eq!(out, KeyDispatch::InterruptTurn);
+    assert_eq!(out, KeyDispatch::Exit);
 }
 
 #[test]

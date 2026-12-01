@@ -364,6 +364,11 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
         "dispatch_global_key_entry"
     );
     if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
+        // Idle (no running turn, no pending approval) with an empty input line:
+        // Ctrl+C exits exactly like Ctrl+D.
+        if state.streaming.is_none() && state.pending_tool_approval.is_none() && state.input.is_empty() {
+            return KeyDispatch::Exit;
+        }
         state.clear_pending_tool_approval();
         return KeyDispatch::InterruptTurn;
     }
