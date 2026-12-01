@@ -194,7 +194,12 @@ impl Drop for RuntimeFile {
             }
             Ok(())
         })();
-        if let Err(error) = result {
+        // A file already gone leaves nothing to clean up.
+        if let Err(error) = result
+            && error
+                .downcast_ref::<std::io::Error>()
+                .is_none_or(|io| io.kind() != std::io::ErrorKind::NotFound)
+        {
             tracing::warn!(%error, "runtime discovery cleanup failed");
         }
     }
