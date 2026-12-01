@@ -201,9 +201,36 @@ pub fn check_with(
         super::parameter_wire::check_selection(catalog, resolved.provider(), resolved.model())?;
     }
     if let Some(warning) = resolved.warning() {
-        tracing::warn!(target: "providers::selection", "{warning}");
+        if first_unverified_warning(&warning) {
+            tracing::warn!(target: "providers::selection", "{warning}");
+        } else {
+            tracing::debug!(target: "providers::selection", "{warning}");
+        }
     }
     Ok(resolved)
+}
+
+/// Unverified-model warnings already shown by this process. A turn resolves
+/// its model many times (each tool admission asks again), and the verdict
+/// for one provider, model and requirement does not change within a
+/// process, so the warning is shown once and repeats go to debug.
+static UNVERIFIED_WARNED: parking_lot::Mutex<std::collections::BTreeSet<String>> =
+    parking_lot::Mutex::new(std::collections::BTreeSet::new());
+
+/// Distinct warnings remembered; past this, every further one is shown.
+const UNVERIFIED_WARNED_CAP: usize = 1024;
+
+/// Whether the unverified-model warning keyed by `key` (provider, model and
+/// unproven requirements) is shown for the first time in this process.
+fn first_unverified_warning(key: &str) -> bool {
+    let mut warned = UNVERIFIED_WARNED.lock();
+    if warned.contains(key) {
+        return false;
+    }
+    if warned.len() < UNVERIFIED_WARNED_CAP {
+        warned.insert(key.to_owned());
+    }
+    true
 }
 
 /// Add the selected route identity to a resolver refusal without changing its
@@ -454,14 +481,27 @@ pub fn check_model(
             unproven,
             evidence,
         } = unverified;
-        tracing::warn!(
-            target: "providers::selection",
-            provider = %crate::security::redaction::redact_provider_text(provider.trim()),
-            model = %model.trim(),
-            unverified = %unproven.join(", "),
-            evidence = %evidence,
-            "model is unverified for this request; it runs, but PRX cannot confirm it supports it"
-        );
+        let model = model.trim();
+        let unproven = unproven.join(", ");
+        if first_unverified_warning(&format!("{}\n{model}\n{unproven}", provider.trim())) {
+            tracing::warn!(
+                target: "providers::selection",
+                provider = %crate::security::redaction::redact_provider_text(provider.trim()),
+                model = %model,
+                unverified = %unproven,
+                evidence = %evidence,
+                "model is unverified for this request; it runs, but PRX cannot confirm it supports it"
+            );
+        } else {
+            tracing::debug!(
+                target: "providers::selection",
+                provider = %crate::security::redaction::redact_provider_text(provider.trim()),
+                model = %model,
+                unverified = %unproven,
+                evidence = %evidence,
+                "model is unverified for this request; it runs, but PRX cannot confirm it supports it"
+            );
+        }
     }
     Ok(())
 }
