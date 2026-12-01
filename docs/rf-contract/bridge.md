@@ -770,6 +770,12 @@ back to the cache. When the log read fails, prx logs one warning without
 content and replays the channel cache as before. Other channels keep the cache
 view (see [Channels](../channels.md)).
 
+An inbound message is stored with its secrets masked (the same redaction as
+every stored event): its `message.created` row and transcript turn. The current
+turn's model request carries the text as delivered; later turns read the
+masked row. Text without a secret is stored unchanged; attachments and their
+digests are not changed. A sync or history reader sees the masked text.
+
 Bridge conversations (session keys `channel:ramflux:...`) live on the bridge:
 the gateway sync journal and snapshot take no header for an event of such a
 session, and the children and message-woken runs of a bridge turn stay off the

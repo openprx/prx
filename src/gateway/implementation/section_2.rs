@@ -1191,7 +1191,8 @@ async fn run_gateway_chat_with_multimodal(
             .mem
             .store_with_context_and_metadata(
                 key,
-                message,
+                // An automatic copy of the input: secrets masked.
+                &crate::security::redaction::redact_secrets(message),
                 MemoryCategory::Conversation,
                 None,
                 Some(&write_scope),

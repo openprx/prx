@@ -42,6 +42,28 @@ pub(crate) fn ingress_event_surface(
     }
 }
 
+/// The text an inbound user message of `surface` is stored as: every store
+/// row and copy of it, and the input its ingress seal is computed over.
+///
+/// A user's message is stored with its secrets masked on the agent loop
+/// (`prx agent`, the embedded API), server (gateway, Console) and channel
+/// (bridge included) surfaces, and through the chat transform on the
+/// interactive one; scheduled and worker input is stored as given. The model
+/// gets `raw_input` for the current turn; later turns read the stored text.
+/// Every writer and every source check of these surfaces uses this one
+/// function, so a stored row, its seal and its source proof agree.
+pub(crate) fn persisted_input(surface: TurnSurfaceKind, raw_input: &str) -> std::borrow::Cow<'_, str> {
+    use crate::security::redaction::redact_secrets;
+    match surface {
+        TurnSurfaceKind::AgentLoop | TurnSurfaceKind::Server => redact_secrets(raw_input).into(),
+        TurnSurfaceKind::Channel => {
+            redact_secrets(&crate::agent::turn_contracts::inbound_user_message(raw_input).content).into()
+        }
+        TurnSurfaceKind::Interactive => crate::chat::sanitize::sanitize_for_persistence(raw_input).into(),
+        TurnSurfaceKind::Cron | TurnSurfaceKind::Xin | TurnSurfaceKind::Worker => raw_input.into(),
+    }
+}
+
 /// Select the persistence transform from the service-issued surface, never
 /// from an untrusted marker field. The raw routing input remains in memory.
 pub(crate) fn recorded_input_matches(
@@ -49,20 +71,7 @@ pub(crate) fn recorded_input_matches(
     event: &crate::memory::MessageEvent,
     raw_input: &str,
 ) -> bool {
-    if !recorded_surface_matches(surface, event) {
-        return false;
-    }
-    match surface {
-        TurnSurfaceKind::AgentLoop
-        | TurnSurfaceKind::Server
-        | TurnSurfaceKind::Cron
-        | TurnSurfaceKind::Xin
-        | TurnSurfaceKind::Worker => event.content == raw_input,
-        TurnSurfaceKind::Channel => {
-            event.content == crate::agent::turn_contracts::inbound_user_message(raw_input).content
-        }
-        TurnSurfaceKind::Interactive => event.content == crate::chat::sanitize::sanitize_for_persistence(raw_input),
-    }
+    recorded_surface_matches(surface, event) && event.content == persisted_input(surface, raw_input)
 }
 
 fn recorded_surface_matches(surface: TurnSurfaceKind, event: &crate::memory::MessageEvent) -> bool {

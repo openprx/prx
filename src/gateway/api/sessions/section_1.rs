@@ -622,12 +622,16 @@ async fn append_console_turn_with(
     durable_projection: bool,
     admission: Option<crate::memory::RfAdmission>,
 ) -> anyhow::Result<String> {
-    // The console persists its reply twice, as a message event and as the
-    // transcript turn: both are redacted like the terminal commit (D-053).
+    // The console persists a turn twice, as a message event and as the
+    // transcript turn: a reply is redacted like the terminal commit (D-053),
+    // a user's input has its secrets masked like every stored input.
     let content: std::borrow::Cow<'_, str> = if role == "assistant" {
         std::borrow::Cow::Owned(crate::agent::terminal::redact_persisted_text(content))
     } else {
-        std::borrow::Cow::Borrowed(content)
+        crate::runtime::turn_source::persisted_input(
+            crate::tools::capability::turn_state::TurnSurfaceKind::Server,
+            content,
+        )
     };
     let event = if record_message_event {
         let fabric = MemoryFabric::new(state.mem.clone(), envelope.workspace_id.clone());

@@ -195,13 +195,20 @@ impl ConsolePendingInput {
         tokio::spawn(async move {
             let mut ticket = Some(self.ticket);
             let mut admission = None;
+            // Every stored copy of the input has its secrets masked; the
+            // turn itself runs on `message`.
+            let stored = crate::runtime::turn_source::persisted_input(
+                crate::tools::capability::turn_state::TurnSurfaceKind::Server,
+                &message,
+            )
+            .into_owned();
             let operation = async {
                 let event = match rf_admission {
                     Some(rf_admission) => {
                         fabric
                             .record_admitted_user_message(
                                 self.envelope.message_scope(),
-                                message.clone(),
+                                stored.clone(),
                                 Some(key.clone()),
                                 rf_admission,
                             )
@@ -211,7 +218,7 @@ impl ConsolePendingInput {
                         fabric
                             .record_inbound_user_message(
                                 self.envelope.message_scope(),
-                                message.clone(),
+                                stored.clone(),
                                 Some(key.clone()),
                                 None,
                             )
@@ -259,7 +266,7 @@ impl ConsolePendingInput {
                                 self.envelope.channel.as_deref().unwrap_or("console"),
                                 self.envelope.sender.as_deref().unwrap_or("console-user"),
                                 "user",
-                                &message,
+                                &stored,
                                 None,
                                 Some(&event.event_id),
                                 Some(&self.envelope.resolved_owner_id()),

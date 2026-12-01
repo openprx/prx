@@ -10,6 +10,15 @@ use crate::runtime::envelope::RuntimeEnvelope;
 use anyhow::Context;
 use std::sync::Arc;
 
+/// The text a channel message is stored as: neutralised like fresh input,
+/// its secrets masked. The turn itself runs on the message as delivered.
+fn stored_input(content: &str) -> std::borrow::Cow<'_, str> {
+    crate::runtime::turn_source::persisted_input(
+        crate::tools::capability::turn_state::TurnSurfaceKind::Channel,
+        content,
+    )
+}
+
 // A bridge conversation is an independent runtime session even when its
 // sender has another conversation open in the same account.
 fn source_session_key(message: &super::traits::ChannelMessage) -> String {
@@ -153,7 +162,7 @@ impl ChannelSourceReceipt {
                 let event = fabric
                     .record_inbound_user_message_best_effort(
                         envelope.message_scope(),
-                        crate::agent::turn_contracts::inbound_user_message(&message.content).content,
+                        stored_input(&message.content),
                         Some(input_key.clone()),
                         "channel",
                     )
@@ -326,7 +335,7 @@ impl ChannelSourceReceipt {
                 && event.visibility == input_scope.visibility
                 && event.role == "user"
                 && event.event_type == "message.created"
-                && event.content == crate::agent::turn_contracts::inbound_user_message(&self.input).content,
+                && event.content == stored_input(&self.input),
             "channel cleanup input differs from its source"
         );
         let summary = "channel input admission did not complete";
@@ -426,7 +435,7 @@ impl ChannelSourceReceipt {
                     && recorded.config_generation_id == envelope.config_generation_id
                     && recorded.config_source_revision == envelope.config_source_revision
                     && recorded.visibility == envelope.visibility
-                    && recorded.content == crate::agent::turn_contracts::inbound_user_message(&message.content).content,
+                    && recorded.content == stored_input(&message.content),
                 "channel source event differs from admitted transport input"
             );
             let durable = memory

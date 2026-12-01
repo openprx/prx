@@ -286,7 +286,10 @@ impl CliPendingInput {
                     .fabric
                     .record_inbound_user_message_best_effort(
                         self.scope.clone(),
-                        self.input.clone(),
+                        crate::runtime::turn_source::persisted_input(
+                            crate::tools::capability::turn_state::TurnSurfaceKind::AgentLoop,
+                            &self.input,
+                        ),
                         Some(self.key.clone()),
                         "CLI",
                     )
@@ -733,7 +736,11 @@ fn issue_cli_agent_turn_proof_for_session(
                 || event.event_type != "message.created"
                 || event.config_generation_id != Some(generation.id.0)
                 || event.config_source_revision.as_deref() != Some(&generation.source_revision.fingerprint_sha256)
-                || event.content != routing_input
+                || event.content
+                    != crate::runtime::turn_source::persisted_input(
+                        crate::tools::capability::turn_state::TurnSurfaceKind::AgentLoop,
+                        routing_input,
+                    )
                 || event.visibility != crate::memory::MemoryVisibility::Session
             {
                 return Err(AgentTurnOriginError::Mismatch("recorded_event"));

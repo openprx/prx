@@ -329,11 +329,12 @@ pub(super) async fn append_sender_turn(
     }
     let role = turn.role.clone();
     // The reply is persisted (conversation turn and message event) redacted like
-    // the terminal commit (D-053); the live history keeps the delivered text.
+    // the terminal commit (D-053), a user's message with its secrets masked like
+    // its input event; the live history keeps the delivered text.
     let content = if role == "assistant" {
         crate::agent::terminal::redact_persisted_text(&turn.content)
     } else {
-        turn.content.clone()
+        crate::security::redaction::redact_secrets(&turn.content)
     };
     {
         // Writes always go to the canonical entry only; the legacy entry is left

@@ -544,7 +544,8 @@ pub(super) async fn run_channel_turn(
         let _ = turn_memory
             .store_with_context_and_metadata(
                 &autosave_key,
-                &msg.content,
+                // An automatic copy of the input: secrets masked.
+                &crate::security::redaction::redact_secrets(&msg.content),
                 crate::memory::MemoryCategory::Conversation,
                 None,
                 Some(&write_ctx),

@@ -335,7 +335,15 @@ impl EmbeddedAgentBinding {
                 .context("embedded input commit is unconfirmed")?
         } else {
             fabric
-                .record_inbound_user_message(envelope.message_scope(), input, Some(input_key), None)
+                .record_inbound_user_message(
+                    envelope.message_scope(),
+                    crate::runtime::turn_source::persisted_input(
+                        crate::tools::capability::turn_state::TurnSurfaceKind::AgentLoop,
+                        input,
+                    ),
+                    Some(input_key),
+                    None,
+                )
                 .await?
         };
         #[cfg(feature = "llm-router")]
@@ -364,7 +372,11 @@ impl EmbeddedAgentBinding {
                     && event.config_source_revision.as_deref()
                         == Some(self.generation.source_revision.fingerprint_sha256.as_str())
                     && event.visibility == MemoryVisibility::Session
-                    && event.content == input
+                    && event.content
+                        == crate::runtime::turn_source::persisted_input(
+                            crate::tools::capability::turn_state::TurnSurfaceKind::AgentLoop,
+                            input,
+                        )
                     && event.idempotency_key.as_deref() == Some(format!("agent_api:{run}:input").as_str())
                     && event.goal_id == envelope.message_scope().goal_id
                     && event.correlation_id == envelope.message_scope().correlation_id

@@ -101,7 +101,10 @@ impl GatewayPendingInput {
                     .fabric
                     .record_inbound_user_message_best_effort(
                         envelope.message_scope(),
-                        input.clone(),
+                        crate::runtime::turn_source::persisted_input(
+                            crate::tools::capability::turn_state::TurnSurfaceKind::Server,
+                            &input,
+                        ),
                         Some(idempotency_key.clone()),
                         "gateway",
                     )

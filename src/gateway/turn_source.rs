@@ -119,7 +119,11 @@ impl GatewaySourceReceipt {
                 && envelope.config_source_revision == recorded.config_source_revision
                 && recorded.visibility == MemoryVisibility::Session
                 && recorded.visibility == envelope.visibility
-                && recorded.content == raw_input,
+                && recorded.content
+                    == crate::runtime::turn_source::persisted_input(
+                        crate::tools::capability::turn_state::TurnSurfaceKind::Server,
+                        raw_input,
+                    ),
             "gateway source event differs from its admitted ingress"
         );
         let durable = memory
