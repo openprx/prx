@@ -120,7 +120,7 @@ impl Outcome {
     }
 
     /// Whether the step changed the request.
-    pub(crate) fn changed(&self) -> bool {
+    pub(crate) const fn changed(&self) -> bool {
         !matches!(self.reason, Reason::NotNeeded)
     }
 }

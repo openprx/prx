@@ -37,7 +37,7 @@ pub(super) fn requests_agent_job(args: &serde_json::Value) -> bool {
     agent_type || has_prompt || agent_payload
 }
 
-fn failure(message: String) -> ToolResult {
+const fn failure(message: String) -> ToolResult {
     ToolResult {
         success: false,
         output: String::new(),
