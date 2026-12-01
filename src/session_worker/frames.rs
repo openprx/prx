@@ -53,15 +53,18 @@ pub async fn read_worker_frames<R>(
 where
     R: AsyncRead + Unpin,
 {
-    read_worker_frames_authenticated(reader, frames, progress, limit, None).await
+    read_worker_frames_authenticated(reader, frames, progress, limit, None, None).await
 }
 
+/// As [`read_worker_frames`], with frame authentication and with the record of
+/// the process groups the worker reports (`process_group_started`).
 pub(crate) async fn read_worker_frames_authenticated<R: AsyncRead + Unpin>(
     reader: R,
     frames: Option<mpsc::Sender<WorkerOutputFrame>>,
     progress: Option<std::sync::Arc<crate::agent::idle::ProgressBeat>>,
     limit: u64,
     auth: Option<super::frame_auth::FrameAuth>,
+    worker_groups: Option<std::sync::Arc<crate::runtime::descendant_groups::WorkerGroups>>,
 ) -> Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;
     let reader = ProgressReader {
@@ -105,7 +108,10 @@ pub(crate) async fn read_worker_frames_authenticated<R: AsyncRead + Unpin>(
             };
             let frame: WorkerOutputFrame = serde_json::from_value(value).context("invalid worker output frame")?;
             if let WorkerOutputFrame::ProcessGroupStarted { pgid } = frame {
-                tracing::debug!(pgid, "worker process group report has no recorder on this reader");
+                match &worker_groups {
+                    Some(groups) => groups.record(pgid),
+                    None => tracing::debug!("worker process group report has no recorder on this reader"),
+                }
                 continue;
             }
             if let Some(frames) = &frames {

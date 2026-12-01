@@ -242,6 +242,10 @@ struct Slot {
     steer: RwLock<Option<tokio::sync::mpsc::Sender<String>>>,
     pid: Option<u32>,
     pgid: Option<i32>,
+    /// Process groups a session worker reported starting; see
+    /// [`attach_worker_groups`]. Kept on the row so the cascade still reaches
+    /// them after the worker itself is gone.
+    worker_groups: RwLock<Option<Arc<crate::runtime::descendant_groups::WorkerGroups>>>,
     /// Set for a run registered by `sessions_spawn`; see [`WorkGuard::mark_spawned`].
     spawned: AtomicBool,
     /// How many long-task warnings this item has already produced, so the
@@ -474,6 +478,7 @@ fn register(
         steer: RwLock::new(None),
         pid,
         pgid,
+        worker_groups: RwLock::new(None),
         spawned: AtomicBool::new(false),
         warnings: AtomicU32::new(0),
     });
@@ -628,6 +633,17 @@ pub fn register_process(command: &str, pid: Option<u32>, pgid: Option<i32>) -> W
 pub fn attach_abort_handle(id: WorkId, handle: tokio::task::AbortHandle) {
     if let Some(slot) = REGISTRY.get(id.raw()) {
         *slot.abort.write() = Some(handle);
+    }
+}
+
+/// Attach the process groups a session worker reports to the worker's row.
+///
+/// The registry cascade then ends those groups together with the worker's own
+/// group, including groups whose processes were reparented to init and are no
+/// longer found under the worker. A no-op for ids that already finished.
+pub(crate) fn attach_worker_groups(id: WorkId, groups: Arc<crate::runtime::descendant_groups::WorkerGroups>) {
+    if let Some(slot) = REGISTRY.get(id.raw()) {
+        *slot.worker_groups.write() = Some(groups);
     }
 }
 
@@ -1041,13 +1057,17 @@ fn request_termination(slot: &Slot) -> bool {
 fn kill_process_group(slot: &Slot) -> bool {
     if let Some(pgid) = slot.pgid.filter(|pgid| *pgid > 0) {
         // A session worker's shell commands run in groups of their own that
-        // `killpg(pgid)` cannot reach, so snapshot them before the worker dies.
+        // `killpg(pgid)` cannot reach, so snapshot them before the worker dies,
+        // and add the groups the worker reported (their shell may have exited
+        // and left members reparented to init).
         let foreign = match slot.pid.and_then(|pid| i32::try_from(pid).ok()) {
             Some(pid) if slot.name.starts_with(WORKER_PROCESS_LABEL_PREFIX) => {
                 crate::runtime::descendant_groups::foreign_groups_of(pid, pgid)
             }
             _ => Vec::new(),
         };
+        let recorded = slot.worker_groups.read().clone();
+        let foreign = crate::runtime::descendant_groups::with_recorded(foreign, recorded.as_deref());
         // SAFETY: `pgid` is the positive group id of a child spawned with
         // `process_group(0)`. `killpg` only delivers a signal; it dereferences
         // no pointer and the call cannot invalidate any Rust invariant.

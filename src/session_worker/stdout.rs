@@ -53,6 +53,9 @@ pub(crate) fn process_group_started(pgid: i32) {
         return;
     }
     if let Err(error) = frame(&super::protocol::WorkerOutputFrame::ProcessGroupStarted { pgid }) {
-        tracing::debug!(pgid, error = %error, "process group report not sent to the parent");
+        tracing::debug!(
+            error = %crate::agent::diagnostics::error_class(&error),
+            "process group report not sent to the parent"
+        );
     }
 }

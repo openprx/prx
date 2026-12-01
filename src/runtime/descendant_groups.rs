@@ -56,6 +56,119 @@ pub(crate) fn group_has_live_member(pgid: i32) -> Option<bool> {
     Some(table.values().any(|row| row.pgid == pgid && !row.zombie))
 }
 
+/// Process groups a session worker reported starting, kept by the parent for
+/// the whole run.
+///
+/// A command's shell may exit and leave background processes reparented to
+/// init (`sleep 300 &`); they stay in the shell's group but no longer appear
+/// under the worker in the process tree, so [`foreign_groups_of`] cannot find
+/// them. The worker reports each group as it starts it, and a kill of the worker
+/// ends the recorded groups as well, whether the worker is still alive or not.
+#[derive(Debug, Default)]
+pub(crate) struct WorkerGroups {
+    /// Session id of the worker, read when it was spawned. A recorded group is
+    /// signalled only while a live member still belongs to this session, which
+    /// keeps a reused group id of an unrelated process out of reach.
+    #[cfg(unix)]
+    worker_sid: Option<i32>,
+    groups: parking_lot::Mutex<Vec<i32>>,
+}
+
+impl WorkerGroups {
+    /// Record set for the worker with process id `worker_pid`.
+    pub(crate) fn for_worker(worker_pid: Option<u32>) -> Self {
+        #[cfg(not(unix))]
+        let _ = worker_pid;
+        Self {
+            #[cfg(unix)]
+            worker_sid: worker_pid
+                .and_then(|pid| i32::try_from(pid).ok())
+                .filter(|pid| *pid > 0)
+                .and_then(session_of),
+            groups: parking_lot::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Remember group `pgid`; ids that cannot name a group are ignored.
+    pub(crate) fn record(&self, pgid: i32) {
+        if pgid <= 1 {
+            tracing::debug!(pgid, "worker reported an invalid process group; ignored");
+            return;
+        }
+        let mut groups = self.groups.lock();
+        if !groups.contains(&pgid) {
+            groups.push(pgid);
+        }
+    }
+
+    /// Recorded groups that may be signalled now: a member that is not a zombie
+    /// still runs and belongs to the worker's session, and the group is not
+    /// this process's own. Every other group is skipped.
+    #[cfg(unix)]
+    pub(crate) fn signallable(&self) -> Vec<i32> {
+        let groups = self.groups.lock().clone();
+        if groups.is_empty() {
+            return groups;
+        }
+        let Some(worker_sid) = self.worker_sid else {
+            tracing::debug!("worker session id unknown; recorded process groups are not signalled");
+            return Vec::new();
+        };
+        let Some(table) = process_table() else {
+            tracing::debug!("process table unavailable; recorded process groups are not signalled");
+            return Vec::new();
+        };
+        // SAFETY: `getpgrp` takes no arguments, cannot fail and touches no memory.
+        #[allow(unsafe_code)]
+        let own_pgid = unsafe { libc::getpgrp() };
+        groups
+            .into_iter()
+            .filter(|pgid| {
+                let in_session = *pgid != own_pgid
+                    && table
+                        .iter()
+                        .any(|(pid, row)| row.pgid == *pgid && !row.zombie && session_of(*pid) == Some(worker_sid));
+                if !in_session {
+                    tracing::debug!(
+                        pgid,
+                        "recorded process group has no live member in the worker session; skipped"
+                    );
+                }
+                in_session
+            })
+            .collect()
+    }
+
+    /// End every recorded group that may still be signalled.
+    #[cfg(unix)]
+    pub(crate) fn kill_recorded(&self) {
+        kill_groups(&self.signallable());
+    }
+}
+
+/// Session id of process `pid`; `None` when it is gone or not visible.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn session_of(pid: i32) -> Option<i32> {
+    // SAFETY: `getsid` takes a plain process id, dereferences no pointer and
+    // only reports an error (-1) for a process it cannot see.
+    let sid = unsafe { libc::getsid(pid) };
+    (sid > 0).then_some(sid)
+}
+
+/// `foreign` plus every recorded group not already in it.
+#[cfg(unix)]
+pub(crate) fn with_recorded(mut foreign: Vec<i32>, recorded: Option<&WorkerGroups>) -> Vec<i32> {
+    if let Some(recorded) = recorded {
+        for pgid in recorded.signallable() {
+            if !foreign.contains(&pgid) {
+                foreign.push(pgid);
+            }
+        }
+    }
+    foreign
+}
+
 /// `SIGKILL` each group; errors (group already gone) are ignored.
 #[cfg(unix)]
 #[allow(unsafe_code)]

@@ -223,6 +223,7 @@ pub(super) async fn run_spawned_child_lifecycle(
         progress.as_ref().map(Arc::clone),
         u64::MAX,
         frame_auth,
+        Some(Arc::clone(&process_group.worker_groups)),
     ));
     let stderr_task = tokio::spawn(drain_worker_stream(
         stderr_stream,

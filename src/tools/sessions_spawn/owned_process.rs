@@ -230,6 +230,9 @@ pub(super) struct OwnedProcessGroup {
     #[cfg(unix)]
     pub(super) pgid: i32,
     pub(super) armed: bool,
+    /// Process groups the worker reported starting, shared with the stdout
+    /// reader that records them and with the worker's registry row.
+    pub(super) worker_groups: Arc<crate::runtime::descendant_groups::WorkerGroups>,
     #[cfg(test)]
     pub(super) termination_calls: Option<Arc<std::sync::atomic::AtomicUsize>>,
     #[cfg(test)]
@@ -250,6 +253,7 @@ impl OwnedProcessGroup {
             Ok(Self {
                 pgid,
                 armed: true,
+                worker_groups: Arc::new(crate::runtime::descendant_groups::WorkerGroups::for_worker(child.id())),
                 #[cfg(test)]
                 termination_calls: None,
                 #[cfg(test)]
@@ -260,9 +264,9 @@ impl OwnedProcessGroup {
         }
         #[cfg(not(unix))]
         {
-            let _ = child;
             Ok(Self {
                 armed: true,
+                worker_groups: Arc::new(crate::runtime::descendant_groups::WorkerGroups::for_worker(child.id())),
                 #[cfg(test)]
                 termination_calls: None,
                 #[cfg(test)]
@@ -289,8 +293,12 @@ impl OwnedProcessGroup {
         #[cfg(unix)]
         {
             // The worker's shell commands run in groups of their own; snapshot
-            // them before the kill, which orphans them.
-            let foreign = crate::runtime::descendant_groups::foreign_groups_of(self.pgid, self.pgid);
+            // them before the kill, which orphans them, and add the groups the
+            // worker reported, whose members may already sit under init.
+            let foreign = crate::runtime::descendant_groups::with_recorded(
+                crate::runtime::descendant_groups::foreign_groups_of(self.pgid, self.pgid),
+                Some(&self.worker_groups),
+            );
             // SAFETY: `pgid` is captured from a child spawned with
             // `process_group(0)` and is never exposed outside its owner.
             let rc = unsafe { libc::killpg(self.pgid, libc::SIGKILL) };
@@ -328,11 +336,12 @@ impl OwnedProcessGroup {
     }
 
     #[cfg(test)]
-    pub(super) const fn test_stub(termination_calls: Arc<std::sync::atomic::AtomicUsize>) -> Self {
+    pub(super) fn test_stub(termination_calls: Arc<std::sync::atomic::AtomicUsize>) -> Self {
         Self {
             #[cfg(unix)]
             pgid: 1,
             armed: true,
+            worker_groups: Arc::default(),
             termination_calls: Some(termination_calls),
             skip_signal: true,
             protocol_diagnostic: None,
@@ -475,7 +484,13 @@ pub(super) async fn run_owned_child_phase(
                 ProcessOutputDrain::Finished { stdout, stderr } => {
                     Ok(OwnedProcessPhase::Exited { status, stdout, stderr })
                 }
-                ProcessOutputDrain::TerminationFailed(error) => Ok(OwnedProcessPhase::TerminationFailed(error)),
+                ProcessOutputDrain::TerminationFailed(error) => {
+                    // The worker is gone but a stop was asked for: its recorded
+                    // groups are still known here and still end.
+                    #[cfg(unix)]
+                    process_group.worker_groups.kill_recorded();
+                    Ok(OwnedProcessPhase::TerminationFailed(error))
+                }
             }
         }
         OwnedChildExit::Terminated(reason) => {
