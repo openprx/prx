@@ -47,6 +47,57 @@ const DRAIN_TARGET: Duration = Duration::from_millis(40);
 const MIN_DRAIN_PAUSE: Duration = Duration::from_millis(10);
 const MAX_DRAIN_PAUSE: Duration = Duration::from_millis(250);
 
+/// The pace of the background drain (no deadline, never on a request path):
+/// longer chunks and shorter pauses, so the writer works about 80% of the
+/// time instead of half. The cost per row of a `secure-delete` does not fall
+/// with the chunk size (about 2.7 ms per row at 8 to 4,096 rows per chunk on a
+/// 300k-row store), so the duty cycle is what sets the drain speed. A chunk
+/// still aims far below the 500 ms writer bound, and other writers find the
+/// lock free between chunks.
+const BACKGROUND_TARGET: Duration = Duration::from_millis(120);
+const BACKGROUND_MAX_ROWS: usize = 512;
+const BACKGROUND_MIN_PAUSE: Duration = Duration::from_millis(20);
+const BACKGROUND_MAX_PAUSE: Duration = Duration::from_millis(100);
+
+/// Chunk target, chunk cap and pause rule of one drain.
+#[derive(Clone, Copy)]
+struct Pace {
+    target: Duration,
+    max_rows: usize,
+    min_pause: Duration,
+    max_pause: Duration,
+    /// The pause is the chunk's duration divided by this, within the bounds.
+    pause_divisor: u32,
+}
+
+impl Pace {
+    /// A request path drains as before; a drain without a deadline runs in the
+    /// background and takes the background pace.
+    const fn for_deadline(deadline: Option<Instant>) -> Self {
+        if deadline.is_some() {
+            Self {
+                target: DRAIN_TARGET,
+                max_rows: DRAIN_MAX_ROWS,
+                min_pause: MIN_DRAIN_PAUSE,
+                max_pause: MAX_DRAIN_PAUSE,
+                pause_divisor: 1,
+            }
+        } else {
+            Self {
+                target: BACKGROUND_TARGET,
+                max_rows: BACKGROUND_MAX_ROWS,
+                min_pause: BACKGROUND_MIN_PAUSE,
+                max_pause: BACKGROUND_MAX_PAUSE,
+                pause_divisor: 4,
+            }
+        }
+    }
+
+    fn pause(self, duration: Duration) -> Duration {
+        (duration / self.pause_divisor).clamp(self.min_pause, self.max_pause)
+    }
+}
+
 /// How long a non-erasure write drains after its commit before it hands the
 /// rest to the background drain.
 const FOREGROUND_BUDGET: Duration = Duration::from_secs(4);
@@ -105,7 +156,10 @@ pub(super) struct Drained {
 /// chunk's cost per row, at most twice the last `k` and [`DRAIN_MAX_ROWS`],
 /// at least one (the cost is in the commit, so the duration includes it). The
 /// writer is released and the thread sleeps for the chunk's duration within
-/// [`MIN_DRAIN_PAUSE`] and [`MAX_DRAIN_PAUSE`] between chunks. A chunk that
+/// [`MIN_DRAIN_PAUSE`] and [`MAX_DRAIN_PAUSE`] between chunks. Without a
+/// deadline (the background drain) the same rule runs at the background pace
+/// ([`BACKGROUND_TARGET`], [`BACKGROUND_MAX_ROWS`], a quarter of the chunk's
+/// duration within [`BACKGROUND_MIN_PAUSE`] and [`BACKGROUND_MAX_PAUSE`]). A chunk that
 /// leaves the queue empty returns at once. The queue rows are removed with
 /// `secure_delete` on, so their pages are overwritten.
 ///
@@ -133,6 +187,7 @@ pub(super) fn drain(pool: &MemoryPool, deadline: Option<Instant>) -> anyhow::Res
             slot
         }
     };
+    let pace = Pace::for_deadline(deadline);
     let started = Instant::now();
     let mut removed: u64 = 0;
     let mut chunks: u64 = 0;
@@ -166,8 +221,8 @@ pub(super) fn drain(pool: &MemoryPool, deadline: Option<Instant>) -> anyhow::Res
         if empty || count == 0 {
             break true;
         }
-        k = next_chunk_rows(k, count, duration);
-        let pause = duration.clamp(MIN_DRAIN_PAUSE, MAX_DRAIN_PAUSE);
+        k = next_chunk_rows(k, count, duration, pace);
+        let pause = pace.pause(duration);
         if deadline.is_some_and(|deadline| Instant::now() + pause >= deadline) {
             break false;
         }
@@ -194,14 +249,14 @@ pub(super) fn drain(pool: &MemoryPool, deadline: Option<Instant>) -> anyhow::Res
     Ok(Drained { removed, empty })
 }
 
-/// The row count of the next chunk: as many rows as fit [`DRAIN_TARGET`] at
+/// The row count of the next chunk: as many rows as fit the pace's target at
 /// the cost per row of the last chunk (`count` rows in `duration`), at most
-/// twice the last `k` and [`DRAIN_MAX_ROWS`], at least one.
-fn next_chunk_rows(k: usize, count: usize, duration: Duration) -> usize {
+/// twice the last `k` and the pace's cap, at least one.
+fn next_chunk_rows(k: usize, count: usize, duration: Duration, pace: Pace) -> usize {
     let count = u128::try_from(count.max(1)).unwrap_or(1);
     let per_row = (duration.as_micros() / count).max(1);
-    let fit = usize::try_from(DRAIN_TARGET.as_micros() / per_row).unwrap_or(DRAIN_MAX_ROWS);
-    fit.clamp(1, k.saturating_mul(2).min(DRAIN_MAX_ROWS))
+    let fit = usize::try_from(pace.target.as_micros() / per_row).unwrap_or(pace.max_rows);
+    fit.clamp(1, k.saturating_mul(2).min(pace.max_rows))
 }
 
 /// Start the background drain of this database unless one runs. It drains
@@ -360,27 +415,32 @@ mod tests {
 
     #[test]
     fn next_chunk_follows_the_cost_per_row() {
+        let request = Pace::for_deadline(Some(Instant::now()));
         assert_eq!(
-            next_chunk_rows(1, 1, Duration::from_millis(1)),
+            next_chunk_rows(1, 1, Duration::from_millis(1), request),
             2,
             "a cheap chunk at most doubles"
         );
         assert_eq!(
-            next_chunk_rows(32, 32, Duration::from_millis(32)),
+            next_chunk_rows(32, 32, Duration::from_millis(32), request),
             40,
             "1 ms per row fits 40 rows"
         );
         assert_eq!(
-            next_chunk_rows(64, 64, Duration::from_millis(640)),
+            next_chunk_rows(64, 64, Duration::from_millis(640), request),
             4,
             "10 ms per row fits 4 rows"
         );
         assert_eq!(
-            next_chunk_rows(4, 4, Duration::from_millis(400)),
+            next_chunk_rows(4, 4, Duration::from_millis(400), request),
             1,
             "a slow row still drains one"
         );
-        assert_eq!(next_chunk_rows(64, 64, Duration::ZERO), DRAIN_MAX_ROWS, "the cap holds");
+        assert_eq!(
+            next_chunk_rows(64, 64, Duration::ZERO, request),
+            DRAIN_MAX_ROWS,
+            "the cap holds"
+        );
     }
 
     #[tokio::test]
