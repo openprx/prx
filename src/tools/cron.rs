@@ -12,7 +12,9 @@
 //!    the simple shell form (`expression` + `command`) or the full form
 //!    (`schedule` object + `payload`/`job_type` for shell or agent jobs, with
 //!    optional `name`/`session_target`/`model`/`delivery`/`delete_after_run`).
-//!  - once — create a one-shot shell job (cron expr, delay, or run_at)
+//!  - once — create a one-shot job (delay or run_at): a shell job from
+//!    `command`, or an agent job when `job_type` 'agent', `prompt` or an
+//!    agent `payload` is given (created through `add`)
 //!  - list — list all scheduled jobs
 //!  - remove / cancel — delete a job by id
 //!  - update / patch — patch fields of an existing job
@@ -1065,13 +1067,16 @@ impl Tool for CronTool {
                 if let Some(r) = self.enforce_mutation(action, &cfg) {
                     return Ok(r);
                 }
+                if once::requests_agent_job(&args) {
+                    return self.handle_once_agent(&cfg, &args);
+                }
                 let command = match args.get("command").and_then(|v| v.as_str()) {
                     Some(v) if !v.trim().is_empty() => v,
                     _ => {
                         return Ok(ToolResult {
                             success: false,
                             output: String::new(),
-                            error: Some("Missing 'command' parameter".to_string()),
+                            error: Some(once::ONCE_NEEDS_WORK.to_string()),
                         });
                     }
                 };
@@ -1152,7 +1157,7 @@ impl Tool for CronTool {
                     _ => Ok(ToolResult {
                         success: false,
                         output: String::new(),
-                        error: Some("'once' requires exactly one of 'delay' or 'run_at'".to_string()),
+                        error: Some(once::ONCE_NEEDS_ONE_TIME.to_string()),
                     }),
                 }
             }
@@ -1445,6 +1450,7 @@ impl Tool for CronTool {
 }
 
 mod conversation;
+mod once;
 
 #[cfg(test)]
 mod tests;

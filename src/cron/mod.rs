@@ -416,7 +416,7 @@ pub fn lineage_from_trusted_scope(config: &Config, args: &serde_json::Value) -> 
     }
 }
 
-fn parse_delay(input: &str) -> Result<chrono::Duration> {
+pub(crate) fn parse_delay(input: &str) -> Result<chrono::Duration> {
     let input = input.trim();
     if input.is_empty() {
         anyhow::bail!("delay must not be empty");
