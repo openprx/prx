@@ -5,6 +5,8 @@ Xin owns interval tasks and goals whose steps form a dependency graph. `HEARTBEA
 checklist; the Xin runner materializes its bullets as recurring Xin tasks and
 is the only claim, execution, and reschedule owner for that work.
 
+Cron jobs run only while `prx daemon` is running: `prx gateway` run alone starts no scheduler, logs one line saying so at start, and a cron add result says so when no scheduler runs in that process.
+
 ## What runs
 
 Cron jobs are `shell` or `agent`. A job schedule is a cron expression (optional

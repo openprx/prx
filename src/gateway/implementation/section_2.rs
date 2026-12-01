@@ -96,6 +96,9 @@ async fn run_gateway_inner(
         Duration::from_mins(1),
         crate::health::ComponentState::Starting,
     );
+    if shared_config.is_none() {
+        tracing::info!("prx gateway runs alone: scheduled jobs run only under `prx daemon`");
+    }
     // ── Security: refuse public bind without tunnel or explicit opt-in ──
     if is_public_bind(host) && config.tunnel.provider == "none" && !config.gateway.allow_public_bind {
         anyhow::bail!(

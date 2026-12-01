@@ -51,8 +51,14 @@ impl CronTool {
         Self { config, security }
     }
 
-    const fn scheduler_inactive_notice(_cfg: &Config) -> &'static str {
-        ""
+    /// Note appended to an add result when no scheduler runs in this process:
+    /// the job is stored, and runs only while `prx daemon` is up.
+    fn scheduler_inactive_notice(_cfg: &Config) -> &'static str {
+        if crate::health::snapshot().components.contains_key("scheduler") {
+            ""
+        } else {
+            " [no scheduler is running in this process: scheduled jobs run only under `prx daemon`]"
+        }
     }
 
     const fn check_enabled(&self, _cfg: &Config) -> Option<ToolResult> {
