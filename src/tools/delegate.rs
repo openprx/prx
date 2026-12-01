@@ -3,10 +3,9 @@ use crate::agent::document_ingest::DocumentIngestRuntime;
 use crate::agent::turn_contracts::ScopeContext;
 use crate::config::DelegateAgentConfig;
 use crate::hooks::HookManager;
-use crate::memory::{Memory, MemoryEventRecording, MemoryFabric, MessageEventScope};
+use crate::memory::{Memory, MemoryEventRecording, MemoryFabric};
 use crate::observability::traits::{Observer, ObserverEvent, ObserverMetric};
 use crate::providers::{self, Provider};
-use crate::runtime::envelope::RuntimeEnvelope;
 use crate::security::SecurityPolicy;
 use crate::security::policy::ToolOperation;
 use async_trait::async_trait;
@@ -14,8 +13,17 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tracing::{Instrument as _, instrument::WithSubscriber as _};
+mod events;
+mod scope;
 #[cfg(test)]
 mod task_size_tests;
+// The existing tests reach these through `super::*`.
+#[cfg(test)]
+use crate::memory::MessageEventScope;
+#[cfg(test)]
+use crate::runtime::envelope::RuntimeEnvelope;
+use events::{record_delegate_result_event, record_delegate_task_event, record_delegate_terminal_task_event};
+use scope::{DelegateScope, delegate_event_scope, parse_delegate_scope};
 // Box and erase owned suspension fields before caller polls or task spawning.
 #[inline(never)]
 fn boxed_delegate_field<'a, F>(
@@ -92,35 +100,6 @@ pub struct DelegateTool {
     event_recording: MemoryEventRecording,
 }
 
-#[derive(Debug, Clone)]
-struct DelegateScope {
-    sender: String,
-    channel: String,
-    chat_id: String,
-    owner_id: Option<String>,
-    topic_id: Option<String>,
-    task_id: Option<String>,
-    source_message_event_id: Option<String>,
-    config_generation_id: Option<u64>,
-    config_source_revision: Option<String>,
-}
-
-impl DelegateScope {
-    fn from_execution_context(context: &crate::tools::ToolExecutionContext) -> Self {
-        Self {
-            sender: context.sender().to_owned(),
-            channel: context.channel().to_owned(),
-            chat_id: context.chat_id.clone(),
-            owner_id: context.envelope.owner_id.clone(),
-            topic_id: context.envelope.topic_id.clone(),
-            task_id: context.envelope.task_id.clone(),
-            source_message_event_id: context.envelope.source_message_event_id.clone(),
-            config_generation_id: context.envelope.config_generation_id,
-            config_source_revision: context.envelope.config_source_revision.clone(),
-        }
-    }
-}
-
 // Only a typed unsupported-provider refusal is an operational tool failure.
 // Credential, route, generation and authority errors keep their original Result.
 fn delegate_provider_failure(error: anyhow::Error) -> anyhow::Result<ToolResult> {
@@ -132,81 +111,6 @@ fn delegate_provider_failure(error: anyhow::Error) -> anyhow::Result<ToolResult>
         }),
         _ => Err(error),
     }
-}
-
-fn parse_delegate_scope(args: &serde_json::Value) -> Option<DelegateScope> {
-    let trusted = args
-        .get("_zc_scope_trusted")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    if !trusted {
-        return None;
-    }
-
-    let scope = args.get("_zc_scope").and_then(serde_json::Value::as_object)?;
-    let sender = scope
-        .get("sender")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?
-        .to_string();
-    let channel = scope
-        .get("channel")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?
-        .to_string();
-    let _chat_type = scope
-        .get("chat_type")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?
-        .to_string();
-    let chat_id = scope
-        .get("chat_id")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?
-        .to_string();
-
-    Some(DelegateScope {
-        sender,
-        channel,
-        chat_id,
-        owner_id: scope
-            .get("owner_id")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string),
-        topic_id: scope
-            .get("topic_id")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string),
-        task_id: scope
-            .get("task_id")
-            .or_else(|| scope.get("parent_task_id"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string),
-        source_message_event_id: scope
-            .get("message_event_id")
-            .or_else(|| scope.get("source_message_event_id"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string),
-        config_generation_id: scope.get("config_generation_id").and_then(serde_json::Value::as_u64),
-        config_source_revision: scope
-            .get("config_source_revision")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string),
-    })
 }
 
 /// The root connection: the provider the root credential and base URL were
@@ -402,43 +306,6 @@ impl DelegateTool {
         self.event_recording = event_recording;
         self
     }
-}
-
-fn delegate_session_key(scope: Option<&DelegateScope>) -> String {
-    scope
-        .map(|scope| format!("delegate:{}:{}:{}", scope.channel, scope.chat_id, scope.sender))
-        .unwrap_or_else(|| "delegate:global".to_string())
-}
-
-fn delegate_event_scope(
-    workspace_id: &str,
-    delegate_run_id: &str,
-    agent_name: &str,
-    scope: Option<&DelegateScope>,
-) -> MessageEventScope {
-    let mut envelope = RuntimeEnvelope::delegate(workspace_id, delegate_session_key(scope), delegate_run_id)
-        .with_channel(scope.map_or("delegate", |scope| scope.channel.as_str()))
-        .with_agent_id(agent_name)
-        // A delegate's logical task is its own run. The caller's task is lineage
-        // (`parent_task_id` in the task payloads), never child authority.
-        .with_task_id(delegate_run_id);
-    if let Some(scope) = scope {
-        envelope = envelope
-            .with_sender(scope.sender.as_str())
-            .with_recipient(scope.chat_id.as_str());
-        if let Some(owner_id) = &scope.owner_id {
-            envelope = envelope.with_owner_id(owner_id.clone());
-        }
-        if let Some(topic_id) = &scope.topic_id {
-            envelope = envelope.with_topic_id(topic_id.clone());
-        }
-        if let Some(source_message_event_id) = &scope.source_message_event_id {
-            envelope = envelope.with_source_message_event_id(source_message_event_id.clone());
-        }
-        envelope.config_generation_id = scope.config_generation_id;
-        envelope.config_source_revision = scope.config_source_revision.clone();
-    }
-    envelope.message_scope()
 }
 
 #[async_trait]
@@ -824,105 +691,6 @@ impl Tool for DelegateTool {
     fn categories(&self) -> &'static [ToolCategory] {
         &[ToolCategory::Automation]
     }
-}
-
-async fn record_delegate_result_event(
-    fabric: &MemoryFabric,
-    scope: MessageEventScope,
-    result: &anyhow::Result<ToolResult>,
-) {
-    let (success, content, error) = match result {
-        Ok(result) => (
-            result.success,
-            if result.output.trim().is_empty() {
-                result
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "[delegate produced no output]".to_string())
-            } else {
-                result.output.clone()
-            },
-            result.error.clone(),
-        ),
-        Err(error) => (false, String::new(), Some(error.to_string())),
-    };
-    // The result record carries the delegate's reply or error text: redacted
-    // like the terminal commit (D-053).
-    let mut payload = json!({ "success": success, "error": error });
-    crate::runtime::workflow_lineage::insert_payload_keys(&mut payload, &scope);
-    if let Err(error) = fabric
-        .record_worker_result(
-            scope,
-            crate::agent::terminal::redact_persisted_text(&content),
-            Some(crate::agent::terminal::redact_persisted_json(payload).to_string()),
-        )
-        .await
-    {
-        tracing::warn!("failed to record delegate result event: {error}");
-    }
-}
-
-async fn record_delegate_task_event(
-    fabric: &MemoryFabric,
-    scope: MessageEventScope,
-    event_type: &str,
-    payload: serde_json::Value,
-) {
-    let task_id = scope.run_id.clone().unwrap_or_else(|| "delegate:unknown".to_string());
-    // Task payloads carry the delegate's error and an output preview: redacted
-    // like the terminal commit (D-053).
-    let payload = crate::agent::terminal::redact_persisted_json(payload);
-    if let Err(error) = fabric
-        .record_task_event(scope, task_id, event_type.to_string(), Some(payload.to_string()))
-        .await
-    {
-        tracing::warn!(event_type, "failed to record delegate task event: {error}");
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn record_delegate_terminal_task_event(
-    fabric: &MemoryFabric,
-    scope: MessageEventScope,
-    agent_name: &str,
-    provider: &str,
-    model: &str,
-    agentic: bool,
-    delegate_scope: Option<&DelegateScope>,
-    result: &anyhow::Result<ToolResult>,
-) {
-    let (success, error, output_preview) = match result {
-        Ok(result) => (
-            result.success,
-            result.error.clone(),
-            result.output.chars().take(500).collect::<String>(),
-        ),
-        Err(error) => (false, Some(error.to_string()), String::new()),
-    };
-    let event_type = if success {
-        "delegate.task.completed"
-    } else {
-        "delegate.task.failed"
-    };
-    record_delegate_task_event(
-        fabric,
-        scope,
-        event_type,
-        json!({
-            "success": success,
-            "error": error,
-            "output_preview": output_preview,
-            "agent": agent_name,
-            "provider": provider,
-            "model": model,
-            "agentic": agentic,
-            "owner_id": delegate_scope.and_then(|scope| scope.owner_id.clone()),
-            "topic_id": delegate_scope.and_then(|scope| scope.topic_id.clone()),
-            "parent_task_id": delegate_scope.and_then(|scope| scope.task_id.clone()),
-            "source_message_event_id": delegate_scope.and_then(|scope| scope.source_message_event_id.clone())
-        }),
-    )
-    .await;
 }
 
 // Only shared immutable resource handles cross the task boundary. All turn
