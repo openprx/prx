@@ -903,11 +903,10 @@ fn warn_if_high_frequency_agent_job(job: &CronJob) {
             // Two consecutive occurrences: `next_run_for_schedule` is strictly
             // after `from`, so the second starts from the first. Exactly five
             // minutes apart is not more frequent than every five minutes.
-            match next_run_for_schedule(&job.schedule, now) {
-                Ok(first) => next_run_for_schedule(&job.schedule, first)
-                    .is_ok_and(|second| second - first < chrono::Duration::minutes(5)),
-                Err(_) => false,
-            }
+            next_run_for_schedule(&job.schedule, now).is_ok_and(|first| {
+                next_run_for_schedule(&job.schedule, first)
+                    .is_ok_and(|second| second - first < chrono::Duration::minutes(5))
+            })
         }
         Schedule::At { .. } => false,
     };
