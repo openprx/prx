@@ -1512,10 +1512,20 @@ pub(super) async fn run_channel_turn(
             {
                 tracing::warn!(error = %error, "Failed to commit shared cancelled channel terminal event");
             }
+            let cancel_reason = if super::dispatch::is_superseded(&msg) {
+                "superseded_by_newer_message"
+            } else if crate::channels::rich_turn::budget_was_marked(&turn_run_id) {
+                "turn_budget_expired"
+            } else if target_channel.as_ref().is_some_and(|channel| channel.as_rich().is_some()) {
+                "client_cancel"
+            } else {
+                "unknown"
+            };
             tracing::info!(
                 channel = %msg.channel,
                 sender = %msg.sender,
-                "Cancelled in-flight channel request due to newer message"
+                reason = cancel_reason,
+                "Cancelled in-flight channel request"
             );
             if let (Some(channel), Some(draft_id)) = (target_channel.as_ref(), draft_message_id.as_deref()) {
                 if let Err(err) = channel.cancel_draft(&msg.reply_target, draft_id).await {

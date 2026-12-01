@@ -285,6 +285,11 @@ pub fn mark_budget_expired(turn_id: &str) {
     BUDGET_EXPIRED.lock().insert(turn_id.to_string());
 }
 
+/// Non-consuming check, for log text: the terminal status still sees the mark.
+pub(crate) fn budget_was_marked(turn_id: &str) -> bool {
+    BUDGET_EXPIRED.lock().contains(turn_id)
+}
+
 fn budget_expired(turn_id: &str) -> bool {
     BUDGET_EXPIRED.lock().remove(turn_id)
 }

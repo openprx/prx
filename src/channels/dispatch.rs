@@ -10,6 +10,16 @@ use super::{
 #[cfg(test)]
 use super::{Provider, recording_fixture};
 
+/// Sender scopes whose in-flight turn is being cancelled because a newer message
+/// replaced it; read only to name the reason in the cancel log line.
+static SUPERSEDING: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(parking_lot::Mutex::default);
+
+/// True while the turn of `msg`'s sender scope is being cancelled by a newer message.
+pub(super) fn is_superseded(msg: &traits::ChannelMessage) -> bool {
+    SUPERSEDING.lock().contains(&interruption_scope_key(msg))
+}
+
 /// Fan every inbound channel message out to its own turn.
 ///
 /// **There is deliberately no concurrency gate here, and nothing may
@@ -125,8 +135,10 @@ pub(super) async fn run_message_dispatch_loop_with_cleanup(
                         sender = %msg.sender,
                         "Interrupting previous in-flight request for sender"
                     );
+                    SUPERSEDING.lock().insert(sender_scope_key.clone());
                     previous.cancellation.cancel();
                     previous.completion.wait().await;
+                    SUPERSEDING.lock().remove(&sender_scope_key);
                 }
 
                 process_channel_message(worker_ctx, msg, cancellation_token).await;
