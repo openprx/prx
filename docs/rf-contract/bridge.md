@@ -120,7 +120,10 @@ it finishes, and its frames, including its terminal `turn.status`, reach the
 host by replay. Every other running turn is cancelled and reported once as
 `failed` with code `bridge_lost`; its own terminal status is not sent, so no
 turn gets two terminal statuses. After the hello prx first sends the replayed
-frames in their original order, then the `bridge_lost` statuses.
+frames in their original order, then the `bridge_lost` statuses. A replayed
+turn carries no `started` frame: only `reply.*` frames (typing excepted) and a
+terminal `turn.status` are replayed; other statuses and `tool.event` frames
+describe a moment and are not sent again.
 
 Replay survives a prx restart. Each replayable frame is sealed with the
 account key and stored in the channel store before it is written to the
