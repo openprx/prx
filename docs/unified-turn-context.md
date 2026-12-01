@@ -518,6 +518,26 @@ provider view`) as counts and positions only: message count, planned tokens,
 hard limit, the kept round's start index and length, the kept rounds and the
 shortened results.
 
+The same keep-progress trim (`src/context/reduce/keep_progress.rs`) runs on
+the two lossy trims outside the ladder. The overflow retry
+(`overflow_retry`) uses it for its budget trims; its count-based fallback
+keeps `keep_recent_messages` recent messages as before, widened to the whole
+newest round of the current turn (and the one message in front of it, which
+a protected handoff may take) when that round is longer, and shortens the
+kept round's results when a compaction config is there to plan against. The
+full-screen terminal chat's preflight trim after a rollover, or in its place
+(`redux_preflight`), uses it unchanged. Neither writes a reducer note; both
+log the adopted view on the same debug line with their trigger. Before a turn
+starts the terminal chat's view holds no tool round of that turn, so there
+the trim matches the old one.
+
+A `mid_turn_trim` or `round_trim` note whose `current_turn_tool_rounds_kept`
+is `null` while `items_removed` is not zero did not run the lossy trim: the
+step's durable handoff or summary brought the view under the hard limit, the
+projection trim found nothing to do, and the removed items are what the
+handoff folded. The current turn's rounds are then whole in the view unless
+the handoff note lists them as folded tool round-trips.
+
 The turn ends through `commit`, which is the turn finalizer
 (`agent::terminal::finalize_turn`): it commits the outcome, prices the turn and
 records the receipt.
