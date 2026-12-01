@@ -768,7 +768,8 @@ async fn run_owned_manifest(
             vec!["session-worker".to_string()],
         )
         .with_tools_count(full_tools.len() + 1)
-        .with_security(Arc::clone(&security)),
+        .with_security(Arc::clone(&security))
+        .without_restart_signal(),
     ));
 
     verify_worker_orchestration_tool_names(full_tools.iter().map(|tool| tool.name()))?;

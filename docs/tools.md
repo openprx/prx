@@ -216,8 +216,9 @@ that the user's whole task succeeded or validate arbitrary assistant prose.
 
 At Full autonomy, plain and TUI `prx chat` publish the `gateway` management tool.
 Its `config.patch` and `restart` actions accept the local operator and its
-children or local jobs. In a chat process `restart` sends no signal (a chat has
-no daemon to restart, and the signal would end the chat): it answers that
+children or local jobs. In a chat process and in a session worker `restart` sends
+no signal (neither is a daemon to restart, and the signal would end the
+process): it answers that
 nothing was restarted, that a `config.patch` made in the chat is already active
 there, and that a running daemon activates written changes through its
 configuration watcher, otherwise at its next start. In a daemon it sends
