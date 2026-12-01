@@ -177,6 +177,9 @@ struct RuntimeState {
     /// Protocol era each server answered with, kept until the next refresh.
     server_eras: HashMap<String, McpEra>,
     discovery_errors: HashMap<String, String>,
+    /// Resource count of each server from its last relist after a
+    /// `resources/list_changed`, kept until the next full refresh.
+    resource_counts: HashMap<String, usize>,
     config_error: Option<String>,
     last_refresh_attempt: Option<SystemTime>,
     /// Time of the last successful freshness relist of one server. Kept apart
@@ -202,7 +205,7 @@ struct StdioSession {
     launch: McpServerConfig,
     client: McpClient,
     registration: crate::runtime::registry::WorkGuard,
-    /// The `toolsListChanged` subscription of this session, aborted with it.
+    /// The list listener (`listen.rs`) of this session, aborted with it.
     tools_listener: Option<tokio::task::AbortHandle>,
     // Identity of this session within the tool: a holder of an older
     // generation must not reset a newer session in the same slot.
@@ -233,6 +236,10 @@ pub struct McpServerRuntimeInfo {
     pub tool_details: Vec<McpToolDetail>,
     pub last_error: Option<String>,
     pub last_refresh_at: Option<String>,
+    /// Resources the server listed in its last relist after a
+    /// `resources/list_changed`; absent until such a relist ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_count: Option<usize>,
 }
 
 /// One sentence per workspace `mcp.json` entry under `workspace_dir` that
@@ -283,7 +290,7 @@ pub struct McpTool {
     /// sessions were stopped and this tool never starts them again
     /// (D-095 M-2).
     retired: Mutex<HashSet<String>>,
-    /// Servers whose tool list a listener reported changed (see `listen`).
+    /// Servers whose tool or resource list a listener reported changed (see `listen`).
     stale: listen::StaleSet,
     /// The `ttlMs` deadline of each server without a listener: rediscovery
     /// at the next refresh once it passes.
@@ -350,6 +357,7 @@ impl McpTool {
             server_generations: HashMap::new(),
             server_eras: HashMap::new(),
             discovery_errors: HashMap::new(),
+            resource_counts: HashMap::new(),
             config_error: None,
             last_refresh_attempt: None,
             last_relist_at: None,
@@ -370,7 +378,7 @@ impl McpTool {
             stdio_generation: AtomicU64::new(0),
             http_sessions: Mutex::new(HashMap::new()),
             retired: Mutex::new(HashSet::new()),
-            stale: Arc::new(Mutex::new(HashSet::new())),
+            stale: Arc::new(Mutex::new(listen::StaleMarks::default())),
             ttl_due: Mutex::new(HashMap::new()),
             lifecycle: tokio::sync::RwLock::new(()),
         };
@@ -674,6 +682,7 @@ impl McpTool {
                     tool_details,
                     last_error,
                     last_refresh_at: last_refresh_at.clone(),
+                    resource_count: state.resource_counts.get(name).copied(),
                 }
             })
             .collect::<Vec<_>>();
@@ -1091,7 +1100,7 @@ impl McpTool {
                 }
             };
             self.record_server_era(server_name, Some(learnt));
-            let tools_listener = listen::spawn_tools_listener(server_name, client.peer().clone(), learnt, &self.stale);
+            let tools_listener = listen::spawn_list_listener(server_name, client.peer().clone(), learnt, &self.stale);
             *session = Some(StdioSession {
                 launch: server.clone(),
                 client,
@@ -1270,6 +1279,7 @@ impl McpTool {
         // their lifetime, so the next connection to any server probes again.
         state.server_eras = eras;
         state.discovery_errors = discovery_errors;
+        state.resource_counts.clear();
         state.config_error = config_error;
         state.mcp_json_mtime = file_mtime;
         state.initialized = true;

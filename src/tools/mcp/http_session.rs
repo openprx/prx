@@ -38,7 +38,7 @@ pub(super) struct HttpSession {
     /// session's lifetime so a reconnect does not probe again.
     pub(super) era: McpEra,
     pub(super) client: Arc<McpClient>,
-    /// The `toolsListChanged` subscription of this connection, aborted with it.
+    /// The list listener (`listen.rs`) of this connection, aborted with it.
     pub(super) tools_listener: Option<tokio::task::AbortHandle>,
 }
 
@@ -203,7 +203,7 @@ pub(super) async fn acquire(
             );
         }
     };
-    let tools_listener = listen::spawn_tools_listener(server_name, client.peer().clone(), learnt, stale);
+    let tools_listener = listen::spawn_list_listener(server_name, client.peer().clone(), learnt, stale);
     let client = Arc::new(client);
     *guard = Some(HttpSession {
         url: url.to_string(),

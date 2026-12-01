@@ -1,15 +1,20 @@
-//! Tool-list freshness: the tools listener of each live connection, and the
-//! per-server rediscovery that its notifications and `ttlMs` hints trigger.
+//! List freshness: the list listener of each live connection, and the
+//! per-server relisting that its notifications and `ttlMs` hints trigger.
 //!
-//! A connection to a 2026-07-28 server that declares `tools.listChanged` gets
-//! one `toolsListChanged` subscription. A notification only marks the server
-//! stale; the next catalog refresh lists that server again, over its live
-//! connection when there is one and through discovery otherwise. A server
-//! without the capability is listed again once its `ttlMs` has passed.
+//! A connection to a 2026-07-28 server gets one `subscriptions/listen` stream
+//! that asks for `toolsListChanged` when the server declares
+//! `tools.listChanged` and for `resourcesListChanged` when it declares
+//! `resources.listChanged`. A notification only marks the server stale for
+//! that list; the next catalog refresh lists it again, over its live
+//! connection when there is one (tools also through discovery otherwise). A
+//! server without `tools.listChanged` has its tools listed again once its
+//! `ttlMs` has passed.
 //!
-//! A changed list is committed under the state lock with the server's
+//! A changed tool list is committed under the state lock with the server's
 //! freshness generation, not the global epoch, so only the aliases of that
-//! server are invalidated. An unchanged list commits nothing.
+//! server are invalidated. An unchanged list commits nothing. A resource
+//! relist records the server's resource count (`mcp_call status`); reads stay
+//! live and are never served from it.
 
 use super::client::discovered_tool_meta;
 use super::lifecycle::McpEra;
@@ -31,8 +36,29 @@ const BACKOFF_MAX: Duration = Duration::from_secs(60);
 /// A stream that lived this long counts as healthy.
 const STABLE_AFTER: Duration = Duration::from_secs(60);
 
-/// Servers marked stale by a listener, waiting for the next catalog refresh.
-pub(super) type StaleSet = Arc<parking_lot::Mutex<HashSet<String>>>;
+/// Servers a listener marked stale, per list, waiting for the next catalog refresh.
+#[derive(Default)]
+pub(super) struct StaleMarks {
+    /// Servers whose tool list changed.
+    tools: HashSet<String>,
+    /// Servers whose resource list changed.
+    resources: HashSet<String>,
+}
+
+impl StaleMarks {
+    fn is_empty(&self) -> bool {
+        self.tools.is_empty() && self.resources.is_empty()
+    }
+
+    /// Drop every mark (a full rediscovery lists every server again).
+    pub(super) fn clear(&mut self) {
+        self.tools.clear();
+        self.resources.clear();
+    }
+}
+
+/// The stale marks shared by the listeners and the refresh of one tool.
+pub(super) type StaleSet = Arc<parking_lot::Mutex<StaleMarks>>;
 
 /// The deadline a `ttlMs` hint sets for the next rediscovery of a server, or
 /// `None` when the server gave no hint or the deadline is not representable
@@ -41,11 +67,12 @@ pub(super) fn ttl_deadline(ttl_ms: Option<u64>) -> Option<Instant> {
     ttl_ms.and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms).max(MIN_TTL)))
 }
 
-/// Start the `toolsListChanged` subscription of one connection. Returns
-/// `None` unless the connection speaks the 2026-07-28 era and the server
-/// declares `tools.listChanged`. The subscription ends with the connection or
-/// when the server ends it; a later connection opens a new one.
-pub(super) fn spawn_tools_listener(
+/// Start the list listener of one connection. Returns `None` unless the
+/// connection speaks the 2026-07-28 era and the server declares
+/// `tools.listChanged` or `resources.listChanged`; the stream asks for exactly
+/// the declared ones. The subscription ends with the connection or when the
+/// server ends it; a later connection opens a new one.
+pub(super) fn spawn_list_listener(
     server: &str,
     peer: rmcp::Peer<RoleClient>,
     era: McpEra,
@@ -54,26 +81,21 @@ pub(super) fn spawn_tools_listener(
     if era != McpEra::Modern {
         return None;
     }
-    let declared = peer
-        .peer_info()
-        .is_some_and(|info| info.capabilities.tools.as_ref().and_then(|tools| tools.list_changed) == Some(true));
-    if !declared {
-        return None;
-    }
+    let filter = list_filter(&peer)?;
     let stale = Arc::clone(stale);
     let server = server.to_string();
     let task = tokio::spawn(async move {
-        let mut subscription = match open_tools_subscription(&peer).await {
+        let mut subscription = match open_list_subscription(&peer, &filter).await {
             Ok(Some(subscription)) => subscription,
             Ok(None) => {
                 // An empty acknowledgment (a token without push) keeps no stream;
                 // dropping the subscription cancels it on the wire.
-                tracing::debug!(server = %server, "MCP tools listener not acknowledged; closed");
+                tracing::debug!(server = %server, "MCP list listener not acknowledged; closed");
                 return;
             }
             Err(error) => {
                 let error = redact_provider_text(&error);
-                tracing::warn!(server = %server, error = %error, "MCP tools listener did not start");
+                tracing::warn!(server = %server, error = %error, "MCP list listener did not start");
                 return;
             }
         };
@@ -81,10 +103,18 @@ pub(super) fn spawn_tools_listener(
         loop {
             let started = Instant::now();
             while let Ok(Some(notification)) = subscription.next().await {
-                if matches!(notification, ServerNotification::ToolListChangedNotification(_)) {
-                    stale.lock().insert(server.clone());
+                match notification {
+                    ServerNotification::ToolListChangedNotification(_) => {
+                        stale.lock().tools.insert(server.clone());
+                    }
+                    ServerNotification::ResourceListChangedNotification(_) => {
+                        stale.lock().resources.insert(server.clone());
+                        tracing::debug!(server = %server, "MCP resource list changed; relisted at the next refresh");
+                    }
+                    _ => {}
                 }
             }
+            let acknowledged = subscription.acknowledged().clone();
             drop(subscription);
             tracing::info!(target: "mcp_usage", server = ?super::usage::label(&server), "mcp.listen.closed");
             // A stream that lived long enough was healthy: the next outage starts again at 1 s.
@@ -101,30 +131,64 @@ pub(super) fn spawn_tools_listener(
                 if peer.is_transport_closed() {
                     return;
                 }
-                match open_tools_subscription(&peer).await {
+                match open_list_subscription(&peer, &filter).await {
                     Ok(Some(next)) => break next,
                     // The server stopped acknowledging push: nothing to reopen.
                     Ok(None) => return,
                     Err(_) => {
-                        tracing::debug!(server = %server, "MCP tools listener reopen failed; retrying");
+                        tracing::debug!(server = %server, "MCP list listener reopen failed; retrying");
                         backoff = backoff.saturating_mul(2).min(BACKOFF_MAX);
                     }
                 }
             };
             // A change may have been missed while the stream was down.
-            stale.lock().insert(server.clone());
-            tracing::debug!(server = %server, "MCP tools listener reopened");
+            {
+                let mut marks = stale.lock();
+                if acknowledged.tools_list_changed == Some(true) {
+                    marks.tools.insert(server.clone());
+                }
+                if acknowledged.resources_list_changed == Some(true) {
+                    marks.resources.insert(server.clone());
+                }
+            }
+            tracing::debug!(server = %server, "MCP list listener reopened");
         }
     });
     Some(task.abort_handle())
 }
 
-/// Open the `toolsListChanged` subscription. `Ok(None)` when the server
-/// acknowledges no push; `Err` carries the failure text.
-async fn open_tools_subscription(peer: &rmcp::Peer<RoleClient>) -> Result<Option<rmcp::service::Subscription>, String> {
-    let filter = SubscriptionFilter::builder().tools_list_changed().build();
-    let subscription = peer.listen(filter).await.map_err(|error| error.to_string())?;
-    Ok((subscription.acknowledged().tools_list_changed == Some(true)).then_some(subscription))
+/// The list notifications the server declares, or `None` when it declares neither.
+fn list_filter(peer: &rmcp::Peer<RoleClient>) -> Option<SubscriptionFilter> {
+    let capabilities = &peer.peer_info()?.capabilities;
+    let tools = capabilities.tools.as_ref().and_then(|tools| tools.list_changed) == Some(true);
+    let resources = capabilities
+        .resources
+        .as_ref()
+        .and_then(|resources| resources.list_changed)
+        == Some(true);
+    if !tools && !resources {
+        return None;
+    }
+    let mut builder = SubscriptionFilter::builder();
+    if tools {
+        builder = builder.tools_list_changed();
+    }
+    if resources {
+        builder = builder.resources_list_changed();
+    }
+    Some(builder.build())
+}
+
+/// Open the list subscription. `Ok(None)` when the server acknowledges no
+/// list push; `Err` carries the failure text.
+async fn open_list_subscription(
+    peer: &rmcp::Peer<RoleClient>,
+    filter: &SubscriptionFilter,
+) -> Result<Option<rmcp::service::Subscription>, String> {
+    let subscription = peer.listen(filter.clone()).await.map_err(|error| error.to_string())?;
+    let acknowledged = subscription.acknowledged();
+    let any = acknowledged.tools_list_changed == Some(true) || acknowledged.resources_list_changed == Some(true);
+    Ok(any.then_some(subscription))
 }
 
 /// `base` with +/-20% random jitter, so reopens of many listeners do not align.
@@ -160,7 +224,10 @@ impl McpTool {
     /// or closed by another refresh meanwhile.
     pub(super) async fn refresh_stale_servers(&self) {
         let now = Instant::now();
-        let mut due: HashSet<String> = std::mem::take(&mut *self.stale.lock());
+        let (mut due, resources) = {
+            let mut marks = self.stale.lock();
+            (std::mem::take(&mut marks.tools), std::mem::take(&mut marks.resources))
+        };
         {
             let mut ttl = self.ttl_due.lock();
             let expired: Vec<String> = ttl
@@ -175,6 +242,40 @@ impl McpTool {
         }
         for server in due {
             self.refresh_one_server(&server).await;
+        }
+        for server in resources {
+            self.relist_resources(&server).await;
+        }
+    }
+
+    /// List the resources of `server` again after a `resources/list_changed`,
+    /// over its live connection, and record the count. Without a live
+    /// connection nothing is listed: reads are live, so nothing can be stale.
+    async fn relist_resources(&self, server: &str) {
+        if self.retired.lock().contains(server) {
+            return;
+        }
+        let Some(config) = self.state.read().effective_config.servers.get(server).cloned() else {
+            return;
+        };
+        let Some(peer) = self.live_peer(server).await else {
+            return;
+        };
+        let timeout = Duration::from_millis(config.bounded_request_timeout_ms());
+        match tokio::time::timeout(timeout, peer.list_all_resources_with_cache_hint()).await {
+            Ok(Ok(list)) => {
+                let count = list.items.len();
+                let mut state = self.state.write();
+                if state.effective_config.servers.contains_key(server) {
+                    state.resource_counts.insert(server.to_string(), count);
+                }
+                tracing::debug!(server, resources = count, "MCP resource list relisted");
+            }
+            Ok(Err(error)) => {
+                let error = redact_provider_text(&error.to_string());
+                tracing::warn!(server, error = %error, "MCP resource relist failed");
+            }
+            Err(_) => tracing::warn!(server, "MCP resource relist timed out"),
         }
     }
 
