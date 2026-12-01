@@ -226,7 +226,9 @@ impl MessagingRuntime {
                     "mailbox retention sweep collected expired rows"
                 ),
                 Ok(_) => {}
-                Err(error) => tracing::warn!(error = %error, "mailbox retention sweep failed"),
+                Err(error) => {
+                    tracing::warn!(error = %crate::agent::diagnostics::error_class(&error), "mailbox retention sweep failed")
+                }
             }
         }));
     }

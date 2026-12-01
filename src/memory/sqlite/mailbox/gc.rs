@@ -243,7 +243,7 @@ impl SqliteMailbox {
             let scope = match super::pin::scope_from_row(workspace, owner, id, incarnation, generation) {
                 Ok(scope) => scope,
                 Err(error) => {
-                    tracing::warn!(error = %error, "mailbox retention sweep skipped a scope it cannot read");
+                    tracing::warn!(error = %crate::agent::diagnostics::error_class(&error), "mailbox retention sweep skipped a scope it cannot read");
                     continue;
                 }
             };
@@ -253,7 +253,7 @@ impl SqliteMailbox {
             match self.gc_idle_scope(&scope) {
                 Ok(report) => total.add(&report),
                 Err(error) => {
-                    tracing::warn!(error = %error, "mailbox retention sweep left a scope for a later pass");
+                    tracing::warn!(error = %crate::agent::diagnostics::error_class(&error), "mailbox retention sweep left a scope for a later pass");
                 }
             }
         }
@@ -305,7 +305,7 @@ fn per_row<T: Default>(
         Err(error) => {
             tx.execute_batch("ROLLBACK TO mailbox_gc_row; RELEASE mailbox_gc_row")
                 .map_err(storage_error)?;
-            tracing::warn!(table, row, error = %error, "mailbox retention left a row it cannot read");
+            tracing::warn!(table, row, error = %crate::agent::diagnostics::error_class(&error), "mailbox retention left a row it cannot read");
             Ok(T::default())
         }
     }
