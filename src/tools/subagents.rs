@@ -8,7 +8,7 @@
 use super::sessions_read_model::RunOwnerScope;
 use super::sessions_spawn::{
     KILLED_BY_USER_REASON, ProcessFinalization, ProcessTerminationRequestResult, SubAgentRun, SubAgentStatus,
-    TaskFinalization,
+    TaskFinalization, kill_finished_run,
 };
 use super::traits::{Tool, ToolCategory, ToolResult, ToolTier};
 use crate::memory::{Memory, MemoryEventRecording, MemoryFabric, MessageEventScope};
@@ -299,11 +299,20 @@ impl SubagentsTool {
                     error: None,
                 })
             }
-            SubAgentStatus::Completed(_) => Ok(ToolResult {
-                success: false,
-                output: String::new(),
-                error: Some(format!("Subagent `{run_id}` already completed.")),
-            }),
+            // A finished run may have left background jobs running
+            // (`nohup ... &`): the kill ends those it recorded.
+            SubAgentStatus::Completed(_) => {
+                let control = run.process_control.clone();
+                drop(runs);
+                let fallback = ToolResult {
+                    success: false,
+                    output: String::new(),
+                    error: Some(format!(
+                        "Subagent `{run_id}` had already finished; nothing was running."
+                    )),
+                };
+                Ok(kill_finished_run(control, &format!("Subagent `{run_id}`"), fallback).await)
+            }
             SubAgentStatus::Failed(e) | SubAgentStatus::Cancelled(e) => {
                 let was_terminated = run
                     .process_control
@@ -313,16 +322,23 @@ impl SubagentsTool {
                         .task_control
                         .as_ref()
                         .is_some_and(|control| control.finalization() == Some(TaskFinalization::Terminated));
-                Ok(ToolResult {
+                let fallback = ToolResult {
                     success: was_terminated,
                     output: if was_terminated {
                         format!("Subagent `{run_id}` terminated.")
                     } else {
                         String::new()
                     },
-                    error: (!was_terminated)
-                        .then(|| format!("Subagent `{run_id}` already {}: {e}", status_label(&run.status))),
-                })
+                    error: (!was_terminated).then(|| {
+                        format!(
+                            "Subagent `{run_id}` already {}: {e}; nothing was running.",
+                            status_label(&run.status)
+                        )
+                    }),
+                };
+                let control = run.process_control.clone();
+                drop(runs);
+                Ok(kill_finished_run(control, &format!("Subagent `{run_id}`"), fallback).await)
             }
         }
     }

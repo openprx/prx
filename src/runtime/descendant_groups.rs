@@ -139,10 +139,13 @@ impl WorkerGroups {
             .collect()
     }
 
-    /// End every recorded group that may still be signalled.
+    /// End every recorded group that may still be signalled; returns how many
+    /// groups were signalled.
     #[cfg(unix)]
-    pub(crate) fn kill_recorded(&self) {
-        kill_groups(&self.signallable());
+    pub(crate) fn kill_recorded(&self) -> usize {
+        let groups = self.signallable();
+        kill_groups(&groups);
+        groups.len()
     }
 }
 

@@ -485,6 +485,8 @@ pub(super) async fn run_sub_agent_process(
     // The registry cascade ends the groups the worker reports, like the
     // owner's own termination does.
     crate::runtime::registry::attach_worker_groups(worker_registration.id(), Arc::clone(&process_group.worker_groups));
+    // The run keeps them after it finishes, for a later kill of the finished run.
+    process_control.record_worker_groups(Arc::clone(&process_group.worker_groups));
     #[cfg(test)]
     if let Some(control) = protocol {
         process_group.termination_calls = Some(Arc::clone(&control.termination_calls));

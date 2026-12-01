@@ -166,6 +166,32 @@ pub(crate) enum ProcessTerminationRequestResult {
     Pending,
 }
 
+/// Answer to a kill request for a run that has already finished.
+///
+/// Ends the process groups the run's workers recorded that still run, such as
+/// a job a command put in the background with `nohup ... &`, and says how many.
+/// `label` names the run ("Run `<id>`"); `fallback` is the answer when nothing
+/// was running.
+pub(crate) async fn kill_finished_run(
+    control: Option<Arc<ProcessRunControl>>,
+    label: &str,
+    fallback: crate::tools::traits::ToolResult,
+) -> crate::tools::traits::ToolResult {
+    let ended = match control {
+        Some(control) => control.end_recorded_groups().await,
+        None => 0,
+    };
+    if ended == 0 {
+        return fallback;
+    }
+    let groups = if ended == 1 { "group" } else { "groups" };
+    crate::tools::traits::ToolResult {
+        success: true,
+        output: format!("{label} had already finished; ended {ended} background process {groups} it left running."),
+        error: None,
+    }
+}
+
 /// Per-run process lifecycle control. The first termination reason wins and
 /// every requester waits for the sole process owner to publish finalization.
 #[derive(Debug)]
@@ -175,6 +201,11 @@ pub(crate) struct ProcessRunControl {
     termination_tx: watch::Sender<Option<String>>,
     pub(super) finalized_tx: watch::Sender<Option<ProcessFinalization>>,
     request_timeout: std::time::Duration,
+    /// Process groups each worker of this run reported starting. Kept for as
+    /// long as this control lives, that is as long as the run's row, so a kill
+    /// of the finished run still reaches background jobs its commands left
+    /// running (`nohup sleep 300 &`). A normal exit does not end them.
+    worker_groups: parking_lot::Mutex<Vec<Arc<crate::runtime::descendant_groups::WorkerGroups>>>,
     #[cfg(test)]
     timeout_barrier: Option<Arc<tokio::sync::Barrier>>,
 }
@@ -192,6 +223,7 @@ impl ProcessRunControl {
             termination_tx,
             finalized_tx,
             request_timeout,
+            worker_groups: parking_lot::Mutex::new(Vec::new()),
             #[cfg(test)]
             timeout_barrier: None,
         })
@@ -205,6 +237,7 @@ impl ProcessRunControl {
             termination_tx,
             finalized_tx,
             request_timeout: std::time::Duration::from_secs(PROCESS_TERMINATION_REQUEST_TIMEOUT_SECS),
+            worker_groups: parking_lot::Mutex::new(Vec::new()),
             #[cfg(test)]
             timeout_barrier: None,
         })
@@ -301,6 +334,40 @@ impl ProcessRunControl {
         }
     }
 
+    /// Keep the process groups a worker of this run reports.
+    pub(super) fn record_worker_groups(&self, groups: Arc<crate::runtime::descendant_groups::WorkerGroups>) {
+        self.worker_groups.lock().push(groups);
+    }
+
+    /// End the recorded groups that still have a live member in their
+    /// worker's session; returns how many were signalled. Reads the process
+    /// table, so it runs off the async workers.
+    pub(crate) async fn end_recorded_groups(self: Arc<Self>) -> usize {
+        let groups = self.worker_groups.lock().clone();
+        if groups.is_empty() {
+            return 0;
+        }
+        #[cfg(unix)]
+        {
+            match tokio::task::spawn_blocking(move || {
+                groups.iter().map(|recorded| recorded.kill_recorded()).sum::<usize>()
+            })
+            .await
+            {
+                Ok(ended) => ended,
+                Err(_) => {
+                    tracing::warn!("ending a finished run's recorded process groups did not complete");
+                    0
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            drop(groups);
+            0
+        }
+    }
+
     pub(super) fn termination_reason(&self) -> Option<String> {
         self.termination_tx.borrow().clone()
     }
@@ -324,6 +391,7 @@ impl ProcessRunControl {
             termination_tx,
             finalized_tx,
             request_timeout: std::time::Duration::from_millis(20),
+            worker_groups: parking_lot::Mutex::new(Vec::new()),
             timeout_barrier: Some(barrier),
         })
     }

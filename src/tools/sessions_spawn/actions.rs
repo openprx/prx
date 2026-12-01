@@ -1,7 +1,7 @@
 use super::{
     AnnounceOrigin, DEFAULT_HISTORY_LAST_N, KILLED_BY_USER_REASON, OutboundNotice, ProcessFinalization,
     ProcessTerminationRequestResult, SessionsSpawnTool, SubAgentRun, SubAgentStatus, TaskFinalization,
-    deliver_or_withhold_notice, status_label,
+    deliver_or_withhold_notice, kill_finished_run, status_label,
 };
 use crate::memory::{MemoryFabric, MessageEventScope};
 use crate::security::SideEffectGate;
@@ -160,33 +160,44 @@ impl SessionsSpawnTool {
                                 (None, Some((recipient, channel_name, rid, run.clone())))
                             }
                         }
+                        // A finished run may have left background jobs running
+                        // (`nohup ... &`): the kill ends those it recorded.
                         SubAgentStatus::Completed(_) => {
-                            return Ok(ToolResult {
+                            let control = run.process_control.clone();
+                            drop(runs);
+                            let fallback = ToolResult {
                                 success: false,
                                 output: String::new(),
-                                error: Some(format!("Run `{run_id}` already completed.")),
-                            });
+                                error: Some(format!("Run `{run_id}` had already finished; nothing was running.")),
+                            };
+                            return Ok(kill_finished_run(control, &format!("Run `{run_id}`"), fallback).await);
                         }
                         SubAgentStatus::Failed(e) | SubAgentStatus::Cancelled(e) => {
-                            if run
+                            let fallback = if run
                                 .task_control
                                 .as_ref()
                                 .is_some_and(|control| control.finalization() == Some(TaskFinalization::Terminated))
                                 || run.process_control.as_ref().is_some_and(|control| {
                                     control.finalization() == Some(ProcessFinalization::Terminated)
-                                })
-                            {
-                                return Ok(ToolResult {
+                                }) {
+                                ToolResult {
                                     success: true,
                                     output: format!("Sub-agent `{run_id}` has been killed."),
                                     error: None,
-                                });
-                            }
-                            return Ok(ToolResult {
-                                success: false,
-                                output: String::new(),
-                                error: Some(format!("Run `{run_id}` already {}: {e}", status_label(&run.status))),
-                            });
+                                }
+                            } else {
+                                ToolResult {
+                                    success: false,
+                                    output: String::new(),
+                                    error: Some(format!(
+                                        "Run `{run_id}` already {}: {e}; nothing was running.",
+                                        status_label(&run.status)
+                                    )),
+                                }
+                            };
+                            let control = run.process_control.clone();
+                            drop(runs);
+                            return Ok(kill_finished_run(control, &format!("Run `{run_id}`"), fallback).await);
                         }
                     }
                 }

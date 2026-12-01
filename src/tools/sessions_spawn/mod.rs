@@ -99,7 +99,7 @@ use self::owned_process::{
 };
 pub use self::process_control::{OwnerExitSummary, stop_owned_process_runs};
 pub(crate) use self::process_control::{
-    OwnerLossReason, ProcessFinalization, ProcessRunControl, ProcessTerminationRequestResult,
+    OwnerLossReason, ProcessFinalization, ProcessRunControl, ProcessTerminationRequestResult, kill_finished_run,
 };
 use self::process_control::{ProcessModeRunSeed, new_process_mode_run};
 #[cfg(test)]
