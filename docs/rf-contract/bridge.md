@@ -372,11 +372,11 @@ turn in the conversation, as before.
 | --- | --- |
 | `reply.text` | Text. `final` marks the last segment. |
 | `reply.surface` | `create`, `patch`, `stream_append`, or `close`. Blocks are declarative. `fallback_text` is required when blocks are present. |
-| `reply.task_update` | Runtime task and tool state. Each tool call is a task (`task_id` = its `tool_call_id`): `running`, then `done`, `failed` or `cancelled`. The tool loop's rounds are one task per turn, `progress:<uuid>`, never reused by another turn: `running` at each new round (`tool.event` `progress` with the same id, `tool_name` `tool_loop` and the round in `iteration`), and `done`, `cancelled` (a cancel, the wall clock, an agent update, an abort) or `failed` right before the turn's terminal `turn.status`. |
+| `reply.task_update` | Runtime task and tool state. Each tool call is a task (`task_id` = the `tool_call_id` of its `tool.event` frames; see [Task ids](#task-ids)): `running`, then `done`, `failed` or `cancelled`. The tool loop's rounds are one task per turn, `<turn_id>.progress-<uuid>`, never reused by another turn: `running` at each new round (`tool.event` `progress` with the same id, `tool_name` `tool_loop` and the round in `iteration`), and `done`, `cancelled` (a cancel, the wall clock, an agent update, an abort) or `failed` right before the turn's terminal `turn.status`. |
 | `reply.task_propose` | Deferred runtime producer; see FOLLOWUPS. |
 | `reply.attachment` | One file the agent attached with `reply_attach`: `{conversation_id, turn_id, attachment_id, name, mime, size, sha256, idempotency_key}` plus either `object_name` (the connection has an `object_dir`) or `bytes_b64` (inline). `size` and `sha256` (lowercase hex) describe the plain bytes. `stream_id` is reserved and never sent. See [Sending files](#sending-files). |
 | `reply.typing` | Typing indicator. |
-| `tool.event` | `started`, `progress`, `finished`, or `failed`. Every `started` is closed by exactly one final event of the same `tool_call_id`: `finished` or `failed` when the call returns (a denied call is `failed`), or, when the turn ends while the call is open (a cancel, also one while its approval is pending), `failed` with `summary` `cancelled` (its `reply.task_update` is `cancelled`), written before the terminal `turn.status`. |
+| `tool.event` | `started`, `progress`, `finished`, or `failed`. `tool_call_id` is the task id of the call ([Task ids](#task-ids)), the same in every frame of the call. Every `started` is closed by exactly one final event of the same `tool_call_id`: `finished` or `failed` when the call returns (a denied call is `failed`), or, when the turn ends while the call is open (a cancel, also one while its approval is pending), `failed` with `summary` `cancelled` (its `reply.task_update` is `cancelled`), written before the terminal `turn.status`. |
 | `approval.request` | Redacted arguments plus `args_hash` (SHA-256 of canonical JSON of the full arguments), `risk`, and `expires_at_ms` (`null` unless `approval_wait_secs` is set). |
 | `approval.resolved` | The end of one ask while its turn goes on: `outcome` `approved`, `denied`, `expired` or `cancelled`, and `reason` `host_decision`, `deadline` or `request_refused`. Not awaited, not replayed. |
 | `attachment.fetch` | Host returns `{bytes_b64, mime}` or, on a connection with an `object_dir`, `{object_name, mime}` (see [Attachments as files](#attachments-as-files)) for one object referenced by the current turn. `max_bytes` is the attachment's declared `size`, unless the operator set `attachment_fetch.max_bytes`. Every attachment of a message is fetched, one at a time, in list order. prx waits for the answer without a deadline; the wait ends on the answer, on disconnect, when the message is deleted, or when the turn is cancelled (`turn.cancel` or its budget), and a fetch that did not finish yields `[attachment <id> was not fetched]`. The bytes must have the declared `size` and, when the message declares a non-empty `sha256`, that digest; otherwise they are neither cached nor used and the model sees `[attachment <name> was not used: attachment_size_mismatch]` or `…: attachment_digest_mismatch]`. |
@@ -424,6 +424,36 @@ of a `[attachment <id> was not fetched]` line are made inert; an image
 attachment becomes a live `[IMAGE:data:…]` part only when its media type is a
 plain type (letters, digits, `/`, `.`, `+`, `-`), otherwise it is described as
 a stub.
+
+### Task ids
+
+The task id of a tool call or of a turn's progress task (`tool.event`
+`tool_call_id`, `reply.task_update` `task_id`) is unique per turn. It is the
+frame's `turn_id`, a `.`, and the runtime id of the task:
+`<turn_id>.<runtime id>`. A provider numbers its tool calls per response, so
+the runtime id alone (`shell#0`) repeats across turns; a call without a
+provider id has the runtime id `<tool>#<n>`, and the progress task
+`progress:<uuid>`.
+
+- Alphabet: every byte outside `[A-Za-z0-9_.-]`, in the turn id and in the
+  runtime id, is sent as `-`. `shell#0` of turn `t-1` is `t-1.shell-0`; the
+  progress task is `t-1.progress-<uuid>`; a provider id such as
+  `call_abc123` is kept: `t-1.call_abc123`.
+- Length: never empty, at most 512 bytes. A longer id keeps its
+  `.<runtime id>` tail whole and shortens the turn id part; a runtime id of
+  512 bytes or more is sent alone, as its last 512 bytes.
+- Stability: every frame of one task (`started`, `progress`, `finished` or
+  `failed`, a closing `failed` with summary `cancelled`, and every
+  `reply.task_update` of it) carries the identical id. Versions count per id,
+  from 1.
+- `turn_id`: the id the frame carries, the host's `turn_id` when the host
+  supplied one, else PRX's turn UUID.
+- `tool_name` is the tool's own name as PRX registers it (`shell`,
+  `file_read`, an MCP tool's name, `tool_loop` for progress); it is not
+  rewritten to this alphabet.
+
+The host's dedupe key is (`conversation_id`, `turn_id`, `task_id`) plus
+`version`. PRX's own store keeps the runtime id.
 
 ## Sending files
 

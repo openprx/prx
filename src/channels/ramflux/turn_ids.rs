@@ -336,6 +336,10 @@ impl TurnIds {
     }
 
     /// The only outbound translation. Pending/replay/fence keys stay internal.
+    /// A task id the turn minted (`tool.event` `tool_call_id`,
+    /// `reply.task_update` `task_id`, prefixed with the internal turn id)
+    /// takes the host id as its prefix, so it always starts with the frame's
+    /// `turn_id`.
     pub(super) fn translate(&self, params: &mut serde_json::Value) {
         let Some(internal) = params.get("turn_id").and_then(serde_json::Value::as_str) else {
             return;
@@ -351,6 +355,7 @@ impl TurnIds {
         }) else {
             return;
         };
+        let minted = super::tool_events::wire_task_id(internal, "");
         if params
             .get("surface_id")
             .and_then(serde_json::Value::as_str)
@@ -358,6 +363,16 @@ impl TurnIds {
             == Some(internal)
         {
             params["surface_id"] = format!("final-{host}").into();
+        }
+        for field in ["task_id", "tool_call_id"] {
+            let renamed = params
+                .get(field)
+                .and_then(serde_json::Value::as_str)
+                .and_then(|id| id.strip_prefix(minted.as_str()))
+                .map(|task| super::tool_events::wire_task_id(host, task));
+            if let Some(renamed) = renamed {
+                params[field] = renamed.into();
+            }
         }
         params["turn_id"] = host.into();
     }

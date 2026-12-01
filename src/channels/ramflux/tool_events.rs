@@ -16,6 +16,14 @@
 //! the turn goes on and ends with the turn, right before its terminal status:
 //! `done`, `cancelled` (a cancel, its wall clock, an agent update, an abort)
 //! or `failed`.
+//!
+//! On the wire every task id of a turn, a tool call's or the progress task's,
+//! is [`wire_task_id`]: the turn id and the runtime id joined by `.`, in the
+//! host's task id alphabet. Providers number tool calls per response
+//! (`shell#0`), so the runtime id alone repeats across turns; the turn id
+//! makes it unique per turn. Every frame of one task (`tool.event` and
+//! `reply.task_update`, from `started` to its final event) carries the same
+//! wire id. The bridge store keeps the runtime id.
 
 use super::Inner;
 use super::outbound;
@@ -27,12 +35,48 @@ const CANCELLED: &str = "cancelled";
 /// Terminal error codes of a turn that was stopped rather than failing.
 const STOPPED_CODES: &[&str] = &["cancelled", "turn_timeout", "turn_aborted", "agent_updated"];
 
+/// The longest task id the host accepts, in bytes.
+const TASK_ID_MAX_BYTES: usize = 512;
+
+/// The wire id of runtime task `task_id` of turn `turn_id`:
+/// `<turn_id>.<task_id>`, every byte outside `[A-Za-z0-9_.-]` replaced by
+/// `-` (`shell#0` of turn `t1` is `t1.shell-0`). Never empty, at most
+/// [`TASK_ID_MAX_BYTES`]: a longer id keeps its `.<task_id>` tail whole and
+/// shortens the turn id part (a tail that alone is too long keeps its last
+/// bytes).
+pub(super) fn wire_task_id(turn_id: &str, task_id: &str) -> String {
+    let tail_bytes = task_id.len().saturating_add(1);
+    let tail_kept = tail_bytes.min(TASK_ID_MAX_BYTES);
+    let head_kept = turn_id.len().min(TASK_ID_MAX_BYTES - tail_kept);
+    let mut id = String::with_capacity(head_kept + tail_kept);
+    id.extend(turn_id.bytes().take(head_kept).map(task_id_char));
+    id.extend(
+        std::iter::once(b'.')
+            .chain(task_id.bytes())
+            .skip(tail_bytes - tail_kept)
+            .map(task_id_char),
+    );
+    id
+}
+
+/// `byte` when it is in the host's task id alphabet `[A-Za-z0-9_.-]`, else `-`.
+fn task_id_char(byte: u8) -> char {
+    if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-') {
+        char::from(byte)
+    } else {
+        '-'
+    }
+}
+
 /// The tool calls of one live turn that reported `started` and no final event.
 #[derive(Default)]
 pub(super) struct OpenTools {
     calls: Vec<OpenCall>,
     /// The id of the turn's progress task, once it has one.
     progress: Option<String>,
+    /// The wire id of every task the turn reported, whose versions are
+    /// forgotten when the turn ends.
+    tasks: Vec<String>,
 }
 
 struct OpenCall {
@@ -57,6 +101,9 @@ pub(super) async fn on_tool_event(inner: &Inner, event: &ToolEvent) {
     if let Tracked::Progress(id) = tracked {
         event.to_mut().tool_call_id = id;
     }
+    // The bridge store keeps the runtime id; every frame carries the wire id.
+    inner.store_tool_event(&conversation_id, &event);
+    event.to_mut().tool_call_id = wire_task_id(&turn_id, &event.tool_call_id);
     let event = event.as_ref();
     let state = match event.kind {
         ToolEventKind::Started | ToolEventKind::Progress => TurnState::ToolRunning,
@@ -72,7 +119,6 @@ pub(super) async fn on_tool_event(inner: &Inner, event: &ToolEvent) {
     if let Err(error) = outbound::send_status(&inner.rpc, &status).await {
         tracing::warn!(%error, "ramflux tool lifecycle status was not sent");
     }
-    inner.store_tool_event(&conversation_id, event);
     if let Err(error) = outbound::send_tool_event(&inner.rpc, &conversation_id, &turn_id, event).await {
         tracing::warn!(error = %error, tool = %event.tool_name, "ramflux tool event was not sent");
     }
@@ -103,21 +149,29 @@ fn track(inner: &Inner, conversation_id: &str, turn_id: &str, event: &ToolEvent)
     let tools = open.entry(turn_id.to_owned()).or_default();
     let calls = &mut tools.calls;
     match event.kind {
-        ToolEventKind::Started => calls.push(OpenCall {
-            tool_call_id: event.tool_call_id.clone(),
-            tool_name: event.tool_name.clone(),
-            iteration: event.iteration,
-        }),
+        ToolEventKind::Started => {
+            calls.push(OpenCall {
+                tool_call_id: event.tool_call_id.clone(),
+                tool_name: event.tool_name.clone(),
+                iteration: event.iteration,
+            });
+            tools.tasks.push(wire_task_id(turn_id, &event.tool_call_id));
+        }
         ToolEventKind::Finished | ToolEventKind::Failed => {
             if let Some(index) = calls.iter().position(|call| call.tool_call_id == event.tool_call_id) {
                 calls.remove(index);
             }
         }
         ToolEventKind::Progress => {
-            let id = tools
-                .progress
-                .get_or_insert_with(|| format!("progress:{}", uuid::Uuid::new_v4()))
-                .clone();
+            let id = match &tools.progress {
+                Some(id) => id.clone(),
+                None => {
+                    let id = format!("progress:{}", uuid::Uuid::new_v4());
+                    tools.tasks.push(wire_task_id(turn_id, &id));
+                    tools.progress = Some(id.clone());
+                    id
+                }
+            };
             return Some(Tracked::Progress(id));
         }
     }
@@ -134,7 +188,7 @@ pub(super) async fn close_open(inner: &Inner, status: &TurnStatus) {
     for call in open.calls {
         let event = ToolEvent {
             kind: ToolEventKind::Failed,
-            tool_call_id: call.tool_call_id,
+            tool_call_id: wire_task_id(&status.turn_id, &call.tool_call_id),
             tool_name: call.tool_name,
             iteration: call.iteration,
             duration_ms: None,
@@ -166,15 +220,27 @@ pub(super) async fn close_open(inner: &Inner, status: &TurnStatus) {
             }
             _ => "failed",
         };
+        let progress = wire_task_id(&status.turn_id, &progress);
         send_task_state(inner, &status.conversation_id, &status.turn_id, &progress, state).await;
-        inner.task_versions.lock().remove(&progress);
+    }
+    forget_versions(inner, &open.tasks);
+}
+
+/// Forget the task versions of a turn that ended: its wire ids never return.
+fn forget_versions(inner: &Inner, tasks: &[String]) {
+    let mut versions = inner.task_versions.lock();
+    for task in tasks {
+        versions.remove(task);
     }
 }
 
 /// Forget the open calls of a turn whose terminal status is not sent (it was
 /// reported `bridge_lost`).
 pub(super) fn forget_open(inner: &Inner, turn_id: &str) {
-    inner.open_tools.lock().remove(turn_id);
+    let open = inner.open_tools.lock().remove(turn_id);
+    if let Some(open) = open {
+        forget_versions(inner, &open.tasks);
+    }
 }
 
 /// Send `reply.task_update` `state` for runtime task `task_id`, with the next
