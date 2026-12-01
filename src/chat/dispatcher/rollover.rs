@@ -104,7 +104,7 @@ fn lossy_trim_budget(
 ) -> crate::agent::context_budget::ContextBudgetSnapshot {
     let mut trimmed_view = history.to_vec();
     let mut projection_guard = compaction_guard_history.messages().to_vec();
-    trim_redux_driver_context_budget_after_rollover(&mut trimmed_view, &mut projection_guard, config, None);
+    trim_projection_after_rollover(&mut trimmed_view, &mut projection_guard, config, None);
     crate::agent::context_budget::plan_context_budget(
         &trimmed_view,
         config,
@@ -491,12 +491,45 @@ pub(super) async fn send_redux_context_window_update(
     Ok(())
 }
 
+/// The terminal chat's lossy trim of one request's projection after a
+/// rollover, or in place of one: the shared projection trim that keeps the
+/// current turn's newest tool round ([`crate::context::reduce::keep_progress`]),
+/// then the tool-call protocol repair. The view adopted is logged as counts.
+/// Returns whether a message was removed or a tool result shortened.
 pub(super) fn trim_redux_driver_context_budget_after_rollover(
     history: &mut Vec<crate::providers::traits::ChatMessage>,
     compaction_guard_history: &mut Vec<crate::providers::traits::ChatMessage>,
     config: &crate::config::AgentCompactionConfig,
     replacement_len: Option<usize>,
 ) -> bool {
+    let trim = trim_projection_after_rollover(history, compaction_guard_history, config, replacement_len);
+    let after = crate::agent::context_budget::plan_context_budget(
+        history,
+        config,
+        crate::agent::context_budget::PRE_TURN_FLUSH_THRESHOLD,
+    );
+    crate::context::reduce::keep_progress::log_adopted_view(
+        REDUX_PREFLIGHT_TRIGGER,
+        history,
+        Some(after.used_tokens),
+        Some(after.available_input_tokens),
+        trim,
+    );
+    trim.applied
+}
+
+/// The trigger the terminal chat's preflight trim records on a restored
+/// request and a protocol repair.
+const REDUX_PREFLIGHT_TRIGGER: &str = "redux_preflight";
+
+/// [`trim_redux_driver_context_budget_after_rollover`] without the log, for a
+/// measurement on a copy as well.
+fn trim_projection_after_rollover(
+    history: &mut Vec<crate::providers::traits::ChatMessage>,
+    compaction_guard_history: &mut Vec<crate::providers::traits::ChatMessage>,
+    config: &crate::config::AgentCompactionConfig,
+    replacement_len: Option<usize>,
+) -> crate::context::reduce::keep_progress::ProgressTrim {
     let current_request =
         crate::agent::context_preflight::capture_current_turn_request_with_source(history, compaction_guard_history);
     let histories_matched_before_trim = history.len() == compaction_guard_history.len()
@@ -504,30 +537,24 @@ pub(super) fn trim_redux_driver_context_budget_after_rollover(
             .iter()
             .zip(compaction_guard_history.iter())
             .all(|(left, right)| left.role == right.role && left.content == right.content);
-    let trimmed = if let Some(replacement_len) = replacement_len {
-        crate::agent::context_budget::trim_history_to_context_budget_preserving_compaction_replacement_with_floor(
-            history,
-            config,
-            replacement_len,
-        )
+    let restore_position = if replacement_len.is_some() {
+        crate::agent::context_preflight::RestoredRequestPosition::Tail
     } else {
-        crate::agent::context_budget::trim_history_to_context_budget(history, config)
+        crate::agent::context_preflight::RestoredRequestPosition::AboveEverythingLeftStanding
     };
-    crate::agent::context_preflight::restore_current_turn_request(
+    let trim = crate::context::reduce::keep_progress::trim_projection_keeping_progress(
         history,
+        config,
+        replacement_len,
         current_request,
-        "redux_preflight",
-        if replacement_len.is_some() {
-            crate::agent::context_preflight::RestoredRequestPosition::Tail
-        } else {
-            crate::agent::context_preflight::RestoredRequestPosition::AboveEverythingLeftStanding
-        },
+        REDUX_PREFLIGHT_TRIGGER,
+        restore_position,
     );
-    crate::context::reduce::normalize::repair_messages(history, "redux_preflight");
+    crate::context::reduce::normalize::repair_messages(history, REDUX_PREFLIGHT_TRIGGER);
     if histories_matched_before_trim {
         *compaction_guard_history = history.clone();
     }
-    trimmed
+    trim
 }
 
 pub(crate) fn chat_tool_execution_context(
