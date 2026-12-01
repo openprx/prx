@@ -1,7 +1,7 @@
 //! The owner-isolated `memory_store` upsert.
 #![cfg(test)]
 
-use super::memory_owner_isolation::{r5_context, r5_drop_schema, r5_method_text, r5_production_source};
+use super::memory_owner_isolation::{r5_context, r5_delegated_method_text, r5_drop_schema, r5_production_source};
 use super::owner_isolation::c03_owner;
 use crate::memory::postgres::rows::quote_identifier;
 use crate::memory::postgres::{PostgresMemory, live_postgres_url};
@@ -26,20 +26,25 @@ use uuid::Uuid;
 #[test]
 fn postgres_scoped_store_upsert_carries_the_owner_conflict_guard_and_maps_both_refusals() {
     let production = r5_production_source();
-    let scoped = r5_method_text(production, "async fn store_with_context_and_metadata(");
+    let scoped = r5_delegated_method_text(production, "store_with_context_and_metadata");
+    // Compared without whitespace, so rustfmt wrapping a call over several
+    // lines does not hide it; a trailing comma rustfmt adds is allowed by
+    // leaving the closing parenthesis out of the call needle.
+    let scoped_compact: String = scoped.split_whitespace().collect();
     for needle in [
         "isolated_store_owner(Some(&context))?",
         "policy_version = EXCLUDED.policy_version{owner_guard}",
-        "store_conflict_guard(PG_DIALECT, &qualified_table, isolated_owner.is_some())",
+        "store_conflict_guard(PG_DIALECT, &qualified_table, isolated_owner.is_some()",
         "SqlState::INSUFFICIENT_PRIVILEGE",
         "if isolated_owner.is_some() && written == 0 {",
     ] {
+        let needle_compact: String = needle.split_whitespace().collect();
         assert!(
-            scoped.contains(needle),
+            scoped_compact.contains(&needle_compact),
             "store_with_context_and_metadata lost `{needle}`"
         );
     }
-    let plain = r5_method_text(production, "async fn store_with_metadata(");
+    let plain = r5_delegated_method_text(production, "store_with_metadata");
     assert!(
         !plain.contains("owner_guard"),
         "a write without a context is never owner-isolated and keeps its historical statement"

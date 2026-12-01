@@ -1,7 +1,7 @@
 //! Owner-qualified event reader tests.
 #![cfg(test)]
 
-use super::memory_owner_isolation::{r5_drop_schema, r5_method_text, r5_production_source};
+use super::memory_owner_isolation::{FILE_SEPARATOR, r5_delegated_method_text, r5_drop_schema, r5_production_source};
 use super::owner_isolation::{C03_SESSION_KEY, C03_WORKSPACE, c03_message_input, c03_owner, c03_principal};
 use crate::memory::postgres::{PostgresMemory, live_postgres_url};
 use crate::memory::traits::{
@@ -16,16 +16,28 @@ use uuid::Uuid;
 // **written but not run** on the authoring host, which has no PostgreSQL.
 // ---------------------------------------------------------------------
 
-/// The seven event readers, as production text.
+/// The seven event readers, as production text: the `_impl` bodies the
+/// split of `memory_impl.rs` moved them into, after checking that each
+/// trait method still only delegates to its body.
 pub(super) fn ov_event_readers() -> &'static str {
     let production = r5_production_source();
+    for reader in [
+        "list_message_events_since",
+        "list_message_events_recent",
+        "list_message_events_time_range",
+        "load_recent_shared_context",
+        "load_session_context_before",
+        "list_memory_events_since",
+        "list_memory_events_recent",
+    ] {
+        r5_delegated_method_text(production, reader);
+    }
     let start = production
-        .find("    async fn list_message_events_since(")
+        .find("    pub(super) async fn list_message_events_since_impl(")
         .expect("test: the first event reader");
-    let end = production
-        .find("    async fn create_memory_draft(")
-        .expect("test: the end of the event readers");
-    &production[start..end]
+    let rest = &production[start..];
+    let end = rest.find(FILE_SEPARATOR).expect("test: the end of the event readers");
+    &rest[..end]
 }
 
 /// OV-C: every `workspace` arm of every event reader carries the
@@ -249,7 +261,7 @@ async fn postgres_private_event_is_not_readable_by_a_same_named_agent_under_anot
 /// `workspace` arm and this goes red.
 #[test]
 fn postgres_shared_context_feed_requires_the_owner_on_the_workspace_arm() {
-    let shared = r5_method_text(r5_production_source(), "async fn load_recent_shared_context(");
+    let shared = r5_delegated_method_text(r5_production_source(), "load_recent_shared_context");
     assert!(shared.contains("visibility = 'workspace'{owner_required_fragment}"));
     assert!(!shared.contains("visibility = 'workspace'{owner_fragment}"));
     assert_eq!(

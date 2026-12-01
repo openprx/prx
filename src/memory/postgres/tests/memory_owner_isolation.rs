@@ -42,8 +42,9 @@ use uuid::Uuid;
 
 /// The production text of the backend: the root file and every sibling file
 /// that was once part of the single `postgres.rs`, with the test module left
-/// out. The `ingress_recovery`, `decision_reads` and `router_*` files were
-/// never part of that text and stay out.
+/// out, plus the `memory_impl/` files that `memory_impl.rs` was split into.
+/// The `ingress_recovery`, `decision_reads` and `router_*` files were never
+/// part of that text and stay out.
 pub(super) fn r5_production_source() -> &'static str {
     static SOURCE: LazyLock<String> = LazyLock::new(|| {
         [
@@ -54,6 +55,13 @@ pub(super) fn r5_production_source() -> &'static str {
             include_str!("../embedding.rs"),
             include_str!("../rows.rs"),
             include_str!("../memory_impl.rs"),
+            include_str!("../memory_impl/documents.rs"),
+            include_str!("../memory_impl/drafts.rs"),
+            include_str!("../memory_impl/events.rs"),
+            include_str!("../memory_impl/ingress.rs"),
+            include_str!("../memory_impl/recall.rs"),
+            include_str!("../memory_impl/sessions.rs"),
+            include_str!("../memory_impl/store.rs"),
             include_str!("../events.rs"),
         ]
         .join(FILE_SEPARATOR)
@@ -74,6 +82,10 @@ const OUTSIDE_PRODUCTION_SOURCE: [&str; 4] = [
     "router_learning.rs",
 ];
 
+/// Subdirectories of `postgres/` whose `.rs` files are production text that
+/// must be scanned like the sibling files.
+const SCANNED_SUBDIRECTORIES: [&str; 1] = ["memory_impl"];
+
 /// A new production file must either join the scanned text or be named in
 /// [`OUTSIDE_PRODUCTION_SOURCE`]; otherwise the text guards would go blind to it.
 #[test]
@@ -81,31 +93,51 @@ fn production_source_lists_every_backend_file() {
     let scanned: Vec<&str> = r5_production_source().split(FILE_SEPARATOR).collect();
     assert_eq!(
         scanned.len(),
-        8,
-        "the scanned text must hold the root and seven sibling files"
+        15,
+        "the scanned text must hold the root, seven sibling files and seven memory_impl/ files"
     );
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/memory/postgres");
-    let mut unlisted = Vec::new();
+    let mut files = Vec::new();
     for entry in std::fs::read_dir(&directory).expect("test: read the backend directory") {
         let path = entry.expect("test: read a directory entry").path();
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
-            .expect("test: utf-8 file name");
-        if path.is_dir() {
-            assert_eq!(
-                name, "tests",
-                "postgres/{name}/ is a subdirectory the scan does not read"
-            );
+            .expect("test: utf-8 file name")
+            .to_string();
+        if !path.is_dir() {
+            files.push((name, path));
             continue;
         }
+        if name == "tests" {
+            continue;
+        }
+        assert!(
+            SCANNED_SUBDIRECTORIES.contains(&name.as_str()),
+            "postgres/{name}/ is a subdirectory the scan does not read"
+        );
+        for nested in std::fs::read_dir(&path).expect("test: read a backend subdirectory") {
+            let nested = nested.expect("test: read a subdirectory entry").path();
+            assert!(
+                !nested.is_dir(),
+                "postgres/{name}/ holds a nested directory the scan does not read"
+            );
+            let nested_name = nested
+                .file_name()
+                .and_then(|file| file.to_str())
+                .expect("test: utf-8 file name");
+            files.push((format!("{name}/{nested_name}"), nested));
+        }
+    }
+    let mut unlisted = Vec::new();
+    for (name, path) in files {
         if path.extension().is_none_or(|extension| extension != "rs") {
             continue;
         }
         let text = std::fs::read_to_string(&path).expect("test: read a backend file");
-        let covered = scanned.iter().any(|part| *part == text) || OUTSIDE_PRODUCTION_SOURCE.contains(&name);
+        let covered = scanned.iter().any(|part| *part == text) || OUTSIDE_PRODUCTION_SOURCE.contains(&name.as_str());
         if !covered {
-            unlisted.push(name.to_string());
+            unlisted.push(name);
         }
     }
     assert!(
@@ -148,6 +180,25 @@ pub(super) fn r5_method_text(production: &'static str, declaration: &str) -> &'s
     .min()
     .unwrap_or(rest.len());
     &production[start..body_start + end]
+}
+
+/// The production text of the `Memory` trait method `name`, which the split
+/// of `memory_impl.rs` turned into a delegate: the delegate is checked to
+/// call `self.{name}_impl(` and nothing else of substance, and the text of
+/// that `_impl` body is returned for the guards to read.
+pub(super) fn r5_delegated_method_text(production: &'static str, name: &str) -> &'static str {
+    let delegate = r5_without_comments(r5_method_text(production, &format!("    async fn {name}(")));
+    let call = format!("self.{name}_impl(");
+    assert_eq!(
+        delegate.matches("self.").count(),
+        1,
+        "the trait method {name} must only delegate: {delegate}"
+    );
+    assert!(
+        delegate.contains(&call),
+        "the trait method {name} must delegate to {name}_impl: {delegate}"
+    );
+    r5_method_text(production, &format!("    pub(super) async fn {name}_impl("))
 }
 
 /// The decision, at the level that runs on a host without PostgreSQL: an
@@ -209,11 +260,8 @@ fn postgres_isolated_read_without_an_owner_id_decides_empty() {
 #[test]
 fn postgres_isolated_reads_short_circuit_before_applying_the_rls_owner() {
     let production = r5_production_source();
-    for declaration in [
-        "    async fn recall_with_context(",
-        "    async fn get_with_context(&self, key: &str, context: Option<&MemoryWriteContext>)",
-    ] {
-        let method = r5_without_comments(r5_method_text(production, declaration));
+    for declaration in ["recall_with_context", "get_with_context"] {
+        let method = r5_without_comments(r5_delegated_method_text(production, declaration));
         let short_circuit = method
             .find("isolated_read_without_owner")
             .unwrap_or_else(|| panic!("{declaration} must short-circuit an isolated read that carries no owner id"));
@@ -315,8 +363,8 @@ pub(super) async fn r5_drop_schema(db_url: String, schema: String) {
 #[test]
 fn postgres_metadata_writes_stay_system_scoped_for_plugin_rows() {
     let production = r5_production_source();
-    let declaration = "    async fn store_with_metadata(";
-    let method = r5_without_comments(r5_method_text(production, declaration));
+    let declaration = "store_with_metadata";
+    let method = r5_without_comments(r5_delegated_method_text(production, declaration));
     assert!(
         method.contains("embedding_metadata_for_category(&category, content, None, None, true)"),
         "{declaration} must compute its embedding with system scope"
@@ -590,8 +638,8 @@ async fn postgres_owner_isolated_forget_is_owner_qualified() {
 #[test]
 fn postgres_isolated_forget_short_circuits_before_applying_the_rls_owner() {
     let production = r5_production_source();
-    let declaration = "    async fn forget_with_context(";
-    let method = r5_without_comments(r5_method_text(production, declaration));
+    let declaration = "forget_with_context";
+    let method = r5_without_comments(r5_delegated_method_text(production, declaration));
     let short_circuit = method
         .find("isolated_read_without_owner")
         .unwrap_or_else(|| panic!("{declaration} must short-circuit an isolated delete with no owner id"));

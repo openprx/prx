@@ -1,7 +1,9 @@
 //! `increment_useful_count` against a live PostgreSQL.
 #![cfg(test)]
 
-use super::memory_owner_isolation::{r5_drop_schema, r5_method_text, r5_production_source, r5_without_comments};
+use super::memory_owner_isolation::{
+    r5_delegated_method_text, r5_drop_schema, r5_production_source, r5_without_comments,
+};
 use crate::memory::postgres::{PostgresMemory, live_postgres_url};
 use crate::memory::traits::{Memory, MemoryCategory};
 use uuid::Uuid;
@@ -53,9 +55,9 @@ async fn postgres_increment_useful_count_updates_the_row() {
 /// goes red.
 #[test]
 fn postgres_increment_useful_count_binds_the_id_as_a_parameter() {
-    let method = r5_without_comments(r5_method_text(
+    let method = r5_without_comments(r5_delegated_method_text(
         r5_production_source(),
-        "async fn increment_useful_count(",
+        "increment_useful_count",
     ));
     assert!(method.contains("WHERE id = $2"), "{method}");
     assert!(method.contains("&[&now, &id]"), "{method}");
