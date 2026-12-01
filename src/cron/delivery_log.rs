@@ -1,5 +1,6 @@
 //! The one info line that records what became of a scheduled result.
 
+use super::{CronJob, JobType, ScheduledDeliver};
 use sha2::{Digest as _, Sha256};
 
 /// One delivery attempt, as logged. Every field is an opaque id, a short hash
@@ -32,6 +33,32 @@ impl DeliveryLog<'_> {
             "scheduled result delivery"
         );
     }
+}
+
+/// Logs the line for a finished run of `job` that posts its result nowhere:
+/// a shell job (`reason=shell_job`), or an agent job delivered as a note or
+/// not at all (`reason=delivery_none`). A `message` job logs its own line
+/// when it delivers, and an `announce` delivery goes through its own path, so
+/// neither is logged here.
+pub(crate) fn emit_unrouted(job: &CronJob) {
+    if job.delivery.mode.eq_ignore_ascii_case("announce") {
+        return;
+    }
+    let reason = match job.job_type {
+        JobType::Shell => "shell_job",
+        JobType::Agent if job.deliver == ScheduledDeliver::Message => return,
+        JobType::Agent => "delivery_none",
+    };
+    DeliveryLog {
+        job_id: &job.id,
+        deliver: job.deliver.as_str(),
+        route: "none",
+        target: None,
+        bridge: None,
+        outcome: "skipped",
+        reason,
+    }
+    .emit();
 }
 
 /// First 8 hex digits of the SHA-256 of `value`: enough to match log lines,

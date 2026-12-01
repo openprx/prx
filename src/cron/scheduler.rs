@@ -519,6 +519,7 @@ async fn run_claimed_job(
                 schedule_run.finish("failed", &output).await;
                 return (false, output);
             }
+            super::delivery_log::emit_unrouted(job);
             match deliver_if_configured(config, security, job, &output, delivery_level).await {
                 // A withheld delivery is reported on the job's event stream by
                 // `record_withheld_delivery`, not treated as a run failure: the

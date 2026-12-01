@@ -196,7 +196,11 @@ the mailbox message goes to the creating session as described here. Each
 delivery attempt logs one info line, `scheduled result delivery`, with the job
 id, `deliver`, `route` (`bridge`, `mailbox` or `none`), a short hash of the
 target, `bridge` (why the bridge was not used, or `none`), `outcome`
-(`delivered`, `skipped` or `failed`) and a `reason`; never the result text. A message to a
+(`delivered`, `skipped` or `failed`) and a `reason`; never the result text. A
+finished cron run that posts its result nowhere logs the same line with
+`route=none` and `outcome=skipped`: a shell job with `reason=shell_job`, and an
+agent job whose `deliver` is `note` or `none` with `reason=delivery_none`. A
+job with an `announce` delivery is not logged there. A message to a
 Console session with no live receiver is stored and is taken at the session's
 next submission or at the gateway's restart. A note that was delivered as a
 message is not repeated at the next turn, unless an older successful run of the
@@ -204,14 +208,24 @@ same job was not delivered: then the job's group stays in the note, headed by it
 newest run. `none` writes no notice and no result row. A
 one-off agent task created from a session (the xin tool with an agent task that is
 not recurring and has a `message_event_id` in the trusted scope; the cron tool
-with an agent job on an `at` schedule and a `message_event_id`) defaults to `message`; everything else
+with an agent job on an `at` schedule and a `message_event_id`) defaults to `message`.
+The cron tool also defaults to `message` for every agent job, recurring or not,
+created from a conversation turn: a channel (a Ramflux bridge conversation
+included), Console or gateway turn with a `message_event_id`, outside a
+`cron:`, `xin:` or `spawn:` session. A cron agent job given an explicit
+`delivery` (`announce` or `none`) keeps the `note` default. Everything else
 defaults to `note`, except that a built-in system task (the three Xin tasks
 above and the tasks materialized from `HEARTBEAT.md`) is created with `none`, so
 its runs leave no result row. A one-time migration at store open rewrote the
 `note` of existing system tasks to `none`; a value set afterwards is kept.
 An explicit `deliver` always wins. It is set by the xin tool
 on `add` and `update`, by the cron tool on `add` and in the `update` patch, and
-by `POST` and `PATCH` `/api/cron/jobs`. The xin job routes return it; the cron
+by `POST` and `PATCH` `/api/cron/jobs`. When the cron tool creates or updates a
+job from a conversation turn and the job will never post to that conversation (a
+shell job, or an agent job with neither `deliver = message` nor an `announce`
+delivery), the job is still created as asked and the tool's result ends with:
+"Note: this job will not send any message to this conversation. To tell the user
+later, create an agent job instead." The xin job routes return it; the cron
 job routes return it with the rest of the job. A route write has no creating
 session, so a route job without `deliver` is a `note`. The Postgres cron store
 refuses `message` and `none` at create and patch, as it refuses `fresh`; there the
