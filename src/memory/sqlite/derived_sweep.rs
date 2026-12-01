@@ -31,7 +31,6 @@ pub(super) const LISTING_REMOVED_TEXT: &str = "[output removed: it named a sessi
 /// (`main`, short names) would match unrelated text.
 pub(super) const MIN_IDENTIFIER_CHARS: usize = 32;
 
-const TOOL_OUTPUT_KINDS: &str = "('tool_output', 'untrusted_external')";
 const UNTRUSTED_PREFIX: &str = "untrusted:";
 
 /// What an erase removed, for the listing sweep.
@@ -51,6 +50,8 @@ pub(super) struct ErasedIdentifiers {
 struct MatchedRow {
     event_id: String,
     document_id: Option<String>,
+    /// The row's workspace: the document sweep stays in it.
+    workspace: Option<String>,
     /// The call the result answers, when the row names it.
     call: Option<CallRef>,
 }
@@ -143,6 +144,7 @@ fn select_listing_rows(
                 .then(|| MatchedRow {
                     event_id,
                     document_id: text_of(document_id),
+                    workspace: text_of(workspace.clone()),
                     call: call_ref(workspace, run_id, call_id),
                 })
         })
@@ -194,9 +196,15 @@ fn names_identifier(text: &str, identifier: &str) -> bool {
     false
 }
 
-/// Replace the text of each row; returns the document ids the rows named.
-/// Reusable by sweeps that select tool results by other means.
-fn rewrite_rows(tx: &Connection, rows: &[MatchedRow], text: &str, now: &str) -> anyhow::Result<Vec<String>> {
+/// Replace the text of each row; returns the document ids the rows named,
+/// each with the row's workspace. Reusable by sweeps that select tool results
+/// by other means.
+fn rewrite_rows(
+    tx: &Connection,
+    rows: &[MatchedRow],
+    text: &str,
+    now: &str,
+) -> anyhow::Result<Vec<(String, Option<String>)>> {
     let mut documents = Vec::new();
     for row in rows {
         let updated = tx.execute(
@@ -207,8 +215,10 @@ fn rewrite_rows(tx: &Connection, rows: &[MatchedRow], text: &str, now: &str) -> 
              WHERE event_id = ?1 AND event_type = 'tool.result.recorded' AND json_valid(raw_payload_json)",
             params![row.event_id, text, i64::try_from(text.len())?, now],
         )?;
-        if updated > 0 {
-            documents.extend(row.document_id.clone());
+        if updated > 0
+            && let Some(document) = &row.document_id
+        {
+            documents.push((document.clone(), row.workspace.clone()));
         }
     }
     documents.sort_unstable();
@@ -217,27 +227,15 @@ fn rewrite_rows(tx: &Connection, rows: &[MatchedRow], text: &str, now: &str) -> 
 }
 
 /// Delete the stored tool-output documents (and their `untrusted:` variants)
-/// that no surviving tool result row names; rebuild the document index once.
-fn delete_unquoted_documents(tx: &Connection, documents: &[String]) -> anyhow::Result<()> {
+/// of the rewritten rows that their workspace owns and no surviving tool
+/// result row of that workspace names (see `tool_document`); rebuild the
+/// document index once.
+fn delete_unquoted_documents(tx: &Connection, documents: &[(String, Option<String>)]) -> anyhow::Result<()> {
     let mut deleted = false;
-    for document in documents {
+    for (document, workspace) in documents {
         let base = document.strip_prefix(UNTRUSTED_PREFIX).unwrap_or(document);
         for id in [base.to_owned(), format!("{UNTRUSTED_PREFIX}{base}")] {
-            let tool_output: bool = tx.query_row(
-                &format!("SELECT EXISTS(SELECT 1 FROM documents WHERE document_id = ?1 AND source_kind IN {TOOL_OUTPUT_KINDS})"),
-                params![id],
-                |row| row.get(0),
-            )?;
-            let quoted: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM message_events
-                     WHERE event_type = 'tool.result.recorded' AND json_valid(raw_payload_json)
-                       AND json_extract(raw_payload_json, '$.document.document_id') IN (?1, replace(?1, ?2, '')))",
-                params![id, UNTRUSTED_PREFIX],
-                |row| row.get(0),
-            )?;
-            if tool_output && !quoted {
-                deleted |= rf_forget::delete_document(tx, &id, true)?;
-            }
+            deleted |= super::tool_document::delete_if_unquoted(tx, &id, workspace.as_deref())?;
         }
     }
     rf_forget::rebuild_indexes(tx, false, deleted)
@@ -567,6 +565,7 @@ pub(super) fn rewrite_memory_copies(tx: &Connection, probes: &[MemoryProbe], now
             rows.push(MatchedRow {
                 event_id,
                 document_id,
+                workspace: workspace_text.clone(),
                 call: call_ref(workspace, run_id, call_id),
             });
         }

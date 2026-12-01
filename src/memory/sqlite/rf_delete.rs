@@ -1096,7 +1096,7 @@ fn erase_family(
     )?;
     let mut inputs = vec![attempt.input_event_id.clone()];
     inputs.extend(children.iter().filter_map(|child| child.first_user.clone()));
-    erase_tool_output_documents(tx, &inputs, &output_documents)?;
+    erase_tool_output_documents(tx, target.workspace_id, &inputs, &output_documents)?;
     // After the tombstone: the rows of the deleted conversation no longer count
     // as quoting a document, and the rewrite touches only surviving rows.
     derived_sweep::rewrite_memory_copies(tx, &probes, target.now)?;
@@ -1205,9 +1205,11 @@ fn tool_output_document_ids(tx: &Connection, target: &Target<'_>, event_ids: &st
 /// result rows referenced and those stored with one of its input events
 /// (`input_event_ids`: the run's and its spawned runs') as source.
 /// A document is content-addressed, so one that a tool result row of a
-/// surviving run still references stays (that row quotes it by id).
+/// surviving run of its workspace still references stays (that row quotes it
+/// by id); a document another workspace owns is left (see `tool_document`).
 fn erase_tool_output_documents(
     tx: &Connection,
+    workspace_id: &str,
     input_event_ids: &[String],
     referenced: &[String],
 ) -> anyhow::Result<()> {
@@ -1223,23 +1225,7 @@ fn erase_tool_output_documents(
     }
     let mut deleted = false;
     for id in ids {
-        let kind_ok: bool = tx.query_row(
-            &format!(
-                "SELECT EXISTS(SELECT 1 FROM documents WHERE document_id = ?1 AND source_kind IN {TOOL_OUTPUT_KINDS})"
-            ),
-            params![id],
-            |row| row.get(0),
-        )?;
-        let quoted: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM message_events
-                 WHERE event_type = 'tool.result.recorded' AND json_valid(raw_payload_json)
-                   AND json_extract(raw_payload_json, '$.document.document_id') IN (?1, replace(?1, 'untrusted:', '')))",
-            params![id],
-            |row| row.get(0),
-        )?;
-        if kind_ok && !quoted {
-            deleted |= rf_forget::delete_document(tx, &id, true)?;
-        }
+        deleted |= super::tool_document::delete_if_unquoted(tx, &id, Some(workspace_id))?;
     }
     rf_forget::rebuild_indexes(tx, false, deleted)
 }

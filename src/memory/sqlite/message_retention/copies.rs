@@ -103,42 +103,47 @@ pub(super) fn pass(tx: &Connection, cutoff: &str) -> anyhow::Result<PassCopies> 
 }
 
 /// Tool-output documents (not untrusted external ones) older than the cutoff that no surviving tool result
-/// row still quotes (by id, or by id without the `untrusted:` prefix). The
-/// quoted set is read once for the pass.
+/// row of the document's workspace still quotes (by id, or by id without the
+/// `untrusted:` prefix; see `tool_document`). The quoted set is read once for
+/// the pass.
 fn documents(tx: &Connection, cutoff: &str) -> anyhow::Result<usize> {
     let candidates = {
         let mut statement = tx.prepare(
-            "SELECT document_id FROM documents
+            "SELECT document_id, workspace_id FROM documents
              WHERE source_kind = 'tool_output'
                AND julianday(created_at) < julianday(?1)
              ORDER BY id",
         )?;
         statement
-            .query_map(params![cutoff], |row| row.get::<_, String>(0))?
+            .query_map(params![cutoff], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
     if candidates.is_empty() {
         return Ok(0);
     }
-    let quoted: HashSet<String> = {
+    let quoted: HashSet<(String, String)> = {
         let mut statement = tx.prepare(
-            "SELECT DISTINCT json_extract(raw_payload_json, '$.document.document_id') FROM message_events
+            "SELECT DISTINCT workspace_id, json_extract(raw_payload_json, '$.document.document_id') FROM message_events
              WHERE event_type = 'tool.result.recorded' AND json_valid(raw_payload_json)",
         )?;
         statement
-            .query_map([], |row| row.get::<_, Option<String>>(0))?
+            .query_map([], |row| {
+                Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?
             .into_iter()
-            .flatten()
+            .filter_map(|(workspace, document)| Some((workspace?, document?)))
             .collect()
     };
     let mut deleted = 0;
-    for id in candidates {
+    for (id, workspace) in candidates {
         if deleted >= MAX_DOCUMENTS {
             break;
         }
         let stripped = id.replace("untrusted:", "");
-        if quoted.contains(&id) || quoted.contains(&stripped) {
+        if quoted.contains(&(workspace.clone(), id.clone())) || quoted.contains(&(workspace, stripped)) {
             continue;
         }
         if rf_forget::delete_document(tx, &id, true)? {
