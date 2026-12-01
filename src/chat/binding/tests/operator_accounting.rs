@@ -412,6 +412,7 @@ async fn restore_operator_process(
         source_message_event_id: source.proof().source_event_id().map(str::to_owned),
         workflow_id: None,
         workflow_step_id: None,
+        serving_agent: None,
         spawn_depth: 0,
         session_scope_key: scope
             .session_key

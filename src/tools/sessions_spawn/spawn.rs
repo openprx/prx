@@ -838,6 +838,9 @@ impl SessionsSpawnTool {
             source.bind_input_scope(&mut spawn_scope_for_event)?;
         }
         let mut run_lineage = spawn_lineage(&spawn_scope_for_event, parent_exec_ctx.as_ref(), spawn_scope.as_ref());
+        run_lineage.serving_agent = caller
+            .as_ref()
+            .and_then(|caller| caller.context().envelope.serving_agent.clone());
         if let Some(source) = &operator_source {
             use crate::runtime::turn_source::TurnSourceProof;
             run_lineage.parent_task_id = Some(source.proof().run_id().to_owned());

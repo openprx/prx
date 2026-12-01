@@ -219,6 +219,9 @@ pub(super) struct SpawnLineage {
     /// The workflow lineage of the child's bound input scope; a process child
     /// carries it in its sealed manifest.
     pub(super) workflow: Option<crate::runtime::workflow_lineage::WorkflowLineage>,
+    /// The named agent the issuing turn serves (`RuntimeEnvelope::serving_agent`);
+    /// a process child carries it in its sealed manifest.
+    pub(super) serving_agent: Option<String>,
 }
 
 pub(super) fn spawn_lineage(
@@ -243,5 +246,6 @@ pub(super) fn spawn_lineage(
             .and_then(|scope| scope.source_message_event_id.clone())
             .or_else(|| parent_ctx.and_then(|ctx| ctx.source_message_event_id.clone())),
         workflow: crate::runtime::workflow_lineage::WorkflowLineage::from_scope(event_scope),
+        serving_agent: None,
     }
 }

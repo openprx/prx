@@ -61,6 +61,7 @@ pub(crate) fn base_manifest(workspace: &Path, capability: &str) -> WorkerManifes
         source_message_event_id: None,
         workflow_id: None,
         workflow_step_id: None,
+        serving_agent: None,
         spawn_depth: 0,
         session_scope_key: "sessions_spawn:global".to_string(),
         parent_run_id: None,

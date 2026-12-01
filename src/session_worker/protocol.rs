@@ -242,6 +242,11 @@ pub struct WorkerManifest {
     /// The workflow step the child works for; `None` outside any workflow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_step_id: Option<String>,
+    /// The named agent the issuing turn serves (a bridge turn of the agent
+    /// bound to the rf account), as its creator spelling; `None` when the
+    /// parent serves none. Sealed with the rest of the manifest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving_agent: Option<String>,
     #[serde(default)]
     pub spawn_depth: usize,
     #[serde(default)]
@@ -620,6 +625,7 @@ mod tests {
             source_message_event_id: Some("msg-1".into()),
             workflow_id: None,
             workflow_step_id: None,
+            serving_agent: None,
             spawn_depth: 1,
             session_scope_key: "telegram:chat-1:openprx_user".into(),
             parent_run_id: Some("run-0".into()),
@@ -808,6 +814,7 @@ mod tests {
             source_message_event_id: None,
             workflow_id: None,
             workflow_step_id: None,
+            serving_agent: None,
             spawn_depth: 0,
             session_scope_key: "s".into(),
             parent_run_id: None,

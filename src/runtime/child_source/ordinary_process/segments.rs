@@ -89,7 +89,7 @@ impl OrdinaryProcessSegments {
                 self.initial_proof
                     .ordinary_process_segment(&self.authority, &run, input, receipt.as_deref())?,
             );
-        let execution = match receipt {
+        let mut execution = match receipt {
             Some(receipt) => receipt.execution_context(&proof)?,
             None => {
                 let mut envelope = crate::runtime::envelope::RuntimeEnvelope::session_worker(
@@ -119,6 +119,9 @@ impl OrdinaryProcessSegments {
                     .with_incoming_child(proof.as_ref())?
             }
         };
+        // A child serves the named agent of the turn that issued it; the
+        // sealed manifest carries it across the process boundary.
+        execution.envelope.serving_agent = self.authority.serving_agent().map(str::to_owned);
         self.authority.verify_source(proof.as_ref())?;
         self.next = following;
         self.previous_input = next_previous;

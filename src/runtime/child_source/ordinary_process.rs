@@ -131,6 +131,8 @@ pub(crate) struct OrdinaryProcessAuthority {
     session_key: String,
     task: String,
     initial_scope: MessageEventScope,
+    /// The named agent the issuing turn serves, from the sealed manifest.
+    serving_agent: Option<String>,
     sequence_claimed: std::sync::atomic::AtomicBool,
     snapshots: OrdinaryProcessSnapshots,
     binding: Arc<ChildProviderBinding>,
@@ -229,6 +231,7 @@ impl OrdinaryProcessSnapshots {
             session_key: worker.session_scope_key.clone(),
             task: worker.task.clone(),
             initial_scope,
+            serving_agent: worker.serving_agent.clone(),
             sequence_claimed: std::sync::atomic::AtomicBool::new(false),
             snapshots: self,
             binding,
@@ -284,6 +287,9 @@ impl OrdinaryProcessAuthority {
         scope
     }
 
+    pub(crate) fn serving_agent(&self) -> Option<&str> {
+        self.serving_agent.as_deref()
+    }
     pub(crate) const fn source_fabric(&self) -> &MemoryFabric {
         &self.fabric
     }
