@@ -77,6 +77,7 @@ pub(super) fn spawn_tools_listener(
                 stale.lock().insert(server.clone());
             }
         }
+        tracing::info!(target: "mcp_usage", server = ?super::usage::label(&server), "mcp.listen.closed");
     });
     Some(task.abort_handle())
 }

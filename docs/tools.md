@@ -266,7 +266,11 @@ names its reason, `closed` or `send`). A request is closed by its response, by a
 `notifications/cancelled` for its id, or by the end of its connection. Lines carry no
 arguments, results, `requestState`, resource contents or session ids in clear. Names
 longer than 96 bytes are cut to 96 bytes plus `~` and 8 hex characters of their
-SHA-256. A listen stream also logs `mcp.listen.open` when it is sent, a started
+SHA-256. A listen stream also logs `mcp.listen.open` when it is sent and `mcp.listen.closed`
+(server) when its stream ends; every notification a server sends logs `mcp.notify`
+with the server, the `method` (for example `notifications/tools/list_changed`, or
+`other` for an unknown one) and `received_at` (RFC 3339 UTC, milliseconds), with no
+payload. A started
 connection logs `mcp.connect` (transport, client, protocol, era, session hash and
 connect time), and each model tool call logs `mcp.call` with the server, the tool,
 its `operation_id` and `run_id` (`-` outside a turn), duration and class. `mcp.call`

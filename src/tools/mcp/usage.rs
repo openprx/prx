@@ -552,7 +552,8 @@ pub(super) fn reply_out(connection: u64, id: &RequestId, class: Class) {
 /// A `notifications/cancelled` from the server closes the listen or the
 /// server's own request it names.
 pub(super) fn notification_in(connection: u64, method: Option<&str>, cancelled: Option<&RequestId>) {
-    let closed = {
+    let received_at = Utc::now();
+    let (closed, notify_server) = {
         let mut registry = REGISTRY.lock();
         let Some(conn) = registry.connections.get_mut(&connection) else {
             return;
@@ -571,8 +572,16 @@ pub(super) fn notification_in(connection: u64, method: Option<&str>, cancelled: 
             .entry(method.unwrap_or(OTHER).to_owned())
             .or_default();
         *count = count.saturating_add(1);
-        target.and_then(|(id, pending)| registry.close(connection, id, pending, Class::Cancelled))
+        let closed = target.and_then(|(id, pending)| registry.close(connection, id, pending, Class::Cancelled));
+        (closed, server)
     };
+    tracing::info!(
+        target: "mcp_usage",
+        server = ?label(&notify_server),
+        method = method.unwrap_or(OTHER),
+        received_at = %rfc3339(received_at),
+        "mcp.notify"
+    );
     if let Some(closed) = closed {
         log_closed(&closed);
     }
