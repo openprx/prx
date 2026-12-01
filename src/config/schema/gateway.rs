@@ -147,7 +147,7 @@ impl Default for GatewayConfig {
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MemoryWebhookConfig {
-    /// Socket address for the receiver (e.g. "0.0.0.0:16899").
+    /// Socket address for the receiver (e.g. "127.0.0.1:16899").
     #[serde(default = "default_memory_webhook_bind")]
     pub bind: String,
     /// Required bearer token for incoming webhook events.
@@ -159,7 +159,7 @@ pub struct MemoryWebhookConfig {
 }
 
 pub(super) fn default_memory_webhook_bind() -> String {
-    "0.0.0.0:16899".to_string()
+    "127.0.0.1:16899".to_string()
 }
 
 impl Default for MemoryWebhookConfig {
