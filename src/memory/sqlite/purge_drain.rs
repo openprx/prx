@@ -220,7 +220,7 @@ pub(super) fn drain_in_background(pool: &MemoryPool) {
     if let Err(error) = spawned {
         state.background.store(false, Ordering::Release);
         tracing::warn!(
-            error = %error,
+            error_kind = ?error.kind(),
             "transcript index background purge could not start; the next scrub retries"
         );
     }

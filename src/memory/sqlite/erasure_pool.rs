@@ -91,7 +91,7 @@ impl MemoryPool {
     }
 
     /// The purge drainer state of this database.
-    pub fn purge_drain(&self) -> &Arc<super::purge_drain::PurgeDrain> {
+    pub const fn purge_drain(&self) -> &Arc<super::purge_drain::PurgeDrain> {
         &self.purge
     }
 
