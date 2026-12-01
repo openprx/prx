@@ -4,6 +4,7 @@ use crate::config::Config;
 use anyhow::{Result, bail};
 
 pub(crate) mod agent_jobs;
+pub(crate) mod delivery_log;
 #[cfg(test)]
 pub(crate) mod origin_test_support;
 mod postgres;

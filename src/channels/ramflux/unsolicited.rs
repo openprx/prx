@@ -83,8 +83,11 @@ pub(crate) fn start_on(
     super::registry::live_channel(workspace_dir, channel).map_or_else(
         || {
             tracing::info!(
+                method = "turn.status",
+                conversation_id,
+                outcome = "dropped",
                 reason = Unsolicited::Unavailable.reason(),
-                "ramflux unsolicited turn not started; the delivery is recorded locally"
+                "ramflux unsolicited frame; the delivery is recorded locally"
             );
             Unsolicited::Unavailable
         },
@@ -161,6 +164,11 @@ impl RamfluxChannel {
             let conversation_id = conversation_id.to_owned();
             let text = text.to_owned();
             let turn_id = uuid::Uuid::new_v4().to_string();
+            tracing::info!(
+                conversation_id = %conversation_id,
+                turn_id = %turn_id,
+                "ramflux unsolicited turn admitted; its frames follow"
+            );
             // Spawn: the frames wait for the host's answers without a deadline,
             // so the caller (a scheduler pass, a child's announcement) is not
             // held by them. No task-local is needed on this task: the turn is
@@ -170,13 +178,19 @@ impl RamfluxChannel {
             }));
         } else if matches!(outcome, Unsolicited::UnknownConversation) {
             tracing::warn!(
+                method = "turn.status",
+                conversation_id,
+                outcome = "dropped",
                 reason = outcome.reason(),
-                "ramflux unsolicited turn not sent; the delivery is recorded locally"
+                "ramflux unsolicited frame; the delivery is recorded locally"
             );
         } else {
             tracing::info!(
+                method = "turn.status",
+                conversation_id,
+                outcome = "dropped",
                 reason = outcome.reason(),
-                "ramflux unsolicited turn not started; the delivery is recorded locally"
+                "ramflux unsolicited frame; the delivery is recorded locally"
             );
         }
         outcome
@@ -279,7 +293,9 @@ async fn write_turn(
         })
     };
     // A progress frame: not awaited; without a connection it is dropped.
-    if let Err(error) = Box::pin(super::outbound::send_reply(inner, &status(TurnState::Started, None))).await {
+    let started = Box::pin(super::outbound::send_reply(inner, &status(TurnState::Started, None))).await;
+    log_frame("turn.status", conversation_id, turn_id, &started, false);
+    if let Err(error) = started {
         tracing::debug!(%error, "ramflux unsolicited turn start was not written");
     }
     let terminal = if token.is_cancelled() {
@@ -298,7 +314,9 @@ async fn write_turn(
             is_final: true,
             reply_target: None,
         });
-        match Box::pin(super::outbound::send_reply(inner, &reply)).await {
+        let sent = Box::pin(super::outbound::send_reply(inner, &reply)).await;
+        log_frame("reply.text", conversation_id, turn_id, &sent, true);
+        match sent {
             Ok(()) => {}
             Err(error) => match error.downcast_ref::<super::rpc::RpcFailure>() {
                 // Queued for replay after the next hello.
@@ -317,7 +335,9 @@ async fn write_turn(
         }
         status(TurnState::Done, None)
     };
-    if let Err(error) = Box::pin(super::outbound::send_reply(inner, &terminal)).await {
+    let ended = Box::pin(super::outbound::send_reply(inner, &terminal)).await;
+    log_frame("turn.status", conversation_id, turn_id, &ended, true);
+    if let Err(error) = ended {
         tracing::debug!(%error, "ramflux unsolicited turn status was not answered");
     }
     // Every frame answered: nothing of the turn is left to replay. Otherwise
@@ -325,6 +345,29 @@ async fn write_turn(
     if !inner.rpc.has_pending(turn_id) {
         inner.unsolicited_turns.lock().remove(turn_id);
     }
+}
+
+/// One info line for a frame of an unsolicited turn: `sent` (the host
+/// answered), `queued` (no connection; replayed after a later hello that lists
+/// the token, only for a frame that is sealed to the outbox) or `dropped`
+/// (with the reason class). Carries ids only, never text.
+fn log_frame(method: &str, conversation_id: &str, turn_id: &str, result: &anyhow::Result<()>, replayable: bool) {
+    let (outcome, reason) = match result {
+        Ok(()) => ("sent", String::new()),
+        Err(error) => match error.downcast_ref::<super::rpc::RpcFailure>() {
+            Some(super::rpc::RpcFailure::ConnectionLost) if replayable => ("queued", "no_connection".to_owned()),
+            Some(super::rpc::RpcFailure::ConnectionLost) => ("dropped", "no_connection".to_owned()),
+            _ => ("dropped", crate::agent::diagnostics::error_class(error).to_string()),
+        },
+    };
+    tracing::info!(
+        method,
+        conversation_id,
+        turn_id,
+        outcome,
+        reason = %reason,
+        "ramflux unsolicited frame"
+    );
 }
 
 /// Append the reply of unsolicited turn `turn_id` to the triggering session's

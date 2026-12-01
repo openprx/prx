@@ -192,7 +192,11 @@ limit. A job created in a Ramflux bridge conversation is delivered there instead
 as an unsolicited agent turn with the same text, when the bridge host lists
 `bridge_unsolicited_turn_v1` (see
 [the bridge contract](rf-contract/bridge.md#unsolicited-turns)); without it
-the mailbox message goes to the creating session as described here. A message to a
+the mailbox message goes to the creating session as described here. Each
+delivery attempt logs one info line, `scheduled result delivery`, with the job
+id, `deliver`, `route` (`bridge`, `mailbox` or `none`), a short hash of the
+target, `bridge` (why the bridge was not used, or `none`), `outcome`
+(`delivered`, `skipped` or `failed`) and a `reason`; never the result text. A message to a
 Console session with no live receiver is stored and is taken at the session's
 next submission or at the gateway's restart. A note that was delivered as a
 message is not repeated at the next turn, unless an older successful run of the

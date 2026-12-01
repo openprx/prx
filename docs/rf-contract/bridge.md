@@ -667,8 +667,8 @@ for it and the delivery keeps its local record (below):
 - the conversation is one prx has seen inbound traffic for on this account:
   prx holds erase-indexed data of it (a message, its waiting row, the chat
   profile). prx never creates a conversation. A conversation never seen, or
-  erased by `agent_revoked`, is not sent to and prx logs a warning without
-  ids;
+  erased by `agent_revoked`, is not sent to and prx logs a warning with the
+  conversation id (an opaque id, never text);
 - the account is not paused (`agent_offline`), removed, or being erased, and
   the instance is not stopping.
 
@@ -679,6 +679,13 @@ not retry. An unsolicited turn does not take the conversation's queue slot: a
 message that arrives while it runs is admitted and started as usual, and the
 frames of the two turns may interleave on the wire, each turn's frames in
 their own order.
+
+Each frame of an unsolicited turn leaves one info line, `ramflux unsolicited
+frame`, with `method` (`turn.status` or `reply.text`), `conversation_id`,
+`turn_id`, `outcome` (`sent`, `queued` or `dropped`) and a `reason`; a turn
+refused before any frame (no token in the hello, unknown conversation,
+unavailable instance) logs the same line with `outcome=dropped`, the reason
+and no `turn_id`. Message text, tokens and attachment content are never logged.
 
 Without the token nothing goes on the bridge for such a message. Its local
 record is the one it had before: the scheduled run's result row (and its

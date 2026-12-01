@@ -80,7 +80,50 @@ pub(crate) async fn deliver_text(
     origin_session: Option<&str>,
     text: String,
 ) -> Delivered {
+    let mut route = Route::default();
+    let outcome = attempt_text(memory, config, envelope, meta, origin_session, text, &mut route).await;
+    let (label, reason) = match outcome {
+        Delivered::Sent => ("delivered", route.reason.unwrap_or("accepted")),
+        Delivered::NoTarget => ("skipped", route.reason.unwrap_or("no_target")),
+        Delivered::Failed => ("failed", route.reason.unwrap_or("send_refused")),
+    };
+    crate::cron::delivery_log::DeliveryLog {
+        job_id: &meta.task_id,
+        deliver: meta.deliver.as_str(),
+        route: route.kind,
+        target: route.target.as_deref(),
+        bridge: route.bridge_note,
+        outcome: label,
+        reason,
+    }
+    .emit();
+    outcome
+}
+
+/// Where one delivery went, for its log line. Holds no text.
+#[derive(Default)]
+struct Route {
+    /// `bridge`, `mailbox` or `none`.
+    kind: &'static str,
+    /// The channel kind and a conversation or session key, hashed in the log.
+    target: Option<String>,
+    /// Why the bridge was not used when the job was created over it.
+    bridge_note: Option<&'static str>,
+    reason: Option<&'static str>,
+}
+
+async fn attempt_text(
+    memory: &Arc<dyn Memory>,
+    config: &Config,
+    envelope: &RuntimeEnvelope,
+    meta: &ScheduledResultMeta,
+    origin_session: Option<&str>,
+    text: String,
+    route: &mut Route,
+) -> Delivered {
+    route.kind = "none";
     let Some(run_id) = envelope.run_id.as_deref() else {
+        route.reason = Some("no_run_id");
         return Delivered::NoTarget;
     };
     let (owner, session, agent) = if meta.has_owner {
@@ -89,21 +132,32 @@ pub(crate) async fn deliver_text(
                 // Work created in a Ramflux bridge conversation answers there
                 // as an unsolicited agent turn when the host takes one;
                 // otherwise the message goes to the creating session as before.
-                if let Some(bridge) = &target.bridge
-                    && crate::channels::ramflux::start_unsolicited_turn(
+                if let Some(bridge) = &target.bridge {
+                    let started = crate::channels::ramflux::start_unsolicited_turn(
                         &config.workspace_dir,
                         &bridge.channel,
                         &bridge.conversation_id,
                         &text,
                         Some(bridge.reply_scope.clone()),
-                    )
-                    .is_started()
-                {
-                    return Delivered::Sent;
+                    );
+                    route.target = Some(format!("{}:{}", bridge.channel, bridge.conversation_id));
+                    if started.is_started() {
+                        route.kind = "bridge";
+                        route.reason = Some("unsolicited_turn_started");
+                        return Delivered::Sent;
+                    }
+                    route.bridge_note = Some(started.reason());
+                }
+                route.kind = "mailbox";
+                if route.target.is_none() {
+                    route.target = Some(format!("session:{}", target.session));
                 }
                 (target.owner, target.session, target.agent)
             }
-            None => return Delivered::NoTarget,
+            None => {
+                route.reason = Some("no_creating_session");
+                return Delivered::NoTarget;
+            }
         }
     } else {
         let terminal_prefix = RuntimeEnvelope::chat_canonical_session_key("");
@@ -113,13 +167,21 @@ pub(crate) async fn deliver_text(
                 session.to_owned(),
                 "main".to_owned(),
             ),
-            None => return Delivered::NoTarget,
+            None => {
+                route.reason = Some("owner_less_no_terminal_origin");
+                return Delivered::NoTarget;
+            }
         }
     };
+    if route.kind == "none" {
+        route.kind = "mailbox";
+        route.target = Some(format!("session:{session}"));
+    }
     let runtime = match MessagingRuntime::for_config(config) {
         Ok(runtime) => runtime,
         Err(error) => {
             tracing::warn!(error = %error_class(&error), "Scheduled result messaging unavailable");
+            route.reason = Some("messaging_unavailable");
             return Delivered::Failed;
         }
     };
@@ -136,6 +198,7 @@ pub(crate) async fn deliver_text(
         Ok(sender) => sender,
         Err(error) => {
             tracing::warn!(error = %error_class(&error), "Scheduled result sender refused");
+            route.reason = Some("sender_refused");
             return Delivered::Failed;
         }
     };
@@ -148,9 +211,13 @@ pub(crate) async fn deliver_text(
         )
         .await
     {
-        Ok(_) => Delivered::Sent,
+        Ok(_) => {
+            route.reason = Some("mailbox_accepted");
+            Delivered::Sent
+        }
         Err(error) => {
             tracing::warn!(error = %error_class(&error), "Scheduled result message refused");
+            route.reason = Some("message_refused");
             Delivered::Failed
         }
     }
