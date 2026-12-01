@@ -818,7 +818,16 @@ mod local {
         namespace: String,
         workspace: String,
         database: PathBuf,
-        database_file: File,
+        /// `lstat` of `database` taken at acquisition; its device and inode
+        /// are the database identity every later validation compares with.
+        /// No descriptor is kept on (or ever opened for) the database file:
+        /// closing any descriptor of a file drops every POSIX lock this
+        /// process holds on it, including SQLite's own `SHARED` lock. Without
+        /// that lock another process's closing connection believes it is the
+        /// last one, checkpoints without the WAL locks and truncates the WAL
+        /// under this process's live connections (CE-D7: `brain.db`
+        /// malformed while a `sqlite3` CLI polled the store).
+        database_identity: Metadata,
         directories: Vec<Directory>,
         lock_path: PathBuf,
         lock_file: File,
@@ -932,9 +941,35 @@ mod local {
     /// Only known local filesystems are admitted. NFS/CIFS/FUSE and unknown
     /// types cannot supply this single-host lifetime proof.
     fn local_filesystem(file: &File) -> anyhow::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios"))]
+        {
+            admitted_filesystem(&rustix::fs::fstatfs(file)?)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
+        {
+            let _ = file;
+            anyhow::bail!("filesystem classification unavailable for SQLite ingress recovery")
+        }
+    }
+
+    /// [`local_filesystem`] by path, for the database file, which must never
+    /// be opened outside SQLite (see `Lease::database_identity`).
+    fn local_filesystem_at(path: &Path) -> anyhow::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios"))]
+        {
+            admitted_filesystem(&rustix::fs::statfs(path)?)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
+        {
+            let _ = path;
+            anyhow::bail!("filesystem classification unavailable for SQLite ingress recovery")
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios"))]
+    fn admitted_filesystem(stat: &rustix::fs::StatFs) -> anyhow::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
-            let stat = rustix::fs::fstatfs(file)?;
             let kind = u64::try_from(stat.f_type).map_err(|_| FilesystemTypeOutOfRange)?;
             anyhow::ensure!(
                 matches!(
@@ -947,7 +982,6 @@ mod local {
         }
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            let stat = rustix::fs::fstatfs(file)?;
             let name: Vec<u8> = stat
                 .f_fstypename
                 .iter()
@@ -960,22 +994,15 @@ mod local {
             );
             Ok(())
         }
-        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
-        {
-            let _ = file;
-            anyhow::bail!("filesystem classification unavailable for SQLite ingress recovery")
-        }
     }
 
     impl Lease {
         fn validate_sync(&self, deadline: Instant) -> anyhow::Result<()> {
             remaining(deadline)?;
-            check_metadata(&self.database_file.metadata()?, self.uid, false, false)?;
+            let database = std::fs::symlink_metadata(&self.database)?;
+            check_metadata(&database, self.uid, false, false)?;
             anyhow::ensure!(
-                same_file(
-                    &std::fs::symlink_metadata(&self.database)?,
-                    &self.database_file.metadata()?
-                ),
+                same_file(&database, &self.database_identity),
                 "ingress database identity changed"
             );
             for directory in &self.directories {
@@ -1076,14 +1103,12 @@ mod local {
             let workspace_path = Path::new(&workspace).canonicalize()?;
             let workspace_dir = directory(&workspace_path, false, uid)?;
             let database_dir = directory(&database_parent, false, uid)?;
-            let database_file = File::from(rustix::fs::open(
-                &database,
-                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-                Mode::empty(),
-            )?);
-            check_metadata(&database_file.metadata()?, uid, false, false)?;
+            // `lstat`, never `open`: see `Lease::database_identity`. A symlink
+            // leaf is refused by `check_metadata` (not a regular file).
+            let database_identity = std::fs::symlink_metadata(&database)?;
+            check_metadata(&database_identity, uid, false, false)?;
             local_filesystem(&workspace_dir.file)?;
-            local_filesystem(&database_file)?;
+            local_filesystem_at(&database)?;
             // A recovery claim never creates: a missing component means the
             // lifetime's lock is missing, which is not a store fault.
             let missing = |error: anyhow::Error| {
@@ -1094,7 +1119,7 @@ mod local {
                 }
             };
             let recovery_dir = child_directory(&workspace_dir, RECOVERY_DIRECTORY, !recovery, uid).map_err(missing)?;
-            let lock_namespace = lock_directory_name(&database, database_file.metadata()?.ino(), &namespace);
+            let lock_namespace = lock_directory_name(&database, database_identity.ino(), &namespace);
             let backend_dir = child_directory(&recovery_dir, &lock_namespace, !recovery, uid).map_err(missing)?;
             let name = format!("{token}.lock");
             let flags = OFlags::RDWR
@@ -1130,7 +1155,7 @@ mod local {
                 namespace,
                 workspace,
                 database,
-                database_file,
+                database_identity,
                 directories: vec![workspace_dir, database_dir, recovery_dir, backend_dir],
                 lock_path,
                 lock_file,
@@ -1590,6 +1615,88 @@ mod tests {
                 !DEADLINE_BUSY_INSTALLED.with(Cell::get),
                 "test: deadline busy handler removed at {stage:?}"
             );
+        }
+    }
+
+    /// Test-binary name of [`ingress_lock_probe_child`], run in a child process.
+    const LOCK_PROBE_CHILD: &str = "memory::sqlite::ingress_recovery::tests::ingress_lock_probe_child";
+    const LOCK_PROBE_HELD: &str = "PRX_LOCK_PROBE:held";
+    const LOCK_PROBE_FREE: &str = "PRX_LOCK_PROBE:free";
+
+    /// CE-D7: acquiring and dropping an ingress lifetime must leave this
+    /// process's SQLite locks on `brain.db` in place. Closing any descriptor of
+    /// the database file drops every POSIX lock the process holds on it; a
+    /// foreign `sqlite3` closing its connection then took the database as
+    /// unused, checkpointed without the WAL locks and truncated the WAL under
+    /// the live pool. The probe runs in another process, because POSIX locks
+    /// never conflict within the process that holds them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ingress_lifetime_keeps_this_process_sqlite_locks_on_the_database() {
+        use crate::memory::Memory as _;
+        let dir = tempfile::tempdir().expect("test: workspace");
+        let memory = SqliteMemory::new(dir.path()).expect("test: store");
+        let database = dir.path().join("memory").join("brain.db");
+        let probe = || {
+            let output = std::process::Command::new(std::env::current_exe().expect("test: test executable"))
+                .args([
+                    LOCK_PROBE_CHILD,
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("PRX_LOCK_PROBE_DB", &database)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("test: lock probe child");
+            assert!(output.status.success(), "lock probe child failed: {output:?}");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        // Gate open: the pool's connections hold their SQLite lock.
+        assert!(
+            probe().contains(LOCK_PROBE_HELD),
+            "the open store holds its SQLite lock"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        for _ in 0..2 {
+            let lifetime = memory
+                .acquire_ingress_lifetime(
+                    &dir.path().to_string_lossy(),
+                    &uuid::Uuid::new_v4().to_string(),
+                    deadline,
+                )
+                .await
+                .expect("test: lifetime");
+            drop(lifetime);
+        }
+        assert!(
+            probe().contains(LOCK_PROBE_HELD),
+            "an ingress lifetime must not drop this process's SQLite lock on the database"
+        );
+        drop(memory);
+    }
+
+    /// Child half of the probe above: reports whether another process holds a
+    /// POSIX lock anywhere on the database file.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "child process of ingress_lifetime_keeps_this_process_sqlite_locks_on_the_database"]
+    #[allow(clippy::print_stdout)] // The verdict reaches the parent on stdout.
+    fn ingress_lock_probe_child() {
+        let Some(database) = std::env::var_os("PRX_LOCK_PROBE_DB") else {
+            return;
+        };
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(database)
+            .expect("test: open database in the probe child");
+        match rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => println!("{LOCK_PROBE_FREE}"),
+            Err(rustix::io::Errno::AGAIN | rustix::io::Errno::ACCESS) => println!("{LOCK_PROBE_HELD}"),
+            Err(error) => panic!("test: lock probe failed: {error}"),
         }
     }
 }
