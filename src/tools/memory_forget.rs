@@ -108,6 +108,34 @@ fn parse_scope_ctx(args: &serde_json::Value) -> Option<MemoryWriteContext> {
     })
 }
 
+/// The sentence the result adds about the autosaved copies of the forgotten
+/// value (counts only); empty when the backend does not report a sweep.
+fn copies_note(copies: Option<crate::memory::CopySweep>) -> String {
+    let Some(copies) = copies else {
+        return String::new();
+    };
+    let mut note = if copies.value_unreadable {
+        ". Its value is sealed here, so saved conversation copies of it were not searched".to_string()
+    } else if copies.value_too_short {
+        ". Its value is shorter than 8 characters, so only the memory itself was forgotten; saved conversation copies were not searched".to_string()
+    } else {
+        format!(
+            ". Removed {} saved conversation {} of its value from recall and search",
+            copies.removed,
+            if copies.removed == 1 { "copy" } else { "copies" }
+        )
+    };
+    if copies.unreadable > 0 {
+        note.push_str(&format!(
+            "; {} sealed saved {} could not be read here and were left",
+            copies.unreadable,
+            if copies.unreadable == 1 { "copy" } else { "copies" }
+        ));
+    }
+    note.push('.');
+    note
+}
+
 #[async_trait]
 impl Tool for MemoryForgetTool {
     fn name(&self) -> &str {
@@ -183,19 +211,17 @@ impl Tool for MemoryForgetTool {
             scope_ctx = Some(context);
         }
         let removed = if base_read && crate::memory::is_ramflux_scoped_key(key) {
-            Ok(false)
-        } else if let (true, Some(context)) = (in_partition, scope_ctx.as_ref()) {
-            memory.forget_in_partition(key, context).await
+            Ok(crate::memory::ForgetReport::default())
         } else {
-            memory.forget_with_context(key, scope_ctx.as_ref()).await
+            memory.forget_reporting(key, scope_ctx.as_ref(), in_partition).await
         };
         match removed {
-            Ok(true) => Ok(ToolResult {
+            Ok(report) if report.removed => Ok(ToolResult {
                 success: true,
-                output: format!("Forgot memory: {key}"),
+                output: format!("Forgot memory: {key}{}", copies_note(report.copies)),
                 error: None,
             }),
-            Ok(false) => Ok(ToolResult {
+            Ok(_) => Ok(ToolResult {
                 success: true,
                 output: format!("No memory found with key: {key}"),
                 error: None,

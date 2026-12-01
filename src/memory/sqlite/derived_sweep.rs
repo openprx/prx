@@ -3,6 +3,10 @@
 //! run is erased the printed text is replaced, in the erasing transaction. A
 //! tool result of a memory tool prints the key of each memory it quotes; once
 //! the memory is forgotten the printed text is replaced the same way.
+mod value_copies;
+
+pub(super) use value_copies::{remove_value_copies, value_probes};
+
 use super::rf_forget;
 use crate::memory::printed_keys::{MEMORY_REMOVED_TEXT, MEMORY_TOOLS, MEMORY_WRITE_TOOLS, PrintedKeys, printed_keys};
 use rusqlite::{

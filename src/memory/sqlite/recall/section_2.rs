@@ -961,15 +961,15 @@ impl SqliteMemory {
         &self,
         key: &str,
         context: Option<&MemoryWriteContext>,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<crate::memory::ForgetReport> {
         let Some(context) = context.cloned() else {
-            return self.forget(key).await;
+            return self.forget_unscoped_report(key).await;
         };
 
         let pool = self.pool.clone();
         let key = key.to_string();
 
-        crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<bool> {
+        crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<crate::memory::ForgetReport> {
             let conn = pool.write();
             let principal = sqlite_read_principal(&conn, &context);
             // FIX-P1-06: unified scope builder for all roles (see recall_with_context).
@@ -1001,15 +1001,15 @@ impl SqliteMemory {
 
             let Some(memory_id) = visible_id else {
                 log_access(&conn, &principal, "forget", Some(&key), None, None, "denied");
-                return Ok(false);
+                return Ok(crate::memory::ForgetReport::default());
             };
 
-            let (forgotten, dropped) = Self::forget_row(&conn, &principal, &key, &memory_id)?;
+            let (report, dropped) = Self::forget_row(&conn, &principal, &key, &memory_id)?;
             drop(conn);
-            if dropped > 0 {
+            if dropped > 0 || report.copies.is_some_and(|copies| copies.removed > 0) {
                 crate::memory::sqlite::purge_drain::drain_after_commit(&pool);
             }
-            Ok(forgotten)
+            Ok(report)
         })
         .await?
     }
@@ -1018,17 +1018,25 @@ impl SqliteMemory {
     /// transaction takes the prefix rows, the memory, the tool results that
     /// quoted it and the access log entry together or not at all.
     ///
-    /// Returns whether a memory was deleted and how many session prefix rows went with it.
+    /// The autosaved copies of the memory's value go in the same transaction
+    /// (see `derived_sweep::value_copies`).
+    ///
+    /// Returns what was forgotten and how many session prefix rows went with it.
     fn forget_row(
         conn: &Connection,
         principal: &Principal,
         key: &str,
         memory_id: &str,
-    ) -> anyhow::Result<(bool, usize)> {
+    ) -> anyhow::Result<(crate::memory::ForgetReport, usize)> {
         let tx = begin_immediate(conn)?;
         let probes = crate::memory::sqlite::derived_sweep::memory_probes(
             &tx,
             "SELECT workspace_id, owner_id, key, created_at FROM memories WHERE id = ?1",
+            params![memory_id],
+        )?;
+        let values = crate::memory::sqlite::derived_sweep::value_probes(
+            &tx,
+            "SELECT id, workspace_id, owner_id, content FROM memories WHERE id = ?1",
             params![memory_id],
         )?;
         let dropped = crate::memory::sqlite::rf_forget::drop_prefix_rows_of(
@@ -1038,6 +1046,7 @@ impl SqliteMemory {
         )?;
         let affected = tx.execute("DELETE FROM memories WHERE id = ?1", params![memory_id])?;
         crate::memory::sqlite::derived_sweep::rewrite_memory_copies(&tx, &probes, &chrono::Utc::now().to_rfc3339())?;
+        let copies = crate::memory::sqlite::derived_sweep::remove_value_copies(&tx, &values)?;
         // A scoped Ramflux row forgotten outside its view is audited like a
         // missing key, so the log is not an existence oracle for it.
         if key.starts_with(crate::memory::RAMFLUX_MEMORY_KEY_PREFIX) {
@@ -1046,7 +1055,13 @@ impl SqliteMemory {
             log_access(&tx, principal, "forget", Some(key), Some(memory_id), None, "allowed");
         }
         tx.commit()?;
-        Ok((affected > 0, dropped))
+        Ok((
+            crate::memory::ForgetReport {
+                removed: affected > 0,
+                copies: Some(copies),
+            },
+            dropped,
+        ))
     }
 
     /// The ACL-off delete of an in-process caller: the key inside the
@@ -1056,11 +1071,11 @@ impl SqliteMemory {
         &self,
         key: &str,
         context: &MemoryWriteContext,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<crate::memory::ForgetReport> {
         let pool = self.pool.clone();
         let key = key.to_string();
         let context = context.clone();
-        crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<bool> {
+        crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<crate::memory::ForgetReport> {
             let conn = pool.write();
             let principal = sqlite_read_principal(&conn, &context);
             let (partition_sql, partition_params) =
@@ -1074,14 +1089,14 @@ impl SqliteMemory {
                 .optional()?;
             let Some(memory_id) = memory_id else {
                 log_access(&conn, &principal, "forget", Some(&key), None, None, "denied");
-                return Ok(false);
+                return Ok(crate::memory::ForgetReport::default());
             };
-            let (forgotten, dropped) = Self::forget_row(&conn, &principal, &key, &memory_id)?;
+            let (report, dropped) = Self::forget_row(&conn, &principal, &key, &memory_id)?;
             drop(conn);
-            if dropped > 0 {
+            if dropped > 0 || report.copies.is_some_and(|copies| copies.removed > 0) {
                 crate::memory::sqlite::purge_drain::drain_after_commit(&pool);
             }
-            Ok(forgotten)
+            Ok(report)
         })
         .await?
     }

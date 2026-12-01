@@ -88,6 +88,47 @@ fn scrub_after_delete(pool: &super::SqliteConnectionPool) {
 }
 
 impl SqliteMemory {
+    /// The unscoped forget of every row of `key`. One transaction: the prefix
+    /// rows, the memories, the tool results that quoted them and the
+    /// autosaved copies of their values go together or not at all.
+    pub(super) async fn forget_unscoped_report(&self, key: &str) -> anyhow::Result<crate::memory::ForgetReport> {
+        let pool = self.pool.clone();
+        let key = key.to_string();
+
+        crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<crate::memory::ForgetReport> {
+            let conn = pool.write();
+            let tx = begin_immediate(&conn)?;
+            let probes = super::derived_sweep::memory_probes(
+                &tx,
+                "SELECT workspace_id, owner_id, key, created_at FROM memories WHERE key = ?1",
+                params![key],
+            )?;
+            let values = super::derived_sweep::value_probes(
+                &tx,
+                "SELECT id, workspace_id, owner_id, content FROM memories WHERE key = ?1",
+                params![key],
+            )?;
+            let dropped = super::rf_forget::drop_prefix_rows_of(
+                &tx,
+                "SELECT DISTINCT workspace_id, owner_id FROM memories WHERE key = ?1",
+                params![key],
+            )?;
+            let affected = tx.execute("DELETE FROM memories WHERE key = ?1", params![key])?;
+            super::derived_sweep::rewrite_memory_copies(&tx, &probes, &Utc::now().to_rfc3339())?;
+            let copies = super::derived_sweep::remove_value_copies(&tx, &values)?;
+            tx.commit()?;
+            drop(conn);
+            if dropped > 0 || copies.removed > 0 {
+                super::purge_drain::drain_after_commit(&pool);
+            }
+            Ok(crate::memory::ForgetReport {
+                removed: affected > 0,
+                copies: Some(copies),
+            })
+        })
+        .await?
+    }
+
     /// Whether `run_id` belongs to the run family of a deleted rf attempt
     /// (its message or reply deleted, settled or pending).
     pub(crate) async fn rf_run_family_deleted(&self, workspace_id: &str, run_id: &str) -> anyhow::Result<bool> {
@@ -515,34 +556,7 @@ impl Memory for SqliteMemory {
     }
 
     async fn forget(&self, key: &str) -> anyhow::Result<bool> {
-        let pool = self.pool.clone();
-        let key = key.to_string();
-
-        crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<bool> {
-            let conn = pool.write();
-            // One transaction: the prefix rows, the memory and the tool results
-            // that quoted it go together or not at all.
-            let tx = begin_immediate(&conn)?;
-            let probes = super::derived_sweep::memory_probes(
-                &tx,
-                "SELECT workspace_id, owner_id, key, created_at FROM memories WHERE key = ?1",
-                params![key],
-            )?;
-            let dropped = super::rf_forget::drop_prefix_rows_of(
-                &tx,
-                "SELECT DISTINCT workspace_id, owner_id FROM memories WHERE key = ?1",
-                params![key],
-            )?;
-            let affected = tx.execute("DELETE FROM memories WHERE key = ?1", params![key])?;
-            super::derived_sweep::rewrite_memory_copies(&tx, &probes, &Utc::now().to_rfc3339())?;
-            tx.commit()?;
-            drop(conn);
-            if dropped > 0 {
-                super::purge_drain::drain_after_commit(&pool);
-            }
-            Ok(affected > 0)
-        })
-        .await?
+        Ok(self.forget_unscoped_report(key).await?.removed)
     }
 
     async fn delete_session_prefix_row(&self, row_id: i64) -> anyhow::Result<usize> {
@@ -600,11 +614,23 @@ impl Memory for SqliteMemory {
     }
 
     async fn forget_with_context(&self, key: &str, context: Option<&MemoryWriteContext>) -> anyhow::Result<bool> {
-        self.forget_with_context_impl(key, context).await
+        Ok(self.forget_with_context_impl(key, context).await?.removed)
     }
 
     async fn forget_in_partition(&self, key: &str, context: &MemoryWriteContext) -> anyhow::Result<bool> {
-        self.forget_in_partition_impl(key, context).await
+        Ok(self.forget_in_partition_impl(key, context).await?.removed)
+    }
+
+    async fn forget_reporting(
+        &self,
+        key: &str,
+        context: Option<&MemoryWriteContext>,
+        in_partition: bool,
+    ) -> anyhow::Result<crate::memory::ForgetReport> {
+        match (in_partition, context) {
+            (true, Some(context)) => self.forget_in_partition_impl(key, context).await,
+            _ => self.forget_with_context_impl(key, context).await,
+        }
     }
 
     async fn move_to_trash(&self, key: &str, reason: &str, grace_days: u32) -> anyhow::Result<Option<String>> {

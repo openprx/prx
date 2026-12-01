@@ -1198,6 +1198,17 @@ evolution proposal, webhook ingestion or alias names it; a `topic_id` held by
 the cron store or by `xin/tasks.db` may then name a topic that no longer
 exists, and readers treat it as no topic.
 
+On `sqlite`, a forget also removes the autosaved conversation copies of the
+forgotten value, in the same transaction: every autosave (the `user_msg:` rows
+and the other conversation autosaves) of the memory's workspace and owner whose
+stored text contains the value exactly, with its embeddings, links and index
+entries, so the value does not come back through recall or `memory_search`.
+The saved terminal chat record (`chat_session:<id>`) and the transcript itself
+are not rewritten. A value shorter than 8 characters is not searched for (it
+would match unrelated text); a sealed value is not searched for either; a sealed
+copy that cannot be read is left. The tool result says how many copies it
+removed, or why none were searched for, and how many sealed copies were left.
+
 The write is bounded the same way. `memory_store` is not on the default MCP
 surface either, but it is on the owner-isolation-aware list, so an operator
 can expose it. Memory keys are global, and every scoped write is an upsert on

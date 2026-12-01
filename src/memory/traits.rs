@@ -6,7 +6,10 @@ use std::collections::{HashMap, HashSet};
 use crate::memory::backend::MemoryBackendKind;
 use crate::memory::principal::MemoryWriteContext;
 
+mod forget_report;
 mod types;
+
+pub use forget_report::{CopySweep, ForgetReport};
 
 pub use types::{
     AgentPartition, AgentPartitionUnreadable, AgentScopeRefused, AgentScopeUnsupported, CALLER_KEYED_SESSION_CHANNEL,
@@ -555,6 +558,23 @@ pub trait Memory: Send + Sync {
     /// Some(context))`.
     async fn forget_in_partition(&self, key: &str, context: &MemoryWriteContext) -> anyhow::Result<bool> {
         self.forget_with_context(key, Some(context)).await
+    }
+
+    /// The forget of `memory_forget`: [`Memory::forget_in_partition`] when
+    /// `in_partition` (with a context), else [`Memory::forget_with_context`],
+    /// and what the backend's sweep of the forgotten value's autosaved copies
+    /// did. Default: no sweep report.
+    async fn forget_reporting(
+        &self,
+        key: &str,
+        context: Option<&MemoryWriteContext>,
+        in_partition: bool,
+    ) -> anyhow::Result<ForgetReport> {
+        let removed = match (in_partition, context) {
+            (true, Some(context)) => self.forget_in_partition(key, context).await?,
+            _ => self.forget_with_context(key, context).await?,
+        };
+        Ok(ForgetReport { removed, copies: None })
     }
 
     /// Increment the usefulness feedback counter for a recalled memory entry.
