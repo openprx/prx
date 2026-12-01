@@ -466,11 +466,11 @@
             .iter()
             .find(|message| message["role"] == "user")
             .expect("the provider must receive the delegated user input");
-        // A fresh delegate quotes the session that issued it (77fad5ed9).
+        // A fresh delegate quotes the session that issued it (77fad5ed9),
+        // without the parent input that issued the delegate.
         assert_eq!(
             without_time_tail(&user_message["content"]),
-            "[Current session context]\n- [user:local-user] delegate dynamic_alias\n\n\
-             [Context]\nsome context data\n\n[Task]\ndynamic_alias"
+            "[Context]\nsome context data\n\n[Task]\ndynamic_alias"
         );
     }
 
@@ -904,11 +904,9 @@
             .iter()
             .find(|message| message["role"] == "user")
             .expect("the provider must receive the delegated user input");
-        // A fresh delegate quotes the session that issued it (77fad5ed9).
-        assert_eq!(
-            without_time_tail(&user_message["content"]),
-            "[Current session context]\n- [user:local-user] delegate dynamic_alias\n\ndynamic_alias"
-        );
+        // A fresh delegate quotes the session that issued it (77fad5ed9),
+        // without the parent input that issued the delegate.
+        assert_eq!(without_time_tail(&user_message["content"]), "dynamic_alias");
     }
 
     /// The live user message ends with the current date and time (018613e10):
