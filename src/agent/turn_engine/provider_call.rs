@@ -128,6 +128,9 @@ pub(super) async fn call_provider(
     if let Some(live) = &runtime_adapter.live_frames {
         live.thinking();
     }
+    // The turn waits on its provider until the call returns; a surface that
+    // keeps a waiting turn visibly alive reads this mark.
+    let provider_call = crate::runtime::provider_activity::begin_call();
     let chat_result = if runtime_adapter.stream_provider {
         parameter_capture
             .scope(with_provider_wait_frames(
@@ -185,6 +188,7 @@ pub(super) async fn call_provider(
             chat_future.await
         }
     };
+    drop(provider_call);
     let prepared = parameter_capture.snapshot_from(state.last_turn_trace.prepared_parameters.len());
     state.last_turn_trace.prepared_parameters.extend(prepared);
 

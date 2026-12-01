@@ -62,6 +62,17 @@ struct SealLater {
     terminal: bool,
 }
 
+/// Silence after which a turn waiting on its provider repeats `thinking`;
+/// well under the host's 240 s per-turn diagnostic.
+pub(super) const TURN_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// When a bound turn last sent a frame, and a content frame.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct FrameMarks {
+    pub(super) last_frame: tokio::time::Instant,
+    pub(super) last_content: Option<tokio::time::Instant>,
+}
+
 struct DedupeEntry {
     key: String,
     at: Instant,
@@ -91,6 +102,9 @@ pub struct RpcHub {
     replay_due: AtomicBool,
     erased_turns: Mutex<std::collections::HashSet<String>>,
     dedupe: Mutex<VecDeque<DedupeEntry>>,
+    /// Frame marks of each bound turn, by prx turn id, for the keepalive of
+    /// a turn waiting on a silent provider. Kept from bind to unbind.
+    turn_frames: Mutex<HashMap<String, FrameMarks>>,
     #[cfg(test)]
     writer_hold: Mutex<Option<crate::memory::sqlite::WriterHold>>,
     #[cfg(test)]
@@ -122,6 +136,7 @@ impl RpcHub {
             replay_due: AtomicBool::new(false),
             erased_turns: Mutex::new(std::collections::HashSet::new()),
             dedupe: Mutex::new(VecDeque::new()),
+            turn_frames: Mutex::new(HashMap::new()),
             #[cfg(test)]
             writer_hold: Mutex::new(None),
             #[cfg(test)]
@@ -159,10 +174,18 @@ impl RpcHub {
     /// Requests of `turn_id` end when `token` is cancelled.
     pub fn bind_turn_token(&self, turn_id: &str, token: CancellationToken) {
         self.turn_tokens.lock().insert(turn_id.to_owned(), token);
+        self.turn_frames
+            .lock()
+            .entry(turn_id.to_owned())
+            .or_insert_with(|| FrameMarks {
+                last_frame: tokio::time::Instant::now(),
+                last_content: None,
+            });
     }
 
     pub fn unbind_turn_token(&self, turn_id: &str) {
         self.turn_tokens.lock().remove(turn_id);
+        self.turn_frames.lock().remove(turn_id);
     }
 
     /// Store replayable frames through `log` from now on.
@@ -453,16 +476,21 @@ impl RpcHub {
                 terminal,
             });
         }
+        let content = replayable && method != protocol::METHOD_TURN_STATUS;
         if deferred {
             // The hello replay of this connection writes it, in order.
+            self.note_turn_frame(turn_id, content);
             return Ok((key, rx));
         }
         // Without a writer a replayable frame stays queued for the next hello.
         match self.emit_live(body).await {
             // A connection opened since `deferred` was read: its hello replay
             // writes the frame, in order.
-            Ok(LiveWrite::Queued) => return Ok((key, rx)),
-            Ok(LiveWrite::Sent) => {}
+            Ok(LiveWrite::Queued) => {
+                self.note_turn_frame(turn_id, content);
+                return Ok((key, rx));
+            }
+            Ok(LiveWrite::Sent) => self.note_turn_frame(turn_id, content),
             Err(error) => {
                 self.fail_emit(&key);
                 return Err(error);
@@ -471,6 +499,23 @@ impl RpcHub {
         #[cfg(test)]
         self.hold_writer_for_ack().await;
         Ok((key, rx))
+    }
+
+    /// A frame of bound turn `internal` was sent or queued for the hello
+    /// replay; `content` for a `reply.*` other than typing.
+    fn note_turn_frame(&self, internal: &str, content: bool) {
+        if let Some(marks) = self.turn_frames.lock().get_mut(internal) {
+            let now = tokio::time::Instant::now();
+            marks.last_frame = now;
+            if content {
+                marks.last_content = Some(now);
+            }
+        }
+    }
+
+    /// Frame marks of bound turn `internal`; `None` once it is unbound.
+    pub(super) fn turn_frame_marks(&self, internal: &str) -> Option<FrameMarks> {
+        self.turn_frames.lock().get(internal).copied()
     }
 
     pub(super) fn has_pending(&self, internal: &str) -> bool {

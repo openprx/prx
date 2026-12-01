@@ -348,6 +348,19 @@ pub enum RichReply {
     Status(TurnStatus),
 }
 
+/// What a channel that keeps a waiting turn visibly alive knows of the
+/// turn's frames: see [`RichChannel::turn_keepalive`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnKeepalive {
+    /// Silence after which a turn waiting on its provider repeats `thinking`.
+    pub interval: std::time::Duration,
+    /// When the turn's latest frame was sent (its bind time before any).
+    pub last_frame: tokio::time::Instant,
+    /// When the turn's latest content frame (`reply.*` other than typing)
+    /// was sent, if any.
+    pub last_content: Option<tokio::time::Instant>,
+}
+
 /// Extension implemented by channels that speak structured turns.
 ///
 /// `Arc<dyn Channel>` reaches this through [`Channel::as_rich`]. Channels that
@@ -376,6 +389,13 @@ pub trait RichChannel: Channel {
         _retry_at: chrono::DateTime<chrono::Utc>,
     ) -> anyhow::Result<()> {
         Ok(())
+    }
+
+    /// The frame marks of live turn `turn_id` when this channel repeats
+    /// `turn.status` `thinking` while the turn waits on a silent provider.
+    /// `None` (the default, or an unbound turn): no keepalive is sent.
+    fn turn_keepalive(&self, _conversation_id: &str, _turn_id: &str) -> Option<TurnKeepalive> {
+        None
     }
 
     /// Resolver for supervised tool calls. `None` keeps the caller's default.

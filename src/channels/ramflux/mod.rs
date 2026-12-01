@@ -1362,6 +1362,15 @@ impl RichChannel for RamfluxChannel {
         outbound::send_provider_wait(&self.inner, conversation_id, turn_id, wait_ms, retry_at).await
     }
 
+    fn turn_keepalive(&self, _conversation_id: &str, turn_id: &str) -> Option<super::rich::TurnKeepalive> {
+        let marks = self.inner.rpc.turn_frame_marks(turn_id)?;
+        Some(super::rich::TurnKeepalive {
+            interval: rpc::TURN_KEEPALIVE_INTERVAL,
+            last_frame: marks.last_frame,
+            last_content: marks.last_content,
+        })
+    }
+
     fn approval_resolver(&self) -> Option<Arc<dyn crate::agent::turn_contracts::ApprovalResolver>> {
         Some(Arc::clone(&self.inner.approvals) as Arc<dyn crate::agent::turn_contracts::ApprovalResolver>)
     }

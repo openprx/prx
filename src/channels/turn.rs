@@ -160,7 +160,10 @@ const PROVIDER_WAIT_STATUS_QUEUE: usize = 8;
 /// when the peer of `conversation_id` shows it, followed by `thinking` once
 /// the wait is over. The statuses run beside `work` and end with it, so none
 /// follows the turn's terminal status. Another channel, or a peer that does
-/// not show provider waits, gets no new frame. `work` is a boxed future: the
+/// not show provider waits, gets no new frame. While the turn waits on a
+/// silent provider and has sent no frame for the channel's keepalive
+/// interval, `thinking` is repeated ([`super::turn_keepalive`]); not while a
+/// shown `provider_waiting` lasts. `work` is a boxed future: the
 /// wrappers here hold it by value, and a large state machine copied through
 /// each of them overflows the worker stack in debug builds.
 async fn with_provider_wait_status<F: std::future::Future>(
@@ -178,10 +181,23 @@ async fn with_provider_wait_status<F: std::future::Future>(
             tracing::debug!("provider wait status not shown: the turn's status queue is full or closed");
         }
     });
-    let work = crate::runtime::operator_notice::with_turn_wait_sink(Some(sink), work);
+    let calls = Arc::new(crate::runtime::provider_activity::TurnProviderCalls::default());
+    let work = crate::runtime::provider_activity::scope(
+        Arc::clone(&calls),
+        crate::runtime::operator_notice::with_turn_wait_sink(Some(sink), work),
+    );
     tokio::pin!(work);
     let statuses = async {
         let mut resume_at: Option<tokio::time::Instant> = None;
+        let keepalive = channel.as_rich().map(|rich| super::turn_keepalive::TurnKeepalive {
+            rich,
+            conversation_id,
+            turn_id,
+            calls: &calls,
+        });
+        let mut keepalive_at = keepalive
+            .as_ref()
+            .and_then(super::turn_keepalive::TurnKeepalive::next_check);
         loop {
             tokio::select! {
                 biased;
@@ -206,6 +222,18 @@ async fn with_provider_wait_status<F: std::future::Future>(
                         crate::channels::rich::TurnState::Thinking,
                     )
                     .await;
+                    keepalive_at = keepalive.as_ref().and_then(super::turn_keepalive::TurnKeepalive::next_check);
+                }
+                () = calls.call_started(), if keepalive.is_some() => {
+                    keepalive_at = keepalive.as_ref().and_then(super::turn_keepalive::TurnKeepalive::next_check);
+                }
+                () = tokio::time::sleep_until(keepalive_at.unwrap_or_else(tokio::time::Instant::now)),
+                    if keepalive_at.is_some() && resume_at.is_none() =>
+                {
+                    keepalive_at = match keepalive.as_ref() {
+                        Some(keepalive) => keepalive.tick().await,
+                        None => None,
+                    };
                 }
             }
         }
