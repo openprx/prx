@@ -204,6 +204,7 @@ pub(super) fn trim(
     // that reaches the end wraps to the start.
     let mut cursor = start;
     let mut resweep = true;
+    let mut finished = false;
     for _ in 0..max_batches {
         if batch(memory, &cutoff_text, &mut cursor, &mut trim)? {
             continue;
@@ -217,8 +218,11 @@ pub(super) fn trim(
             continue;
         }
         cursor = 0;
+        finished = true;
         break;
     }
+    // The batch budget ran out before the scan reached the last expired row.
+    trim.more = !finished;
     let rf_now = chrono::Utc::now().to_rfc3339();
     let passed = {
         let writer = memory.pool.write();

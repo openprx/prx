@@ -75,6 +75,9 @@ pub struct MessageTrim {
     pub compactions: u64,
     /// `turn.deleted` retention notices appended to the rf journal.
     pub notices: u64,
+    /// The pass used all its batches and expired rows may remain: another
+    /// pass should follow soon.
+    pub more: bool,
 }
 
 /// A candidate whose admitting process must be checked before interruption.

@@ -3,12 +3,16 @@
 //! The pass itself lives in the SQLite store (`SyncStore::trim_message_log`).
 //! This module decides the effective window, computes the cutoff and calls the
 //! pass from the two triggers: memory creation (every process start) and an
-//! hourly task in the gateway. Nothing here is on a turn path.
+//! hourly task in the gateway. A pass that used all its batches with expired
+//! rows left is followed by more passes on one background thread, a short
+//! pause apart, until a pass finds no more (see [`continue_in_background`]).
+//! Nothing here is on a turn path.
 
 use crate::config::SharedConfig;
 use crate::memory::Memory;
 use crate::memory::sync::{MessageTrim, SyncStore, TrimMode, TrimSkipped};
 use chrono::{DateTime, Utc};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -19,6 +23,77 @@ const RF_SYNC_WINDOW_DAYS: u32 = 15;
 const HOURLY_BATCHES: u32 = 20;
 const FIRST_HOURLY_TICK: Duration = Duration::from_secs(60);
 const HOURLY: Duration = Duration::from_secs(3600);
+/// Batches of one continuation pass, and the pause before each one.
+const CONTINUE_BATCHES: u32 = HOURLY_BATCHES;
+const CONTINUE_PAUSE: Duration = Duration::from_secs(2);
+
+/// Held while a pass of this process runs, so the start-up pass, the hourly
+/// task and the continuation thread never run two passes at once.
+static PASS_RUNNING: AtomicBool = AtomicBool::new(false);
+/// Set while the continuation thread runs; at most one per process.
+static CONTINUING: AtomicBool = AtomicBool::new(false);
+
+/// Runs one pass unless another pass of this process runs (`None`).
+fn guarded_pass(
+    store: &dyn SyncStore,
+    cutoff: DateTime<Utc>,
+    max_batches: u32,
+    mode: TrimMode,
+) -> Option<anyhow::Result<MessageTrim>> {
+    if PASS_RUNNING.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    let result = store.trim_message_log(cutoff, max_batches, mode);
+    PASS_RUNNING.store(false, Ordering::Release);
+    Some(result)
+}
+
+/// Keeps passing on one background thread while expired rows remain: each
+/// pass is `CONTINUE_BATCHES` bounded batches, [`CONTINUE_PAUSE`] after the
+/// last one, so a large backlog drains in minutes without a restart instead of
+/// one hourly pass at a time. The window `days` is the one of the pass that
+/// found the backlog. Stops when a pass leaves nothing, on a failed pass (the
+/// next start or hourly tick retries) and when the store shuts down. A second
+/// call while the thread runs does nothing.
+fn continue_in_background(store: Arc<dyn SyncStore>, days: u32) {
+    if CONTINUING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = crate::runtime::blocking::spawn_detached_thread("prx-retention", move || {
+        let shutdown = store.shutdown_signal();
+        while !shutdown.is_cancelled() {
+            std::thread::sleep(CONTINUE_PAUSE);
+            let Some(cutoff) = cutoff_for(days) else {
+                break;
+            };
+            match guarded_pass(store.as_ref(), cutoff, CONTINUE_BATCHES, TrimMode::Hourly) {
+                // Another pass runs now; look again after the pause.
+                None => {}
+                Some(Ok(trim)) => {
+                    log_pass(cutoff, &trim);
+                    if !trim.more {
+                        break;
+                    }
+                }
+                Some(Err(error)) => {
+                    tracing::warn!(
+                        error = %crate::agent::diagnostics::error_class(&error),
+                        "message log retention pass failed"
+                    );
+                    break;
+                }
+            }
+        }
+        CONTINUING.store(false, Ordering::Release);
+    });
+    if let Err(error) = spawned {
+        CONTINUING.store(false, Ordering::Release);
+        tracing::warn!(
+            error_kind = ?error.kind(),
+            "message log retention could not continue in the background; the next pass retries"
+        );
+    }
+}
 
 /// Maps the configured `memory.message_retention_days` to the effective window.
 /// `0` disables the pass. `1..=14` run as 15 and warn once per process. No
@@ -59,9 +134,15 @@ pub fn run_once(memory: &dyn Memory, days: u32, max_batches: u32) {
     let Some(cutoff) = cutoff_for(days) else {
         return;
     };
-    match store.trim_message_log(cutoff, max_batches, TrimMode::Startup) {
-        Ok(trim) => log_pass(cutoff, &trim),
-        Err(error) => tracing::warn!(
+    match guarded_pass(store.as_ref(), cutoff, max_batches, TrimMode::Startup) {
+        None => {}
+        Some(Ok(trim)) => {
+            log_pass(cutoff, &trim);
+            if trim.more {
+                continue_in_background(store, days);
+            }
+        }
+        Some(Err(error)) => tracing::warn!(
             error = %crate::agent::diagnostics::error_class(&error),
             "message log retention pass failed"
         ),
@@ -89,11 +170,18 @@ pub fn spawn_hourly(store: Arc<dyn SyncStore>, config: SharedConfig, shutdown: C
             };
             let sync = Arc::clone(&store);
             let pass = crate::runtime::blocking::spawn_blocking(move || {
-                sync.trim_message_log(cutoff, HOURLY_BATCHES, TrimMode::Hourly)
+                guarded_pass(sync.as_ref(), cutoff, HOURLY_BATCHES, TrimMode::Hourly)
             });
             match pass.await {
-                Ok(Ok(trim)) => log_pass(cutoff, &trim),
-                Ok(Err(error)) => tracing::warn!(
+                // The continuation thread or another pass runs; it goes on.
+                Ok(None) => {}
+                Ok(Some(Ok(trim))) => {
+                    log_pass(cutoff, &trim);
+                    if trim.more {
+                        continue_in_background(Arc::clone(&store), days);
+                    }
+                }
+                Ok(Some(Err(error))) => tracing::warn!(
                     error = %crate::agent::diagnostics::error_class(&error),
                     "message log retention pass failed"
                 ),
@@ -139,6 +227,7 @@ fn log_pass(cutoff: DateTime<Utc>, trim: &MessageTrim) {
             compactions = trim.compactions,
             notices = trim.notices,
             batches = trim.batches,
+            more = trim.more,
             "message log retention pass"
         );
     }
