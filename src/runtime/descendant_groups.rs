@@ -9,6 +9,15 @@
 
 use std::collections::{HashMap, HashSet};
 
+/// One row of the process table.
+#[cfg(unix)]
+struct ProcessRow {
+    ppid: i32,
+    pgid: i32,
+    /// The process has exited and waits to be reaped by its parent.
+    zombie: bool,
+}
+
 /// Group ids of all live descendants of `root_pid` that are not in `root_pgid`
 /// and are neither init nor this process's own group.
 #[cfg(unix)]
@@ -16,21 +25,35 @@ pub(crate) fn foreign_groups_of(root_pid: i32, root_pgid: i32) -> Vec<i32> {
     // SAFETY: `getpgrp` takes no arguments, cannot fail and touches no memory.
     #[allow(unsafe_code)]
     let own_pgid = unsafe { libc::getpgrp() };
-    let table = process_table();
+    let table = process_table().unwrap_or_default();
     let mut seen: HashSet<i32> = HashSet::from([root_pid]);
     let mut frontier = vec![root_pid];
     let mut groups: Vec<i32> = Vec::new();
     while let Some(parent) = frontier.pop() {
-        for (pid, (ppid, pgid)) in &table {
-            if *ppid == parent && seen.insert(*pid) {
+        for (pid, row) in &table {
+            if row.ppid == parent && seen.insert(*pid) {
                 frontier.push(*pid);
-                if *pgid > 1 && *pgid != root_pgid && *pgid != own_pgid && !groups.contains(pgid) {
-                    groups.push(*pgid);
+                if row.pgid > 1 && row.pgid != root_pgid && row.pgid != own_pgid && !groups.contains(&row.pgid) {
+                    groups.push(row.pgid);
                 }
             }
         }
     }
     groups
+}
+
+/// Whether process group `pgid` still has a member that runs code, that is a
+/// member that is not a zombie. `None` when the process table cannot be read,
+/// so a caller cannot tell.
+///
+/// Darwin's `killpg` answers `EPERM` for a group whose only members are
+/// zombies (an exited leader its parent has not reaped yet), where Linux
+/// delivers the signal. A caller uses this check to tell that answer from a
+/// real refusal.
+#[cfg(unix)]
+pub(crate) fn group_has_live_member(pgid: i32) -> Option<bool> {
+    let table = process_table()?;
+    Some(table.values().any(|row| row.pgid == pgid && !row.zombie))
 }
 
 /// `SIGKILL` each group; errors (group already gone) are ignored.
@@ -44,13 +67,11 @@ pub(crate) fn kill_groups(groups: &[i32]) {
     }
 }
 
-/// pid -> (ppid, pgid) for every visible process.
+/// pid -> row for every visible process; `None` when `/proc` cannot be listed.
 #[cfg(target_os = "linux")]
-fn process_table() -> HashMap<i32, (i32, i32)> {
+fn process_table() -> Option<HashMap<i32, ProcessRow>> {
     let mut table = HashMap::new();
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return table;
-    };
+    let entries = std::fs::read_dir("/proc").ok()?;
     for entry in entries.flatten() {
         let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<i32>().ok()) else {
             continue;
@@ -63,31 +84,38 @@ fn process_table() -> HashMap<i32, (i32, i32)> {
         let Some((_, rest)) = stat.rsplit_once(')') else {
             continue;
         };
-        let mut fields = rest.split_whitespace().skip(1);
+        let mut fields = rest.split_whitespace();
+        let zombie = fields.next().is_some_and(|state| state == "Z");
         let ppid = fields.next().and_then(|field| field.parse::<i32>().ok());
         let pgid = fields.next().and_then(|field| field.parse::<i32>().ok());
         if let (Some(ppid), Some(pgid)) = (ppid, pgid) {
-            table.insert(pid, (ppid, pgid));
+            table.insert(pid, ProcessRow { ppid, pgid, zombie });
         }
     }
-    table
+    Some(table)
 }
 
-/// pid -> (ppid, pgid) for every visible process, read through `ps`.
+/// pid -> row for every visible process, read through `ps`; `None` when `ps`
+/// cannot be run or fails.
 #[cfg(all(unix, not(target_os = "linux")))]
-fn process_table() -> HashMap<i32, (i32, i32)> {
+fn process_table() -> Option<HashMap<i32, ProcessRow>> {
     let mut table = HashMap::new();
-    let Ok(output) = std::process::Command::new("ps")
-        .args(["-ax", "-o", "pid=,ppid=,pgid="])
+    let output = std::process::Command::new("ps")
+        .args(["-ax", "-o", "pid=,ppid=,pgid=,stat="])
         .output()
-    else {
-        return table;
-    };
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
     for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let mut fields = line.split_whitespace().map(|field| field.parse::<i32>().ok());
-        if let (Some(Some(pid)), Some(Some(ppid)), Some(Some(pgid))) = (fields.next(), fields.next(), fields.next()) {
-            table.insert(pid, (ppid, pgid));
+        let mut fields = line.split_whitespace();
+        let pid = fields.next().and_then(|field| field.parse::<i32>().ok());
+        let ppid = fields.next().and_then(|field| field.parse::<i32>().ok());
+        let pgid = fields.next().and_then(|field| field.parse::<i32>().ok());
+        let zombie = fields.next().is_some_and(|state| state.starts_with('Z'));
+        if let (Some(pid), Some(ppid), Some(pgid)) = (pid, ppid, pgid) {
+            table.insert(pid, ProcessRow { ppid, pgid, zombie });
         }
     }
-    table
+    Some(table)
 }

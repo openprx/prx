@@ -297,7 +297,7 @@ impl OwnedProcessGroup {
             crate::runtime::descendant_groups::kill_groups(&foreign);
             if rc != 0 {
                 let error = std::io::Error::last_os_error();
-                if error.raw_os_error() != Some(libc::ESRCH) {
+                if !group_already_ended(self.pgid, &error) {
                     return Err(anyhow::anyhow!(
                         "failed to kill session-worker process group {}: {error}",
                         self.pgid
@@ -342,6 +342,33 @@ impl OwnedProcessGroup {
     #[cfg(test)]
     pub(super) fn observe_termination_calls(&mut self, termination_calls: Arc<std::sync::atomic::AtomicUsize>) {
         self.termination_calls = Some(termination_calls);
+    }
+}
+
+/// Whether a failed `killpg` of the worker's group means the group has already
+/// ended, so the kill reached its goal.
+///
+/// `ESRCH`: no member is left. `EPERM`: Darwin answers it for a group whose
+/// only members are zombies, which happens when another killer (the registry's
+/// cascade signals the worker's own row) ended the group first and the leader
+/// waits for this owner to reap it. `EPERM` counts as ended only when the
+/// process table shows no member of the group that still runs; any other
+/// answer, or a table that cannot be read, keeps the error.
+#[cfg(unix)]
+fn group_already_ended(pgid: i32, error: &std::io::Error) -> bool {
+    match error.raw_os_error() {
+        Some(libc::ESRCH) => true,
+        Some(libc::EPERM) => {
+            let live = crate::runtime::descendant_groups::group_has_live_member(pgid);
+            if live == Some(false) {
+                tracing::debug!(
+                    pgid,
+                    "session-worker process group holds only exited members; kill counts as done"
+                );
+            }
+            live == Some(false)
+        }
+        _ => false,
     }
 }
 
