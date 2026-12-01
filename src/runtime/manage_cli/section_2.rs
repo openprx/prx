@@ -510,7 +510,7 @@ mod tests {
         let revision = service(config.clone()).revision().unwrap();
         let original = stored(&dir);
         let (result, plan) = run_cli(
-            &["providers", "add", "openai", "--fallback", "--model", "gpt-5.6"],
+            &["providers", "add", "openai", "--fallback", "--model", "gpt-5.6", "--dry-run"],
             config.clone(),
             "",
             &[],
@@ -663,7 +663,7 @@ mod tests {
             &["config", "plan", "--file", "candidate.toml"][..],
             &["config", "schema"][..],
             &["config", "status"][..],
-            &["providers", "migrate", "--apply"][..],
+            &["providers", "migrate", "--apply", "--dry-run"][..],
             &["routes", "list"][..],
         ] {
             assert!(
@@ -672,6 +672,7 @@ mod tests {
             );
         }
         for args in [
+            &["providers", "migrate", "--apply"][..],
             &["providers", "migrate", "--apply", "--yes"][..],
             &["config", "apply", "--file", "candidate.toml", "--yes"][..],
             &["routes", "add", "fast", "openai", "gpt-4o-mini"][..],
@@ -721,9 +722,10 @@ mod tests {
     }
 
     /// SP-PMM H-1/H-2 through the CLI: `providers migrate` reports and
-    /// writes nothing; `--apply` shows the plan and the revision to confirm;
-    /// with `--yes --confirm-high-risk` it writes the migration; a second
-    /// run has nothing to migrate. No output carries the key.
+    /// writes nothing; `--apply --dry-run` shows the plan and writes nothing;
+    /// below Full, `--apply` alone is refused with the revision to confirm;
+    /// with `--confirm-high-risk` it writes the migration; a second run has
+    /// nothing to migrate. No output carries the key.
     #[tokio::test]
     async fn providers_migrate_reports_plans_and_applies() {
         let (dir, config) = fixture(|config| {
@@ -749,28 +751,41 @@ mod tests {
             before
         );
 
-        let (result, out) = run_cli(&["providers", "migrate", "--apply"], reload(&dir).await, "", &[]).await;
+        let (result, out) = run_cli(
+            &["providers", "migrate", "--apply", "--dry-run"],
+            reload(&dir).await,
+            "",
+            &[],
+        )
+        .await;
         result.expect("test: plan");
         assert!(!out.contains(SECRET), "{out}");
-        let revision = out
-            .lines()
-            .find_map(|line| line.split("--confirm-high-risk ").nth(1))
+        assert!(out.ends_with("Dry run: nothing was written.\n"), "{out}");
+        assert_eq!(
+            std::fs::read(dir.path().join("config.toml")).expect("test: read"),
+            before
+        );
+
+        // Below Full the high-risk write is refused without the revision and
+        // the refusal names the revision to confirm.
+        let (result, out) = run_cli(&["providers", "migrate", "--apply"], reload(&dir).await, "", &[]).await;
+        let refusal = result
+            .expect_err("test: an unconfirmed high-risk write is refused")
+            .to_string();
+        assert!(!refusal.contains(SECRET) && !out.contains(SECRET), "{refusal}\n{out}");
+        assert!(refusal.contains("Nothing was written"), "{refusal}");
+        let revision = refusal
+            .split("--confirm-high-risk ")
+            .nth(1)
             .map(|revision| revision.trim().to_string())
-            .unwrap_or_else(|| panic!("test: the plan names the revision to confirm: {out}"));
+            .unwrap_or_else(|| panic!("test: the refusal names the revision to confirm: {refusal}"));
         assert_eq!(
             std::fs::read(dir.path().join("config.toml")).expect("test: read"),
             before
         );
 
         let (result, out) = run_cli(
-            &[
-                "providers",
-                "migrate",
-                "--apply",
-                "--yes",
-                "--confirm-high-risk",
-                &revision,
-            ],
+            &["providers", "migrate", "--apply", "--confirm-high-risk", &revision],
             reload(&dir).await,
             "",
             &[],
@@ -1366,11 +1381,12 @@ mod tests {
             status.get("updates").and_then(serde_json::Value::as_str),
             Some("releases only")
         );
-        let (result, text) = run_cli(&["models", "migrate-retired"], config.clone(), "", &[]).await;
+        let (result, text) = run_cli(&["models", "migrate-retired", "--dry-run"], config.clone(), "", &[]).await;
         result.unwrap();
         assert!(text.contains("gpt-5.6-sol"), "{text}");
+        assert!(text.ends_with("Dry run: nothing was written.\n"), "{text}");
         assert_eq!(stored(&dir), before);
-        let (result, text) = run_cli(&["models", "migrate-retired", "--yes"], config, "", &[]).await;
+        let (result, text) = run_cli(&["models", "migrate-retired"], config, "", &[]).await;
         result.unwrap();
         assert!(text.contains("history record"), "{text}");
         assert_ne!(stored(&dir), before);
@@ -1609,7 +1625,7 @@ mod tests {
         assert!(out.contains("xhigh"));
         assert_eq!(stored(&dir), before);
         let (result, out) = run_cli(
-            &["models", "settings", "openai/gpt-5.6", "--level", "high"],
+            &["models", "settings", "openai/gpt-5.6", "--level", "high", "--dry-run"],
             config.clone(),
             "",
             &[],
