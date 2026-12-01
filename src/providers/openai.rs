@@ -1023,7 +1023,7 @@ impl Provider for OpenAiProvider {
         let parameter_provider = self.parameter_provider.clone();
         crate::providers::compatible::spawn_until_closed(tx.clone(), async move {
             let response = match super::liveness::CallStart::now()
-                .headers(
+                .send(
                     STREAM_DECODER_LABEL,
                     client
                         .post(&url)
@@ -1034,11 +1034,9 @@ impl Provider for OpenAiProvider {
                             super::parameter_wire::Format::OpenAiChat,
                             &request_body.model,
                             &request_body,
-                        ))
-                        .send(),
+                        )),
                 )
                 .await
-                .and_then(|sent| sent.map_err(StreamError::from))
             {
                 Ok(r) => r,
                 Err(e) => {

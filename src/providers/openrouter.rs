@@ -751,7 +751,7 @@ impl Provider for OpenRouterProvider {
         let (tx, rx) = tokio::sync::mpsc::channel::<StreamResult<StreamChunk>>(100);
         crate::providers::compatible::spawn_until_closed(tx.clone(), async move {
             let response = match super::liveness::CallStart::now()
-                .headers(
+                .send(
                     "OpenRouter",
                     client
                         .post(endpoint)
@@ -763,11 +763,9 @@ impl Provider for OpenRouterProvider {
                             super::parameter_wire::Format::OpenRouter,
                             &request.model,
                             &request,
-                        ))
-                        .send(),
+                        )),
                 )
                 .await
-                .and_then(|sent| sent.map_err(StreamError::from))
             {
                 Ok(response) => response,
                 Err(err) => {

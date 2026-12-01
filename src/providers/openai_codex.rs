@@ -1063,7 +1063,7 @@ impl OpenAiCodexProvider {
             };
 
             let response = match super::liveness::CallStart::now()
-                .headers(
+                .send(
                     STREAM_DECODER_LABEL,
                     client
                         .post(CODEX_RESPONSES_URL)
@@ -1079,11 +1079,9 @@ impl OpenAiCodexProvider {
                             super::parameter_wire::Format::Responses,
                             &request.model,
                             &request,
-                        ))
-                        .send(),
+                        )),
                 )
                 .await
-                .and_then(|sent| sent.map_err(StreamError::from))
             {
                 Ok(response) => response,
                 Err(err) => {

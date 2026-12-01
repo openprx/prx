@@ -1493,11 +1493,7 @@ impl Provider for AnthropicProvider {
                 req.header("x-api-key", &credential)
             };
 
-            let response = match super::liveness::CallStart::now()
-                .headers(STREAM_DECODER_LABEL, req.send())
-                .await
-                .and_then(|sent| sent.map_err(StreamError::from))
-            {
+            let response = match super::liveness::CallStart::now().send(STREAM_DECODER_LABEL, req).await {
                 Ok(r) => r,
                 Err(e) => {
                     let _ = tx.send(Err(e)).await;

@@ -442,11 +442,7 @@ impl Provider for CopilotProvider {
                 req = req.header(*header, *value);
             }
 
-            let response = match super::liveness::CallStart::now()
-                .headers("GitHub Copilot", req.send())
-                .await
-                .and_then(|sent| sent.map_err(StreamError::from))
-            {
+            let response = match super::liveness::CallStart::now().send("GitHub Copilot", req).await {
                 Ok(response) => response,
                 Err(err) => {
                     let _ = tx.send(Err(err)).await;

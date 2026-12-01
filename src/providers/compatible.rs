@@ -1655,11 +1655,7 @@ impl Provider for OpenAiCompatibleProvider {
             req_builder = req_builder.header("Accept", "text/event-stream");
 
             // Send request
-            let mut response = match call
-                .headers(STREAM_DECODER_LABEL, req_builder.send())
-                .await
-                .and_then(|sent| sent.map_err(StreamError::from))
-            {
+            let mut response = match call.send(STREAM_DECODER_LABEL, req_builder).await {
                 Ok(r) => r,
                 Err(e) => {
                     let _ = tx.send(Err(e)).await;
@@ -1688,11 +1684,7 @@ impl Provider for OpenAiCompatibleProvider {
                 fallback_builder =
                     Self::apply_auth_header_with_style(fallback_builder, &auth_header, credential.as_deref());
                 fallback_builder = fallback_builder.header("Accept", "text/event-stream");
-                response = match call
-                    .headers(STREAM_DECODER_LABEL, fallback_builder.send())
-                    .await
-                    .and_then(|sent| sent.map_err(StreamError::from))
-                {
+                response = match call.send(STREAM_DECODER_LABEL, fallback_builder).await {
                     Ok(r) => r,
                     Err(e) => {
                         let _ = tx.send(Err(e)).await;
@@ -1766,11 +1758,7 @@ impl Provider for OpenAiCompatibleProvider {
             req_builder = Self::apply_auth_header_with_style(req_builder, &auth_header, credential.as_deref());
             req_builder = req_builder.header("Accept", "text/event-stream");
 
-            let mut response = match call
-                .headers(STREAM_DECODER_LABEL, req_builder.send())
-                .await
-                .and_then(|sent| sent.map_err(StreamError::from))
-            {
+            let mut response = match call.send(STREAM_DECODER_LABEL, req_builder).await {
                 Ok(r) => r,
                 Err(e) => {
                     let _ = tx.send(Err(e)).await;
@@ -1799,11 +1787,7 @@ impl Provider for OpenAiCompatibleProvider {
                 fallback_builder =
                     Self::apply_auth_header_with_style(fallback_builder, &auth_header, credential.as_deref());
                 fallback_builder = fallback_builder.header("Accept", "text/event-stream");
-                response = match call
-                    .headers(STREAM_DECODER_LABEL, fallback_builder.send())
-                    .await
-                    .and_then(|sent| sent.map_err(StreamError::from))
-                {
+                response = match call.send(STREAM_DECODER_LABEL, fallback_builder).await {
                     Ok(r) => r,
                     Err(e) => {
                         let _ = tx.send(Err(e)).await;

@@ -310,6 +310,23 @@ impl CallStart {
     }
 }
 
+impl CallStart {
+    /// Send `request` and await its response headers within the limit
+    /// ([`headers`](Self::headers)). Reqwest errors pass through
+    /// [`StreamError::from`], which strips the URL.
+    pub(crate) fn send(
+        self,
+        label: &'static str,
+        request: reqwest::RequestBuilder,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<reqwest::Response, StreamError>> + Send>> {
+        Box::pin(async move {
+            self.headers(label, request.send())
+                .await
+                .and_then(|sent| sent.map_err(StreamError::from))
+        })
+    }
+}
+
 /// The body bytes of `response`, watched for a stall and long silence.
 /// Reqwest errors pass through [`StreamError::from`], which strips the URL.
 pub(crate) fn watch(
