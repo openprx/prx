@@ -448,7 +448,11 @@ fn spawn_delegation_tool(
             });
             let execute: ToolExecutionFuture =
                 Box::pin(crate::memory::write_provenance::scope_turn(provenance, execute));
-            let execute = async move {
+            // Each scope below is boxed like the four above: an unboxed
+            // `async move` that captures `execute` and then awaits a scope
+            // holding it stores it twice, so every layer doubled the task's
+            // future and its poll frames (about 330 KiB of a debug stack).
+            let execute: ToolExecutionFuture = Box::pin(async move {
                 match spawn_context {
                     Some(spawn_context) => {
                         crate::tools::sessions_spawn::SPAWN_EXECUTION_CONTEXT
@@ -457,27 +461,27 @@ fn spawn_delegation_tool(
                     }
                     None => execute.await,
                 }
-            };
+            });
             // The child's lifecycle events are the parent turn's events: the
             // spawned task carries the parent's hook identity.
-            let execute = async move {
+            let execute: ToolExecutionFuture = Box::pin(async move {
                 match hook_identity {
                     Some(identity) => crate::hooks::identity_scope(identity, execute).await,
                     None => execute.await,
                 }
-            };
-            let execute = async move {
+            });
+            let execute: ToolExecutionFuture = Box::pin(async move {
                 match cleanup {
                     Some(cleanup) => cleanup.scope(execute).await,
                     None => execute.await,
                 }
-            };
-            let execute = async move {
+            });
+            let execute: ToolExecutionFuture = Box::pin(async move {
                 match parent_work {
                     Some(parent_work) => crate::runtime::registry::scope_current(parent_work, execute).await,
                     None => execute.await,
                 }
-            };
+            });
             crate::runtime::experiment_stage::retain(
                 experiment_stage,
                 crate::agent::idle::scope_beat(progress, execute),

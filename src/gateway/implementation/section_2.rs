@@ -1438,7 +1438,9 @@ async fn run_gateway_chat_with_multimodal(
                     config_snapshot.autonomy.level,
                     config_snapshot.autonomy.evaluation_sandbox,
                 ),
-                crate::tools::message_send::with_outbound_origin_channel(fabric_ctx.channel.as_str(), async {
+                // Boxed so the turn future is not held inline by each of the
+                // task-local scopes and the cleanup owner around it.
+                crate::tools::message_send::with_outbound_origin_channel(fabric_ctx.channel.as_str(), Box::pin(async {
                     run_turn(
                         &mut history,
                         crate::agent::turn_request::TurnRequest {
@@ -1534,7 +1536,7 @@ async fn run_gateway_chat_with_multimodal(
                     )
                     .await
                     .map(|(outcome, trace)| (outcome.into_text(), trace))
-                }),
+                })),
             )
             .await;
             let (response, trace) = match loop_result {

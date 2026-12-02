@@ -495,10 +495,24 @@ impl CleanupScope {
         }
     }
 
-    pub(crate) async fn run<T>(
-        mut self,
+    /// Run `work` under this owner, then drain its terminal guards.
+    ///
+    /// The work is a whole turn on every surface that owns one, so it is
+    /// boxed before this owner's future takes it: only a pointer moves through
+    /// the scope's frames, and the caller's future does not hold a second
+    /// inline copy of the turn. Without it a debug build of a webhook turn
+    /// used about 1.6 MiB of the 2 MiB test thread stack.
+    pub(crate) fn run<T>(
+        self,
         work: impl std::future::Future<Output = anyhow::Result<T>>,
-    ) -> anyhow::Result<T> {
+    ) -> impl std::future::Future<Output = anyhow::Result<T>> {
+        self.run_pinned(Box::pin(work))
+    }
+
+    async fn run_pinned<T, F>(mut self, work: std::pin::Pin<Box<F>>) -> anyhow::Result<T>
+    where
+        F: std::future::Future<Output = anyhow::Result<T>>,
+    {
         let (result, cancelled) = {
             let work = CURRENT_CLEANUP.scope(Arc::clone(&self.tracker), work);
             tokio::select! {
