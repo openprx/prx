@@ -105,6 +105,8 @@ mod session_switch;
 mod terminal;
 mod terminal_approval;
 mod tui_loop;
+#[cfg(feature = "terminal-tui")]
+mod tui_paste;
 mod turn_replay;
 mod views;
 

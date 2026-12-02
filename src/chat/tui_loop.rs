@@ -213,30 +213,6 @@ pub(super) fn plain_character_from_key(key: &crossterm::event::KeyEvent) -> Opti
 }
 
 #[cfg(feature = "terminal-tui")]
-fn drain_plain_character_burst(
-    text: &mut String,
-    pending_events: &mut VecDeque<crossterm::event::Event>,
-) -> Result<()> {
-    use crossterm::event::Event;
-
-    const MAX_BURST_BYTES: usize = 256 * 1024;
-
-    while text.len() < MAX_BURST_BYTES && crossterm::event::poll(Duration::ZERO)? {
-        let next = crossterm::event::read()?;
-        if let Event::Key(key) = &next {
-            if let Some(ch) = plain_character_from_key(key) {
-                text.push(ch);
-                continue;
-            }
-        }
-        pending_events.push_back(next);
-        break;
-    }
-
-    Ok(())
-}
-
-#[cfg(feature = "terminal-tui")]
 impl RenderSource {
     pub(crate) fn with_view<R>(&self, f: impl FnOnce(&dyn tui::BottomChromeView) -> R) -> R {
         match self {
@@ -739,7 +715,7 @@ pub(super) fn run_tui_unified_loop(
                 if let Some(ch) = plain_character_from_key(&key) {
                     let mut text = String::new();
                     text.push(ch);
-                    drain_plain_character_burst(&mut text, &mut pending_events)?;
+                    super::tui_paste::drain_key_burst(&mut text, &mut pending_events)?;
                     if text.len() > 1 {
                         let approval_active = {
                             let mirror_guard = mirror.lock();
