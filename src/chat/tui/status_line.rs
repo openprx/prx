@@ -1,12 +1,13 @@
 //! The single status line under the input box.
 //!
-//! `mode:<m> · <level> access · ctx:<n>% · <k> background tasks · Ctrl+G to
-//! manage · [queue] · <provider/model> · <tokens> tok used · $<cost>`
-//!
-//! The line never wraps. When it does not fit, segments are dropped in a fixed
-//! order (cost, then tokens, then model); mode/auth, ctx, the background
-//! segment and the queue stay, and are truncated with an ellipsis only as a
-//! last resort.
+//! Always shown: mode, access level, `ctx`, `N background tasks · Ctrl+G to
+//! manage`, `queue:N`, `tools expanded (Ctrl+T)` (and, in their own states,
+//! the exit hint or the transcript viewer's hint instead of the line). The
+//! remaining width is filled greedily in this priority: the mode's
+//! `(Shift+Tab)` hint, then tokens, then the model (shortened step by step,
+//! keeping a `:free`-style suffix, before it is skipped), then the cost. A
+//! field that does not fit is skipped and the next one is still tried. The
+//! line never wraps; truncation with an ellipsis is the last resort.
 
 use super::layout::BottomChromeView;
 use super::render_chrome::{render_main_queue_status, truncate_chars_with_ellipsis};
@@ -30,25 +31,24 @@ const CTX_ATTENTION_PCT: u64 = 85;
 /// Base colour of the line.
 const BASE: Color = Color::Gray;
 
-/// Which segments may go when the line is too narrow, in drop order.
+/// Whether a segment is always shown or fills remaining width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Drop {
-    /// Never dropped: mode/auth, ctx, background tasks, queue.
+    /// Always shown: mode, access, ctx, background tasks, queue, expanded.
     Never,
-    /// Dropped first: the expanded tool output marker.
-    Marker,
-    /// Dropped third.
-    Model,
-    /// Dropped second.
+    /// Filled second (after the mode's key hint).
     Tokens,
-    /// Dropped first.
+    /// Filled third, shortened step by step first.
+    Model,
+    /// Filled last.
     Cost,
 }
 
+/// The mode's key hint, appended to the mode when there is room.
+const MODE_KEY_HINT: &str = " (Shift+Tab)";
+
 struct Segment {
     text: String,
-    /// The text used once the line does not fit (the mode without its key).
-    short: Option<String>,
     color: Color,
     drop: Drop,
     /// Width the segment is measured at when deciding what fits, so a
@@ -60,7 +60,6 @@ impl Segment {
     fn new(text: impl Into<String>, color: Color, drop: Drop) -> Self {
         Self {
             text: text.into(),
-            short: None,
             color,
             drop,
             reserved_width: 0,
@@ -75,9 +74,9 @@ impl Segment {
 /// The widest ctx segment; ctx is always measured at this width.
 const CTX_WIDEST: &str = "ctx:100%";
 
-/// The model is never elided below this many columns before the drop order
-/// applies.
-const MODEL_MIN_COLUMNS: usize = 12;
+/// The model is not elided below this many columns (`nemo…:free`); with less
+/// room it is skipped.
+const MODEL_MIN_COLUMNS: usize = 10;
 
 /// The autonomy level as a phrase (`auth:full` read as "authentication").
 const fn access_label(level: crate::security::AutonomyLevel) -> &'static str {
@@ -125,8 +124,7 @@ pub(super) fn background_task_count<V: BottomChromeView + ?Sized>(state: &V) -> 
 }
 
 /// `ctx:<n>%`: the current context estimate over the session's effective
-/// window, rounded up and capped at 100; `ctx:-` before the first estimate.
-/// `ctx:<n>%` once measured; before that `ctx:0%` for a new, empty session
+/// window, rounded up and capped at 100, once measured; before that `ctx:0%` for a new, empty session
 /// and `ctx:\u{2013}` ("not measured yet") for a session that already holds
 /// turns, such as one just resumed: its estimate needs the admitted turn's
 /// effective window and tool reserve, which exist only once a turn starts.
@@ -184,18 +182,19 @@ fn usage_segments(summary: Option<MainSessionTokenUsageSummary>) -> [Segment; 2]
 
 fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
     let mut segments = vec![
-        Segment {
-            short: Some(state.chat_mode().label().to_owned()),
-            ..Segment::new(format!("{} (Shift+Tab)", state.chat_mode().label()), BASE, Drop::Never)
-        },
+        Segment::new(state.chat_mode().label(), BASE, Drop::Never),
         Segment::new(access_label(state.autonomy_level()), BASE, Drop::Never),
     ];
     let child_view = state.active_session_view().filter(|view| view.kind == "agent");
     if child_view.is_none() {
+        // `ctx:–` only for restored turns not yet measured (a resume before its
+        // first turn). A typed command (`/bg`, `/help`) is echoed as a user
+        // row but is no main turn, so user rows do not count; an assistant
+        // reply exists only after a measured turn or in a restored session.
         let has_history = state
             .conversation_lines()
             .iter()
-            .any(|line| matches!(line, super::ConversationLine::User { .. }));
+            .any(|line| matches!(line, super::ConversationLine::Assistant { .. }));
         segments.push(ctx_segment(
             state.context_used_tokens(),
             state.context_window_tokens(),
@@ -219,7 +218,7 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
         segments.push(Segment::new(
             "tools expanded (Ctrl+T)",
             status_style::ATTENTION,
-            Drop::Marker,
+            Drop::Never,
         ));
     }
     if let Some(view) = child_view {
@@ -263,45 +262,60 @@ fn joined_width(segments: &[Segment], sep: &str) -> usize {
     text.saturating_add(seps).saturating_add(1)
 }
 
-/// The segments that fit `width`: the model is shortened first (its last
-/// path segment, then elided in the middle), and only then are cost, tokens
-/// and model dropped in that order.
+/// The segments shown at `width`: every always-shown segment, then, while
+/// room remains, the mode's key hint, tokens, the model (full, then its last
+/// path segment, then elided in the middle) and the cost, each skipped when
+/// it does not fit.
 fn fitted_segments<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> Vec<Segment> {
     let sep = separator(state.ascii_fallback());
+    let sep_width = UnicodeWidthStr::width(sep);
     let width = usize::from(width);
-    let mut segments = status_segments(state);
-    if joined_width(&segments, sep) <= width {
-        return segments;
-    }
-    for segment in &mut segments {
-        if let Some(short) = segment.short.take() {
-            segment.text = short;
+    let mut optional: Vec<Segment> = Vec::new();
+    let mut shown: Vec<Segment> = Vec::new();
+    for segment in status_segments(state) {
+        if segment.drop == Drop::Never {
+            shown.push(segment);
+        } else {
+            optional.push(segment);
         }
     }
-    if joined_width(&segments, sep) <= width {
-        return segments;
+    let mut used = joined_width(&shown, sep);
+    let hint_width = UnicodeWidthStr::width(MODE_KEY_HINT);
+    if used.saturating_add(hint_width) <= width
+        && let Some(mode) = shown.first_mut()
+    {
+        mode.text.push_str(MODE_KEY_HINT);
+        used = used.saturating_add(hint_width);
     }
-    if let Some(model) = segments.iter_mut().find(|segment| segment.drop == Drop::Model) {
-        let short = model.text.rsplit('/').next().unwrap_or(&model.text).to_owned();
-        model.text = short;
-    }
-    let without_model = joined_width(&segments, sep).saturating_sub(
-        segments
+    for drop in [Drop::Tokens, Drop::Model, Drop::Cost] {
+        let Some(mut segment) = optional
             .iter()
-            .find(|segment| segment.drop == Drop::Model)
-            .map_or(0, Segment::measured_width),
-    );
-    if let Some(model) = segments.iter_mut().find(|segment| segment.drop == Drop::Model) {
-        let room = width.saturating_sub(without_model);
-        model.text = elide_middle(&model.text, room.max(MODEL_MIN_COLUMNS));
-    }
-    for drop in [Drop::Marker, Drop::Cost, Drop::Tokens, Drop::Model] {
-        if joined_width(&segments, sep) <= width {
-            break;
+            .position(|segment| segment.drop == drop)
+            .map(|at| optional.remove(at))
+        else {
+            continue;
+        };
+        let room = width.saturating_sub(used).saturating_sub(sep_width);
+        if drop == Drop::Model && segment.measured_width() > room {
+            // A provider/model path loses its prefix first; a child title is
+            // only elided.
+            let short = if segment.text.starts_with("child #") {
+                segment.text.clone()
+            } else {
+                segment.text.rsplit('/').next().unwrap_or(&segment.text).to_owned()
+            };
+            segment.text = if UnicodeWidthStr::width(short.as_str()) <= room || room < MODEL_MIN_COLUMNS {
+                short
+            } else {
+                elide_middle(&short, room)
+            };
         }
-        segments.retain(|segment| segment.drop != drop);
+        if segment.measured_width() <= room {
+            used = used.saturating_add(sep_width).saturating_add(segment.measured_width());
+            shown.push(segment);
+        }
     }
-    segments
+    shown
 }
 
 /// Plain text of the status line at `width` (never wider than `width`).
