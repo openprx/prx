@@ -166,6 +166,12 @@ pub(super) fn push_conversation_transcript_lines<'a, V: BottomChromeView + ?Size
         if matches!(line, ConversationLine::Reasoning { .. }) {
             continue;
         }
+        // A queued-prompt notice is drawn once, after the running turn's
+        // rows, while its prompt waits (`push_waiting_queued_lines`); once its
+        // turn has started the prompt's own user row replaces it.
+        if queued_notice_text(line).is_some() {
+            continue;
+        }
         if let ConversationLine::ToolResult {
             tool_name,
             args_preview,
@@ -203,10 +209,64 @@ pub(super) fn push_conversation_transcript_lines<'a, V: BottomChromeView + ?Size
     }
 }
 
+/// The prompt text of a queued-prompt notice (`queued > <text>`), if `line`
+/// is one.
+fn queued_notice_text(line: &ConversationLine) -> Option<&str> {
+    let ConversationLine::System { content } = line else {
+        return None;
+    };
+    ["queued > ", "priority queued > ", "control queued > "]
+        .iter()
+        .find_map(|label| content.strip_prefix(label))
+}
+
+/// Whether a later user row is the queued prompt `preview` (the notice keeps
+/// a collapsed, possibly shortened copy of the prompt).
+fn queued_prompt_started(preview: &str, later: &[ConversationLine]) -> bool {
+    let preview = preview.trim_end_matches('\u{2026}').trim_end_matches("...");
+    later.iter().any(|line| match line {
+        ConversationLine::User { content } => content
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .starts_with(preview),
+        _ => false,
+    })
+}
+
+/// Queued prompts still waiting for their turn, drawn once after the running
+/// turn's rows so a prompt never sits above an answer that is not its own.
+fn push_waiting_queued_lines<'a, V: BottomChromeView + ?Sized>(lines: &mut Vec<Line<'a>>, state: &'a V) {
+    if state.active_session_view().is_some_and(|view| view.kind == "agent") {
+        return;
+    }
+    let conversation = state.conversation_lines();
+    for (idx, line) in conversation.iter().enumerate() {
+        let Some(preview) = queued_notice_text(line) else {
+            continue;
+        };
+        if queued_prompt_started(preview, conversation.get(idx.saturating_add(1)..).unwrap_or(&[])) {
+            continue;
+        }
+        if let ConversationLine::System { content } = line {
+            push_blank_line_if_needed(lines);
+            lines.push(Line::from(vec![
+                Span::styled("\u{b7} ", Style::default().fg(Color::DarkGray)),
+                Span::styled(content.as_str(), Style::default().fg(Color::DarkGray)),
+            ]));
+        }
+    }
+}
+
 pub(super) fn push_live_turn_transcript_lines<'a, V: BottomChromeView + ?Sized>(
     lines: &mut Vec<Line<'a>>,
     state: &'a V,
 ) {
+    push_live_turn_rows(lines, state);
+    push_waiting_queued_lines(lines, state);
+}
+
+fn push_live_turn_rows<'a, V: BottomChromeView + ?Sized>(lines: &mut Vec<Line<'a>>, state: &'a V) {
     if let Some(view) = state.active_session_view().filter(|view| view.kind == "agent") {
         if !view.lines.is_empty() {
             push_assistant_rendered_lines(
