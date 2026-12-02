@@ -191,6 +191,10 @@ fn switch_compaction_and_recall() {
     let id = chat_session_id(&workspace(&guard));
     // Right after the automatic switch: both read the compacted state.
     session.session().send("/compact\r").expect("send /compact");
+    // One command per write: keys that arrive together are a pasted burst, and
+    // an Enter inside a burst is a line break, so the next command waits for
+    // this one's report (compacted, or nothing to compact: both name the window).
+    read_until_with_dsr(session.session(), "window", PHASE_CAP);
     session.session().send("/branch 1\r").expect("send /branch");
     let branched = screen_text(&read_until_with_dsr(session.session(), "Created branch", PHASE_CAP));
     replies += 1;
