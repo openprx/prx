@@ -354,10 +354,9 @@ async fn run(
     let result = work.await;
     let outcome = match result {
         Ok(()) => Ok(()),
-        Err(error) => match turn_stop::classify(&runtime, &input, cancellation.is_cancelled()).await {
-            Some(stopped) => Err(turn_stop::MailboxTurnStopped(stopped).into()),
-            None => Err(error),
-        },
+        Err(error) => Err(turn_stop::classify(&runtime, &input, cancellation.is_cancelled())
+            .await
+            .map_or(error, |stopped| turn_stop::MailboxTurnStopped(stopped).into())),
     };
     stop_ticket.finish(true);
     drop(input);
