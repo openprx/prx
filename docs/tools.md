@@ -1199,9 +1199,14 @@ on, or for an owner-isolated caller, the delete is unchanged: the predicate and
 the owner guard above apply. A forget removes the stored text everywhere the
 sweep finds it, including the execution record of a read in the same batch that
 ended early; the memory key stays in call rows, in the forget call itself and in
-its argument preview, because a key is an identifier and not content. A topic
+its argument preview, because a key is an identifier and not content. On
+`sqlite` the forgotten memory's own derived rows go in the forgetting
+transaction: the embedding cache entries of its text, its trash entry, its
+links, its drafts and its memory events. A reindex that was computing the
+memory's embedding when it was forgotten writes no cache entry for it. A topic
 that the forgotten text derived is removed once no memory, document, chunk,
-evolution proposal, webhook ingestion or alias names it; a `topic_id` held by
+evolution proposal, webhook ingestion or alias names it; a topic still named by
+another row is kept, title included, and one info line says so; a `topic_id` held by
 the cron store or by `xin/tasks.db` may then name a topic that no longer
 exists, and readers treat it as no topic.
 

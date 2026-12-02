@@ -12,7 +12,7 @@ use crate::runtime::sqlite_pool::begin_immediate;
 use anyhow::Context;
 use async_trait::async_trait;
 use chrono::Utc;
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -113,7 +113,14 @@ impl SqliteMemory {
                 "SELECT DISTINCT workspace_id, owner_id FROM memories WHERE key = ?1",
                 params![key],
             )?;
-            let affected = tx.execute("DELETE FROM memories WHERE key = ?1", params![key])?;
+            // `key` is unique: at most one row, deleted with its own derived rows.
+            let memory_id: Option<String> = tx
+                .query_row("SELECT id FROM memories WHERE key = ?1", params![key], |row| row.get(0))
+                .optional()?;
+            let removed = match memory_id {
+                Some(memory_id) => super::derived_sweep::delete_forgotten(&tx, &memory_id)?,
+                None => false,
+            };
             super::derived_sweep::rewrite_memory_copies(&tx, &probes, &Utc::now().to_rfc3339())?;
             let copies = super::derived_sweep::remove_value_copies(&tx, &values)?;
             tx.commit()?;
@@ -122,7 +129,7 @@ impl SqliteMemory {
                 super::purge_drain::drain_after_commit(&pool);
             }
             Ok(crate::memory::ForgetReport {
-                removed: affected > 0,
+                removed,
                 copies: Some(copies),
             })
         })

@@ -12,6 +12,10 @@
 //! follows through the `memories` triggers, and attachments that cited the
 //! copy are blanked by their trigger while the attachment rows stay.
 //!
+//! The forgotten memory itself is deleted through the same adapter
+//! ([`delete_forgotten`]), so the embedding cache entry of its own text goes
+//! with it.
+//!
 //! Not swept:
 //!
 //! - the saved chat record (`chat_session:<id>`): it is the visible transcript
@@ -22,7 +26,7 @@
 //! - a value this store cannot read (a sealed memory of an encrypted scope);
 //! - copies this store cannot read (sealed rows): they are left and counted.
 use crate::memory::CopySweep;
-use rusqlite::{Connection, params, types::Value};
+use rusqlite::{Connection, OptionalExtension, params, types::Value};
 
 /// Shortest forgotten value whose copies are searched for.
 pub(in crate::memory::sqlite) const MIN_VALUE_CHARS: usize = 8;
@@ -110,6 +114,42 @@ pub(in crate::memory::sqlite) fn remove_value_copies(
         }
     }
     Ok(sweep)
+}
+
+/// Delete the forgotten memory `memory_id` itself, in the caller's transaction,
+/// through the delete adapter of the rf forget (`rf_forget::delete_memory`), so
+/// its own derived rows go with it: the embedding cache entries of its text,
+/// its trash, links, drafts and memory events; its topic follows through the
+/// `memory_topic_orphaned` trigger when no other row uses it. A topic that
+/// other kept rows still use is kept; when its title holds the forgotten text
+/// one info line says so, with no id or text. Returns whether the memory
+/// was deleted.
+pub(in crate::memory::sqlite) fn delete_forgotten(tx: &Connection, memory_id: &str) -> anyhow::Result<bool> {
+    let held: Option<(Value, Value)> = tx
+        .query_row(
+            "SELECT topic_id, content FROM memories WHERE id = ?1",
+            params![memory_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let deleted = crate::memory::sqlite::rf_forget::delete_memory(tx, memory_id)?;
+    let Some((Value::Text(topic_id), Value::Text(value))) = held else {
+        return Ok(deleted);
+    };
+    if looks_sealed(&value) {
+        return Ok(deleted);
+    }
+    let kept: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM topics WHERE id = ?1 AND length(title) >= ?3 AND instr(?2, title) > 0)",
+        params![topic_id, value, i64::try_from(MIN_VALUE_CHARS).unwrap_or(i64::MAX)],
+        |row| row.get(0),
+    )?;
+    if kept {
+        tracing::info!(
+            "a forgotten memory's text stays in the title of a topic that other rows still use; the topic is kept"
+        );
+    }
+    Ok(deleted)
 }
 
 /// The autosaves of the probe's workspace and owner that may hold `value`: the

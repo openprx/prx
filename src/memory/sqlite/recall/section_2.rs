@@ -53,29 +53,49 @@ impl SqliteMemory {
         .await??;
 
         let mut count = 0;
+        let cache_max = i64::try_from(self.cache_max).unwrap_or(i64::MAX);
         for (id, content, scope) in &entries {
-            if let Ok(Some(emb)) = self.embed_and_cache(content, scope.as_deref()).await {
-                let bytes = vector::vec_to_bytes(&emb);
+            if let Ok(Some(prepared)) = self.embed_without_cache(content, scope.as_deref()).await {
                 let pool = self.pool.clone();
                 let id = id.clone();
                 let content = content.clone();
+                let scope = scope.clone();
                 let provider_name = self.embedding_provider_name();
                 let model_name = self.embedding_model_name();
                 let dimensions = self.embedding_dimensions_i64();
+                let now = Local::now().to_rfc3339();
                 crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<()> {
                     let conn = pool.write();
+                    let tx = begin_immediate(&conn)?;
                     // Only the content this embedding was computed from: a
                     // store that rewrote the row since the snapshot keeps
                     // its own embedding.
-                    conn.execute(
+                    let updated = tx.execute(
                         "UPDATE memories
                          SET embedding = ?1,
                              embedding_provider = ?2,
                              embedding_model = ?3,
                              embedding_dimensions = ?4
                          WHERE id = ?5 AND content = ?6",
-                        params![bytes, provider_name, model_name, dimensions, id, content],
+                        params![prepared.bytes, provider_name, model_name, dimensions, id, content],
                     )?;
+                    // The cache entry follows the memory in the same
+                    // transaction: a memory forgotten while its embedding was
+                    // computed gets no cache entry of its text back.
+                    if updated > 0 {
+                        Self::insert_embedding_cache(
+                            &tx,
+                            &prepared.hash,
+                            &prepared.bytes,
+                            &provider_name,
+                            &model_name,
+                            dimensions,
+                            &now,
+                            scope.as_deref(),
+                            cache_max,
+                        )?;
+                    }
+                    tx.commit()?;
                     Ok(())
                 })
                 .await??;
@@ -1023,7 +1043,9 @@ impl SqliteMemory {
     /// quoted it and the access log entry together or not at all.
     ///
     /// The autosaved copies of the memory's value go in the same transaction
-    /// (see `derived_sweep::value_copies`).
+    /// (see `derived_sweep::value_copies`), and so do the memory's own derived
+    /// rows (`derived_sweep::delete_forgotten`): its embedding cache entries,
+    /// trash, links, drafts and memory events.
     ///
     /// Returns what was forgotten and how many session prefix rows went with it.
     fn forget_row(
@@ -1048,7 +1070,7 @@ impl SqliteMemory {
             "SELECT DISTINCT workspace_id, owner_id FROM memories WHERE id = ?1",
             params![memory_id],
         )?;
-        let affected = tx.execute("DELETE FROM memories WHERE id = ?1", params![memory_id])?;
+        let removed = crate::memory::sqlite::derived_sweep::delete_forgotten(&tx, memory_id)?;
         crate::memory::sqlite::derived_sweep::rewrite_memory_copies(&tx, &probes, &chrono::Utc::now().to_rfc3339())?;
         let copies = crate::memory::sqlite::derived_sweep::remove_value_copies(&tx, &values)?;
         // A scoped Ramflux row forgotten outside its view is audited like a
@@ -1061,7 +1083,7 @@ impl SqliteMemory {
         tx.commit()?;
         Ok((
             crate::memory::ForgetReport {
-                removed: affected > 0,
+                removed,
                 copies: Some(copies),
             },
             dropped,
