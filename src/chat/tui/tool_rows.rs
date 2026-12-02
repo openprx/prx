@@ -228,9 +228,14 @@ fn dot_span(status: ToolStatus, ascii: bool) -> Span<'static> {
     Span::styled(format!("{glyph} "), Style::default().fg(color))
 }
 
-/// `0.8s`, `25.0s`, `1m07s`: one duration format for every surface.
+/// `<1ms`, `12ms`, `340ms` below a second, then `1.2s`, `25.0s`, `1m07s`:
+/// one duration format for every call row; never `0.0s`.
 pub(crate) fn format_tool_duration(ms: u64) -> String {
-    if ms < 60_000 {
+    if ms == 0 {
+        "<1ms".to_owned()
+    } else if ms < 1_000 {
+        format!("{ms}ms")
+    } else if ms < 60_000 {
         format!("{}.{}s", ms / 1_000, (ms % 1_000) / 100)
     } else {
         format!("{}m{:02}s", ms / 60_000, (ms % 60_000) / 1_000)
