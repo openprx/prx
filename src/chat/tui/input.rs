@@ -93,6 +93,11 @@ impl TuiInput {
         expand_chip_tokens(&self.lines.join("\n"), &self.paste_chips, self.byte_len())
     }
 
+    /// The draft as the input box shows it: chips as their placeholders.
+    pub(crate) fn display_text(&self) -> String {
+        self.display_lines().join("\n")
+    }
+
     pub(super) fn chip_at_offset<'a>(&'a self, line: &str, offset: usize) -> Option<&'a PasteChip> {
         let tail = line.get(offset..)?;
         self.paste_chips.iter().find(|chip| tail.starts_with(&chip.token))

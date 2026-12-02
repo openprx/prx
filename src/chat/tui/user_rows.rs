@@ -1,0 +1,120 @@
+//! A user message in the transcript pane: image markers shown as their
+//! labels, and a long message folded to its first rows.
+//!
+//! This is a render-time view, so it applies to every source of a user line
+//! (the echo, the admitted turn, a restored session). The `Ctrl+O`
+//! transcript viewer shows the raw text, unfolded.
+
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
+use std::borrow::Cow;
+
+/// A user message of more rows than this is folded.
+const USER_MESSAGE_FOLD_ABOVE_ROWS: usize = 12;
+/// Rows a folded user message keeps.
+const USER_MESSAGE_FOLD_KEPT_ROWS: usize = 8;
+
+/// The opening of a live image marker, as the multimodal parser reads it.
+const IMAGE_MARKER_OPENING: &str = "[IMAGE:";
+
+/// Push the rows of one user message: `> ` and its first row, the other rows
+/// indented two cells, and for a message of more than 12 rows only the first
+/// 8 plus a dim `... N more lines, C chars` row.
+pub(super) fn push_user_message<'a>(lines: &mut Vec<Line<'a>>, content: &'a str, ascii: bool) {
+    match user_text_for_display(content) {
+        Cow::Borrowed(text) => push_rows(lines, text, text.lines().map(Cow::Borrowed), ascii),
+        Cow::Owned(text) => {
+            let rows: Vec<Cow<'a, str>> = text.lines().map(|row| Cow::Owned(row.to_string())).collect();
+            push_rows(lines, &text, rows.into_iter(), ascii);
+        }
+    }
+    lines.push(Line::from(""));
+}
+
+fn push_rows<'a>(lines: &mut Vec<Line<'a>>, text: &str, rows: impl Iterator<Item = Cow<'a, str>>, ascii: bool) {
+    let total_rows = text.lines().count();
+    let kept = if total_rows > USER_MESSAGE_FOLD_ABOVE_ROWS {
+        USER_MESSAGE_FOLD_KEPT_ROWS
+    } else {
+        total_rows
+    };
+    let mut rows = rows.take(kept);
+    // Claude Code style: `> ` prompt in dim gray (no bold), content in the
+    // default foreground on the same row; continuation rows are indented two
+    // cells to align under the first character after the prompt.
+    let first = rows.next().unwrap_or(Cow::Borrowed(""));
+    lines.push(Line::from(vec![
+        Span::styled("> ", Style::default().fg(Color::DarkGray)),
+        Span::raw(first),
+    ]));
+    for row in rows {
+        lines.push(Line::from(vec![Span::raw("  "), Span::raw(row)]));
+    }
+    if kept < total_rows {
+        let hidden = total_rows.saturating_sub(kept);
+        let chars = text.chars().count();
+        let separator = if ascii { "-" } else { "\u{b7}" };
+        let line_word = if hidden == 1 { "line" } else { "lines" };
+        lines.push(Line::from(Span::styled(
+            format!("  ... {hidden} more {line_word}, {chars} chars {separator} Ctrl+O for full transcript"),
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
+}
+
+/// `content` as the transcript shows it: a live `[IMAGE:...]` marker right
+/// after an `[Image #N ...]` label is hidden (the label already says what it
+/// is), and any other live marker is shown as `[image: <file name>]`. A
+/// marker with no payload, or only dots, is not live and stays as written.
+pub(super) fn user_text_for_display(content: &str) -> Cow<'_, str> {
+    if !content.contains(IMAGE_MARKER_OPENING) {
+        return Cow::Borrowed(content);
+    }
+    let mut out = String::with_capacity(content.len());
+    let mut rest = content;
+    while let Some(start) = rest.find(IMAGE_MARKER_OPENING) {
+        let after = rest
+            .get(start.saturating_add(IMAGE_MARKER_OPENING.len())..)
+            .unwrap_or_default();
+        let Some(end) = after.find(']') else {
+            break;
+        };
+        let head = rest.get(..start).unwrap_or_default();
+        let payload = after.get(..end).unwrap_or_default().trim();
+        let marker = rest
+            .get(
+                start
+                    ..start
+                        .saturating_add(IMAGE_MARKER_OPENING.len())
+                        .saturating_add(end)
+                        .saturating_add(1),
+            )
+            .unwrap_or_default();
+        if payload.is_empty() || payload.chars().all(|ch| ch == '.' || ch == '\u{2026}') {
+            out.push_str(head);
+            out.push_str(marker);
+        } else if follows_image_label(head) {
+            out.push_str(head.strip_suffix(' ').unwrap_or(head));
+        } else {
+            out.push_str(head);
+            let name = std::path::Path::new(payload)
+                .file_name()
+                .map_or_else(|| payload.to_string(), |name| name.to_string_lossy().into_owned());
+            out.push_str(&format!("[image: {name}]"));
+        }
+        rest = after.get(end.saturating_add(1)..).unwrap_or_default();
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+/// Whether `head` ends with an `[Image #...]` label, optionally followed by
+/// one space.
+fn follows_image_label(head: &str) -> bool {
+    let head = head.strip_suffix(' ').unwrap_or(head);
+    head.ends_with(']')
+        && head
+            .rfind('[')
+            .and_then(|open| head.get(open..))
+            .is_some_and(|label| label.starts_with("[Image #"))
+}

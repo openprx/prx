@@ -681,22 +681,7 @@ pub(super) fn measure_wrapped_rows(lines: &[Line<'_>], width: u16) -> u16 {
 /// `Vec<Line<'_>>` sink.
 fn render_public_message<'a>(lines: &mut Vec<Line<'a>>, role: &str, content: &'a str, ascii: bool) {
     match role {
-        "user" => {
-            // Claude Code style: `> ` prompt in dim gray (no bold), content in
-            // default foreground on the same row when single-line; multi-line
-            // continuation rows are dedented two spaces to align under the
-            // first character after the `> ` prompt.
-            let mut iter = content.lines();
-            let first = iter.next().unwrap_or("");
-            lines.push(Line::from(vec![
-                Span::styled("> ", Style::default().fg(Color::DarkGray)),
-                Span::raw(first),
-            ]));
-            for text_line in iter {
-                lines.push(Line::from(format!("  {text_line}")));
-            }
-            lines.push(Line::from(""));
-        }
+        "user" => super::user_rows::push_user_message(lines, content, ascii),
         "assistant" => {
             // PRX chat uses an explicit actor marker for assistant-authored
             // prose so it is visually distinct from tool IO and child-session

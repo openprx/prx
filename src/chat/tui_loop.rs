@@ -785,6 +785,10 @@ pub(super) fn run_tui_unified_loop(
 
                 sync_key_mirror_observation_state(&render_source, &mirror);
                 let switcher_open_before_dispatch = mirror.lock().switcher.is_some();
+                // The draft as shown (chips as placeholders), for the queued
+                // notice if this Enter submits it while a turn runs.
+                let shown_before_enter =
+                    (key.code == crossterm::event::KeyCode::Enter).then(|| mirror.lock().input.display_text());
                 let mut dispatch = tui::dispatch_global_key(key, &mut mirror.lock());
                 dispatch = debounce_directional_switch_dispatch(
                     key,
@@ -836,7 +840,8 @@ pub(super) fn run_tui_unified_loop(
                             let notice = if is_active_turn_local_command(&trimmed) {
                                 format_active_turn_local_notice(&trimmed)
                             } else {
-                                format_queued_input_notice(&trimmed, input_priority)
+                                let shown = shown_before_enter.as_deref().map_or(trimmed.as_str(), str::trim);
+                                format_queued_input_notice(shown, input_priority)
                             };
                             let _ = chat_dispatcher.dispatch_or_log(
                                 crate::chat::action::Action::SystemMessageAdded { text: notice },
