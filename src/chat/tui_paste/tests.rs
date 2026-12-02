@@ -55,7 +55,7 @@ fn characters_typed_more_than_ten_ms_before_the_burst_stay_typed() {
     // 11 ms after the last typed character: too slow to be the same burst.
     let typed = take_back_typed_run(&mut run, at(base, 16), &mirror, &dispatcher);
 
-    assert!(typed.is_empty(), "nothing is taken back");
+    assert_eq!(typed, "", "nothing is taken back");
     assert_eq!(mirror.lock().input.text(), "ab", "the typed text stays");
     assert!(action_rx.try_recv().is_err(), "and no Backspace is sent");
 }
@@ -88,7 +88,7 @@ fn nothing_is_taken_back_when_the_draft_no_longer_ends_with_the_typed_run() {
 
     let typed = take_back_typed_run(&mut run, at(base, 6), &mirror, &dispatcher);
 
-    assert!(typed.is_empty());
+    assert_eq!(typed, "");
     assert_eq!(mirror.lock().input.text(), "other", "the draft is left alone");
     assert!(action_rx.try_recv().is_err());
 }
@@ -102,6 +102,6 @@ fn another_key_ends_the_typed_run() {
     let mirror = mirror_with("a");
     let (dispatcher, _action_rx) = super::super::dispatcher::ChatDispatcher::new();
 
-    assert!(take_back_typed_run(&mut run, at(base, 2), &mirror, &dispatcher).is_empty());
+    assert_eq!(take_back_typed_run(&mut run, at(base, 2), &mirror, &dispatcher), "");
     assert_eq!(mirror.lock().input.text(), "a");
 }
