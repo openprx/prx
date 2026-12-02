@@ -992,6 +992,7 @@ impl SqliteMemory {
 
         let pool = self.pool.clone();
         let key = key.to_string();
+        let db_path = self.db_path.clone();
 
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<crate::memory::ForgetReport> {
             let conn = pool.write();
@@ -1032,6 +1033,9 @@ impl SqliteMemory {
             drop(conn);
             if dropped > 0 || report.copies.is_some_and(|copies| copies.removed > 0) {
                 crate::memory::sqlite::purge_drain::drain_after_commit(&pool);
+            }
+            if report.removed {
+                crate::memory::sqlite::memory_impl::refresh_snapshot_after_forget(&db_path, &key);
             }
             Ok(report)
         })
@@ -1101,6 +1105,7 @@ impl SqliteMemory {
         let pool = self.pool.clone();
         let key = key.to_string();
         let context = context.clone();
+        let db_path = self.db_path.clone();
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<crate::memory::ForgetReport> {
             let conn = pool.write();
             let principal = sqlite_read_principal(&conn, &context);
@@ -1121,6 +1126,9 @@ impl SqliteMemory {
             drop(conn);
             if dropped > 0 || report.copies.is_some_and(|copies| copies.removed > 0) {
                 crate::memory::sqlite::purge_drain::drain_after_commit(&pool);
+            }
+            if report.removed {
+                crate::memory::sqlite::memory_impl::refresh_snapshot_after_forget(&db_path, &key);
             }
             Ok(report)
         })

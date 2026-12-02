@@ -1306,6 +1306,14 @@ an earlier version, still hydrates exactly as it was written: its `*Origin:`
 lines are not honoured and nothing in it is unescaped, so its rows restore
 without an owner, as before, whatever owner such a line names.
 
+The file is written through a temp file and a rename, so a reader never sees a
+half-written snapshot. A forget that removes a memory (scoped or unscoped)
+also refreshes the file before it returns: when the file holds an entry for
+that key, it is rewritten without it (by the normal export while operator
+`core` rows remain, otherwise by the file's text minus that entry, header
+kept). A forget of a key the file does not hold does not touch it, and a
+failed refresh logs one warning and does not fail the forget.
+
 The owner-scoped predicate exists only on those two backends: they are the ones
 that store an `owner_id` per row. Every other leaf `memory.backend` value —
 `markdown`, `none`, a `wasm:*` plugin, and any unrecognised name, which falls

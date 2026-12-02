@@ -87,6 +87,29 @@ fn scrub_after_delete(pool: &super::SqliteConnectionPool) {
     }
 }
 
+/// Brings `MEMORY_SNAPSHOT.md` in step with a forget that has committed. Runs
+/// on the forget's blocking thread after its transaction and connection are
+/// gone. A database outside a `<workspace>/memory/` directory has no
+/// workspace snapshot. A failure logs one line without the key or content; the
+/// forget itself has succeeded.
+pub(super) fn refresh_snapshot_after_forget(db_path: &std::path::Path, key: &str) {
+    let Some(memory_dir) = db_path.parent() else {
+        return;
+    };
+    if memory_dir.file_name().is_none_or(|name| name != "memory") {
+        return;
+    }
+    let Some(workspace_dir) = memory_dir.parent() else {
+        return;
+    };
+    if let Err(error) = crate::memory::snapshot::refresh_after_forget(workspace_dir, key) {
+        tracing::warn!(
+            error = %crate::agent::diagnostics::error_class(&error),
+            "memory snapshot refresh after forget failed; the snapshot may still hold the forgotten memory until the next export"
+        );
+    }
+}
+
 impl SqliteMemory {
     /// The unscoped forget of every row of `key`. One transaction: the prefix
     /// rows, the memories, the tool results that quoted them and the
@@ -94,6 +117,7 @@ impl SqliteMemory {
     pub(super) async fn forget_unscoped_report(&self, key: &str) -> anyhow::Result<crate::memory::ForgetReport> {
         let pool = self.pool.clone();
         let key = key.to_string();
+        let db_path = self.db_path.clone();
 
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<crate::memory::ForgetReport> {
             let conn = pool.write();
@@ -127,6 +151,9 @@ impl SqliteMemory {
             drop(conn);
             if dropped > 0 || copies.removed > 0 {
                 super::purge_drain::drain_after_commit(&pool);
+            }
+            if removed {
+                refresh_snapshot_after_forget(&db_path, &key);
             }
             Ok(crate::memory::ForgetReport {
                 removed,

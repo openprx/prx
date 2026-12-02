@@ -175,26 +175,20 @@ fn escape_snapshot_content(content: &str) -> String {
         .join("\n")
 }
 
-/// Export the operator's `Core` memories from SQLite → `MEMORY_SNAPSHOT.md`.
-///
-/// Returns the number of SQLite entries exported, excluding preserved backup entries.
-///
-/// # Errors
-///
-/// Returns database and snapshot I/O errors.
-pub fn export_snapshot(workspace_dir: &Path) -> Result<usize> {
-    let db_path = workspace_dir.join("memory").join("brain.db");
-    // NOTE: TOCTOU safe — read-only probe. If the DB disappears between
-    // this check and `Connection::open`, rusqlite will return an error.
-    if !db_path.exists() {
-        tracing::debug!("snapshot export skipped: brain.db does not exist");
-        return Ok(0);
-    }
+/// One snapshot row: key, content, category, created, updated, origin.
+type SnapshotRow = (String, String, String, String, String, SnapshotOrigin);
 
-    let conn = Connection::open(&db_path)?;
-    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+/// Serialises every write of the snapshot file in this process, so a refresh
+/// that reads the file and rewrites it cannot interleave with another writer.
+static SNAPSHOT_WRITE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-    let columns = memories_columns(&conn)?;
+fn lock_snapshot_writes() -> parking_lot::MutexGuard<'static, ()> {
+    SNAPSHOT_WRITE_LOCK.lock()
+}
+
+/// The operator `core` rows currently in the store, newest first.
+fn load_operator_rows(conn: &Connection) -> Result<Vec<SnapshotRow>> {
+    let columns = memories_columns(conn)?;
     let with_origin = ["owner_id", "channel", "raw_sender", "chat_id"]
         .iter()
         .all(|column| columns.contains(*column));
@@ -204,7 +198,7 @@ pub fn export_snapshot(workspace_dir: &Path) -> Result<usize> {
         LEGACY_ROWS_SQL
     })?;
 
-    let mut rows: Vec<(String, String, String, String, String, SnapshotOrigin)> = stmt
+    let rows = stmt
         .query_map([RAMFLUX_MEMORY_KEY_PREFIX], |row| {
             Ok((
                 row.get(0)?,
@@ -222,6 +216,88 @@ pub fn export_snapshot(workspace_dir: &Path) -> Result<usize> {
         })?
         .filter_map(|r| r.ok())
         .collect();
+    Ok(rows)
+}
+
+/// Writes `content` to `path` through a temp file in the same directory and a
+/// rename, so a reader or a crash never sees a half-written snapshot. An
+/// existing file keeps its permissions.
+fn write_atomic(path: &Path, content: &str) -> Result<()> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .map_or_else(|| SNAPSHOT_FILENAME.to_string(), |n| n.to_string_lossy().into_owned());
+    let tmp = dir.join(format!(
+        ".{name}.tmp.{}.{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| -> Result<()> {
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        if let Ok(meta) = fs::metadata(path) {
+            fs::set_permissions(&tmp, meta.permissions())?;
+        }
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Renders `rows` as snapshot text and writes it atomically.
+fn write_rows(workspace_dir: &Path, rows: &[SnapshotRow]) -> Result<()> {
+    let mut output = String::with_capacity(rows.len() * 200);
+    output.push_str(SNAPSHOT_HEADER);
+    output.push_str(SNAPSHOT_FORMAT_MARKER);
+    output.push_str("\n\n");
+
+    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    write!(output, "**Last exported:** {now}\n\n")?;
+    write!(output, "**Total core memories:** {}\n\n---\n\n", rows.len())?;
+
+    for (key, content, _category, created_at, updated_at, origin) in rows {
+        write!(output, "### 🔑 `{}`\n\n", escape_snapshot_key(key))?;
+        write!(output, "{}\n\n", escape_snapshot_content(content))?;
+        if !origin.is_empty() {
+            // JSON keeps the origin on one line whatever it contains.
+            write!(output, "*Origin: {}*\n\n", serde_json::to_string(origin)?)?;
+        }
+        write!(output, "*Created: {created_at} | Updated: {updated_at}*\n\n---\n\n")?;
+    }
+
+    write_atomic(&snapshot_path(workspace_dir), &output)?;
+    Ok(())
+}
+
+/// Export the operator's `Core` memories from SQLite → `MEMORY_SNAPSHOT.md`.
+///
+/// Returns the number of SQLite entries exported, excluding preserved backup entries.
+///
+/// # Errors
+///
+/// Returns database and snapshot I/O errors.
+pub fn export_snapshot(workspace_dir: &Path) -> Result<usize> {
+    let db_path = workspace_dir.join("memory").join("brain.db");
+    // NOTE: TOCTOU safe — read-only probe. If the DB disappears between
+    // this check and `Connection::open`, rusqlite will return an error.
+    if !db_path.exists() {
+        tracing::debug!("snapshot export skipped: brain.db does not exist");
+        return Ok(0);
+    }
+
+    let _guard = lock_snapshot_writes();
+    let conn = Connection::open(&db_path)?;
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+    let mut rows = load_operator_rows(&conn)?;
 
     let exported_count = rows.len();
     if rows.is_empty() {
@@ -254,31 +330,112 @@ pub fn export_snapshot(workspace_dir: &Path) -> Result<usize> {
             .collect();
     }
 
-    let mut output = String::with_capacity(rows.len() * 200);
-    output.push_str(SNAPSHOT_HEADER);
-    output.push_str(SNAPSHOT_FORMAT_MARKER);
-    output.push_str("\n\n");
+    write_rows(workspace_dir, &rows)?;
 
-    let now = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    write!(output, "**Last exported:** {now}\n\n")?;
-    write!(output, "**Total core memories:** {}\n\n---\n\n", rows.len())?;
-
-    for (key, content, _category, created_at, updated_at, origin) in &rows {
-        write!(output, "### 🔑 `{}`\n\n", escape_snapshot_key(key))?;
-        write!(output, "{}\n\n", escape_snapshot_content(content))?;
-        if !origin.is_empty() {
-            // JSON keeps the origin on one line whatever it contains.
-            write!(output, "*Origin: {}*\n\n", serde_json::to_string(origin)?)?;
-        }
-        write!(output, "*Created: {created_at} | Updated: {updated_at}*\n\n---\n\n")?;
-    }
-
-    let snapshot_path = snapshot_path(workspace_dir);
-    fs::write(&snapshot_path, output)?;
-
-    tracing::info!(exported_count = rows.len(), "Memory snapshot exported");
+    let written: usize = rows.len();
+    tracing::info!(exported_count = written, "Memory snapshot exported");
 
     Ok(exported_count)
+}
+
+/// Removes the entry for `key` from snapshot text, header and every other
+/// entry kept as they are; the entry count line is updated. Returns `None`
+/// when the text holds no entry for `key`.
+///
+/// An entry is recognised the way [`parse_snapshot`] reads it: a header line
+/// `### 🔑 \`key\``, the key escaped when the file carries
+/// [`SNAPSHOT_FORMAT_MARKER`], opens it, and it runs to the next header or the
+/// end of the file.
+fn remove_entry_text(input: &str, key: &str) -> Option<String> {
+    let versioned = input
+        .lines()
+        .take_while(|line| !is_entry_header(line.trim()))
+        .any(|line| line.trim() == SNAPSHOT_FORMAT_MARKER);
+    let mut kept: Vec<&str> = Vec::new();
+    let mut skipping = false;
+    let mut removed = false;
+    for line in input.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if is_entry_header(trimmed) {
+            let entry_key = trimmed
+                .strip_prefix("### 🔑 `")
+                .and_then(|s| s.strip_suffix('`'))
+                .map(|k| {
+                    if versioned {
+                        unescape_snapshot_key(k)
+                    } else {
+                        k.to_string()
+                    }
+                })
+                .unwrap_or_default();
+            skipping = entry_key == key;
+            removed |= skipping;
+        }
+        if !skipping {
+            kept.push(line);
+        }
+    }
+    if !removed {
+        return None;
+    }
+    let remaining = kept.iter().filter(|line| is_entry_header(line.trim())).count();
+    let output: String = kept
+        .into_iter()
+        .map(|line| {
+            if line.trim_start().starts_with("**Total core memories:**") {
+                format!("**Total core memories:** {remaining}\n")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    Some(output)
+}
+
+/// Brings the snapshot in step with a forget that has committed.
+///
+/// Returns at once, without touching the file, when the snapshot does not
+/// exist or holds no entry for `forgotten_key` (a non-core or non-operator
+/// key never appears in it). Otherwise the file is rewritten atomically
+/// without that entry: by the normal export when the store still has operator
+/// `core` rows, and by the file's own text minus that one entry when it has
+/// none (the header stays; the file is the hydration source after a lost store,
+/// so it is never emptied or removed here).
+///
+/// # Errors
+///
+/// Returns database and snapshot I/O errors; the caller logs them and the
+/// forget stays successful.
+pub fn refresh_after_forget(workspace_dir: &Path, forgotten_key: &str) -> Result<()> {
+    let path = snapshot_path(workspace_dir);
+    let read = |path: &Path| match fs::read_to_string(path) {
+        Ok(content) => Ok(Some(content)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(anyhow::Error::from(error)),
+    };
+    let Some(content) = read(&path)? else {
+        return Ok(());
+    };
+    if remove_entry_text(&content, forgotten_key).is_none() {
+        return Ok(());
+    }
+
+    // The normal export: with operator rows left it rewrites the file from the
+    // store, which no longer holds the forgotten key.
+    if export_snapshot(workspace_dir)? > 0 {
+        return Ok(());
+    }
+
+    // The store has no operator rows (or no database): the export kept the
+    // file as the hydration source, so cut out only this entry.
+    let _guard = lock_snapshot_writes();
+    let Some(content) = read(&path)? else {
+        return Ok(());
+    };
+    match remove_entry_text(&content, forgotten_key) {
+        Some(stripped) => write_atomic(&path, &stripped),
+        None => Ok(()),
+    }
 }
 
 /// Import memories from `MEMORY_SNAPSHOT.md` into SQLite.
