@@ -4,6 +4,7 @@ use super::{
     console_owner_isolated, prepare_target, resolve_target, run_console_message_job_work,
 };
 use crate::messaging::runtime::{MessageInput, MessagingRuntime};
+use crate::messaging::turn_stop;
 use std::sync::Arc;
 
 pub(super) fn register(
@@ -297,37 +298,68 @@ async fn run(
         "mailbox adoption row is missing from history"
     );
     let turns = transcript.model_turns_from(&input.message.to.session, loaded).await;
+    // `input.text` stays the adopted text (the input is checked against the
+    // adoption row byte for byte); a replay's notice travels in `request`.
+    let interrupted = turn_stop::interrupted_runs(&runtime, &input).await;
+    let request = if interrupted.is_empty() {
+        input.text.clone()
+    } else {
+        let calls = transcript.interrupted_calls(&interrupted).await;
+        turn_stop::restart_request(&interrupted, Some(&calls), &input.text)
+    };
     let cancellation = tokio_util::sync::CancellationToken::new();
     let stop = cancellation.clone();
     let _message_turn = runtime.hold_turn(&input, Arc::new(move || stop.cancel()))?;
-    let ticket = turn_runtime.publication_slot.cleanup.register(cancellation.clone())?;
-    let pending = ConsolePendingInput {
-        state: state.clone(),
-        runtime: turn_runtime.clone(),
-        principal,
-        envelope,
-        ticket,
-        continuation: true,
+    // The stop drain waits for this ticket, so a stop's mark is written before
+    // the process exits. It is finished on every path below: no `?` between
+    // here and `finish`.
+    let stop_ticket = match turn_runtime.publication_slot.cleanup.register(cancellation.clone()) {
+        Ok(ticket) => ticket,
+        Err(_) if crate::runtime::shutdown::is_stopping() => {
+            return Err(turn_stop::MailboxTurnStopped(turn_stop::StopOutcome::Deferred).into());
+        }
+        Err(error) => return Err(error),
     };
-    let (proof, guard) = pending.record(input.text.clone(), None).await?;
-    let source = ConsoleTurnSource::Admitted {
-        proof,
-        guard,
-        owner_authenticated: false,
-    };
-    WOKEN_SENDER
-        .scope(
-            sender_session,
-            WOKEN_TURN.scope(
-                root,
-                crate::gateway::jobs::scope_cancellation(
-                    cancellation,
-                    run_console_message_job_work(turn_runtime, state, input.text.clone(), turns, source, target),
+    let work = async {
+        let ticket = turn_runtime.publication_slot.cleanup.register(cancellation.clone())?;
+        let pending = ConsolePendingInput {
+            state: state.clone(),
+            runtime: turn_runtime.clone(),
+            principal,
+            envelope,
+            ticket,
+            continuation: true,
+        };
+        let (proof, guard) = pending.record(request.clone(), None).await?;
+        let source = ConsoleTurnSource::Admitted {
+            proof,
+            guard,
+            owner_authenticated: false,
+        };
+        WOKEN_SENDER
+            .scope(
+                sender_session,
+                WOKEN_TURN.scope(
+                    root,
+                    crate::gateway::jobs::scope_cancellation(
+                        cancellation.clone(),
+                        run_console_message_job_work(turn_runtime, state, request, turns, source, target),
+                    ),
                 ),
-            ),
-        )
-        .await
-        .map_err(anyhow::Error::msg)?;
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
+        anyhow::Ok(())
+    };
+    let result = work.await;
+    let outcome = match result {
+        Ok(()) => Ok(()),
+        Err(error) => match turn_stop::classify(&runtime, &input, cancellation.is_cancelled()).await {
+            Some(stopped) => Err(turn_stop::MailboxTurnStopped(stopped).into()),
+            None => Err(error),
+        },
+    };
+    stop_ticket.finish(true);
     drop(input);
-    Ok(())
+    outcome
 }

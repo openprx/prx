@@ -24,7 +24,7 @@ pub(crate) use hook_rows::append_hook_contributions;
 pub(crate) use prefix_rows::{
     HOOK_SOURCE_PREFIX, MEMORY_INDEX_SOURCE, PrefixSection, append_session_prefix, newest_session_prefix, render_prefix,
 };
-pub(crate) use replay::{Attachment, History, ReplayLog, TurnReplay, stub_replayed_results};
+pub(crate) use replay::{Attachment, History, InterruptedCall, ReplayLog, TurnReplay, stub_replayed_results};
 pub(crate) use schedule_rows::{SCHEDULE_SEEN_EVENT_TYPE, mark_results_seen, unseen_results_note};
 pub(crate) use skill_rows::{SkillLoad, skill_load_of, skills_in_use};
 pub(crate) use sources::AttachmentSources;
@@ -163,6 +163,14 @@ impl<'a> Transcript<'a> {
     /// replay the tool rounds of one run.
     pub(crate) async fn tool_log(&self) -> ReplayLog {
         ReplayLog::load_tool_rows(self.memory, &self.principal).await
+    }
+
+    /// The tool calls of the `runs` (earlier attempts that a process stop cut
+    /// off), in run order, read from this session's tool rows. A failed read
+    /// gives none.
+    pub(crate) async fn interrupted_calls(&self, runs: &[String]) -> Vec<InterruptedCall> {
+        let log = ReplayLog::load_tool_rows(self.memory, &self.principal).await;
+        runs.iter().flat_map(|run| log.interrupted_calls(run)).collect()
     }
 
     /// The document ids that the tool results of `run_id` in this session's

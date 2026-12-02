@@ -1,6 +1,7 @@
 //! Mailbox wakeups retain the actual gateway receiver's ingress identity.
 use super::{AppState, GatewayFabricContext, TurnFailureClass, run_gateway_chat_with_multimodal};
 use crate::messaging::runtime::{MessageInput, MessagingRuntime};
+use crate::messaging::turn_stop;
 use std::sync::Arc;
 
 tokio::task_local! { static INPUT: MessageInput; }
@@ -55,22 +56,38 @@ pub(super) fn register(
                 let _permit =
                     crate::runtime::agent_admission::wait(&config, &input.message.to.owner, &input.message.to.agent)
                         .await?;
-                let text = input.text.clone();
                 let runtime = MessagingRuntime::for_config(&config)?;
+                // `input.text` stays the adopted text; a replay's notice travels
+                // in `request`. This path has no memory principal, so the notice
+                // cannot list the earlier attempt's tool calls.
+                let interrupted = turn_stop::interrupted_runs(&runtime, &input).await;
+                let request = turn_stop::restart_request(&interrupted, None, &input.text);
                 let cancellation = tokio_util::sync::CancellationToken::new();
                 let stop = cancellation.clone();
                 let _message_turn = runtime.hold_turn(&input, Arc::new(move || stop.cancel()))?;
-                INPUT
+                // The stop drain waits for this ticket, so a stop's mark is
+                // written before the process exits. It is finished on every
+                // path below: no `?` between here and `finish`.
+                let cleanup = Arc::clone(&state.pin_turn_state().publication_slot().cleanup);
+                let stop_ticket = match cleanup.register(cancellation.clone()) {
+                    Ok(ticket) => ticket,
+                    Err(_) if crate::runtime::shutdown::is_stopping() => {
+                        return Err(turn_stop::MailboxTurnStopped(turn_stop::StopOutcome::Deferred).into());
+                    }
+                    Err(error) => return Err(error),
+                };
+                let classified = input.clone();
+                let result = INPUT
                     .scope(
                         input,
-                        super::jobs::scope_cancellation(cancellation, async {
+                        super::jobs::scope_cancellation(cancellation.clone(), async {
                             let mut stage = TurnFailureClass::TurnNotReady;
                             // Normal gateway admission owns history, policy, costs and
                             // cleanup. Message data never enters the HTTP approval parser.
                             run_gateway_chat_with_multimodal(
                                 &state,
                                 crate::providers::selection::default_provider(&config),
-                                &text,
+                                &request,
                                 &context,
                                 None,
                                 &mut stage,
@@ -79,7 +96,16 @@ pub(super) fn register(
                             .map(|_| ())
                         }),
                     )
-                    .await
+                    .await;
+                let outcome = match result {
+                    Ok(()) => Ok(()),
+                    Err(error) => match turn_stop::classify(&runtime, &classified, cancellation.is_cancelled()).await {
+                        Some(stopped) => Err(turn_stop::MailboxTurnStopped(stopped).into()),
+                        None => Err(error),
+                    },
+                };
+                stop_ticket.finish(true);
+                outcome
             })
         }),
     )

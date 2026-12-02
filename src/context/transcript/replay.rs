@@ -81,6 +81,15 @@ struct StoredRound {
     results: HashMap<String, StoredResult>,
 }
 
+/// One tool call of a run that a process stop cut off, as its replay's
+/// restart notice lists it. The stored text is already redacted.
+#[derive(Debug, Clone)]
+pub(crate) struct InterruptedCall {
+    pub(crate) name: String,
+    pub(crate) arguments: String,
+    pub(crate) has_result: bool,
+}
+
 /// The rows of one session that replay reads.
 #[derive(Debug, Default)]
 pub(crate) struct ReplayLog {
@@ -375,6 +384,23 @@ impl ReplayLog {
         if let Some(round) = self.round_mut(payload) {
             round.results.insert(call_id, result);
         }
+    }
+
+    /// The tool calls of `run_id` in round and call order, each with whether
+    /// its result was stored; none when it made none.
+    pub(crate) fn interrupted_calls(&self, run_id: &str) -> Vec<InterruptedCall> {
+        self.rounds.get(run_id).map_or_else(Vec::new, |rounds| {
+            rounds
+                .values()
+                .flat_map(|round| {
+                    round.calls.values().map(|call| InterruptedCall {
+                        name: call.tool.clone(),
+                        arguments: call.arguments.clone(),
+                        has_result: round.results.contains_key(&call.call_id),
+                    })
+                })
+                .collect()
+        })
     }
 
     /// The tool rounds of `run_id` in replay form, `None` when it made none.

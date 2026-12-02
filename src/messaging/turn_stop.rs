@@ -12,6 +12,12 @@ use std::sync::Arc;
 /// turn off. The redelivery query compares against the same value.
 pub(crate) const MAX_SHUTDOWN_REPLAYS: usize = 2;
 
+/// Tool calls listed in a restart notice; the rest are counted.
+const NOTICE_CALLS: usize = 20;
+
+/// Characters of a call's arguments shown in a restart notice.
+const NOTICE_ARGUMENT_CHARS: usize = 160;
+
 /// The result of recording a stop on the receipt of a woken turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StopMark {
@@ -82,7 +88,11 @@ pub(crate) struct MailboxTurnStopped(pub StopOutcome);
 /// cancelled. While the process is stopping, the stop is recorded on the
 /// message's receipt first; the caller still holds its stop ticket, so the
 /// write ends before the stop drain does.
-pub(crate) async fn classify(runtime: &Arc<MessagingRuntime>, input: &MessageInput, cancelled: bool) -> Option<StopOutcome> {
+pub(crate) async fn classify(
+    runtime: &Arc<MessagingRuntime>,
+    input: &MessageInput,
+    cancelled: bool,
+) -> Option<StopOutcome> {
     if !cancelled {
         return None;
     }
@@ -122,4 +132,76 @@ pub(crate) async fn classify(runtime: &Arc<MessagingRuntime>, input: &MessageInp
             Some(StopOutcome::MarkFailed)
         }
     }
+}
+
+/// The runs of earlier attempts at `input` that a process stop cut off, oldest
+/// first. A failed read is logged and gives none, so the turn runs with the
+/// original text.
+pub(crate) async fn interrupted_runs(runtime: &Arc<MessagingRuntime>, input: &MessageInput) -> Vec<String> {
+    let store = Arc::clone(runtime);
+    let scope = input.scope_id();
+    let row = input.receipt.row_id;
+    match crate::runtime::blocking::spawn_blocking(move || store.store.interrupted_runs(scope, row)).await {
+        Ok(Ok(runs)) => runs,
+        Ok(Err(error)) => {
+            tracing::warn!(
+                error = %crate::agent::diagnostics::error_class(&error),
+                "session mailbox interrupted runs could not be read; the turn runs without a restart notice"
+            );
+            Vec::new()
+        }
+        Err(error) => {
+            tracing::warn!(
+                error = %crate::agent::diagnostics::error_class(&error),
+                "session mailbox interrupted runs read failed; the turn runs without a restart notice"
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// The request of a woken turn: the message text alone when no earlier
+/// attempt was cut off, otherwise the restart notice followed by the text.
+/// `calls` lists the earlier attempts' tool calls, `None` when they could not
+/// be listed.
+pub(crate) fn restart_request(
+    runs: &[String],
+    calls: Option<&[crate::context::transcript::InterruptedCall]>,
+    text: &str,
+) -> String {
+    use std::fmt::Write as _;
+    if runs.is_empty() {
+        return text.to_owned();
+    }
+    let attempt = runs.len().saturating_add(1);
+    let most = MAX_SHUTDOWN_REPLAYS.saturating_add(1);
+    let mut request = format!(
+        "[PRX restart notice] PRX stopped while an earlier attempt was handling the message below\n\
+         (this is attempt {attempt} of at most {most}). That attempt was cut off and left no reply.\n"
+    );
+    match calls {
+        None => request.push_str("Its tool calls could not be listed.\n"),
+        Some([]) => request.push_str("It made no tool calls.\n"),
+        Some(calls) => {
+            request.push_str(
+                "Tool calls it had already made (their effects may persist; check before repeating any\n\
+                 that change something):\n",
+            );
+            for call in calls.iter().take(NOTICE_CALLS) {
+                let arguments: String = call.arguments.chars().take(NOTICE_ARGUMENT_CHARS).collect();
+                let result = if call.has_result {
+                    "result recorded"
+                } else {
+                    "no result recorded"
+                };
+                let _ = writeln!(request, "- {}({arguments}) - {result}", call.name);
+            }
+            if let Some(more) = calls.len().checked_sub(NOTICE_CALLS).filter(|more| *more > 0) {
+                let _ = writeln!(request, "- and {more} more");
+            }
+        }
+    }
+    request.push_str("The original message follows.\n\n");
+    request.push_str(text);
+    request
 }
