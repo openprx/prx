@@ -79,7 +79,7 @@ async fn real_mode_save_session_triggers_memory_store() {
     let secret = "AKIAABCDEFGHIJKLMNOP";
     let long_content = format!(
         "raw effect {secret} Authorization: Bearer abcdefghijklmnop\n{}",
-        "\u{20ac}".repeat(5_000)
+        "\u{20ac}".repeat(400_000)
     );
     let pre_truncate_len = crate::security::redaction::redact_secrets(&long_content).len();
     let mut state = crate::chat::state::ChatState::new(Arc::from("prov"), Arc::from("model"), CancellationToken::new());
@@ -110,14 +110,14 @@ async fn real_mode_save_session_triggers_memory_store() {
     assert!(stored.content.contains('\u{20ac}'));
     let stored_session = ChatSession::from_json(&stored.content).unwrap();
     let stored_content = stored_session.turns.first().map(|turn| turn.content.as_str()).unwrap();
-    assert!(stored_content.len() <= 10 * 1024);
+    assert!(stored_content.len() <= crate::chat::sanitize::MAX_USER_MESSAGE_BYTES);
     assert_eq!(stored_content.matches("[... truncated (").count(), 1);
     assert_eq!(stored_content.matches("bytes total, ref:").count(), 1);
     assert!(stored_content.contains(&format!("{pre_truncate_len} bytes total")));
     assert_eq!(
-        crate::chat::sanitize::sanitize_for_persistence(stored_content),
+        crate::chat::sanitize::sanitize_user_message_for_persistence(stored_content),
         stored_content,
-        "dispatcher-stored projection must be idempotent"
+        "dispatcher-stored user-turn projection must be idempotent"
     );
     let recalled = deps.persistence.memory.recall(secret, 10, None).await.unwrap();
     assert!(recalled.iter().all(|entry| !entry.content.contains(secret)));

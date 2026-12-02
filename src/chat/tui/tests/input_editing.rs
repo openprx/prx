@@ -191,7 +191,7 @@ fn p2_10_paste_with_newlines_creates_multiple_lines() {
 }
 
 #[test]
-fn p2_10_large_paste_100kb_is_bounded_and_recoverable() {
+fn p2_10_paste_of_100kb_fits_under_the_cap_whole() {
     let mut input = TuiInput::new();
     let line = "a".repeat(1024);
     let pasted = std::iter::repeat_n(line.as_str(), 100).collect::<Vec<_>>().join("\n");
@@ -199,6 +199,20 @@ fn p2_10_large_paste_100kb_is_bounded_and_recoverable() {
     input.paste(&pasted);
 
     assert_eq!(pasted.len(), 102_499);
+    assert_eq!(input.byte_len(), pasted.len());
+    assert!(!input.truncated, "a paste under the cap is kept whole");
+    assert_eq!(input.text(), pasted);
+}
+
+#[test]
+fn p2_10_large_paste_over_the_cap_is_bounded_and_recoverable() {
+    let mut input = TuiInput::new();
+    let line = "a".repeat(1024);
+    let pasted = std::iter::repeat_n(line.as_str(), 1100).collect::<Vec<_>>().join("\n");
+
+    input.paste(&pasted);
+
+    assert!(pasted.len() > INPUT_MAX_BYTES, "the paste is over the cap");
     assert_eq!(input.byte_len(), INPUT_MAX_BYTES);
     assert!(input.truncated, "input should report ignored overflow bytes");
     assert!(pasted.starts_with(&input.text()));

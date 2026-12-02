@@ -30,7 +30,10 @@ fn large_paste_folds_to_chip_but_submits_original_text() {
 
     input.paste(pasted);
 
-    assert_eq!(input.display_lines(), vec!["[Pasted text #1: 6 lines]".to_string()]);
+    assert_eq!(
+        input.display_lines(),
+        vec!["[Pasted text #1: 6 lines, 27 chars]".to_string()]
+    );
     assert_eq!(input.text(), pasted);
     match input.handle_key(key(KeyCode::Enter)) {
         InputOutcome::Submitted(submitted) => assert_eq!(submitted, pasted),
@@ -51,7 +54,7 @@ fn folded_paste_chips_increment_and_restore_through_history_navigation() {
 
     assert_eq!(
         input.display_lines(),
-        vec!["[Pasted text #1: 6 lines] [Pasted text #2: 1 lines]"]
+        vec!["[Pasted text #1: 6 lines, 11 chars] [Pasted text #2: 1 line, 1001 chars]"]
     );
     assert_eq!(input.text(), format!("{first} {second}"));
     assert!(input.history_prev(), "moves to history");
@@ -59,7 +62,7 @@ fn folded_paste_chips_increment_and_restore_through_history_navigation() {
     assert!(input.history_next(), "restores draft");
     assert_eq!(
         input.display_lines(),
-        vec!["[Pasted text #1: 6 lines] [Pasted text #2: 1 lines]"]
+        vec!["[Pasted text #1: 6 lines, 11 chars] [Pasted text #2: 1 line, 1001 chars]"]
     );
     assert_eq!(input.text(), format!("{first} {second}"));
 }
@@ -90,7 +93,10 @@ fn folded_paste_cursor_inside_chip_cannot_insert_into_chip() {
     assert!(input.insert_char('X'));
 
     assert_eq!(input.text(), format!("{pasted}X"));
-    assert_eq!(input.display_lines(), vec!["[Pasted text #1: 6 lines]X".to_string()]);
+    assert_eq!(
+        input.display_lines(),
+        vec!["[Pasted text #1: 6 lines, 27 chars]X".to_string()]
+    );
 }
 
 #[test]
@@ -188,7 +194,7 @@ fn render_input_soft_wrap_scrolls_to_cursor_tail() {
 }
 
 #[test]
-fn fullscreen_footer_advertises_copy_paths() {
+fn fullscreen_empty_transcript_points_to_help_for_copy_paths() {
     let state = TuiState::new("p", "m");
     let mut scroll = FullscreenTranscriptScroll::default();
 
@@ -196,12 +202,12 @@ fn fullscreen_footer_advertises_copy_paths() {
     let joined = rows.join("\n");
 
     assert!(
-        joined.contains("/copy latest"),
-        "footer should advertise /copy: {joined}"
+        joined.contains("/help for copy/export"),
+        "empty transcript should point to /help for the copy and export paths: {joined}"
     );
     assert!(
-        joined.contains("drag select/copy"),
-        "footer should advertise native selection: {joined}"
+        !joined.contains("/copy latest") && !joined.contains("drag select/copy"),
+        "the shortcut-hint row is gone, so no shortcut hints are drawn: {joined}"
     );
 }
 
@@ -269,8 +275,16 @@ fn fullscreen_footer_hides_completed_sessions_from_active_bottom_list() {
         "completed child sessions should leave the active bottom list: {rows:?}"
     );
     assert!(
-        joined.contains("Ctrl+G sessions"),
-        "history-only sessions should restore the normal footer: {rows:?}"
+        !joined.contains("main chat"),
+        "history-only sessions should leave no child-session strip: {rows:?}"
+    );
+    assert!(
+        rows.last().is_some_and(|row| row.contains("mode:edit auth:full")),
+        "history-only sessions should leave the plain status line at the bottom: {rows:?}"
+    );
+    assert!(
+        !joined.contains("Ctrl+G"),
+        "no background task is live, so the manage hint is not shown: {rows:?}"
     );
 }
 
@@ -476,25 +490,27 @@ fn fullscreen_empty_chat_draws_transcript_pane_and_pinned_chrome() {
         "empty transcript should guide history/copy discovery: {rows:?}"
     );
     assert!(
-        rows.iter().any(|row| row.contains("PRX") && row.contains("mode:")),
-        "status bar rendered: {rows:?}"
+        rows.last().is_some_and(|row| row.contains("mode:edit auth:full")),
+        "status line pinned to the bottom row: {rows:?}"
     );
-    assert!(
-        rows.iter().any(|row| row.contains("Input")),
-        "input chrome rendered: {rows:?}"
-    );
-    assert!(
-        rows.last().is_some_and(|row| row.contains("Ctrl+G")),
-        "footer pinned to bottom row: {rows:?}"
-    );
-    let status_row = rows
+    let input_row = rows
         .iter()
-        .position(|row| row.contains("PRX") && row.contains("mode:"))
-        .expect("status row");
-    assert!(status_row > 0, "status row has a separator above it");
+        .position(|row| row.contains("Input"))
+        .expect("test: input title row");
+    assert!(input_row > 0, "input box has a gap row above it");
     assert!(
-        rows.get(status_row - 1).is_some_and(|row| row.trim().is_empty()),
-        "a fixed blank row separates transcript output from the gray status bar: {rows:?}"
+        rows.get(input_row - 1).is_some_and(|row| row.trim().is_empty()),
+        "a fixed blank row separates transcript output from the input box: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .skip(input_row.saturating_add(1))
+            .any(|row| row.contains('›')),
+        "input prompt sits between the input title and the status line: {rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("PRX") && row.contains("mode:")),
+        "the status bar above the input is gone: {rows:?}"
     );
 }
 
@@ -515,7 +531,7 @@ fn fullscreen_status_bar_draws_metered_tokens_and_cost() {
     let rows = fullscreen_rows(&state, 96, 18, &mut scroll);
 
     assert!(
-        rows.iter().any(|row| row.contains("1.5k tok | $0.0105")),
+        rows.iter().any(|row| row.contains("1.5k tok · $0.0105")),
         "status bar should render metered token/cost summary: {rows:?}"
     );
     assert!(
@@ -695,8 +711,8 @@ fn fullscreen_multiline_input_expands_bottom_chrome_without_gap() {
         "third input row: {rows:?}"
     );
     assert!(
-        rows.last().is_some_and(|row| row.contains("Ctrl+G")),
-        "shortcut footer remains pinned after multiline input without child sessions: {rows:?}"
+        rows.last().is_some_and(|row| row.contains("mode:edit auth:full")),
+        "status line remains pinned after multiline input without child sessions: {rows:?}"
     );
 }
 

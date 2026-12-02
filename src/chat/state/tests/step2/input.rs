@@ -197,7 +197,11 @@ fn test_reduce_paste_received_appends_to_input() {
 fn test_large_paste_is_bounded_before_submit() {
     let mut state = s();
     let line = "b".repeat(1024);
-    let pasted = std::iter::repeat_n(line.as_str(), 100).collect::<Vec<_>>().join("\n");
+    let pasted = std::iter::repeat_n(line.as_str(), 1100).collect::<Vec<_>>().join("\n");
+    assert!(
+        pasted.len() > crate::chat::tui::INPUT_MAX_BYTES,
+        "the paste is over the cap"
+    );
 
     let effects = state.reduce(Action::PasteReceived(pasted.clone()));
     assert!(has_request_redraw(&effects));
