@@ -371,6 +371,14 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
         if state.streaming.is_none() && state.pending_tool_approval.is_none() && state.input.is_empty() {
             return KeyDispatch::Exit;
         }
+        // No turn running and a draft in the box: clear the whole draft
+        // (every line and chip), as Esc does. A running turn is still
+        // interrupted and an empty idle input still exits.
+        if state.streaming.is_none() && state.pending_tool_approval.is_none() {
+            state.input.clear();
+            state.slash_menu = None;
+            return KeyDispatch::Consumed;
+        }
         state.clear_pending_tool_approval();
         return KeyDispatch::InterruptTurn;
     }

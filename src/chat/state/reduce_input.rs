@@ -18,6 +18,13 @@ impl ChatState {
         use crossterm::event::{KeyCode, KeyModifiers};
 
         if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
+            // Mirrors the TUI key table: no turn running and a draft in the
+            // box, so Ctrl+C clears the draft (render state only).
+            if !self.control.generating && self.ui.pending_tool_approval.is_none() && !self.ui.input.is_empty() {
+                self.ui.input.clear();
+                self.ui.slash_menu = None;
+                return vec![Effect::RequestRedraw];
+            }
             let prev = self.ui.last_ctrlc_ms;
             self.ui.last_ctrlc_ms = now_ms;
             if prev != 0 && now_ms.saturating_sub(prev) < DOUBLE_CTRLC_WINDOW_MS {

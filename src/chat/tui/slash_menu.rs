@@ -485,6 +485,18 @@ pub(crate) fn dispatch_slash_menu_key_with_sources(
                     }
                     input.replace_slash_command_token(&entry.insert_text, true);
                 }
+                Some(SlashCursorContext::Argument { filter, .. })
+                    if key.code == KeyCode::Enter && !filter.trim().is_empty() =>
+                {
+                    // An argument the user typed or pasted is run as typed:
+                    // Enter never swaps it for the highlighted candidate
+                    // (Tab completes).
+                    let text = input.text();
+                    input.record_history(text.clone());
+                    input.clear();
+                    *slash_menu = None;
+                    return KeyDispatch::Submitted(text);
+                }
                 Some(SlashCursorContext::Argument { .. }) => {
                     input.replace_slash_argument_token(&entry.insert_text, entry.append_space);
                 }
