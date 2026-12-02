@@ -2611,7 +2611,9 @@ and delegate approvals; `no_resolver` remains only where the relay is not armed
 Terminal chats use the durable mailbox session key `chat:terminal:local-user:<chat-id>`.
 The startup banner prints the complete session key and owner. Child focus accepts
 follow-up text after completion and starts another turn in the same child session.
-`/msg #1 <text>` addresses that child's logical session, including after completion.
+`/msg #1 <text>` (or `/msg 1 <text>`) addresses that child's logical session, including after completion.
+The `/msg` target also takes a child run id or `spawn:` session key, including a child of
+another chat of the same owner, any other session key of that owner, `main` and `parent`.
 A process child runs on the effective configuration its parent turn sealed. A
 configuration write after the parent started (even one that restores the same
 bytes) does not stop a child: the worker takes the configuration it loads from

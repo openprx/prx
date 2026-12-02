@@ -210,26 +210,46 @@ pub(super) async fn send_command(
         )
         .map_err(anyhow::Error::msg)?;
     let (target, text) = super::commands::msg::parse(&message.content, &source)?;
-    let mut target = serde_json::Value::String(target.session);
-    if let Some(seq) = target
-        .as_str()
-        .and_then(|target| target.strip_prefix('#'))
-        .and_then(|seq| seq.parse::<u64>().ok())
-    {
+    let session =
+        resolve_target_session(&target.session, sessions, memory.as_ref(), &runtime.workspace, &owner).await?;
+    let target = runtime.alias(&source, &serde_json::Value::String(session))?;
+    let sender = runtime.bind(source, None)?;
+    Ok(crate::messaging::send::send_result(sender.send(target, text, "text/plain".into()).await).to_string())
+}
+
+/// Map the operator's `/msg` target to a session key, accepting what
+/// `sessions_send` accepts for a local target: a display sequence (`#N` or
+/// `N`), a child run id or session key of this chat, a child run id or
+/// `spawn:` key of any chat of the same owner (from the child-session store),
+/// and otherwise the text itself (another session key, `main`, `parent`),
+/// which the mailbox resolves.
+async fn resolve_target_session(
+    token: &str,
+    sessions: &mut super::sessions::ChatSessionsHandle,
+    memory: &dyn crate::memory::Memory,
+    workspace: &str,
+    owner: &str,
+) -> anyhow::Result<String> {
+    if let Some(seq) = super::sessions::command::parse_seq_arg(token) {
         let run = sessions.resolve_run_id(seq).await?;
         let run = sessions
             .child_run(&run)
             .await
-            .ok_or_else(|| anyhow::anyhow!("message target is not a child session"))?;
-        target = run.session_scope_key.into();
-    } else if let Some(name) = target.as_str()
-        && let Some(run) = sessions.child_run(name).await
-    {
-        // A child's run id names its session, as it does for `sessions_send`,
-        // whether the child is running or finished.
-        target = run.session_scope_key.into();
+            .ok_or_else(|| anyhow::anyhow!("message target #{seq} is not a child session"))?;
+        return Ok(run.session_scope_key);
     }
-    let target = runtime.alias(&source, &target)?;
-    let sender = runtime.bind(source, None)?;
-    Ok(crate::messaging::send::send_result(sender.send(target, text, "text/plain".into()).await).to_string())
+    // A child's run id names its session, as it does for `sessions_send`,
+    // whether the child is running or finished.
+    if let Some(run) = sessions.child_run(token).await {
+        return Ok(run.session_scope_key);
+    }
+    if let Some(store) = memory.child_session_store() {
+        let spawn_key = format!("spawn:{token}");
+        if let Some(record) = store.sessions(workspace, owner)?.into_iter().find(|record| {
+            record.session_key == token || record.session_key == spawn_key || record.runs.iter().any(|run| run == token)
+        }) {
+            return Ok(record.session_key);
+        }
+    }
+    Ok(token.to_owned())
 }

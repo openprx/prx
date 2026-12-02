@@ -118,7 +118,7 @@ fn parse_daemon_address(arg: &str) -> Option<String> {
 /// first whitespace-delimited token so a trailing comment / accidental extra
 /// token does not break the command. Returns `None` if no integer is present
 /// (so a genuinely malformed command still falls through cleanly).
-fn parse_seq_arg(arg: &str) -> Option<u64> {
+pub(crate) fn parse_seq_arg(arg: &str) -> Option<u64> {
     let token = arg.split_whitespace().next()?;
     let digits = token.strip_prefix('#').unwrap_or(token);
     digits.parse::<u64>().ok().filter(|seq| *seq > 0)
