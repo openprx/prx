@@ -1,5 +1,5 @@
 //! Guard the removal of an unused integration pipeline and its metadata.
-use super::helpers::{read_source, repository_root};
+use super::helpers::{RELEASE_CHANGELOG_HEADING, read_source, repository_root};
 use std::path::Path;
 fn needle() -> String {
     ["skill", "forge"].concat()
@@ -93,7 +93,13 @@ fn assert_no_reference(path: &str) {
 #[test]
 fn removed_modules_changelog_records_removal() {
     let text = read_source(&repository_root().join("CHANGELOG.md"));
-    let unreleased = text.split("## [0.9.0]").nth(1).unwrap().split("\n## [").next().unwrap();
+    let unreleased = text
+        .split(RELEASE_CHANGELOG_HEADING)
+        .nth(1)
+        .unwrap()
+        .split("\n## [")
+        .next()
+        .unwrap();
     let removed = unreleased
         .split("### Removed\n")
         .nth(1)

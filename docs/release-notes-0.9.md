@@ -89,7 +89,7 @@ offered.
 - Worker relaunch is removed; the session-worker transport secret is strict;
   the runtime key moved to `<ws>/self/runtime/runtime.key`.
 - `allow_recursive_delegation` and the recursive depth keys are removed.
-- The Matrix channel is removed; `router.automix` is removed.
+- The Matrix channel is removed, and so is the router's reply escalation.
 - `proxy.scope = "environment"` is inactive and the previous general scope value
   is no longer accepted; PRX no longer writes the process environment.
 - The approval resume route

@@ -1,5 +1,8 @@
 //! Removal stays complete while exact compatibility surfaces remain reviewable.
-use super::helpers::{read_source, relative_path, repository_root, rust_source_and_test_files, rust_source_files};
+use super::helpers::{
+    RELEASE_CHANGELOG_HEADING, read_source, relative_path, repository_root, rust_source_and_test_files,
+    rust_source_files,
+};
 use super::scanner_probes::scanner_fails_with;
 use std::path::{Path, PathBuf};
 
@@ -85,7 +88,7 @@ fn removed_reply_feature_has_only_explicit_compatibility_references() {
 
 fn docs_contract(readme: &str, changelog: &str) -> bool {
     let unreleased = changelog
-        .split("## [Unreleased]")
+        .split(RELEASE_CHANGELOG_HEADING)
         .nth(1)
         .unwrap_or("")
         .split("\n## [")

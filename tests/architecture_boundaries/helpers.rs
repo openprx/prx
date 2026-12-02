@@ -5,6 +5,9 @@ use std::path::Path;
 use std::path::PathBuf;
 include!("../support/cfg_test_scan.rs");
 
+/// Heading of the changelog section that records the removals of the current release.
+pub(super) const RELEASE_CHANGELOG_HEADING: &str = "## [0.9.0]";
+
 pub(super) fn repository_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
