@@ -509,7 +509,8 @@ fn fullscreen_status_bar_draws_metered_tokens_and_cost() {
     let rows = fullscreen_rows(&state, 96, 18, &mut scroll);
 
     assert!(
-        rows.iter().any(|row| row.contains("1.5k tok used · $0.01")),
+        rows.iter()
+            .any(|row| row.contains("1.5k tok used · provider/model · $0.01")),
         "status bar should render metered token/cost summary: {rows:?}"
     );
     assert!(

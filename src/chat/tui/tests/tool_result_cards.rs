@@ -644,3 +644,83 @@ fn typed_status_notices_are_colored_but_ordinary_prose_is_not_classified() {
         assert_eq!(super::super::status_style::session_color(label), color);
     }
 }
+
+#[test]
+fn expanded_shell_result_shows_stdout_then_stderr_only_when_present_and_no_envelope() {
+    let clean =
+        "Process exited with code 0\nProcess started: true\nOutput complete: true\nstdout:\nhello\nworld\nstderr:\n";
+    let rows = tool_rows_of(
+        "shell",
+        r#"{"command":"echo hello"}"#,
+        Some(clean),
+        ToolStatus::Done,
+        Some(12),
+        false,
+        (120, false),
+    );
+    let text: Vec<String> = rows.iter().map(line_to_plain).collect();
+    assert_eq!(
+        text.get(1..).unwrap_or_default(),
+        ["    \u{2502} hello".to_string(), "    \u{2502} world".to_string()],
+        "only the output: no envelope lines and no empty stderr section: {text:?}"
+    );
+    assert!(
+        text.first().is_some_and(|row| row.contains("2 lines")),
+        "the row counts output lines only: {text:?}"
+    );
+
+    let noisy =
+        "Process exited with code 3\nProcess started: true\nOutput complete: true\nstdout:\nout\nstderr:\nboom\n";
+    let rows = tool_rows_of(
+        "shell",
+        r#"{"command":"make"}"#,
+        Some(noisy),
+        ToolStatus::Done,
+        Some(12),
+        false,
+        (120, false),
+    );
+    let text: Vec<String> = rows.iter().map(line_to_plain).collect();
+    assert_eq!(
+        text.get(1..).unwrap_or_default(),
+        [
+            "    \u{2502} out".to_string(),
+            "    \u{2502} stderr:".to_string(),
+            "    \u{2502} boom".to_string()
+        ],
+        "stderr is labelled and shown only when it has content: {text:?}"
+    );
+    assert!(
+        text.first().is_some_and(|row| row.contains("exit 3")),
+        "the exit code stays on the row: {text:?}"
+    );
+}
+
+#[test]
+fn transcript_viewer_uses_the_same_process_body_as_the_expanded_row() {
+    let result = "Process exited with code 0\nProcess started: true\nOutput complete: true\nstdout:\nhello\nstderr:\n";
+    let tool = ConversationLine::ToolResult {
+        tool_name: "shell".to_string(),
+        args_preview: String::new(),
+        args_full: r#"{"command":"echo hello"}"#.to_string(),
+        result: Some(result.to_string()),
+        status: ToolStatus::Done,
+        elapsed_ms: Some(5),
+        folded: true,
+    };
+
+    let view = build_transcript_view("demo", &[tool], 0);
+
+    assert!(
+        view.lines.iter().any(|line| line.contains("\u{2502} hello")),
+        "{:?}",
+        view.lines
+    );
+    assert!(
+        view.lines.iter().all(|line| !line.contains("Process started")
+            && !line.contains("Output complete")
+            && !line.contains("stderr:")),
+        "no envelope in the viewer: {:?}",
+        view.lines
+    );
+}

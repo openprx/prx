@@ -148,15 +148,15 @@ fn p4a_shutdown_cancelled_pending_turn_rolls_back_to_user_boundary() {
 #[test]
 fn queued_input_notice_is_single_line_and_bounded() {
     let notice = format_queued_input_notice("  first line\nsecond\tline  ", InputQueuePriority::Normal);
-    assert_eq!(notice, "queued > first line second line");
+    assert_eq!(notice, "queued: first line second line");
 
     let long = format_queued_input_notice(&"x".repeat(220), InputQueuePriority::Normal);
-    assert!(long.starts_with("queued > "));
+    assert!(long.starts_with("queued: "));
     assert!(long.ends_with('…'));
-    assert!(long.chars().count() <= "queued > ".chars().count() + 160);
+    assert!(long.chars().count() <= "queued: ".chars().count() + 160);
 
     let priority = format_queued_input_notice("/now urgent", InputQueuePriority::Priority);
-    assert_eq!(priority, "priority queued > urgent");
+    assert_eq!(priority, "priority queued: urgent");
 }
 
 #[test]

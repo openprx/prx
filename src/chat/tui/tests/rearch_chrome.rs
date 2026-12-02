@@ -396,7 +396,7 @@ fn status_bar_renders_reported_tokens_and_cost() {
 
     let line = render_status_bar_text(&state, 120);
     assert!(
-        line.contains("1.5k tok used · $0.01"),
+        line.contains("1.5k tok used · provider/model · $0.01"),
         "status should include cumulative reported tokens and cost: {line}"
     );
     assert!(
@@ -628,7 +628,7 @@ fn status_bar_marks_estimated_usage_with_tilde() {
 
     let line = render_status_bar_text(&state, 120);
     assert!(
-        line.contains("~2.0k tok used · $0.0020"),
+        line.contains("~2.0k tok used · provider/model · $0.0020"),
         "estimated usage should be marked: {line}"
     );
 }
@@ -742,7 +742,169 @@ fn status_bar_renders_unknown_cost_for_unpriced_usage() {
 
     let line = render_status_bar_text(&state, 120);
     assert!(
-        line.contains("42 tok used · cost unknown"),
+        line.contains("42 tok used · provider/model · cost unknown"),
         "unknown cost should be explicit: {line}"
+    );
+}
+
+#[test]
+fn status_line_with_two_background_tasks_and_unmeasured_ctx_fits_80_columns_with_the_key_hint() {
+    let mut state = TuiState::new("p", "m");
+    state.conversation_lines.push(ConversationLine::Assistant {
+        content: "restored answer".to_string(),
+    });
+    state.sessions_cache = vec![entry(1), entry(2)];
+
+    let line = render_status_bar_text(&state, 80);
+
+    assert_eq!(
+        line.trim(),
+        "edit (Shift+Tab) \u{00B7} full access \u{00B7} ctx:\u{2013} \u{00B7} 2 background tasks \u{00B7} Ctrl+G to manage",
+        "mode with its key hint, access, ctx, the background count and the manage hint, measured as written: {line:?}"
+    );
+    assert!(UnicodeWidthStr::width(line.as_str()) <= 80, "{line:?}");
+}
+
+#[test]
+fn status_line_elides_a_long_model_but_keeps_its_suffix_and_skips_the_cost_that_does_not_fit() {
+    let state = TuiState::new("openrouter", "nvidia/nemotron-3-ultra-550b-a55b-instruct:free");
+
+    let line = render_status_bar_text(&state, 80);
+
+    assert!(
+        line.trim_start().starts_with(
+            "edit (Shift+Tab) \u{00B7} full access \u{00B7} ctx:0% \u{00B7} 0 tok used \u{00B7} nemotron-"
+        ),
+        "tokens come before the model, which is shown as its last path segment: {line:?}"
+    );
+    assert!(
+        line.trim_end().ends_with(":free") && line.contains('\u{2026}'),
+        "an elided model keeps its `:free` suffix: {line:?}"
+    );
+    assert!(
+        !line.contains('$'),
+        "the cost does not fit, so it is skipped rather than truncated: {line:?}"
+    );
+    assert!(UnicodeWidthStr::width(line.as_str()) <= 80, "{line:?}");
+}
+
+#[test]
+fn status_line_never_drops_the_queue_marker() {
+    let mut state = TuiState::new("provider", "model");
+    state.main_queue_status = MainQueueStatus { queued: 3, priority: 0 };
+
+    for width in [40u16, 60, 100] {
+        let line = render_status_bar_text(&state, width);
+        assert!(line.contains("queue:3"), "width {width}: {line:?}");
+        assert!(
+            UnicodeWidthStr::width(line.as_str()) <= usize::from(width),
+            "width {width}: {line:?}"
+        );
+    }
+    // Below the width of the fixed fields the line is cut with an ellipsis as a
+    // last resort, never wrapped.
+    let cramped = render_status_bar_text(&state, 30);
+    assert!(UnicodeWidthStr::width(cramped.as_str()) <= 30, "{cramped:?}");
+    assert!(cramped.starts_with(" edit"), "{cramped:?}");
+}
+
+#[test]
+fn ctx_stays_zero_in_a_fresh_chat_after_a_command_and_is_unmeasured_only_with_restored_answers() {
+    let mut fresh = TuiState::new("p", "m");
+    // A typed command such as `/bg` is echoed as a user row but is no turn.
+    fresh.conversation_lines.push(ConversationLine::User {
+        content: "/bg check the logs".to_string(),
+    });
+    assert!(
+        render_status_bar_text(&fresh, 100).contains("ctx:0%"),
+        "a command never changes ctx"
+    );
+
+    let mut resumed = TuiState::new("p", "m");
+    resumed.conversation_lines.push(ConversationLine::User {
+        content: "earlier question".to_string(),
+    });
+    resumed.conversation_lines.push(ConversationLine::Assistant {
+        content: "earlier answer".to_string(),
+    });
+    assert!(
+        render_status_bar_text(&resumed, 100).contains("ctx:\u{2013}"),
+        "restored turns are not measured yet"
+    );
+}
+
+#[test]
+fn background_list_overlay_footer_and_empty_text() {
+    let mut state = TuiState::new("provider", "model");
+    state.switcher = Some(crate::chat::sessions::SwitcherState::new(vec![entry(1)]));
+    let mut scroll = FullscreenTranscriptScroll::default();
+    let rows = fullscreen_rows(&state, 100, 20, &mut scroll);
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("\u{2191}\u{2193}/Ctrl+N/P move \u{00B7} Enter open \u{00B7} Esc back to chat")),
+        "footer names Esc as the way back to the chat: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| !row.contains("transcript") && !row.contains("T #0")),
+        "no transcript row: {rows:?}"
+    );
+
+    state.switcher = Some(crate::chat::sessions::SwitcherState::new(Vec::new()));
+    let rows = fullscreen_rows(&state, 100, 20, &mut scroll);
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("No background tasks. Start one with /bg <prompt>. Esc back to chat.")),
+        "empty list text: {rows:?}"
+    );
+}
+
+#[test]
+fn queued_prompt_notice_is_hidden_from_the_transcript_and_spawn_boilerplate_follows_the_agent_row() {
+    let mut state = TuiState::new("p", "m");
+    state.conversation_lines.push(ConversationLine::System {
+        content: "queued: later prompt".to_string(),
+    });
+    state.conversation_lines.push(ConversationLine::System {
+        content: "Sub-agent spawned (run_id: r-1)".to_string(),
+    });
+    let alone = transcript_plain_rows(&state, 100).join("\n");
+    assert!(
+        alone.contains("Sub-agent spawned"),
+        "with no `agent #N` row after it, the spawn text stays: {alone}"
+    );
+    assert_eq!(
+        alone.matches("queued: later prompt").count(),
+        1,
+        "the queued prompt is drawn once, as `\u{00B7} queued: <text>`: {alone}"
+    );
+    assert!(alone.contains("\u{00B7} queued: later prompt"), "{alone}");
+
+    state.conversation_lines.push(ConversationLine::System {
+        content: "agent #2 started \u{00B7} audit".to_string(),
+    });
+    let followed = transcript_plain_rows(&state, 100).join("\n");
+    assert!(
+        !followed.contains("Sub-agent spawned"),
+        "the spawn boilerplate is not drawn when the `agent #N started` row follows: {followed}"
+    );
+    assert!(followed.contains("agent #2 started \u{00B7} audit"), "{followed}");
+}
+
+#[test]
+fn transcript_viewer_shows_no_input_row() {
+    let mut state = TuiState::new("p", "m");
+    state.focus = crate::chat::sessions::FocusTarget::Transcript;
+    let mut scroll = FullscreenTranscriptScroll::default();
+
+    let rows = fullscreen_rows(&state, 80, 14, &mut scroll);
+
+    assert!(
+        rows.iter().all(|row| !row.contains('\u{203A}')),
+        "the read-only viewer has no input prompt row: {rows:?}"
+    );
+    assert!(
+        rows.last().is_some_and(|row| row.contains("Esc to close")),
+        "the viewer's own hint row sits at the bottom: {rows:?}"
     );
 }

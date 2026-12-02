@@ -97,7 +97,7 @@ fn started_session_announcement_promotes_model_agent_to_child_session() {
 
     assert_eq!(
         format_observed_session_announcement(&view),
-        "agent #2 started \u{00B7} 3s \u{00B7} audit queued input"
+        "agent #2 started \u{00B7} audit queued input"
     );
 }
 

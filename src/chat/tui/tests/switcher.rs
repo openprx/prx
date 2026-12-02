@@ -548,212 +548,69 @@ fn ctrl_g_opens_switcher_over_cache() {
     let out = dispatch_global_key(key_mod(KeyCode::Char('g'), KeyModifiers::CONTROL), &mut state);
     match out {
         KeyDispatch::SwitcherOpened { entries } => {
-            assert_eq!(entries.len(), 3);
+            assert_eq!(entries.len(), 2, "the list holds exactly the background tasks");
             assert!(
-                entries.first().is_some_and(|entry| entry.is_transcript()),
-                "transcript row is switcher-only first entry"
+                entries.iter().all(|entry| !entry.is_transcript()),
+                "there is no transcript row in the list"
             );
             assert_eq!(
-                state.sessions_cache.len(),
-                2,
-                "transcript row must not enter real-session cache"
+                entries.iter().map(|entry| entry.seq).collect::<Vec<_>>(),
+                vec![1, 2],
+                "tasks in order"
             );
         }
         other => panic!("expected SwitcherOpened, got {other:?}"),
     }
-    assert!(state.switcher.is_some(), "switcher opened in mirror");
+    let switcher = state.switcher.as_ref().expect("switcher opened in mirror");
+    assert_eq!(switcher.selected, 0, "the first task is preselected");
+    assert_eq!(switcher.selected_seq(), Some(1));
 }
 
 #[test]
-fn ctrl_g_includes_provider_worker_rows_and_enter_opens_worker_view() {
+fn ctrl_g_lists_no_foreground_worker_rows() {
     let mut state = TuiState::new("p", "m");
     state.provider_worker_status = provider_worker_status_fixture();
 
     let out = dispatch_global_key(key_mod(KeyCode::Char('g'), KeyModifiers::CONTROL), &mut state);
+
     match out {
         KeyDispatch::SwitcherOpened { entries } => {
-            assert_eq!(entries.len(), 2, "transcript plus worker row: {entries:?}");
-            let worker = entries.get(1).expect("worker row");
-            assert_eq!(worker.kind, PROVIDER_WORKER_SWITCHER_KIND);
-            assert_eq!(worker.status, "running");
-            assert_eq!(
-                worker.title, "main chat turn",
-                "the worker is named as a chat turn, not by worker and task numbers"
-            );
-            let row = render_switcher_row(worker, "⏳", false, 120);
             assert!(
-                row.contains("turn 3 \u{00B7} running") && row.contains("main chat turn"),
-                "worker row reads `turn N · running · … · main chat turn`: {row}"
-            );
-            assert!(
-                !row.contains("w#3") && !row.contains("task=42") && !row.contains("foreground_awaited"),
-                "internal worker and task numbers stay out of the row: {row}"
-            );
-            assert!(
-                !row.contains(&worker.seq.to_string()),
-                "synthetic seq must not leak into worker row: {row}"
+                entries.is_empty(),
+                "a running chat turn is not a background task: {entries:?}"
             );
         }
         other => panic!("expected SwitcherOpened, got {other:?}"),
     }
-
     assert_eq!(
-        dispatch_global_key(key(KeyCode::Down), &mut state),
-        KeyDispatch::SwitcherMoved { selected: 1 }
+        dispatch_global_key(key(KeyCode::Enter), &mut state),
+        KeyDispatch::SwitcherClosed,
+        "Enter on an empty list opens nothing"
     );
-    let out = dispatch_global_key(key(KeyCode::Enter), &mut state);
-
-    assert_eq!(out, KeyDispatch::OpenProviderWorkerView { sequence: 3 });
-    assert!(state.switcher.is_none(), "switcher closed after worker detail route");
-}
-
-#[test]
-fn single_main_worker_is_not_a_bottom_session_target() {
-    let mut state = TuiState::new("p", "m");
-    state.provider_worker_status = provider_worker_status_fixture();
-    state.visible_streaming_drafts = Arc::new(vec![crate::chat::state::VisibleStreamingDraftView {
-        sequence: 3,
-        draft: StreamingDraft {
-            draft_id: "draft-worker-3".to_string(),
-            accumulated: "worker 3 live".to_string(),
-            version: 1,
-            reasoning_chars: 0,
-            reasoning_tail: String::new(),
-        },
-    }]);
-    let out = dispatch_global_key(key(KeyCode::Right), &mut state);
-    assert_eq!(
-        out,
-        KeyDispatch::Consumed,
-        "an ordinary single main turn must not masquerade as a bottom child session"
-    );
-    assert_eq!(
-        state
-            .streaming_draft_for_worker(3)
-            .map(|draft| draft.accumulated.as_str()),
-        Some("worker 3 live")
-    );
-    assert!(
-        state
-            .streaming_draft_for_worker(PROVIDER_WORKER_SWITCHER_SEQ_BASE + 3)
-            .is_none(),
-        "synthetic switcher seq must not be used for draft lookup"
-    );
-}
-
-#[test]
-fn phase2_provider_worker_io_none_is_empty_not_history_fallback() {
-    let conversation = vec![
-        ConversationLine::User {
-            content: "run command".to_string(),
-        },
-        ConversationLine::Assistant {
-            content: "history assistant must not appear".to_string(),
-        },
-    ];
-
-    let lines = provider_worker_io_lines_for_streaming_draft(&conversation, None, 8);
-
-    assert!(
-        lines.is_empty(),
-        "missing worker draft must not replay transcript: {lines:?}"
-    );
-}
-
-#[test]
-fn provider_worker_focus_direction_and_esc_are_read_only_view_controls() {
-    let mut state = TuiState::new("p", "m");
-    state.provider_worker_status = provider_worker_status_fixture();
-    state.sessions_cache = vec![entry(7)];
-    state.focus = crate::chat::sessions::FocusTarget::Worker { sequence: 3 };
-    let out = dispatch_global_key(key(KeyCode::Up), &mut state);
-    assert_eq!(out, KeyDispatch::ScrollSessionUp);
-    let out = dispatch_global_key(key(KeyCode::Down), &mut state);
-    assert_eq!(out, KeyDispatch::ScrollSessionDown);
-    let out = dispatch_global_key(key(KeyCode::Right), &mut state);
-    assert_eq!(out, KeyDispatch::SwitchSession { seq: 7 });
-    let out = dispatch_global_key(key(KeyCode::Esc), &mut state);
-    assert_eq!(out, KeyDispatch::CloseProviderWorkerView);
-}
-
-#[test]
-fn provider_worker_active_view_uses_worker_kind_and_lines() {
-    let status = provider_worker_status_fixture();
-    let view = crate::chat::action::build_provider_worker_active_view(&status, 3, 0);
-    assert_eq!(view.kind, crate::chat::sessions::model::ManagedKind::Worker.as_str());
-    assert_eq!(view.seq, 3);
-    assert!(view.lines.iter().any(|line| line == "worker: w#3"));
-    assert!(view.lines.iter().any(|line| line == "task: 42"));
-    assert!(view.lines.iter().any(|line| line == "kind: foreground_awaited"));
-    assert!(view.lines.iter().any(|line| line == "state: running"));
-    assert!(view.lines.iter().any(|line| line == "completion: pending"));
-}
-
-#[test]
-fn provider_worker_io_lines_include_tool_output_and_streaming_text() {
-    let conversation = vec![
-        ConversationLine::User {
-            content: "run a shell command".to_string(),
-        },
-        ConversationLine::ToolResult {
-            tool_name: "shell".to_string(),
-            args_preview: "sleep 1 && echo done".to_string(),
-            args_full: "{\"command\":\"sleep 1 && echo done\"}".to_string(),
-            result: Some("done\nsecond line".to_string()),
-            status: ToolStatus::Done,
-            elapsed_ms: Some(1004),
-            folded: true,
-        },
-        ConversationLine::Assistant {
-            content: "tool finished".to_string(),
-        },
-    ];
-    let streaming = StreamingDraft {
-        draft_id: "d".to_string(),
-        accumulated: "partial answer".to_string(),
-        version: 1,
-        reasoning_chars: 0,
-        reasoning_tail: String::new(),
-    };
-
-    let lines = provider_worker_io_lines_from_conversation(&conversation, Some(&streaming), 8);
-
-    assert!(lines.iter().any(|line| line.contains("run shell done: sleep 1")));
-    assert!(lines.iter().any(|line| line == "output: done"));
-    assert!(lines.iter().any(|line| line == "output: second line"));
-    assert!(lines.iter().any(|line| line == "assistant: tool finished"));
-    assert!(lines.iter().any(|line| line == "assistant streaming: partial answer"));
-
-    let view =
-        crate::chat::action::build_provider_worker_active_view_with_io(&provider_worker_status_fixture(), 3, 0, lines);
-    assert!(view.lines.iter().any(|line| line == "io: recent provider turn"));
-    assert!(view.lines.iter().any(|line| line.starts_with("run shell done:")));
-}
-
-#[test]
-fn switcher_navigation_and_enter_attaches_selected() {
-    let mut state = TuiState::new("p", "m");
-    state.sessions_cache = vec![entry(1), entry(2), entry(3)];
-    dispatch_global_key(key_mod(KeyCode::Char('g'), KeyModifiers::CONTROL), &mut state);
-    // Transcript is row 0; Down three times → select #3.
-    let m1 = dispatch_global_key(key(KeyCode::Down), &mut state);
-    assert_eq!(m1, KeyDispatch::SwitcherMoved { selected: 1 });
-    dispatch_global_key(key_mod(KeyCode::Char('n'), KeyModifiers::CONTROL), &mut state);
-    dispatch_global_key(key(KeyCode::Down), &mut state);
-    // Enter attaches the highlighted session and closes the switcher.
-    let out = dispatch_global_key(key(KeyCode::Enter), &mut state);
-    assert_eq!(out, KeyDispatch::AttachSession { seq: 3 });
-    assert!(state.switcher.is_none(), "switcher closed after attach");
-}
-
-#[test]
-fn switcher_esc_closes_without_attaching() {
-    let mut state = TuiState::new("p", "m");
-    state.sessions_cache = vec![entry(1)];
-    dispatch_global_key(key_mod(KeyCode::Char('g'), KeyModifiers::CONTROL), &mut state);
-    let out = dispatch_global_key(key(KeyCode::Esc), &mut state);
-    assert_eq!(out, KeyDispatch::SwitcherClosed);
     assert!(state.switcher.is_none());
+}
+
+#[test]
+fn worker_switcher_row_reads_turn_n_without_internal_numbers() {
+    // The worker row grammar still serves a focused worker view.
+    let fixture = provider_worker_status_fixture();
+    let row = fixture.rows.first().expect("fixture has one worker");
+    let worker = provider_worker_switcher_entry(row);
+    assert_eq!(worker.kind, PROVIDER_WORKER_SWITCHER_KIND);
+    assert_eq!(worker.status, "running");
+    assert_eq!(
+        worker.title, "main chat turn",
+        "the worker is named as a chat turn, not by worker and task numbers"
+    );
+    let text = render_switcher_row(&worker, "\u{23F3}", false, 120);
+    assert!(
+        text.contains("turn 3 \u{00B7} running") && text.contains("main chat turn"),
+        "worker row reads `turn N · running · … · main chat turn`: {text}"
+    );
+    assert!(
+        !text.contains("w#3") && !text.contains("task=42") && !text.contains("foreground_awaited"),
+        "internal worker and task numbers stay out of the row: {text}"
+    );
 }
 
 #[test]
@@ -768,16 +625,26 @@ fn switcher_ctrl_g_toggles_closed() {
 }
 
 #[test]
-fn switcher_transcript_enter_opens_viewer_without_attach_zero() {
+fn switcher_enter_on_an_empty_list_closes_it_and_never_opens_a_viewer_or_attach_zero() {
     let mut state = TuiState::new("p", "m");
-    // No cached real sessions; Ctrl+G still offers the transcript child TUI.
     dispatch_global_key(key_mod(KeyCode::Char('g'), KeyModifiers::CONTROL), &mut state);
+    assert!(state.switcher.is_some());
     let out = dispatch_global_key(key(KeyCode::Enter), &mut state);
     assert_eq!(
         out,
-        KeyDispatch::OpenTranscriptViewer,
-        "transcript row must open the viewer, never /attach 0"
+        KeyDispatch::SwitcherClosed,
+        "no transcript row: Enter opens nothing"
     );
+    assert!(state.switcher.is_none());
+}
+
+#[test]
+fn switcher_esc_goes_back_to_the_chat() {
+    let mut state = TuiState::new("p", "m");
+    state.sessions_cache = vec![entry(1)];
+    dispatch_global_key(key_mod(KeyCode::Char('g'), KeyModifiers::CONTROL), &mut state);
+    let out = dispatch_global_key(key(KeyCode::Esc), &mut state);
+    assert_eq!(out, KeyDispatch::SwitcherClosed);
     assert!(state.switcher.is_none());
 }
 
