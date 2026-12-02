@@ -101,6 +101,7 @@ async fn file_mention_success_uses_file_read_tool_and_preserves_original_text() 
         "please inspect @note.txt",
         &registry,
         crate::security::AutonomyLevel::Supervised,
+        std::path::Path::new("/nonexistent-prx-workspace"),
     )
     .await;
 
@@ -127,6 +128,7 @@ async fn file_mention_security_negatives_are_soft_visible_and_generic() {
             "check @../../etc/passwd @/etc/passwd @escape.txt @MEMORY.md @missing.txt",
             &registry,
             crate::security::AutonomyLevel::Supervised,
+            std::path::Path::new("/nonexistent-prx-workspace"),
         )
         .await;
 
@@ -148,8 +150,13 @@ async fn file_mention_directory_is_rejected_softly() {
     std::fs::create_dir_all(temp.path().join("dir")).expect("create dir");
     let registry = file_read_registry(temp.path(), false);
 
-    let enriched =
-        enrich_file_mentions_for_prompt("inspect @dir", &registry, crate::security::AutonomyLevel::Supervised).await;
+    let enriched = enrich_file_mentions_for_prompt(
+        "inspect @dir",
+        &registry,
+        crate::security::AutonomyLevel::Supervised,
+        std::path::Path::new("/nonexistent-prx-workspace"),
+    )
+    .await;
 
     let note = enriched.visible_note.expect("visible directory note");
     assert!(note.contains("@dir: unavailable"));
@@ -214,6 +221,7 @@ async fn file_mention_caps_file_count_and_bytes() {
         "x @a @b @c @d @e @f",
         &registry,
         crate::security::AutonomyLevel::Supervised,
+        std::path::Path::new("/nonexistent-prx-workspace"),
     )
     .await;
 
@@ -241,8 +249,13 @@ async fn file_mention_truncates_utf8_on_char_boundary() {
     std::fs::write(temp.path().join("big.txt"), "\u{20ac}".repeat(30_000)).expect("write big");
     let registry = file_read_registry(temp.path(), false);
 
-    let enriched =
-        enrich_file_mentions_for_prompt("read @big.txt", &registry, crate::security::AutonomyLevel::Supervised).await;
+    let enriched = enrich_file_mentions_for_prompt(
+        "read @big.txt",
+        &registry,
+        crate::security::AutonomyLevel::Supervised,
+        std::path::Path::new("/nonexistent-prx-workspace"),
+    )
+    .await;
 
     assert!(enriched.prompt.contains("[content truncated: 64 KiB limit]"));
     let attached_content = enriched

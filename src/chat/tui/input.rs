@@ -34,6 +34,8 @@ pub struct TuiInput {
     pub(super) paste_chips: Vec<PasteChip>,
     /// Monotonic display id for folded paste chips in this draft.
     pub(super) next_paste_chip_id: usize,
+    /// Monotonic display id for image chips in this draft.
+    pub(super) next_image_chip_id: usize,
     /// True when text was ignored because the input reached INPUT_MAX_BYTES.
     pub truncated: bool,
     /// Active reverse history search state (`Ctrl+R`), if any.
@@ -63,6 +65,7 @@ pub(super) struct InputDraftSnapshot {
     pub(super) lines: Vec<String>,
     pub(super) paste_chips: Vec<PasteChip>,
     pub(super) next_paste_chip_id: usize,
+    pub(super) next_image_chip_id: usize,
     pub(super) truncated: bool,
 }
 
@@ -83,6 +86,7 @@ impl TuiInput {
             pending_draft: None,
             paste_chips: Vec::new(),
             next_paste_chip_id: 1,
+            next_image_chip_id: 1,
             truncated: false,
             reverse_search: None,
         }
@@ -214,6 +218,7 @@ impl TuiInput {
             lines: self.lines.clone(),
             paste_chips: self.paste_chips.clone(),
             next_paste_chip_id: self.next_paste_chip_id,
+            next_image_chip_id: self.next_image_chip_id,
             truncated: self.truncated,
         }
     }
@@ -226,6 +231,7 @@ impl TuiInput {
         };
         self.paste_chips = snapshot.paste_chips;
         self.next_paste_chip_id = snapshot.next_paste_chip_id.max(1);
+        self.next_image_chip_id = snapshot.next_image_chip_id.max(1);
         self.truncated = snapshot.truncated;
         let last_line_idx = self.lines.len().saturating_sub(1);
         let last_len = self.lines.get(last_line_idx).map_or(0, String::len);
@@ -513,6 +519,7 @@ impl TuiInput {
         self.cursor = (last_line_idx, last_len);
         self.paste_chips.clear();
         self.next_paste_chip_id = 1;
+        self.next_image_chip_id = 1;
         self.truncated = false;
     }
 
@@ -531,6 +538,7 @@ impl TuiInput {
         self.pending_draft = None;
         self.paste_chips.clear();
         self.next_paste_chip_id = 1;
+        self.next_image_chip_id = 1;
         self.truncated = false;
         self.reverse_search = None;
     }
@@ -1007,6 +1015,7 @@ impl TuiInput {
                 self.lines = vec![String::new()];
                 self.paste_chips.clear();
                 self.next_paste_chip_id = 1;
+                self.next_image_chip_id = 1;
                 self.truncated = false;
                 self.cursor = (0, 0);
             }

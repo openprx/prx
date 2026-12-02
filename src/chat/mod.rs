@@ -79,6 +79,7 @@ pub mod tui;
 
 mod active_turn;
 pub(crate) mod approval_context;
+mod attachments;
 mod bootstrap;
 mod branch_copy;
 mod chat_events;
@@ -88,6 +89,7 @@ mod copy_select;
 #[cfg(feature = "terminal-tui")]
 mod external_editor;
 mod file_mention;
+mod image_input_check;
 mod input_queue;
 mod line_approval;
 mod message_inbox;

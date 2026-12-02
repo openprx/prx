@@ -315,6 +315,12 @@ pub enum Action {
     InputSubmitted(String),
     /// Replace the visible draft buffer without submitting it.
     InputReplaced(String),
+    /// Image chips to insert at the cursor; the images were already copied
+    /// once by the input loop, so every input copy inserts the same chips.
+    ImageChipsInserted(Vec<crate::chat::attachments::PreparedImage>),
+    /// A message that was not sent goes back to the user: into an empty
+    /// draft, else into the input history.
+    UnsentInputRestored(String),
     /// Up/Down history navigation
     HistoryNavigated(HistoryDir),
     /// Esc — cancel the current input
@@ -792,6 +798,8 @@ impl Action {
             Self::TerminalResized { .. } => "TerminalResized",
             Self::InputSubmitted(_) => "InputSubmitted",
             Self::InputReplaced(_) => "InputReplaced",
+            Self::ImageChipsInserted(_) => "ImageChipsInserted",
+            Self::UnsentInputRestored(_) => "UnsentInputRestored",
             Self::HistoryNavigated(_) => "HistoryNavigated",
             Self::InputCancelled => "InputCancelled",
             Self::SlashCommandIssued { .. } => "SlashCommandIssued",

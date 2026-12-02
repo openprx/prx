@@ -82,10 +82,16 @@ const fn is_file_mention_trailing_punctuation(ch: char) -> bool {
 /// Attach the files `user_input` mentions. The reads run at the turn's
 /// effective `autonomy`: at Full the file tool resolves any path the OS lets
 /// the process read, below Full the workspace confinement is unchanged.
+///
+/// A mention of a png, jpeg, gif or webp file attaches the image: its section
+/// holds a live `[IMAGE:<absolute path>]` marker instead of the file's text,
+/// and the multimodal path sends the image with this turn's request. The
+/// section is not stored, so later turns do not re-send it.
 pub(super) async fn enrich_file_mentions_for_prompt(
     user_input: &str,
     tools_registry: &[Box<dyn Tool>],
     autonomy: crate::security::AutonomyLevel,
+    workspace_dir: &std::path::Path,
 ) -> FileMentionEnrichment {
     let mentions = extract_file_mentions(user_input);
     if mentions.is_empty() {
@@ -99,7 +105,15 @@ pub(super) async fn enrich_file_mentions_for_prompt(
     let mut visible_notes = Vec::new();
     let file_read = tools_registry.iter().find(|tool| tool.supports_name("file_read"));
 
+    let full = autonomy == crate::security::AutonomyLevel::Full;
     for mention in mentions.iter().take(FILE_MENTION_MAX_FILES) {
+        if let Some(image_path) = super::attachments::mentioned_image_path(&mention.path, workspace_dir, full) {
+            sections.push(format!(
+                "### {}\nPath: {}\n\n[IMAGE:{image_path}]",
+                mention.token, mention.path
+            ));
+            continue;
+        }
         match file_read {
             Some(tool) => {
                 let args = serde_json::json!({

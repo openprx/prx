@@ -6,6 +6,10 @@
 //! paste. A line break inside the burst becomes a newline, so a pasted text
 //! never submits itself; a person typing `ok` and Enter still submits, after
 //! at most [`BURST_ENTER_HOLD`].
+//!
+//! Every pasted text, bracketed or burst, enters the input through
+//! [`insert_pasted_text`]: a text made only of image file paths becomes image
+//! chips, anything else is pasted as text.
 
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -152,4 +156,27 @@ pub(super) fn drain_key_burst(text: &mut String, pending_events: &mut VecDeque<E
         pending_events.push_back(event);
     }
     Ok(())
+}
+
+/// Insert a pasted text into both input copies (the reducer's and the key
+/// mirror's). When it consists only of paths of attachable image files, the
+/// images are copied once, here, and both copies receive the same chips;
+/// otherwise both paste the text, which each copy folds and guards the same
+/// way.
+pub(super) fn insert_pasted_text(
+    text: String,
+    mirror: &std::sync::Arc<parking_lot::Mutex<super::tui::TuiState>>,
+    chat_dispatcher: &super::dispatcher::ChatDispatcher,
+    attachments: &mut super::attachments::AttachmentStore,
+    site: &'static str,
+) {
+    use crate::chat::action::Action;
+
+    if let Some(images) = attachments.attach_pasted_paths(&text) {
+        mirror.lock().input.insert_image_chips(&images);
+        let _ = chat_dispatcher.dispatch_or_log(Action::ImageChipsInserted(images), site);
+    } else {
+        mirror.lock().input.paste(&text);
+        let _ = chat_dispatcher.dispatch_or_log(Action::PasteReceived(text), site);
+    }
 }

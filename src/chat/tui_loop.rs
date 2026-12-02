@@ -335,6 +335,7 @@ pub(super) fn spawn_tui_unified_loop(
     handoff: Arc<crate::chat::sessions::pty::HandoffControl>,
     workspace_dir: std::path::PathBuf,
     security: Arc<crate::security::SecurityPolicy>,
+    state_dir: std::path::PathBuf,
 ) {
     // Dedicated OS thread, not the tokio blocking pool: this loop only ends at
     // shutdown, so parking it in the pool would permanently retire one of the
@@ -362,6 +363,7 @@ pub(super) fn spawn_tui_unified_loop(
                 &handoff,
                 workspace_dir,
                 security,
+                &state_dir,
             );
             if let Err(e) = result {
                 tracing::error!(error = %crate::agent::diagnostics::error_class(&e), "TUI unified loop error");
@@ -569,6 +571,7 @@ pub(super) fn run_tui_unified_loop(
     handoff: &Arc<crate::chat::sessions::pty::HandoffControl>,
     workspace_dir: std::path::PathBuf,
     security: Arc<crate::security::SecurityPolicy>,
+    state_dir: &std::path::Path,
 ) -> Result<()> {
     use crate::channels::traits::ChannelMessage;
     let controlled = producer.as_ref().map(|producer| producer.profile());
@@ -612,6 +615,9 @@ pub(super) fn run_tui_unified_loop(
     // diffed against cells the terminal may no longer hold.
     let mut force_full_repaint = false;
     let mut pending_events = VecDeque::new();
+    // Copies of attached images; unsent ones are deleted when this loop
+    // ends, on every exit path, by the store's drop.
+    let mut attachments = super::attachments::AttachmentStore::new(state_dir);
 
     // 150 ms only while an on-screen animation is active. Idle mode uses a long
     // poll so a completed/empty TUI does not keep a fixed redraw/tick cadence.
@@ -728,9 +734,13 @@ pub(super) fn run_tui_unified_loop(
                             continue;
                         }
                         close_saved_session_picker_for_text(&mirror, chat_dispatcher);
-                        let _ =
-                            chat_dispatcher.dispatch_or_log(Action::PasteReceived(text.clone()), "chat.tui_key_burst");
-                        mirror.lock().input.paste(&text);
+                        super::tui_paste::insert_pasted_text(
+                            text,
+                            &mirror,
+                            chat_dispatcher,
+                            &mut attachments,
+                            "chat.tui_key_burst",
+                        );
                         refresh_at_path_candidates_for_tui(
                             &mirror,
                             chat_dispatcher,
@@ -803,6 +813,7 @@ pub(super) fn run_tui_unified_loop(
                         if trimmed.is_empty() {
                             continue;
                         }
+                        attachments.mark_submitted(&trimmed);
                         // `/exit` uses the same input queue as every other
                         // submitted command. The async owner can therefore
                         // hold it behind an in-flight turn's persistence
@@ -1170,8 +1181,13 @@ pub(super) fn run_tui_unified_loop(
                     continue;
                 }
                 close_saved_session_picker_for_text(&mirror, chat_dispatcher);
-                let _ = chat_dispatcher.dispatch_or_log(Action::PasteReceived(text.clone()), "chat.tui_paste");
-                mirror.lock().input.paste(&text);
+                super::tui_paste::insert_pasted_text(
+                    text,
+                    &mirror,
+                    chat_dispatcher,
+                    &mut attachments,
+                    "chat.tui_paste",
+                );
                 refresh_at_path_candidates_for_tui(&mirror, chat_dispatcher, &redraw_tx, &workspace_dir, &security);
                 // Paste mutates `input.lines` directly so the chrome must
                 // repaint; without this kick the next redraw is gated on

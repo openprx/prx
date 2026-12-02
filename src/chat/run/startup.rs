@@ -574,6 +574,7 @@ pub(super) async fn terminal_input(
                     Arc::clone(pty_handoff),
                     config.workspace_dir.clone(),
                     Arc::clone(security),
+                    crate::auth::state_dir_from_config(config),
                 );
                 (Some(guard), Some(redraw_tx_main))
             }

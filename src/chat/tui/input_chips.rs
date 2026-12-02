@@ -1,5 +1,5 @@
 //! Chips in the chat input box: a long paste folded behind a one-line
-//! placeholder.
+//! placeholder, and an attached image shown as `[Image #N name WxH]`.
 //!
 //! A chip lives in the draft as a sentinel token (`U+E000 "paste:" id U+E001`)
 //! inside one line; the hidden text is kept in [`PasteChip::content`]. The
@@ -11,6 +11,7 @@
 use super::input::{InputDraftSnapshot, PasteChip, TuiInput};
 use super::{INPUT_MAX_BYTES, PASTE_CHIP_SENTINEL_END, PASTE_CHIP_SENTINEL_START, PASTE_FOLD_CHAR_THRESHOLD};
 use super::{PASTE_FOLD_LINE_THRESHOLD, input::clamp_str_to_byte_len};
+use crate::chat::attachments::PreparedImage;
 use std::borrow::Cow;
 
 /// What replaces a sentinel character that would let input forge a chip token.
@@ -94,6 +95,15 @@ pub(super) fn text_chip_placeholder(id: usize, content: &str) -> String {
     format!("[Pasted text #{id}: {lines} {line_word}, {chars} {char_word}]")
 }
 
+/// The visible label of image chip `id`, e.g. `[Image #1 shot.png 1024x768]`;
+/// without the size when it is not known.
+fn image_chip_label(id: usize, image: &PreparedImage) -> String {
+    match image.dimensions {
+        Some((width, height)) => format!("[Image #{id} {} {width}x{height}]", image.display_name),
+        None => format!("[Image #{id} {}]", image.display_name),
+    }
+}
+
 /// `stored` with every chip token replaced by the chip's content, in one pass.
 /// A start sentinel that opens no known token is kept as it is.
 pub(super) fn expand_chip_tokens(stored: &str, chips: &[PasteChip], capacity: usize) -> String {
@@ -121,6 +131,54 @@ impl TuiInput {
     /// The token of text chip `id`.
     pub(super) fn paste_chip_token(id: usize) -> String {
         format!("{PASTE_CHIP_SENTINEL_START}{CHIP_TOKEN_NAMESPACE}{id}{PASTE_CHIP_SENTINEL_END}")
+    }
+
+    /// The token of image chip `id` (its own number space, in the same
+    /// token name space as text chips).
+    fn image_chip_token(id: usize) -> String {
+        format!("{PASTE_CHIP_SENTINEL_START}{CHIP_TOKEN_NAMESPACE}i{id}{PASTE_CHIP_SENTINEL_END}")
+    }
+
+    /// Insert one chip per image at the cursor, each followed by a space. A
+    /// chip expands to its label and a live `[IMAGE:<stored copy>]` marker,
+    /// so the label stays in the text the model reads and the multimodal
+    /// path turns the marker into the image. Images that no longer fit the
+    /// draft cap are left out and `truncated` is set.
+    pub fn insert_image_chips(&mut self, images: &[PreparedImage]) {
+        for image in images {
+            self.snap_cursor_after_chip();
+            let id = self.next_image_chip_id;
+            let placeholder = image_chip_label(id, image);
+            let content = format!("{placeholder} [IMAGE:{}]", image.stored_path);
+            if self.byte_len().saturating_add(content.len()).saturating_add(1) > INPUT_MAX_BYTES {
+                self.truncated = true;
+                return;
+            }
+            self.next_image_chip_id = self.next_image_chip_id.saturating_add(1);
+            let token = Self::image_chip_token(id);
+            self.paste_chips.push(PasteChip {
+                token: token.clone(),
+                placeholder,
+                content,
+            });
+            self.insert_chip_token(&token);
+            self.insert_str(" ");
+        }
+    }
+
+    /// Put back a message that was not sent: into the draft when it is
+    /// empty; otherwise the draft the user is typing stays, and the message
+    /// goes into the input history, where the history keys bring it back.
+    /// Returns whether it went into the draft.
+    pub fn restore_unsent(&mut self, text: &str) -> bool {
+        if self.is_empty() {
+            self.set_text(text);
+            self.clear_navigation_state();
+            true
+        } else {
+            self.record_history(text.to_string());
+            false
+        }
     }
 
     /// Drop the chips whose token is no longer in the draft (after an edit

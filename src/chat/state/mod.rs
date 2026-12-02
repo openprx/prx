@@ -1310,6 +1310,8 @@ impl ChatState {
             }
             Action::InputSubmitted(text) => self.reduce_input_submitted(text),
             Action::InputReplaced(text) => self.reduce_input_replaced(&text),
+            Action::ImageChipsInserted(images) => self.reduce_image_chips_inserted(&images),
+            Action::UnsentInputRestored(text) => self.reduce_unsent_input_restored(&text),
             Action::HistoryNavigated(dir) => self.reduce_history_navigated(dir),
             Action::InputCancelled => self.reduce_input_cancelled(),
 
@@ -1585,6 +1587,8 @@ const fn ui_dirty_for(action: &Action) -> bool {
         | Action::PasteReceived(_)
         | Action::InputSubmitted(_)
         | Action::InputReplaced(_)
+        | Action::ImageChipsInserted(_)
+        | Action::UnsentInputRestored(_)
         | Action::HistoryNavigated(_)
         | Action::InputCancelled => true,
 

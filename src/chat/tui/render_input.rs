@@ -259,7 +259,7 @@ pub(super) fn render_input<V: BottomChromeView + ?Sized>(frame: &mut Frame, area
 /// this list is where they are documented.
 #[must_use]
 pub(crate) fn key_help_text() -> String {
-    let rows: [(&str, &str); 24] = [
+    let rows: [(&str, &str); 25] = [
         ("Enter", "send the input"),
         ("Shift+Enter / Ctrl+J", "newline in the input"),
         ("\u{2191}/\u{2193} (empty input)", "scroll the transcript"),
@@ -283,7 +283,8 @@ pub(crate) fn key_help_text() -> String {
         ("Ctrl+C", "interrupt the turn; twice, or on an idle empty input, exit"),
         ("Ctrl+D (empty input)", "exit"),
         ("Ctrl+L", "clear and redraw the screen"),
-        ("@path", "mention a file"),
+        ("@path", "mention a file; @image.png attaches the image"),
+        ("paste an image file path", "attach the image as [Image #N]"),
         ("/copy latest|N", "copy assistant replies"),
         ("/export md|json", "write the full session"),
         ("/help", "this list"),

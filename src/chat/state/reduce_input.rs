@@ -216,6 +216,62 @@ impl ChatState {
         vec![Effect::RequestRedraw]
     }
 
+    /// Insert image chips the input loop prepared (the copies already
+    /// exist), as a paste would insert text: never while approval focus holds
+    /// the keys.
+    #[cfg(feature = "terminal-tui")]
+    pub(super) fn reduce_image_chips_inserted(
+        &mut self,
+        images: &[crate::chat::attachments::PreparedImage],
+    ) -> Vec<Effect> {
+        if self.ui.pending_tool_approval.is_some()
+            || matches!(self.ui.focus, crate::chat::sessions::FocusTarget::Approval)
+        {
+            return vec![Effect::RequestRedraw];
+        }
+        self.ui.input.insert_image_chips(images);
+        let sources = Self::slash_menu_sources_from(
+            &self.ui.sessions_entries,
+            &self.ui.saved_sessions_cache,
+            &self.ui.provider_model_catalog,
+            &self.ui.at_path_candidates,
+            self.session.provider.as_ref(),
+        );
+        crate::chat::tui::sync_slash_menu_for_sources(&self.ui.input, &mut self.ui.slash_menu, sources);
+        vec![Effect::RequestRedraw]
+    }
+
+    #[cfg(not(feature = "terminal-tui"))]
+    #[allow(clippy::needless_pass_by_ref_mut)]
+    pub(super) fn reduce_image_chips_inserted(
+        &mut self,
+        _images: &[crate::chat::attachments::PreparedImage],
+    ) -> Vec<Effect> {
+        vec![Effect::RequestRedraw]
+    }
+
+    /// Put a message that was not sent back into the draft, or into the
+    /// input history when the user is already typing another one.
+    #[cfg(feature = "terminal-tui")]
+    pub(super) fn reduce_unsent_input_restored(&mut self, text: &str) -> Vec<Effect> {
+        let _ = self.ui.input.restore_unsent(text);
+        let sources = Self::slash_menu_sources_from(
+            &self.ui.sessions_entries,
+            &self.ui.saved_sessions_cache,
+            &self.ui.provider_model_catalog,
+            &self.ui.at_path_candidates,
+            self.session.provider.as_ref(),
+        );
+        crate::chat::tui::sync_slash_menu_for_sources(&self.ui.input, &mut self.ui.slash_menu, sources);
+        vec![Effect::RequestRedraw]
+    }
+
+    #[cfg(not(feature = "terminal-tui"))]
+    #[allow(clippy::needless_pass_by_ref_mut)]
+    pub(super) fn reduce_unsent_input_restored(&mut self, _text: &str) -> Vec<Effect> {
+        vec![Effect::RequestRedraw]
+    }
+
     /// Handle a user submission — UI-side bookkeeping only (turn_count + last_submitted).
     ///
     /// Step 2 does not trigger the LLM (Step 3 adds `Effect::StartTurn`).
