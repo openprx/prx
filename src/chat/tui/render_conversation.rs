@@ -728,7 +728,13 @@ pub(super) fn measure_wrapped_rows(lines: &[Line<'_>], width: u16) -> u16 {
 /// `Vec<Line<'_>>` sink.
 fn render_public_message<'a>(lines: &mut Vec<Line<'a>>, role: &str, content: &'a str, ascii: bool) {
     match role {
-        "user" => super::user_rows::push_user_message(lines, content, ascii),
+        "user" => {
+            // A message that woke the turn (another session, a scheduled
+            // result) is not text the user typed: its own row and glyph.
+            if !super::wake_rows::push_wake_message(lines, content, ascii) {
+                super::user_rows::push_user_message(lines, content, ascii);
+            }
+        }
         "assistant" => {
             // PRX chat uses an explicit actor marker for assistant-authored
             // prose so it is visually distinct from tool IO and child-session

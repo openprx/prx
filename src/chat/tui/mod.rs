@@ -30,6 +30,7 @@ mod tool_card;
 mod tool_rows;
 mod user_rows;
 mod views;
+mod wake_rows;
 
 use crate::agent::turn_contracts::ChatMode;
 use crate::chat::action::{MainQueueStatus, ProviderWorkerStatus};
