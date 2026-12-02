@@ -676,6 +676,9 @@ async fn run_gateway_inner(
         }
     };
 
+    // Set synchronously before the drain cancels any turn token, so a woken
+    // mailbox turn cut by the drain is told apart from a failure.
+    crate::runtime::shutdown::mark_stopping();
     let decision_cleanup_result = turn_runtime_owner
         .cleanup
         .drain(tokio::time::Instant::now() + Duration::from_secs(15))

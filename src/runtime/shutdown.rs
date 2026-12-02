@@ -18,3 +18,18 @@ use tokio_util::sync::CancellationToken;
 pub fn never_cancelled_shutdown() -> CancellationToken {
     CancellationToken::new()
 }
+
+/// Set once a graceful stop of this process has begun; never cleared.
+static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Record that the process is stopping. Called on the stop signal and again
+/// right before the gateway drains its turn cleanup owner, so the flag is set
+/// before any turn token is cancelled by the stop, whatever started it.
+pub fn mark_stopping() {
+    STOPPING.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether a graceful stop of this process has begun.
+pub fn is_stopping() -> bool {
+    STOPPING.load(std::sync::atomic::Ordering::SeqCst)
+}

@@ -323,6 +323,7 @@ fn spawn_signal_task(root: CancellationToken) {
             }
         }
         tracing::info!("shutdown signal received; requesting graceful shutdown");
+        crate::runtime::shutdown::mark_stopping();
         root.cancel();
     });
 }
