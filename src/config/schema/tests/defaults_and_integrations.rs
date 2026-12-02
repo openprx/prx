@@ -528,7 +528,7 @@ async fn nodes_config_defaults() {
 async fn chat_config_defaults_to_empty_fullscreen_config() {
     let config = ChatConfig::default();
 
-    assert_eq!(config.max_concurrent_visible_turns, 2);
+    assert_eq!(config.max_concurrent_visible_turns, 1);
 }
 
 #[test]
@@ -583,7 +583,7 @@ async fn chat_config_roundtrips_without_renderer_mode() {
     assert_eq!(decoded.max_concurrent_visible_turns, 3);
 
     let defaulted: ChatConfig = toml::from_str("").unwrap();
-    assert_eq!(defaulted.max_concurrent_visible_turns, 2);
+    assert_eq!(defaulted.max_concurrent_visible_turns, 1);
 }
 
 // ── Serde round-trip ─────────────────────────────────────

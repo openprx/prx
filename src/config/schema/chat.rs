@@ -3,7 +3,8 @@ use super::{Deserialize, JsonSchema, Result, Serialize};
 /// Interactive chat configuration (`[chat]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ChatConfig {
-    /// Maximum concurrent visible provider turns in the TUI Redux driver.
+    /// Maximum concurrent visible provider turns in the TUI Redux driver. The default of 1 runs one
+    /// visible turn at a time and queues later prompts; 2 or more restores concurrent turns.
     #[serde(default = "default_chat_max_concurrent_visible_turns")]
     pub max_concurrent_visible_turns: usize,
     /// How this chat process reaches the daemon it borrows channels from.
@@ -27,7 +28,7 @@ impl ChatConfig {
 }
 
 pub(super) const fn default_chat_max_concurrent_visible_turns() -> usize {
-    2
+    1
 }
 
 /// Where `prx chat` sends its outbound messages (`[chat.daemon]`).
