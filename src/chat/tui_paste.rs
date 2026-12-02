@@ -25,17 +25,101 @@ const BURST_ENTER_HOLD: Duration = Duration::from_millis(20);
 
 /// A key that types text in a burst: a printable character, plain or shifted
 /// (terminals report an upper-case letter with Shift), pressed or repeated.
-fn burst_text_char(key: &KeyEvent) -> Option<char> {
-    if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
-        return None;
+pub(super) fn burst_text_char(key: &KeyEvent) -> Option<char> {
+    if let Some(ch) = super::tui_loop::plain_character_from_key(key) {
+        return (!ch.is_control()).then_some(ch);
     }
-    if key.modifiers != KeyModifiers::NONE && key.modifiers != KeyModifiers::SHIFT {
+    if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) || key.modifiers != KeyModifiers::SHIFT {
         return None;
     }
     match key.code {
         KeyCode::Char(ch) if !ch.is_control() => Some(ch),
         _ => None,
     }
+}
+
+/// Longest gap between two keys of one burst: a typed character this close
+/// before a recognised burst belongs to it. Keys a person types are tens of
+/// milliseconds apart at the fastest; keys a terminal delivers for a paste
+/// arrive back to back.
+const BURST_JOIN_GAP: Duration = Duration::from_millis(10);
+
+/// Most characters taken back from the input into one burst.
+const MAX_JOINED_TYPED_CHARS: usize = 256;
+
+/// The characters typed one by one just before a burst was recognised: the
+/// first keys of a paste can arrive before the next ones are queued, and are
+/// then inserted as typed text. Each character joins the run only when it
+/// came at most [`BURST_JOIN_GAP`] after the previous one; any other key
+/// ends the run.
+#[derive(Default)]
+pub(super) struct TypedRun {
+    text: String,
+    last_at: Option<Instant>,
+}
+
+impl TypedRun {
+    /// A character was typed (inserted as a single key) at `at`.
+    pub(super) fn note(&mut self, ch: char, at: Instant) {
+        let continues = self
+            .last_at
+            .is_some_and(|last| at.saturating_duration_since(last) <= BURST_JOIN_GAP);
+        if !continues || self.text.chars().nth(MAX_JOINED_TYPED_CHARS).is_some() {
+            self.text.clear();
+        }
+        self.text.push(ch);
+        self.last_at = Some(at);
+    }
+
+    /// Any other key or event: the run ends.
+    pub(super) fn clear(&mut self) {
+        self.text.clear();
+        self.last_at = None;
+    }
+
+    /// The run, when the burst that starts at `burst_at` continues it; the
+    /// run ends either way.
+    fn take_joining(&mut self, burst_at: Instant) -> String {
+        let joins = self
+            .last_at
+            .is_some_and(|last| burst_at.saturating_duration_since(last) <= BURST_JOIN_GAP);
+        let text = std::mem::take(&mut self.text);
+        self.last_at = None;
+        if joins { text } else { String::new() }
+    }
+}
+
+/// Take the characters of `run` that belong to the burst starting at
+/// `burst_at` back out of both input copies, when they are still exactly the
+/// text right before the cursor, and return them to be pasted with the
+/// burst. Empty when nothing is taken back.
+pub(super) fn take_back_typed_run(
+    run: &mut TypedRun,
+    burst_at: Instant,
+    mirror: &std::sync::Arc<parking_lot::Mutex<super::tui::TuiState>>,
+    chat_dispatcher: &super::dispatcher::ChatDispatcher,
+) -> String {
+    let typed = run.take_joining(burst_at);
+    if typed.is_empty() {
+        return typed;
+    }
+    let backspace = KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE);
+    {
+        let mut guard = mirror.lock();
+        if !guard.input.typed_tail_matches(&typed) {
+            return String::new();
+        }
+        for _ in typed.chars() {
+            let _ = guard.input.handle_key(backspace);
+        }
+    }
+    for _ in typed.chars() {
+        let _ = chat_dispatcher.dispatch_or_log(
+            crate::chat::action::Action::KeyPressed(backspace),
+            "chat.tui_key_burst_take_back",
+        );
+    }
+    typed
 }
 
 /// An unmodified press of `code`.

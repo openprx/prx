@@ -75,17 +75,20 @@ pub(super) fn return_refused_input(
     }
 }
 
-/// The system line for a refused message.
-pub(super) fn refusal_notice(provider_name: &str, model: &str, returned: RefusedInputReturn) -> String {
-    let provider_label = crate::providers::redact_endpoint_userinfo(provider_name);
-    let returned = match returned {
-        RefusedInputReturn::InputBox => "Not sent; the message is back in the input box.",
-        RefusedInputReturn::History => "Not sent; the message is in the input history (Ctrl+P).",
-        RefusedInputReturn::Nowhere => "Not sent.",
-    };
-    format!(
-        "Model {provider_label}/{model} takes no image input (catalog vision_input). {returned} Switch with /model or remove the [Image #n] chips."
-    )
+/// The system line for a refused message, with the model named as the
+/// status line shortens it (the last path segment).
+pub(super) fn refusal_notice(model: &str, returned: RefusedInputReturn) -> String {
+    let short = model.rsplit('/').next().unwrap_or(model);
+    let next = "remove the image (Backspace on the chip) or switch model with /model.";
+    match returned {
+        RefusedInputReturn::InputBox => {
+            format!("Not sent: {short} cannot read images. Your message is back in the input; {next}")
+        }
+        RefusedInputReturn::History => {
+            format!("Not sent: {short} cannot read images. Your message is in the input history (Ctrl+P); {next}")
+        }
+        RefusedInputReturn::Nowhere => format!("Not sent: {short} cannot read images; {next}"),
+    }
 }
 
 /// Whether `input` carries an image: a live `[IMAGE:...]` marker, or an

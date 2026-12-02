@@ -600,6 +600,18 @@ async fn run_internal(
 
             // Created before `terminal_input` shows the banner, so a press from then on is kept for the handler below.
             let interrupts = startup::interrupt_listener()?;
+            // Image copies attached in the input box: made by the input loop,
+            // kept when an admitted message names them, swept at exit. Copies
+            // left by runs of this state that ended without their sweep are
+            // swept first.
+            #[cfg(feature = "terminal-tui")]
+            let chat_attachments = {
+                let state_dir = crate::auth::state_dir_from_config(&config);
+                super::attachments::sweep_dead_runs(&state_dir);
+                Arc::new(parking_lot::Mutex::new(super::attachments::AttachmentStore::new(
+                    &state_dir,
+                )))
+            };
 
             // ── Ctrl+C shared state ─────────────────────────────────────
             // Tracks the timestamp (ms) of the last Ctrl+C press for double-press detection.
@@ -635,6 +647,7 @@ async fn run_internal(
                     &config,
                     &security,
                     &stdin_closed,
+                    &chat_attachments,
                 )
                 .await
             };
@@ -958,6 +971,41 @@ async fn run_internal(
                 };
                 let user_input = msg.content.clone();
                 let synthetic_ui_command = is_synthetic_ui_command(&msg);
+                // A typed message with an image, for a model without image
+                // input, is not sent: checked before its echo, so it leaves no
+                // user row and nothing is stored; the draft goes back to the
+                // user (the turn engine's own capability check, run first).
+                if !synthetic_ui_command
+                    && mailbox_input.is_none()
+                    && super::is_local_operator_input(&msg)
+                    && !msg.sender_is_bot
+                    && !user_input.starts_with('/')
+                    && super::image_input_check::refuses_image_input(
+                        &user_input,
+                        provider.as_ref(),
+                        current_provider_owned.as_str(),
+                        current_model_owned.as_str(),
+                        &turn_service,
+                        &config.workspace_dir,
+                        security.autonomy,
+                    )
+                {
+                    #[cfg(feature = "terminal-tui")]
+                    let returned = super::image_input_check::return_refused_input(
+                        &user_input,
+                        redraw_tx_for_main.is_some(),
+                        &chat_mirror,
+                        &chat_dispatcher,
+                    );
+                    #[cfg(not(feature = "terminal-tui"))]
+                    let returned = super::image_input_check::RefusedInputReturn::Nowhere;
+                    surface_session_message(
+                        &chat_dispatcher,
+                        sessions_redraw_handle.as_ref(),
+                        &super::image_input_check::refusal_notice(current_model_owned.as_str(), returned),
+                    );
+                    continue;
+                }
                 // Armed here, at the top, because the turn body has many exits — a
                 // slash command short-circuits it, a cancellation unwinds it, `/quit`
                 // breaks the loop — and an assigner left waiting forever is the worst
@@ -1108,6 +1156,11 @@ async fn run_internal(
                 plain_mode_turn_failed && one_shot.is_none(),
             )
             .await;
+            // Every exit (`/quit`, `/exit`, Ctrl+D, double Ctrl+C, SIGTERM,
+            // SIGHUP, end of input) ends here: delete the image copies no
+            // admitted message names.
+            #[cfg(feature = "terminal-tui")]
+            chat_attachments.lock().sweep_unsent();
             // The dispatcher is drained now: a save that failed during exit,
             // including one only seen while draining, has latched by this point, and
             // `/exit` or EOF must not report success over it.

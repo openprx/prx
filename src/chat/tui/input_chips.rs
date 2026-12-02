@@ -139,18 +139,20 @@ impl TuiInput {
         format!("{PASTE_CHIP_SENTINEL_START}{CHIP_TOKEN_NAMESPACE}i{id}{PASTE_CHIP_SENTINEL_END}")
     }
 
-    /// Insert one chip per image at the cursor, each followed by a space. A
-    /// chip expands to its label and a live `[IMAGE:<stored copy>]` marker,
-    /// so the label stays in the text the model reads and the multimodal
-    /// path turns the marker into the image. Images that no longer fit the
-    /// draft cap are left out and `truncated` is set.
+    /// Insert one chip per image at the cursor. A chip shows its label and
+    /// one trailing space, which belong to the chip: one Backspace (or
+    /// Delete) removes both, as for a text chip. It expands to the label and
+    /// a live `[IMAGE:<stored copy>]` marker plus that space, so the label
+    /// stays in the text the model reads and the multimodal path turns the
+    /// marker into the image. Images that no longer fit the draft cap are
+    /// left out and `truncated` is set.
     pub fn insert_image_chips(&mut self, images: &[PreparedImage]) {
         for image in images {
             self.snap_cursor_after_chip();
             let id = self.next_image_chip_id;
-            let placeholder = image_chip_label(id, image);
-            let content = format!("{placeholder} [IMAGE:{}]", image.stored_path);
-            if self.byte_len().saturating_add(content.len()).saturating_add(1) > INPUT_MAX_BYTES {
+            let label = image_chip_label(id, image);
+            let content = format!("{label} [IMAGE:{}] ", image.stored_path);
+            if self.byte_len().saturating_add(content.len()) > INPUT_MAX_BYTES {
                 self.truncated = true;
                 return;
             }
@@ -158,27 +160,42 @@ impl TuiInput {
             let token = Self::image_chip_token(id);
             self.paste_chips.push(PasteChip {
                 token: token.clone(),
-                placeholder,
+                placeholder: format!("{label} "),
                 content,
             });
             self.insert_chip_token(&token);
-            self.insert_str(" ");
         }
     }
 
     /// Put back a message that was not sent: into the draft when it is
-    /// empty; otherwise the draft the user is typing stays, and the message
-    /// goes into the input history, where the history keys bring it back.
-    /// Returns whether it went into the draft.
+    /// empty, as the user had it before Enter (its chips as chips, from the
+    /// history entry Enter recorded for it; plain text when no entry holds
+    /// it); otherwise the draft the user is typing stays, and the message is
+    /// already in the input history. Returns whether it went into the draft.
     pub fn restore_unsent(&mut self, text: &str) -> bool {
-        if self.is_empty() {
-            self.set_text(text);
-            self.clear_navigation_state();
-            true
-        } else {
-            self.record_history(text.to_string());
-            false
+        let recorded = self.history.iter().rposition(|entry| entry.text.trim() == text.trim());
+        if !self.is_empty() {
+            if recorded.is_none() {
+                self.record_history(text.to_string());
+            }
+            return false;
         }
+        match recorded {
+            Some(pos) => self.load_history_entry(pos),
+            None => self.set_text(text),
+        }
+        self.clear_navigation_state();
+        true
+    }
+
+    /// Whether `typed` is exactly the text right before the cursor, on the
+    /// cursor's line (typed characters hold no line break and no chip).
+    pub(crate) fn typed_tail_matches(&self, typed: &str) -> bool {
+        let (line_idx, offset) = self.cursor;
+        self.lines
+            .get(line_idx)
+            .and_then(|line| line.get(..offset))
+            .is_some_and(|before| before.ends_with(typed))
     }
 
     /// Drop the chips whose token is no longer in the draft (after an edit

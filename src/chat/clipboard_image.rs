@@ -108,7 +108,7 @@ impl ClipboardImagePaste {
         &mut self,
         mirror: &std::sync::Arc<parking_lot::Mutex<super::tui::TuiState>>,
         chat_dispatcher: &super::dispatcher::ChatDispatcher,
-        attachments: &mut super::attachments::AttachmentStore,
+        attachments: &parking_lot::Mutex<super::attachments::AttachmentStore>,
     ) -> bool {
         let Some((rx, started)) = &self.pending else {
             return false;
@@ -120,7 +120,8 @@ impl ClipboardImagePaste {
             Err(mpsc::TryRecvError::Disconnected) => ClipboardRead::Failed("reader stopped"),
         };
         self.pending = None;
-        match prepare(read, attachments) {
+        let prepared = prepare(read, &mut attachments.lock());
+        match prepared {
             Ok(images) => insert_images(images, mirror, chat_dispatcher),
             Err(line) => {
                 let _ = chat_dispatcher.dispatch_or_log(

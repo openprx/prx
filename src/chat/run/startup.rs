@@ -480,6 +480,7 @@ pub(super) async fn terminal_input(
     config: &Config,
     security: &Arc<crate::security::SecurityPolicy>,
     stdin_closed: &CancellationToken,
+    attachments: &Arc<parking_lot::Mutex<crate::chat::attachments::AttachmentStore>>,
 ) -> (Option<TerminalGuard>, Option<mpsc::Sender<()>>) {
     let banner = ui_startup.banner;
     let session_line = crate::chat::session_glue::current_chat_session_line(ui_startup.session_id);
@@ -574,7 +575,7 @@ pub(super) async fn terminal_input(
                     Arc::clone(pty_handoff),
                     config.workspace_dir.clone(),
                     Arc::clone(security),
-                    crate::auth::state_dir_from_config(config),
+                    Arc::clone(attachments),
                 );
                 (Some(guard), Some(redraw_tx_main))
             }
@@ -818,6 +819,29 @@ pub(super) fn sigterm_handler(shutdown: &CancellationToken, chat_dispatcher: &di
             Err(e) => {
                 tracing::warn!(error = %crate::agent::diagnostics::error_class(&e), "Failed to register SIGTERM handler");
             }
+        }
+    }
+    // SIGHUP (the terminal hung up) takes the same graceful exit as SIGTERM
+    // instead of the default immediate termination, so the exit path (session
+    // save, attachment sweep) runs.
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()) {
+        Ok(mut sighup) => {
+            let shutdown_signal = shutdown.clone();
+            let dispatcher_for_sighup = chat_dispatcher.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    biased;
+                    () = shutdown_signal.cancelled() => {}
+                    _ = sighup.recv() => {
+                        let _ = dispatcher_for_sighup
+                            .dispatch_or_log(crate::chat::action::Action::ShutdownRequested, "chat.shutdown_sighup");
+                        shutdown_signal.cancel();
+                    }
+                }
+            });
+        }
+        Err(e) => {
+            tracing::warn!(error = %crate::agent::diagnostics::error_class(&e), "Failed to register SIGHUP handler");
         }
     }
 }

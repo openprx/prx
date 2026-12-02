@@ -186,15 +186,19 @@ a `[IMAGE:...]` marker inside it is made inert and never read. On a terminal
 without bracketed paste, a pasted line break becomes a newline in the box, so a
 paste never sends itself. A sent message of more than 12 lines is shown as its
 first 8 lines and a `... N more lines` row; `Ctrl+O` shows it whole, and the
-history keys bring the placeholders back. A user message is stored with its
+input history (`Ctrl+P` / `Ctrl+N`; the arrow keys scroll the transcript)
+brings the placeholders back. A user message is stored with its
 secrets masked and cut at 1 MiB.
 
-To attach an image, paste (or drop) the path of a png, jpeg, gif or webp file,
-or several such paths and nothing else: the box shows `[Image #N name WxH]`,
+To attach an image, paste (or drop) the path of a png, jpeg, gif or webp file
+(spaces in one whole path need no quoting), or several such paths, quoted or
+escaped, and nothing else: the box shows `[Image #N name WxH]`,
 and the image is copied once into `<state dir>/chat-attachments/<run>/`
 (owner-only). The message carries the label and an `[IMAGE:<copy>]` marker, so
-later turns and a resumed session send the image again; copies of unsent
-images are deleted when the chat exits. `@shot.png` attaches the image to that
+later turns and a resumed session send the image again. A copy that no admitted
+message names (a deleted chip, a draft never sent, a refused message) is
+deleted when the chat exits, and a chat that ended without that sweep is swept
+at the next start. `@shot.png` attaches the image to that
 turn only, instead of reading the file as text. `Ctrl+V` or `Alt+V` in the
 input box attaches the image on the system clipboard as `[Image #N clipboard
 WxH]`, reduced to at most 2048 px on the long side and stored as PNG in the same

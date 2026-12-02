@@ -266,7 +266,10 @@ pub(crate) fn key_help_text() -> String {
         ("End/PageDown", "scroll forward to the newest output"),
         ("mouse wheel", "scroll the transcript"),
         ("drag select/copy", "copy transcript rows"),
-        ("Ctrl+P/N history", "previous / next submitted input"),
+        (
+            "Ctrl+P / Ctrl+N",
+            "input history: previous / next sent message, with its paste chips (\u{2191}/\u{2193} do not recall history)",
+        ),
         ("Ctrl+R", "reverse-search submitted input"),
         (
             "\u{2190}/\u{2192} session (empty input)",

@@ -61,22 +61,10 @@
             retirement.finish(drained);
             anyhow::ensure!(drained, "previous chat catalog writes were not confirmed");
         }
-        // A typed message with an image, for a model without image input, is
-        // not admitted: it goes back to the user (capability check of the turn
-        // engine, run before admission).
-        if super::is_local_operator_input(&msg) && !msg.sender_is_bot
-            && super::image_input_check::refuses_image_input(&user_input, provider.as_ref(), provider_name, model_name,
-                &turn_service, &config.workspace_dir, security.autonomy)
-        {
-            #[cfg(feature = "terminal-tui")]
-            let returned = super::image_input_check::return_refused_input(
-                &user_input, redraw_tx_for_main.is_some(), &chat_mirror, &chat_dispatcher,
-            );
-            #[cfg(not(feature = "terminal-tui"))]
-            let returned = super::image_input_check::RefusedInputReturn::Nowhere;
-            emit_chat_output(&super::image_input_check::refusal_notice(provider_name, model_name, returned));
-            continue;
-        }
+        // The image copies this message names are kept from here on: noted
+        // before the row is recorded, so a crash keeps rather than loses them.
+        #[cfg(feature = "terminal-tui")]
+        chat_attachments.lock().note_admitted(&user_input);
         fabric_turn_seq += 1;
         // D8-2: one run_id per turn, generated at the turn entry and reused by
         // every run_id consumer within this loop iteration (user event, route

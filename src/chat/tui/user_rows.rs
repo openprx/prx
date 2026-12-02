@@ -19,7 +19,8 @@ const IMAGE_MARKER_OPENING: &str = "[IMAGE:";
 
 /// Push the rows of one user message: `> ` and its first row, the other rows
 /// indented two cells, and for a message of more than 12 rows only the first
-/// 8 plus a dim `... N more lines, C chars` row.
+/// 8 plus a dim `… N more lines · M lines, C chars total` row, where M and C
+/// count the whole message as shown.
 pub(super) fn push_user_message<'a>(lines: &mut Vec<Line<'a>>, content: &'a str, ascii: bool) {
     match user_text_for_display(content) {
         Cow::Borrowed(text) => push_rows(lines, text, text.lines().map(Cow::Borrowed), ascii),
@@ -51,11 +52,15 @@ fn push_rows<'a>(lines: &mut Vec<Line<'a>>, text: &str, rows: impl Iterator<Item
     }
     if kept < total_rows {
         let hidden = total_rows.saturating_sub(kept);
+        // The whole sent message: its rows as `str::lines` counts them (a
+        // trailing newline opens no row) and its characters.
         let chars = text.chars().count();
-        let separator = if ascii { "-" } else { "\u{b7}" };
+        let (ellipsis, separator) = if ascii { ("...", "-") } else { ("\u{2026}", "\u{b7}") };
         let line_word = if hidden == 1 { "line" } else { "lines" };
         lines.push(Line::from(Span::styled(
-            format!("  ... {hidden} more {line_word}, {chars} chars {separator} Ctrl+O for full transcript"),
+            format!(
+                "  {ellipsis} {hidden} more {line_word} {separator} {total_rows} lines, {chars} chars total {separator} Ctrl+O for full transcript"
+            ),
             Style::default().fg(Color::DarkGray),
         )));
     }

@@ -123,6 +123,19 @@ fn pasted_paths(text: &str) -> Option<Vec<PathBuf>> {
     words.iter().map(|word| word_as_path(word)).collect()
 }
 
+/// A paste that, trimmed, is one line of 2 to 4096 characters, read as one
+/// absolute path (or `~/` path or `file://` URL) as it stands, spaces
+/// included, without shell splitting.
+#[cfg(feature = "terminal-tui")]
+fn whole_paste_as_one_path(text: &str) -> Option<PathBuf> {
+    let trimmed = text.trim();
+    let chars = trimmed.chars().count();
+    if !(2..=MAX_PASTED_PATHS_CHARS).contains(&chars) || trimmed.contains(['\n', '\r']) {
+        return None;
+    }
+    word_as_path(trimmed)
+}
+
 #[cfg(feature = "terminal-tui")]
 fn word_as_path(word: &str) -> Option<PathBuf> {
     let decoded;
@@ -258,19 +271,37 @@ fn stored_file_name(original: &str) -> String {
     }
 }
 
+/// Name of the lock file a live chat run holds in its run directory.
+#[cfg(feature = "terminal-tui")]
+const RUN_LOCK_FILE: &str = ".lock";
+
+/// Name of the run's manifest of copies that entered an admitted message.
+#[cfg(feature = "terminal-tui")]
+const ADMITTED_MANIFEST_FILE: &str = ".admitted";
+
 /// The private copies of the images this chat run attached:
 /// `<state_dir>/chat-attachments/<run_id>/` (directory 0700, files 0600).
 ///
-/// Owned by the TUI input loop. A copy named by a submitted message is kept,
-/// because later turns and resumed sessions re-send it from the stored
-/// marker; every other copy is deleted when the store is dropped at chat
-/// exit, and the run directory with it once empty.
+/// Shared by the TUI input loop, which makes the copies, and the chat's main
+/// loop, which notes the copies a message names when that message is
+/// admitted as a turn ([`Self::note_admitted`]) and sweeps at chat exit
+/// ([`Self::sweep_unsent`]). An admitted copy is kept, because later turns
+/// and resumed sessions re-send it from the stored marker; every other copy
+/// (a chip deleted from the draft, a draft never sent, a message refused
+/// before admission) is deleted at exit, and the run directory with it once
+/// no copy is left.
+///
+/// The run holds an exclusive lock on `<run_dir>/.lock` for its lifetime and
+/// writes the admitted copies' names to `<run_dir>/.admitted` before their
+/// message is recorded. A run that ended without its sweep (a crash, a kill)
+/// is swept by the next chat start of the same state ([`sweep_dead_runs`]).
 #[cfg(feature = "terminal-tui")]
 pub(super) struct AttachmentStore {
     root: PathBuf,
     run_dir: Option<PathBuf>,
+    lock: Option<std::fs::File>,
     created: Vec<PathBuf>,
-    submitted: std::collections::HashSet<PathBuf>,
+    admitted: std::collections::HashSet<PathBuf>,
 }
 
 #[cfg(feature = "terminal-tui")]
@@ -279,8 +310,9 @@ impl AttachmentStore {
         Self {
             root: state_dir.join("chat-attachments"),
             run_dir: None,
+            lock: None,
             created: Vec::new(),
-            submitted: std::collections::HashSet::new(),
+            admitted: std::collections::HashSet::new(),
         }
     }
 
@@ -288,7 +320,16 @@ impl AttachmentStore {
     /// text consists only of paths of attachable image files. `None` (the
     /// paste is then text) when any word is not one, or when a copy fails;
     /// copies made before the failure are removed.
+    ///
+    /// A paste that is, as a whole, the absolute path of one image file is
+    /// that file, even with unescaped spaces in it; several paths must be
+    /// separated (quoted, escaped, or one per line).
     pub(super) fn attach_pasted_paths(&mut self, text: &str) -> Option<Vec<PreparedImage>> {
+        if let Some(path) = whole_paste_as_one_path(text)
+            && open_image_file(&path).is_some()
+        {
+            return self.attach_paths(&[path]);
+        }
         let paths = pasted_paths(text)?;
         self.attach_paths(&paths)
     }
@@ -343,14 +384,7 @@ impl AttachmentStore {
         let stored_path = marker_safe_path(&target).ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::InvalidInput, "attachment path is not marker-safe")
         })?;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&target)?;
+        let mut file = create_private_file(&target, false)?;
         self.created.push(target);
         std::io::copy(source, &mut file)?;
         file.sync_all()?;
@@ -361,8 +395,11 @@ impl AttachmentStore {
         })
     }
 
-    /// The run directory, created (0700) on first use.
+    /// The run directory, created (0700) on first use, with the run's lock
+    /// file created and locked.
     fn run_dir(&mut self) -> std::io::Result<PathBuf> {
+        use fs2::FileExt as _;
+
         if let Some(dir) = &self.run_dir {
             return Ok(dir.clone());
         }
@@ -370,20 +407,78 @@ impl AttachmentStore {
         let run_id = format!("{}-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"), std::process::id());
         let dir = self.root.join(run_id);
         crate::util::create_private_dir_all(&dir)?;
+        let lock = create_private_file(&dir.join(RUN_LOCK_FILE), true)?;
+        lock.try_lock_exclusive()?;
+        self.lock = Some(lock);
         self.run_dir = Some(dir.clone());
         Ok(dir)
     }
 
-    /// Keep the copies the live `[IMAGE:...]` markers of a submitted message name.
-    pub(super) fn mark_submitted(&mut self, text: &str) {
+    /// Note the copies the live `[IMAGE:...]` markers of `text` name, as the
+    /// message is admitted: they are kept at exit. Their names are written to
+    /// the run's manifest first, so a crash after this keeps them too.
+    pub(super) fn note_admitted(&mut self, text: &str) {
         if self.created.is_empty() {
             return;
         }
+        let mut names = String::new();
         for reference in crate::multimodal::parse_image_markers(text).1 {
             let path = PathBuf::from(reference);
-            if self.created.contains(&path) {
-                self.submitted.insert(path);
+            if self.created.contains(&path) && !self.admitted.contains(&path) {
+                if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+                    names.push_str(name);
+                    names.push('\n');
+                }
+                self.admitted.insert(path);
             }
+        }
+        if names.is_empty() {
+            return;
+        }
+        let Some(dir) = &self.run_dir else {
+            return;
+        };
+        let written = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(dir.join(ADMITTED_MANIFEST_FILE))
+            .and_then(|mut manifest| {
+                use std::io::Write as _;
+                manifest.write_all(names.as_bytes())?;
+                manifest.sync_all()
+            });
+        if let Err(error) = written {
+            // The copies stay kept by this run's exit sweep; only a crash
+            // before exit would then lose them to the next start's sweep.
+            tracing::warn!(error_kind = ?error.kind(), "chat attachment manifest write failed");
+        }
+    }
+
+    /// Delete every copy of this run that no admitted message names, then the
+    /// run's lock, manifest and directory once no copy is left. Idempotent;
+    /// run at chat exit and again when the store is dropped.
+    pub(super) fn sweep_unsent(&mut self) {
+        let mut removed = 0usize;
+        let admitted = &self.admitted;
+        self.created.retain(|path| {
+            if admitted.contains(path) {
+                return true;
+            }
+            if std::fs::remove_file(path).is_ok() {
+                removed = removed.saturating_add(1);
+            }
+            false
+        });
+        if self.created.is_empty()
+            && let Some(dir) = self.run_dir.take()
+        {
+            self.lock = None;
+            let _ = std::fs::remove_file(dir.join(RUN_LOCK_FILE));
+            let _ = std::fs::remove_file(dir.join(ADMITTED_MANIFEST_FILE));
+            let _ = std::fs::remove_dir(&dir);
+        }
+        if removed > 0 {
+            tracing::info!(removed, "unsent chat image copies deleted");
         }
     }
 }
@@ -391,18 +486,90 @@ impl AttachmentStore {
 #[cfg(feature = "terminal-tui")]
 impl Drop for AttachmentStore {
     fn drop(&mut self) {
-        let mut removed = 0usize;
-        for path in &self.created {
-            if !self.submitted.contains(path) && std::fs::remove_file(path).is_ok() {
-                removed = removed.saturating_add(1);
-            }
-        }
-        if let Some(dir) = &self.run_dir {
-            // Fails while submitted copies remain, which is intended.
-            let _ = std::fs::remove_dir(dir);
-        }
-        if removed > 0 {
-            tracing::info!(removed, "unsent chat image copies deleted at exit");
+        self.sweep_unsent();
+    }
+}
+
+/// Create `path` owner-only (0600); `reuse` opens an existing file instead of
+/// requiring a new one.
+#[cfg(feature = "terminal-tui")]
+fn create_private_file(path: &Path, reuse: bool) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    if reuse {
+        options.create(true).truncate(false);
+    } else {
+        options.create_new(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// Sweep the attachment directories of chat runs of this state that ended
+/// without their own sweep (a crash or a kill): a run directory whose lock no
+/// live process holds loses every copy its manifest does not list as
+/// admitted, and is removed once none is left. A directory without a lock
+/// file (written by an older build) is left alone, since which of its
+/// copies stored messages name is not known. Run at chat start.
+#[cfg(feature = "terminal-tui")]
+pub(super) fn sweep_dead_runs(state_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(state_dir.join("chat-attachments")) else {
+        return;
+    };
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            removed = removed.saturating_add(sweep_dead_run(&entry.path()));
         }
     }
+    if removed > 0 {
+        tracing::info!(removed, "unsent chat image copies of ended runs deleted");
+    }
+}
+
+/// Sweep one run directory if no live run holds its lock; the number of
+/// copies deleted.
+#[cfg(feature = "terminal-tui")]
+fn sweep_dead_run(dir: &Path) -> usize {
+    use fs2::FileExt as _;
+
+    let lock_path = dir.join(RUN_LOCK_FILE);
+    let Ok(lock) = std::fs::OpenOptions::new().write(true).open(&lock_path) else {
+        return 0;
+    };
+    if lock.try_lock_exclusive().is_err() {
+        return 0;
+    }
+    let manifest_path = dir.join(ADMITTED_MANIFEST_FILE);
+    let admitted: std::collections::HashSet<String> = std::fs::read_to_string(&manifest_path)
+        .map(|text| text.lines().map(str::to_string).collect())
+        .unwrap_or_default();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    let mut kept = 0usize;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == RUN_LOCK_FILE || name == ADMITTED_MANIFEST_FILE {
+            continue;
+        }
+        let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+        if is_file && !admitted.contains(&name) && std::fs::remove_file(entry.path()).is_ok() {
+            removed = removed.saturating_add(1);
+        } else {
+            kept = kept.saturating_add(1);
+        }
+    }
+    if kept == 0 {
+        drop(lock);
+        let _ = std::fs::remove_file(&lock_path);
+        let _ = std::fs::remove_file(&manifest_path);
+        let _ = std::fs::remove_dir(dir);
+    }
+    removed
 }

@@ -335,7 +335,7 @@ pub(super) fn spawn_tui_unified_loop(
     handoff: Arc<crate::chat::sessions::pty::HandoffControl>,
     workspace_dir: std::path::PathBuf,
     security: Arc<crate::security::SecurityPolicy>,
-    state_dir: std::path::PathBuf,
+    attachments: std::sync::Arc<parking_lot::Mutex<super::attachments::AttachmentStore>>,
 ) {
     // Dedicated OS thread, not the tokio blocking pool: this loop only ends at
     // shutdown, so parking it in the pool would permanently retire one of the
@@ -363,7 +363,7 @@ pub(super) fn spawn_tui_unified_loop(
                 &handoff,
                 workspace_dir,
                 security,
-                &state_dir,
+                &attachments,
             );
             if let Err(e) = result {
                 tracing::error!(error = %crate::agent::diagnostics::error_class(&e), "TUI unified loop error");
@@ -571,7 +571,7 @@ pub(super) fn run_tui_unified_loop(
     handoff: &Arc<crate::chat::sessions::pty::HandoffControl>,
     workspace_dir: std::path::PathBuf,
     security: Arc<crate::security::SecurityPolicy>,
-    state_dir: &std::path::Path,
+    attachments: &std::sync::Arc<parking_lot::Mutex<super::attachments::AttachmentStore>>,
 ) -> Result<()> {
     use crate::channels::traits::ChannelMessage;
     let controlled = producer.as_ref().map(|producer| producer.profile());
@@ -615,11 +615,11 @@ pub(super) fn run_tui_unified_loop(
     // diffed against cells the terminal may no longer hold.
     let mut force_full_repaint = false;
     let mut pending_events = VecDeque::new();
-    // Copies of attached images; unsent ones are deleted when this loop
-    // ends, on every exit path, by the store's drop.
-    let mut attachments = super::attachments::AttachmentStore::new(state_dir);
     // Ctrl+V / Alt+V clipboard image read, run off this thread.
     let mut clipboard_paste = super::clipboard_image::ClipboardImagePaste::default();
+    // Characters typed one by one right before a key burst, taken into the
+    // burst's paste when they belong to it.
+    let mut typed_run = super::tui_paste::TypedRun::default();
 
     // 150 ms only while an on-screen animation is active. Idle mode uses a long
     // poll so a completed/empty TUI does not keep a fixed redraw/tick cadence.
@@ -697,7 +697,7 @@ pub(super) fn run_tui_unified_loop(
         }
 
         // ── 2. Wait for the next input event, with a 50 ms floor ──────
-        if clipboard_paste.finish(&mirror, chat_dispatcher, &mut attachments) {
+        if clipboard_paste.finish(&mirror, chat_dispatcher, attachments) {
             deferred_redraw_requested = true;
         }
         let ev = if let Some(ev) = pending_events.pop_front() {
@@ -739,11 +739,18 @@ pub(super) fn run_tui_unified_loop(
                     }
                     continue;
                 }
-                if let Some(ch) = plain_character_from_key(&key) {
+                let burst_char = super::tui_paste::burst_text_char(&key);
+                if burst_char.is_none() {
+                    typed_run.clear();
+                }
+                if let Some(ch) = burst_char {
+                    let burst_at = Instant::now();
                     let mut text = String::new();
                     text.push(ch);
                     super::tui_paste::drain_key_burst(&mut text, &mut pending_events)?;
-                    if text.len() > 1 {
+                    if text.chars().nth(1).is_none() {
+                        typed_run.note(ch, burst_at);
+                    } else {
                         let approval_active = {
                             let mirror_guard = mirror.lock();
                             mirror_guard.pending_tool_approval.is_some()
@@ -755,11 +762,16 @@ pub(super) fn run_tui_unified_loop(
                             continue;
                         }
                         close_saved_session_picker_for_text(&mirror, chat_dispatcher);
+                        let typed =
+                            super::tui_paste::take_back_typed_run(&mut typed_run, burst_at, &mirror, chat_dispatcher);
+                        if !typed.is_empty() {
+                            text.insert_str(0, &typed);
+                        }
                         super::tui_paste::insert_pasted_text(
                             text,
                             &mirror,
                             chat_dispatcher,
-                            &mut attachments,
+                            &mut attachments.lock(),
                             "chat.tui_key_burst",
                         );
                         refresh_at_path_candidates_for_tui(
@@ -834,7 +846,6 @@ pub(super) fn run_tui_unified_loop(
                         if trimmed.is_empty() {
                             continue;
                         }
-                        attachments.mark_submitted(&trimmed);
                         // `/exit` uses the same input queue as every other
                         // submitted command. The async owner can therefore
                         // hold it behind an in-flight turn's persistence
@@ -1186,6 +1197,7 @@ pub(super) fn run_tui_unified_loop(
                 }
             }
             Event::Paste(text) => {
+                typed_run.clear();
                 // P3 rearch: bracketed-paste mode (enabled in
                 // `TerminalGuard::enter`) is what makes CJK IME input
                 // *and* multi-line clipboard paste actually work. Without
@@ -1206,7 +1218,7 @@ pub(super) fn run_tui_unified_loop(
                     text,
                     &mirror,
                     chat_dispatcher,
-                    &mut attachments,
+                    &mut attachments.lock(),
                     "chat.tui_paste",
                 );
                 refresh_at_path_candidates_for_tui(&mirror, chat_dispatcher, &redraw_tx, &workspace_dir, &security);
@@ -1226,6 +1238,7 @@ pub(super) fn run_tui_unified_loop(
                 deferred_redraw_requested = true;
             }
             Event::Mouse(mouse) => {
+                typed_run.clear();
                 if apply_fullscreen_mouse_scroll(mouse.kind, &mut fullscreen_scroll) {
                     transcript_selection = None;
                     let _ = redraw_tx.try_send(());
