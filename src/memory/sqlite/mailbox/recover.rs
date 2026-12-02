@@ -197,8 +197,12 @@ impl SqliteMailbox {
     /// `cancelled` one. Otherwise nothing is written: a run that stored its
     /// reply or ended `completed`/`succeeded`/`silent` is `Answered`, one that
     /// ended `failed` is `Failed`, and one whose final status cannot be read
-    /// (a sealed payload) is `Unreadable`. A row that is not
-    /// adopted by `adopted`, or whose turn wrote no row yet, is `NotStarted`.
+    /// is `Unreadable`. A row that is not adopted by `adopted`, or whose turn
+    /// wrote no row yet, is `NotStarted`. The woken-turn receivers write
+    /// through the gateway's plain memory, so the final status is readable
+    /// today and `Unreadable` is a safety net. If a woken-turn path ever
+    /// writes through a sealing scope, the caller must read the final row
+    /// through the memory API instead, otherwise replay is silently off for it.
     pub(crate) fn mark_shutdown_interrupted(
         &self,
         scope: uuid::Uuid,
@@ -251,9 +255,13 @@ impl SqliteMailbox {
         // Only plaintext columns and a JSON status that is readable as text
         // decide. An assistant reply row of the run (written in the same
         // transaction as its final row) means it answered, in every storage
-        // mode. A final row whose payload is sealed (an encrypted conversation
-        // scope) does not tell a cancelled turn from a silent one, so such a
-        // run is never marked: a replay must not repeat an answered turn.
+        // mode. The woken-turn receivers write through the gateway's plain
+        // memory, so the final status is readable today; a final row whose
+        // status cannot be read is a safety net that keeps the run from being
+        // marked, so a replay never repeats a turn that may have answered. If
+        // a woken-turn path ever writes through a sealing scope, the caller
+        // must read the final row through the memory API instead, otherwise
+        // replay is silently off for it.
         let mut failed = false;
         let mut unreadable = false;
         for run in &candidates {

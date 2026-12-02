@@ -28,8 +28,13 @@ pub(crate) enum StopMark {
     Answered,
     /// A run of this adoption ended as failed. Nothing was written.
     Failed,
-    /// A run of this adoption has a final row whose status cannot be read (a
-    /// sealed payload), so it is not provably cancelled. Nothing was written.
+    /// A run of this adoption has a final row whose status cannot be read, so
+    /// it is not provably cancelled. Nothing was written. The woken-turn
+    /// receivers write through the gateway's plain memory, so the final status
+    /// is readable today and this is a safety net that keeps a run from being
+    /// marked on an unreadable status. If a woken-turn path ever writes
+    /// through a sealing scope, its caller must read the final row through the
+    /// memory API instead, otherwise replay is silently off for it.
     Unreadable,
     /// The interrupted runs were recorded; the message is replayed.
     Marked { attempts: usize },
