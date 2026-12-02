@@ -1168,6 +1168,11 @@ owner's adoption row with its content blanked instead of counting it as
 unreadable, so the page stays provably complete. Every other row the scope
 cannot open still fails the page.
 
+When counting stored rows (in a test, for example), one delivery is one
+adoption row plus one hidden continuation input (`source` of the receiving
+surface, same text, `causation_event_id` = the adoption row) per run it woke;
+count deliveries by adoption rows (`source = 'prx_mailbox'`).
+
 `channels::build_system_prompt_with_mode` remains as a compatibility entrypoint,
 but it only translates channel inputs into the canonical `PromptContext` and
 delegates to `SystemPromptBuilder`. Identity-file ordering, AIEOS fallback,
