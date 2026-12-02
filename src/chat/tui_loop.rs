@@ -190,6 +190,16 @@ pub(super) fn is_plain_character_key(key: &crossterm::event::KeyEvent) -> bool {
     matches!(key.code, KeyCode::Char(_)) && key.modifiers == KeyModifiers::NONE
 }
 
+/// A key that types a printable character (plain or shifted), as opposed to
+/// a navigation key or a control chord.
+#[cfg(feature = "terminal-tui")]
+fn is_printable_text_key(key: &crossterm::event::KeyEvent) -> bool {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    matches!(key.code, KeyCode::Char(ch) if !ch.is_control())
+        && (key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT)
+}
+
 #[cfg(feature = "terminal-tui")]
 pub(super) fn plain_character_from_key(key: &crossterm::event::KeyEvent) -> Option<char> {
     use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
@@ -763,6 +773,13 @@ pub(super) fn run_tui_unified_loop(
                         skip_next_draw = true;
                         continue;
                     }
+                }
+                // A printable character typed while the saved-session picker
+                // is open is text for the input, not picker navigation: close
+                // the picker first so the character lands in the input and
+                // Enter then submits the input, not the highlighted row.
+                if is_printable_text_key(&key) {
+                    close_saved_session_picker_for_text(&mirror, chat_dispatcher);
                 }
                 let _ = chat_dispatcher.dispatch_or_log(Action::KeyPressed(key), "chat.tui_key_pressed");
 
