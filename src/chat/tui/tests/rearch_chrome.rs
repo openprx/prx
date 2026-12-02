@@ -14,8 +14,11 @@ fn fullscreen_waiting_activity_is_clear_at_compact_and_wide_widths() {
         let rows = fullscreen_rows(&state, width, 16, &mut scroll);
         let rendered = rows.join("\n");
 
-        assert!(rendered.contains("Working"), "width {width}: {rows:?}");
-        assert!(rendered.contains("Esc to interrupt"), "width {width}: {rows:?}");
+        assert!(
+            rendered.contains("Thinking · 2s · Esc to interrupt"),
+            "width {width}: {rows:?}"
+        );
+        assert!(!rendered.contains("Working"), "width {width}: {rows:?}");
         assert!(!rendered.contains("● ▌"), "width {width}: {rows:?}");
         assert!(!rendered.contains("turns"), "width {width}: {rows:?}");
         assert!(rendered.contains("› "), "width {width}: main input prompt: {rows:?}");
@@ -64,7 +67,7 @@ fn fullscreen_thinking_progress_replaces_working_line() {
 }
 
 #[test]
-fn fullscreen_activity_line_stays_working_without_reasoning() {
+fn fullscreen_activity_line_stays_thinking_without_reasoning() {
     let mut state = TuiState::new("provider", "model");
     state.push_user_message("check service status");
     state.start_stream("draft-plain-wait");
@@ -75,11 +78,15 @@ fn fullscreen_activity_line_stays_working_without_reasoning() {
     let rendered = rows.join("\n");
 
     assert!(
-        rendered.contains("Working"),
-        "stays unchanged when there is no reasoning: {rows:?}"
+        rendered.contains("Thinking · 1s · Esc to interrupt"),
+        "plain timed Thinking label when there is no reasoning: {rows:?}"
     );
     assert!(
-        !rendered.contains("Thinking ("),
+        !rendered.contains("Working"),
+        "the fixed Working label is gone: {rows:?}"
+    );
+    assert!(
+        !rendered.contains(" chars (~"),
         "no thinking counter when there is no reasoning: {rows:?}"
     );
 }
@@ -147,8 +154,9 @@ fn fullscreen_switcher_overlay_renders_over_large_frame_with_chrome_pinned() {
         "switcher row rendered: {rows:?}"
     );
     assert!(
-        rows.last().is_some_and(|row| row.contains("Ctrl+G")),
-        "bottom chrome footer remains pinned below overlay: {rows:?}"
+        rows.last()
+            .is_some_and(|row| row.contains("mode:edit") && row.contains("ctx:")),
+        "status line remains pinned below the overlay: {rows:?}"
     );
 }
 
@@ -171,8 +179,9 @@ fn fullscreen_saved_session_picker_fits_as_overlay_with_chrome_pinned() {
         "saved-session picker rows rendered: {rows:?}"
     );
     assert!(
-        rows.last().is_some_and(|row| row.contains("Ctrl+G")),
-        "bottom chrome footer remains pinned below saved picker: {rows:?}"
+        rows.last()
+            .is_some_and(|row| row.contains("mode:edit") && row.contains("ctx:")),
+        "status line remains pinned below the saved picker: {rows:?}"
     );
 }
 
@@ -211,8 +220,9 @@ fn fullscreen_approval_panel_stays_visible_above_input_when_transcript_scrolled(
         "approval tool name visible: {rows:?}"
     );
     assert!(
-        rows.last().is_some_and(|row| row.contains("Ctrl+G")),
-        "input footer remains pinned below approval panel: {rows:?}"
+        rows.last()
+            .is_some_and(|row| row.contains("mode:edit") && row.contains("ctx:")),
+        "status line remains pinned below the approval panel: {rows:?}"
     );
 }
 
@@ -315,16 +325,50 @@ fn fullscreen_scroll_focus_rules_do_not_steal_input_or_child_keys() {
 }
 
 #[test]
-fn session_list_footer_degrades_within_budget() {
-    // Forward-compat guard: even an oversized session list cannot grow the
-    // pinned chrome beyond the hard maximum.
-    let without_sessions = 1u16 // status
-            + u16::try_from(INPUT_MAX_VISIBLE_ROWS + 1).unwrap_or(11)
-            + 1; // footer
-    assert!(
-        without_sessions < BOTTOM_CHROME_MAX_HEIGHT,
-        "guard threshold: row drops once the rest reaches BOTTOM_CHROME_MAX_HEIGHT"
+fn child_sessions_add_no_rows_between_transcript_and_input() {
+    // The session strip and its navigation hint are gone: nothing sits between
+    // the transcript and the input box, whatever the number of child sessions.
+    let mut state = TuiState::new("p", "m");
+    let idle = fullscreen_bottom_chrome_height(&state);
+
+    state.sessions_cache = vec![entry(1)];
+    assert_eq!(
+        fullscreen_bottom_chrome_height(&state),
+        idle,
+        "one child session adds no row to the bottom chrome"
     );
+    state.sessions_cache = vec![entry(1), entry(2), entry(3)];
+    assert_eq!(
+        fullscreen_bottom_chrome_height(&state),
+        idle,
+        "three child sessions add no rows either"
+    );
+    let mut scroll = FullscreenTranscriptScroll::default();
+    let rows = fullscreen_rows(&state, 100, 24, &mut scroll);
+    let input_row = rows
+        .iter()
+        .position(|row| row.contains('\u{203A}'))
+        .expect("test: input prompt row");
+    assert!(
+        rows.get(input_row.saturating_sub(1))
+            .is_some_and(|row| row.contains('\u{2500}')),
+        "the input rule sits directly above the prompt: {rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("#1") || row.contains("main chat")),
+        "no session rows are drawn in the main screen: {rows:?}"
+    );
+}
+
+#[test]
+fn bottom_chrome_stays_within_height_budget_with_many_sessions_and_a_tall_draft() {
+    let mut state = TuiState::new("p", "m");
+    state.sessions_cache = (1..=30).map(entry).collect();
+    state.start_stream("d");
+    for _ in 0..(INPUT_MAX_VISIBLE_ROWS + 4) {
+        state.input.lines.push(String::new());
+    }
+    assert!(fullscreen_bottom_chrome_height(&state) <= BOTTOM_CHROME_MAX_HEIGHT);
 }
 
 #[test]
@@ -347,7 +391,7 @@ fn status_bar_renders_reported_tokens_and_cost() {
 
     let line = render_status_bar_text(&state, 120);
     assert!(
-        line.contains("1.5k tok | $0.0105"),
+        line.contains("1.5k tok used · $0.01"),
         "status should include cumulative reported tokens and cost: {line}"
     );
     assert!(
@@ -365,7 +409,7 @@ fn status_bar_renders_chat_mode_and_autonomy_ceiling() {
     let line = render_status_bar_text(&state, 120);
 
     assert!(
-        line.contains("mode:auto auth:read_only"),
+        line.contains("mode:auto \u{00B7} read-only access"),
         "permission status missing: {line}"
     );
     assert!(
@@ -388,7 +432,7 @@ fn status_bar_renders_main_queue_status_when_present() {
 }
 
 #[test]
-fn status_bar_renders_provider_worker_status_when_present() {
+fn status_bar_keeps_queue_and_omits_provider_worker_detail() {
     let mut state = TuiState::new("provider", "model");
     state.main_queue_status = MainQueueStatus { queued: 2, priority: 0 };
     state.provider_worker_status = ProviderWorkerStatus {
@@ -425,34 +469,13 @@ fn status_bar_renders_provider_worker_status_when_present() {
     let line = render_status_bar_text(&state, 220);
 
     assert!(line.contains("queue:2"), "status should retain queue status: {line}");
-    assert!(
-        line.contains("workers:1"),
-        "status should expose running provider workers: {line}"
-    );
-    assert!(
-        line.contains("cancelling:1"),
-        "status should expose cancelling provider workers: {line}"
-    );
-    assert!(
-        line.contains("commit:1"),
-        "status should expose commit-pending provider workers: {line}"
-    );
-    assert!(
-        line.contains("welapsed:"),
-        "status should expose provider worker elapsed time: {line}"
-    );
-    assert!(
-        line.contains("wtok:1.2k"),
-        "status should expose finalized provider worker tokens: {line}"
-    );
-    assert!(
-        line.contains("w#7:fg:run:"),
-        "status should expose per-worker running detail: {line}"
-    );
-    assert!(
-        !line.contains("w#8:detached:done:1.2k"),
-        "status should not keep completed workers in the switchable row list: {line}"
-    );
+    // The one status line carries no provider-worker telemetry.
+    for worker_detail in ["workers:", "cancelling:", "commit:", "welapsed:", "wtok:", "w#7", "w#8"] {
+        assert!(
+            !line.contains(worker_detail),
+            "status line must not carry provider worker detail {worker_detail}: {line}"
+        );
+    }
 }
 
 #[test]
@@ -600,7 +623,7 @@ fn status_bar_marks_estimated_usage_with_tilde() {
 
     let line = render_status_bar_text(&state, 120);
     assert!(
-        line.contains("~2.0k tok | $0.0020"),
+        line.contains("~2.0k tok used · $0.0020"),
         "estimated usage should be marked: {line}"
     );
 }
@@ -625,7 +648,7 @@ fn status_bar_renders_context_budget_percent_from_current_context_source() {
         "estimated token count remains marked: {line}"
     );
     assert!(
-        line.contains("ctx:85% used!"),
+        line.contains("ctx:85%"),
         "context budget uses current context numerator, not cumulative tokens: {line}"
     );
     assert!(
@@ -642,12 +665,12 @@ fn status_bar_caps_context_budget_percent_at_100() {
 
     let line = render_status_bar_text(&state, 140);
 
-    assert!(line.contains("ctx:100% used!"), "context budget caps at 100%: {line}");
+    assert!(line.contains("ctx:100%"), "context budget caps at 100%: {line}");
     assert!(!line.contains("ctx:150"), "context budget must not exceed 100%: {line}");
 }
 
 #[test]
-fn waiting_stream_renders_working_activity_in_transcript() {
+fn waiting_stream_renders_thinking_activity_in_transcript() {
     let mut state = TuiState::new("provider", "model");
     state.stream_started_at_ms = Some(chrono::Utc::now().timestamp_millis().saturating_sub(3_000));
     state.start_stream("draft-1");
@@ -657,7 +680,7 @@ fn waiting_stream_renders_working_activity_in_transcript() {
     let rendered = rows.join("\n");
 
     assert!(
-        rendered.contains("Working (3s · Esc to interrupt)"),
+        rendered.contains("Thinking · 3s · Esc to interrupt"),
         "waiting state is explicit and timed: {rendered}"
     );
     assert!(
@@ -714,7 +737,7 @@ fn status_bar_renders_unknown_cost_for_unpriced_usage() {
 
     let line = render_status_bar_text(&state, 120);
     assert!(
-        line.contains("42 tok | cost unknown"),
+        line.contains("42 tok used · cost unknown"),
         "unknown cost should be explicit: {line}"
     );
 }

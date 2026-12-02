@@ -146,9 +146,26 @@ fn switcher_row_wide_includes_kind_origin_status() {
     let row = render_switcher_row(&e, "⏳", false, 80);
     assert!(row.contains("#3"), "row carries the seq: {row}");
     assert!(row.contains("pty"), "row carries the kind: {row}");
-    assert!(row.contains("user"), "row carries the origin: {row}");
-    assert!(row.contains("running"), "wide row carries the status text: {row}");
-    assert!(row.contains("vim notes.md"), "row carries the title: {row}");
+    assert!(
+        row.contains("pty \u{00B7} running \u{00B7} 0s \u{00B7} vim notes.md"),
+        "row reads `<kind> · <status> · <time> · <title>`: {row}"
+    );
+    assert!(
+        !row.contains("user"),
+        "a user-started session shows no origin tag: {row}"
+    );
+    let mut agent_started = pty_entry(5, "audit");
+    agent_started.origin = "model";
+    let row = render_switcher_row(&agent_started, "\u{23F3}", false, 80);
+    assert!(
+        row.contains("started by the agent"),
+        "a model-started session says so in a wide row: {row}"
+    );
+    let narrow = render_switcher_row(&agent_started, "\u{23F3}", true, 80);
+    assert!(
+        !narrow.contains("started by the agent"),
+        "the origin note is dropped when narrow: {narrow}"
+    );
 }
 
 #[test]
@@ -166,7 +183,7 @@ fn switcher_row_includes_subsession_token_usage() {
     let row = render_switcher_row(&e, "✓", false, 96);
 
     assert!(
-        row.contains("1m03s 12.3k tok | $0.0042"),
+        row.contains("1m03s \u{00B7} 12.3k tok \u{00B7} $0.0042"),
         "row carries elapsed plus usage: {row}"
     );
 }
@@ -187,14 +204,23 @@ fn switcher_row_never_exceeds_budget_and_truncates_title() {
         7,
         "a-very-long-interactive-command-that-will-not-fit-in-a-tiny-terminal",
     );
-    let budget: u16 = 24;
-    let row = render_switcher_row(&e, "⏳", true, budget);
+    // 40 columns leave room for part of the title: it is elided with an ellipsis.
+    let budget: u16 = 40;
+    let row = render_switcher_row(&e, "\u{23F3}", true, budget);
     assert!(
         row.chars().count() <= budget as usize,
         "row ({} cols) must fit budget {budget}: {row}",
         row.chars().count()
     );
     assert!(row.contains('\u{2026}'), "an elided title ends with an ellipsis: {row}");
+    // Where even the fixed prefix does not fit, the row is clamped to the budget.
+    let tiny: u16 = 24;
+    let clamped = render_switcher_row(&e, "\u{23F3}", true, tiny);
+    assert!(
+        clamped.chars().count() <= tiny as usize,
+        "row ({} cols) must fit budget {tiny}: {clamped}",
+        clamped.chars().count()
+    );
 }
 
 #[test]
@@ -545,16 +571,20 @@ fn ctrl_g_includes_provider_worker_rows_and_enter_opens_worker_view() {
             assert_eq!(entries.len(), 2, "transcript plus worker row: {entries:?}");
             let worker = entries.get(1).expect("worker row");
             assert_eq!(worker.kind, PROVIDER_WORKER_SWITCHER_KIND);
-            assert_eq!(worker.origin, "provider");
             assert_eq!(worker.status, "running");
-            assert!(
-                worker.title.contains("w#3 foreground_awaited task=42"),
-                "worker title: {}",
-                worker.title
+            assert_eq!(
+                worker.title, "main chat turn",
+                "the worker is named as a chat turn, not by worker and task numbers"
             );
             let row = render_switcher_row(worker, "⏳", false, 120);
-            assert!(row.contains("w#3 worker provider running"), "worker row: {row}");
-            assert!(row.contains("foreground_awaited task=42"), "worker row: {row}");
+            assert!(
+                row.contains("turn 3 \u{00B7} running") && row.contains("main chat turn"),
+                "worker row reads `turn N · running · … · main chat turn`: {row}"
+            );
+            assert!(
+                !row.contains("w#3") && !row.contains("task=42") && !row.contains("foreground_awaited"),
+                "internal worker and task numbers stay out of the row: {row}"
+            );
             assert!(
                 !row.contains(&worker.seq.to_string()),
                 "synthetic seq must not leak into worker row: {row}"
@@ -810,4 +840,49 @@ fn dispatch_sequence_hello_enter_returns_submitted_text() {
         }
     }
     assert_eq!(submitted, Some("Hello".to_string()));
+}
+
+#[test]
+fn main_screen_has_no_session_navigation_hint_when_entries_exist() {
+    // Replaces the session-footer navigation hint test: the strip and its
+    // `←/→ session` hint row are gone, so a running child changes only the
+    // background count on the status line.
+    let mut state = TuiState::new("p", "m");
+    state.sessions_cache = vec![elapsed_entry(1, "running", 0)];
+    let mut scroll = FullscreenTranscriptScroll::default();
+
+    let rows = fullscreen_rows(&state, 100, 24, &mut scroll);
+
+    assert!(
+        rows.iter().all(|row| !row.contains("\u{2190}/\u{2192} session")),
+        "no horizontal session navigation hint is drawn: {rows:?}"
+    );
+    assert!(
+        rows.last().is_some_and(|row| row.contains("Ctrl+G to manage")),
+        "the status line names Ctrl+G as the way to the sessions: {rows:?}"
+    );
+}
+
+#[test]
+fn single_main_worker_does_not_leak_tool_command_into_the_main_screen() {
+    let mut state = TuiState::new("p", "m");
+    state.provider_worker_status = provider_worker_status_fixture();
+    state
+        .provider_worker_status
+        .rows
+        .first_mut()
+        .expect("fixture has one worker")
+        .recent_tool_call = Some("run shell running: command=\"npx browser-mcp\"".to_string());
+    let mut scroll = FullscreenTranscriptScroll::default();
+
+    let rows = fullscreen_rows(&state, 120, 24, &mut scroll);
+
+    assert!(
+        rows.iter().all(|row| !row.contains("npx browser-mcp")),
+        "an internal provider command must not appear on the main screen: {rows:?}"
+    );
+    assert!(
+        rows.last().is_some_and(|row| !row.contains("background")),
+        "one ordinary main turn is not a background task: {rows:?}"
+    );
 }

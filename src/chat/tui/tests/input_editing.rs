@@ -789,7 +789,7 @@ fn slash_menu_model_arg_uses_current_provider_models() {
 }
 
 #[test]
-fn slash_menu_enter_inserts_argument_candidate_token() {
+fn slash_menu_enter_with_a_typed_argument_runs_the_input_as_typed() {
     let mut state = TuiState::new("p", "m");
     for ch in "/export j".chars() {
         assert_eq!(
@@ -800,9 +800,9 @@ fn slash_menu_enter_inserts_argument_candidate_token() {
 
     assert_eq!(
         dispatch_global_key(key(KeyCode::Enter), &mut state),
-        KeyDispatch::Consumed
+        KeyDispatch::Submitted("/export j".to_string()),
+        "a non-empty typed argument is not replaced by the highlighted candidate"
     );
-    assert_eq!(state.input.text(), "/export json ");
     assert!(state.slash_menu.is_none());
 }
 

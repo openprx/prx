@@ -92,7 +92,7 @@ fn started_session_announcement_promotes_model_agent_to_child_session() {
 
     assert_eq!(
         format_observed_session_announcement(&view),
-        "[agent #2 model running 3s] started: audit queued input"
+        "agent #2 started \u{00B7} 3s \u{00B7} audit queued input"
     );
 }
 
@@ -112,7 +112,7 @@ fn observed_session_announcement_covers_fast_completed_model_agent() {
 
     assert_eq!(
         format_observed_session_announcement(&view),
-        "[agent #3 model completed 1s] observed: fast reply"
+        "agent #3 observed \u{00B7} completed \u{00B7} 1s \u{00B7} fast reply"
     );
 }
 
@@ -278,7 +278,10 @@ fn completion_announcement_includes_final_elapsed() {
         token_usage_records: Vec::new(),
     };
 
-    assert_eq!(format_finished_session_announcement(&fin), "[agent #4 ✓ 1m03s] done");
+    assert_eq!(
+        format_finished_session_announcement(&fin),
+        "agent #4 done \u{00B7} 1m03s \u{00B7} done"
+    );
 }
 
 #[test]
@@ -297,7 +300,7 @@ fn completion_announcement_includes_elapsed_and_tokens() {
 
     assert_eq!(
         format_finished_session_announcement(&fin),
-        "[agent #4 ✓ 1m03s · 12.3k tok | $0.0042] done"
+        "agent #4 done \u{00B7} 1m03s \u{00B7} 12.3k tok \u{00B7} $0.0042 \u{00B7} done"
     );
 }
 
@@ -317,7 +320,7 @@ fn agent_completion_announcement_uses_only_first_useful_line() {
 
     assert_eq!(
         format_finished_session_announcement(&fin),
-        "[agent #4 ✓ 1m03s] first useful line"
+        "agent #4 done \u{00B7} 1m03s \u{00B7} first useful line"
     );
     assert!(fin.summary.contains("full output remains in child session"));
 }
@@ -337,7 +340,7 @@ fn agent_completion_announcement_clamps_summary_to_120_chars() {
     };
 
     let out = format_finished_session_announcement(&fin);
-    let summary = out.split_once("] ").map_or("", |(_, summary)| summary);
+    let summary = out.rsplit_once(" \u{00B7} ").map_or("", |(_, summary)| summary);
 
     assert_eq!(summary.chars().count(), CHILD_COMPLETION_SUMMARY_MAX_CHARS);
     assert!(summary.ends_with('…'), "{out}");
@@ -359,7 +362,7 @@ fn failed_completion_announcement_uses_cross_and_compact_reason() {
 
     assert_eq!(
         format_finished_session_announcement(&fin),
-        "[agent #4 ✗ 1m03s] provider failed"
+        "agent #4 failed \u{00B7} 1m03s \u{00B7} provider failed"
     );
 }
 
@@ -379,7 +382,7 @@ fn shell_completion_announcement_stays_compact_without_tokens() {
 
     let out = format_finished_session_announcement(&fin);
 
-    assert_eq!(out, "[shell #5 ✓ 3s] exit 0");
+    assert_eq!(out, "shell #5 done \u{00B7} 3s \u{00B7} exit 0");
     assert!(!out.contains("tok"), "{out}");
 }
 

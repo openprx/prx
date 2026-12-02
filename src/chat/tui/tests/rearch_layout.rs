@@ -212,7 +212,7 @@ fn fullscreen_empty_transcript_points_to_help_for_copy_paths() {
 }
 
 #[test]
-fn fullscreen_footer_becomes_session_list_when_sessions_exist() {
+fn fullscreen_running_child_shows_background_count_not_session_rows() {
     let mut state = TuiState::new("p", "m");
     state.sessions_cache = vec![entry(1)];
     state.sessions_status = "sessions: 1 running".to_string();
@@ -220,41 +220,19 @@ fn fullscreen_footer_becomes_session_list_when_sessions_exist() {
 
     let rows = fullscreen_rows(&state, 100, 24, &mut scroll);
     let joined = rows.join("\n");
-    let bottom = rows.iter().find(|row| row.contains("#1")).cloned().unwrap_or_default();
 
     assert!(
-        joined.contains("main chat"),
-        "bottom list should include the main session: {rows:?}"
-    );
-    assert!(bottom.contains("#1"), "bottom list should show session seq: {rows:?}");
-    assert!(
-        bottom.contains("agent"),
-        "bottom list should show session kind: {rows:?}"
+        rows.last()
+            .is_some_and(|row| row.contains("1 background task") && row.contains("Ctrl+G to manage")),
+        "a running child shows as a background count with the manage hint on the status line: {rows:?}"
     );
     assert!(
-        bottom.contains("0 tok"),
-        "bottom list should show cumulative token usage: {rows:?}"
+        !joined.contains("#1") && !joined.contains("main chat") && !joined.contains("task 1"),
+        "the main screen draws no session rows; they live in the Ctrl+G overlay: {rows:?}"
     );
     assert!(
-        bottom.contains("task 1"),
-        "bottom list should show the running task title, not shortcut-only chrome: {rows:?}"
-    );
-    assert!(
-        rows.iter().any(|row| row.contains("←/→ session")),
-        "session list footer should expose navigation hint: {rows:?}"
-    );
-    assert!(
-        !bottom.contains("Ctrl+G sessions"),
-        "session list should replace shortcut footer while sessions exist: {rows:?}"
-    );
-    assert_eq!(
-        joined.matches("#1").count(),
-        1,
-        "session should render once below input, never duplicated above it: {rows:?}"
-    );
-    assert!(
-        UNICODE_SPINNER_FRAMES.iter().any(|frame| joined.contains(frame)) && !joined.contains('✓'),
-        "running session list rows should use animated spinner without terminal success icon: {rows:?}"
+        !joined.contains("\u{2190}/\u{2192} session"),
+        "the session navigation hint row is gone: {rows:?}"
     );
 }
 
@@ -272,24 +250,21 @@ fn fullscreen_footer_hides_completed_sessions_from_active_bottom_list() {
 
     assert!(
         !joined.contains("#1"),
-        "completed child sessions should leave the active bottom list: {rows:?}"
+        "completed child sessions are not drawn on the main screen: {rows:?}"
     );
     assert!(
-        !joined.contains("main chat"),
-        "history-only sessions should leave no child-session strip: {rows:?}"
+        rows.last()
+            .is_some_and(|row| row.contains("mode:edit \u{00B7} full access")),
+        "history-only sessions leave the plain status line at the bottom: {rows:?}"
     );
     assert!(
-        rows.last().is_some_and(|row| row.contains("mode:edit auth:full")),
-        "history-only sessions should leave the plain status line at the bottom: {rows:?}"
-    );
-    assert!(
-        !joined.contains("Ctrl+G"),
-        "no background task is live, so the manage hint is not shown: {rows:?}"
+        !joined.contains("Ctrl+G") && !joined.contains("background"),
+        "no background task is live, so no background count or manage hint is shown: {rows:?}"
     );
 }
 
 #[test]
-fn fullscreen_footer_keeps_focused_completed_session_until_detach() {
+fn fullscreen_focused_completed_session_stays_named_in_the_prompt_until_detach() {
     let mut state = TuiState::new("p", "m");
     let mut done = entry(1);
     done.status = "completed";
@@ -299,11 +274,10 @@ fn fullscreen_footer_keeps_focused_completed_session_until_detach() {
     let mut scroll = FullscreenTranscriptScroll::default();
 
     let rows = fullscreen_rows(&state, 100, 24, &mut scroll);
-    let joined = rows.join("\n");
 
     assert!(
-        joined.contains("#1") && joined.contains("completed"),
-        "the focused terminal child remains visible until the user detaches: {rows:?}"
+        rows.iter().any(|row| row.starts_with("agent #1 \u{25B8}")),
+        "the focused child stays named in the input prompt until the user detaches: {rows:?}"
     );
 }
 
@@ -490,23 +464,27 @@ fn fullscreen_empty_chat_draws_transcript_pane_and_pinned_chrome() {
         "empty transcript should guide history/copy discovery: {rows:?}"
     );
     assert!(
-        rows.last().is_some_and(|row| row.contains("mode:edit auth:full")),
+        rows.last()
+            .is_some_and(|row| row.contains("mode:edit \u{00B7} full access")),
         "status line pinned to the bottom row: {rows:?}"
     );
-    let input_row = rows
+    let rule_row = rows
         .iter()
-        .position(|row| row.contains("Input"))
-        .expect("test: input title row");
-    assert!(input_row > 0, "input box has a gap row above it");
+        .position(|row| row.starts_with('\u{2500}'))
+        .expect("test: input rule row");
     assert!(
-        rows.get(input_row - 1).is_some_and(|row| row.trim().is_empty()),
-        "a fixed blank row separates transcript output from the input box: {rows:?}"
+        rows.get(rule_row.saturating_add(1))
+            .is_some_and(|row| row.contains('\u{203A}')),
+        "the input prompt sits directly under the input rule: {rows:?}"
+    );
+    assert_eq!(
+        rows.len().saturating_sub(rule_row),
+        3,
+        "rule, prompt and status line are the whole bottom chrome: {rows:?}"
     );
     assert!(
-        rows.iter()
-            .skip(input_row.saturating_add(1))
-            .any(|row| row.contains('›')),
-        "input prompt sits between the input title and the status line: {rows:?}"
+        !rows.iter().any(|row| row.contains("Input")),
+        "the Input label is gone from the input rule: {rows:?}"
     );
     assert!(
         !rows.iter().any(|row| row.contains("PRX") && row.contains("mode:")),
@@ -531,7 +509,7 @@ fn fullscreen_status_bar_draws_metered_tokens_and_cost() {
     let rows = fullscreen_rows(&state, 96, 18, &mut scroll);
 
     assert!(
-        rows.iter().any(|row| row.contains("1.5k tok · $0.0105")),
+        rows.iter().any(|row| row.contains("1.5k tok used · $0.01")),
         "status bar should render metered token/cost summary: {rows:?}"
     );
     assert!(
@@ -711,7 +689,8 @@ fn fullscreen_multiline_input_expands_bottom_chrome_without_gap() {
         "third input row: {rows:?}"
     );
     assert!(
-        rows.last().is_some_and(|row| row.contains("mode:edit auth:full")),
+        rows.last()
+            .is_some_and(|row| row.contains("mode:edit \u{00B7} full access")),
         "status line remains pinned after multiline input without child sessions: {rows:?}"
     );
 }

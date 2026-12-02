@@ -247,7 +247,7 @@ fn streaming_assistant_variant_renders_with_cursor() {
 
 #[test]
 fn assistant_marker_is_filled_neutral_and_separated_from_tool_output() {
-    let mut sink: Vec<Line<'_>> = vec![Line::from("● Ran shell(command=\"pwd\")")];
+    let mut sink: Vec<Line<'_>> = vec![Line::from("\u{25CF} shell command=\"pwd\"")];
     let line = ConversationLine::Assistant {
         content: "done".to_string(),
     };
@@ -258,7 +258,10 @@ fn assistant_marker_is_filled_neutral_and_separated_from_tool_output() {
         Some(""),
         "tool and assistant blocks need a blank row"
     );
-    assert!(sink.get(2).is_some_and(|row| line_to_plain(row).starts_with("● done")));
+    assert!(
+        sink.get(2)
+            .is_some_and(|row| line_to_plain(row).starts_with("\u{23FA} done"))
+    );
     let marker_style = sink.get(2).and_then(|row| row.spans.first()).map(|span| span.style);
     assert_eq!(marker_style.and_then(|style| style.fg), Some(Color::DarkGray));
     assert!(marker_style.is_some_and(|style| !style.add_modifier.contains(Modifier::BOLD)));

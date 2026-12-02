@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::*;
+use crate::chat::tui::tool_rows::{ToolCallView, push_tool_run};
 
 // ── P2-7: ToolResult card tests ──────────────────────────────────────────
 
@@ -113,6 +114,46 @@ fn toggle_last_tool_result_folded_flips_state() {
     assert_eq!(state.toggle_last_tool_result_folded(), Some(true));
 }
 
+/// The compact rows of one call as the transcript draws it: the call is the
+/// last of its turn, at `width` columns.
+fn tool_rows_of(
+    name: &str,
+    args_full: &str,
+    result: Option<&str>,
+    status: ToolStatus,
+    elapsed_ms: Option<u64>,
+    folded: bool,
+    (width, ascii): (u16, bool),
+) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'_>> = Vec::new();
+    push_tool_run(
+        &mut lines,
+        &[ToolCallView {
+            name,
+            args_preview: "",
+            args_full,
+            result,
+            status,
+            elapsed_ms,
+            folded,
+        }],
+        true,
+        width,
+        ascii,
+    );
+    lines
+        .into_iter()
+        .map(|line| {
+            Line::from(
+                line.spans
+                    .into_iter()
+                    .map(|span| ratatui::text::Span::styled(span.content.into_owned(), span.style))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn render_folded_tool_card_shows_status_and_glyph() {
     let mut lines: Vec<Line<'_>> = Vec::new();
@@ -126,65 +167,118 @@ fn render_folded_tool_card_shows_status_and_glyph() {
         folded: true,
     };
     render_conversation_line(&mut lines, &card, false);
-    // While running we render one animated run header with no follow-on
-    // summary row yet.
+    // While running the call is one row led by the animated spinner; there is
+    // no verb and no follow-on summary row yet.
     assert_eq!(lines.len(), 1, "running folded card renders to 1 line");
-    let rendered: String = lines
-        .first()
-        .expect("test: at least one line")
-        .spans
-        .iter()
-        .map(|s| s.content.as_ref())
-        .collect();
+    let rendered = line_to_plain(lines.first().expect("test: at least one line"));
     assert!(
-        UNICODE_SPINNER_FRAMES.iter().any(|frame| rendered.contains(frame)),
-        "uses animated spinner: {rendered}"
+        UNICODE_SPINNER_FRAMES
+            .iter()
+            .any(|frame| rendered.starts_with(&format!("{frame} "))),
+        "row starts with the animated spinner: {rendered}"
     );
-    assert!(rendered.contains("Running "), "shows running marker: {rendered}");
     assert!(
-        rendered.contains(r#"shell(command="ls")"#),
-        "shows Tool(args) preview: {rendered}"
+        rendered.contains(r#"shell command="ls""#),
+        "shows the tool name and its key=value argument summary: {rendered}"
+    );
+    assert!(
+        !rendered.contains("Running ") && !rendered.contains("Ran "),
+        "the row carries no verb: {rendered}"
     );
     assert_eq!(span_fg(&lines, 0, 0), Some(Color::Cyan));
 }
 
 #[test]
-fn render_folded_tool_card_done_shows_hook_summary() {
-    // Codex-style follow-on: `  └ 234ms · 3 lines · 5B` under
-    // the low-emphasis action header once the tool finishes.
-    let mut lines: Vec<Line<'_>> = Vec::new();
+fn render_folded_tool_card_done_shows_compact_row_and_last_call_preview() {
+    // Row grammar `<glyph> <name> <args>  <duration> · <metric>`; only the last
+    // call of a turn adds its output preview rows.
+    let args = r#"{"command":"ls"}"#;
     let card = ConversationLine::ToolResult {
         tool_name: "shell".to_string(),
         args_preview: r#"command="ls""#.to_string(),
-        args_full: r#"{"command":"ls"}"#.to_string(),
+        args_full: args.to_string(),
         result: Some("a\nb\nc".to_string()),
         status: ToolStatus::Done,
         elapsed_ms: Some(234),
         folded: true,
     };
-    render_conversation_line(&mut lines, &card, false);
-    assert_eq!(lines.len(), 5, "done folded card renders header + summary + preview");
-    assert!(
-        line_to_plain(lines.first().expect("test: header")).starts_with("\u{25CF} Ran "),
-        "completed tool keeps a textual success label and a filled marker"
+    let mut single: Vec<Line<'_>> = Vec::new();
+    render_conversation_line(&mut single, &card, false);
+    assert_eq!(
+        single.len(),
+        1,
+        "a finished call that is not the last of its turn is one row"
     );
-    let summary: String = lines
-        .get(1)
-        .expect("test: summary line present")
-        .spans
-        .iter()
-        .map(|s| s.content.as_ref())
-        .collect();
-    assert!(summary.contains("\u{2514}"), "uses └ branch glyph: {summary}");
-    assert!(summary.contains("234ms"), "shows elapsed ms: {summary}");
-    assert!(summary.contains("3 lines"), "shows result line count: {summary}");
-    assert!(summary.contains("5B"), "shows result byte count: {summary}");
-    assert_eq!(line_to_plain(lines.get(2).expect("test: preview line")), "    │ a");
-    assert_eq!(line_to_plain(lines.get(3).expect("test: preview line")), "    │ b");
-    assert_eq!(line_to_plain(lines.get(4).expect("test: preview line")), "    │ c");
+
+    let lines = tool_rows_of(
+        "shell",
+        args,
+        Some("a\nb\nc"),
+        ToolStatus::Done,
+        Some(234),
+        true,
+        (120, false),
+    );
+    assert_eq!(lines.len(), 4, "last call of a turn renders row + 3 preview rows");
+    let row = line_to_plain(lines.first().expect("test: row"));
+    assert!(
+        row.starts_with("\u{25CF} shell command=\"ls\""),
+        "filled success dot, tool name, args: {row}"
+    );
+    assert!(row.contains("0.2s \u{00B7} 3 lines"), "duration then line count: {row}");
+    assert!(
+        !row.contains("Ran") && !row.contains("\u{2514}"),
+        "no verb, no branch row: {row}"
+    );
+    assert_eq!(
+        line_to_plain(lines.get(1).expect("test: preview line")),
+        "    \u{2502} a"
+    );
+    assert_eq!(
+        line_to_plain(lines.get(2).expect("test: preview line")),
+        "    \u{2502} b"
+    );
+    assert_eq!(
+        line_to_plain(lines.get(3).expect("test: preview line")),
+        "    \u{2502} c"
+    );
     assert_eq!(span_fg(&lines, 0, 0), Some(Color::Green));
-    assert_eq!(span_fg(&lines, 0, 1), Some(Color::Green));
     assert_eq!(span_fg(&lines, 1, 0), Some(Color::DarkGray));
+}
+
+#[test]
+fn folded_tool_card_preview_preserves_indent_and_shows_hidden_line_count() {
+    let result = [
+        "    let value = \"\u{ac00}\u{ac01}\u{ac02}\u{ac03}\u{ac04}\u{ac05}\u{ac06}\u{ac07}\";",
+        "        println!(\"still indented\");",
+        "    done();",
+        "extra hidden line one",
+        "extra hidden line two",
+    ]
+    .join("\n");
+
+    let lines = tool_rows_of(
+        "shell",
+        r#"{"command":"cargo test"}"#,
+        Some(&result),
+        ToolStatus::Done,
+        Some(50),
+        true,
+        (40, false),
+    );
+
+    let first_preview = line_to_plain(lines.get(1).expect("first preview line"));
+    assert!(
+        first_preview.starts_with("    \u{2502}     let value"),
+        "folded preview should preserve original code indentation: {first_preview:?}"
+    );
+    assert!(
+        UnicodeWidthStr::width(first_preview.as_str()) <= 40,
+        "folded preview should be width-bounded, not char-count bounded: {first_preview:?}"
+    );
+    let hidden = line_to_plain(lines.get(4).expect("hidden line count"));
+    assert!(hidden.contains("+2 lines"), "hidden line count missing: {hidden:?}");
+    assert_eq!(lines.len(), 5, "row + 3 preview rows + hidden count");
 }
 
 #[test]
@@ -202,25 +296,29 @@ fn render_folded_tool_card_error_shows_reason_and_red_marker() {
     render_conversation_line(&mut lines, &card, false);
 
     let header = line_to_plain(lines.first().expect("test: header"));
-    let summary = line_to_plain(lines.get(1).expect("test: summary"));
 
-    assert!(header.starts_with("\u{00D7} Failed "), "error header marker: {header}");
     assert!(
-        summary.contains("error \u{00B7} 50ms \u{00B7} permission denied"),
-        "error summary: {summary}"
+        header.starts_with("\u{2717} file_write path=src/lib.rs"),
+        "failed row starts with the cross glyph, the tool and its path: {header}"
     );
+    assert!(
+        header.contains("0.0s \u{00B7} failed"),
+        "failed row carries the duration and the failed marker: {header}"
+    );
+    assert!(!header.contains("Failed "), "the Failed verb is gone: {header}");
     assert_eq!(span_fg(&lines, 0, 0), Some(Color::Red));
-    assert_eq!(span_fg(&lines, 1, 0), Some(Color::Red));
+    assert_eq!(lines.len(), 3, "failed row + two error preview rows");
     assert_eq!(
-        line_to_plain(lines.get(2).expect("error preview first line")),
-        "    │ permission denied",
+        line_to_plain(lines.get(1).expect("error preview first line")),
+        "    \u{2502} permission denied",
         "folded error cards should preview the error body"
     );
     assert_eq!(
-        line_to_plain(lines.get(3).expect("error preview second line")),
-        "    │ stack trace",
+        line_to_plain(lines.get(2).expect("error preview second line")),
+        "    \u{2502} stack trace",
         "folded error cards should preview follow-up error lines"
     );
+    assert_eq!(span_fg(&lines, 1, 1), Some(Color::Red), "error text is red");
 }
 
 #[test]
@@ -236,41 +334,42 @@ fn render_expanded_tool_card_shows_args_and_result() {
         folded: false,
     };
     render_conversation_line(&mut lines, &card, false);
-    // Compact expanded style:
-    //   row 0  `● Ran shell(command="ls -la /tmp")`
-    //   row 1  `  └ input  command="ls -la /tmp"`
-    //   row 2  `  └ output ✓ 2 lines · 20B`
-    //   row 3+ output body
-    assert_eq!(lines.len(), 5, "expanded card line count: {}", lines.len());
-    let join = |i: usize| -> String {
-        lines
-            .get(i)
-            .expect("test: line idx")
-            .spans
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect()
-    };
+    // Expanded: the compact header, then the output in a `│` gutter.
+    assert_eq!(lines.len(), 3, "expanded card line count: {}", lines.len());
+    let header = line_to_plain(lines.first().expect("test: header"));
     assert!(
-        join(0).starts_with("\u{25CF} Ran "),
-        "uses filled action marker: {}",
-        join(0)
+        header.starts_with("\u{25CF} shell command=\"ls -la /tmp\""),
+        "compact header with readable args: {header}"
     );
+    assert!(header.contains("0.2s \u{00B7} 2 lines"), "header metrics: {header}");
+    assert!(!header.contains("Ran"), "the Ran verb is gone: {header}");
+    assert_eq!(line_to_plain(lines.get(1).expect("test: row")), "    \u{2502} total 24");
+    assert_eq!(
+        line_to_plain(lines.get(2).expect("test: row")),
+        "    \u{2502} drwxrwxrwt"
+    );
+}
+
+#[test]
+fn expanded_tool_output_truncates_long_body() {
+    let output = (0..60).map(|idx| format!("line {idx}")).collect::<Vec<_>>().join("\n");
+    let lines = tool_rows_of(
+        "shell",
+        r#"{"command":"generate"}"#,
+        Some(&output),
+        ToolStatus::Done,
+        Some(10),
+        false,
+        (120, false),
+    );
+    let rendered = lines.iter().map(line_to_plain).collect::<Vec<_>>().join("\n");
+
     assert!(
-        join(0).contains("shell(command=\"ls -la /tmp\")"),
-        "shows readable args: {}",
-        join(0)
+        rendered.contains("\u{2026} +20 lines \u{00B7} Ctrl+O for the full transcript"),
+        "long output has a hidden-line summary pointing at the verbose transcript: {rendered}"
     );
-    assert!(join(1).contains("\u{2514}"), "uses └ branch on input row: {}", join(1));
-    assert!(
-        join(1).contains("input  command=\"ls -la /tmp\""),
-        "input row: {}",
-        join(1)
-    );
-    assert!(join(2).contains("output"), "output label: {}", join(2));
-    assert!(join(2).contains("2 lines"), "output metrics: {}", join(2));
-    assert!(join(3).contains("total 24"), "first body row: {}", join(3));
-    assert!(join(4).contains("drwxrwxrwt"), "second body row: {}", join(4));
+    assert_eq!(lines.len(), 1 + 40 + 1, "header + 40 body rows + the summary row");
+    assert!(rendered.contains("\u{2502} line 39") && !rendered.contains("line 40"));
 }
 
 #[test]
@@ -299,31 +398,117 @@ fn render_file_edit_diff_card_uses_colored_spans() {
 }
 
 #[test]
-fn render_folded_file_write_diff_preview_keeps_color() {
-    let mut lines: Vec<Line<'_>> = Vec::new();
+fn render_folded_file_write_row_shows_change_counts_and_expanded_diff_keeps_color() {
     let diff = "Written 5 bytes to new.txt\n\n--- /dev/null\n+++ b/new.txt\n@@ new file preview: first 40 lines @@\n   1 | hello\n";
-    let card = ConversationLine::ToolResult {
-        tool_name: "file_write".to_string(),
-        args_preview: "path=new.txt, bytes=5B".to_string(),
-        args_full: r#"{"path":"new.txt","content":"hello"}"#.to_string(),
-        result: Some(diff.to_string()),
-        status: ToolStatus::Done,
-        elapsed_ms: Some(10),
-        folded: true,
-    };
+    let args = r#"{"path":"new.txt","content":"hello"}"#;
 
-    render_conversation_line(&mut lines, &card, false);
+    // Folded: one row `path=…  <duration> · +N lines` (a zero side is
+    // omitted), and no diff body under it.
+    let folded = tool_rows_of(
+        "file_write",
+        args,
+        Some(diff),
+        ToolStatus::Done,
+        Some(10),
+        true,
+        (120, false),
+    );
+    assert_eq!(folded.len(), 1, "a file write is one row, no diff preview: {folded:?}");
+    let row = line_to_plain(folded.first().expect("test: row"));
+    assert!(row.starts_with("\u{25CF} file_write path=new.txt"), "row head: {row}");
+    assert!(
+        row.contains("0.0s \u{00B7} +1 line"),
+        "duration then change summary: {row}"
+    );
+    assert!(!row.contains("\u{2212}0"), "the zero removed side is omitted: {row}");
 
+    // Expanded: the body keeps the highlighted diff headers.
+    let expanded = tool_rows_of(
+        "file_write",
+        args,
+        Some(diff),
+        ToolStatus::Done,
+        Some(10),
+        false,
+        (120, false),
+    );
     assert_eq!(
-        span_fg_for_content(&lines, "--- /dev/null"),
+        span_fg_for_content(&expanded, "--- /dev/null"),
         Some(Color::Gray),
         "file header should be highlighted"
     );
     assert_eq!(
-        span_fg_for_content(&lines, "+++ b/new.txt"),
+        span_fg_for_content(&expanded, "+++ b/new.txt"),
         Some(Color::Gray),
         "new file header should be highlighted"
     );
+}
+
+#[test]
+fn render_tool_row_glyphs_and_colors_per_status() {
+    // ● done (green), ✗ failed (red), ! cancelled (yellow), spinner while
+    // running (cyan); ASCII keeps one plain glyph per state.
+    for (status, glyph, ascii_glyph, color) in [
+        (ToolStatus::Done, "\u{25CF}", "o", Color::Green),
+        (ToolStatus::Error, "\u{2717}", "x", Color::Red),
+        (ToolStatus::Cancelled, "!", "!", Color::Yellow),
+    ] {
+        for (ascii, expected) in [(false, glyph), (true, ascii_glyph)] {
+            let lines = tool_rows_of("shell", "{}", Some("result"), status, Some(4), true, (120, ascii));
+            let head = line_to_plain(lines.first().expect("test: row"));
+            assert!(
+                head.starts_with(&format!("{expected} shell")),
+                "{status:?} ascii={ascii}: {head}"
+            );
+            assert_eq!(span_fg(&lines, 0, 0), Some(color), "{status:?} ascii={ascii}");
+        }
+    }
+    for ascii in [false, true] {
+        let lines = tool_rows_of("shell", "{}", None, ToolStatus::Running, None, true, (120, ascii));
+        let head = line_to_plain(lines.first().expect("test: row"));
+        let frames: &[&str] = if ascii {
+            &ASCII_SPINNER_FRAMES
+        } else {
+            &UNICODE_SPINNER_FRAMES
+        };
+        assert!(
+            frames.iter().any(|frame| head.starts_with(&format!("{frame} shell"))),
+            "running ascii={ascii}: {head}"
+        );
+        assert_eq!(span_fg(&lines, 0, 0), Some(Color::Cyan));
+    }
+}
+
+#[test]
+fn execution_status_colors_match_in_folded_and_expanded_rows() {
+    for folded in [true, false] {
+        for (status, color) in [
+            (ToolStatus::Running, Color::Cyan),
+            (ToolStatus::Done, Color::Green),
+            (ToolStatus::Error, Color::Red),
+            (ToolStatus::Cancelled, Color::Yellow),
+        ] {
+            let lines = tool_rows_of("shell", "{}", Some("result"), status, Some(4), folded, (120, false));
+            assert_eq!(span_fg(&lines, 0, 0), Some(color), "{status:?} folded={folded}");
+        }
+    }
+}
+
+#[test]
+fn nonzero_exit_and_wrapper_lines_show_on_the_row() {
+    let result = "Process started: true\nboom\nProcess exited with code 2\nOutput complete: true";
+    let lines = tool_rows_of(
+        "shell",
+        r#"{"command":"false"}"#,
+        Some(result),
+        ToolStatus::Done,
+        Some(120),
+        true,
+        (120, false),
+    );
+    let row = line_to_plain(lines.first().expect("test: row"));
+    assert!(row.contains("1 line"), "wrapper and exit lines are not counted: {row}");
+    assert!(row.contains("exit 2"), "a non-zero exit shows as `exit N`: {row}");
 }
 
 #[test]
@@ -344,7 +529,7 @@ fn tool_args_formatter_known_tools_are_readable() {
             ARGS_PREVIEW_MAX_CHARS,
             ARGS_PREVIEW_ELLIPSIS
         ),
-        "path=src/lib.rs, bytes=5B"
+        "path=src/lib.rs"
     );
     assert_eq!(
         build_tool_args_preview(
@@ -385,17 +570,21 @@ fn tool_args_formatter_known_tools_are_readable() {
 }
 
 #[test]
-fn tool_args_formatter_unknown_uses_compact_json_and_clamps() {
-    let preview = build_tool_args_preview(
-        "custom_tool",
-        r#"{"z":2,"nested":{"long":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}"#,
-        40,
-        ARGS_PREVIEW_ELLIPSIS,
+fn tool_args_formatter_unknown_uses_key_value_summary_and_clamps() {
+    let raw = r#"{"z":2,"nested":{"long":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}"#;
+    let preview = build_tool_args_preview("custom_tool", raw, 40, ARGS_PREVIEW_ELLIPSIS);
+    assert_eq!(
+        preview, "nested={\u{2026}}, z=2",
+        "unknown tools get a key=value summary"
     );
-
-    assert!(preview.starts_with('{'), "compact JSON fallback: {preview}");
-    assert!(preview.ends_with(ARGS_PREVIEW_ELLIPSIS), "clamped fallback: {preview}");
     assert!(!preview.contains('\n'), "single-line fallback: {preview}");
+
+    let clamped = build_tool_args_preview("custom_tool", raw, 10, ARGS_PREVIEW_ELLIPSIS);
+    assert!(clamped.ends_with(ARGS_PREVIEW_ELLIPSIS), "clamped fallback: {clamped}");
+    assert!(
+        clamped.chars().count() <= 11,
+        "clamped to the limit plus the ellipsis: {clamped}"
+    );
 }
 
 #[test]

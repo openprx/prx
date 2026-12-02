@@ -619,11 +619,14 @@ fn overlay_open_ctrl_c_and_empty_ctrl_d_keep_global_semantics() {
     }
     assert!(state.slash_menu.is_some());
 
+    // No turn is running: Ctrl+C on a non-empty draft clears the draft and
+    // interrupts nothing.
     assert_eq!(
         dispatch_global_key(key_mod(KeyCode::Char('c'), KeyModifiers::CONTROL), &mut state),
-        KeyDispatch::InterruptTurn
+        KeyDispatch::Consumed
     );
-    state.input.clear();
+    assert!(state.input.is_empty(), "Ctrl+C cleared the idle draft");
+    assert!(state.slash_menu.is_none(), "the slash menu closed with the draft");
     assert_eq!(
         dispatch_global_key(key_mod(KeyCode::Char('d'), KeyModifiers::CONTROL), &mut state),
         KeyDispatch::Exit
