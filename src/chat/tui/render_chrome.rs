@@ -27,9 +27,10 @@ pub(super) fn render_fullscreen_overlays<V: BottomChromeView + ?Sized>(frame: &m
         return;
     }
     if let Some(switcher) = state.switcher() {
-        let area = centered_overlay_rect(frame_area, 92, 85, BOTTOM_CHROME_MIN_HEIGHT);
-        frame.render_widget(Clear, area);
-        render_switcher(frame, area, switcher, state.ascii_fallback());
+        // The whole area above the input, cleared first: no transcript cell
+        // shows beside or under the list at any width.
+        frame.render_widget(Clear, frame_area);
+        render_switcher(frame, frame_area, switcher, state.ascii_fallback());
     }
 }
 
@@ -545,11 +546,11 @@ pub(super) fn render_switcher_row(
         head.push_str(entry.kind);
     }
     let mut facts = vec![entry.status.to_owned(), entry.elapsed_label()];
-    if let Some(usage) = usage {
+    // No origin label: `entry.origin` is derived from the run's parent run id,
+    // which an operator `/bg` run carries too, so it cannot tell who started
+    // the task. A narrow row drops the usage instead.
+    if !narrow && let Some(usage) = usage {
         facts.push(usage);
-    }
-    if !narrow && entry.origin == "model" {
-        facts.push("started by the agent".to_owned());
     }
     let prefix = format!("{head} \u{00B7} {} \u{00B7} ", facts.join(" \u{00B7} "));
     let prefix_cols = prefix.chars().count();
@@ -582,7 +583,7 @@ pub(super) fn render_switcher(
     let marker = session_active_marker(true, ascii);
     let block = Block::default()
         .borders(Borders::TOP)
-        .title(" Sessions - child TUI registry (Ctrl+G) ")
+        .title(" Background tasks (Ctrl+G) ")
         .border_style(Style::default().fg(Color::Blue));
     let inner = block.inner(area);
     frame.render_widget(block, area);
