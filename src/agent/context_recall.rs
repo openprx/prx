@@ -1130,6 +1130,13 @@ async fn build_agent_context(
     } else {
         Vec::new()
     };
+    // A delivered mailbox message is quoted once, as its adoption row: the
+    // continuation inputs of the turns it woke carry the same text and the
+    // history hides them.
+    let continuations = crate::context::transcript::mailbox_rows_of(&current_session_events).continuations;
+    if !continuations.is_empty() {
+        current_session_events.retain(|event| !continuations.contains(&event.id));
+    }
     let mut shared_events = mem
         .load_recent_shared_context(SharedContextQuery {
             principal: principal.clone(),
