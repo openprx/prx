@@ -1,4 +1,17 @@
 //! Fullscreen TUI render source and the unified TUI event loop.
+//!
+//! Terminal writers while the TUI owns the screen (raw mode + alternate
+//! screen): the frame draw in [`run_tui_unified_loop`] is the only writer.
+//! Chat notices (queued input, woken turns, scheduled results, session
+//! messages) are reducer actions drawn by the next frame; their plain-stdout
+//! fallbacks run only when no redraw channel exists (`--plain`, piped). The
+//! external editor and the PTY handoff take the terminal explicitly and force
+//! a full clear and repaint when they return. Known writer outside the frame:
+//! the single-shot agent entry run in-process by xin or cron prints its reply
+//! with `println!` (`agent/entry/section_2.rs`) and interim text with
+//! `print!` (`agent/turn_engine.rs`). In raw mode a `\n` without `\r` and a
+//! scroll at the bottom row leave the diffing renderer's back buffer out of
+//! step with the screen.
 
 #[cfg(feature = "terminal-tui")]
 use super::active_turn::{format_active_turn_local_notice, is_active_turn_local_command};
