@@ -66,15 +66,17 @@ async fn r5_surface_action_burst_drains_a_saturated_rich_queue() {
     for _ in 0..10 {
         tokio::task::yield_now().await;
     }
-    let received = tokio::time::timeout(Duration::from_secs(3), async {
-        let mut inputs = Vec::new();
-        for _ in 0..131 {
-            inputs.push(runtime.recv().await.expect("test: runtime input"));
-        }
-        inputs
-    })
-    .await
-    .expect("test: surface re-entry must not deadlock the forward loop");
+    // A deadlock is a forward loop that stops delivering, so the bound is on
+    // the wait for each next input, not on the whole burst: a slow shared
+    // runner still makes progress, a deadlocked loop delivers nothing more.
+    let mut received = Vec::new();
+    for index in 0..131 {
+        let input = tokio::time::timeout(Duration::from_secs(3), runtime.recv())
+            .await
+            .unwrap_or_else(|_| panic!("test: surface re-entry must not deadlock the forward loop (input {index})"))
+            .expect("test: runtime input");
+        received.push(input);
+    }
     assert_eq!(received[0].content, "burst input 0");
     assert_eq!(received[1].content, "burst input 1");
     assert!(received.iter().any(|m| m.content.contains("surface burst control")));
