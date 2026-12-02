@@ -529,6 +529,12 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
     if key.code == KeyCode::Char('o') && key.modifiers == KeyModifiers::CONTROL {
         return KeyDispatch::OpenTranscriptViewer;
     }
+    // Ctrl+T toggles expanded tool output (every call with its input/output
+    // body) in the main transcript; a display preference only.
+    if key.code == KeyCode::Char('t') && key.modifiers == KeyModifiers::CONTROL {
+        let _ = super::tool_rows::toggle_tool_output_expanded();
+        return KeyDispatch::Consumed;
+    }
     if key.code == KeyCode::Char('x') && key.modifiers == KeyModifiers::CONTROL {
         state.external_editor_prefix_armed = true;
         return KeyDispatch::Consumed;

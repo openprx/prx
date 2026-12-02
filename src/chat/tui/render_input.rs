@@ -259,7 +259,7 @@ pub(super) fn render_input<V: BottomChromeView + ?Sized>(frame: &mut Frame, area
 /// this list is where they are documented.
 #[must_use]
 pub(crate) fn key_help_text() -> String {
-    let rows: [(&str, &str); 23] = [
+    let rows: [(&str, &str); 24] = [
         ("Enter", "send the input"),
         ("Shift+Enter / Ctrl+J", "newline in the input"),
         ("\u{2191}/\u{2193} (empty input)", "scroll the transcript"),
@@ -275,8 +275,9 @@ pub(crate) fn key_help_text() -> String {
         ),
         ("Ctrl+G", "sessions: manage background tasks and child sessions"),
         ("Ctrl+O", "transcript viewer"),
+        ("Ctrl+T", "expand / compact tool output in the transcript"),
         ("Ctrl+X Ctrl+E", "edit the input in an external editor"),
-        ("Tab (empty input)", "fold / unfold the latest tool card"),
+        ("Tab (empty input)", "open / close the latest tool card's output"),
         ("Shift+Tab (empty input)", "cycle mode: plan, edit, auto"),
         ("Esc", "interrupt the turn, clear the input, or leave a child view"),
         ("Ctrl+C", "interrupt the turn; twice, or on an idle empty input, exit"),

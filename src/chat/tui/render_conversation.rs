@@ -13,7 +13,8 @@ use super::render_input::{
 };
 use super::status_line::render_status_line;
 use super::status_style;
-use super::tool_card::{estimate_reasoning_tokens, render_reasoning_card, render_tool_result, tool_card_glyphs};
+use super::tool_card::{estimate_reasoning_tokens, render_reasoning_card, tool_card_glyphs};
+use super::tool_rows::{ToolCallView, push_tool_run};
 use super::{
     ASSISTANT_MARKDOWN_CACHE_CAPACITY, ConversationLine, INPUT_MAX_VISIBLE_ROWS,
     STREAMING_MARKDOWN_HIGHLIGHT_MAX_BYTES, StreamingDraft, ToolStatus,
@@ -107,7 +108,7 @@ pub(crate) fn transcript_render_row_at_point<V: BottomChromeView + ?Sized>(
 
 pub(crate) fn transcript_plain_rows<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> Vec<String> {
     let mut lines: Vec<Line<'_>> = Vec::new();
-    push_conversation_transcript_lines(&mut lines, state);
+    push_conversation_transcript_lines(&mut lines, state, width.max(1));
     push_live_turn_transcript_lines(&mut lines, state);
     if lines.is_empty() {
         lines.push(Line::from("(transcript is empty)"));
@@ -124,9 +125,15 @@ pub(crate) fn transcript_plain_rows<V: BottomChromeView + ?Sized>(state: &V, wid
         .collect()
 }
 
+/// The transcript rows of the finalized conversation at `width` columns.
+///
+/// Consecutive tool calls are rendered together as compact rows
+/// ([`push_tool_run`]), which fold same-tool runs and give the last call of a
+/// turn its output preview.
 pub(super) fn push_conversation_transcript_lines<'a, V: BottomChromeView + ?Sized>(
     lines: &mut Vec<Line<'a>>,
     state: &'a V,
+    width: u16,
 ) {
     if let Some(view) = state.active_session_view().filter(|view| view.kind == "agent") {
         for turn in &view.turns {
@@ -134,14 +141,66 @@ pub(super) fn push_conversation_transcript_lines<'a, V: BottomChromeView + ?Size
         }
         return;
     }
-    for line in state.conversation_lines() {
+    let conversation = state.conversation_lines();
+    let ascii = state.ascii_fallback();
+    // For each line: does a later tool call follow within the same turn
+    // (before the next user message)?
+    let mut later_tool_in_turn = vec![false; conversation.len()];
+    let mut seen_tool = false;
+    for (idx, line) in conversation.iter().enumerate().rev() {
+        if let Some(slot) = later_tool_in_turn.get_mut(idx) {
+            *slot = seen_tool;
+        }
+        match line {
+            ConversationLine::User { .. } => seen_tool = false,
+            ConversationLine::ToolResult { .. } => seen_tool = true,
+            _ => {}
+        }
+    }
+    let turn_running = state.streaming().is_some();
+    let mut run: Vec<ToolCallView<'a>> = Vec::new();
+    let mut run_last_idx = 0usize;
+    for (idx, line) in conversation.iter().enumerate() {
         // Reasoning is diagnostic data, not a second completion summary. Keep
         // it in the backing conversation for Ctrl+O's verbose transcript, but
         // omit it from the primary conversation flow.
         if matches!(line, ConversationLine::Reasoning { .. }) {
             continue;
         }
-        render_conversation_line(lines, line, state.ascii_fallback());
+        if let ConversationLine::ToolResult {
+            tool_name,
+            args_preview,
+            args_full,
+            result,
+            status,
+            elapsed_ms,
+            folded,
+        } = line
+        {
+            run.push(ToolCallView {
+                name: tool_name,
+                args_preview,
+                args_full,
+                result: result.as_deref(),
+                status: *status,
+                elapsed_ms: *elapsed_ms,
+                folded: *folded,
+            });
+            run_last_idx = idx;
+            continue;
+        }
+        if !run.is_empty() {
+            let last_of_turn = !later_tool_in_turn.get(run_last_idx).copied().unwrap_or(false);
+            push_tool_run(lines, &run, last_of_turn, width, ascii);
+            run.clear();
+        }
+        render_conversation_line(lines, line, ascii);
+    }
+    if !run.is_empty() {
+        // A run at the very end belongs to a turn that is over only when no
+        // turn is streaming.
+        let last_of_turn = !turn_running && !later_tool_in_turn.get(run_last_idx).copied().unwrap_or(false);
+        push_tool_run(lines, &run, last_of_turn, width, ascii);
     }
 }
 
@@ -497,7 +556,7 @@ pub(super) fn render_fullscreen_transcript<V: BottomChromeView + ?Sized>(
     }
 
     let mut lines: Vec<Line<'_>> = Vec::new();
-    push_conversation_transcript_lines(&mut lines, state);
+    push_conversation_transcript_lines(&mut lines, state, area.width.max(1));
     push_live_turn_transcript_lines(&mut lines, state);
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -712,15 +771,19 @@ pub(super) fn render_conversation_line<'a>(lines: &mut Vec<Line<'a>>, conv_line:
             status,
             elapsed_ms,
             folded,
-        } => render_tool_result(
+        } => push_tool_run(
             lines,
-            tool_name,
-            args_preview,
-            args_full,
-            result.as_deref(),
-            *status,
-            *elapsed_ms,
-            *folded,
+            &[ToolCallView {
+                name: tool_name,
+                args_preview,
+                args_full,
+                result: result.as_deref(),
+                status: *status,
+                elapsed_ms: *elapsed_ms,
+                folded: *folded,
+            }],
+            false,
+            u16::MAX,
             ascii,
         ),
         ConversationLine::Reasoning {

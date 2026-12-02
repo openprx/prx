@@ -481,7 +481,7 @@ pub(super) fn fullscreen_transcript_top_scroll<V: BottomChromeView + ?Sized>(
         return 0;
     }
     let mut lines: Vec<Line<'_>> = Vec::new();
-    push_conversation_transcript_lines(&mut lines, state);
+    push_conversation_transcript_lines(&mut lines, state, area.width.max(1));
     push_live_turn_transcript_lines(&mut lines, state);
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(

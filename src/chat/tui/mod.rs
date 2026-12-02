@@ -26,6 +26,7 @@ mod slash_menu;
 mod status_line;
 mod status_style;
 mod tool_card;
+mod tool_rows;
 mod views;
 
 use crate::agent::turn_contracts::ChatMode;
