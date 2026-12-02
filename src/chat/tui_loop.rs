@@ -618,6 +618,8 @@ pub(super) fn run_tui_unified_loop(
     // Copies of attached images; unsent ones are deleted when this loop
     // ends, on every exit path, by the store's drop.
     let mut attachments = super::attachments::AttachmentStore::new(state_dir);
+    // Ctrl+V / Alt+V clipboard image read, run off this thread.
+    let mut clipboard_paste = super::clipboard_image::ClipboardImagePaste::default();
 
     // 150 ms only while an on-screen animation is active. Idle mode uses a long
     // poll so a completed/empty TUI does not keep a fixed redraw/tick cadence.
@@ -695,10 +697,13 @@ pub(super) fn run_tui_unified_loop(
         }
 
         // ── 2. Wait for the next input event, with a 50 ms floor ──────
+        if clipboard_paste.finish(&mirror, chat_dispatcher, &mut attachments) {
+            deferred_redraw_requested = true;
+        }
         let ev = if let Some(ev) = pending_events.pop_front() {
             ev
         } else {
-            let poll = if periodic_redraw_active {
+            let poll = if periodic_redraw_active || clipboard_paste.is_reading() {
                 active_animation_poll
             } else {
                 idle_poll
@@ -716,6 +721,22 @@ pub(super) fn run_tui_unified_loop(
                 // and Release for one physical keystroke. Only Press /
                 // Repeat are authoritative input.
                 if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+                    continue;
+                }
+                // Ctrl+V / Alt+V: an image from the clipboard, in the main
+                // input only (never while approval focus or the switcher
+                // holds the keys). The read runs off this thread.
+                if super::clipboard_image::is_image_paste_key(&key) {
+                    let blocked = {
+                        let guard = mirror.lock();
+                        guard.pending_tool_approval.is_some()
+                            || guard.switcher.is_some()
+                            || matches!(guard.focus, crate::chat::sessions::FocusTarget::Approval)
+                    };
+                    if !blocked {
+                        close_saved_session_picker_for_text(&mirror, chat_dispatcher);
+                        clipboard_paste.start();
+                    }
                     continue;
                 }
                 if let Some(ch) = plain_character_from_key(&key) {

@@ -290,8 +290,19 @@ impl AttachmentStore {
     /// copies made before the failure are removed.
     pub(super) fn attach_pasted_paths(&mut self, text: &str) -> Option<Vec<PreparedImage>> {
         let paths = pasted_paths(text)?;
+        self.attach_paths(&paths)
+    }
+
+    /// The images at `paths` (absolute), each copied into the store, when
+    /// every path is an attachable image file; `None` otherwise, or when a
+    /// copy fails (copies made before the failure are removed). Used for
+    /// pasted paths and for files copied in a file manager.
+    pub(super) fn attach_paths(&mut self, paths: &[PathBuf]) -> Option<Vec<PreparedImage>> {
+        if paths.is_empty() {
+            return None;
+        }
         let mut opened = Vec::with_capacity(paths.len());
-        for path in &paths {
+        for path in paths {
             let (canonical, image) = open_image_file(path)?;
             opened.push((display_name(path), canonical, image));
         }
@@ -314,7 +325,7 @@ impl AttachmentStore {
             }
         }
         let attached: usize = prepared.len();
-        tracing::info!(attached, "chat images attached from pasted paths");
+        tracing::info!(attached, "chat images attached from file paths");
         Some(prepared)
     }
 

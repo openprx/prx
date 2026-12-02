@@ -165,6 +165,11 @@ portable-pty = { version = "0.9", optional = true }
 # (vte/itoa/unicode-width — no C/native deps), so it cross-compiles cleanly to
 # every release target. Gated with portable-pty under terminal-tui.
 vt100 = { version = "0.16.2", optional = true }
+# Clipboard image paste in the chat input (Ctrl+V / Alt+V): read the system
+# clipboard image, reduce it to 2048 px and encode it as PNG. Gated under
+# terminal-tui; macOS, Windows and Linux X11 (Wayland through XWayland).
+arboard = { version = "3.6", optional = true, default-features = false, features = ["image-data"] }
+image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
 
 # Binary discovery (init system detection)
 which = "7.0"
@@ -242,7 +247,7 @@ wasm-plugins = ["dep:wasmtime", "dep:wasmtime-wasi"]
 llm-router = ["dep:skillratings"]
 # Terminal TUI advanced features (Phase 3): ratatui layout, syntect highlighting,
 # CJK width, and interactive PTY shell sessions (v3 terminal handoff).
-terminal-tui = ["dep:ratatui", "dep:syntect", "dep:unicode-width", "dep:portable-pty", "dep:vt100"]
+terminal-tui = ["dep:ratatui", "dep:syntect", "dep:unicode-width", "dep:portable-pty", "dep:vt100", "dep:arboard", "dep:image"]
 # test-mock = expose an in-process MockProvider as the `"mock"` provider name so
 # PTY end-to-end tests can drive `prx chat` without hitting any real LLM.
 # Implementation: src/providers/router.rs + src/providers/mod.rs (factory match).

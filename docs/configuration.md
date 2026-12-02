@@ -195,7 +195,15 @@ and the image is copied once into `<state dir>/chat-attachments/<run>/`
 (owner-only). The message carries the label and an `[IMAGE:<copy>]` marker, so
 later turns and a resumed session send the image again; copies of unsent
 images are deleted when the chat exits. `@shot.png` attaches the image to that
-turn only, instead of reading the file as text. A model declared without image
+turn only, instead of reading the file as text. `Ctrl+V` or `Alt+V` in the
+input box attaches the image on the system clipboard as `[Image #N clipboard
+WxH]`, reduced to at most 2048 px on the long side and stored as PNG in the same
+directory; a file copied in a file manager is attached as its own file instead.
+The clipboard is read in the background (5 s at most); with no image on it the
+chat says `No image on the clipboard.` Over SSH the clipboard read is that of
+the host `prx` runs on, and a host without a display has none: paste an image
+file path there. The terminal's own text paste (`Cmd+V`, or `Ctrl+Shift+V`) is
+unchanged. A model declared without image
 input (`vision_input`) is reported before the message is admitted, and the
 message is put back in the input box (into the input history when another
 draft is being typed).
