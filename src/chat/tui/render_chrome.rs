@@ -190,7 +190,8 @@ pub(super) fn render_active_session_view(
     let max_width = area.width.saturating_sub(1);
     let marker = if ascii { ">" } else { "\u{25B8}" };
     let prefix = if view.kind == crate::chat::sessions::model::ManagedKind::Transcript.as_str() {
-        format!("{marker} transcript ")
+        let rule = if ascii { "-" } else { "\u{2500}" };
+        format!("{rule} Transcript (read-only) {rule} ")
     } else if view.kind == crate::chat::sessions::model::ManagedKind::Diff.as_str() {
         format!("{marker} diff ")
     } else if view.kind == crate::chat::sessions::model::ManagedKind::Worker.as_str() {

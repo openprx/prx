@@ -326,6 +326,28 @@ pub(super) fn render_status_bar_line<V: BottomChromeView + ?Sized>(state: &V, wi
     Line::from(spans)
 }
 
+/// While the transcript viewer (Ctrl+O) is open the line says how to move in
+/// it and leave it.
+fn transcript_viewer_hint(ascii: bool) -> &'static str {
+    if ascii {
+        " Transcript | Up/Down PgUp/PgDn Home/End scroll | Esc to close"
+    } else {
+        " Transcript \u{00B7} \u{2191}/\u{2193} PgUp/PgDn Home/End scroll \u{00B7} Esc to close"
+    }
+}
+
 pub(super) fn render_status_line<V: BottomChromeView + ?Sized>(frame: &mut Frame, area: Rect, state: &V) {
+    if matches!(state.focus(), crate::chat::sessions::FocusTarget::Transcript) {
+        let hint = truncate_chars_with_ellipsis(
+            transcript_viewer_hint(state.ascii_fallback()),
+            area.width,
+            state.ascii_fallback(),
+        );
+        frame.render_widget(
+            Paragraph::new(hint).style(Style::default().fg(status_style::ATTENTION)),
+            area,
+        );
+        return;
+    }
     frame.render_widget(Paragraph::new(render_status_bar_line(state, area.width)), area);
 }
