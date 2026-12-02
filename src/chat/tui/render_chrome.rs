@@ -537,8 +537,7 @@ pub(super) fn render_switcher_row(
     // <usage> · <title>`, separator ` · ` only.
     let usage = entry
         .token_usage_summary()
-        .and_then(crate::chat::session::format_session_token_usage_inline)
-        .map(|usage| usage.replace(" | ", " \u{00B7} "));
+        .and_then(crate::chat::session::format_session_usage_short);
     let display_id = switcher_entry_display_id(entry);
     let mut head = format!("{glyph} {display_id}");
     if !super::views::is_provider_worker_switcher_entry(entry) {

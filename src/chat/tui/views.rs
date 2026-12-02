@@ -177,20 +177,17 @@ pub(super) fn transcript_lines_from_conversation(conversation: &[ConversationLin
                 elapsed_ms,
                 ..
             } => {
-                let glyph = match status {
-                    ToolStatus::Done => "\u{25CF}",
-                    ToolStatus::Error => "\u{2717}",
-                    ToolStatus::Cancelled => "!",
-                    ToolStatus::Running => "\u{2026}",
-                };
-                let summary = super::tool_card::build_tool_args_preview(tool_name, args_full, 80, "\u{2026}");
-                let mut facts = Vec::new();
-                if let Some(ms) = elapsed_ms {
-                    facts.push(super::tool_rows::format_tool_duration(*ms));
-                }
-                facts.push(tool_status_name(*status).to_owned());
-                lines.push(format!("{glyph} {tool_name} {summary}  {}", facts.join(" \u{00B7} ")));
-                push_transcript_text(&mut lines, "  input: ", args_full);
+                // The main view's row (glyph, name, every argument as
+                // key=value, its metrics), then the full stored output.
+                lines.push(super::tool_rows::call_row_text(&super::tool_rows::ToolCallView {
+                    name: tool_name,
+                    args_preview: "",
+                    args_full,
+                    result: result.as_deref(),
+                    status: *status,
+                    elapsed_ms: *elapsed_ms,
+                    folded: true,
+                }));
                 if let Some(result) = result {
                     for row in result.lines() {
                         lines.push(format!("  \u{2502} {row}"));

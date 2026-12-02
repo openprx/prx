@@ -60,18 +60,22 @@ pub(super) fn format_managed_sessions_list(views: &[crate::chat::sessions::model
     }
     let mut out = String::from("Background tasks:\n");
     for v in views {
-        let usage = crate::chat::session::summarize_session_token_usage(&v.token_usage_records)
-            .and_then(crate::chat::session::format_session_token_usage_inline);
-        let usage = usage.map_or_else(String::new, |usage| format!(" {usage}"));
+        // The chat's row grammar: `#1 agent · running · 19s · <usage> · <title>`.
+        let mut facts = vec![
+            v.status.as_str().to_owned(),
+            crate::chat::sessions::model::session_elapsed_label(v),
+        ];
+        if let Some(usage) = crate::chat::session::summarize_session_token_usage(&v.token_usage_records)
+            .and_then(crate::chat::session::format_session_usage_short)
+        {
+            facts.push(usage);
+        }
+        facts.push(v.title.clone());
         out.push_str(&format!(
-            "  #{} {} {} {} {}{} {}\n",
+            "  #{} {} \u{00B7} {}\n",
             v.seq,
             v.kind.as_str(),
-            v.origin.as_str(),
-            v.status.as_str(),
-            crate::chat::sessions::model::session_elapsed_label(v),
-            usage,
-            v.title
+            facts.join(" \u{00B7} ")
         ));
     }
     out.trim_end().to_string()
@@ -305,9 +309,9 @@ pub(super) fn format_finished_session_announcement(fin: &crate::chat::sessions::
     let mut parts = vec![format!("{kind} #{} {state}", fin.seq), elapsed];
     if fin.kind == crate::chat::sessions::model::ManagedKind::Agent
         && let Some(usage) = crate::chat::session::summarize_session_token_usage(&fin.token_usage_records)
-            .and_then(crate::chat::session::format_session_token_usage_inline)
+            .and_then(crate::chat::session::format_session_usage_short)
     {
-        parts.push(usage.replace(" | ", " \u{00B7} "));
+        parts.push(usage);
     }
     let summary = compact_child_completion_summary(&fin.summary);
     if !summary.is_empty() {

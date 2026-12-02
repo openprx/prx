@@ -163,6 +163,37 @@ pub fn format_cost_usd(cost: f64) -> String {
     }
 }
 
+/// A cost on a chat line: two decimals, four only between $0 and $0.01.
+#[must_use]
+pub fn format_cost_usd_short(cost: f64) -> String {
+    if !cost.is_finite() || cost <= 0.0 {
+        "$0.00".to_owned()
+    } else if cost < 0.01 {
+        format!("${cost:.4}")
+    } else {
+        format!("${cost:.2}")
+    }
+}
+
+/// Usage of one session in the chat's row grammar: `~12.3k tok · $0.00`
+/// (the same cost rule as the status line), `None` without usage.
+#[must_use]
+pub fn format_session_usage_short(summary: SessionTokenUsageSummary) -> Option<String> {
+    if !summary.has_usage() {
+        return None;
+    }
+    let prefix = if summary.has_estimates() { "~" } else { "" };
+    let cost = match (summary.cost_is_unknown(), summary.subscription_requests) {
+        (true, 0) => "cost unknown".to_owned(),
+        (false, 0) => format_cost_usd_short(summary.known_cost_usd),
+        _ => format_session_cost(summary),
+    };
+    Some(format!(
+        "{prefix}{} tok \u{00B7} {cost}",
+        format_token_count_compact(summary.total_tokens)
+    ))
+}
+
 /// Display compact usage for one session row, returning `None` when no usage is
 /// known. Estimated totals get a leading `~`; known costs are shown, while
 /// unpriced requests explicitly render as unknown instead of `$0`.

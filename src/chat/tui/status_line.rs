@@ -47,6 +47,8 @@ enum Drop {
 
 struct Segment {
     text: String,
+    /// The text used once the line does not fit (the mode without its key).
+    short: Option<String>,
     color: Color,
     drop: Drop,
     /// Width the segment is measured at when deciding what fits, so a
@@ -58,6 +60,7 @@ impl Segment {
     fn new(text: impl Into<String>, color: Color, drop: Drop) -> Self {
         Self {
             text: text.into(),
+            short: None,
             color,
             drop,
             reserved_width: 0,
@@ -82,17 +85,6 @@ const fn access_label(level: crate::security::AutonomyLevel) -> &'static str {
         crate::security::AutonomyLevel::ReadOnly => "read-only access",
         crate::security::AutonomyLevel::Supervised => "supervised access",
         crate::security::AutonomyLevel::Full => "full access",
-    }
-}
-
-/// A cost for the line: two decimals, four only between $0 and $0.01.
-fn format_line_cost(cost: f64) -> String {
-    if !cost.is_finite() || cost <= 0.0 {
-        "$0.00".to_owned()
-    } else if cost < 0.01 {
-        format!("${cost:.4}")
-    } else {
-        format!("${cost:.2}")
     }
 }
 
@@ -180,7 +172,7 @@ fn usage_segments(summary: Option<MainSessionTokenUsageSummary>) -> [Segment; 2]
     let cost = if summary.cost_is_unknown() && summary.subscription_requests == 0 {
         "cost unknown".to_owned()
     } else if !summary.cost_is_unknown() && summary.subscription_requests == 0 {
-        format_line_cost(summary.known_cost_usd)
+        crate::chat::session::format_cost_usd_short(summary.known_cost_usd)
     } else {
         crate::chat::session::format_session_cost(summary)
     };
@@ -192,7 +184,10 @@ fn usage_segments(summary: Option<MainSessionTokenUsageSummary>) -> [Segment; 2]
 
 fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
     let mut segments = vec![
-        Segment::new(format!("mode:{}", state.chat_mode().label()), BASE, Drop::Never),
+        Segment {
+            short: Some(state.chat_mode().label().to_owned()),
+            ..Segment::new(format!("{} (Shift+Tab)", state.chat_mode().label()), BASE, Drop::Never)
+        },
         Segment::new(access_label(state.autonomy_level()), BASE, Drop::Never),
     ];
     let child_view = state.active_session_view().filter(|view| view.kind == "agent");
@@ -275,6 +270,14 @@ fn fitted_segments<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> Vec<S
     let sep = separator(state.ascii_fallback());
     let width = usize::from(width);
     let mut segments = status_segments(state);
+    if joined_width(&segments, sep) <= width {
+        return segments;
+    }
+    for segment in &mut segments {
+        if let Some(short) = segment.short.take() {
+            segment.text = short;
+        }
+    }
     if joined_width(&segments, sep) <= width {
         return segments;
     }

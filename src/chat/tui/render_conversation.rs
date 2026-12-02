@@ -543,6 +543,15 @@ pub(super) fn fullscreen_content_areas<V: BottomChromeView + ?Sized>(area: Rect,
     if state.active_session_view().is_some_and(|view| view.kind == "agent") {
         return (area, None);
     }
+    // The transcript viewer (Ctrl+O) takes the whole area above the input, so
+    // the live chat is not shown twice.
+    if state.pending_tool_approval().is_none()
+        && state
+            .active_session_view()
+            .is_some_and(|view| view.kind == crate::chat::sessions::model::ManagedKind::Transcript.as_str())
+    {
+        return (Rect { height: 0, ..area }, Some(area));
+    }
     if area.height == 0 || (state.pending_tool_approval().is_none() && state.active_session_view().is_none()) {
         return (area, None);
     }

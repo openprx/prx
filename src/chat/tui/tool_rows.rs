@@ -38,6 +38,9 @@ const PREVIEW_MAX_LINES: usize = 3;
 /// Indent of preview rows.
 const PREVIEW_INDENT: &str = "    ";
 
+/// Argument summary length in the transcript viewer (effectively whole).
+const ARGS_FULL_MAX_CHARS: usize = 10_000;
+
 /// Output rows of an expanded call before `… +N lines`.
 const EXPANDED_MAX_LINES: usize = 40;
 
@@ -405,6 +408,25 @@ fn push_fitted_row(
         Span::styled(detail_text, Style::default().fg(Color::Gray)),
         Span::styled(metrics_text, Style::default().fg(Color::DarkGray)),
     ]));
+}
+
+/// A call's row as plain text, unbounded, for the transcript viewer: the
+/// same glyph, name and metrics as the main view, every argument as
+/// key=value.
+pub(super) fn call_row_text(call: &ToolCallView<'_>) -> String {
+    let (dot, _) = status_dot(call.status, false);
+    let glyph = if matches!(call.status, ToolStatus::Running) {
+        "\u{2026}"
+    } else {
+        dot
+    };
+    let summary = build_tool_args_preview(call.name, call.args_full, ARGS_FULL_MAX_CHARS, ARGS_PREVIEW_ELLIPSIS);
+    let metrics = call_metrics(call);
+    if metrics.is_empty() {
+        format!("{glyph} {} {summary}", call.name)
+    } else {
+        format!("{glyph} {} {summary}  {}", call.name, metrics.join(" \u{00B7} "))
+    }
 }
 
 fn push_call_row(lines: &mut Vec<Line<'_>>, call: &ToolCallView<'_>, width: u16, ascii: bool) {
