@@ -110,16 +110,56 @@ async fn held_turn_shows_progress(host: &mut Host, provider: &GateProvider, id: 
 /// Connect again once the previous connection is released and complete a
 /// hello on the new connection.
 async fn reconnect(channel: &RamfluxChannel) -> Host {
+    reconnect_with(channel, &["bridge"]).await
+}
+
+/// Error code prx answers a connection with while another one is still open.
+const SECOND_CONNECTION_REJECTED: i64 = -32004;
+
+/// Connect again with a hello listing `capabilities` until prx accepts it.
+///
+/// Until the dropped connection is torn down, prx answers each new
+/// connection with `second bridge connection rejected` and closes it, often
+/// before the hello is written: a failed write or an empty read on such a
+/// connection means try again. Any other answer to the hello fails the test.
+async fn reconnect_with(channel: &RamfluxChannel, capabilities: &[&str]) -> Host {
+    let hello = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "bridge.hello",
+        "params": {
+            "protocol_version": "1",
+            "agent_account_id": "agent-a",
+            "capabilities": capabilities,
+            "authorization": "full"
+        }
+    }))
+    .expect("test: encode hello");
     for _ in 0..RECONNECT_ATTEMPTS {
         let mut host = Host::connect(channel.socket_path()).await;
-        let answer = hello(&mut host, "full").await;
-        if answer["result"]["ok"] == true {
-            return host;
+        let written = async {
+            host.write.write_all(&hello).await?;
+            host.write.write_all(b"\n").await?;
+            host.write.flush().await
         }
-        // Rejected as a second connection while the first is torn down.
+        .await;
+        if written.is_ok() {
+            let mut line = Vec::new();
+            let read = tokio::time::timeout(DEADLINE, host.read.read_until(b'\n', &mut line)).await;
+            if matches!(read, Ok(Ok(len)) if len > 0) {
+                let answer: Value = serde_json::from_slice(&line).expect("test: hello answer json");
+                if answer["result"]["ok"] == true {
+                    return host;
+                }
+                assert_eq!(
+                    answer["error"]["code"], SECOND_CONNECTION_REJECTED,
+                    "a hello on a new connection may only be refused as a second connection: {answer:?}"
+                );
+            }
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("test: no hello was accepted on a new connection");
+    panic!("test: no hello listing {capabilities:?} was accepted on a new connection");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -289,41 +329,8 @@ impl Provider for WaitingProvider {
 }
 
 /// Connect again with a hello that lists `turn_status_provider_waiting_v1`.
-/// A connection refused while the previous one is torn down is closed by
-/// prx, so a failed write or an empty read means: try again.
 async fn reconnect_showing_waits(channel: &RamfluxChannel) -> Host {
-    let hello = serde_json::to_vec(&json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "bridge.hello",
-        "params": {
-            "protocol_version": "1",
-            "agent_account_id": "agent-a",
-            "capabilities": ["bridge", "turn_status_provider_waiting_v1"],
-            "authorization": "full"
-        }
-    }))
-    .expect("test: encode hello");
-    for _ in 0..RECONNECT_ATTEMPTS {
-        let mut host = Host::connect(channel.socket_path()).await;
-        let written = async {
-            host.write.write_all(&hello).await?;
-            host.write.write_all(b"\n").await?;
-            host.write.flush().await
-        }
-        .await;
-        if written.is_ok() {
-            let mut line = Vec::new();
-            let read = tokio::time::timeout(DEADLINE, host.read.read_until(b'\n', &mut line)).await;
-            if matches!(read, Ok(Ok(len)) if len > 0)
-                && serde_json::from_slice::<Value>(&line).is_ok_and(|answer| answer["result"]["ok"] == true)
-            {
-                return host;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("test: no hello listing provider waits was accepted");
+    reconnect_with(channel, &["bridge", "turn_status_provider_waiting_v1"]).await
 }
 
 /// During a scheduled provider wait the host was shown, the keepalive
