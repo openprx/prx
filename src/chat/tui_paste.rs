@@ -264,3 +264,6 @@ pub(super) fn insert_pasted_text(
         let _ = chat_dispatcher.dispatch_or_log(Action::PasteReceived(text), site);
     }
 }
+
+#[cfg(all(test, feature = "terminal-tui"))]
+mod tests;

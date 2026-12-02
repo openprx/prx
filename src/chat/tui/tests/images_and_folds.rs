@@ -207,3 +207,14 @@ fn refusal_notice_names_the_short_model_and_how_to_go_on() {
         format!("Not sent: small-model cannot read images; {next}")
     );
 }
+
+#[test]
+fn help_says_ctrl_p_and_ctrl_n_recall_history_and_the_arrows_do_not() {
+    let help = key_help_text();
+    assert!(
+        help.contains("Ctrl+P / Ctrl+N")
+            && help.contains("input history: previous / next sent message, with its paste chips")
+            && help.contains("do not recall history"),
+        "the history row of /help: {help}"
+    );
+}
