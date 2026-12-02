@@ -134,7 +134,11 @@ pub(super) fn background_task_count<V: BottomChromeView + ?Sized>(state: &V) -> 
 
 /// `ctx:<n>%`: the current context estimate over the session's effective
 /// window, rounded up and capped at 100; `ctx:-` before the first estimate.
-fn ctx_segment(used: Option<usize>, window: Option<usize>) -> Segment {
+/// `ctx:<n>%` once measured; before that `ctx:0%` for a new, empty session
+/// and `ctx:\u{2013}` ("not measured yet") for a session that already holds
+/// turns, such as one just resumed: its estimate needs the admitted turn's
+/// effective window and tool reserve, which exist only once a turn starts.
+fn ctx_segment(used: Option<usize>, window: Option<usize>, has_history: bool) -> Segment {
     let pct = window
         .and_then(|window| u64::try_from(window).ok())
         .map(|window| window.max(1))
@@ -146,7 +150,7 @@ fn ctx_segment(used: Option<usize>, window: Option<usize>) -> Segment {
                 .min(100)
         });
     let mut segment = pct.map_or_else(
-        || Segment::new("ctx:0%", BASE, Drop::Never),
+        || Segment::new(if has_history { "ctx:\u{2013}" } else { "ctx:0%" }, BASE, Drop::Never),
         |pct| {
             let color = if pct >= CTX_ATTENTION_PCT {
                 status_style::ATTENTION
@@ -193,7 +197,15 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
     ];
     let child_view = state.active_session_view().filter(|view| view.kind == "agent");
     if child_view.is_none() {
-        segments.push(ctx_segment(state.context_used_tokens(), state.context_window_tokens()));
+        let has_history = state
+            .conversation_lines()
+            .iter()
+            .any(|line| matches!(line, super::ConversationLine::User { .. }));
+        segments.push(ctx_segment(
+            state.context_used_tokens(),
+            state.context_window_tokens(),
+            has_history,
+        ));
     }
     let background = background_task_count(state);
     if background > 0 {
