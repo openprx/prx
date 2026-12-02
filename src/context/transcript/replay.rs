@@ -321,7 +321,29 @@ impl ReplayLog {
                 _ => {}
             }
         }
+        log.lend_woken_attachments(message_rows);
         log
+    }
+
+    /// The history replays a delivered mailbox message as its adoption row,
+    /// while the woken turn stored its attachment under its own input row
+    /// (the continuation input). An adoption row without an attachment of its
+    /// own takes the attachment of its newest continuation that has one: the
+    /// newest woken run is the one whose reply the history keeps.
+    fn lend_woken_attachments(&mut self, message_rows: &[MessageEvent]) {
+        for (adoption, inputs) in super::mailbox_rows_of(message_rows).inputs {
+            if self.attachments.contains_key(&adoption) {
+                continue;
+            }
+            if let Some(attachment) = inputs
+                .iter()
+                .rev()
+                .find_map(|input| self.attachments.get(&input.event_id))
+                .cloned()
+            {
+                self.attachments.insert(adoption, attachment);
+            }
+        }
     }
 
     /// Record `run_id` as a model segment of the task run its input row names

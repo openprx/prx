@@ -57,6 +57,7 @@ impl MailboxRowKey {
 #[derive(Debug, Clone)]
 pub(crate) struct WokenInput {
     pub(crate) id: i64,
+    pub(crate) event_id: String,
     /// The woken run, when the row has a non-empty run id.
     pub(crate) run_id: Option<String>,
 }
@@ -109,6 +110,7 @@ pub(crate) fn mailbox_rows(keys: &[MailboxRowKey]) -> MailboxRows {
         }
         rows.inputs.entry(causation.to_owned()).or_default().push(WokenInput {
             id: key.id,
+            event_id: key.event_id.clone(),
             run_id: key.run_id.clone(),
         });
     }
