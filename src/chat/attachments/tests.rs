@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Attachment store: path pastes, the exit sweep and the start-up sweep.
 
 use super::*;

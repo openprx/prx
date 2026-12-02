@@ -27,6 +27,29 @@ fn test_chat_s4_a_0_ratatui_double_ctrl_c_exit_via_real_path() {
 
 #[test]
 #[serial(prx_chat_pty)]
+fn test_chat_first_ctrl_c_key_on_an_empty_input_asks_before_exiting() {
+    // The Ctrl+C key (not the signal) on an idle, empty input: the first press
+    // only asks on the status line, the chat stays up, and a second press
+    // inside the window exits.
+    let (mut sg, _guard) = spawn_chat(&[], &[("PRX_TUI", "1")]);
+    let session = sg.session();
+
+    read_until_with_dsr(session, "mock/mock", PHASE_CAP);
+    drain_with_dsr(session, Duration::from_millis(200));
+
+    session.send("\x03").expect("first Ctrl+C key");
+    let asked = read_until_with_dsr(session, "Press Ctrl+C again to exit", PHASE_CAP);
+    assert!(
+        asked.contains("Press Ctrl+C again to exit"),
+        "the status line asks for a second press: {asked}"
+    );
+
+    session.send("\x03").expect("second Ctrl+C key");
+    wait_for_graceful_exit(session);
+}
+
+#[test]
+#[serial(prx_chat_pty)]
 fn test_chat_s4_a_6_pure_snapshot_renders_banner_via_real_path() {
     // Real ratatui path + Pure mode. The banner is written into ui.conversation_lines by
     // the reducer's SystemMessageAdded, the dispatcher pushes the snapshot to the watch,
