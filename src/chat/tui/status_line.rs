@@ -145,18 +145,17 @@ fn ctx_segment(used: Option<usize>, window: Option<usize>) -> Segment {
                 .saturating_div(window)
                 .min(100)
         });
-    let mut segment = match pct {
-        Some(pct) => Segment::new(
-            format!("ctx:{pct}%"),
-            if pct >= CTX_ATTENTION_PCT {
+    let mut segment = pct.map_or_else(
+        || Segment::new("ctx:0%", BASE, Drop::Never),
+        |pct| {
+            let color = if pct >= CTX_ATTENTION_PCT {
                 status_style::ATTENTION
             } else {
                 BASE
-            },
-            Drop::Never,
-        ),
-        None => Segment::new("ctx:0%", BASE, Drop::Never),
-    };
+            };
+            Segment::new(format!("ctx:{pct}%"), color, Drop::Never)
+        },
+    );
     segment.reserved_width = UnicodeWidthStr::width(CTX_WIDEST);
     segment
 }
@@ -328,7 +327,7 @@ pub(super) fn render_status_bar_line<V: BottomChromeView + ?Sized>(state: &V, wi
 
 /// While the transcript viewer (Ctrl+O) is open the line says how to move in
 /// it and leave it.
-fn transcript_viewer_hint(ascii: bool) -> &'static str {
+const fn transcript_viewer_hint(ascii: bool) -> &'static str {
     if ascii {
         " Transcript | Up/Down PgUp/PgDn Home/End scroll | Esc to close"
     } else {

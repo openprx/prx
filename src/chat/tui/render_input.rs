@@ -279,7 +279,10 @@ pub(crate) fn key_help_text() -> String {
         ("Tab (empty input)", "expand / collapse the last tool row"),
         ("Shift+Tab (empty input)", "cycle mode: plan, edit, auto"),
         ("Esc", "interrupt the turn, clear the input, or leave a child view"),
-        ("Ctrl+C", "interrupt the turn; clear a draft; on an idle empty input, exit"),
+        (
+            "Ctrl+C",
+            "interrupt the turn; clear a draft; on an idle empty input, exit",
+        ),
         ("Ctrl+D (empty input)", "exit"),
         ("Ctrl+L", "clear and redraw the screen"),
         ("@path", "mention a file; @image.png attaches the image"),
