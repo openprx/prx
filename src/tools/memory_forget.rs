@@ -143,7 +143,7 @@ impl Tool for MemoryForgetTool {
     }
 
     fn description(&self) -> &str {
-        "Remove a memory by key. Use to delete outdated facts or sensitive data. Returns whether the memory was found and removed."
+        "Remove a memory by key, with its derived copies (embeddings, index entries, autosaved copies of its value, snapshot entry). Conversation transcripts, workspace MEMORY.md text and backups are not changed. Returns whether the memory was found and removed."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {

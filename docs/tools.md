@@ -1228,6 +1228,36 @@ removed, or why none were searched for, and how many sealed copies were left.
 (`user_msg:<run id>` of the running turn), so a query never finds the prompt
 that asked it.
 
+#### What forget removes and what it keeps
+
+`memory_forget` (there is no `prx memory forget` command) removes the memory
+entry and its derived copies:
+
+- the entry itself, with its embedding, links, drafts, trash entry and memory
+  events;
+- the embedding cache entries of its text and the full-text index entries;
+- the autosaved conversation copies of its value (rules above);
+- the session memory index rows of its owner and workspace, and the printed
+  text of memory-tool results that quoted its key;
+- its entry in `MEMORY_SNAPSHOT.md`.
+
+It keeps, by design:
+
+- **Transcript rows** of the conversations in which the value was said. A forget
+  does not rewrite them; remove them with a session erase (below). A kept
+  transcript row can still be found by `transcript_search`.
+- **The `prx fitness migrate-legacy --apply` backup**, a full online copy of
+  `brain.db` plus copies of `MEMORY.md` and `MEMORY_SNAPSHOT.md`, written to
+  `self/fitness/migration/<timestamp>-<id>/` in the workspace. No command
+  removes it; delete that directory.
+- **Text in `MEMORY.md`** and the daily files. They are your files: edit them
+  yourself. `MEMORY.md` is part of the system prompt, so a value left there is
+  still seen by the model. With `auto_hydrate` on, a workspace whose `brain.db`
+  is missing or nearly empty is refilled from `MEMORY.md` at start-up, so
+  remove the text there as well.
+- On `lucid`, the copy held by the Lucid service; a forget deletes the local
+  row only.
+
 The write is bounded the same way. `memory_store` is not on the default MCP
 surface either, but it is on the owner-isolation-aware list, so an operator
 can expose it. Memory keys are global, and every scoped write is an upsert on
