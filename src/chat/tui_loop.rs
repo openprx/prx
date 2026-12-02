@@ -385,6 +385,22 @@ pub(super) fn spawn_tui_unified_loop(
 }
 
 #[cfg(feature = "terminal-tui")]
+/// Text that reaches the input box (a key burst or a bracketed paste) closes
+/// the saved chat-session picker first. Otherwise the picker, which owns Enter
+/// while open, would resume its highlighted row when that text is submitted,
+/// instead of the command the input shows (for example `/resume <id>`).
+fn close_saved_session_picker_for_text(
+    mirror: &Arc<parking_lot::Mutex<tui::TuiState>>,
+    chat_dispatcher: &dispatcher::ChatDispatcher,
+) {
+    if mirror.lock().saved_session_picker.take().is_some() {
+        let _ = chat_dispatcher.dispatch_or_log(
+            crate::chat::action::Action::SavedSessionPickerClosed,
+            "chat.saved_session_picker_closed_text",
+        );
+    }
+}
+
 fn refresh_at_path_candidates_for_tui(
     mirror: &Arc<parking_lot::Mutex<tui::TuiState>>,
     chat_dispatcher: &dispatcher::ChatDispatcher,
@@ -700,6 +716,7 @@ pub(super) fn run_tui_unified_loop(
                             skip_next_draw = true;
                             continue;
                         }
+                        close_saved_session_picker_for_text(&mirror, chat_dispatcher);
                         let _ =
                             chat_dispatcher.dispatch_or_log(Action::PasteReceived(text.clone()), "chat.tui_key_burst");
                         mirror.lock().input.paste(&text);
@@ -1125,6 +1142,7 @@ pub(super) fn run_tui_unified_loop(
                     let _ = redraw_tx.try_send(());
                     continue;
                 }
+                close_saved_session_picker_for_text(&mirror, chat_dispatcher);
                 let _ = chat_dispatcher.dispatch_or_log(Action::PasteReceived(text.clone()), "chat.tui_paste");
                 mirror.lock().input.paste(&text);
                 refresh_at_path_candidates_for_tui(&mirror, chat_dispatcher, &redraw_tx, &workspace_dir, &security);
