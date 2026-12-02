@@ -3,7 +3,7 @@ use super::render_chrome::cycle_chat_mode;
 use super::slash_menu::{SlashMenuSources, dispatch_slash_menu_key_with_sources};
 use super::views::{
     focus_active_entry_seq, is_provider_worker_switcher_entry, provider_worker_sequence_from_switcher_seq,
-    provider_worker_switcher_entries, switcher_entries_with_transcript_and_workers,
+    provider_worker_switcher_entries, switcher_task_entries,
 };
 use crate::agent::turn_contracts::ChatMode;
 use crate::chat::action::ProviderWorkerStatus;
@@ -505,11 +505,7 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
     // Never falls through to the input box. Opening an empty switcher is still
     // valid — it shows the "no child TUI sessions" hint with an Esc to close.
     if key.code == KeyCode::Char('g') && key.modifiers == KeyModifiers::CONTROL {
-        let entries = switcher_entries_with_transcript_and_workers(
-            &state.sessions_cache,
-            state.provider_worker_status.clone(),
-            state.focus,
-        );
+        let entries = switcher_task_entries(&state.sessions_cache);
         state.switcher = Some(crate::chat::sessions::SwitcherState::new(entries.clone()));
         return KeyDispatch::SwitcherOpened { entries };
     }

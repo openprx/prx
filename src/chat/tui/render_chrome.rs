@@ -595,8 +595,8 @@ pub(super) fn render_switcher(
     let list_height = inner.height.saturating_sub(hint_rows) as usize;
 
     if switcher.is_empty() {
-        let empty =
-            Paragraph::new(" No child TUI sessions. Esc to close. ").style(Style::default().fg(Color::DarkGray));
+        let empty = Paragraph::new(" No background tasks. Start one with /bg <prompt>. Esc back to chat. ")
+            .style(Style::default().fg(Color::DarkGray));
         frame.render_widget(empty, inner);
         return;
     }
@@ -646,9 +646,9 @@ pub(super) fn render_switcher(
     // Hint / overflow row.
     let hidden = total.saturating_sub(end).saturating_add(start);
     let hint = if hidden > 0 {
-        format!(" \u{2191}\u{2193}/Ctrl+N/P move \u{00B7} Enter open \u{00B7} Esc close \u{00B7} {hidden} more ")
+        format!(" \u{2191}\u{2193}/Ctrl+N/P move \u{00B7} Enter open \u{00B7} Esc back to chat \u{00B7} {hidden} more ")
     } else {
-        " \u{2191}\u{2193}/Ctrl+N/P move \u{00B7} Enter open \u{00B7} Esc close ".to_string()
+        " \u{2191}\u{2193}/Ctrl+N/P move \u{00B7} Enter open \u{00B7} Esc back to chat ".to_string()
     };
     let hint = if ascii {
         hint.replace('\u{2191}', "Up").replace('\u{2193}', "Down")
