@@ -51,9 +51,6 @@ struct Segment {
     text: String,
     color: Color,
     drop: Drop,
-    /// Width the segment is measured at when deciding what fits, so a
-    /// segment whose text changes length (ctx) does not change the layout.
-    reserved_width: usize,
 }
 
 impl Segment {
@@ -62,17 +59,13 @@ impl Segment {
             text: text.into(),
             color,
             drop,
-            reserved_width: 0,
         }
     }
 
     fn measured_width(&self) -> usize {
-        UnicodeWidthStr::width(self.text.as_str()).max(self.reserved_width)
+        UnicodeWidthStr::width(self.text.as_str())
     }
 }
-
-/// The widest ctx segment; ctx is always measured at this width.
-const CTX_WIDEST: &str = "ctx:100%";
 
 /// The model is not elided below this many columns (`nemo…:free`); with less
 /// room it is skipped.
@@ -94,10 +87,12 @@ fn elide_middle(text: &str, max: usize) -> String {
     if count <= max {
         return text.to_owned();
     }
+    // The `:variant` suffix says what the model costs; it is kept whenever
+    // at least one head character and the ellipsis still fit.
     let suffix: String = text
         .rfind(':')
         .and_then(|at| text.get(at..))
-        .filter(|suffix| suffix.chars().count() <= max / 3)
+        .filter(|suffix| suffix.chars().count().saturating_add(2) <= max)
         .unwrap_or("")
         .to_owned();
     let head_len = max.saturating_sub(1).saturating_sub(suffix.chars().count());
@@ -139,7 +134,7 @@ fn ctx_segment(used: Option<usize>, window: Option<usize>, has_history: bool) ->
                 .saturating_div(window)
                 .min(100)
         });
-    let mut segment = pct.map_or_else(
+    pct.map_or_else(
         || Segment::new(if has_history { "ctx:\u{2013}" } else { "ctx:0%" }, BASE, Drop::Never),
         |pct| {
             let color = if pct >= CTX_ATTENTION_PCT {
@@ -149,9 +144,7 @@ fn ctx_segment(used: Option<usize>, window: Option<usize>, has_history: bool) ->
             };
             Segment::new(format!("ctx:{pct}%"), color, Drop::Never)
         },
-    );
-    segment.reserved_width = UnicodeWidthStr::width(CTX_WIDEST);
-    segment
+    )
 }
 
 /// Token and cost segments of a usage summary.
