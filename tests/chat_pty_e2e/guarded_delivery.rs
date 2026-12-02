@@ -79,26 +79,73 @@ fn occurrences(captured: &str, needle: &str) -> usize {
     screen_text(captured).matches(needle).count()
 }
 
-/// Send `first`, wait for `first_reply`, then send a second line and wait for
-/// `SECOND-DONE`, returning both captures joined (so text rendered after the
-/// first reply is inspected too).
-fn two_turns(session: &mut SessionGuard, first: &str, first_reply: &str) -> String {
-    two_turns_with_screen(session, first, first_reply).0
+/// What a two-turn session showed.
+struct Turns {
+    /// The raw output of both turns.
+    captured: String,
+    /// The screen once the second reply is shown (before `/exit` leaves the
+    /// fullscreen view).
+    screen: String,
+    /// Each watched text with the most times it was on one drawn frame.
+    most_at_once: Vec<(String, usize)>,
 }
 
-/// [`two_turns`], also returning the screen as the user sees it once the
-/// second reply is shown (before `/exit` leaves the fullscreen view).
-fn two_turns_with_screen(session: &mut SessionGuard, first: &str, first_reply: &str) -> (String, String) {
+impl Turns {
+    /// The user sees `text` exactly once: never twice on any drawn frame,
+    /// and once on the final screen.
+    ///
+    /// Counted on the screen, not in the raw stream: a second line typed
+    /// while the first turn is still finishing is queued, its notice is
+    /// inserted above the still-streaming reply, and the fullscreen view
+    /// then writes the reply again one row lower, so the raw stream carries
+    /// it twice although the terminal shows it once.
+    fn assert_shown_once(&self, text: &str, what: &str) {
+        let most = self
+            .most_at_once
+            .iter()
+            .find(|(watched, _)| watched == text)
+            .map(|(_, most)| *most);
+        assert_eq!(
+            most,
+            Some(1),
+            "{what}: `{text}` is on every frame that shows it exactly once: {}",
+            self.captured
+        );
+        assert_eq!(
+            self.screen.matches(text).count(),
+            1,
+            "{what}: `{text}` is on the final screen once: {}",
+            self.screen
+        );
+    }
+}
+
+/// Send `first`, wait for `first_reply`, then send a second line and wait for
+/// `SECOND-DONE`. Every text in `watched` is counted on each frame drawn from
+/// the first line on; the raw capture holds both turns (so text rendered after
+/// the first reply is inspected too).
+fn two_turns(session: &mut SessionGuard, first: &str, first_reply: &str, watched: &[&str]) -> Turns {
     let session = session.session();
     read_until_with_dsr(session, MODEL, PHASE_CAP);
+    for text in watched {
+        session.screen.watch(text);
+    }
     session.send(format!("{first}\r")).expect("send first turn");
     let mut captured = read_until_with_dsr(session, first_reply, PHASE_CAP);
     session.send("second turn\r").expect("send second turn");
     captured.push_str(&read_until_with_dsr(session, "SECOND-DONE", PHASE_CAP));
     let screen = session.screen.contents();
+    let most_at_once = watched
+        .iter()
+        .map(|text| ((*text).to_owned(), session.screen.most_at_once(text)))
+        .collect();
     session.send("/exit\r").expect("send /exit");
     wait_for_graceful_exit(session);
-    (captured, screen)
+    Turns {
+        captured,
+        screen,
+        most_at_once,
+    }
 }
 
 #[test]
@@ -117,7 +164,7 @@ fn tool_turn_sends_no_auxiliary_requests() {
             _ => Scripted::text("SECOND-DONE"),
         }),
     );
-    let captured = two_turns(&mut session, "write x.txt with hello", "WROTE-DONE");
+    let turns = two_turns(&mut session, "write x.txt with hello", "WROTE-DONE", &["WROTE-DONE"]);
     drop(session);
 
     let requests = server.requests();
@@ -142,11 +189,7 @@ fn tool_turn_sends_no_auxiliary_requests() {
         std::fs::read_to_string(workspace(&guard).join("x.txt")).expect("test: written file"),
         "hello"
     );
-    assert_eq!(
-        occurrences(&captured, "WROTE-DONE"),
-        1,
-        "the reply renders once: {captured}"
-    );
+    turns.assert_shown_once("WROTE-DONE", "the reply renders once");
     let events = message_events(&workspace(&guard));
     for event in &events {
         assert!(
@@ -175,21 +218,18 @@ fn guarded_delivery_rejected_draft_never_renders() {
             _ => Scripted::text("SECOND-DONE"),
         }),
     );
-    let captured = two_turns(&mut session, "say something", "FINAL-OK");
+    let turns = two_turns(&mut session, "say something", "FINAL-OK", &["FINAL-OK"]);
     drop(session);
 
     assert_eq!(server.requests().len(), 3, "draft, guard retry, second turn");
     for fragment in ["[Used tools", "DRAFT-", "MUST-NOT-RENDER"] {
         assert!(
-            !screen_text(&captured).contains(fragment),
-            "rejected draft rendered `{fragment}`: {captured}"
+            !screen_text(&turns.captured).contains(fragment),
+            "rejected draft rendered `{fragment}`: {}",
+            turns.captured
         );
     }
-    assert_eq!(
-        occurrences(&captured, "FINAL-OK"),
-        1,
-        "accepted reply renders once: {captured}"
-    );
+    turns.assert_shown_once("FINAL-OK", "accepted reply renders once");
 }
 
 #[cfg(feature = "wasm-plugins")]
@@ -208,29 +248,25 @@ fn guarded_delivery_middleware_output_renders_once() {
         }),
         install_middleware,
     );
-    let (captured, screen) = two_turns_with_screen(&mut session, "hello", "[wasm-middleware]");
+    let turns = two_turns(
+        &mut session,
+        "hello",
+        "[wasm-middleware]",
+        &["[wasm-middleware] plain response", "plain response"],
+    );
     drop(session);
 
-    // Counted on the screen the user sees: a second line typed while the
-    // first turn is still finishing is queued, and the fullscreen view then
-    // repaints the same message in place, so the raw stream can carry it
-    // twice although it is shown once.
-    assert_eq!(
-        screen.matches("[wasm-middleware] plain response").count(),
-        1,
-        "transformed reply renders once: {screen}"
-    );
-    assert_eq!(
-        screen.matches("plain response").count(),
-        1,
-        "the untransformed text is not on screen: {screen}"
-    );
+    turns.assert_shown_once("[wasm-middleware] plain response", "transformed reply renders once");
+    // The transformed reply contains it: once means the untransformed text
+    // is never on screen beside it.
+    turns.assert_shown_once("plain response", "the untransformed text is not on screen");
     // And never painted at all, not even for a moment: every occurrence in
     // the raw stream carries the middleware prefix.
     assert_eq!(
-        occurrences(&captured, "plain response"),
-        occurrences(&captured, "[wasm-middleware] plain response"),
-        "the untransformed text never renders: {captured}"
+        occurrences(&turns.captured, "plain response"),
+        occurrences(&turns.captured, "[wasm-middleware] plain response"),
+        "the untransformed text never renders: {}",
+        turns.captured
     );
     let assistant = assistant_messages(&workspace(&guard));
     assert_eq!(
