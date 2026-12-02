@@ -1,5 +1,4 @@
-use super::layout::{BottomChromeView, session_footer_has_sessions};
-use super::render_chrome::render_sessions_list_lines;
+use super::layout::BottomChromeView;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -306,19 +305,6 @@ pub(super) fn render_new_output_notice(frame: &mut Frame, area: Rect, ascii: boo
     ))
     .style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD));
     frame.render_widget(notice, area);
-}
-
-/// The child-session strip above the input box (only when sessions exist).
-pub(super) fn render_session_strip<V: BottomChromeView + ?Sized>(frame: &mut Frame, area: Rect, state: &V) {
-    if area.height == 0 || !session_footer_has_sessions(state) {
-        return;
-    }
-    let lines = render_sessions_list_lines(state, area.width, usize::from(area.height));
-    if lines.is_empty() {
-        return;
-    }
-    let widget = Paragraph::new(Text::from(lines)).style(Style::default().bg(Color::Black));
-    frame.render_widget(widget, area);
 }
 
 /// Render a tool approval prompt.

@@ -1,5 +1,4 @@
 use super::input::TuiInput;
-use super::keys::bottom_chrome_session_entries_with_workers;
 use super::render_conversation::{
     fullscreen_bottom_chrome_base_height, fullscreen_bottom_chrome_height_for_width, fullscreen_content_areas,
     measure_wrapped_rows, push_conversation_transcript_lines, push_live_turn_transcript_lines,
@@ -406,29 +405,6 @@ pub(super) fn fullscreen_tail_marker<V: BottomChromeView + ?Sized>(state: &V) ->
         .streaming()
         .map_or(0usize, |streaming| streaming.accumulated.chars().count());
     finalized.saturating_add(streaming_chars)
-}
-
-pub(super) fn session_footer_has_sessions<V: BottomChromeView + ?Sized>(state: &V) -> bool {
-    let entries = bottom_chrome_session_entries_with_workers(
-        state.sessions_entries(),
-        state.provider_worker_status(),
-        state.focus(),
-    );
-    !entries.is_empty()
-}
-
-/// Rows of the child-session strip above the input box: none without
-/// sessions, otherwise the main row, one row per session and the hint row.
-pub(super) fn session_strip_rows<V: BottomChromeView + ?Sized>(state: &V) -> u16 {
-    let entries = bottom_chrome_session_entries_with_workers(
-        state.sessions_entries(),
-        state.provider_worker_status(),
-        state.focus(),
-    );
-    if entries.is_empty() {
-        return 0;
-    }
-    u16::try_from(entries.len().saturating_add(2)).unwrap_or(u16::MAX)
 }
 
 /// Height of the pinned bottom chrome in fullscreen mode.

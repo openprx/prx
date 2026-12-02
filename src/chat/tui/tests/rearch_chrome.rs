@@ -315,49 +315,6 @@ fn fullscreen_scroll_focus_rules_do_not_steal_input_or_child_keys() {
 }
 
 #[test]
-fn session_list_footer_adds_one_row_per_extra_session() {
-    let mut state = TuiState::new("p", "m");
-    let idle = fullscreen_bottom_chrome_height(&state);
-    assert!(!session_footer_has_sessions(&state), "empty session footer hidden");
-
-    state.sessions_cache = vec![entry(1)];
-    assert!(session_footer_has_sessions(&state), "non-empty session footer shown");
-    let with_one = fullscreen_bottom_chrome_height(&state);
-    assert_eq!(
-        with_one,
-        idle.saturating_add(2),
-        "one child session adds one row plus the session navigation hint"
-    );
-
-    state.sessions_cache = vec![entry(1), entry(2), entry(3)];
-    let with_three = fullscreen_bottom_chrome_height(&state);
-    assert_eq!(
-        with_three,
-        idle.saturating_add(4),
-        "session list adds one row per child plus the navigation hint"
-    );
-
-    state.sessions_cache.clear();
-    assert!(!session_footer_has_sessions(&state));
-    assert_eq!(fullscreen_bottom_chrome_height(&state), idle);
-}
-
-#[test]
-fn session_list_footer_stays_within_height_budget() {
-    let mut state = TuiState::new("p", "m");
-    state.sessions_cache = long_strip_entries(30);
-    state.start_stream("d");
-    for _ in 0..(INPUT_MAX_VISIBLE_ROWS + 4) {
-        state.input.lines.push(String::new());
-    }
-    assert!(
-        session_footer_has_sessions(&state),
-        "the session list remains available under real inputs"
-    );
-    assert!(fullscreen_bottom_chrome_height(&state) <= BOTTOM_CHROME_MAX_HEIGHT);
-}
-
-#[test]
 fn session_list_footer_degrades_within_budget() {
     // Forward-compat guard: even an oversized session list cannot grow the
     // pinned chrome beyond the hard maximum.

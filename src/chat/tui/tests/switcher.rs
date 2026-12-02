@@ -280,24 +280,6 @@ fn periodic_redraw_tracks_running_bottom_entries_only() {
 }
 
 #[test]
-fn session_list_footer_includes_navigation_hint_when_entries_exist() {
-    let mut state = TuiState::new("p", "m");
-    state.sessions_cache = vec![elapsed_entry(1, "running", 0)];
-
-    let lines = render_sessions_list_lines(&state, 100, 4);
-    let rows = lines.iter().map(line_to_plain).collect::<Vec<_>>();
-
-    assert!(
-        rows.iter().any(|row| row.contains("←/→ session")),
-        "session footer should expose horizontal session navigation: {rows:?}"
-    );
-    assert!(
-        key_help_text().contains("←/→ session") && key_help_text().contains("Ctrl+P/N history"),
-        "static footer text helper also includes the dynamic hint"
-    );
-}
-
-#[test]
 fn footer_exposes_history_and_plain_copy_guidance() {
     let footer = key_help_text();
 
@@ -622,44 +604,6 @@ fn single_main_worker_is_not_a_bottom_session_target() {
             .streaming_draft_for_worker(PROVIDER_WORKER_SWITCHER_SEQ_BASE + 3)
             .is_none(),
         "synthetic switcher seq must not be used for draft lookup"
-    );
-}
-
-#[test]
-fn single_main_worker_does_not_leak_tool_command_into_composer_chrome() {
-    let mut state = TuiState::new("p", "m");
-    state.provider_worker_status = provider_worker_status_fixture();
-    state
-        .provider_worker_status
-        .rows
-        .first_mut()
-        .expect("fixture has one worker")
-        .recent_tool_call = Some("run shell running: command=\"npx browser-mcp\"".to_string());
-
-    assert!(
-        !session_footer_has_sessions(&state),
-        "one ordinary main turn must not create a session footer"
-    );
-    let rows = render_sessions_list_lines(&state, 120, 4);
-    assert!(
-        rows.iter().all(|row| !line_to_plain(row).contains("npx browser-mcp")),
-        "internal provider command must not appear under the input: {rows:?}"
-    );
-
-    let mut second = state
-        .provider_worker_status
-        .rows
-        .first()
-        .expect("fixture has one worker")
-        .clone();
-    second.task_id = 43;
-    second.sequence = 4;
-    second.recent_tool_call = Some("run web_search running".to_string());
-    state.provider_worker_status.rows.push(second);
-    state.provider_worker_status.running = 2;
-    assert!(
-        session_footer_has_sessions(&state),
-        "real concurrent main turns remain discoverable"
     );
 }
 

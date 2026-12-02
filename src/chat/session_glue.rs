@@ -58,7 +58,7 @@ pub(super) fn format_managed_sessions_list(views: &[crate::chat::sessions::model
     if views.is_empty() {
         return "No child TUI sessions.".to_string();
     }
-    let mut out = String::from("Background sessions:\n");
+    let mut out = String::from("Background tasks:\n");
     for v in views {
         let usage = crate::chat::session::summarize_session_token_usage(&v.token_usage_records)
             .and_then(crate::chat::session::format_session_token_usage_inline);

@@ -59,16 +59,22 @@ impl Segment {
     }
 }
 
-/// Live background work of this chat: child agent sessions that have not
-/// ended, plus MCP tasks still being watched. Shell and PTY sessions and
-/// scheduled jobs are not counted.
+/// Live background work of this chat: the sessions the Ctrl+G list (and
+/// `/sessions`) shows as running (agent, shell and PTY sessions, including
+/// those a background agent started), plus MCP tasks still being watched.
+/// Scheduled jobs are not counted. One number at every width.
 pub(super) fn background_task_count<V: BottomChromeView + ?Sized>(state: &V) -> usize {
-    let children = state
+    let sessions = state
         .sessions_entries()
         .iter()
-        .filter(|entry| entry.kind == ManagedKind::Agent.as_str() && !entry.is_terminal())
+        .filter(|entry| {
+            [ManagedKind::Agent, ManagedKind::Shell, ManagedKind::Pty]
+                .iter()
+                .any(|kind| entry.kind == kind.as_str())
+                && entry.status == "running"
+        })
         .count();
-    children.saturating_add(state.mcp_background_tasks())
+    sessions.saturating_add(state.mcp_background_tasks())
 }
 
 /// `ctx:<n>%`: the current context estimate over the session's effective

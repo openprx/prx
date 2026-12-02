@@ -71,15 +71,13 @@ pub(super) fn provider_worker_switcher_entry(row: &ProviderWorkerStatusRow) -> c
         ProviderWorkerRowState::Cancelled => "cancelled",
         ProviderWorkerRowState::Failed => "failed",
     };
-    let mut title = format!(
-        "main provider w#{} {} task={}",
-        row.sequence,
-        crate::chat::action::provider_worker_row_kind_label(row.kind),
-        row.task_id
-    );
+    // A readable label only: the turn and what it is doing. Internal worker
+    // and task numbers stay in `/workers`.
+    let mut title = String::from("main chat turn");
     if let Some(tokens) = row.finalized_total_tokens.filter(|tokens| *tokens > 0) {
-        title.push_str(" tokens=");
+        title.push_str(" · ");
         title.push_str(&format_worker_tokens_compact(tokens));
+        title.push_str(" tok");
     }
     if row.is_active()
         && let Some(summary) = row.recent_tool_call.as_deref().filter(|summary| !summary.is_empty())
@@ -90,7 +88,7 @@ pub(super) fn provider_worker_switcher_entry(row: &ProviderWorkerStatusRow) -> c
     crate::chat::sessions::SwitcherEntry {
         seq: PROVIDER_WORKER_SWITCHER_SEQ_BASE.saturating_add(row.sequence),
         kind: PROVIDER_WORKER_SWITCHER_KIND,
-        origin: "provider",
+        origin: "user",
         status,
         title,
         created_at,
@@ -114,7 +112,7 @@ pub(super) const fn provider_worker_sequence_from_switcher_seq(seq: u64) -> Opti
 
 pub(super) fn switcher_entry_display_id(entry: &crate::chat::sessions::SwitcherEntry) -> String {
     if is_provider_worker_switcher_entry(entry) {
-        format!("w#{}", entry.seq.saturating_sub(PROVIDER_WORKER_SWITCHER_SEQ_BASE))
+        format!("turn {}", entry.seq.saturating_sub(PROVIDER_WORKER_SWITCHER_SEQ_BASE))
     } else {
         format!("#{}", entry.seq)
     }

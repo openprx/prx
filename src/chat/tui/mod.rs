@@ -45,8 +45,6 @@ use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 pub use draft_buffer::DraftLineBuffer;
 pub use input::{ReverseSearchState, TuiInput};
 pub use keys::{InputOutcome, KeyDispatch, dispatch_global_key};
-#[cfg(test)]
-use layout::session_footer_has_sessions;
 pub use layout::{
     ACTIVE_SESSION_VIEW_DESIRED_ROWS, BOTTOM_CHROME_MAX_HEIGHT, BOTTOM_CHROME_MIN_HEIGHT, BottomChromeView,
     FullscreenTranscriptScroll, TranscriptSelection, fullscreen_bottom_chrome_height, fullscreen_transcript_page_rows,
@@ -68,8 +66,7 @@ pub(crate) use render_chrome::turn_elapsed_ms;
 #[cfg(test)]
 use render_chrome::{
     ASCII_SPINNER_FRAMES, UNICODE_SPINNER_FRAMES, active_session_visible_lines, render_saved_session_picker_row,
-    render_sessions_list_lines, render_switcher_row, session_status_glyph_for_tick, slash_menu_overlay_rect,
-    truncate_chars_with_ellipsis,
+    render_switcher_row, session_status_glyph_for_tick, slash_menu_overlay_rect, truncate_chars_with_ellipsis,
 };
 pub use render_chrome::{
     bottom_running_entry_active_for_view, execution_activity_active_for_view, periodic_redraw_active_for_view,

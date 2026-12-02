@@ -162,16 +162,6 @@ fn elapsed_entry(seq: u64, status: &'static str, elapsed_seconds: i64) -> crate:
     }
 }
 
-fn long_strip_entries(count: u64) -> Vec<crate::chat::sessions::SwitcherEntry> {
-    (1..=count)
-        .map(|seq| {
-            let mut entry = elapsed_entry(seq, "running", i64::try_from(seq).unwrap_or(i64::MAX));
-            entry.title = format!("List 3 strengths of a terminal chat UI. Return only concise bullets for run {seq}");
-            entry
-        })
-        .collect()
-}
-
 fn active_view(seq: u64, lines: Vec<String>, scroll_offset: usize) -> crate::chat::sessions::ActiveSessionView {
     crate::chat::sessions::ActiveSessionView {
         turns: Vec::new(),

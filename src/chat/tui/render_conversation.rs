@@ -1,15 +1,14 @@
 use super::layout::{
     BOTTOM_CHROME_MAX_HEIGHT, BOTTOM_CHROME_MIN_HEIGHT, BottomChromeView, FullscreenTranscriptScroll,
     TRANSCRIPT_CHROME_GAP_HEIGHT, TranscriptSelection, fullscreen_tail_marker, fullscreen_transcript_area,
-    fullscreen_transcript_top_scroll, session_strip_rows, wrapped_rows_for_lines,
+    fullscreen_transcript_top_scroll, wrapped_rows_for_lines,
 };
 use super::render_chrome::{
     current_animation_tick, format_turn_duration, render_active_session_view, render_fullscreen_overlays,
     spinner_frame_for_tick, turn_elapsed_ms,
 };
 use super::render_input::{
-    input_visual_rows_for_width, render_approval, render_input, render_new_output_notice, render_session_strip,
-    wrap_line_ranges,
+    input_visual_rows_for_width, render_approval, render_input, render_new_output_notice, wrap_line_ranges,
 };
 use super::status_line::render_status_line;
 use super::status_style;
@@ -395,7 +394,6 @@ pub(super) fn fullscreen_bottom_chrome_base_height<V: BottomChromeView + ?Sized>
     let visible_input_rows = state.input().lines.len().clamp(1, INPUT_MAX_VISIBLE_ROWS);
     let input_height = u16::try_from(visible_input_rows.saturating_add(1)).unwrap_or(2);
     TRANSCRIPT_CHROME_GAP_HEIGHT
-        .saturating_add(session_strip_rows(state))
         .saturating_add(input_height)
         .saturating_add(STATUS_LINE_HEIGHT)
 }
@@ -404,15 +402,15 @@ pub(super) fn fullscreen_bottom_chrome_height_for_width<V: BottomChromeView + ?S
     let visible_input_rows = input_visual_rows_for_width(state, width).clamp(1, INPUT_MAX_VISIBLE_ROWS);
     let input_height = u16::try_from(visible_input_rows.saturating_add(1)).unwrap_or(2);
     TRANSCRIPT_CHROME_GAP_HEIGHT
-        .saturating_add(session_strip_rows(state))
         .saturating_add(input_height)
         .saturating_add(STATUS_LINE_HEIGHT)
         .clamp(BOTTOM_CHROME_MIN_HEIGHT, BOTTOM_CHROME_MAX_HEIGHT)
 }
 
 /// Bottom chrome, top to bottom: the gap row (the "new output below" notice
-/// while scrolled up), the child-session strip when sessions exist, the input
-/// box, and the one status line.
+/// while scrolled up), the input box, and the one status line. Nothing else
+/// sits between the transcript and the input; background sessions are
+/// reached through Ctrl+G.
 pub(super) fn render_fullscreen_bottom_chrome_at<V: BottomChromeView + ?Sized>(
     frame: &mut Frame,
     area: Rect,
@@ -421,15 +419,7 @@ pub(super) fn render_fullscreen_bottom_chrome_at<V: BottomChromeView + ?Sized>(
 ) {
     let visible_input_rows = input_visual_rows_for_width(state, area.width).clamp(1, INPUT_MAX_VISIBLE_ROWS);
     let input_height = u16::try_from(visible_input_rows.saturating_add(1)).unwrap_or(2);
-    let max_strip_rows = area
-        .height
-        .saturating_sub(TRANSCRIPT_CHROME_GAP_HEIGHT)
-        .saturating_sub(input_height)
-        .saturating_sub(STATUS_LINE_HEIGHT);
-    let strip_rows = session_strip_rows(state).min(max_strip_rows);
-
     let fixed_rows = TRANSCRIPT_CHROME_GAP_HEIGHT
-        .saturating_add(strip_rows)
         .saturating_add(input_height)
         .saturating_add(STATUS_LINE_HEIGHT);
     let spacer_rows = area.height.saturating_sub(fixed_rows);
@@ -439,21 +429,18 @@ pub(super) fn render_fullscreen_bottom_chrome_at<V: BottomChromeView + ?Sized>(
         .constraints([
             Constraint::Length(TRANSCRIPT_CHROME_GAP_HEIGHT),
             Constraint::Length(spacer_rows),
-            Constraint::Length(strip_rows),
             Constraint::Length(input_height),
             Constraint::Length(STATUS_LINE_HEIGHT),
         ])
         .split(area);
 
-    let (Some(&gap_area), Some(&strip_area), Some(&input_area), Some(&status_area)) =
-        (chunks.first(), chunks.get(2), chunks.get(3), chunks.get(4))
+    let (Some(&gap_area), Some(&input_area), Some(&status_area)) = (chunks.first(), chunks.get(2), chunks.get(3))
     else {
         return;
     };
     if show_new_output_below {
         render_new_output_notice(frame, gap_area, state.ascii_fallback());
     }
-    render_session_strip(frame, strip_area, state);
     render_input(frame, input_area, state);
     render_status_line(frame, status_area, state);
 }

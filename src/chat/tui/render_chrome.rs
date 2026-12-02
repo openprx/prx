@@ -1,12 +1,11 @@
-use super::keys::{bottom_chrome_session_entries_with_workers, bottom_list_selection_index};
+use super::keys::bottom_chrome_session_entries_with_workers;
 use super::layout::{BOTTOM_CHROME_MIN_HEIGHT, BottomChromeView, fullscreen_bottom_chrome_height};
 use super::slash_menu::{SlashMenuEntry, SlashMenuState};
 use super::status_style;
-use super::views::{focus_active_entry_seq, switcher_entry_display_id};
+use super::views::switcher_entry_display_id;
 use super::{ConversationLine, ToolStatus};
 use crate::agent::turn_contracts::ChatMode;
 use crate::chat::action::MainQueueStatus;
-use crate::chat::session::MainSessionTokenUsageSummary;
 use crate::security::AutonomyLevel;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -163,135 +162,6 @@ pub(super) fn session_status_glyph(entry: &crate::chat::sessions::SwitcherEntry,
     session_status_glyph_for_tick(entry, ascii, current_animation_tick())
 }
 
-pub(super) fn render_sessions_list_entry_line(
-    entry: &crate::chat::sessions::SwitcherEntry,
-    active_seq: Option<u64>,
-    ascii: bool,
-    width: u16,
-) -> Line<'static> {
-    if width == 0 {
-        return Line::default();
-    }
-    let active = active_seq == Some(entry.seq);
-    let marker = session_active_marker(active, ascii);
-    let glyph = session_status_glyph(entry, ascii);
-    let idle = if entry.idle_warning {
-        if ascii { " [idle]" } else { " ⚠ idle" }
-    } else {
-        ""
-    };
-    let usage = entry
-        .token_usage_summary()
-        .and_then(crate::chat::session::format_session_token_usage_inline)
-        .unwrap_or_else(|| "0 tok | $0.0000".to_string());
-    let sep = if ascii { " | " } else { " · " };
-    let display_id = switcher_entry_display_id(entry);
-    let prefix = format!(
-        "{marker}{glyph} {display_id} {} {} {}{}{}{}",
-        entry.kind,
-        entry.origin,
-        entry.status,
-        sep,
-        entry.elapsed_label(),
-        idle
-    );
-    let mut text = format!("{prefix}{sep}{usage}");
-    if !entry.title.is_empty() {
-        text.push_str(sep);
-        text.push_str(&entry.title);
-    }
-    let text = truncate_chars_with_ellipsis(&text, width, ascii);
-    let mut style = Style::default().fg(status_style::session_color(entry.status));
-    if active {
-        style = style.add_modifier(Modifier::BOLD);
-    }
-    Line::from(Span::styled(text, style))
-}
-
-pub(super) fn render_main_session_list_line<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> Line<'static> {
-    let ascii = state.ascii_fallback();
-    let active = matches!(state.focus(), crate::chat::sessions::FocusTarget::Main);
-    let marker = session_active_marker(active, ascii);
-    let sep = if ascii { " | " } else { " · " };
-    let usage = render_main_token_usage(state.token_usage_summary());
-    let text = format!(
-        "{marker} main chat {}{}{}{}{}/{}",
-        if active { "active" } else { "ready" },
-        sep,
-        usage,
-        sep,
-        crate::providers::redact_endpoint_userinfo(state.provider()),
-        state.model()
-    );
-    let text = truncate_chars_with_ellipsis(&text, width, ascii);
-    let style = if active {
-        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
-    Line::from(Span::styled(text, style))
-}
-
-pub(super) const fn sessions_navigation_hint(ascii: bool, child_focus: bool) -> &'static str {
-    match (ascii, child_focus) {
-        (true, true) => " Up/Down scroll | Left/Right switch | Esc back ",
-        (false, true) => " \u{2191}/\u{2193} scroll \u{00B7} \u{2190}/\u{2192} switch \u{00B7} Esc back ",
-        (true, false) => " Left/Right session ",
-        (false, false) => " \u{2190}/\u{2192} session ",
-    }
-}
-
-pub(super) fn render_sessions_navigation_hint_line(
-    ascii: bool,
-    focus: crate::chat::sessions::FocusTarget,
-    width: u16,
-) -> Line<'static> {
-    let text = truncate_chars_with_ellipsis(sessions_navigation_hint(ascii, focus.is_child_view()), width, ascii);
-    Line::from(Span::styled(text, Style::default().fg(Color::DarkGray)))
-}
-
-pub(super) fn render_sessions_list_lines<V: BottomChromeView + ?Sized>(
-    state: &V,
-    width: u16,
-    max_rows: usize,
-) -> Vec<Line<'static>> {
-    let summary = state.sessions_status();
-    let focus = state.focus();
-    let entries =
-        bottom_chrome_session_entries_with_workers(state.sessions_entries(), state.provider_worker_status(), focus);
-    let ascii = state.ascii_fallback();
-    if width == 0 || max_rows == 0 {
-        return Vec::new();
-    }
-    if entries.is_empty() {
-        if summary.is_empty() {
-            return Vec::new();
-        }
-        return vec![render_main_session_list_line(state, width)];
-    }
-    let active_seq = focus_active_entry_seq(focus);
-    let total = entries.len().saturating_add(1);
-    let list_rows = max_rows.saturating_sub(1).max(1);
-    let target_idx = bottom_list_selection_index(&entries, focus).min(total.saturating_sub(1));
-    let start = if total <= list_rows {
-        0
-    } else {
-        target_idx.saturating_add(1).saturating_sub(list_rows)
-    };
-    let mut lines = Vec::new();
-    for idx in start..total.min(start.saturating_add(list_rows)) {
-        if idx == 0 {
-            lines.push(render_main_session_list_line(state, width));
-        } else if let Some(entry) = entries.get(idx.saturating_sub(1)) {
-            lines.push(render_sessions_list_entry_line(entry, active_seq, ascii, width));
-        }
-    }
-    if lines.len() < max_rows {
-        lines.push(render_sessions_navigation_hint_line(ascii, focus, width));
-    }
-    lines
-}
-
 pub(super) fn active_session_visible_lines(
     view: &crate::chat::sessions::ActiveSessionView,
     visible_rows: usize,
@@ -325,7 +195,7 @@ pub(super) fn render_active_session_view(
     } else if view.kind == crate::chat::sessions::model::ManagedKind::Diff.as_str() {
         format!("{marker} diff ")
     } else if view.kind == crate::chat::sessions::model::ManagedKind::Worker.as_str() {
-        format!("{marker} worker w#{} ", view.seq)
+        format!("{marker} main chat turn {} ", view.seq)
     } else {
         format!("{marker} attached #{} {} ", view.seq, view.kind)
     };
@@ -662,37 +532,26 @@ pub(super) fn render_switcher_row(
     let max_width = max_width as usize;
     // Fixed prefix (everything but the title), then fit the title into whatever
     // columns remain so the whole row stays within `max_width`.
+    // One grammar for every row: `<glyph> <id> <kind> · <status> · <time> ·
+    // <usage> · <title>`, separator ` · ` only.
     let usage = entry
         .token_usage_summary()
-        .and_then(crate::chat::session::format_session_token_usage_inline);
+        .and_then(crate::chat::session::format_session_token_usage_inline)
+        .map(|usage| usage.replace(" | ", " \u{00B7} "));
     let display_id = switcher_entry_display_id(entry);
-    let prefix = if narrow {
-        usage.map_or_else(
-            || format!("{glyph} {display_id} {} {} ", entry.kind, entry.elapsed_label()),
-            |usage| format!("{glyph} {display_id} {} {} {usage} ", entry.kind, entry.elapsed_label()),
-        )
-    } else {
-        usage.map_or_else(
-            || {
-                format!(
-                    "{glyph} {display_id} {} {} {} {} ",
-                    entry.kind,
-                    entry.origin,
-                    entry.status,
-                    entry.elapsed_label()
-                )
-            },
-            |usage| {
-                format!(
-                    "{glyph} {display_id} {} {} {} {} {usage} ",
-                    entry.kind,
-                    entry.origin,
-                    entry.status,
-                    entry.elapsed_label()
-                )
-            },
-        )
-    };
+    let mut head = format!("{glyph} {display_id}");
+    if !super::views::is_provider_worker_switcher_entry(entry) {
+        head.push(' ');
+        head.push_str(entry.kind);
+    }
+    let mut facts = vec![entry.status.to_owned(), entry.elapsed_label()];
+    if let Some(usage) = usage {
+        facts.push(usage);
+    }
+    if !narrow && entry.origin == "model" {
+        facts.push("started by the agent".to_owned());
+    }
+    let prefix = format!("{head} \u{00B7} {} \u{00B7} ", facts.join(" \u{00B7} "));
     let prefix_cols = prefix.chars().count();
     if prefix_cols >= max_width {
         // No room for the title at all: clamp the prefix itself.
@@ -902,8 +761,4 @@ pub(super) const fn cycle_chat_mode(mode: ChatMode) -> ChatMode {
         ChatMode::Edit => ChatMode::Auto,
         ChatMode::Auto => ChatMode::Plan,
     }
-}
-
-pub(super) fn render_main_token_usage(summary: MainSessionTokenUsageSummary) -> String {
-    crate::chat::session::format_session_token_usage_inline(summary).unwrap_or_else(|| "0 tok | $0.0000".to_string())
 }
