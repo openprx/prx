@@ -210,11 +210,53 @@ pub(super) async fn send_command(
         )
         .map_err(anyhow::Error::msg)?;
     let (target, text) = super::commands::msg::parse(&message.content, &source)?;
-    let session =
-        resolve_target_session(&target.session, sessions, memory.as_ref(), &runtime.workspace, &owner).await?;
+    let shown_target = target.session.clone();
+    let session = resolve_target_session(
+        &target.session,
+        parent,
+        sessions,
+        memory.as_ref(),
+        &runtime.workspace,
+        &owner,
+    )
+    .await?;
     let target = runtime.alias(&source, &serde_json::Value::String(session))?;
     let sender = runtime.bind(source, None)?;
-    Ok(crate::messaging::send::send_result(sender.send(target, text, "text/plain".into()).await).to_string())
+    Ok(format_msg_result(
+        &shown_target,
+        sender.send(target, text, "text/plain".into()).await,
+    ))
+}
+
+/// One human line for a `/msg` result: `Sent to <target> · queued · id
+/// <short id>`, or `Not sent: <reason>`.
+fn format_msg_result(
+    target: &str,
+    result: crate::messaging::mailbox::MailboxResult<crate::messaging::mailbox::MailboxPublished>,
+) -> String {
+    use crate::messaging::mailbox::MailboxSendState;
+    match result {
+        Ok(sent) if sent.state == MailboxSendState::Failed => {
+            format!(
+                "Not sent: {}",
+                sent.error.as_deref().unwrap_or("the mailbox refused the message")
+            )
+        }
+        Ok(sent) => {
+            let state = if sent.state == MailboxSendState::Acked {
+                "accepted"
+            } else {
+                "queued"
+            };
+            let id = sent.message_id.to_string();
+            let short_id = id.get(..8).unwrap_or(&id);
+            format!("Sent to {target} \u{00B7} {state} \u{00B7} id {short_id}")
+        }
+        Err(crate::messaging::mailbox::MailboxError::Unauthorized) => format!(
+            "Not sent: {target} is not a session you can message (use #N, a child run id, or a session id from /sessions)"
+        ),
+        Err(error) => format!("Not sent: {error}"),
+    }
 }
 
 /// Map the operator's `/msg` target to a session key, accepting what
@@ -225,6 +267,7 @@ pub(super) async fn send_command(
 /// which the mailbox resolves.
 async fn resolve_target_session(
     token: &str,
+    caller_session: &str,
     sessions: &mut super::sessions::ChatSessionsHandle,
     memory: &dyn crate::memory::Memory,
     workspace: &str,
@@ -250,6 +293,15 @@ async fn resolve_target_session(
         }) {
             return Ok(record.session_key);
         }
+    }
+    // The short id of a chat session of the same owner (`chat-…`, as
+    // `/sessions` and the banner print it) names the session whose key ends
+    // in it under the caller's own key prefix.
+    if token.starts_with("chat-")
+        && !token.contains(':')
+        && let Some((prefix, _)) = caller_session.rsplit_once(':')
+    {
+        return Ok(format!("{prefix}:{token}"));
     }
     Ok(token.to_owned())
 }
