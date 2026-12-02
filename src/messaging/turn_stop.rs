@@ -28,6 +28,9 @@ pub(crate) enum StopMark {
     Answered,
     /// A run of this adoption ended as failed. Nothing was written.
     Failed,
+    /// A run of this adoption has a final row whose status cannot be read (a
+    /// sealed payload), so it is not provably cancelled. Nothing was written.
+    Unreadable,
     /// The interrupted runs were recorded; the message is replayed.
     Marked { attempts: usize },
     /// The interrupted runs were recorded past the bound; the message no
@@ -115,6 +118,10 @@ pub(crate) async fn classify(
         Ok(Ok(StopMark::NotStarted)) => Some(StopOutcome::Deferred),
         Ok(Ok(StopMark::Answered)) => Some(StopOutcome::Answered),
         Ok(Ok(StopMark::Failed)) => None,
+        Ok(Ok(StopMark::Unreadable)) => {
+            tracing::debug!("session mailbox replay mark skipped: the final status of the cut run is sealed");
+            Some(StopOutcome::MarkFailed)
+        }
         Ok(Ok(StopMark::Marked { attempts })) => Some(StopOutcome::Replay { attempt: attempts }),
         Ok(Ok(StopMark::LimitReached { attempts })) => Some(StopOutcome::LimitReached { attempts }),
         Ok(Err(error)) => {

@@ -193,8 +193,11 @@ impl SqliteMailbox {
     /// adopted row `row_id` (scope `scope`, target `address`, adoption row
     /// `adopted`), in one transaction. Runs of that adoption that wrote their
     /// first row and are not recorded yet are appended to the receipt's
-    /// `interrupted_runs`, unless one of them stored its reply (`Answered`) or
-    /// ended as failed (`Failed`); then nothing is written. A row that is not
+    /// `interrupted_runs` only when each has no final row or a readable
+    /// `cancelled` one. Otherwise nothing is written: a run that stored its
+    /// reply or ended `completed`/`succeeded`/`silent` is `Answered`, one that
+    /// ended `failed` is `Failed`, and one whose final status cannot be read
+    /// (a sealed payload) is `Unreadable`. A row that is not
     /// adopted by `adopted`, or whose turn wrote no row yet, is `NotStarted`.
     pub(crate) fn mark_shutdown_interrupted(
         &self,
@@ -245,23 +248,49 @@ impl SqliteMailbox {
         if candidates.is_empty() {
             return Ok(StopMark::NotStarted);
         }
+        // Only plaintext columns and a JSON status that is readable as text
+        // decide. An assistant reply row of the run (written in the same
+        // transaction as its final row) means it answered, in every storage
+        // mode. A final row whose payload is sealed (an encrypted conversation
+        // scope) does not tell a cancelled turn from a silent one, so such a
+        // run is never marked: a replay must not repeat an answered turn.
         let mut failed = false;
+        let mut unreadable = false;
         for run in &candidates {
-            let status: Option<String> = tx
+            let replied: bool = tx
                 .query_row(
-                    "SELECT CASE WHEN json_valid(raw_payload_json) THEN json_extract(raw_payload_json,'$.status') END \
+                    "SELECT EXISTS(SELECT 1 FROM message_events WHERE workspace_id=?1 AND owner_id=?2 \
+                     AND run_id=?3 AND role='assistant' AND event_type='message.created')",
+                    params![workspace, owner, run],
+                    |r| r.get(0),
+                )
+                .map_err(storage_error)?;
+            if replied {
+                return Ok(StopMark::Answered);
+            }
+            // `None`: no final row. `Some(None)`: a final row whose status is
+            // not readable text.
+            let status: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT CASE WHEN json_valid(raw_payload_json) \
+                      AND json_type(raw_payload_json,'$.status')='text' \
+                      THEN json_extract(raw_payload_json,'$.status') END \
                      FROM message_events WHERE workspace_id=?1 AND owner_id=?2 AND idempotency_key=?3",
                     params![workspace, owner, format!("turn:{run}:final")],
                     |r| r.get::<_, Option<String>>(0),
                 )
                 .optional()
-                .map_err(storage_error)?
-                .flatten();
-            match status.as_deref() {
-                Some("completed" | "succeeded" | "silent") => return Ok(StopMark::Answered),
-                Some("failed") => failed = true,
-                _ => {}
+                .map_err(storage_error)?;
+            match status.as_ref().map(Option::as_deref) {
+                None | Some(Some("cancelled")) => {}
+                Some(Some("completed" | "succeeded" | "silent")) => return Ok(StopMark::Answered),
+                Some(Some("failed")) => failed = true,
+                // Sealed, missing or unknown: not provably a cancelled turn.
+                Some(_) => unreadable = true,
             }
+        }
+        if unreadable {
+            return Ok(StopMark::Unreadable);
         }
         if failed {
             return Ok(StopMark::Failed);
