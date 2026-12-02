@@ -24,8 +24,7 @@ pub(super) fn push_user_message<'a>(lines: &mut Vec<Line<'a>>, content: &'a str,
     match user_text_for_display(content) {
         Cow::Borrowed(text) => push_rows(lines, text, text.lines().map(Cow::Borrowed), ascii),
         Cow::Owned(text) => {
-            let rows: Vec<Cow<'a, str>> = text.lines().map(|row| Cow::Owned(row.to_string())).collect();
-            push_rows(lines, &text, rows.into_iter(), ascii);
+            push_rows(lines, &text, text.lines().map(|row| Cow::Owned(row.to_string())), ascii);
         }
     }
     lines.push(Line::from(""));

@@ -351,7 +351,7 @@ impl AttachmentStore {
             options.mode(0o600);
         }
         let mut file = options.open(&target)?;
-        self.created.push(target.clone());
+        self.created.push(target);
         std::io::copy(source, &mut file)?;
         file.sync_all()?;
         Ok(PreparedImage {

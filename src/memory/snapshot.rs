@@ -432,10 +432,7 @@ pub fn refresh_after_forget(workspace_dir: &Path, forgotten_key: &str) -> Result
     let Some(content) = read(&path)? else {
         return Ok(());
     };
-    match remove_entry_text(&content, forgotten_key) {
-        Some(stripped) => write_atomic(&path, &stripped),
-        None => Ok(()),
-    }
+    remove_entry_text(&content, forgotten_key).map_or(Ok(()), |stripped| write_atomic(&path, &stripped))
 }
 
 /// Import memories from `MEMORY_SNAPSHOT.md` into SQLite.
