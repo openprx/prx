@@ -506,6 +506,8 @@ pub fn help_text() -> String {
     out.push_str(
         "\n\nHistory view & copy:\n  Home/PageUp or the mouse wheel scroll the in-app transcript; Ctrl+O opens the transcript viewer.\n  Drag across transcript rows to copy the selected text; /copy latest|N copies assistant replies.\n  prx chat --plain or PRX_TUI=0 restores native terminal scrollback.\n  /export md|json writes the full session.",
     );
+    #[cfg(feature = "terminal-tui")]
+    out.push_str(&format!("\n\n{}", crate::chat::tui::key_help_text()));
     out
 }
 

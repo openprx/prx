@@ -751,7 +751,7 @@ tool_call   = "xml_function_tags"                # optional: "native" | "xml_fun
     as given);
   - `prx status`, `GET /api/status`, `prx config show`, `GET /api/config`
     (including `memory.embedding_provider`), `prx doctor`, `prx init`,
-    `prx models`, and the chat banner, status bar, `/provider` and `/export`.
+    `prx models`, and the chat banner, status line, `/provider` and `/export`.
 
   **Still printed as configured:** saved chat session files (the label is
   read back on resume), WASM request middleware payloads, `agent.rs` and

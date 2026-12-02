@@ -23,6 +23,7 @@ mod render_conversation;
 mod render_input;
 mod sinks;
 mod slash_menu;
+mod status_line;
 mod status_style;
 mod tool_card;
 mod views;
@@ -64,8 +65,8 @@ pub(crate) use render_chrome::turn_elapsed_ms;
 #[cfg(test)]
 use render_chrome::{
     ASCII_SPINNER_FRAMES, UNICODE_SPINNER_FRAMES, active_session_visible_lines, render_saved_session_picker_row,
-    render_sessions_list_lines, render_status_bar_text, render_switcher_row, session_status_glyph_for_tick,
-    slash_menu_overlay_rect, truncate_chars_with_ellipsis,
+    render_sessions_list_lines, render_switcher_row, session_status_glyph_for_tick, slash_menu_overlay_rect,
+    truncate_chars_with_ellipsis,
 };
 pub use render_chrome::{
     bottom_running_entry_active_for_view, execution_activity_active_for_view, periodic_redraw_active_for_view,
@@ -78,14 +79,17 @@ use render_conversation::{
 };
 pub use render_conversation::{render_fullscreen_chat, render_fullscreen_chat_with_selection};
 pub(crate) use render_conversation::{transcript_plain_rows, transcript_render_row_at_point};
+pub(crate) use render_input::key_help_text;
 pub use render_input::render_approval;
 #[cfg(test)]
-use render_input::{focused_session_kind, footer_text, prompt_indicator, wrap_line_ranges};
+use render_input::{focused_session_kind, prompt_indicator, wrap_line_ranges};
 pub use sinks::{SnapshotDispatcherSink, TuiStateMirrorSink};
 pub use slash_menu::{SlashMenuEntry, SlashMenuState, slash_provider_model_catalog_from_config};
 pub(crate) use slash_menu::{
     SlashMenuSources, dispatch_slash_menu_key_with_sources, fuzzy_path_match, sync_slash_menu_for_sources,
 };
+#[cfg(test)]
+use status_line::render_status_bar_text;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::LazyLock;
@@ -175,12 +179,12 @@ impl StreamingDraft {
 /// Permanent conversation rendering happens inside the fullscreen transcript
 /// pane. Native terminal scrollback is not used for chat history.
 pub struct TuiState {
-    /// Provider/model displayed in status bar
+    /// Provider/model displayed in the status line
     pub provider: String,
     pub model: String,
-    /// In-session chat mode displayed in the status bar.
+    /// In-session chat mode displayed in the status line.
     pub chat_mode: ChatMode,
-    /// Configured autonomy ceiling displayed in the status bar. This is read-only
+    /// Configured autonomy ceiling displayed in the status line. This is read-only
     /// UI metadata; the security gate remains [`crate::security::SecurityPolicy`].
     pub autonomy_level: AutonomyLevel,
     /// Session title

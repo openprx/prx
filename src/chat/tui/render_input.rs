@@ -1,5 +1,5 @@
 use super::layout::{BottomChromeView, session_footer_has_sessions};
-use super::render_chrome::{render_sessions_list_lines, sessions_navigation_hint};
+use super::render_chrome::render_sessions_list_lines;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -255,76 +255,67 @@ pub(super) fn render_input<V: BottomChromeView + ?Sized>(frame: &mut Frame, area
     }
 }
 
-pub(super) fn footer_text(ascii: bool, show_session_hint: bool) -> String {
-    // Claude Code style: dim gray, middle-dot separators, action-oriented
-    // hints rather than key/label pairs.
-    // P6b2: Ctrl+G remains PRX's sessions switcher; Claude-style external
-    // editor parity is available through the alternate Ctrl+X Ctrl+E chord.
-    let sep = if ascii { " | " } else { " \u{00B7} " };
-    let mut parts = Vec::from([
-        if ascii {
-            "Up/Down scroll"
-        } else {
-            "\u{2191}/\u{2193} scroll"
-        },
-        "Home/PageUp history",
-        "Ctrl+P/N history",
-        "Ctrl+G sessions",
-        "Ctrl+O transcript",
-        "/copy latest",
-        "drag select/copy",
-        "Shift+Enter newline",
-        "Ctrl+X Ctrl+E edit",
-        "Tab fold",
-        "Esc cancel",
-    ]);
-    if show_session_hint {
-        parts.insert(1, sessions_navigation_hint(ascii, false).trim());
+/// Every chat key binding, for `/help`. The bottom chrome shows no key hints;
+/// this list is where they are documented.
+#[must_use]
+pub(crate) fn key_help_text() -> String {
+    let rows: [(&str, &str); 23] = [
+        ("Enter", "send the input"),
+        ("Shift+Enter / Ctrl+J", "newline in the input"),
+        ("\u{2191}/\u{2193} (empty input)", "scroll the transcript"),
+        ("Home/PageUp history", "scroll back through the transcript"),
+        ("End/PageDown", "scroll forward to the newest output"),
+        ("mouse wheel", "scroll the transcript"),
+        ("drag select/copy", "copy transcript rows"),
+        ("Ctrl+P/N history", "previous / next submitted input"),
+        ("Ctrl+R", "reverse-search submitted input"),
+        (
+            "\u{2190}/\u{2192} session (empty input)",
+            "switch to the previous / next child session",
+        ),
+        ("Ctrl+G", "sessions: manage background tasks and child sessions"),
+        ("Ctrl+O", "transcript viewer"),
+        ("Ctrl+X Ctrl+E", "edit the input in an external editor"),
+        ("Tab (empty input)", "fold / unfold the latest tool card"),
+        ("Shift+Tab (empty input)", "cycle mode: plan, edit, auto"),
+        ("Esc", "interrupt the turn, clear the input, or leave a child view"),
+        ("Ctrl+C", "interrupt the turn; twice, or on an idle empty input, exit"),
+        ("Ctrl+D (empty input)", "exit"),
+        ("Ctrl+L", "clear and redraw the screen"),
+        ("@path", "mention a file"),
+        ("/copy latest|N", "copy assistant replies"),
+        ("/export md|json", "write the full session"),
+        ("/help", "this list"),
+    ];
+    let mut out = String::from("Keys:");
+    for (key, action) in rows {
+        out.push_str(&format!("\n  {key:<36} {action}"));
     }
-    format!(" {} ", parts.join(sep))
+    out
 }
 
-pub(super) fn render_footer(frame: &mut Frame, area: Rect, ascii: bool, show_session_hint: bool) {
-    let footer = Paragraph::new(footer_text(ascii, show_session_hint)).style(Style::default().fg(Color::DarkGray));
-    frame.render_widget(footer, area);
+/// The blank row between transcript and chrome; while the transcript is
+/// scrolled up and new output arrived it says so.
+pub(super) fn render_new_output_notice(frame: &mut Frame, area: Rect, ascii: bool) {
+    let sep = if ascii { " | " } else { " \u{00B7} " };
+    let notice = Paragraph::new(format!(
+        " New output below{sep}End jumps to tail{sep}Home top{sep}PageUp/PageDown scroll "
+    ))
+    .style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD));
+    frame.render_widget(notice, area);
 }
 
-pub(super) fn render_session_list_footer<V: BottomChromeView + ?Sized>(
-    frame: &mut Frame,
-    area: Rect,
-    state: &V,
-) -> bool {
-    if !session_footer_has_sessions(state) {
-        return false;
+/// The child-session strip above the input box (only when sessions exist).
+pub(super) fn render_session_strip<V: BottomChromeView + ?Sized>(frame: &mut Frame, area: Rect, state: &V) {
+    if area.height == 0 || !session_footer_has_sessions(state) {
+        return;
     }
     let lines = render_sessions_list_lines(state, area.width, usize::from(area.height));
     if lines.is_empty() {
-        return false;
+        return;
     }
     let widget = Paragraph::new(Text::from(lines)).style(Style::default().bg(Color::Black));
     frame.render_widget(widget, area);
-    true
-}
-
-pub(super) fn render_fullscreen_footer<V: BottomChromeView + ?Sized>(
-    frame: &mut Frame,
-    area: Rect,
-    state: &V,
-    show_new_output_below: bool,
-) {
-    if show_new_output_below {
-        let sep = if state.ascii_fallback() { " | " } else { " \u{00B7} " };
-        let footer = Paragraph::new(format!(
-            " New output below{sep}End jumps to tail{sep}Home top{sep}PageUp/PageDown scroll "
-        ))
-        .style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD));
-        frame.render_widget(footer, area);
-        return;
-    }
-    if render_session_list_footer(frame, area, state) {
-        return;
-    }
-    render_footer(frame, area, state.ascii_fallback(), session_footer_has_sessions(state));
 }
 
 /// Render a tool approval prompt.

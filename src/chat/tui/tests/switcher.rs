@@ -292,14 +292,14 @@ fn session_list_footer_includes_navigation_hint_when_entries_exist() {
         "session footer should expose horizontal session navigation: {rows:?}"
     );
     assert!(
-        footer_text(false, true).contains("←/→ session") && footer_text(false, true).contains("Ctrl+P/N history"),
+        key_help_text().contains("←/→ session") && key_help_text().contains("Ctrl+P/N history"),
         "static footer text helper also includes the dynamic hint"
     );
 }
 
 #[test]
 fn footer_exposes_history_and_plain_copy_guidance() {
-    let footer = footer_text(false, false);
+    let footer = key_help_text();
 
     assert!(
         footer.contains("Home/PageUp history"),

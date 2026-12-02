@@ -1812,6 +1812,7 @@ mod result;
 pub(super) mod subscription_stream;
 pub(super) mod subscriptions;
 mod task_watch;
+pub(crate) use task_watch::watched_total as live_background_task_count;
 mod tasks;
 mod usage;
 mod usage_transport;

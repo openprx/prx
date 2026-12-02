@@ -1,6 +1,5 @@
 //! Shared execution-state colors. Text and glyphs continue to carry meaning.
 use super::ToolStatus;
-use crate::chat::action::ProviderWorkerRowState;
 use ratatui::style::Color;
 
 pub(super) const ACTIVE: Color = Color::Cyan;
@@ -27,16 +26,5 @@ pub(super) fn session_color(status: &str) -> Color {
         "failed" => FAILURE,
         "needs-input" | "cancelling" | "cancelled" | "awaiting-commit" | "awaiting_commit" => ATTENTION,
         _ => CONTEXT,
-    }
-}
-
-pub(super) const fn worker_color(state: ProviderWorkerRowState) -> Color {
-    match state {
-        ProviderWorkerRowState::Running => ACTIVE,
-        ProviderWorkerRowState::Committed => SUCCESS,
-        ProviderWorkerRowState::Failed => FAILURE,
-        ProviderWorkerRowState::Cancelling
-        | ProviderWorkerRowState::Cancelled
-        | ProviderWorkerRowState::AwaitingCommit => ATTENTION,
     }
 }

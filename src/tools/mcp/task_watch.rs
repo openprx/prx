@@ -47,6 +47,12 @@ pub(super) fn watched_count(server: &str) -> usize {
     WATCHED.lock().iter().filter(|(owner, _)| owner == server).count()
 }
 
+/// How many MCP tasks are watched in this process, all servers: the live
+/// background tasks the chat status line counts.
+pub(crate) fn watched_total() -> usize {
+    WATCHED.lock().len()
+}
+
 /// Whether a watcher delivers the end of a task.
 pub(super) enum Watch {
     /// A watcher runs for the task (started now or before).

@@ -1,15 +1,17 @@
 use super::layout::{
     BOTTOM_CHROME_MAX_HEIGHT, BOTTOM_CHROME_MIN_HEIGHT, BottomChromeView, FullscreenTranscriptScroll,
     TRANSCRIPT_CHROME_GAP_HEIGHT, TranscriptSelection, fullscreen_tail_marker, fullscreen_transcript_area,
-    fullscreen_transcript_top_scroll, session_footer_desired_rows, wrapped_rows_for_lines,
+    fullscreen_transcript_top_scroll, session_strip_rows, wrapped_rows_for_lines,
 };
 use super::render_chrome::{
     current_animation_tick, format_turn_duration, render_active_session_view, render_fullscreen_overlays,
-    render_status_bar, spinner_frame_for_tick, turn_elapsed_ms,
+    spinner_frame_for_tick, turn_elapsed_ms,
 };
 use super::render_input::{
-    input_visual_rows_for_width, render_approval, render_fullscreen_footer, render_input, wrap_line_ranges,
+    input_visual_rows_for_width, render_approval, render_input, render_new_output_notice, render_session_strip,
+    wrap_line_ranges,
 };
+use super::status_line::render_status_line;
 use super::status_style;
 use super::tool_card::{estimate_reasoning_tokens, render_reasoning_card, render_tool_result, tool_card_glyphs};
 use super::{
@@ -239,27 +241,31 @@ pub(super) fn format_thinking_progress(char_count: usize) -> String {
     format!("{char_count} chars (~{tokens} tok)")
 }
 
+/// Rows of the one status line under the input box.
+pub(super) const STATUS_LINE_HEIGHT: u16 = 1;
+
 pub(super) fn fullscreen_bottom_chrome_base_height<V: BottomChromeView + ?Sized>(state: &V) -> u16 {
     let visible_input_rows = state.input().lines.len().clamp(1, INPUT_MAX_VISIBLE_ROWS);
     let input_height = u16::try_from(visible_input_rows.saturating_add(1)).unwrap_or(2);
-    let footer_rows = session_footer_desired_rows(state);
     TRANSCRIPT_CHROME_GAP_HEIGHT
-        .saturating_add(1)
+        .saturating_add(session_strip_rows(state))
         .saturating_add(input_height)
-        .saturating_add(footer_rows)
+        .saturating_add(STATUS_LINE_HEIGHT)
 }
 
 pub(super) fn fullscreen_bottom_chrome_height_for_width<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> u16 {
     let visible_input_rows = input_visual_rows_for_width(state, width).clamp(1, INPUT_MAX_VISIBLE_ROWS);
     let input_height = u16::try_from(visible_input_rows.saturating_add(1)).unwrap_or(2);
-    let footer_rows = session_footer_desired_rows(state);
     TRANSCRIPT_CHROME_GAP_HEIGHT
-        .saturating_add(1)
+        .saturating_add(session_strip_rows(state))
         .saturating_add(input_height)
-        .saturating_add(footer_rows)
+        .saturating_add(STATUS_LINE_HEIGHT)
         .clamp(BOTTOM_CHROME_MIN_HEIGHT, BOTTOM_CHROME_MAX_HEIGHT)
 }
 
+/// Bottom chrome, top to bottom: the gap row (the "new output below" notice
+/// while scrolled up), the child-session strip when sessions exist, the input
+/// box, and the one status line.
 pub(super) fn render_fullscreen_bottom_chrome_at<V: BottomChromeView + ?Sized>(
     frame: &mut Frame,
     area: Rect,
@@ -268,38 +274,41 @@ pub(super) fn render_fullscreen_bottom_chrome_at<V: BottomChromeView + ?Sized>(
 ) {
     let visible_input_rows = input_visual_rows_for_width(state, area.width).clamp(1, INPUT_MAX_VISIBLE_ROWS);
     let input_height = u16::try_from(visible_input_rows.saturating_add(1)).unwrap_or(2);
-    let max_footer_rows = area
+    let max_strip_rows = area
         .height
         .saturating_sub(TRANSCRIPT_CHROME_GAP_HEIGHT)
-        .saturating_sub(1)
         .saturating_sub(input_height)
-        .max(1);
-    let footer_rows = session_footer_desired_rows(state).min(max_footer_rows);
+        .saturating_sub(STATUS_LINE_HEIGHT);
+    let strip_rows = session_strip_rows(state).min(max_strip_rows);
 
     let fixed_rows = TRANSCRIPT_CHROME_GAP_HEIGHT
-        .saturating_add(1)
+        .saturating_add(strip_rows)
         .saturating_add(input_height)
-        .saturating_add(footer_rows);
+        .saturating_add(STATUS_LINE_HEIGHT);
     let spacer_rows = area.height.saturating_sub(fixed_rows);
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(TRANSCRIPT_CHROME_GAP_HEIGHT),
-            Constraint::Length(1),
             Constraint::Length(spacer_rows),
+            Constraint::Length(strip_rows),
             Constraint::Length(input_height),
-            Constraint::Length(footer_rows),
+            Constraint::Length(STATUS_LINE_HEIGHT),
         ])
         .split(area);
 
-    let (Some(&status_area), Some(&input_area), Some(&footer_area)) = (chunks.get(1), chunks.get(3), chunks.get(4))
+    let (Some(&gap_area), Some(&strip_area), Some(&input_area), Some(&status_area)) =
+        (chunks.first(), chunks.get(2), chunks.get(3), chunks.get(4))
     else {
         return;
     };
-    render_status_bar(frame, status_area, state);
+    if show_new_output_below {
+        render_new_output_notice(frame, gap_area, state.ascii_fallback());
+    }
+    render_session_strip(frame, strip_area, state);
     render_input(frame, input_area, state);
-    render_fullscreen_footer(frame, footer_area, state, show_new_output_below);
+    render_status_line(frame, status_area, state);
 }
 
 pub fn render_fullscreen_chat<V: BottomChromeView + ?Sized>(

@@ -85,6 +85,11 @@ pub trait BottomChromeView {
     fn context_window_tokens(&self) -> Option<usize>;
     /// Main-session cumulative token/cost summary.
     fn token_usage_summary(&self) -> MainSessionTokenUsageSummary;
+    /// MCP tasks of this process still running in the background (their end
+    /// is delivered to the session as a message).
+    fn mcp_background_tasks(&self) -> usize {
+        crate::tools::mcp::live_background_task_count()
+    }
     /// Current input-routing target (v1.1b). Drives the prompt's colour+glyph
     /// target indicator (`main >` vs `<kind> #N ▸`).
     fn focus(&self) -> crate::chat::sessions::FocusTarget;
@@ -252,12 +257,13 @@ impl BottomChromeView for crate::chat::state::UiSnapshot {
     }
 }
 
-/// One blank row separating conversation output from the persistent chrome.
-/// This keeps the final assistant/tool line from touching the gray status bar.
+/// One row separating conversation output from the persistent chrome. Blank,
+/// except while the transcript is scrolled up and new output arrived.
 pub(super) const TRANSCRIPT_CHROME_GAP_HEIGHT: u16 = 1;
 
 /// Minimum height (rows) of the pinned fullscreen bottom chrome. Reserves space
-/// for the transcript gap, status, input, and footer.
+/// for the transcript gap, the input box (border and one row), and the status
+/// line.
 pub const BOTTOM_CHROME_MIN_HEIGHT: u16 = 4;
 
 /// Hard upper bound on the pinned fullscreen bottom chrome height.
@@ -411,23 +417,18 @@ pub(super) fn session_footer_has_sessions<V: BottomChromeView + ?Sized>(state: &
     !entries.is_empty()
 }
 
-pub(super) fn session_footer_desired_rows<V: BottomChromeView + ?Sized>(state: &V) -> u16 {
-    if !session_footer_has_sessions(state) {
-        return 1;
-    }
-    let visible_entries = bottom_chrome_session_entries_with_workers(
+/// Rows of the child-session strip above the input box: none without
+/// sessions, otherwise the main row, one row per session and the hint row.
+pub(super) fn session_strip_rows<V: BottomChromeView + ?Sized>(state: &V) -> u16 {
+    let entries = bottom_chrome_session_entries_with_workers(
         state.sessions_entries(),
         state.provider_worker_status(),
         state.focus(),
     );
-    let rows = if visible_entries.is_empty() && !state.sessions_entries().is_empty() {
-        0
-    } else if visible_entries.is_empty() {
-        1
-    } else {
-        visible_entries.len().saturating_add(2)
-    };
-    u16::try_from(rows).unwrap_or(u16::MAX).max(1)
+    if entries.is_empty() {
+        return 0;
+    }
+    u16::try_from(entries.len().saturating_add(2)).unwrap_or(u16::MAX)
 }
 
 /// Height of the pinned bottom chrome in fullscreen mode.
