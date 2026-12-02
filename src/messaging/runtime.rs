@@ -68,6 +68,10 @@ pub struct MessageInput {
     pub text: String,
 }
 impl MessageInput {
+    /// The mailbox scope id of the receiver session that adopted this input.
+    pub(crate) const fn scope_id(&self) -> uuid::Uuid {
+        self.scope
+    }
     pub(crate) fn verify(&self, runtime: &MessagingRuntime) -> MailboxResult<()> {
         let event = self
             .receipt

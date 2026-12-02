@@ -50,6 +50,11 @@ pub(crate) fn register_idle(
         let mut interval = tokio::time::interval(std::time::Duration::from_millis(100));
         loop {
             interval.tick().await;
+            // A stopping process takes no new input: a row its stop marked for
+            // replay waits for the next start.
+            if crate::runtime::shutdown::is_stopping() {
+                break;
+            }
             let idle = Arc::clone(&idle);
             let Ok((returned, result)) = crate::runtime::blocking::spawn_blocking(move || {
                 let result = if !inbox.live() {
@@ -79,6 +84,10 @@ pub(crate) fn register_idle(
                             if error.is::<crate::runtime::mailbox_child::ChildBusy>() {
                                 // Release the claim and rewind: retried first, never dropped.
                                 runtime.requeue(&retained);
+                                continue;
+                            }
+                            if let Some(stopped) = error.downcast_ref::<super::turn_stop::MailboxTurnStopped>() {
+                                stopped.0.log();
                                 continue;
                             }
                             tracing::warn!(error=%crate::agent::diagnostics::error_class(&error),"session mailbox turn failed");
