@@ -44,11 +44,13 @@ pub(super) fn register(
     )
 }
 /// Registers the receivers of owner sessions that hold adopted but unwoken
-/// messages, so a restart wakes them without further input. Registration is
-/// the existing path: its first poll queues the unwoken messages, and a later
-/// submission to the same session finds the receiver registered and changes
-/// nothing, so a message is never woken twice. A child session is reached
-/// through its root, whose registration drives the children.
+/// messages (including messages whose woken turn a graceful stop cut off,
+/// within the replay bound), so a restart wakes them without further input.
+/// Registration is the existing path: its first poll queues the unwoken
+/// messages, and a later submission to the same session finds the receiver
+/// registered and changes nothing, so a message is never woken twice by one
+/// process. A child session is reached through its root, whose registration
+/// drives the children.
 pub(in crate::gateway) async fn recover_startup(state: &AppState) {
     let config = state.config.load_full();
     if config.memory.backend != "sqlite" {

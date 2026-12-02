@@ -103,6 +103,11 @@ pub(super) struct ReceiptMeta {
     pub updated_at: i64,
     pub body_erased_at: Option<i64>,
     pub adopted_message_event_id: Option<Uuid>,
+    /// Runs of the woken turn that a graceful process stop cut off after
+    /// their first row, oldest first. They do not keep the message consumed,
+    /// so the next start replays it (bounded, see `recover.rs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interrupted_runs: Vec<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

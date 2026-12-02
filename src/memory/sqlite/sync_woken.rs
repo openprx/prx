@@ -1,6 +1,7 @@
 //! Startup cancellation of approvals left open by a message-woken run that
-//! died with its process. A woken run is never replayed, so nothing can
-//! decide such an approval and the run can never end it.
+//! died with its process. A woken run itself is never resumed (a replay after
+//! a graceful stop is a new run), so nothing can decide such an approval and
+//! the run can never end it.
 use super::mailbox_continuation::CONTINUATION_PREDICATE_E;
 use super::sync_journal::{append, event_header};
 use crate::security::approval_ledger::keys::RunCallAuthority;

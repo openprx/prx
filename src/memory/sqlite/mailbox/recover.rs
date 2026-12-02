@@ -1,10 +1,15 @@
-//! The store-side wake queue: adopted messages whose waking turn never started.
+//! The store-side wake queue: adopted messages whose waking turn never started,
+//! or whose woken turn a graceful process stop cut off.
 //!
 //! A message is "adopted, not woken" while no `message_events` row names its
-//! adoption row as `causation_event_id`. The woken turn writes that row first,
-//! so a turn that started (even if it never finished) is never replayed. The
-//! receiver keeps only a row-id cursor and the ids it has claimed; payloads stay
-//! here until a poll turns one into an input.
+//! adoption row as `causation_event_id`, apart from the rows of runs recorded
+//! in the receipt's `interrupted_runs`. The woken turn writes that row first,
+//! so a turn that started is not replayed after a failure, a cancel or a
+//! crash. Only a run that a graceful stop cut off before it stored a reply is
+//! recorded there ([`SqliteMailbox::mark_shutdown_interrupted`]), and a message
+//! waits again at most [`MAX_SHUTDOWN_REPLAYS`] times. The receiver keeps only a
+//! row-id cursor and the ids it has claimed; payloads stay here until a poll
+//! turns one into an input.
 use std::collections::BTreeSet;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -12,32 +17,52 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use super::{
     SqliteMailbox,
     deliver::wire_message,
-    model::{DeliveryMeta, decode, encode},
+    model::{DeliveryMeta, ReceiptMeta, decode, encode},
     pin::check_scope,
     receipt, storage_error, stream,
 };
-use crate::messaging::mailbox::{MailboxReceipt, MailboxResult, MailboxScope};
+use crate::messaging::mailbox::{MailboxError, MailboxReceipt, MailboxResult, MailboxScope};
+use crate::messaging::turn_stop::{MAX_SHUTDOWN_REPLAYS, StopMark};
 use crate::messaging::{DeliveryState, PrxMessage, SessionAddr};
 
 /// Rows read per statement while paging through the wake queue.
 const WAKE_PAGE: i64 = 32;
 
+/// The redelivery predicate over a receipt row aliased `r`, shared by every
+/// wake query so they cannot drift: no `message_events` row of `workspace`
+/// names `adoption` as its cause, apart from the rows of a run in
+/// `interrupted_runs` (a child's rows count as its parent run's), and the
+/// message was replayed at most [`MAX_SHUTDOWN_REPLAYS`] times. Without the
+/// `interrupted_runs` key, `json_each` yields no row (so `NOT IN` holds for
+/// every row) and `json_array_length` is NULL (so the bound reads 0): the
+/// predicate is then exactly "named by no continuation row".
+fn not_woken(adoption: &str, workspace: &str) -> String {
+    format!(
+        "NOT EXISTS(SELECT 1 FROM message_events c \
+          WHERE c.causation_event_id={adoption} AND c.workspace_id={workspace} \
+          AND (COALESCE(c.parent_run_id,c.run_id) IS NULL \
+           OR COALESCE(c.parent_run_id,c.run_id) NOT IN \
+            (SELECT value FROM json_each(r.receipt_meta,'$.interrupted_runs')))) \
+         AND COALESCE(json_array_length(r.receipt_meta,'$.interrupted_runs'),0)<={MAX_SHUTDOWN_REPLAYS}"
+    )
+}
+
 /// Rows of `?1`'s scope for target `?2` that wait for a wake: adopted
-/// (`state=2`), body kept, below the wake depth, and named by no continuation
-/// row. Served by `prx_mailbox_messages_scope_state_id` (scope, state, id range)
-/// and the partial cause index on `message_events(causation_event_id)`.
-macro_rules! waiting {
-    () => {
+/// (`state=2`), body kept, below the wake depth, and not woken (see
+/// [`not_woken`]). Served by `prx_mailbox_messages_scope_state_id` (scope,
+/// state, id range) and the partial cause index on
+/// `message_events(causation_event_id)`.
+fn waiting() -> String {
+    format!(
         "FROM prx_mailbox_messages m \
          JOIN prx_mailbox_seq s ON s.stream_id=m.stream_id \
          JOIN prx_mailbox_receipts r ON r.id=m.id \
          WHERE m.ma_scope_id=?1 AND m.state=2 AND s.to_addr=?2 \
          AND json_extract(r.receipt_meta,'$.body_erased_at') IS NULL \
          AND json_extract(r.receipt_meta,'$.common.hop_count')<8 \
-         AND NOT EXISTS(SELECT 1 FROM message_events c \
-          WHERE c.causation_event_id=json_extract(r.receipt_meta,'$.adopted_message_event_id') \
-          AND c.workspace_id=?3)"
-    };
+         AND {}",
+        not_woken("json_extract(r.receipt_meta,'$.adopted_message_event_id')", "?3")
+    )
 }
 
 /// One pass over the wake queue of a session.
@@ -55,16 +80,16 @@ impl SqliteMailbox {
     pub(crate) fn unwoken_sessions(&self, workspace: &str) -> MailboxResult<Vec<(String, String, Option<String>)>> {
         let writer = self.memory.pool.write();
         let mut query = writer
-            .prepare(
+            .prepare(&format!(
                 "SELECT DISTINCT e.owner_id,e.session_key,e.agent_id FROM prx_mailbox_messages m \
                  JOIN prx_mailbox_receipts r ON r.id=m.id \
                  JOIN message_events e ON e.event_id=json_extract(r.receipt_meta,'$.adopted_message_event_id') \
                  WHERE m.ma_scope_id IN(SELECT scope_id FROM agent_scopes WHERE workspace_id=?1) AND m.state=2 \
                  AND e.workspace_id=?1 \
                  AND json_extract(r.receipt_meta,'$.common.hop_count')<8 \
-                 AND NOT EXISTS(SELECT 1 FROM message_events c \
-                  WHERE c.causation_event_id=e.event_id AND c.workspace_id=?1)",
-            )
+                 AND {}",
+                not_woken("e.event_id", "?1")
+            ))
             .map_err(storage_error)?;
         query
             .query_map(params![workspace], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -85,7 +110,7 @@ impl SqliteMailbox {
         let target = encode(address)?;
         let scope_id = scope.scope_id.to_string();
         let mut query = writer
-            .prepare(concat!("SELECT EXISTS(SELECT 1 ", waiting!(), " AND m.id=?4)"))
+            .prepare(&format!("SELECT EXISTS(SELECT 1 {} AND m.id=?4)", waiting()))
             .map_err(storage_error)?;
         let mut settled = Vec::new();
         for id in claimed {
@@ -119,11 +144,7 @@ impl SqliteMailbox {
         loop {
             let ids = {
                 let mut query = tx
-                    .prepare(concat!(
-                        "SELECT m.id ",
-                        waiting!(),
-                        " AND m.id>?4 ORDER BY m.id LIMIT ?5"
-                    ))
+                    .prepare(&format!("SELECT m.id {} AND m.id>?4 ORDER BY m.id LIMIT ?5", waiting()))
                     .map_err(storage_error)?;
                 query
                     .query_map(params![scope_id, target, scope.workspace_id, cursor, WAKE_PAGE], |r| {
@@ -166,6 +187,122 @@ impl SqliteMailbox {
             found: None,
             cursor: highest.map_or(cursor, |highest| highest.max(cursor)),
         })
+    }
+
+    /// Record that a graceful process stop cut off the woken turn of the
+    /// adopted row `row_id` (scope `scope`, target `address`, adoption row
+    /// `adopted`), in one transaction. Runs of that adoption that wrote their
+    /// first row and are not recorded yet are appended to the receipt's
+    /// `interrupted_runs`, unless one of them stored its reply (`Answered`) or
+    /// ended as failed (`Failed`); then nothing is written. A row that is not
+    /// adopted by `adopted`, or whose turn wrote no row yet, is `NotStarted`.
+    pub(crate) fn mark_shutdown_interrupted(
+        &self,
+        scope: uuid::Uuid,
+        address: &SessionAddr,
+        row_id: i64,
+        adopted: uuid::Uuid,
+    ) -> MailboxResult<StopMark> {
+        let now = self.clock.now();
+        let writer = self.memory.pool.write();
+        let tx = Transaction::new_unchecked(&writer, TransactionBehavior::Immediate).map_err(storage_error)?;
+        let target = encode(address)?;
+        let row: Option<(String, String, String)> = tx
+            .query_row(
+                "SELECT r.workspace_id,r.owner_id,r.receipt_meta FROM prx_mailbox_receipts r \
+                 JOIN prx_mailbox_seq s ON s.stream_id=r.stream_id \
+                 WHERE r.id=?1 AND r.ma_scope_id=?2 AND r.state=2 AND s.to_addr=?3",
+                params![row_id, scope.to_string(), target],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        let Some((workspace, owner, raw)) = row else {
+            return Ok(StopMark::NotStarted);
+        };
+        let mut meta: ReceiptMeta = decode(&raw)?;
+        if meta.adopted_message_event_id != Some(adopted) {
+            return Ok(StopMark::NotStarted);
+        }
+        // The continuation inputs of the adoption: one per woken run.
+        let candidates: Vec<String> = {
+            let mut query = tx
+                .prepare(
+                    "SELECT run_id FROM message_events WHERE causation_event_id=?1 AND workspace_id=?2 \
+                     AND role='user' AND parent_run_id IS NULL AND run_id IS NOT NULL \
+                     GROUP BY run_id ORDER BY MIN(id)",
+                )
+                .map_err(storage_error)?;
+            query
+                .query_map(params![adopted.to_string(), workspace], |r| r.get::<_, String>(0))
+                .map_err(storage_error)?
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .map_err(storage_error)?
+                .into_iter()
+                .filter(|run| !meta.interrupted_runs.contains(run))
+                .collect()
+        };
+        if candidates.is_empty() {
+            return Ok(StopMark::NotStarted);
+        }
+        let mut failed = false;
+        for run in &candidates {
+            let status: Option<String> = tx
+                .query_row(
+                    "SELECT CASE WHEN json_valid(raw_payload_json) THEN json_extract(raw_payload_json,'$.status') END \
+                     FROM message_events WHERE workspace_id=?1 AND owner_id=?2 AND idempotency_key=?3",
+                    params![workspace, owner, format!("turn:{run}:final")],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .map_err(storage_error)?
+                .flatten();
+            match status.as_deref() {
+                Some("completed" | "succeeded" | "silent") => return Ok(StopMark::Answered),
+                Some("failed") => failed = true,
+                _ => {}
+            }
+        }
+        if failed {
+            return Ok(StopMark::Failed);
+        }
+        meta.interrupted_runs.extend(candidates);
+        meta.updated_at = now;
+        let attempts = meta.interrupted_runs.len();
+        let changed = tx
+            .execute(
+                "UPDATE prx_mailbox_receipts SET receipt_meta=?1 WHERE id=?2 AND state=2",
+                params![encode(&meta)?, row_id],
+            )
+            .map_err(storage_error)?;
+        if changed != 1 {
+            return Err(MailboxError::CorruptState);
+        }
+        tx.commit().map_err(storage_error)?;
+        Ok(if attempts <= MAX_SHUTDOWN_REPLAYS {
+            StopMark::Marked { attempts }
+        } else {
+            StopMark::LimitReached { attempts }
+        })
+    }
+
+    /// The runs of the adopted row `row_id` of scope `scope` that a graceful
+    /// process stop cut off, oldest first; none when the row is gone. Read only.
+    pub(crate) fn interrupted_runs(&self, scope: uuid::Uuid, row_id: i64) -> MailboxResult<Vec<String>> {
+        let writer = self.memory.pool.write();
+        let raw: Option<String> = writer
+            .query_row(
+                "SELECT receipt_meta FROM prx_mailbox_receipts WHERE id=?1 AND ma_scope_id=?2",
+                params![row_id, scope.to_string()],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        let Some(raw) = raw else {
+            return Ok(Vec::new());
+        };
+        let meta: ReceiptMeta = decode(&raw)?;
+        Ok(meta.interrupted_runs)
     }
 }
 

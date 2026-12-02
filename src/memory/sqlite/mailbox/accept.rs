@@ -159,6 +159,7 @@ impl SqliteMailbox {
             updated_at: now,
             body_erased_at: None,
             adopted_message_event_id: None,
+            interrupted_runs: Vec::new(),
         };
         let expiry = now.checked_add(REPLAY_SECONDS).ok_or(MailboxError::InvalidMetadata)?;
         tx.execute("INSERT INTO prx_mailbox_receipts(ledger_key,stream_id,seq,workspace_id,owner_id,ma_scope_id,incarnation,generation,idempotency_key,message_id,state,expires_at,receipt_meta,sender_run_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13)",params![key,stream.id,message.seq.to_be_bytes().as_slice(),claims.scope.workspace_id,claims.scope.owner_id,claims.scope.scope_id.to_string(),claims.scope.incarnation.to_string(),claims.scope.generation,message.idempotency.as_str(),message.id.as_bytes().as_slice(),expiry,encode(&meta)?,sender_run]).map_err(storage_error)?;
