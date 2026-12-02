@@ -186,7 +186,9 @@ pub(super) fn transcript_lines_from_conversation(conversation: &[ConversationLin
                     folded: true,
                 }));
                 if let Some(result) = result {
-                    for row in result.lines() {
+                    // The output as the expanded row shows it: no process
+                    // envelope, stderr labelled only when present.
+                    for row in super::tool_rows::body_lines(result, true) {
                         lines.push(format!("  \u{2502} {row}"));
                     }
                 }

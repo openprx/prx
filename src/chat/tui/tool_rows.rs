@@ -146,7 +146,7 @@ fn push_expanded_call(lines: &mut Vec<Line<'_>>, call: &ToolCallView<'_>, width:
     {
         diff
     } else {
-        output_lines(result)
+        body_lines(result, false)
             .into_iter()
             .map(|text| Line::from(Span::styled(text.trim_end().to_owned(), style)))
             .collect()
@@ -296,13 +296,86 @@ fn nonzero_exit_code(result: &str) -> Option<&str> {
     })
 }
 
-/// The output lines of a result: process wrapper lines and the exit line
-/// (shown on the row as `exit N`) removed.
+/// The output of a process result envelope (`Process exited with code N`,
+/// `Process started: …`, `Output complete: …`, `stdout:`, `stderr:`,
+/// optional `Diagnostics: …`), split into its parts.
+struct ProcessOutput<'a> {
+    stdout: Vec<&'a str>,
+    stderr: Vec<&'a str>,
+    diagnostic: Option<&'a str>,
+}
+
+/// Drop blank lines at both ends of a section.
+fn trim_blank_ends(mut lines: Vec<&str>) -> Vec<&str> {
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+    let first_text = lines
+        .iter()
+        .position(|line| !line.trim().is_empty())
+        .unwrap_or(lines.len());
+    lines.split_off(first_text)
+}
+
+/// The parts of `result` when it is a process result envelope.
+fn process_output(result: &str) -> Option<ProcessOutput<'_>> {
+    let lines: Vec<&str> = result.lines().collect();
+    if !lines.first()?.starts_with("Process ") {
+        return None;
+    }
+    let is_header = |prefix: &str, line: &str| line.starts_with(prefix) && line.ends_with(':');
+    let out_at = lines.iter().position(|line| is_header("stdout", line))?;
+    let err_at = lines.iter().rposition(|line| is_header("stderr", line))?;
+    let stdout = lines.get(out_at.saturating_add(1)..err_at)?.to_vec();
+    let rest = lines.get(err_at.saturating_add(1)..)?;
+    let diagnostic = rest.iter().copied().find(|line| line.starts_with("Diagnostics: "));
+    let stderr: Vec<&str> = rest
+        .iter()
+        .copied()
+        .filter(|line| !line.starts_with("Diagnostics: "))
+        .collect();
+    Some(ProcessOutput {
+        stdout: trim_blank_ends(stdout),
+        stderr: trim_blank_ends(stderr),
+        diagnostic,
+    })
+}
+
+/// The output lines of a result for counts and previews: a process
+/// envelope's stdout then stderr; otherwise the lines without wrapper lines
+/// and the exit line (shown on the row as `exit N`).
 fn output_lines(result: &str) -> Vec<&str> {
+    if let Some(output) = process_output(result) {
+        let mut lines = output.stdout;
+        lines.extend(output.stderr);
+        return lines;
+    }
     result
         .lines()
         .filter(|line| !is_wrapper_line(line) && !line.trim().starts_with("Process exited with code "))
         .collect()
+}
+
+/// The body of an expanded call or a transcript-viewer entry: a process
+/// envelope as its stdout, then `stderr:` and its lines only when stderr has
+/// any, then a diagnostic; nothing else of the envelope (the exit code is on
+/// the row). Other results: `full` keeps every line (the viewer), otherwise
+/// wrapper lines are removed.
+pub(super) fn body_lines(result: &str, full: bool) -> Vec<&str> {
+    if let Some(output) = process_output(result) {
+        let mut lines = output.stdout;
+        if !output.stderr.is_empty() {
+            lines.push("stderr:");
+            lines.extend(output.stderr);
+        }
+        lines.extend(output.diagnostic);
+        return lines;
+    }
+    if full {
+        result.lines().collect()
+    } else {
+        output_lines(result)
+    }
 }
 
 /// `+N −M lines`, a zero side omitted.
