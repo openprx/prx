@@ -62,7 +62,7 @@ pub trait BottomChromeView {
     fn last_turn_duration_ms(&self) -> Option<u64> {
         None
     }
-    /// The provider wait the status bar counts down, if the turn waits.
+    /// The provider wait the turn indicator counts down, if the turn waits.
     fn provider_wait(&self) -> Option<crate::chat::action::ProviderWaitCountdown> {
         None
     }

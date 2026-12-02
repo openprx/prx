@@ -162,19 +162,9 @@ pub(super) fn push_live_turn_transcript_lines<'a, V: BottomChromeView + ?Sized>(
     let Some(streaming) = state.streaming() else {
         return;
     };
+    let activity = turn_activity(state);
     if streaming.accumulated.is_empty() {
-        let running_tool = state.conversation_lines().iter().any(|line| {
-            matches!(
-                line,
-                ConversationLine::ToolResult {
-                    status: ToolStatus::Running,
-                    ..
-                }
-            )
-        });
-        if !running_tool {
-            render_turn_activity_line(lines, state, streaming);
-        }
+        render_turn_activity_line(lines, state, streaming, &activity);
         return;
     }
     push_blank_line_if_needed(lines);
@@ -184,23 +174,115 @@ pub(super) fn push_live_turn_transcript_lines<'a, V: BottomChromeView + ?Sized>(
         state.ascii_fallback(),
     );
     lines.push(Line::from(""));
+    // Streamed text is its own progress; the indicator returns once the turn
+    // runs a tool or waits for the provider after that text.
+    if !matches!(activity, TurnActivity::Thinking) {
+        render_turn_activity_line(lines, state, streaming, &activity);
+    }
 }
 
-/// Render the pre-first-token activity line.
+/// What the active main turn is doing, from state the TUI already holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum TurnActivity {
+    /// A provider request is open (no tool runs, no wait).
+    Thinking,
+    /// One tool executes.
+    Running(String),
+    /// Several tools execute at once.
+    RunningTools(usize),
+    /// A rate-limit, overload or retry wait: its label and the seconds left.
+    WaitingForProvider { label: &'static str, seconds_left: u64 },
+    /// Every running tool only awaits child results.
+    WaitingForAgents(usize),
+}
+
+/// Whether a running tool call only waits for child results: `delegate`, or
+/// `sessions_spawn` with `action: "join"`.
+fn awaits_child_results(tool_name: &str, args_full: &str) -> bool {
+    match tool_name {
+        "delegate" => true,
+        "sessions_spawn" => serde_json::from_str::<serde_json::Value>(args_full)
+            .ok()
+            .and_then(|args| {
+                args.get("action")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|action| action == "join")
+            })
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+pub(super) fn turn_activity<V: BottomChromeView + ?Sized>(state: &V) -> TurnActivity {
+    if let Some(wait) = state.provider_wait()
+        && let Some(seconds_left) = wait.seconds_left(chrono::Utc::now())
+    {
+        return TurnActivity::WaitingForProvider {
+            label: wait.label,
+            seconds_left,
+        };
+    }
+    let running: Vec<(&str, &str)> = state
+        .conversation_lines()
+        .iter()
+        .filter_map(|line| match line {
+            ConversationLine::ToolResult {
+                tool_name,
+                args_full,
+                status: ToolStatus::Running,
+                ..
+            } => Some((tool_name.as_str(), args_full.as_str())),
+            _ => None,
+        })
+        .collect();
+    if !running.is_empty() && running.iter().all(|(name, args)| awaits_child_results(name, args)) {
+        let live_children = state
+            .sessions_entries()
+            .iter()
+            .filter(|entry| {
+                entry.kind == crate::chat::sessions::model::ManagedKind::Agent.as_str() && !entry.is_terminal()
+            })
+            .count();
+        return TurnActivity::WaitingForAgents(live_children.max(running.len()));
+    }
+    match running.as_slice() {
+        [] => TurnActivity::Thinking,
+        [(name, _)] => TurnActivity::Running((*name).to_owned()),
+        many => TurnActivity::RunningTools(many.len()),
+    }
+}
+
+impl TurnActivity {
+    fn label(&self) -> String {
+        match self {
+            Self::Thinking => "Thinking".to_owned(),
+            Self::Running(name) => format!("Running {name}"),
+            Self::RunningTools(count) => format!("Running {count} tools"),
+            Self::WaitingForProvider { .. } => "Waiting for provider".to_owned(),
+            Self::WaitingForAgents(1) => "Waiting for 1 agent".to_owned(),
+            Self::WaitingForAgents(count) => format!("Waiting for {count} agents"),
+        }
+    }
+}
+
+/// Render the turn indicator: a per-state label, the turn timer and
+/// `Esc to interrupt`.
 ///
-/// While the model is only emitting reasoning ("thinking") deltas there is no
-/// visible text to show, so the label becomes `Thinking` and the detail block
-/// carries the live character / estimated-token counters plus a single clipped
-/// preview line of the newest reasoning text. Without reasoning progress the
-/// line is the unchanged `Working (...)` spinner.
+/// `Thinking` while a provider request is open (with the live reasoning
+/// counters and a one-line preview when the model streams reasoning),
+/// `Running <tool>` / `Running <n> tools` while tools execute, `Waiting for
+/// provider` with the countdown during a provider wait, and `Waiting for <n>
+/// agents` while every running tool only awaits child results.
 pub(super) fn render_turn_activity_line<'a, V: BottomChromeView + ?Sized>(
     lines: &mut Vec<Line<'a>>,
     state: &V,
     streaming: &StreamingDraft,
+    activity: &TurnActivity,
 ) {
     let spinner = spinner_frame_for_tick(state.ascii_fallback(), current_animation_tick());
     let separator = if state.ascii_fallback() { " | " } else { " · " };
-    let thinking = Some(streaming).filter(|draft| draft.reasoning_chars > 0);
+    let thinking =
+        Some(streaming).filter(|draft| matches!(activity, TurnActivity::Thinking) && draft.reasoning_chars > 0);
     let mut detail = String::new();
     if let Some(started_at_ms) = state.active_turn_started_at_ms() {
         detail.push_str(&format_turn_duration(turn_elapsed_ms(started_at_ms)));
@@ -210,12 +292,18 @@ pub(super) fn render_turn_activity_line<'a, V: BottomChromeView + ?Sized>(
         detail.push_str(&format_thinking_progress(draft.reasoning_chars));
         detail.push_str(separator);
     }
+    if let TurnActivity::WaitingForProvider { label, seconds_left } = activity {
+        detail.push_str(&format!(
+            "{label} {} left",
+            crate::chat::sessions::model::format_elapsed_compact(*seconds_left)
+        ));
+        detail.push_str(separator);
+    }
     detail.push_str("Esc to interrupt");
-    let label = if thinking.is_some() { "Thinking" } else { "Working" };
     lines.push(Line::from(vec![
         Span::styled(format!("{spinner} "), Style::default().fg(Color::Cyan)),
         Span::styled(
-            label,
+            activity.label(),
             Style::default().fg(status_style::ACTIVE).add_modifier(Modifier::BOLD),
         ),
         Span::styled(format!(" ({detail})"), Style::default().fg(Color::DarkGray)),
