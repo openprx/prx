@@ -370,6 +370,7 @@ recency = 0.5
         let warnings = dir.path().join("warnings.log");
         let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)
+            .without_time()
             .with_max_level(tracing::Level::WARN)
             .with_writer(std::fs::File::create(&warnings).unwrap())
             .finish();
