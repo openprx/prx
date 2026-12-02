@@ -60,6 +60,14 @@ impl GatewayPublicationSlot {
         }
     }
 
+    /// The same slot with `owner` as its cleanup owner, when one is given.
+    pub(in crate::gateway) fn with_cleanup(mut self, owner: Option<Arc<super::CleanupTracker>>) -> Self {
+        if let Some(owner) = owner {
+            self.cleanup = owner;
+        }
+        self
+    }
+
     pub(in crate::gateway) fn with_controlled(
         mut self,
         profile: Option<Arc<crate::runtime::h2_entry::ControlledH2Profile>>,

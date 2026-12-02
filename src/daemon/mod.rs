@@ -54,6 +54,10 @@ pub async fn run(config: Config, host: String, port: u16, shutdown: Cancellation
 
     let mut handles: Vec<JoinHandle<()>> = vec![spawn_state_writer(config.clone(), Arc::clone(&shared_config))];
 
+    // The supervised gateway's turn cleanup owner. It outlives every gateway
+    // restart and is drained at the daemon's stop, after the stop flag is set.
+    let gateway_cleanup = Arc::new(crate::runtime::turn_cleanup::CleanupTracker::default());
+
     // Gateway is an always-available runtime capability.
     {
         crate::health::register_component(
@@ -65,6 +69,7 @@ pub async fn run(config: Config, host: String, port: u16, shutdown: Cancellation
         );
         let gateway_host = host.clone();
         let gateway_shared = Arc::clone(&shared_config);
+        let gateway_cleanup = Arc::clone(&gateway_cleanup);
         // Always available: retry within seconds, never a minute.
         handles.push(spawn_component_supervisor(
             "gateway",
@@ -73,16 +78,22 @@ pub async fn run(config: Config, host: String, port: u16, shutdown: Cancellation
             move || {
                 let host = gateway_host.clone();
                 let shared = Arc::clone(&gateway_shared);
+                let cleanup = Arc::clone(&gateway_cleanup);
                 async move {
                     let cfg = (*shared.load_full()).clone();
                     // Supervised gateway: the supervisor restarts it on exit, so
                     // it uses a never-cancelled token. See never_cancelled_shutdown.
-                    crate::gateway::run_gateway(
-                        &host,
-                        port,
-                        cfg,
-                        Some(shared),
-                        crate::runtime::shutdown::never_cancelled_shutdown(),
+                    // Its turns register on `gateway_cleanup`, which the
+                    // teardown below drains.
+                    crate::gateway::with_daemon_turn_cleanup(
+                        cleanup,
+                        crate::gateway::run_gateway(
+                            &host,
+                            port,
+                            cfg,
+                            Some(shared),
+                            crate::runtime::shutdown::never_cancelled_shutdown(),
+                        ),
                     )
                     .await
                 }
@@ -371,6 +382,10 @@ pub async fn run(config: Config, host: String, port: u16, shutdown: Cancellation
             res = tokio::signal::ctrl_c() => res?,
         }
     }
+    // Set before anything below cancels a turn token, whatever ended the
+    // wait above (the signal task sets it too), so a mailbox-woken turn cut
+    // by the stop is told apart from a failure.
+    crate::runtime::shutdown::mark_stopping();
     crate::health::mark_component_stopping("daemon");
     systemd_notify::stopping();
 
@@ -386,11 +401,17 @@ pub async fn run(config: Config, host: String, port: u16, shutdown: Cancellation
     // D-046: an evolution verdict task may still be judging or recording
     // its cycle; the aborts above do not reach it. Cancel it and wait,
     // bounded, so it records the cycle before `main` shuts the runtime down.
-    let runtime_cleanup_result = runtime_cleanup
-        .drain(tokio::time::Instant::now() + Duration::from_secs(30))
-        .await;
+    // The gateway's turns run outside the aborted supervisor (receiver and
+    // connection tasks): its owner is drained under the same bound, so they are
+    // cancelled and settle (a woken turn records its replay mark) before exit.
+    let cleanup_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let (runtime_cleanup_result, gateway_cleanup_result) = tokio::join!(
+        runtime_cleanup.drain(cleanup_deadline),
+        gateway_cleanup.drain(cleanup_deadline)
+    );
     drain_evolution_commits(crate::self_system::evolution::commit::daemon_commits()).await;
     runtime_cleanup_result?;
+    gateway_cleanup_result?;
     crate::health::mark_component_stopped("daemon");
 
     Ok(())

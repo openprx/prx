@@ -74,6 +74,24 @@ pub async fn run_gateway(
 ) -> Result<()> {
     run_gateway_inner(host, port, config, shared_config, shutdown, None).await
 }
+tokio::task_local! {
+    /// The turn cleanup owner of a gateway that a daemon supervises. The
+    /// daemon drains it at its stop, because a supervised gateway never
+    /// reaches its own drain (its shutdown token is never cancelled).
+    static DAEMON_TURN_CLEANUP: Arc<turn_source::CleanupTracker>;
+}
+
+/// Run `work` (a supervised [`run_gateway`]) with `owner` as the gateway's
+/// turn cleanup owner. The daemon drains `owner` at its stop, so the gateway's
+/// turns, mailbox-woken turns included, are cancelled and settle before the
+/// process exits, as they do when a standalone gateway stops.
+pub(crate) async fn with_daemon_turn_cleanup<F: std::future::Future>(
+    owner: Arc<crate::runtime::turn_cleanup::CleanupTracker>,
+    work: F,
+) -> F::Output {
+    DAEMON_TURN_CLEANUP.scope(owner, work).await
+}
+
 async fn run_gateway_inner(
     host: &str,
     port: u16,
@@ -496,7 +514,8 @@ async fn run_gateway_inner(
                         0
                     }
                 })
-                .with_controlled(controlled.clone()),
+                .with_controlled(controlled.clone())
+                .with_cleanup(DAEMON_TURN_CLEANUP.try_with(Arc::clone).ok()),
             ),
             shared_config_for_reload.pin(),
             tools_registry,
