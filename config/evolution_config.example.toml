@@ -4,7 +4,8 @@
 [runtime]
 # Evolution mode: shadow (suggestions only) / auto (stage for lifecycle adoption)
 mode = "shadow"
-# Evolution log root directory (relative paths resolve against workspace_dir)
+# Evolution log root directory (a relative path resolves against the workspace directory, never the
+# current directory; an absolute path is used as given)
 storage_dir = "self/evolution"
 # JSONL batch write threshold (auto-flush when reached)
 batch_size = 64

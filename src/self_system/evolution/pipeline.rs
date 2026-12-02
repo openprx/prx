@@ -145,7 +145,8 @@ impl EvolutionPipeline {
     /// Build a pipeline instance with a caller-supplied judge scoring model.
     ///
     /// The judge pass threshold is read from `JudgeConfig` (configurable) and the
-    /// human-review queue is rooted under the configured evolution storage dir.
+    /// human-review queue is rooted under the configured evolution storage dir, resolved against the
+    /// workspace root when it is relative.
     pub fn with_judge_model(
         shared_config: SharedEvolutionConfig,
         analyzer: Arc<EvolutionAnalyzer>,
@@ -154,7 +155,7 @@ impl EvolutionPipeline {
         judge_model: Arc<dyn JudgeScoringModel>,
     ) -> Self {
         let cfg = shared_config.load_full();
-        let storage_dir = PathBuf::from(cfg.runtime.storage_dir.clone());
+        let storage_dir = cfg.runtime.resolve_storage_root(workspace_root.as_ref());
         let judge = JudgeEngine::new(JudgeConfig::default(), judge_model)
             .with_review_queue(storage_dir.join("judge_review_queue.jsonl"));
         Self {
@@ -622,7 +623,10 @@ impl EvolutionPipeline {
     }
 
     fn writer_root(&self) -> PathBuf {
-        self.shared_config.load_full().runtime.storage_dir.to_string().into()
+        self.shared_config
+            .load_full()
+            .runtime
+            .resolve_storage_root(&self.workspace_root)
     }
 }
 

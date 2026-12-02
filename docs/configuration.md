@@ -481,6 +481,12 @@ watcher and cannot publish the process `Config`. The evolution pipeline may
 atomically update its in-memory adaptive policy during a run, but a disk policy
 change is adopted only through the owning supervisor lifecycle.
 
+`[runtime] storage_dir` in `evolution_config.toml` (default `self/evolution`)
+holds the evolution logs and `judge_review_queue.jsonl`. A relative value is
+resolved against the workspace directory, never the process's current
+directory; an absolute value is used as given. Files an earlier build wrote
+into a current directory are not migrated.
+
 Evolution prompt generation and judging use the resolved default model through
 the managed provider and physical-attempt accounting path. Configure their
 allowance under `[self_system]`:

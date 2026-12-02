@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use arc_swap::ArcSwap;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Evolution execution mode.
@@ -96,6 +96,22 @@ impl Default for EvolutionRuntimeConfig {
             batch_size: 64,
             retention: EvolutionRetentionConfig::default(),
             data_thresholds: DataThresholds::default(),
+        }
+    }
+}
+
+impl EvolutionRuntimeConfig {
+    /// Resolve `storage_dir` to the directory evolution data lives in.
+    ///
+    /// An absolute path is used as given; a relative path is joined to
+    /// `workspace_root`. Nothing is ever resolved against the current directory.
+    #[must_use]
+    pub fn resolve_storage_root(&self, workspace_root: &Path) -> PathBuf {
+        let root = Path::new(&self.storage_dir);
+        if root.is_absolute() {
+            root.to_path_buf()
+        } else {
+            workspace_root.join(root)
         }
     }
 }

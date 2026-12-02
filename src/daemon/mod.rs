@@ -1737,12 +1737,7 @@ fn discover_evolution_config_path(config: &Config) -> PathBuf {
 }
 
 fn resolve_evolution_storage_root(config: &Config, runtime: &EvolutionRuntimeConfig) -> anyhow::Result<PathBuf> {
-    let root = Path::new(&runtime.storage_dir);
-    let root = if root.is_absolute() {
-        root.to_path_buf()
-    } else {
-        config.workspace_dir.join(root)
-    };
+    let root = runtime.resolve_storage_root(&config.workspace_dir);
     let self_dir = config.workspace_dir.join("self");
     if root.starts_with(&self_dir) {
         crate::util::create_private_dir_all(&self_dir)?;
