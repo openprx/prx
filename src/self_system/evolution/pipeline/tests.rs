@@ -1853,3 +1853,31 @@ async fn backfill_results_skips_an_unreadable_jsonl_entry() {
         .expect("test: an unreadable entry must not fail the backfill");
     assert_eq!(updated, 1);
 }
+
+#[tokio::test]
+async fn writer_root_resolves_a_relative_storage_dir_under_the_workspace_and_keeps_an_absolute_one() {
+    let dir = tempdir().unwrap();
+    let absolute_root = dir.path().join("absolute-store");
+    let writer = Arc::new(
+        AsyncJsonlWriter::new(
+            JsonlStoragePaths::new(absolute_root.clone()),
+            JsonlRetentionPolicy::default(),
+            1,
+        )
+        .await
+        .unwrap(),
+    );
+    let analyzer = Arc::new(EvolutionAnalyzer::new(writer.clone(), dir.path().join("analysis")));
+
+    // The default is relative: the root is under the workspace, not the process's directory.
+    let shared = new_shared_evolution_config(EvolutionConfig::default());
+    let pipeline = EvolutionPipeline::new(shared, analyzer.clone(), writer.clone(), dir.path());
+    assert_eq!(pipeline.writer_root(), dir.path().join("self/evolution"));
+    assert!(pipeline.writer_root().is_absolute());
+
+    let mut cfg = EvolutionConfig::default();
+    cfg.runtime.storage_dir = absolute_root.to_string_lossy().to_string();
+    let shared = new_shared_evolution_config(cfg);
+    let pipeline = EvolutionPipeline::new(shared, analyzer, writer, dir.path());
+    assert_eq!(pipeline.writer_root(), absolute_root);
+}

@@ -154,6 +154,40 @@ fn test_reduce_key_pressed_ctrl_c_double_after_500ms_returns_cancel_only() {
     assert_eq!(state.ui.last_ctrlc_ms, 10_600);
 }
 
+/// Any other key between two Ctrl+C presses ends the double-press window.
+#[test]
+fn test_reduce_key_pressed_other_key_between_ctrl_c_presses_cancels_the_window() {
+    let mut state = s();
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let _ = state.reduce_with_now(Action::KeyPressed(ctrl_c.clone()), 10_000);
+    let _ = state.reduce_with_now(
+        Action::KeyPressed(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)),
+        10_050,
+    );
+    assert_eq!(state.ui.last_ctrlc_ms, 0, "a typed key resets the window");
+    let effects = state.reduce_with_now(Action::KeyPressed(ctrl_c), 10_100);
+    assert!(
+        !has_quit(&effects),
+        "the press after a cancelled window is a first press"
+    );
+}
+
+/// Ctrl+C that clears a draft does not arm the double-press window.
+#[test]
+fn test_reduce_key_pressed_ctrl_c_clearing_a_draft_does_not_arm_the_window() {
+    let mut state = s();
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    for ch in "abc".chars() {
+        let _ = state.reduce(Action::KeyPressed(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)));
+    }
+    let effects = state.reduce_with_now(Action::KeyPressed(ctrl_c.clone()), 10_000);
+    assert!(!has_quit(&effects));
+    assert!(state.ui.input.is_empty(), "the draft is cleared");
+    assert_eq!(state.ui.last_ctrlc_ms, 0, "clearing a draft records no window");
+    let effects = state.reduce_with_now(Action::KeyPressed(ctrl_c), 10_100);
+    assert!(!has_quit(&effects), "the next press is a first press, not an exit");
+}
+
 /// 6. Ctrl+D on empty buffer → Quit
 #[test]
 fn test_reduce_key_pressed_ctrl_d_empty_buffer_returns_quit() {

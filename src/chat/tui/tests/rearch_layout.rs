@@ -254,7 +254,7 @@ fn fullscreen_footer_hides_completed_sessions_from_active_bottom_list() {
     );
     assert!(
         rows.last()
-            .is_some_and(|row| row.contains("mode:edit \u{00B7} full access")),
+            .is_some_and(|row| row.contains("full access") && row.contains("edit")),
         "history-only sessions leave the plain status line at the bottom: {rows:?}"
     );
     assert!(
@@ -465,7 +465,7 @@ fn fullscreen_empty_chat_draws_transcript_pane_and_pinned_chrome() {
     );
     assert!(
         rows.last()
-            .is_some_and(|row| row.contains("mode:edit \u{00B7} full access")),
+            .is_some_and(|row| row.contains("full access") && row.contains("edit")),
         "status line pinned to the bottom row: {rows:?}"
     );
     let rule_row = rows
@@ -690,7 +690,7 @@ fn fullscreen_multiline_input_expands_bottom_chrome_without_gap() {
     );
     assert!(
         rows.last()
-            .is_some_and(|row| row.contains("mode:edit \u{00B7} full access")),
+            .is_some_and(|row| row.contains("full access") && row.contains("edit")),
         "status line remains pinned after multiline input without child sessions: {rows:?}"
     );
 }

@@ -225,7 +225,10 @@ fn render_folded_tool_card_done_shows_compact_row_and_last_call_preview() {
         row.starts_with("\u{25CF} shell command=\"ls\""),
         "filled success dot, tool name, args: {row}"
     );
-    assert!(row.contains("0.2s \u{00B7} 3 lines"), "duration then line count: {row}");
+    assert!(
+        row.contains("234ms \u{00B7} 3 lines"),
+        "duration then line count: {row}"
+    );
     assert!(
         !row.contains("Ran") && !row.contains("\u{2514}"),
         "no verb, no branch row: {row}"
@@ -302,7 +305,7 @@ fn render_folded_tool_card_error_shows_reason_and_red_marker() {
         "failed row starts with the cross glyph, the tool and its path: {header}"
     );
     assert!(
-        header.contains("0.0s \u{00B7} failed"),
+        header.contains("50ms \u{00B7} failed"),
         "failed row carries the duration and the failed marker: {header}"
     );
     assert!(!header.contains("Failed "), "the Failed verb is gone: {header}");
@@ -341,7 +344,7 @@ fn render_expanded_tool_card_shows_args_and_result() {
         header.starts_with("\u{25CF} shell command=\"ls -la /tmp\""),
         "compact header with readable args: {header}"
     );
-    assert!(header.contains("0.2s \u{00B7} 2 lines"), "header metrics: {header}");
+    assert!(header.contains("234ms \u{00B7} 2 lines"), "header metrics: {header}");
     assert!(!header.contains("Ran"), "the Ran verb is gone: {header}");
     assert_eq!(line_to_plain(lines.get(1).expect("test: row")), "    \u{2502} total 24");
     assert_eq!(
@@ -417,7 +420,7 @@ fn render_folded_file_write_row_shows_change_counts_and_expanded_diff_keeps_colo
     let row = line_to_plain(folded.first().expect("test: row"));
     assert!(row.starts_with("\u{25CF} file_write path=new.txt"), "row head: {row}");
     assert!(
-        row.contains("0.0s \u{00B7} +1 line"),
+        row.contains("10ms \u{00B7} +1 line"),
         "duration then change summary: {row}"
     );
     assert!(!row.contains("\u{2212}0"), "the zero removed side is omitted: {row}");

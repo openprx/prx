@@ -73,7 +73,12 @@ fn sessions_list_rows_include_elapsed() {
 
     let out = format_managed_sessions_list(&[view]);
 
-    assert!(out.contains("#9 agent model running 3s index workspace"), "{out}");
+    assert!(out.starts_with("Background tasks:"), "heading: {out}");
+    assert!(
+        out.contains("#9 agent \u{00B7} running \u{00B7} 3s \u{00B7} index workspace"),
+        "{out}"
+    );
+    assert!(!out.contains("model"), "no origin label in the row: {out}");
 }
 
 #[test]
@@ -133,7 +138,9 @@ fn sessions_list_rows_include_reported_usage() {
     let out = format_managed_sessions_list(&[view]);
 
     assert!(
-        out.contains("#9 agent model completed 3s 12.3k tok | $0.0042 index workspace"),
+        out.contains(
+            "#9 agent \u{00B7} completed \u{00B7} 3s \u{00B7} 12.3k tok \u{00B7} $0.0042 \u{00B7} index workspace"
+        ),
         "{out}"
     );
 }
@@ -158,7 +165,9 @@ fn sessions_list_marks_estimated_usage() {
     let out = format_managed_sessions_list(&[view]);
 
     assert!(
-        out.contains("#10 agent user completed 3s ~12.3k tok | cost unknown summarize"),
+        out.contains(
+            "#10 agent \u{00B7} completed \u{00B7} 3s \u{00B7} ~12.3k tok \u{00B7} cost unknown \u{00B7} summarize"
+        ),
         "{out}"
     );
 }

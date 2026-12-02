@@ -100,15 +100,15 @@ fn open_transcript_view_prefers_redux_snapshot_over_empty_mirror() {
         view.lines
     );
     assert!(
-        view.lines
-            .iter()
-            .any(|line| line.contains("\u{25CF} shell") && line.contains("\u{00B7} done")),
-        "transcript must render Redux-only tool row `● name key=value  dur · done`: {:?}",
+        view.lines.iter().any(|line| line.contains("\u{25CF} shell")
+            && line.contains("echo ok")
+            && line.contains("12ms \u{00B7} 1 line")),
+        "transcript must render Redux-only tool row `● name key=value  dur · metric`: {:?}",
         view.lines
     );
     assert!(
-        view.lines.iter().any(|line| line.contains("input: echo ok")),
-        "transcript tool row is followed by its input line: {:?}",
+        view.lines.iter().all(|line| !line.contains("input:")),
+        "the transcript tool row has no separate input line: {:?}",
         view.lines
     );
     assert!(

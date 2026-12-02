@@ -576,6 +576,7 @@ fn approval_child_enter_uses_default_deny_and_left_selects_deny() {
 
 #[test]
 fn approval_child_ctrl_c_keeps_global_interrupt_semantics() {
+    let _window = exit_window_guard();
     let mut state = approval_state();
 
     let out = dispatch_global_key(key_mod(KeyCode::Char('c'), KeyModifiers::CONTROL), &mut state);
@@ -590,6 +591,7 @@ fn approval_child_ctrl_c_keeps_global_interrupt_semantics() {
 
 #[test]
 fn approval_child_ctrl_c_allows_next_message_submission() {
+    let _window = exit_window_guard();
     let mut state = approval_state();
 
     assert_eq!(
@@ -613,6 +615,7 @@ fn approval_child_ctrl_c_allows_next_message_submission() {
 
 #[test]
 fn overlay_open_ctrl_c_and_empty_ctrl_d_keep_global_semantics() {
+    let _window = exit_window_guard();
     let mut state = TuiState::new("p", "m");
     for ch in "/mo".chars() {
         let _ = dispatch_global_key(key(KeyCode::Char(ch)), &mut state);
@@ -741,11 +744,90 @@ fn dispatch_typing_and_enter_yields_submission() {
     assert!(state.input.is_empty(), "buffer cleared after submit");
 }
 
+fn ctrl_c() -> KeyEvent {
+    key_mod(KeyCode::Char('c'), KeyModifiers::CONTROL)
+}
+
 #[test]
-fn dispatch_ctrl_c_signals_interrupt_turn() {
+fn dispatch_ctrl_c_during_a_turn_interrupts_it() {
+    let _window = exit_window_guard();
     let mut state = TuiState::new("p", "m");
-    let out = dispatch_global_key(key_mod(KeyCode::Char('c'), KeyModifiers::CONTROL), &mut state);
-    assert_eq!(out, KeyDispatch::Exit);
+    state.start_stream("d");
+    assert_eq!(dispatch_global_key(ctrl_c(), &mut state), KeyDispatch::InterruptTurn);
+    assert!(
+        !super::exit_confirm::armed(),
+        "interrupting a turn does not arm the exit window"
+    );
+}
+
+#[test]
+fn first_ctrl_c_on_an_empty_idle_input_only_arms_and_a_second_within_the_window_exits() {
+    let _window = exit_window_guard();
+    let mut state = TuiState::new("p", "m");
+
+    assert_eq!(dispatch_global_key(ctrl_c(), &mut state), KeyDispatch::Consumed);
+    assert!(
+        super::exit_confirm::armed(),
+        "the first press arms the two-second window"
+    );
+
+    let mut scroll = FullscreenTranscriptScroll::default();
+    let rows = fullscreen_rows(&state, 100, 20, &mut scroll);
+    assert!(
+        rows.last()
+            .is_some_and(|row| row.contains("Press Ctrl+C again to exit")),
+        "the status line asks for a second press while armed: {rows:?}"
+    );
+
+    assert_eq!(dispatch_global_key(ctrl_c(), &mut state), KeyDispatch::Exit);
+    assert!(!super::exit_confirm::armed(), "the exit consumes the window");
+}
+
+#[test]
+fn any_other_key_cancels_the_armed_exit_window() {
+    let _window = exit_window_guard();
+    let mut state = TuiState::new("p", "m");
+    assert_eq!(dispatch_global_key(ctrl_c(), &mut state), KeyDispatch::Consumed);
+
+    assert_eq!(
+        dispatch_global_key(key(KeyCode::Char('x')), &mut state),
+        KeyDispatch::Consumed
+    );
+    assert!(!super::exit_confirm::armed(), "a typed key ends the window");
+    let mut scroll = FullscreenTranscriptScroll::default();
+    let rows = fullscreen_rows(&state, 100, 20, &mut scroll);
+    assert!(
+        rows.iter().all(|row| !row.contains("Press Ctrl+C again to exit")),
+        "the prompt is gone once the window ends: {rows:?}"
+    );
+
+    // Clear the typed key, then a Ctrl+C is a first press again.
+    assert_eq!(dispatch_global_key(ctrl_c(), &mut state), KeyDispatch::Consumed);
+    assert!(state.input.is_empty(), "Ctrl+C cleared the draft");
+    assert_eq!(
+        dispatch_global_key(ctrl_c(), &mut state),
+        KeyDispatch::Consumed,
+        "the press after the cancelled window arms again instead of exiting"
+    );
+}
+
+#[test]
+fn ctrl_c_that_clears_a_draft_does_not_arm_the_exit() {
+    let _window = exit_window_guard();
+    let mut state = TuiState::new("p", "m");
+    for ch in "draft".chars() {
+        let _ = dispatch_global_key(key(KeyCode::Char(ch)), &mut state);
+    }
+
+    assert_eq!(dispatch_global_key(ctrl_c(), &mut state), KeyDispatch::Consumed);
+    assert!(state.input.is_empty(), "the draft is cleared");
+    assert!(!super::exit_confirm::armed(), "clearing a draft never arms the exit");
+    assert_eq!(
+        dispatch_global_key(ctrl_c(), &mut state),
+        KeyDispatch::Consumed,
+        "the next press on the now-empty input is a first press, not an exit"
+    );
+    assert!(super::exit_confirm::armed());
 }
 
 #[test]

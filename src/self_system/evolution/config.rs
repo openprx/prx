@@ -292,6 +292,26 @@ mod tests {
     }
 
     #[test]
+    fn resolve_storage_root_joins_a_relative_dir_to_the_workspace_and_keeps_an_absolute_one() {
+        let workspace = Path::new("/workspace/root");
+        let mut runtime = EvolutionRuntimeConfig::default();
+
+        assert_eq!(runtime.storage_dir, "self/evolution");
+        assert_eq!(
+            runtime.resolve_storage_root(workspace),
+            Path::new("/workspace/root/self/evolution"),
+            "a relative storage_dir resolves under the workspace, never the current directory"
+        );
+
+        runtime.storage_dir = "/data/evolution".to_string();
+        assert_eq!(
+            runtime.resolve_storage_root(workspace),
+            Path::new("/data/evolution"),
+            "an absolute storage_dir is used as given"
+        );
+    }
+
+    #[test]
     fn config_toml_parses_with_partial_nested_tables() {
         let parsed = toml::from_str::<EvolutionConfig>(
             r#"

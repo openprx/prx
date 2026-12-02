@@ -146,8 +146,13 @@ fn fullscreen_switcher_overlay_renders_over_large_frame_with_chrome_pinned() {
     let rows = fullscreen_rows(&state, 80, 24, &mut scroll);
 
     assert!(
-        rows.iter().any(|row| row.contains("Sessions - child TUI registry")),
-        "switcher overlay title rendered: {rows:?}"
+        rows.first()
+            .is_some_and(|row| row.contains("Background tasks (Ctrl+G)")),
+        "switcher overlay is titled `Background tasks (Ctrl+G)` and starts at the top of the area above the input: {rows:?}"
+    );
+    assert!(
+        rows.iter().all(|row| !row.contains("transcript is empty")),
+        "the overlay covers the whole area above the input: {rows:?}"
     );
     assert!(
         rows.iter().any(|row| row.contains("task 1")),
@@ -155,7 +160,7 @@ fn fullscreen_switcher_overlay_renders_over_large_frame_with_chrome_pinned() {
     );
     assert!(
         rows.last()
-            .is_some_and(|row| row.contains("mode:edit") && row.contains("ctx:")),
+            .is_some_and(|row| row.starts_with(" edit") && row.contains("full access") && row.contains("ctx:")),
         "status line remains pinned below the overlay: {rows:?}"
     );
 }
@@ -180,7 +185,7 @@ fn fullscreen_saved_session_picker_fits_as_overlay_with_chrome_pinned() {
     );
     assert!(
         rows.last()
-            .is_some_and(|row| row.contains("mode:edit") && row.contains("ctx:")),
+            .is_some_and(|row| row.starts_with(" edit") && row.contains("full access") && row.contains("ctx:")),
         "status line remains pinned below the saved picker: {rows:?}"
     );
 }
@@ -221,7 +226,7 @@ fn fullscreen_approval_panel_stays_visible_above_input_when_transcript_scrolled(
     );
     assert!(
         rows.last()
-            .is_some_and(|row| row.contains("mode:edit") && row.contains("ctx:")),
+            .is_some_and(|row| row.starts_with(" edit") && row.contains("full access") && row.contains("ctx:")),
         "status line remains pinned below the approval panel: {rows:?}"
     );
 }
@@ -409,7 +414,7 @@ fn status_bar_renders_chat_mode_and_autonomy_ceiling() {
     let line = render_status_bar_text(&state, 120);
 
     assert!(
-        line.contains("mode:auto \u{00B7} read-only access"),
+        line.contains("auto (Shift+Tab) \u{00B7} read-only access"),
         "permission status missing: {line}"
     );
     assert!(
@@ -599,8 +604,8 @@ fn status_bar_permission_status_degrades_at_narrow_width() {
         "narrow status must fit display width: {line:?}"
     );
     assert!(
-        line.contains("mode:"),
-        "minimal status should retain mode before truncation: {line}"
+        line.trim_start().starts_with("plan \u{00B7} full access"),
+        "minimal status should retain the bare mode word (no key hint) before truncation: {line}"
     );
 }
 

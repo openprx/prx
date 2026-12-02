@@ -573,3 +573,6 @@ fn sweep_dead_run(dir: &Path) -> usize {
     }
     removed
 }
+
+#[cfg(all(test, feature = "terminal-tui"))]
+mod tests;

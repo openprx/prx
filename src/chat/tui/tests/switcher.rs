@@ -156,16 +156,13 @@ fn switcher_row_wide_includes_kind_origin_status() {
     );
     let mut agent_started = pty_entry(5, "audit");
     agent_started.origin = "model";
-    let row = render_switcher_row(&agent_started, "\u{23F3}", false, 80);
-    assert!(
-        row.contains("started by the agent"),
-        "a model-started session says so in a wide row: {row}"
-    );
-    let narrow = render_switcher_row(&agent_started, "\u{23F3}", true, 80);
-    assert!(
-        !narrow.contains("started by the agent"),
-        "the origin note is dropped when narrow: {narrow}"
-    );
+    for narrow in [false, true] {
+        let row = render_switcher_row(&agent_started, "\u{23F3}", narrow, 80);
+        assert!(
+            !row.contains("started by the agent") && !row.contains("model"),
+            "no origin label is shown, wide or narrow (narrow={narrow}): {row}"
+        );
+    }
 }
 
 #[test]
@@ -468,8 +465,15 @@ fn transcript_view_expands_folded_tool_and_reasoning_content() {
     let view = build_transcript_view("demo", &[tool, reasoning], 0);
 
     assert!(
-        view.lines.iter().any(|line| line.contains("{\"cmd\":\"long\"}")),
-        "verbose transcript should use full tool args: {:?}",
+        view.lines
+            .iter()
+            .any(|line| line.contains("\u{25CF} shell command=\"long\"") && line.contains("1ms \u{00B7} 2 lines")),
+        "verbose transcript tool line is `● name key=value  dur · metric` from the full args: {:?}",
+        view.lines
+    );
+    assert!(
+        view.lines.iter().all(|line| !line.contains("input:")),
+        "the verbose transcript has no separate input line: {:?}",
         view.lines
     );
     assert!(
