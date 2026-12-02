@@ -112,9 +112,12 @@ impl SqliteMailbox {
         action: impl FnOnce() -> T,
     ) -> MailboxResult<T> {
         let scope = self.session_scope(workspace, target, false)?;
+        // `text` is the full text the woken turn runs on; the adoption row
+        // holds its masked form.
+        let stored = crate::messaging::mailbox::stored_text(text);
         let writer = self.memory.pool.write();
         pin::check_scope(&writer, &scope, target, None, true)?;
-        let raw:Option<String>=writer.query_row_cached("SELECT source_ref_json FROM message_events WHERE event_id=?1 AND workspace_id=?2 AND owner_id=?3 AND session_key=?4 AND source='prx_mailbox' AND role='user' AND content=?5 AND ma_scope_id=?6",params![event.to_string(),scope.workspace_id,target.owner,target.session,text,scope.scope_id.to_string()],|r|r.get(0)).optional().map_err(storage_error)?;
+        let raw:Option<String>=writer.query_row_cached("SELECT source_ref_json FROM message_events WHERE event_id=?1 AND workspace_id=?2 AND owner_id=?3 AND session_key=?4 AND source='prx_mailbox' AND role='user' AND content=?5 AND ma_scope_id=?6",params![event.to_string(),scope.workspace_id,target.owner,target.session,stored,scope.scope_id.to_string()],|r|r.get(0)).optional().map_err(storage_error)?;
         let reference: super::model::EventRef = super::model::decode(&raw.ok_or(MailboxError::Fenced)?)?;
         if reference.message_id != message
             || receipt.message_id != message

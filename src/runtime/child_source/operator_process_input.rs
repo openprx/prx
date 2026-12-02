@@ -39,7 +39,7 @@ pub(crate) async fn restore_input(
             anyhow::ensure!(
                 event.source.as_str() == "prx_mailbox"
                     && event.session_key.as_deref() == Some(worker.session_scope_key.as_str())
-                    && event.content == parent_source.routing_input(),
+                    && event.content == crate::messaging::mailbox::stored_text(parent_source.routing_input()),
                 "mailbox worker adopted input differs from signed source"
             );
             let config = std::sync::Arc::clone(&snapshots.generation.effective);

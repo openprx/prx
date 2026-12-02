@@ -165,7 +165,9 @@ impl MailboxChildSource {
             .await?
             .context("mailbox adoption was erased")?;
         ensure!(
-            event.content == input.text && event.role == "user" && event.source.as_str() == "prx_mailbox",
+            event.content == crate::messaging::mailbox::stored_text(&input.text)
+                && event.role == "user"
+                && event.source.as_str() == "prx_mailbox",
             "adopted source differs"
         );
         let scope = crate::memory::principal::MemoryWriteContext {

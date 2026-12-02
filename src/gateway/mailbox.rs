@@ -57,8 +57,8 @@ pub(super) fn register(
                     crate::runtime::agent_admission::wait(&config, &input.message.to.owner, &input.message.to.agent)
                         .await?;
                 let runtime = MessagingRuntime::for_config(&config)?;
-                // `input.text` stays the adopted text; a replay's notice travels
-                // in `request`. This path has no memory principal, so the notice
+                // `input.text` stays the full delivered text (the adoption row
+                // holds its masked form); a replay's notice travels in `request`. This path has no memory principal, so the notice
                 // cannot list the earlier attempt's tool calls.
                 let interrupted = turn_stop::interrupted_runs(&runtime, &input).await;
                 let request = turn_stop::restart_request(&interrupted, None, &input.text);

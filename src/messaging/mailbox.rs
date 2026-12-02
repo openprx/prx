@@ -23,6 +23,18 @@ pub(crate) fn completion_notice_head(run_id: &str) -> String {
     format!("Sub-agent `{run_id}` has finished (")
 }
 
+/// The text the adoption row of a delivered message stores for `text`, the
+/// message as the woken turn receives it: masked by the rule of a typed chat
+/// input (`persisted_input` of the interactive surface: secrets redacted, then
+/// cut to the persistence bound). The woken turn's model request carries
+/// `text` itself; history, export, recall and the sync stream read this form.
+/// Deterministic and idempotent, so a re-adoption writes the same row and a
+/// check of a woken turn's `text` against the row compares this form.
+#[must_use]
+pub(crate) fn stored_text(text: &str) -> String {
+    crate::chat::sanitize::sanitize_for_persistence(text)
+}
+
 /// Stable refusals, shared by store, IPC and dormant send adapters.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MailboxError {

@@ -155,7 +155,7 @@ impl ChildLaunchSource {
                 && event.session_key.as_deref() == Some(record.session_key.as_str())
                 && event.role == "user"
                 && event.source.as_str() == "prx_mailbox"
-                && event.content == input.text
+                && event.content == crate::messaging::mailbox::stored_text(&input.text)
                 && input.auto_start(),
             "mailbox wake identity differs"
         );

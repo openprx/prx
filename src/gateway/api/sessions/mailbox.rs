@@ -298,8 +298,9 @@ async fn run(
         "mailbox adoption row is missing from history"
     );
     let turns = transcript.model_turns_from(&input.message.to.session, loaded).await;
-    // `input.text` stays the adopted text (the input is checked against the
-    // adoption row byte for byte); a replay's notice travels in `request`.
+    // `input.text` stays the full delivered text (its masked form is checked
+    // against the adoption row byte for byte); a replay's notice travels in
+    // `request`.
     let interrupted = turn_stop::interrupted_runs(&runtime, &input).await;
     let request = if interrupted.is_empty() {
         input.text.clone()

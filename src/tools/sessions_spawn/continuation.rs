@@ -117,9 +117,11 @@ impl SessionsSpawnTool {
         );
         let mut history = store.history(&record)?;
         if let Some(input) = operator.as_ref().and_then(|source| source.message_input()) {
+            // History holds the adoption row's stored (masked) form of the text.
+            let stored = crate::messaging::mailbox::stored_text(&input.text);
             let position = history
                 .iter()
-                .rposition(|turn| turn.role == "user" && turn.content == input.text)
+                .rposition(|turn| turn.role == "user" && turn.content == stored)
                 .context("adopted input is not the pending child turn")?;
             history.remove(position);
         }

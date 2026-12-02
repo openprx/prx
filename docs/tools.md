@@ -2574,7 +2574,10 @@ with more than 1,024 open sequence gaps.
 
 In interactive chat, `/msg <target> <text>` uses the focused child's identity
 when attached. Incoming data appears as `[message from <session>/<agent>]`.
-Messages never approve tools, execute slash commands, or publish into an rf
+The receiving session stores that text the way it stores a typed chat input:
+secrets redacted, then cut to the persistence bound. The turn the message
+wakes gets the full text; later turns, history replay, exports, recall and the
+sync stream read the stored form. Messages never approve tools, execute slash commands, or publish into an rf
 chat. Local adoption is journaled with session provenance; peer adoption carries
 its TLS SPIFFE identity. Erasing the local copy cannot erase a remote copy.
 

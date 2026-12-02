@@ -105,12 +105,14 @@ impl SqliteMailbox {
         if pin.to_pin_token.is_empty() {
             return Err(MailboxError::CorruptState);
         }
-        let content = format!(
+        // Stored masked like a typed chat input; the woken turn takes the full
+        // text from the delivered message body, never from this row.
+        let content = crate::messaging::mailbox::stored_text(&format!(
             "[message from {}/{}]\n{}",
             stream.from.session,
             stream.from.agent,
             project_body(&mime, &bytes)?
-        );
+        ));
         let timestamp = chrono::DateTime::from_timestamp(now, 0)
             .ok_or(MailboxError::InvalidMetadata)?
             .to_rfc3339();
