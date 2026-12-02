@@ -6,12 +6,14 @@
 //! messages) are reducer actions drawn by the next frame; their plain-stdout
 //! fallbacks run only when no redraw channel exists (`--plain`, piped). The
 //! external editor and the PTY handoff take the terminal explicitly and force
-//! a full clear and repaint when they return. Known writer outside the frame:
-//! the single-shot agent entry run in-process by xin or cron prints its reply
-//! with `println!` (`agent/entry/section_2.rs`) and interim text with
-//! `print!` (`agent/turn_engine.rs`). In raw mode a `\n` without `\r` and a
-//! scroll at the bottom row leave the diffing renderer's back buffer out of
-//! step with the screen.
+//! a full clear and repaint when they return. The single-shot agent entry run
+//! in-process by xin or cron would print its reply with `println!`
+//! (`agent/entry/section_2.rs`) and interim text with `print!`
+//! (`agent/turn_engine.rs`); both stay silent while
+//! `channels::terminal::fullscreen_tui_owns_terminal()` holds, because in raw
+//! mode a `\n` without `\r` and a scroll at the bottom row leave the diffing
+//! renderer's back buffer out of step with the screen. A resize and `Ctrl+L`
+//! force a full clear and repaint.
 
 #[cfg(feature = "terminal-tui")]
 use super::active_turn::{format_active_turn_local_notice, is_active_turn_local_command};
@@ -619,6 +621,10 @@ pub(super) fn run_tui_unified_loop(
 
     let mut skip_next_draw = false;
     let mut deferred_redraw_requested = false;
+    // A resize or Ctrl+L: clear the screen and reset the back buffer before
+    // the next frame, so it is painted whole at the current size instead of
+    // diffed against cells the terminal may no longer hold.
+    let mut force_full_repaint = false;
     let mut pending_events = VecDeque::new();
 
     // 150 ms only while an on-screen animation is active. Idle mode uses a long
@@ -676,6 +682,12 @@ pub(super) fn run_tui_unified_loop(
             skip_next_draw = false;
             deferred_redraw_requested = true;
         } else if redraw_requested || periodic_redraw_active {
+            if force_full_repaint {
+                force_full_repaint = false;
+                if let Err(e) = terminal.autoresize().and_then(|()| terminal.clear()) {
+                    tracing::warn!(error = %crate::agent::diagnostics::error_class(&e), "TUI full repaint clear failed");
+                }
+            }
             if let Err(e) = terminal.draw(|f| {
                 render_source.with_view(|view| {
                     tui::render_fullscreen_chat_with_selection(
@@ -1132,6 +1144,10 @@ pub(super) fn run_tui_unified_loop(
                     tui::KeyDispatch::SessionEnd => {
                         scroll_active_session_view(&mirror, chat_dispatcher, &redraw_tx, usize::MAX, false);
                     }
+                    tui::KeyDispatch::ForceRedraw => {
+                        force_full_repaint = true;
+                        deferred_redraw_requested = true;
+                    }
                     tui::KeyDispatch::Cancelled => {
                         let _ = chat_dispatcher
                             .dispatch_or_log(crate::chat::action::Action::CancelRequested, "chat.cancel_tui_esc");
@@ -1166,10 +1182,13 @@ pub(super) fn run_tui_unified_loop(
             }
             Event::Resize(w, h) => {
                 let _ = chat_dispatcher.dispatch_or_log(Action::TerminalResized { w, h }, "chat.tui_resize");
-                // crossterm forwards the new size to ratatui automatically on
-                // the next `draw()` call. Nudge the loop so redraw happens
-                // immediately rather than waiting up to 50 ms for the next poll.
-                let _ = redraw_tx.try_send(());
+                // ratatui clears only when the size differs from the last
+                // frame; a resize and back between two frames, or a terminal
+                // that reflowed the alternate screen, would keep stale cells.
+                // Every resize therefore forces a full clear and repaint.
+                force_full_repaint = true;
+                skip_next_draw = false;
+                deferred_redraw_requested = true;
             }
             Event::Mouse(mouse) => {
                 if apply_fullscreen_mouse_scroll(mouse.kind, &mut fullscreen_scroll) {

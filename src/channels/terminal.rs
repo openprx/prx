@@ -39,6 +39,24 @@ pub fn stdout_reserved_for_reply() -> bool {
     STDOUT_RESERVED_FOR_REPLY.load(Ordering::Acquire)
 }
 
+/// Set while the fullscreen chat TUI owns the terminal (raw mode and the
+/// alternate screen). Its frame draw is then the only writer: in-process work
+/// that would print (an xin or cron agent run) stays silent, because a raw
+/// write tears the frame. Its result still reaches the chat as a message.
+static FULLSCREEN_TUI_OWNS_TERMINAL: AtomicBool = AtomicBool::new(false);
+
+/// Record whether the fullscreen chat TUI owns the terminal.
+pub fn set_fullscreen_tui_owns_terminal(owns: bool) {
+    FULLSCREEN_TUI_OWNS_TERMINAL.store(owns, Ordering::Release);
+}
+
+/// Whether the fullscreen chat TUI owns the terminal; nothing else may write
+/// to stdout or stderr while it does.
+#[must_use]
+pub fn fullscreen_tui_owns_terminal() -> bool {
+    FULLSCREEN_TUI_OWNS_TERMINAL.load(Ordering::Acquire)
+}
+
 // ── Terminal output sanitization ────────────────────────────────────────────
 
 /// Strip dangerous terminal escape sequences from untrusted text (LLM/tool output).

@@ -860,8 +860,9 @@ async fn run_turn_unguarded(
         if let Some(outcome) = tool_round::screen_calls(&turn, &mut round, &mut tool_calls)? {
             return Ok((outcome, state.returned_trace(context)));
         }
-        // Print any text the LLM produced alongside tool calls (unless silent)
-        if !silent && !display_text.is_empty() {
+        // Print any text the LLM produced alongside tool calls (unless silent,
+        // or the fullscreen chat TUI owns the terminal: a raw write tears it).
+        if !silent && !display_text.is_empty() && !crate::channels::terminal::fullscreen_tui_owns_terminal() {
             print!("{display_text}");
             let _ = std::io::stdout().flush();
         }

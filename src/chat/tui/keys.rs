@@ -143,6 +143,8 @@ pub enum KeyDispatch {
     },
     /// P8: cycle the in-session chat mode via Shift+Tab.
     ModeChanged(ChatMode),
+    /// `Ctrl+L`: clear the terminal and repaint the whole frame.
+    ForceRedraw,
 }
 
 pub(super) const MAIN_SESSION_SELECTION_SEQ: u64 = 0;
@@ -374,6 +376,11 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
     }
     if key.code == KeyCode::Char('d') && key.modifiers == KeyModifiers::CONTROL && state.input.is_empty() {
         return KeyDispatch::Exit;
+    }
+    // Ctrl+L repaints the screen in every state (overlays, approval, child
+    // views) and never reaches the input box.
+    if key.code == KeyCode::Char('l') && key.modifiers == KeyModifiers::CONTROL {
+        return KeyDispatch::ForceRedraw;
     }
     // P7c: the saved chat-session picker has top overlay priority. It is
     // distinct from the child-TUI Ctrl+G switcher and captures all keys while

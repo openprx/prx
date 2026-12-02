@@ -953,6 +953,7 @@ pub(crate) async fn run_with_runtime_envelope(
                             tracing::warn!(error = %crate::agent::diagnostics::error_class(&finalize_error), "Failed to commit failed single-shot agent terminal event");
                         }
                         if !QUIET_SINGLE_SHOT.try_with(|quiet| *quiet).unwrap_or(false)
+                            && !crate::channels::terminal::fullscreen_tui_owns_terminal()
                             && let Some(refusal) =
                                 error.downcast_ref::<crate::agent::send_admission::ProviderSendRefused>()
                         {
@@ -1016,7 +1017,9 @@ pub(crate) async fn run_with_runtime_envelope(
                 }
                 increment_recalled_useful_counts(mem.as_ref(), &recalled_ids).await;
                 final_output = response.clone();
-                if !QUIET_SINGLE_SHOT.try_with(|quiet| *quiet).unwrap_or(false) {
+                if !QUIET_SINGLE_SHOT.try_with(|quiet| *quiet).unwrap_or(false)
+                    && !crate::channels::terminal::fullscreen_tui_owns_terminal()
+                {
                     println!("{response}");
                 }
                 observer.record_event(&ObserverEvent::TurnComplete);

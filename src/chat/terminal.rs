@@ -302,6 +302,7 @@ impl TerminalGuard {
         let mut ops = CrosstermTerminalModeOps;
         let state = enter_terminal_state_with_ops(&mut ops)
             .map_err(|e| anyhow::anyhow!("failed to enter chat fullscreen TUI terminal mode: {e}"))?;
+        crate::channels::terminal::set_fullscreen_tui_owns_terminal(true);
         Ok(Self {
             raw_mode_active: std::sync::atomic::AtomicBool::new(state.raw_mode_active),
             bracketed_paste_active: std::sync::atomic::AtomicBool::new(state.bracketed_paste_active),
@@ -314,6 +315,7 @@ impl TerminalGuard {
     /// Manual early teardown (e.g. before spawning a child process that needs a
     /// clean terminal). Idempotent across manual calls and Drop.
     pub fn leave(&self) {
+        crate::channels::terminal::set_fullscreen_tui_owns_terminal(false);
         let mut ops = CrosstermTerminalModeOps;
         let state = TerminalGuardState {
             bracketed_paste_active: self
