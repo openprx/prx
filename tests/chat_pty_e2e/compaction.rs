@@ -122,7 +122,9 @@ fn switch_compaction_and_recall() {
     let guard = new_harness_guard().expect("isolated chat paths");
     let (server, mut session) = start(&guard, RECALL_WINDOW_TOKENS, SWITCH_FILLERS);
     let deadline = session.session().deadline;
-    let banner = read_until_all_with_dsr(session.session(), &[MODEL, "session"], PHASE_CAP);
+    // `session` alone also matches the Xin notice ("scheduling in this
+    // session"), which a separate task can paint before the banner line.
+    let banner = read_until_all_with_dsr(session.session(), &[MODEL, "session chat-"], PHASE_CAP);
     turn(&guard, &mut session, PLANT, 1);
     turn(&guard, &mut session, &read_line(0), 2);
     assert_eq!(last_reply(&guard), read_done(0), "tool turn 0 completed");

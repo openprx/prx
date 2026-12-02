@@ -83,15 +83,22 @@ fn occurrences(captured: &str, needle: &str) -> usize {
 /// `SECOND-DONE`, returning both captures joined (so text rendered after the
 /// first reply is inspected too).
 fn two_turns(session: &mut SessionGuard, first: &str, first_reply: &str) -> String {
+    two_turns_with_screen(session, first, first_reply).0
+}
+
+/// [`two_turns`], also returning the screen as the user sees it once the
+/// second reply is shown (before `/exit` leaves the fullscreen view).
+fn two_turns_with_screen(session: &mut SessionGuard, first: &str, first_reply: &str) -> (String, String) {
     let session = session.session();
     read_until_with_dsr(session, MODEL, PHASE_CAP);
     session.send(format!("{first}\r")).expect("send first turn");
     let mut captured = read_until_with_dsr(session, first_reply, PHASE_CAP);
     session.send("second turn\r").expect("send second turn");
     captured.push_str(&read_until_with_dsr(session, "SECOND-DONE", PHASE_CAP));
+    let screen = session.screen.contents();
     session.send("/exit\r").expect("send /exit");
     wait_for_graceful_exit(session);
-    captured
+    (captured, screen)
 }
 
 #[test]
@@ -201,17 +208,28 @@ fn guarded_delivery_middleware_output_renders_once() {
         }),
         install_middleware,
     );
-    let captured = two_turns(&mut session, "hello", "[wasm-middleware]");
+    let (captured, screen) = two_turns_with_screen(&mut session, "hello", "[wasm-middleware]");
     drop(session);
 
+    // Counted on the screen the user sees: a second line typed while the
+    // first turn is still finishing is queued, and the fullscreen view then
+    // repaints the same message in place, so the raw stream can carry it
+    // twice although it is shown once.
     assert_eq!(
-        occurrences(&captured, "[wasm-middleware] plain response"),
+        screen.matches("[wasm-middleware] plain response").count(),
         1,
-        "transformed reply renders once: {captured}"
+        "transformed reply renders once: {screen}"
     );
     assert_eq!(
-        occurrences(&captured, "plain response"),
+        screen.matches("plain response").count(),
         1,
+        "the untransformed text is not on screen: {screen}"
+    );
+    // And never painted at all, not even for a moment: every occurrence in
+    // the raw stream carries the middleware prefix.
+    assert_eq!(
+        occurrences(&captured, "plain response"),
+        occurrences(&captured, "[wasm-middleware] plain response"),
         "the untransformed text never renders: {captured}"
     );
     let assistant = assistant_messages(&workspace(&guard));
