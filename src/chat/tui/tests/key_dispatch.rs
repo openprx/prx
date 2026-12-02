@@ -182,7 +182,7 @@ fn toggle_last_foldable_card_returns_kind_tag() {
 #[test]
 fn dispatch_ctrl_r_opens_reverse_search_without_reasoning_toggle() {
     let mut state = TuiState::new("p", "m");
-    state.input.history = vec!["alpha".to_string(), "beta".to_string()];
+    state.input.history = vec!["alpha".to_string().into(), "beta".to_string().into()];
     assert!(state.push_reasoning("step 1\nstep 2"));
     let folded_before = match state.conversation_lines.last() {
         Some(ConversationLine::Reasoning { folded, .. }) => *folded,
@@ -205,9 +205,9 @@ fn dispatch_ctrl_r_opens_reverse_search_without_reasoning_toggle() {
 fn reverse_search_filters_history_accepts_and_cancels() {
     let mut input = TuiInput::new();
     input.history = vec![
-        "alpha one".to_string(),
-        "beta two".to_string(),
-        "alpha three".to_string(),
+        "alpha one".to_string().into(),
+        "beta two".to_string().into(),
+        "alpha three".to_string().into(),
     ];
     input.set_text("draft");
     assert!(input.begin_or_cycle_reverse_search());
@@ -232,7 +232,11 @@ fn reverse_search_filters_history_accepts_and_cancels() {
 #[test]
 fn reverse_search_ctrl_r_cycles_older_matches() {
     let mut input = TuiInput::new();
-    input.history = vec!["alpha first".to_string(), "zzz".to_string(), "alpha second".to_string()];
+    input.history = vec![
+        "alpha first".to_string().into(),
+        "zzz".to_string().into(),
+        "alpha second".to_string().into(),
+    ];
     assert!(input.begin_or_cycle_reverse_search());
     assert_eq!(input.text(), "alpha second");
     assert_eq!(
@@ -260,7 +264,7 @@ fn dispatch_ctrl_r_focus_input_matrix_main_session_transcript() {
         for seed in ["", "draft"] {
             let mut state = TuiState::new("p", "m");
             state.focus = focus;
-            state.input.history = vec!["history item".to_string()];
+            state.input.history = vec!["history item".to_string().into()];
             if !seed.is_empty() {
                 state.input.set_text(seed);
             }
@@ -286,7 +290,7 @@ fn dispatch_ctrl_r_focus_input_matrix_main_session_transcript() {
 #[test]
 fn saved_session_picker_captures_navigation_enter_and_esc() {
     let mut state = TuiState::new("p", "m");
-    state.input.history = vec!["history item".to_string()];
+    state.input.history = vec!["history item".to_string().into()];
     state.saved_session_picker = Some(crate::chat::session::SavedSessionPickerState::new(vec![
         saved_picker_entry("latest", "latest session", true),
         saved_picker_entry("older", "older session", false),
@@ -385,7 +389,7 @@ fn saved_session_picker_row_truncates_to_unicode_width() {
 #[test]
 fn saved_session_picker_closed_keeps_ctrl_p_n_input_history_behavior() {
     let mut state = TuiState::new("p", "m");
-    state.input.history = vec!["alpha".to_string(), "beta".to_string()];
+    state.input.history = vec!["alpha".to_string().into(), "beta".to_string().into()];
     assert_eq!(
         dispatch_global_key(key(KeyCode::Up), &mut state),
         KeyDispatch::ScrollTranscriptUp

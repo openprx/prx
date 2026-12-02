@@ -11,7 +11,14 @@ fn p2_10_enter_submits_and_clears() {
     assert_eq!(out, InputOutcome::Submitted("hello".to_string()));
     assert!(input.is_empty(), "buffer cleared after submit");
     // History got the entry.
-    assert_eq!(input.history, vec!["hello".to_string()]);
+    assert_eq!(
+        input
+            .history
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["hello"]
+    );
 }
 
 #[test]
@@ -200,7 +207,10 @@ fn p2_10_large_paste_100kb_is_bounded_and_recoverable() {
     match out {
         InputOutcome::Submitted(submitted) => {
             assert_eq!(submitted.len(), INPUT_MAX_BYTES);
-            assert_eq!(input.history, vec![submitted]);
+            assert_eq!(
+                input.history.iter().map(|entry| entry.text.clone()).collect::<Vec<_>>(),
+                vec![submitted]
+            );
         }
         other => panic!("expected bounded large input to submit, got {other:?}"),
     }
@@ -536,7 +546,7 @@ fn slash_command_submit_leaves_input_render_empty() {
 #[test]
 fn input_history_moves_to_ctrl_p_n_when_slash_menu_closed() {
     let mut state = TuiState::new("p", "m");
-    state.input.history.push("older command".to_string());
+    state.input.history.push("older command".to_string().into());
 
     assert_eq!(
         dispatch_global_key(key(KeyCode::Up), &mut state),
@@ -560,7 +570,7 @@ fn input_history_moves_to_ctrl_p_n_when_slash_menu_closed() {
     assert!(state.input.is_empty());
 
     state.sessions_cache = vec![entry(1)];
-    state.input.history.push("newer command".to_string());
+    state.input.history.push("newer command".to_string().into());
     assert_eq!(
         dispatch_global_key(key(KeyCode::Down), &mut state),
         KeyDispatch::ScrollTranscriptDown
@@ -829,8 +839,8 @@ fn slash_menu_down_enter_inserts_argument_candidate_at_trailing_space() {
 #[test]
 fn input_history_edit_then_ctrl_p_n_steps_clean_entries() {
     let mut state = TuiState::new("p", "m");
-    state.input.history.push("one".to_string());
-    state.input.history.push("two".to_string());
+    state.input.history.push("one".to_string().into());
+    state.input.history.push("two".to_string().into());
 
     assert_eq!(
         dispatch_global_key(key_mod(KeyCode::Char('p'), KeyModifiers::CONTROL), &mut state),
@@ -873,5 +883,5 @@ fn p2_10_history_capped_at_capacity() {
     }
     assert_eq!(input.history.len(), INPUT_HISTORY_CAPACITY);
     // Oldest entry was dropped.
-    assert!(!input.history.contains(&"e0".to_string()));
+    assert!(!input.history.iter().any(|entry| entry.text == "e0"));
 }

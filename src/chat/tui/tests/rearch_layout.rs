@@ -43,7 +43,7 @@ fn folded_paste_chips_increment_and_restore_through_history_navigation() {
     let mut input = TuiInput::new();
     input.record_history("older".to_string());
     let first = "a\nb\nc\nd\ne\nf";
-    let second = "x".repeat(PASTE_FOLD_BYTE_THRESHOLD + 1);
+    let second = "x".repeat(PASTE_FOLD_CHAR_THRESHOLD + 1);
 
     input.paste(first);
     input.paste(" ");

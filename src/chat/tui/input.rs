@@ -1,9 +1,10 @@
+use super::input_chips::{
+    HistoryEntry, expand_chip_tokens, guard_chip_sentinels, guard_typed_char, normalize_paste_newlines,
+    should_fold_paste,
+};
 use super::keys::InputOutcome;
 use super::slash_menu::SlashCursorContext;
-use super::{
-    INPUT_HISTORY_CAPACITY, INPUT_MAX_BYTES, PASTE_CHIP_SENTINEL_END, PASTE_CHIP_SENTINEL_START,
-    PASTE_FOLD_BYTE_THRESHOLD, PASTE_FOLD_LINE_THRESHOLD,
-};
+use super::{INPUT_HISTORY_CAPACITY, INPUT_MAX_BYTES};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Multi-line text input with history navigation.
@@ -23,7 +24,7 @@ pub struct TuiInput {
     /// Cursor: (line_index, byte_offset_into_line).
     pub cursor: (usize, usize),
     /// Submitted history, oldest at index 0.
-    pub history: Vec<String>,
+    pub history: Vec<HistoryEntry>,
     /// Position when navigating history; `None` = editing fresh input.
     pub history_pos: Option<usize>,
     /// Snapshot of the in-flight buffer saved when entering history nav, so we
@@ -89,22 +90,7 @@ impl TuiInput {
 
     /// Joined buffer contents (lines separated by '\n').
     pub fn text(&self) -> String {
-        self.expand_paste_chips(&self.lines.join("\n"))
-    }
-
-    pub(super) fn expand_paste_chips(&self, stored: &str) -> String {
-        if self.paste_chips.is_empty() {
-            return stored.to_string();
-        }
-        let mut expanded = stored.to_string();
-        for chip in &self.paste_chips {
-            expanded = expanded.replace(&chip.token, &chip.content);
-        }
-        expanded
-    }
-
-    pub(super) fn paste_chip_token(id: usize) -> String {
-        format!("{PASTE_CHIP_SENTINEL_START}paste:{id}{PASTE_CHIP_SENTINEL_END}")
+        expand_chip_tokens(&self.lines.join("\n"), &self.paste_chips, self.byte_len())
     }
 
     pub(super) fn chip_at_offset<'a>(&'a self, line: &str, offset: usize) -> Option<&'a PasteChip> {
@@ -381,6 +367,7 @@ impl TuiInput {
             command.len()
         };
         self.cursor = (line_idx, cursor.min(line.len()));
+        self.reconcile_chips();
         self.history_pos = None;
         self.pending_draft = None;
         self.reverse_search = None;
@@ -441,6 +428,7 @@ impl TuiInput {
         if !suffix.is_empty() && !line.ends_with(&suffix) {
             line.push_str(&suffix);
         }
+        self.reconcile_chips();
         self.history_pos = None;
         self.pending_draft = None;
         self.reverse_search = None;
@@ -475,14 +463,27 @@ impl TuiInput {
         };
         line.replace_range(token_start..token_end, &insertion);
         self.cursor = (line_idx, token_start.saturating_add(insertion.len()).min(line.len()));
+        self.reconcile_chips();
         self.history_pos = None;
         self.pending_draft = None;
         self.reverse_search = None;
     }
 
-    /// Current draft size in bytes, counting newline separators between rows.
+    /// Size in bytes of the expanded draft ([`Self::text`]), counting newline
+    /// separators between rows, computed without building the text. Every
+    /// chip's token is in the draft exactly once ([`Self::reconcile_chips`]).
     pub fn byte_len(&self) -> usize {
-        self.text().len()
+        let stored = self
+            .lines
+            .iter()
+            .map(String::len)
+            .sum::<usize>()
+            .saturating_add(self.lines.len().saturating_sub(1));
+        self.paste_chips.iter().fold(stored, |total, chip| {
+            total
+                .saturating_sub(chip.token.len())
+                .saturating_add(chip.content.len())
+        })
     }
 
     /// True if the user is currently editing a single logical line — used to
@@ -495,7 +496,8 @@ impl TuiInput {
     pub fn set_text(&mut self, text: &str) {
         // Strip a trailing '\n' so single-line history doesn't grow a blank
         // second row when restored.
-        let trimmed = text.strip_suffix('\n').unwrap_or(text);
+        let guarded = guard_chip_sentinels(text);
+        let trimmed = guarded.strip_suffix('\n').unwrap_or(&guarded);
         self.lines = if trimmed.is_empty() {
             vec![String::new()]
         } else {
@@ -530,6 +532,7 @@ impl TuiInput {
 
     /// Insert a single grapheme (`ch`) at the cursor.
     pub(super) fn insert_char(&mut self, ch: char) -> bool {
+        let ch = guard_typed_char(ch);
         self.snap_cursor_after_chip();
         if self.byte_len().saturating_add(ch.len_utf8()) > INPUT_MAX_BYTES {
             self.truncated = true;
@@ -560,6 +563,8 @@ impl TuiInput {
         self.snap_cursor_after_chip();
         self.history_pos = None;
         self.pending_draft = None;
+        let guarded = guard_chip_sentinels(text);
+        let text = guarded.as_ref();
         let remaining = INPUT_MAX_BYTES.saturating_sub(self.byte_len());
         let text = if text.len() > remaining {
             self.truncated = true;
@@ -607,34 +612,6 @@ impl TuiInput {
             line.insert_str(clamped, token);
             self.cursor = (li, clamped.saturating_add(token.len()));
         }
-    }
-
-    pub(super) fn insert_folded_paste(&mut self, text: &str) {
-        let remaining = INPUT_MAX_BYTES.saturating_sub(self.byte_len());
-        if remaining == 0 {
-            self.truncated = true;
-            return;
-        }
-        let content = if text.len() > remaining {
-            self.truncated = true;
-            clamp_str_to_byte_len(text, remaining).to_string()
-        } else {
-            text.to_string()
-        };
-        if content.is_empty() {
-            return;
-        }
-        let id = self.next_paste_chip_id;
-        self.next_paste_chip_id = self.next_paste_chip_id.saturating_add(1);
-        let line_count = pasted_line_count(&content);
-        let token = Self::paste_chip_token(id);
-        let placeholder = format!("[Pasted text #{id}: {line_count} lines]");
-        self.paste_chips.push(PasteChip {
-            token: token.clone(),
-            placeholder,
-            content,
-        });
-        self.insert_chip_token(&token);
     }
 
     /// Split the current line at the cursor (`Shift+Enter`).
@@ -836,6 +813,7 @@ impl TuiInput {
         if let Some(line) = self.lines.get_mut(li) {
             line.replace_range(0..off.min(line.len()), "");
             self.cursor = (li, 0);
+            self.reconcile_chips();
             if self.byte_len() < INPUT_MAX_BYTES {
                 self.truncated = false;
             }
@@ -844,16 +822,20 @@ impl TuiInput {
 
     /// Push a finalized entry onto the history ring (dedups consecutive dupes).
     pub(super) fn record_history(&mut self, text: String) {
-        if text.is_empty() {
+        self.record_history_entry(HistoryEntry::from(text));
+    }
+
+    pub(super) fn record_history_entry(&mut self, entry: HistoryEntry) {
+        if entry.text.is_empty() {
             return;
         }
-        if self.history.last() == Some(&text) {
+        if self.history.last().is_some_and(|last| last.text == entry.text) {
             return;
         }
         if self.history.len() >= INPUT_HISTORY_CAPACITY {
             self.history.remove(0);
         }
-        self.history.push(text);
+        self.history.push(entry);
     }
 
     /// True while `Ctrl+R` reverse history search is active.
@@ -921,7 +903,7 @@ impl TuiInput {
             let Some(entry) = self.history.get(idx) else {
                 continue;
             };
-            if query.is_empty() || entry.contains(query) {
+            if query.is_empty() || entry.text.contains(query) {
                 return Some(idx);
             }
         }
@@ -933,10 +915,9 @@ impl TuiInput {
             return;
         };
         if let Some(pos) = search.match_pos
-            && let Some(entry) = self.history.get(pos)
+            && pos < self.history.len()
         {
-            let entry = entry.clone();
-            self.set_text(&entry);
+            self.load_history_entry(pos);
         } else {
             self.restore_draft_snapshot(search.saved_draft.clone());
         }
@@ -1002,10 +983,7 @@ impl TuiInput {
             Some(p) => p - 1,
         };
         self.history_pos = Some(next_pos);
-        if let Some(entry) = self.history.get(next_pos) {
-            let entry_owned = entry.clone();
-            self.set_text(&entry_owned);
-        }
+        self.load_history_entry(next_pos);
         true
     }
 
@@ -1029,10 +1007,7 @@ impl TuiInput {
             }
         } else {
             self.history_pos = Some(next_pos);
-            if let Some(entry) = self.history.get(next_pos) {
-                let entry_owned = entry.clone();
-                self.set_text(&entry_owned);
-            }
+            self.load_history_entry(next_pos);
         }
         true
     }
@@ -1080,7 +1055,7 @@ impl TuiInput {
                     return InputOutcome::Consumed;
                 }
                 let text = self.text();
-                self.record_history(text.clone());
+                self.record_submitted_draft(text.clone());
                 self.clear();
                 InputOutcome::Submitted(text)
             }
@@ -1166,22 +1141,21 @@ impl TuiInput {
         }
     }
 
-    /// Append pasted text verbatim. Newlines split into rows.
+    /// Insert pasted text at the cursor. Line breaks are normalised to LF,
+    /// chip sentinels are guarded, and media markers in it are made inert:
+    /// pasted text is data, so a `[IMAGE:...]` inside it never makes PRX read
+    /// a file or fetch a URL. A paste of more than 5 lines or more than 1000
+    /// characters folds into a chip; a shorter one is inserted as rows.
     pub fn paste(&mut self, text: &str) {
-        if should_fold_paste(text) {
-            self.insert_folded_paste(text);
+        let normalized = normalize_paste_newlines(text);
+        let guarded = guard_chip_sentinels(&normalized);
+        let inert = crate::multimodal::make_media_markers_inert(&guarded);
+        if should_fold_paste(&inert) {
+            self.insert_folded_paste(&inert);
         } else {
-            self.insert_str(text);
+            self.insert_str(&inert);
         }
     }
-}
-
-pub(super) fn pasted_line_count(text: &str) -> usize {
-    if text.is_empty() { 0 } else { text.split('\n').count() }
-}
-
-pub(super) fn should_fold_paste(text: &str) -> bool {
-    pasted_line_count(text) > PASTE_FOLD_LINE_THRESHOLD || text.len() > PASTE_FOLD_BYTE_THRESHOLD
 }
 
 pub(super) fn clamp_str_to_byte_len(text: &str, max_bytes: usize) -> &str {

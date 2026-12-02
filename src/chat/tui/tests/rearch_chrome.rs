@@ -274,7 +274,7 @@ fn fullscreen_scroll_focus_rules_do_not_steal_input_or_child_keys() {
     );
 
     let mut history_state = TuiState::new("provider", "model");
-    history_state.input.history = vec!["older".to_string(), "newer".to_string()];
+    history_state.input.history = vec!["older".to_string().into(), "newer".to_string().into()];
     let out = dispatch_global_key(key(KeyCode::Up), &mut history_state);
     assert_eq!(out, KeyDispatch::ScrollTranscriptUp);
     assert!(history_state.input.is_empty());
@@ -284,7 +284,7 @@ fn fullscreen_scroll_focus_rules_do_not_steal_input_or_child_keys() {
 
     let mut strip_state = TuiState::new("provider", "model");
     strip_state.sessions_cache = vec![entry(1)];
-    strip_state.input.history = vec!["older".to_string(), "newer".to_string()];
+    strip_state.input.history = vec!["older".to_string().into(), "newer".to_string().into()];
     let out = dispatch_global_key(key(KeyCode::Down), &mut strip_state);
     assert_eq!(
         out,

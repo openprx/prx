@@ -259,7 +259,7 @@ fn test_reduce_input_cancelled_clears_buffer() {
 fn ctrl_r_reverse_search_updates_state_and_snapshot_input() {
     use crate::chat::tui::ConversationLine;
     let mut state = s();
-    state.ui.input.history = vec!["alpha".to_string(), "beta".to_string()];
+    state.ui.input.history = vec!["alpha".to_string().into(), "beta".to_string().into()];
     state.ui.conversation_lines.push(ConversationLine::Reasoning {
         content: "thinking".to_string(),
         char_count: 8,
@@ -286,7 +286,7 @@ fn ctrl_r_reverse_search_updates_state_and_snapshot_input() {
 #[test]
 fn input_replaced_updates_snapshot_without_submit() {
     let mut state = s();
-    state.ui.input.history = vec!["prior draft".to_string()];
+    state.ui.input.history = vec!["prior draft".to_string().into()];
     let _ = state.reduce(Action::KeyPressed(KeyEvent::new(
         KeyCode::Char('r'),
         KeyModifiers::CONTROL,

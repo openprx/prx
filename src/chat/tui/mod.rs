@@ -15,6 +15,7 @@
 
 mod draft_buffer;
 mod input;
+mod input_chips;
 mod keys;
 pub(crate) use keys::key_log_class;
 mod layout;
@@ -387,8 +388,10 @@ pub const INPUT_MAX_VISIBLE_ROWS: usize = 10;
 /// This keeps tmux key-flood paste paths bounded while still allowing the
 /// 10 KB manual paste scenario to pass with margin.
 pub const INPUT_MAX_BYTES: usize = 32 * 1024;
+/// A paste of more lines than this is folded into a placeholder chip.
 const PASTE_FOLD_LINE_THRESHOLD: usize = 5;
-const PASTE_FOLD_BYTE_THRESHOLD: usize = 1024;
+/// A paste of more characters (not bytes) than this is folded too.
+const PASTE_FOLD_CHAR_THRESHOLD: usize = 1000;
 const PASTE_CHIP_SENTINEL_START: char = '\u{E000}';
 const PASTE_CHIP_SENTINEL_END: char = '\u{E001}';
 
