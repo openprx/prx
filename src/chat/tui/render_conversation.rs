@@ -172,6 +172,18 @@ pub(super) fn push_conversation_transcript_lines<'a, V: BottomChromeView + ?Size
         if queued_notice_text(line).is_some() {
             continue;
         }
+        // The spawn tool's `Sub-agent spawned (run_id: …)` text repeats the
+        // `agent #N started` row that follows it, with an internal id; the
+        // main view keeps only that row (Ctrl+O keeps both).
+        if is_spawn_boilerplate(line)
+            && conversation.get(idx.saturating_add(1)..).is_some_and(|later| {
+                later
+                    .iter()
+                    .any(|line| matches!(line, ConversationLine::System { content } if content.starts_with("agent #")))
+            })
+        {
+            continue;
+        }
         if let ConversationLine::ToolResult {
             tool_name,
             args_preview,
@@ -209,13 +221,18 @@ pub(super) fn push_conversation_transcript_lines<'a, V: BottomChromeView + ?Size
     }
 }
 
+/// The spawn tool's start text surfaced as a notice.
+fn is_spawn_boilerplate(line: &ConversationLine) -> bool {
+    matches!(line, ConversationLine::System { content } if content.starts_with("Sub-agent spawned"))
+}
+
 /// The prompt text of a queued-prompt notice (`queued > <text>`), if `line`
 /// is one.
 fn queued_notice_text(line: &ConversationLine) -> Option<&str> {
     let ConversationLine::System { content } = line else {
         return None;
     };
-    ["queued > ", "priority queued > ", "control queued > "]
+    ["queued: ", "priority queued: ", "control queued: "]
         .iter()
         .find_map(|label| content.strip_prefix(label))
 }
@@ -501,7 +518,10 @@ pub(super) fn render_fullscreen_bottom_chrome_at<V: BottomChromeView + ?Sized>(
     if show_new_output_below {
         render_new_output_notice(frame, gap_area, state.ascii_fallback());
     }
-    render_input(frame, input_area, state);
+    // The transcript viewer (Ctrl+O) is read-only: no input row while open.
+    if !matches!(state.focus(), crate::chat::sessions::FocusTarget::Transcript) {
+        render_input(frame, input_area, state);
+    }
     render_status_line(frame, status_area, state);
 }
 

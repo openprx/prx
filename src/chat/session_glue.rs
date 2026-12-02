@@ -286,10 +286,16 @@ pub(super) fn format_observed_session_announcement(view: &crate::chat::sessions:
             view.status.as_str()
         )
     };
-    if title.is_empty() {
-        format!("{head} \u{00B7} {elapsed}")
-    } else {
-        format!("{head} \u{00B7} {elapsed} \u{00B7} {title}")
+    // A just-started task has no elapsed time worth showing.
+    let started = matches!(
+        view.status,
+        crate::chat::sessions::model::ManagedStatus::Running | crate::chat::sessions::model::ManagedStatus::NeedsInput
+    );
+    match (title.is_empty(), started) {
+        (true, true) => head,
+        (true, false) => format!("{head} \u{00B7} {elapsed}"),
+        (false, true) => format!("{head} \u{00B7} {title}"),
+        (false, false) => format!("{head} \u{00B7} {elapsed} \u{00B7} {title}"),
     }
 }
 

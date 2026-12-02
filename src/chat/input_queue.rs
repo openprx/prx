@@ -321,7 +321,7 @@ pub(super) fn format_queued_input_notice(input: &str, priority: InputQueuePriori
     };
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let preview = truncate_chars_for_queued_notice(&collapsed, 160);
-    format!("{label} > {preview}")
+    format!("{label}: {preview}")
 }
 
 pub(super) fn truncate_chars_for_queued_notice(input: &str, max_chars: usize) -> String {
