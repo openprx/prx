@@ -148,7 +148,7 @@ pub(super) async fn record_chat_user_message_event_in_generation(
     memory_fabric
         .record_inbound_user_message(
             scope,
-            sanitize::sanitize_for_persistence(user_input),
+            sanitize::sanitize_user_message_for_persistence(user_input),
             Some(format!("chat:{}:{chat_run_id}:{turn_seq}:user", chat_session.id)),
             None,
         )

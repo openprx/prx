@@ -383,11 +383,10 @@ impl ConversationLine {
 /// (Lines beyond this still exist in the buffer; future work can add scroll.)
 pub const INPUT_MAX_VISIBLE_ROWS: usize = 10;
 
-/// Maximum bytes accepted into the TUI draft buffer.
-///
-/// This keeps tmux key-flood paste paths bounded while still allowing the
-/// 10 KB manual paste scenario to pass with margin.
-pub const INPUT_MAX_BYTES: usize = 32 * 1024;
+/// Maximum bytes of expanded text accepted into the TUI draft buffer: 1 MiB,
+/// the stored user-message cap, so a sent draft is stored whole. Text past it
+/// is cut at a character boundary and the input box title says so.
+pub const INPUT_MAX_BYTES: usize = crate::chat::sanitize::MAX_USER_MESSAGE_BYTES;
 /// A paste of more lines than this is folded into a placeholder chip.
 const PASTE_FOLD_LINE_THRESHOLD: usize = 5;
 /// A paste of more characters (not bytes) than this is folded too.

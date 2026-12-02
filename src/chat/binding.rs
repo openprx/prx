@@ -180,7 +180,7 @@ impl ChatProviderBinding {
                 let event = match fabric
                     .record_inbound_user_message(
                         scope.clone(),
-                        super::sanitize::sanitize_for_persistence(&input),
+                        super::sanitize::sanitize_user_message_for_persistence(&input),
                         Some(key.clone()),
                         None,
                     )
@@ -1056,7 +1056,7 @@ impl ChatSourceReceipt {
                 && recorded.config_source_revision.as_deref()
                     == Some(generation.source_revision.fingerprint_sha256.as_str())
                 && recorded.visibility == envelope.visibility
-                && recorded.content == super::sanitize::sanitize_for_persistence(raw_input),
+                && recorded.content == super::sanitize::sanitize_user_message_for_persistence(raw_input),
             "chat source event differs from its local ingress"
         );
         let durable = memory

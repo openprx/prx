@@ -212,7 +212,7 @@ pub(super) fn render_input<V: BottomChromeView + ?Sized>(frame: &mut Frame, area
 
     let input_title = input_ref.reverse_search_title().unwrap_or_else(|| {
         if input_ref.truncated {
-            " Input - max 32768 bytes, extra ignored ".to_string()
+            " Input - max 1 MiB, extra ignored ".to_string()
         } else {
             " Input ".to_string()
         }

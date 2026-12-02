@@ -59,7 +59,7 @@ pub(crate) fn persisted_input(surface: TurnSurfaceKind, raw_input: &str) -> std:
         TurnSurfaceKind::Channel => {
             redact_secrets(&crate::agent::turn_contracts::inbound_user_message(raw_input).content).into()
         }
-        TurnSurfaceKind::Interactive => crate::chat::sanitize::sanitize_for_persistence(raw_input).into(),
+        TurnSurfaceKind::Interactive => crate::chat::sanitize::sanitize_user_message_for_persistence(raw_input).into(),
         TurnSurfaceKind::Cron | TurnSurfaceKind::Xin | TurnSurfaceKind::Worker => raw_input.into(),
     }
 }

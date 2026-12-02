@@ -9,13 +9,22 @@ use crate::security::redaction::redact_secrets;
 /// Maximum tool output size (bytes) before truncation.
 const MAX_TOOL_OUTPUT_BYTES: usize = 10 * 1024; // 10KB
 
+/// Maximum stored size (bytes) of a user message: typed chat input, a chat
+/// session's user turns and mailbox-delivered input. The interactive input
+/// box accepts the same amount, so nothing it sends is cut when stored.
+pub const MAX_USER_MESSAGE_BYTES: usize = 1024 * 1024;
+
 /// Truncate content if it exceeds the maximum size, appending a hash reference.
 pub fn truncate_large_output(content: &str) -> String {
     truncate_large_output_with_total(content, content.len())
 }
 
 fn truncate_large_output_with_total(content: &str, original_len: usize) -> String {
-    if content.len() <= MAX_TOOL_OUTPUT_BYTES {
+    truncate_to_cap(content, original_len, MAX_TOOL_OUTPUT_BYTES)
+}
+
+fn truncate_to_cap(content: &str, original_len: usize, cap: usize) -> String {
+    if content.len() <= cap {
         return content.to_string();
     }
     // Use a simple hash for reference
@@ -28,12 +37,21 @@ fn truncate_large_output_with_total(content: &str, original_len: usize) -> Strin
     };
     // Floor to a valid UTF-8 char boundary to avoid panic on multi-byte chars
     let marker = format!("\n\n[... truncated ({original_len} bytes total, ref: {hash})]");
-    let mut end = MAX_TOOL_OUTPUT_BYTES.saturating_sub(marker.len());
+    let mut end = cap.saturating_sub(marker.len());
     while end > 0 && !content.is_char_boundary(end) {
         end -= 1;
     }
     let truncated = &content[..end];
     format!("{truncated}{marker}")
+}
+
+/// A user message as it is stored: secrets redacted over the whole text,
+/// then cut at [`MAX_USER_MESSAGE_BYTES`]. Every writer of a user row and
+/// every check that compares a stored user row with its input uses this one
+/// rule, so the comparisons stay equal.
+pub fn sanitize_user_message_for_persistence(content: &str) -> String {
+    let redacted = redact_secrets(content);
+    truncate_to_cap(&redacted, redacted.len(), MAX_USER_MESSAGE_BYTES)
 }
 
 /// Apply both sanitization steps: redact secrets and truncate.
@@ -122,6 +140,9 @@ fn sanitize_turn_content(turn: &super::session::ChatTurn) -> String {
         if let Ok(json) = serde_json::to_string(&redacted) {
             return crate::agent::compaction::format_context_handoff_message(&json);
         }
+    }
+    if turn.role == "user" {
+        return sanitize_user_message_for_persistence(&turn.content);
     }
     sanitize_for_persistence(&turn.content)
 }
