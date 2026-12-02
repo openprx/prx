@@ -17,15 +17,6 @@ enum Root {
     Cron,
     Xin,
 }
-const ROOTS: &[Root] = &[
-    Root::Embedded,
-    Root::Chat,
-    Root::Channel,
-    Root::Webhook,
-    Root::Console,
-    Root::Cron,
-    Root::Xin,
-];
 
 #[inline(never)]
 pub(crate) fn boxed_root_probe<F, Fut>(make: F) -> std::pin::Pin<Box<Fut>>
@@ -170,42 +161,43 @@ async fn drive(root: Root, input: &str, advice: bool, skill: bool, native: bool)
     probe.finish().await.with_context(|| format!("{root:?} actual wire"))
 }
 
-#[tokio::test]
-async fn engine_off_search_discovers_noncore_tool_on_all_roots() -> Result<()> {
-    for root in ROOTS {
-        for advice in [false, true] {
-            drive(*root, wire::INPUT, advice, false, true).await?;
-        }
-    }
-    Ok(())
+/// One test per scenario and root, each driving its root with the decision
+/// engine off and on. Every turn persists a fresh workspace (SQLite memory,
+/// durable ingress, terminal records), so a test is bound by disk syncs, not
+/// CPU: fourteen turns in one test ran past 60 s on a CI runner with a slow
+/// disk. Two turns per test keep the same 56 driven turns and assertions well
+/// inside the per-test budget.
+macro_rules! on_every_root {
+    (input: $input:expr, skill: $skill:expr, native: $native:expr) => {
+        on_every_root!(@roots $input, $skill, $native;
+            embedded Embedded, chat Chat, channel Channel, webhook Webhook,
+            console Console, cron Cron, xin Xin);
+    };
+    (@roots $input:expr, $skill:expr, $native:expr; $($test:ident $root:ident),+) => {
+        $(
+            #[tokio::test]
+            async fn $test() -> anyhow::Result<()> {
+                for advice in [false, true] {
+                    super::drive(super::Root::$root, $input, advice, $skill, $native).await?;
+                }
+                Ok(())
+            }
+        )+
+    };
 }
 
-#[tokio::test]
-async fn brief_input_keeps_available_search() -> Result<()> {
-    for root in ROOTS {
-        for advice in [false, true] {
-            drive(*root, "hi", advice, false, true).await?;
-        }
-    }
-    Ok(())
+mod engine_off_search_discovers_noncore_tool_on_all_roots {
+    on_every_root!(input: super::wire::INPUT, skill: false, native: true);
 }
 
-#[tokio::test]
-async fn installed_skill_metadata_is_readable_on_first_turn() -> Result<()> {
-    for root in ROOTS {
-        for advice in [false, true] {
-            drive(*root, "hi", advice, true, true).await?;
-        }
-    }
-    Ok(())
+mod brief_input_keeps_available_search {
+    on_every_root!(input: "hi", skill: false, native: true);
 }
 
-#[tokio::test]
-async fn non_tool_models_do_not_receive_search_or_unreadable_skill_metadata() -> Result<()> {
-    for root in ROOTS {
-        for advice in [false, true] {
-            drive(*root, "hi", advice, true, false).await?;
-        }
-    }
-    Ok(())
+mod installed_skill_metadata_is_readable_on_first_turn {
+    on_every_root!(input: "hi", skill: true, native: true);
+}
+
+mod non_tool_models_do_not_receive_search_or_unreadable_skill_metadata {
+    on_every_root!(input: "hi", skill: true, native: false);
 }
