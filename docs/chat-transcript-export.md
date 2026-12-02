@@ -36,7 +36,7 @@ redacted a second time. What each field went through when it was written:
 
 | Field | Stored form |
 | --- | --- |
-| user `text` | the user message as persisted: secrets redacted, then cut to the persistence bound (a message delivered through the session mailbox is stored the same way) |
+| user `text` | the user message as persisted: secrets redacted, then cut at 1 MiB, the chat input cap (a message delivered through the session mailbox is stored the same way) |
 | assistant `text` | the reply as finalized: secrets redacted |
 | `tool_calls[].arguments` | the call arguments with every string redacted and credential-named keys replaced |
 | tool `output` (inline) | the compacted result the history keeps, secrets redacted |

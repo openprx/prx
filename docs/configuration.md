@@ -178,6 +178,28 @@ Stored memories, including those from the previous session, other sessions, chan
 are preserved. Turns within a session share its session ID and each have their
 own run ID.
 
+The input box takes up to 1 MiB of text; text beyond that is ignored and the
+box title says so. A paste of more than 5 lines or more than 1000 characters is
+shown as one placeholder, `[Pasted text #N: L lines, C chars]`; Backspace or
+Delete removes it whole, and Enter sends the full text. Pasted text is data:
+a `[IMAGE:...]` marker inside it is made inert and never read. On a terminal
+without bracketed paste, a pasted line break becomes a newline in the box, so a
+paste never sends itself. A sent message of more than 12 lines is shown as its
+first 8 lines and a `... N more lines` row; `Ctrl+O` shows it whole, and the
+history keys bring the placeholders back. A user message is stored with its
+secrets masked and cut at 1 MiB.
+
+To attach an image, paste (or drop) the path of a png, jpeg, gif or webp file,
+or several such paths and nothing else: the box shows `[Image #N name WxH]`,
+and the image is copied once into `<state dir>/chat-attachments/<run>/`
+(owner-only). The message carries the label and an `[IMAGE:<copy>]` marker, so
+later turns and a resumed session send the image again; copies of unsent
+images are deleted when the chat exits. `@shot.png` attaches the image to that
+turn only, instead of reading the file as text. A model declared without image
+input (`vision_input`) is reported before the message is admitted, and the
+message is put back in the input box (into the input history when another
+draft is being typed).
+
 While no `prx daemon` serves the workspace, `prx chat` also runs the Xin
 dispatcher (`[xin] in_process_scheduler`, default `true`), so goals and tasks
 created from the chat start at once and their results come back into the
