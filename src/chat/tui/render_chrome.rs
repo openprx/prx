@@ -691,15 +691,16 @@ pub(crate) fn turn_elapsed_ms(started_at_ms: i64) -> u64 {
     u64::try_from(elapsed_ms).unwrap_or(u64::MAX)
 }
 
+/// The turn timer: `0.8s`, `5s`, `1m07s`.
 pub(super) fn format_turn_duration(duration_ms: u64) -> String {
     if duration_ms < 1_000 {
-        return format!("{duration_ms}ms");
+        return format!("0.{}s", duration_ms / 100);
     }
     let seconds = duration_ms / 1_000;
     if seconds < 60 {
         format!("{seconds}s")
     } else {
-        format!("{}m {:02}s", seconds / 60, seconds % 60)
+        format!("{}m{:02}s", seconds / 60, seconds % 60)
     }
 }
 

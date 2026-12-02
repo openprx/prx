@@ -96,10 +96,7 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 pub(crate) use tool_card::build_tool_args_preview;
 #[cfg(test)]
-use tool_card::{
-    build_args_preview, estimate_reasoning_tokens, one_line_summary, reasoning_card_glyphs, render_tool_result,
-    tool_card_glyphs, tool_status_marker,
-};
+use tool_card::{build_args_preview, estimate_reasoning_tokens, one_line_summary, reasoning_card_glyphs};
 #[cfg(test)]
 use unicode_width::UnicodeWidthStr;
 #[cfg(test)]
@@ -278,11 +275,6 @@ pub const ARGS_PREVIEW_ELLIPSIS: &str = "…";
 /// ASCII fallback for the ellipsis when the terminal is in non-UTF-8 mode.
 pub const ARGS_PREVIEW_ELLIPSIS_ASCII: &str = "...";
 
-const TOOL_EXPANDED_OUTPUT_MAX_LINES: usize = 40;
-const TOOL_EXPANDED_OUTPUT_LINE_MAX_CHARS: usize = 240;
-const TOOL_FOLDED_RESULT_PREVIEW_LINES: usize = 3;
-const TOOL_FOLDED_RESULT_PREVIEW_CHARS: usize = 180;
-const TOOL_ERROR_REASON_MAX_CHARS: usize = 120;
 const TOOL_ARG_VALUE_MAX_CHARS: usize = 80;
 
 /// Status of a tool call card.

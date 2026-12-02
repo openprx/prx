@@ -26,57 +26,6 @@ fn one_line_summary_collapses_and_clips() {
 }
 
 #[test]
-fn render_delegate_card_shows_readable_identity_preview() {
-    // The rendered sub-agent card must surface agent/model/task in the
-    // same Claude-like `Tool(preview)` header shape as every other tool.
-    let mut lines: Vec<Line<'_>> = Vec::new();
-    let args = r#"{"agent":"researcher","model":"kimi-2.6","prompt":"investigate the bug"}"#;
-    render_tool_result(
-        &mut lines,
-        "delegate",
-        "agent: researcher",
-        args,
-        Some("[Agent 'researcher' (openrouter/kimi-2.6)]\nFound the root cause."),
-        ToolStatus::Done,
-        Some(1200),
-        true, // folded
-        true, // ascii — deterministic, no unicode glyphs
-    );
-    let header = lines.first().map(line_to_plain).expect("test: header line present");
-    assert!(header.starts_with("* Ran "), "success marker present: {header}");
-    assert!(header.contains("delegate("), "tool name + preview: {header}");
-    assert!(
-        header.contains("task=\"investigate the bug\""),
-        "task summary: {header}"
-    );
-    assert!(header.contains("agent=researcher"), "agent: {header}");
-    assert!(header.contains("model=kimi-2.6"), "model: {header}");
-}
-
-#[test]
-fn render_non_subagent_card_unchanged() {
-    // A normal tool keeps the classic `Tool(args)` header — no robot.
-    let mut lines: Vec<Line<'_>> = Vec::new();
-    render_tool_result(
-        &mut lines,
-        "shell",
-        "ls /tmp",
-        r#"{"command":"ls /tmp"}"#,
-        Some("file_a\nfile_b"),
-        ToolStatus::Done,
-        Some(34),
-        true,
-        true,
-    );
-    let header = lines.first().map(line_to_plain).expect("test: header line present");
-    assert!(
-        header.contains("shell(command=\"ls /tmp\")"),
-        "classic readable header: {header}"
-    );
-    assert!(!header.contains("[bot]"), "no robot for normal tools: {header}");
-}
-
-#[test]
 fn finalized_assistant_markdown_renders_inline_code_and_fenced_blocks() {
     let _guard = MARKDOWN_CACHE_TEST_LOCK.lock();
     ASSISTANT_MARKDOWN_CACHE.lock().clear();

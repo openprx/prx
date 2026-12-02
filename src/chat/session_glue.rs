@@ -264,61 +264,56 @@ async fn kill_local_session(
     }
 }
 
+/// `agent #3 started · 0s · <title>`: the chat's one row grammar (separator
+/// ` · `, the state as a word).
 pub(super) fn format_observed_session_announcement(view: &crate::chat::sessions::model::ManagedSessionView) -> String {
     let elapsed = crate::chat::sessions::model::session_elapsed_label(view);
     let title = clamp_chars(&view.title, CHILD_STARTED_TITLE_MAX_CHARS);
-    let verb = if matches!(
+    let head = if matches!(
         view.status,
         crate::chat::sessions::model::ManagedStatus::Running | crate::chat::sessions::model::ManagedStatus::NeedsInput
     ) {
-        "started"
+        format!("{} #{} started", view.kind.as_str(), view.seq)
     } else {
-        "observed"
+        format!(
+            "{} #{} observed \u{00B7} {}",
+            view.kind.as_str(),
+            view.seq,
+            view.status.as_str()
+        )
     };
     if title.is_empty() {
-        format!(
-            "[{} #{} {} {} {elapsed}] {verb}",
-            view.kind.as_str(),
-            view.seq,
-            view.origin.as_str(),
-            view.status.as_str(),
-        )
+        format!("{head} \u{00B7} {elapsed}")
     } else {
-        format!(
-            "[{} #{} {} {} {elapsed}] {verb}: {title}",
-            view.kind.as_str(),
-            view.seq,
-            view.origin.as_str(),
-            view.status.as_str(),
-        )
+        format!("{head} \u{00B7} {elapsed} \u{00B7} {title}")
     }
 }
 
+/// `agent #2 done · 16s · 35.7k tok · $0.0000 · <summary>`.
 pub(super) fn format_finished_session_announcement(fin: &crate::chat::sessions::runtime::FinishedSession) -> String {
     let kind = fin.kind.as_str();
-    let marker = match fin.status {
-        crate::chat::sessions::model::ManagedStatus::Completed => "✓",
-        crate::chat::sessions::model::ManagedStatus::Failed
-        | crate::chat::sessions::model::ManagedStatus::Cancelled => "✗",
-        crate::chat::sessions::model::ManagedStatus::Running
-        | crate::chat::sessions::model::ManagedStatus::NeedsInput => "•",
+    let state = match fin.status {
+        crate::chat::sessions::model::ManagedStatus::Completed => "done",
+        crate::chat::sessions::model::ManagedStatus::Failed => "failed",
+        crate::chat::sessions::model::ManagedStatus::Cancelled => "cancelled",
+        crate::chat::sessions::model::ManagedStatus::Running => "running",
+        crate::chat::sessions::model::ManagedStatus::NeedsInput => "needs input",
     };
     let elapsed = crate::chat::sessions::model::format_elapsed_compact(
         crate::chat::sessions::model::elapsed_seconds_between(fin.created_at, fin.updated_at),
     );
-    let usage = if fin.kind == crate::chat::sessions::model::ManagedKind::Agent {
-        crate::chat::session::summarize_session_token_usage(&fin.token_usage_records)
+    let mut parts = vec![format!("{kind} #{} {state}", fin.seq), elapsed];
+    if fin.kind == crate::chat::sessions::model::ManagedKind::Agent
+        && let Some(usage) = crate::chat::session::summarize_session_token_usage(&fin.token_usage_records)
             .and_then(crate::chat::session::format_session_token_usage_inline)
-    } else {
-        None
-    };
-    let suffix = usage.map_or_else(|| elapsed.clone(), |usage| format!("{elapsed} · {usage}"));
-    let summary = compact_child_completion_summary(&fin.summary);
-    if summary.is_empty() {
-        format!("[{kind} #{} {marker} {suffix}]", fin.seq)
-    } else {
-        format!("[{kind} #{} {marker} {suffix}] {summary}", fin.seq)
+    {
+        parts.push(usage.replace(" | ", " \u{00B7} "));
     }
+    let summary = compact_child_completion_summary(&fin.summary);
+    if !summary.is_empty() {
+        parts.push(summary);
+    }
+    parts.join(" \u{00B7} ")
 }
 
 pub(super) const CHILD_COMPLETION_SUMMARY_MAX_CHARS: usize = 120;

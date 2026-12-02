@@ -1,11 +1,5 @@
-use super::render_chrome::{current_animation_tick, spinner_frame_for_tick, truncate_chars_with_ellipsis};
+use super::TOOL_ARG_VALUE_MAX_CHARS;
 use super::render_conversation::ansi_sgr_to_lines;
-use super::status_style;
-use super::{
-    ARGS_PREVIEW_ELLIPSIS, ARGS_PREVIEW_ELLIPSIS_ASCII, ARGS_PREVIEW_MAX_CHARS, TOOL_ARG_VALUE_MAX_CHARS,
-    TOOL_ERROR_REASON_MAX_CHARS, TOOL_EXPANDED_OUTPUT_LINE_MAX_CHARS, TOOL_EXPANDED_OUTPUT_MAX_LINES,
-    TOOL_FOLDED_RESULT_PREVIEW_CHARS, TOOL_FOLDED_RESULT_PREVIEW_LINES, ToolStatus,
-};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -22,279 +16,6 @@ pub(super) fn build_args_preview(raw: &str, max_chars: usize, ellipsis: &str) ->
     }
     let truncated: String = collapsed.chars().take(max_chars).collect();
     format!("{truncated}{ellipsis}")
-}
-
-/// Render a compact `ToolResult` card using the same hierarchy as Codex:
-/// a low-emphasis action row followed by indented result metadata and preview.
-///
-/// Folded layout (default):
-/// ```text
-/// ● Ran shell(command="ls /tmp")
-///   └ 234ms · 12 lines · 1.4kB
-/// ```
-/// Expanded layout shows readable input plus bounded output/error rows. While
-/// While `Running`, no follow-on row is shown — just the animated tool header.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_tool_result<'a>(
-    lines: &mut Vec<Line<'a>>,
-    tool_name: &'a str,
-    args_preview: &'a str,
-    args_full: &'a str,
-    result: Option<&'a str>,
-    status: ToolStatus,
-    elapsed_ms: Option<u64>,
-    folded: bool,
-    ascii: bool,
-) {
-    let (_, hook) = tool_card_glyphs(ascii);
-    let (status_glyph, status_color, action) = match status {
-        ToolStatus::Running => (
-            spinner_frame_for_tick(ascii, current_animation_tick()),
-            status_style::ACTIVE,
-            "Running ",
-        ),
-        ToolStatus::Done => (if ascii { "*" } else { "\u{25CF}" }, status_style::SUCCESS, "Ran "),
-        ToolStatus::Cancelled => ("-", status_style::ATTENTION, "Cancelled "),
-        ToolStatus::Error => (if ascii { "x" } else { "\u{00D7}" }, status_style::FAILURE, "Failed "),
-    };
-    let preview_ellipsis = if ascii {
-        ARGS_PREVIEW_ELLIPSIS_ASCII
-    } else {
-        ARGS_PREVIEW_ELLIPSIS
-    };
-    let formatted_preview = build_tool_args_preview(tool_name, args_full, ARGS_PREVIEW_MAX_CHARS, preview_ellipsis);
-    let display_preview = if formatted_preview.is_empty() {
-        args_preview.to_string()
-    } else {
-        formatted_preview
-    };
-    let header = if display_preview.is_empty() {
-        tool_name.to_string()
-    } else {
-        format!("{tool_name}({display_preview})")
-    };
-    lines.push(Line::from(vec![
-        Span::styled(format!("{status_glyph} "), Style::default().fg(status_color)),
-        Span::styled(action, Style::default().fg(status_style::tool_color(status))),
-        Span::raw(header),
-    ]));
-
-    // No follow-on row while still running — the animated header owns the
-    // in-flight state. The card reveals timing once a terminal result arrives.
-    if matches!(status, ToolStatus::Running) {
-        return;
-    }
-
-    if folded {
-        push_folded_tool_summary(lines, hook, tool_name, status, elapsed_ms, result, ascii);
-        return;
-    }
-
-    push_expanded_tool_io(
-        lines,
-        hook,
-        tool_name,
-        status,
-        &display_preview,
-        args_full,
-        result,
-        ascii,
-    );
-}
-
-pub(super) fn push_folded_tool_summary<'a>(
-    lines: &mut Vec<Line<'a>>,
-    hook: &str,
-    tool_name: &str,
-    status: ToolStatus,
-    elapsed_ms: Option<u64>,
-    result: Option<&str>,
-    ascii: bool,
-) {
-    let metrics_style = Style::default().fg(Color::DarkGray);
-    let result_text = result.unwrap_or("");
-    let metrics = tool_card_metrics(status, elapsed_ms, result_text, ascii);
-    let prefix = match status {
-        ToolStatus::Error => "error · ",
-        ToolStatus::Cancelled => "cancelled · ",
-        _ => "",
-    };
-    lines.push(Line::from(Span::styled(
-        format!("  {hook} {prefix}{metrics}"),
-        if matches!(status, ToolStatus::Error | ToolStatus::Cancelled) {
-            Style::default().fg(status_style::tool_color(status))
-        } else {
-            metrics_style
-        },
-    )));
-    push_folded_tool_result_preview(lines, tool_name, result_text, ascii);
-}
-
-pub(super) fn push_folded_tool_result_preview<'a>(
-    lines: &mut Vec<Line<'a>>,
-    tool_name: &str,
-    result_text: &str,
-    ascii: bool,
-) {
-    if result_text.trim().is_empty() {
-        return;
-    }
-    let ellipsis = if ascii {
-        ARGS_PREVIEW_ELLIPSIS_ASCII
-    } else {
-        ARGS_PREVIEW_ELLIPSIS
-    };
-    let body_style = Style::default().fg(Color::DarkGray);
-    let pipe = if ascii { "|" } else { "\u{2502}" };
-    if let Some(rendered) = tool_result_rendered_diff_body_lines(tool_name, result_text, body_style) {
-        let total_lines = rendered.len();
-        for body in rendered.iter().take(TOOL_FOLDED_RESULT_PREVIEW_LINES) {
-            push_prefixed_tool_body_line(lines, format!("    {pipe} "), body.clone(), body_style);
-        }
-        let hidden_lines = total_lines.saturating_sub(TOOL_FOLDED_RESULT_PREVIEW_LINES);
-        if hidden_lines > 0 {
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "    {pipe} {ellipsis} +{hidden_lines} {}",
-                    if hidden_lines == 1 { "line" } else { "lines" }
-                ),
-                body_style,
-            )));
-        }
-        return;
-    }
-
-    let result_lines = result_text.lines().collect::<Vec<_>>();
-    let total_lines = result_lines.len();
-    for body in result_lines.iter().take(TOOL_FOLDED_RESULT_PREVIEW_LINES) {
-        let rendered = truncate_chars_with_ellipsis(body, TOOL_FOLDED_RESULT_PREVIEW_CHARS as u16, ascii);
-        lines.push(Line::from(Span::styled(format!("    {pipe} {rendered}"), body_style)));
-    }
-    let hidden_lines = total_lines.saturating_sub(TOOL_FOLDED_RESULT_PREVIEW_LINES);
-    if hidden_lines > 0 {
-        lines.push(Line::from(Span::styled(
-            format!(
-                "    {pipe} {ellipsis} +{hidden_lines} {}",
-                if hidden_lines == 1 { "line" } else { "lines" }
-            ),
-            body_style,
-        )));
-    }
-}
-
-pub(super) fn push_expanded_tool_io<'a>(
-    lines: &mut Vec<Line<'a>>,
-    hook: &str,
-    tool_name: &str,
-    status: ToolStatus,
-    display_preview: &str,
-    args_full: &str,
-    result: Option<&str>,
-    ascii: bool,
-) {
-    let input = if display_preview.is_empty() {
-        build_args_preview(
-            args_full,
-            ARGS_PREVIEW_MAX_CHARS,
-            if ascii {
-                ARGS_PREVIEW_ELLIPSIS_ASCII
-            } else {
-                ARGS_PREVIEW_ELLIPSIS
-            },
-        )
-    } else {
-        display_preview.to_string()
-    };
-    let body_style = Style::default().fg(Color::DarkGray);
-    lines.push(Line::from(vec![
-        Span::styled(format!("  {hook} "), body_style),
-        Span::styled(
-            "input",
-            Style::default().fg(status_style::INPUT).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(format!("  {input}"), body_style),
-    ]));
-
-    let label = match status {
-        ToolStatus::Error => "error",
-        ToolStatus::Cancelled => "cancelled",
-        _ => "output",
-    };
-    let label_color = status_style::tool_color(status);
-    let result_text = result.unwrap_or("");
-    let metrics = tool_card_metrics(status, None, result_text, ascii);
-    let (status_glyph, status_color) = tool_status_marker(status, ascii);
-    lines.push(Line::from(vec![
-        Span::styled(format!("  {hook} "), body_style),
-        Span::styled(label, Style::default().fg(label_color).add_modifier(Modifier::BOLD)),
-        Span::styled(" ", body_style),
-        Span::styled(status_glyph, Style::default().fg(status_color)),
-        Span::styled(format!(" {metrics}"), body_style),
-    ]));
-    if result_text.is_empty() {
-        lines.push(Line::from(Span::styled("    (empty)", body_style)));
-        return;
-    }
-
-    if let Some(rendered) = tool_result_rendered_diff_body_lines(tool_name, result_text, body_style) {
-        let total_lines = rendered.len();
-        let mut shown_lines = 0usize;
-        for body in rendered.iter().take(TOOL_EXPANDED_OUTPUT_MAX_LINES) {
-            push_prefixed_tool_body_line(lines, "    ".to_string(), body.clone(), body_style);
-            shown_lines = shown_lines.saturating_add(1);
-        }
-        let hidden_lines = total_lines.saturating_sub(shown_lines);
-        if hidden_lines > 0 {
-            let ellipsis = if ascii {
-                ARGS_PREVIEW_ELLIPSIS_ASCII
-            } else {
-                ARGS_PREVIEW_ELLIPSIS
-            };
-            lines.push(Line::from(Span::styled(
-                format!(
-                    "    {ellipsis} truncated: {hidden_lines} {} hidden · Ctrl+O for full transcript",
-                    if hidden_lines == 1 { "line" } else { "lines" }
-                ),
-                body_style,
-            )));
-        }
-        return;
-    }
-
-    let ellipsis = if ascii {
-        ARGS_PREVIEW_ELLIPSIS_ASCII
-    } else {
-        ARGS_PREVIEW_ELLIPSIS
-    };
-    let result_lines = result_text.lines().collect::<Vec<_>>();
-    let total_lines = result_lines.len();
-    let total_bytes = result_text.len();
-    let mut shown_lines = 0usize;
-    let mut shown_bytes = 0usize;
-    let mut truncated = false;
-    for (idx, body) in result_lines.iter().take(TOOL_EXPANDED_OUTPUT_MAX_LINES).enumerate() {
-        let rendered = clamp_one_line(body, TOOL_EXPANDED_OUTPUT_LINE_MAX_CHARS, ellipsis);
-        let line_truncated = rendered.as_str() != *body;
-        truncated |= line_truncated;
-        shown_bytes = shown_bytes.saturating_add(if line_truncated { rendered.len() } else { body.len() });
-        if idx + 1 < total_lines {
-            shown_bytes = shown_bytes.saturating_add(1);
-        }
-        shown_lines = shown_lines.saturating_add(1);
-        lines.push(Line::from(Span::styled(format!("    {rendered}"), body_style)));
-    }
-    if total_lines > shown_lines || truncated {
-        let hidden_lines = total_lines.saturating_sub(shown_lines);
-        let hidden_bytes = total_bytes.saturating_sub(shown_bytes);
-        lines.push(Line::from(Span::styled(
-            format!(
-                "    {ellipsis} truncated: {hidden_lines} {} · {} hidden · Ctrl+O for full transcript",
-                if hidden_lines == 1 { "line" } else { "lines" },
-                format_bytes(hidden_bytes)
-            ),
-            body_style,
-        )));
-    }
 }
 
 pub(super) fn tool_result_rendered_diff_body_lines(
@@ -348,56 +69,6 @@ pub(super) fn push_prefixed_tool_body_line<'a>(
     lines.push(Line::from(spans));
 }
 
-pub(super) fn tool_card_metrics(status: ToolStatus, elapsed_ms: Option<u64>, result_text: &str, ascii: bool) -> String {
-    match status {
-        ToolStatus::Done => {
-            let line_count = tool_result_line_count(result_text);
-            let byte_count = result_text.len();
-            let mut parts = Vec::new();
-            if let Some(ms) = elapsed_ms {
-                parts.push(format!("{ms}ms"));
-            }
-            parts.push(format!(
-                "{line_count} {}",
-                if line_count == 1 { "line" } else { "lines" }
-            ));
-            parts.push(format_bytes(byte_count));
-            parts.join(" \u{00B7} ")
-        }
-        ToolStatus::Error | ToolStatus::Cancelled => {
-            let mut parts = Vec::new();
-            if let Some(ms) = elapsed_ms {
-                parts.push(format!("{ms}ms"));
-            }
-            parts.push(tool_error_reason(result_text, ascii));
-            parts.join(" \u{00B7} ")
-        }
-        ToolStatus::Running => String::new(),
-    }
-}
-
-pub(super) fn tool_result_line_count(result_text: &str) -> usize {
-    if result_text.is_empty() {
-        0
-    } else {
-        result_text.lines().count()
-    }
-}
-
-pub(super) fn tool_error_reason(result_text: &str, ascii: bool) -> String {
-    let ellipsis = if ascii {
-        ARGS_PREVIEW_ELLIPSIS_ASCII
-    } else {
-        ARGS_PREVIEW_ELLIPSIS
-    };
-    let reason = result_text
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("error");
-    clamp_one_line(reason, TOOL_ERROR_REASON_MAX_CHARS, ellipsis)
-}
-
 pub(super) fn format_bytes(bytes: usize) -> String {
     if bytes < 1_000 {
         return format!("{bytes}B");
@@ -429,8 +100,31 @@ pub(crate) fn build_tool_args_preview(tool_name: &str, raw: &str, max_chars: usi
         "web_fetch" | "http_request" | "web_search_tool" | "web_search" => format_web_preview(tool_name, map),
         _ => None,
     };
-    let preview = preview.unwrap_or_else(|| compact_json_value(&value));
+    let preview = preview.unwrap_or_else(|| key_value_summary(map));
     clamp_one_line(&preview, max_chars, ellipsis)
+}
+
+/// `key=value, key=value` for arguments no tool-specific summary covers:
+/// strings as written (quoted when they hold spaces), numbers and booleans
+/// as is, arrays as their item count, objects elided.
+pub(super) fn key_value_summary(map: &serde_json::Map<String, serde_json::Value>) -> String {
+    map.iter()
+        .map(|(key, value)| {
+            let shown = match value {
+                serde_json::Value::String(text) if text.contains(char::is_whitespace) => {
+                    quoted_summary(text, TOOL_ARG_VALUE_MAX_CHARS)
+                }
+                serde_json::Value::String(text) => one_line_summary(text, TOOL_ARG_VALUE_MAX_CHARS),
+                serde_json::Value::Array(items) => {
+                    format!("{} {}", items.len(), if items.len() == 1 { "item" } else { "items" })
+                }
+                serde_json::Value::Object(_) => "{\u{2026}}".to_owned(),
+                other => other.to_string(),
+            };
+            format!("{key}={shown}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 pub(super) fn format_file_read_preview(map: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
@@ -443,28 +137,15 @@ pub(super) fn format_file_read_preview(map: &serde_json::Map<String, serde_json:
 }
 
 pub(super) fn format_file_write_preview(map: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
-    let path = json_string_field(map, &["path", "file_path"])?;
-    let bytes = map
-        .get("content")
-        .and_then(serde_json::Value::as_str)
-        .map(str::len)
-        .unwrap_or(0);
-    Some(format!("path={path}, bytes={}", format_bytes(bytes)))
+    // The change itself is the row's `+N −M lines`.
+    json_string_field(map, &["path", "file_path"]).map(|path| format!("path={path}"))
 }
 
 pub(super) fn format_file_edit_preview(map: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
     let path = json_string_field(map, &["path", "file_path"])?;
     let mut fields = vec![format!("path={path}")];
-    if let Some(replace_all) = map.get("replace_all").and_then(serde_json::Value::as_bool)
-        && replace_all
-    {
+    if map.get("replace_all").and_then(serde_json::Value::as_bool) == Some(true) {
         fields.push("replace_all=true".to_string());
-    }
-    if let Some(old) = map.get("old_string").and_then(serde_json::Value::as_str) {
-        fields.push(format!("old_bytes={}", format_bytes(old.len())));
-    }
-    if let Some(new) = map.get("new_string").and_then(serde_json::Value::as_str) {
-        fields.push(format!("new_bytes={}", format_bytes(new.len())));
     }
     Some(fields.join(", "))
 }
@@ -692,34 +373,6 @@ pub(super) const fn reasoning_card_glyphs(ascii: bool) -> (&'static str, &'stati
 /// cards replace the legacy bullet with the shared spinner at render time.
 pub(super) const fn tool_card_glyphs(ascii: bool) -> (&'static str, &'static str) {
     if ascii { ("*", "L") } else { ("\u{25CF}", "\u{2514}") }
-}
-
-/// Status → header/result marker + marker color.
-pub(super) const fn tool_status_marker(status: ToolStatus, ascii: bool) -> (&'static str, Color) {
-    match status {
-        ToolStatus::Cancelled => ("-", status_style::ATTENTION),
-        ToolStatus::Running => {
-            if ascii {
-                ("*", status_style::ACTIVE)
-            } else {
-                ("\u{25CF}", status_style::ACTIVE)
-            }
-        }
-        ToolStatus::Done => {
-            if ascii {
-                ("v", Color::Green)
-            } else {
-                ("\u{2713}", Color::Green)
-            }
-        }
-        ToolStatus::Error => {
-            if ascii {
-                ("x", Color::Red)
-            } else {
-                ("\u{2717}", Color::Red)
-            }
-        }
-    }
 }
 
 // ── BUG-11 / UX-E: sub-agent preview visibility ─────────────────────────────

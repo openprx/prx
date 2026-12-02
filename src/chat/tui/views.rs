@@ -138,41 +138,63 @@ pub(super) const fn tool_status_name(status: ToolStatus) -> &'static str {
 pub(super) fn push_transcript_text(lines: &mut Vec<String>, label: &str, content: &str) {
     let mut parts = content.lines();
     if let Some(first) = parts.next() {
-        lines.push(format!("{label}: {first}"));
+        lines.push(format!("{label}{first}"));
         for part in parts {
             lines.push(format!("  {part}"));
         }
     } else {
-        lines.push(format!("{label}:"));
+        lines.push(label.trim_end().to_owned());
     }
 }
 
+/// The transcript viewer (Ctrl+O): every row in the chat's grammar (`>` you,
+/// `⏺` the assistant, `·` notices, tool rows as in the transcript), with the
+/// full stored arguments and output of every call, nothing folded.
 pub(super) fn transcript_lines_from_conversation(conversation: &[ConversationLine]) -> (Vec<String>, bool) {
     let mut lines = Vec::new();
     for item in conversation {
         match item {
-            ConversationLine::User { content } => push_transcript_text(&mut lines, "user", content),
-            ConversationLine::Assistant { content } => push_transcript_text(&mut lines, "assistant", content),
+            ConversationLine::User { content } => push_transcript_text(&mut lines, "> ", content),
+            ConversationLine::Assistant { content } => push_transcript_text(&mut lines, "\u{23FA} ", content),
             ConversationLine::StreamingAssistant { content } => {
-                push_transcript_text(&mut lines, "assistant (streaming)", content);
+                push_transcript_text(&mut lines, "\u{23FA} (streaming) ", content);
             }
             ConversationLine::System { content } | ConversationLine::Status { content, .. } => {
-                push_transcript_text(&mut lines, "system", content)
+                push_transcript_text(&mut lines, "\u{b7} ", content);
             }
             ConversationLine::Tool { name, success } => {
-                let status = if *success { "done" } else { "error" };
-                lines.push(format!("tool {name}: {status}"));
+                if *success {
+                    lines.push(format!("\u{25CF} {name} \u{00B7} done"));
+                } else {
+                    lines.push(format!("\u{2717} {name} \u{00B7} failed"));
+                }
             }
             ConversationLine::ToolResult {
                 tool_name,
                 args_full,
                 result,
                 status,
+                elapsed_ms,
                 ..
             } => {
-                lines.push(format!("tool {tool_name} {}: {args_full}", tool_status_name(*status)));
+                let glyph = match status {
+                    ToolStatus::Done => "\u{25CF}",
+                    ToolStatus::Error => "\u{2717}",
+                    ToolStatus::Cancelled => "!",
+                    ToolStatus::Running => "\u{2026}",
+                };
+                let summary = super::tool_card::build_tool_args_preview(tool_name, args_full, 80, "\u{2026}");
+                let mut facts = Vec::new();
+                if let Some(ms) = elapsed_ms {
+                    facts.push(super::tool_rows::format_tool_duration(*ms));
+                }
+                facts.push(tool_status_name(*status).to_owned());
+                lines.push(format!("{glyph} {tool_name} {summary}  {}", facts.join(" \u{00B7} ")));
+                push_transcript_text(&mut lines, "  input: ", args_full);
                 if let Some(result) = result {
-                    push_transcript_text(&mut lines, "  result", result);
+                    for row in result.lines() {
+                        lines.push(format!("  \u{2502} {row}"));
+                    }
                 }
             }
             ConversationLine::Reasoning {
@@ -180,8 +202,10 @@ pub(super) fn transcript_lines_from_conversation(conversation: &[ConversationLin
                 char_count,
                 folded: _,
             } => {
-                lines.push(format!("reasoning: {char_count} chars"));
-                push_transcript_text(&mut lines, "  thought", content);
+                lines.push(format!("\u{2234} thinking \u{00B7} {char_count} chars"));
+                for row in content.lines() {
+                    lines.push(format!("  {row}"));
+                }
             }
         }
     }

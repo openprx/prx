@@ -35,6 +35,8 @@ const BASE: Color = Color::Gray;
 enum Drop {
     /// Never dropped: mode/auth, ctx, background tasks, queue.
     Never,
+    /// Dropped first: the expanded tool output marker.
+    Marker,
     /// Dropped third.
     Model,
     /// Dropped second.
@@ -207,6 +209,13 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
     if let Some(queue) = render_main_queue_status(state.main_queue_status()) {
         segments.push(Segment::new(queue, status_style::ATTENTION, Drop::Never));
     }
+    if super::tool_rows::tool_output_expanded_now() {
+        segments.push(Segment::new(
+            "tools expanded (Ctrl+T)",
+            status_style::ATTENTION,
+            Drop::Marker,
+        ));
+    }
     if let Some(view) = child_view {
         segments.push(Segment::new(
             format!("child #{} {}", view.seq, view.title),
@@ -272,7 +281,7 @@ fn fitted_segments<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> Vec<S
         let room = width.saturating_sub(without_model);
         model.text = elide_middle(&model.text, room.max(MODEL_MIN_COLUMNS));
     }
-    for drop in [Drop::Cost, Drop::Tokens, Drop::Model] {
+    for drop in [Drop::Marker, Drop::Cost, Drop::Tokens, Drop::Model] {
         if joined_width(&segments, sep) <= width {
             break;
         }

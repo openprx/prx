@@ -424,7 +424,7 @@ pub(super) fn render_turn_activity_line<'a, V: BottomChromeView + ?Sized>(
             activity.label(),
             Style::default().fg(status_style::ACTIVE).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!(" ({detail})"), Style::default().fg(Color::DarkGray)),
+        Span::styled(format!(" \u{00B7} {detail}"), Style::default().fg(Color::DarkGray)),
     ]));
     if let Some(preview) = thinking.and_then(StreamingDraft::reasoning_preview) {
         lines.push(Line::from(Span::styled(
@@ -836,7 +836,8 @@ pub(super) fn push_assistant_rendered_lines<'a, I>(lines: &mut Vec<Line<'a>>, re
 where
     I: IntoIterator<Item = Line<'static>>,
 {
-    let marker = if ascii { "*" } else { "\u{25CF}" }; // ●
+    // Assistant prose has its own glyph, distinct from a done tool row (●).
+    let marker = if ascii { "*" } else { "\u{23FA}" }; // ⏺
     let marker_style = Style::default().fg(Color::DarkGray);
     let continuation_style = Style::default().fg(Color::DarkGray);
     let mut any = false;

@@ -7,7 +7,6 @@ pub(super) const SUCCESS: Color = Color::Green;
 pub(super) const FAILURE: Color = Color::Red;
 pub(super) const ATTENTION: Color = Color::Yellow;
 pub(super) const CONTEXT: Color = Color::DarkGray;
-pub(super) const INPUT: Color = Color::Blue;
 
 pub(super) const fn tool_color(status: ToolStatus) -> Color {
     match status {

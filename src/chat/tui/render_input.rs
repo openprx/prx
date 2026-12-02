@@ -213,7 +213,7 @@ pub(super) fn render_input<V: BottomChromeView + ?Sized>(frame: &mut Frame, area
         if input_ref.truncated {
             " Input - max 1 MiB, extra ignored ".to_string()
         } else {
-            " Input ".to_string()
+            String::new()
         }
     });
     let input = Paragraph::new(Text::from(rendered_lines))
