@@ -358,6 +358,107 @@ async fn task_events_emit_monotonic_versions_and_turn_status() {
     release.send(true).expect("test: release");
 }
 
+/// A host that never answers a projected `reply.task_update` holds up
+/// nothing: every version is written in order without an answer, another
+/// conversation's message still reaches the provider, and the turn's terminal
+/// `turn.status` is written after its last task update.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unanswered_task_updates_are_written_in_order_and_hold_up_nothing() {
+    let (provider, hits, _texts, release, mut entered) = HoldProvider::new();
+    let (_dir, _channel, _memory, mut host) = boot(
+        |_| RamfluxConfig::default(),
+        provider,
+        Vec::new(),
+        crate::config::ToolTieringConfig::default(),
+        crate::security::AutonomyLevel::Full,
+        "full",
+    )
+    .await;
+    host.send(&inbound_message(3, "conv-1", "m-task", "hold-task", 1)).await;
+    wait_hits(&mut host, &hits, 1, &mut entered).await;
+    for (rpc_id, kind) in [(4_i64, "start"), (5, "accept"), (6, "resolve")] {
+        host.send(&json!({
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "method": "inbound.task_event",
+            "params": {
+                "conversation_id": "conv-1",
+                "sender": sender(),
+                "task_id": "task-1",
+                "version": 1,
+                "kind": kind,
+                "body": {}
+            }
+        }))
+        .await;
+    }
+    host.send(&inbound_message(7, "conv-2", "m-other", "hold-other", 2))
+        .await;
+    // Every frame is answered except the task updates, which never are.
+    let mut frames = Vec::new();
+    let mut released = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let conv_1_done = |frames: &[Value]| {
+        frames.iter().any(|frame| {
+            frame["method"] == "turn.status"
+                && frame["params"]["conversation_id"] == "conv-1"
+                && frame["params"]["state"] == "done"
+        })
+    };
+    while !conv_1_done(&frames) && tokio::time::Instant::now() < deadline {
+        let written = frames
+            .iter()
+            .filter(|frame| frame["method"] == "reply.task_update")
+            .count();
+        if !released && written == 3 && hits.load(Ordering::SeqCst) == 2 {
+            release.send(true).expect("test: release");
+            released = true;
+        }
+        let remain = deadline.saturating_duration_since(tokio::time::Instant::now());
+        tokio::select! {
+            _ = entered.changed() => {}
+            frame = tokio::time::timeout(remain, host.recv()) => {
+                let Ok(frame) = frame else { break };
+                if frame["method"] != "reply.task_update" && frame.get("method").is_some() {
+                    ack(&mut host, &frame).await;
+                }
+                frames.push(frame);
+            }
+        }
+    }
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "an unanswered task update held up inbound forwarding"
+    );
+    let versions: Vec<u64> = frames
+        .iter()
+        .filter(|frame| frame["method"] == "reply.task_update")
+        .map(|frame| frame["params"]["version"].as_u64().unwrap_or(0))
+        .collect();
+    assert_eq!(
+        versions,
+        vec![1, 2, 3],
+        "every version is written, in order, without an answer"
+    );
+    let last_update = frames
+        .iter()
+        .rposition(|frame| frame["method"] == "reply.task_update")
+        .expect("test: task updates written");
+    let terminal = frames
+        .iter()
+        .position(|frame| {
+            frame["method"] == "turn.status"
+                && frame["params"]["conversation_id"] == "conv-1"
+                && frame["params"]["state"] == "done"
+        })
+        .unwrap_or_else(|| panic!("test: conv-1 ends with turn.status done: {frames:?}"));
+    assert!(
+        last_update < terminal,
+        "turn.status is written after the turn's last task update"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn image_and_text_attachments_reach_the_provider() {
     let (provider, _model, _system, users) = ScriptProvider::new();

@@ -398,6 +398,19 @@ impl RpcHub {
         Ok(())
     }
 
+    /// Write a request frame now, after every frame written before it, and
+    /// do not wait for its answer: an error answer is logged only when it has
+    /// already arrived. A replayable frame keeps its replay entry until its
+    /// answer or a fence, so a reconnect still delivers it.
+    pub(super) async fn request_unanswered(&self, method: &str, params: &Value) -> Result<(), RpcFailure> {
+        let (key, mut answer) = self.send_request(method, params).await?;
+        self.detach_waiter(&key);
+        if let Ok(Err(RpcFailure::Remote { code, .. })) = answer.try_recv() {
+            tracing::debug!(code, method, "ramflux request answered with an error");
+        }
+        Ok(())
+    }
+
     async fn send_request(
         &self,
         method: &str,

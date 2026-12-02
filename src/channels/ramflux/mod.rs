@@ -190,6 +190,11 @@ pub(crate) struct Inner {
     erase_tx: Mutex<Option<mpsc::UnboundedSender<eraser::EraseJob>>>,
     eraser: Mutex<Option<tokio::task::JoinHandle<()>>>,
     eraser_started: AtomicBool,
+    /// Host task intents in the order their versions were assigned (see
+    /// [`outbound::run_task_updates`]).
+    task_update_tx: Mutex<Option<mpsc::UnboundedSender<outbound::TaskUpdateJob>>>,
+    task_updater: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    task_updater_started: AtomicBool,
     lost_status: Mutex<Vec<LostTurn>>,
     /// Turns reported (or to be reported) `bridge_lost`. Their own terminal
     /// status is not sent, so a turn never gets two terminal statuses.
@@ -741,8 +746,9 @@ impl Inner {
             .clone()
     }
 
-    /// Project host task intent. The update is sent from its own task, so an
-    /// unanswered ack never holds up inbound forwarding.
+    /// Project host task intent. The update is queued for the channel's one
+    /// task-update sender, so an unanswered ack never holds up inbound
+    /// forwarding and the host receives each task's versions in order.
     fn project_task_event(&self, event: &super::rich::TaskEventInbound) {
         let (state, cancel) = match event.kind.as_str() {
             "start" | "accept" => ("running", false),
@@ -778,13 +784,40 @@ impl Inner {
             result_ref: None,
             result_summary: None,
         };
-        let rpc = Arc::clone(&self.rpc);
-        tokio::spawn(async move {
-            if let Err(error) = outbound::send_task_update(&rpc, &update).await {
-                tracing::warn!(%error, "ramflux task intent was not projected");
-            }
-        });
+        // Queued, never awaited here: an unanswered ack never holds up
+        // inbound forwarding. The one drain task writes in version order and
+        // waits for no answer.
+        let queue = self.task_update_tx.lock().clone();
+        let unsent = match queue {
+            Some(queue) => queue
+                .send(outbound::TaskUpdateJob::Update(update))
+                .err()
+                .map(|returned| returned.0),
+            None => Some(outbound::TaskUpdateJob::Update(update)),
+        };
+        if let Some(outbound::TaskUpdateJob::Update(update)) = unsent {
+            // No drain task (not started, or stopped): one direct send.
+            let rpc = Arc::clone(&self.rpc);
+            tokio::spawn(async move {
+                if let Err(error) = outbound::send_task_update(&rpc, &update).await {
+                    tracing::warn!(%error, "ramflux task intent was not projected");
+                }
+            });
+        }
         // Host intent does not manufacture parent turn lifecycle transitions.
+    }
+
+    /// Wait until every task update queued before this call has been written
+    /// (not answered), so a terminal `turn.status` follows the last task
+    /// update of its turn on the wire.
+    pub(super) async fn flush_task_updates(&self) {
+        let Some(queue) = self.task_update_tx.lock().clone() else {
+            return;
+        };
+        let (done, flushed) = tokio::sync::oneshot::channel();
+        if queue.send(outbound::TaskUpdateJob::Flush(done)).is_ok() {
+            let _ = flushed.await;
+        }
     }
 
     async fn flush_lost_status(&self) {
@@ -982,6 +1015,7 @@ impl RamfluxChannel {
             }
         }
         self.join_eraser().await;
+        self.join_task_updater().await;
     }
 
     /// Admit the stored waiting input again after a new listener replaced a
@@ -1154,6 +1188,27 @@ impl RamfluxChannel {
         }
     }
 
+    /// Start the one task that sends host task intents in version order.
+    fn ensure_task_updater(&self) {
+        if self.inner.task_updater_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        *self.inner.task_update_tx.lock() = Some(tx);
+        let rpc = Arc::clone(&self.inner.rpc);
+        *self.inner.task_updater.lock() = Some(tokio::spawn(outbound::run_task_updates(rpc, rx)));
+    }
+
+    /// Close the task-update queue and wait for the drain task to send what
+    /// was queued and end.
+    async fn join_task_updater(&self) {
+        self.inner.task_update_tx.lock().take();
+        let handle = self.inner.task_updater.lock().take();
+        if let Some(handle) = handle {
+            let _ = handle.await;
+        }
+    }
+
     /// Next outbound frame holds `memory`'s writer until the host acks it.
     #[cfg(test)]
     pub fn arm_writer_hold(&self, memory: &crate::memory::sqlite::SqliteMemory) -> tokio::sync::oneshot::Receiver<()> {
@@ -1162,6 +1217,7 @@ impl RamfluxChannel {
 
     pub async fn start(&self) -> anyhow::Result<()> {
         self.ensure_eraser();
+        self.ensure_task_updater();
         let _guard = self.inner.start_lock.lock().await;
         if self.inner.started.load(Ordering::Acquire) {
             return Ok(());
@@ -1337,6 +1393,7 @@ impl Channel for RamfluxChannel {
 impl RichChannel for RamfluxChannel {
     async fn listen_rich(&self, tx: mpsc::Sender<RichInbound>) -> anyhow::Result<()> {
         self.ensure_eraser();
+        self.ensure_task_updater();
         let previous = self.inner.inbound_tx.lock().replace(tx);
         self.inner.inbound_changed.notify_waiters();
         if previous.is_some_and(|previous| previous.is_closed()) {
@@ -1347,6 +1404,7 @@ impl RichChannel for RamfluxChannel {
         self.start().await?;
         self.inner.shutdown.cancelled().await;
         self.join_eraser().await;
+        self.join_task_updater().await;
         Ok(())
     }
 

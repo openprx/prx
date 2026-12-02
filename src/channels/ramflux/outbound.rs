@@ -66,8 +66,10 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
                 return Ok(());
             }
             if terminal {
-                // Every started tool call gets its final event first.
+                // Every started tool call gets its final event first, and
+                // every queued host task update is sent before the status.
                 super::tool_events::close_open(inner, status).await;
+                inner.flush_task_updates().await;
             }
             if terminal && inner.is_stopped_turn(&status.turn_id) {
                 return send_stopped_terminal(inner, status).await;
@@ -201,7 +203,49 @@ async fn send_surface_frame(rpc: &RpcHub, surface: &SurfaceReply) -> anyhow::Res
     request(rpc, protocol::METHOD_REPLY_SURFACE, &params).await
 }
 
+/// One entry of a channel's host task-update queue.
+pub(super) enum TaskUpdateJob {
+    /// Send this update.
+    Update(TaskUpdateReply),
+    /// Answer once every entry queued before it has been handled.
+    Flush(tokio::sync::oneshot::Sender<()>),
+}
+
+/// Drain a channel's host task-update queue: each update's frame is written
+/// in queue order, so the host receives each task's versions in increasing
+/// order, and no answer is waited for, so an unanswered update holds up
+/// nothing. The queue is unbounded, like the eraser's: an update is never
+/// refused or dropped for depth, and the forward loop that queues it never
+/// waits. Ends when the channel closes the queue (`join_task_updater`).
+/// Needs no task-local: everything it uses comes from `rpc`.
+pub(super) async fn run_task_updates(rpc: Arc<RpcHub>, mut jobs: tokio::sync::mpsc::UnboundedReceiver<TaskUpdateJob>) {
+    while let Some(job) = jobs.recv().await {
+        match job {
+            TaskUpdateJob::Update(update) => {
+                if let Err(error) = write_task_update(&rpc, &update).await {
+                    tracing::warn!(%error, "ramflux task intent was not projected");
+                }
+            }
+            // Every update queued before it is written by now.
+            TaskUpdateJob::Flush(done) => {
+                let _ = done.send(());
+            }
+        }
+    }
+}
+
 pub async fn send_task_update(rpc: &RpcHub, update: &TaskUpdateReply) -> anyhow::Result<()> {
+    request_value(rpc, protocol::METHOD_REPLY_TASK_UPDATE, &task_update_params(update)?).await
+}
+
+/// Write `update`'s frame without waiting for the host's answer.
+async fn write_task_update(rpc: &RpcHub, update: &TaskUpdateReply) -> anyhow::Result<()> {
+    rpc.request_unanswered(protocol::METHOD_REPLY_TASK_UPDATE, &task_update_params(update)?)
+        .await
+        .map_err(|error| anyhow::anyhow!(error))
+}
+
+fn task_update_params(update: &TaskUpdateReply) -> anyhow::Result<Value> {
     let steps = wire_steps(&update.steps);
     let params = ReplyTaskUpdateParams {
         conversation_id: &update.conversation_id,
@@ -213,7 +257,7 @@ pub async fn send_task_update(rpc: &RpcHub, update: &TaskUpdateReply) -> anyhow:
         result_ref: update.result_ref.as_deref(),
         result_summary: update.result_summary.as_deref(),
     };
-    request(rpc, protocol::METHOD_REPLY_TASK_UPDATE, &params).await
+    Ok(serde_json::to_value(params)?)
 }
 
 pub async fn send_task_propose(rpc: &RpcHub, propose: &TaskProposeReply) -> anyhow::Result<()> {
