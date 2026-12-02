@@ -6,7 +6,6 @@ use super::views::switcher_entry_display_id;
 use super::{ConversationLine, ToolStatus};
 use crate::agent::turn_contracts::ChatMode;
 use crate::chat::action::MainQueueStatus;
-use crate::security::AutonomyLevel;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -741,18 +740,6 @@ pub fn periodic_redraw_active_for_view<V: BottomChromeView + ?Sized>(state: &V) 
     execution_activity_active_for_view(state)
         || bottom_running_entry_active_for_view(state)
         || render_provider_wait(state).is_some()
-}
-
-pub(super) fn render_permission_status(mode: ChatMode, autonomy: AutonomyLevel) -> String {
-    format!("mode:{} auth:{}", mode.label(), autonomy_label(autonomy))
-}
-
-pub(super) const fn autonomy_label(level: AutonomyLevel) -> &'static str {
-    match level {
-        AutonomyLevel::ReadOnly => "read_only",
-        AutonomyLevel::Supervised => "supervised",
-        AutonomyLevel::Full => "full",
-    }
 }
 
 pub(super) const fn cycle_chat_mode(mode: ChatMode) -> ChatMode {

@@ -1,7 +1,7 @@
 //! The single status line under the input box.
 //!
-//! `mode:<m> auth:<level> · ctx:<n>% · <k> background tasks · Ctrl+G to manage
-//! · [queue] · <provider/model> · <tokens> tok · $<cost>`
+//! `mode:<m> · <level> access · ctx:<n>% · <k> background tasks · Ctrl+G to
+//! manage · [queue] · <provider/model> · <tokens> tok used · $<cost>`
 //!
 //! The line never wraps. When it does not fit, segments are dropped in a fixed
 //! order (cost, then tokens, then model); mode/auth, ctx, the background
@@ -9,7 +9,7 @@
 //! last resort.
 
 use super::layout::BottomChromeView;
-use super::render_chrome::{render_main_queue_status, render_permission_status, truncate_chars_with_ellipsis};
+use super::render_chrome::{render_main_queue_status, truncate_chars_with_ellipsis};
 use super::status_style;
 use crate::chat::session::MainSessionTokenUsageSummary;
 use crate::chat::sessions::model::ManagedKind;
@@ -47,6 +47,9 @@ struct Segment {
     text: String,
     color: Color,
     drop: Drop,
+    /// Width the segment is measured at when deciding what fits, so a
+    /// segment whose text changes length (ctx) does not change the layout.
+    reserved_width: usize,
 }
 
 impl Segment {
@@ -55,8 +58,58 @@ impl Segment {
             text: text.into(),
             color,
             drop,
+            reserved_width: 0,
         }
     }
+
+    fn measured_width(&self) -> usize {
+        UnicodeWidthStr::width(self.text.as_str()).max(self.reserved_width)
+    }
+}
+
+/// The widest ctx segment; ctx is always measured at this width.
+const CTX_WIDEST: &str = "ctx:100%";
+
+/// The model is never elided below this many columns before the drop order
+/// applies.
+const MODEL_MIN_COLUMNS: usize = 12;
+
+/// The autonomy level as a phrase (`auth:full` read as "authentication").
+const fn access_label(level: crate::security::AutonomyLevel) -> &'static str {
+    match level {
+        crate::security::AutonomyLevel::ReadOnly => "read-only access",
+        crate::security::AutonomyLevel::Supervised => "supervised access",
+        crate::security::AutonomyLevel::Full => "full access",
+    }
+}
+
+/// A cost for the line: two decimals, four only between $0 and $0.01.
+fn format_line_cost(cost: f64) -> String {
+    if !cost.is_finite() || cost <= 0.0 {
+        "$0.00".to_owned()
+    } else if cost < 0.01 {
+        format!("${cost:.4}")
+    } else {
+        format!("${cost:.2}")
+    }
+}
+
+/// `head…tail` of `text` in at most `max` columns, keeping a `:variant`
+/// suffix (`nemotron-3-u…:free`).
+fn elide_middle(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_owned();
+    }
+    let suffix: String = text
+        .rfind(':')
+        .and_then(|at| text.get(at..))
+        .filter(|suffix| suffix.chars().count() <= max / 3)
+        .unwrap_or("")
+        .to_owned();
+    let head_len = max.saturating_sub(1).saturating_sub(suffix.chars().count());
+    let head: String = text.chars().take(head_len).collect();
+    format!("{head}\u{2026}{suffix}")
 }
 
 /// Live background work of this chat: the sessions the Ctrl+G list (and
@@ -90,7 +143,7 @@ fn ctx_segment(used: Option<usize>, window: Option<usize>) -> Segment {
                 .saturating_div(window)
                 .min(100)
         });
-    match pct {
+    let mut segment = match pct {
         Some(pct) => Segment::new(
             format!("ctx:{pct}%"),
             if pct >= CTX_ATTENTION_PCT {
@@ -100,25 +153,29 @@ fn ctx_segment(used: Option<usize>, window: Option<usize>) -> Segment {
             },
             Drop::Never,
         ),
-        None => Segment::new("ctx:-", BASE, Drop::Never),
-    }
+        None => Segment::new("ctx:0%", BASE, Drop::Never),
+    };
+    segment.reserved_width = UnicodeWidthStr::width(CTX_WIDEST);
+    segment
 }
 
 /// Token and cost segments of a usage summary.
 fn usage_segments(summary: Option<MainSessionTokenUsageSummary>) -> [Segment; 2] {
     let Some(summary) = summary.filter(|summary| summary.has_usage()) else {
         return [
-            Segment::new("0 tok", BASE, Drop::Tokens),
-            Segment::new("$0.0000", BASE, Drop::Cost),
+            Segment::new("0 tok used", BASE, Drop::Tokens),
+            Segment::new("$0.00", BASE, Drop::Cost),
         ];
     };
     let prefix = if summary.has_estimates() { "~" } else { "" };
     let tokens = format!(
-        "{prefix}{} tok",
+        "{prefix}{} tok used",
         crate::chat::session::format_token_count_compact(summary.total_tokens)
     );
     let cost = if summary.cost_is_unknown() && summary.subscription_requests == 0 {
         "cost unknown".to_owned()
+    } else if !summary.cost_is_unknown() && summary.subscription_requests == 0 {
+        format_line_cost(summary.known_cost_usd)
     } else {
         crate::chat::session::format_session_cost(summary)
     };
@@ -129,11 +186,10 @@ fn usage_segments(summary: Option<MainSessionTokenUsageSummary>) -> [Segment; 2]
 }
 
 fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
-    let mut segments = vec![Segment::new(
-        render_permission_status(state.chat_mode(), state.autonomy_level()),
-        BASE,
-        Drop::Never,
-    )];
+    let mut segments = vec![
+        Segment::new(format!("mode:{}", state.chat_mode().label()), BASE, Drop::Never),
+        Segment::new(access_label(state.autonomy_level()), BASE, Drop::Never),
+    ];
     let child_view = state.active_session_view().filter(|view| view.kind == "agent");
     if child_view.is_none() {
         segments.push(ctx_segment(state.context_used_tokens(), state.context_window_tokens()));
@@ -183,10 +239,7 @@ const fn separator(ascii: bool) -> &'static str {
 }
 
 fn joined_width(segments: &[Segment], sep: &str) -> usize {
-    let text: usize = segments
-        .iter()
-        .map(|segment| UnicodeWidthStr::width(segment.text.as_str()))
-        .sum();
+    let text: usize = segments.iter().map(Segment::measured_width).sum();
     let seps = segments
         .len()
         .saturating_sub(1)
@@ -195,13 +248,32 @@ fn joined_width(segments: &[Segment], sep: &str) -> usize {
     text.saturating_add(seps).saturating_add(1)
 }
 
-/// The segments that fit `width`, after dropping cost, tokens and model in
-/// that order as needed.
+/// The segments that fit `width`: the model is shortened first (its last
+/// path segment, then elided in the middle), and only then are cost, tokens
+/// and model dropped in that order.
 fn fitted_segments<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> Vec<Segment> {
     let sep = separator(state.ascii_fallback());
+    let width = usize::from(width);
     let mut segments = status_segments(state);
+    if joined_width(&segments, sep) <= width {
+        return segments;
+    }
+    if let Some(model) = segments.iter_mut().find(|segment| segment.drop == Drop::Model) {
+        let short = model.text.rsplit('/').next().unwrap_or(&model.text).to_owned();
+        model.text = short;
+    }
+    let without_model = joined_width(&segments, sep).saturating_sub(
+        segments
+            .iter()
+            .find(|segment| segment.drop == Drop::Model)
+            .map_or(0, Segment::measured_width),
+    );
+    if let Some(model) = segments.iter_mut().find(|segment| segment.drop == Drop::Model) {
+        let room = width.saturating_sub(without_model);
+        model.text = elide_middle(&model.text, room.max(MODEL_MIN_COLUMNS));
+    }
     for drop in [Drop::Cost, Drop::Tokens, Drop::Model] {
-        if joined_width(&segments, sep) <= usize::from(width) {
+        if joined_width(&segments, sep) <= width {
             break;
         }
         segments.retain(|segment| segment.drop != drop);
