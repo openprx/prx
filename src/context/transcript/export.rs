@@ -167,7 +167,13 @@ async fn session_rows(memory: &dyn Memory, principal: &MemoryPrincipal) -> anyho
 }
 
 /// Group the rows into runs, in order of each run's first row.
+///
+/// A delivered mailbox message is shown once, as its adoption row, in the
+/// first run it woke (the adoption row's own run id is the sender's); the
+/// continuation inputs of the woken runs are not shown. An adoption row that
+/// woke no run keeps its own entry.
 async fn assemble_runs(memory: &dyn Memory, principal: &MemoryPrincipal, rows: &[MessageEvent]) -> Vec<RunRecord> {
+    let mailbox = super::mailbox_rows_of(rows);
     // A model segment's input row names its task run; its rows belong there.
     let mut task_of_segment: HashMap<String, String> = HashMap::new();
     for event in rows {
@@ -182,7 +188,7 @@ async fn assemble_runs(memory: &dyn Memory, principal: &MemoryPrincipal, rows: &
     let mut runs: Vec<RunRecord> = Vec::new();
     let mut run_index: HashMap<String, usize> = HashMap::new();
     for event in rows {
-        let Some(row_run) = event.run_id.as_deref() else {
+        let Some(row_run) = mailbox.first_woken_run(&event.event_id).or(event.run_id.as_deref()) else {
             continue;
         };
         let run_id = task_of_segment.get(row_run).map_or(row_run, String::as_str);
@@ -190,6 +196,9 @@ async fn assemble_runs(memory: &dyn Memory, principal: &MemoryPrincipal, rows: &
             runs.push(RunRecord::new(run_id.to_owned(), event.created_at.clone()));
             runs.len().saturating_sub(1)
         });
+        if mailbox.continuations.contains(&event.id) {
+            continue;
+        }
         if let Some(run) = runs.get_mut(index) {
             add_row(memory, principal, run, event).await;
         }

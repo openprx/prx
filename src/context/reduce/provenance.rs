@@ -6,7 +6,7 @@ use super::roundtrips::RoundCompanions;
 use super::summary::CompactionAuditSource;
 use crate::agent::document_ingest::DocumentIngestRuntime;
 use crate::agent::turn_contracts::neutralize_reserved_markers;
-use crate::context::transcript::{Attachment, Transcript};
+use crate::context::transcript::{Attachment, MailboxRowKey, Transcript, mailbox_rows};
 use crate::memory::CompactionSourceEventRange;
 use crate::memory::Memory;
 use crate::memory::MemoryPrincipal;
@@ -241,83 +241,6 @@ fn task_echo_ids(keys: &[TaskRowKey]) -> HashSet<i64> {
             (*earliest < key.id).then_some(key.id)
         })
         .collect()
-}
-
-/// The keys of one own user `message.created` row that can take part in the
-/// mailbox rule: an adoption row (source `prx_mailbox`) or a row with a
-/// causation. Its content is not kept.
-#[derive(Debug)]
-struct MailboxRowKey {
-    id: i64,
-    event_id: String,
-    workspace_id: String,
-    owner_id: Option<String>,
-    /// A `prx_mailbox` row: the adoption row of a delivered message.
-    adoption: bool,
-    causation_event_id: Option<String>,
-    /// The row's run id when it is non-empty after trim.
-    run_id: Option<String>,
-}
-
-impl MailboxRowKey {
-    /// The key of a user `message.created` row, or `None` when the row is
-    /// neither an adoption row nor caused by another row.
-    fn of(event: &MessageEvent) -> Option<Self> {
-        let adoption = event.source.as_str() == "prx_mailbox";
-        if !adoption && event.causation_event_id.is_none() {
-            return None;
-        }
-        Some(Self {
-            id: event.id,
-            event_id: event.event_id.clone(),
-            workspace_id: event.workspace_id.clone(),
-            owner_id: event.owner_id.clone(),
-            adoption,
-            causation_event_id: event.causation_event_id.clone(),
-            run_id: event.run_id.clone().filter(|run| !run.trim().is_empty()),
-        })
-    }
-}
-
-/// The mailbox rows among the keys of one pool.
-#[derive(Debug, Default)]
-struct MailboxRows {
-    /// The continuation inputs: rows the history hides behind their adoption row.
-    continuations: HashSet<i64>,
-    /// Per adoption row id, the distinct runs of its continuations: the runs
-    /// of the turns the message woke.
-    woken_runs: HashMap<i64, HashSet<String>>,
-}
-
-/// The adoption rows and continuation inputs among `keys`, by the rule the
-/// history read applies (`mailbox_continuation`): a continuation is a user row
-/// whose causation names a `prx_mailbox` user row of the same workspace and
-/// owner (the pool holds one session's rows only). NULL owners never match,
-/// as in the SQL rule.
-fn mailbox_rows(keys: &[MailboxRowKey]) -> MailboxRows {
-    let mut rows = MailboxRows::default();
-    let adoptions = keys
-        .iter()
-        .filter(|key| key.adoption)
-        .filter_map(|key| {
-            let owner = key.owner_id.as_deref()?;
-            rows.woken_runs.insert(key.id, HashSet::new());
-            Some(((key.event_id.as_str(), key.workspace_id.as_str(), owner), key.id))
-        })
-        .collect::<HashMap<_, _>>();
-    for key in keys {
-        let (Some(causation), Some(owner)) = (key.causation_event_id.as_deref(), key.owner_id.as_deref()) else {
-            continue;
-        };
-        let Some(adoption) = adoptions.get(&(causation, key.workspace_id.as_str(), owner)) else {
-            continue;
-        };
-        rows.continuations.insert(key.id);
-        if let (Some(run), Some(runs)) = (key.run_id.as_ref(), rows.woken_runs.get_mut(adoption)) {
-            runs.insert(run.clone());
-        }
-    }
-    rows
 }
 
 /// Every own transcript row of the session that could be a candidate, read to

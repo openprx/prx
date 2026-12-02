@@ -124,6 +124,16 @@ Steps, in row order, with `index` counting from 0 within the run:
 `totals` sums the exported runs: `steps`, `requests` (responses with usage),
 the four token counts, `usage_sources`, and `cost_usd` (settled runs only).
 
+## Mailbox messages
+
+A message delivered to the session's mailbox (from another session, a
+scheduled result, a child notice) is exported once, as the history shows it:
+its adoption row is the `user` step of the first run it woke, and the woken
+run's own input row (the continuation input, which carries the same text) is
+not exported. A message that has not woken a run yet is exported as a run of
+its own, under the run id its adoption row stored. The `started_at` of a woken
+run is the time of the adoption row, its first row.
+
 ## Child tasks
 
 A spawned child (`sessions_spawn`) records every row under its own session,

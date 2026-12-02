@@ -13,6 +13,7 @@
 mod export;
 mod handoff;
 mod hook_rows;
+mod mailbox_pairs;
 mod prefix_rows;
 mod replay;
 mod schedule_rows;
@@ -21,6 +22,7 @@ mod sources;
 mod tool_rows;
 
 pub(crate) use hook_rows::append_hook_contributions;
+pub(crate) use mailbox_pairs::{MailboxRowKey, mailbox_rows, mailbox_rows_of};
 pub(crate) use prefix_rows::{
     HOOK_SOURCE_PREFIX, MEMORY_INDEX_SOURCE, PrefixSection, append_session_prefix, newest_session_prefix, render_prefix,
 };
