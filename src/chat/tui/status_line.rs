@@ -336,6 +336,13 @@ const fn transcript_viewer_hint(ascii: bool) -> &'static str {
 }
 
 pub(super) fn render_status_line<V: BottomChromeView + ?Sized>(frame: &mut Frame, area: Rect, state: &V) {
+    if super::exit_confirm::armed() {
+        frame.render_widget(
+            Paragraph::new(" Press Ctrl+C again to exit").style(Style::default().fg(status_style::ATTENTION)),
+            area,
+        );
+        return;
+    }
     if matches!(state.focus(), crate::chat::sessions::FocusTarget::Transcript) {
         let hint = truncate_chars_with_ellipsis(
             transcript_viewer_hint(state.ascii_fallback()),

@@ -14,6 +14,7 @@
 //! Gated behind the `terminal-tui` feature.
 
 mod draft_buffer;
+mod exit_confirm;
 mod input;
 mod input_chips;
 mod keys;

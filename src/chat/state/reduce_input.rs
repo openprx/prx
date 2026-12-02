@@ -17,7 +17,13 @@ impl ChatState {
     pub(super) fn reduce_key_pressed(&mut self, key: crossterm::event::KeyEvent, now_ms: u64) -> Vec<Effect> {
         use crossterm::event::{KeyCode, KeyModifiers};
 
-        if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
+        let ctrl_c = key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL;
+        if !ctrl_c {
+            // Any other key between two presses ends the double-press window,
+            // as it ends the TUI's two-press exit window.
+            self.ui.last_ctrlc_ms = 0;
+        }
+        if ctrl_c {
             // Mirrors the TUI key table: no turn running and a draft in the
             // box, so Ctrl+C clears the draft (render state only).
             if !self.control.generating && self.ui.pending_tool_approval.is_none() && !self.ui.input.is_empty() {

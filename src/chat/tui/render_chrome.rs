@@ -742,6 +742,7 @@ pub fn periodic_redraw_active_for_view<V: BottomChromeView + ?Sized>(state: &V) 
     execution_activity_active_for_view(state)
         || bottom_running_entry_active_for_view(state)
         || render_provider_wait(state).is_some()
+        || super::exit_confirm::armed()
 }
 
 pub(super) const fn cycle_chat_mode(mode: ChatMode) -> ChatMode {

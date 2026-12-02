@@ -284,9 +284,9 @@ pub(crate) fn key_help_text() -> String {
         ("Esc", "interrupt the turn, clear the input, or leave a child view"),
         (
             "Ctrl+C",
-            "interrupt the turn; clear a draft; on an idle empty input, exit",
+            "interrupt the turn; clear a draft; on an empty input press twice to exit",
         ),
-        ("Ctrl+D (empty input)", "exit"),
+        ("Ctrl+D (empty input)", "exit at once"),
         ("Ctrl+L", "clear and redraw the screen"),
         ("@path", "mention a file; @image.png attaches the image"),
         ("paste an image file path", "attach the image as [Image #N]"),

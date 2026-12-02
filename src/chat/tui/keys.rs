@@ -365,20 +365,33 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
         input_first_line_chars,
         "dispatch_global_key_entry"
     );
-    if key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL {
-        // Idle (no running turn, no pending approval) with an empty input line:
-        // Ctrl+C exits exactly like Ctrl+D.
-        if state.streaming.is_none() && state.pending_tool_approval.is_none() && state.input.is_empty() {
-            return KeyDispatch::Exit;
+    let ctrl_c = key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL;
+    if !ctrl_c {
+        // Any other key ends the two-press exit window.
+        super::exit_confirm::disarm();
+    }
+    if ctrl_c {
+        let idle = state.streaming.is_none() && state.pending_tool_approval.is_none();
+        // Idle with an empty input: the first press arms a two-second window
+        // (the status line asks for a second press); a second press inside it
+        // exits.
+        if idle && state.input.is_empty() {
+            if super::exit_confirm::armed() {
+                super::exit_confirm::disarm();
+                return KeyDispatch::Exit;
+            }
+            super::exit_confirm::arm();
+            return KeyDispatch::Consumed;
         }
+        super::exit_confirm::disarm();
         // No turn running and a draft in the box: clear the whole draft
-        // (every line and chip), as Esc does. A running turn is still
-        // interrupted and an empty idle input still exits.
-        if state.streaming.is_none() && state.pending_tool_approval.is_none() {
+        // (every line and chip), as Esc does; this never arms the exit.
+        if idle {
             state.input.clear();
             state.slash_menu = None;
             return KeyDispatch::Consumed;
         }
+        // A running turn is interrupted as before.
         state.clear_pending_tool_approval();
         return KeyDispatch::InterruptTurn;
     }

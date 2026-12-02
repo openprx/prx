@@ -190,6 +190,12 @@ input history (`Ctrl+P` / `Ctrl+N`; the arrow keys scroll the transcript)
 brings the placeholders back. A user message is stored with its
 secrets masked and cut at 1 MiB.
 
+`Ctrl+C` interrupts a running turn and clears a draft in the input box. On an
+empty input with no turn running, the first `Ctrl+C` only shows `Press Ctrl+C
+again to exit` on the status line; a second `Ctrl+C` within 2 seconds ends the
+chat, and any other key cancels it. `Ctrl+D` on an empty input and `/quit` end
+the chat at once.
+
 To attach an image, paste (or drop) the path of a png, jpeg, gif or webp file
 (spaces in one whole path need no quoting), or several such paths, quoted or
 escaped, and nothing else: the box shows `[Image #N name WxH]`,
