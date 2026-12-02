@@ -1,4 +1,5 @@
 //! Transcript and checkpoint have exactly one commit boundary.
+use crate::memory::sqlite::statement_cache::CachedStatements as _;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
@@ -51,7 +52,7 @@ impl SqliteMailbox {
         }
         if saved.meta.body_erased_at.is_some() {
             let fenced: bool = tx
-                .query_row(
+                .query_row_cached(
                     "SELECT EXISTS(SELECT 1 FROM agent_erase_fences WHERE scope_id=?1)",
                     [saved.scope.scope_id.to_string()],
                     |row| row.get(0),
@@ -95,7 +96,7 @@ impl SqliteMailbox {
         if saved.seq != next {
             return Err(MailboxError::SeqConflict);
         }
-        let (mime,bytes,delivery_json):(String,Vec<u8>,String)=tx.query_row("SELECT body_mime,body_bytes,delivery_meta FROM prx_mailbox_messages WHERE id=?1 AND stream_id=?2 AND state=1 AND ma_scope_id=?3 AND seq=?4",params![row_id,stream.id,scope.scope_id.to_string(),saved.seq.to_be_bytes().as_slice()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(storage_error)?;
+        let (mime,bytes,delivery_json):(String,Vec<u8>,String)=tx.query_row_cached("SELECT body_mime,body_bytes,delivery_meta FROM prx_mailbox_messages WHERE id=?1 AND stream_id=?2 AND state=1 AND ma_scope_id=?3 AND seq=?4",params![row_id,stream.id,scope.scope_id.to_string(),saved.seq.to_be_bytes().as_slice()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(storage_error)?;
         validate_body(&mime)?;
         if mime != delivery.message().body.mime || bytes != delivery.message().body.bytes {
             return Err(MailboxError::IdentityImmutable);
@@ -114,9 +115,9 @@ impl SqliteMailbox {
             .ok_or(MailboxError::InvalidMetadata)?
             .to_rfc3339();
         let key = &saved.meta.canonical_session_key;
-        tx.execute("INSERT INTO sessions(session_key,channel,sender,owner_id,created_at,updated_at) VALUES (?1,'mailbox',?2,?2,?3,?3) ON CONFLICT(session_key) DO NOTHING",params![key,scope.owner_id,timestamp]).map_err(storage_error)?;
+        tx.execute_cached("INSERT INTO sessions(session_key,channel,sender,owner_id,created_at,updated_at) VALUES (?1,'mailbox',?2,?2,?3,?3) ON CONFLICT(session_key) DO NOTHING",params![key,scope.owner_id,timestamp]).map_err(storage_error)?;
         let owner: Option<String> = tx
-            .query_row("SELECT owner_id FROM sessions WHERE session_key=?1", [key], |r| {
+            .query_row_cached("SELECT owner_id FROM sessions WHERE session_key=?1", [key], |r| {
                 r.get(0)
             })
             .map_err(storage_error)?;
@@ -142,12 +143,12 @@ impl SqliteMailbox {
             common: saved.meta.common.clone(),
         };
         let agent = (stream.to.agent != "main").then_some(stream.to.agent.as_str());
-        let source:Option<(Option<String>,Option<String>,Option<String>)>=tx.query_row(
+        let source:Option<(Option<String>,Option<String>,Option<String>)>=tx.query_row_cached(
             "SELECT run_id,parent_session_key,parent_run_id FROM message_events WHERE workspace_id=?1 AND owner_id=?2 AND session_key=?3 AND source!='prx_mailbox' ORDER BY id DESC LIMIT 1",
             params![scope.workspace_id,scope.owner_id,key],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(storage_error)?;
         let (run, parent_session, parent_run) = source.unwrap_or_default();
         let scope_agent: String = tx
-            .query_row(
+            .query_row_cached(
                 "SELECT agent_key FROM agent_scopes WHERE scope_id=?1",
                 [scope.scope_id.to_string()],
                 |r| r.get(0),
@@ -176,7 +177,7 @@ impl SqliteMailbox {
         // peer and for rows written before the column existed): an rf delete of
         // that run follows the row by it.
         let sender_run: Option<String> = tx
-            .query_row(
+            .query_row_cached(
                 "SELECT sender_run_id FROM prx_mailbox_receipts WHERE id=?1",
                 [row_id],
                 |r| r.get(0),
@@ -218,14 +219,14 @@ impl SqliteMailbox {
             agent_partition: Some(partition),
         };
         super::super::SqliteMemory::append_event_row(&tx, input, false).map_err(storage_error)?;
-        tx.execute(
+        tx.execute_cached(
             "UPDATE message_events SET source_ref_json=?2 WHERE event_id=?1",
             params![event_id.to_string(), encode(&reference)?],
         )
         .map_err(storage_error)?;
-        tx.execute("INSERT INTO conversation_turns(session_key,owner_id,role,content,timestamp,message_id,message_event_id,agent_id,visibility,ma_scope_id) VALUES (?1,?2,'user',?3,?4,?5,?6,?7,'session',?8)",params![key,scope.owner_id,content,timestamp,saved.message_id.to_string(),event_id.to_string(),agent,scope.scope_id.to_string()]).map_err(storage_error)?;
+        tx.execute_cached("INSERT INTO conversation_turns(session_key,owner_id,role,content,timestamp,message_id,message_event_id,agent_id,visibility,ma_scope_id) VALUES (?1,?2,'user',?3,?4,?5,?6,?7,'session',?8)",params![key,scope.owner_id,content,timestamp,saved.message_id.to_string(),event_id.to_string(),agent,scope.scope_id.to_string()]).map_err(storage_error)?;
         saved.adopted_turn_id = Some(tx.last_insert_rowid());
-        tx.execute(
+        tx.execute_cached(
             "UPDATE sessions SET message_count=message_count+1,updated_at=?1 WHERE session_key=?2 AND owner_id=?3",
             params![timestamp, key, scope.owner_id],
         )
@@ -234,12 +235,12 @@ impl SqliteMailbox {
         saved.meta.consumed_at = Some(now);
         saved.meta.updated_at = now;
         saved.meta.adopted_message_event_id = Some(event_id);
-        tx.execute(
+        tx.execute_cached(
             "UPDATE prx_mailbox_receipts SET state=2,adopted_turn_id=?1,receipt_meta=?2 WHERE id=?3 AND state=1",
             params![saved.adopted_turn_id, encode(&saved.meta)?, row_id],
         )
         .map_err(storage_error)?;
-        tx.execute(
+        tx.execute_cached(
             "UPDATE prx_mailbox_messages SET state=2 WHERE id=?1 AND state=1",
             [row_id],
         )

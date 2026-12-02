@@ -128,6 +128,7 @@ fn open_first(
         .writer_pragmas(SQLITE_WRITER_PRAGMAS)
         .reader_pragmas(SQLITE_READER_PRAGMAS)
         .reset_transactions_on_release(true)
+        .reuse_statements(true)
         .build()?;
     // SQLite creates the file as 0666 masked by the process umask. A
     // group-writable umask makes the ingress lease reject the database.

@@ -79,6 +79,7 @@ use super::traits::{MemoryPrincipal, MessageEvent, MessageEventInput};
 use super::vector;
 mod erasure_pool;
 mod shared_pool;
+mod statement_cache;
 use anyhow::Context;
 use chrono::{DateTime, Utc};
 use erasure_pool::MemoryPool as SqliteConnectionPool;

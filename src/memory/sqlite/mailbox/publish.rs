@@ -1,4 +1,5 @@
 //! Durable sender allocation, shared parent/outbox ids and atomic send charge.
+use crate::memory::sqlite::statement_cache::CachedStatements as _;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::{
@@ -108,7 +109,7 @@ impl SqliteMailbox {
         }
         let writer = self.memory.pool.write();
         let tx = Transaction::new_unchecked(&writer, TransactionBehavior::Immediate).map_err(storage_error)?;
-        let existing=tx.query_row("SELECT id,stream_id,seq,idempotency_key,envelope_meta,message_id,state FROM prx_mailbox_outbox WHERE outbox_key=?1",[&key],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,Vec<u8>>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,Vec<u8>>(5)?,r.get::<_,i64>(6)?))).optional().map_err(storage_error)?;
+        let existing=tx.query_row_cached("SELECT id,stream_id,seq,idempotency_key,envelope_meta,message_id,state FROM prx_mailbox_outbox WHERE outbox_key=?1",[&key],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,Vec<u8>>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,Vec<u8>>(5)?,r.get::<_,i64>(6)?))).optional().map_err(storage_error)?;
         if let Some((row_id, stream_id, seq, idempotency, json, message_id, status)) = existing {
             let stream = stream::load(&tx, stream_id)?;
             if stream.workspace_id != authority.workspace_id
@@ -167,7 +168,7 @@ impl SqliteMailbox {
             )?;
         }
         if current {
-            let wire:Option<Vec<u8>>=tx.query_row(
+            let wire:Option<Vec<u8>>=tx.query_row_cached(
                 "SELECT wire_stream_id FROM prx_mailbox_seq WHERE workspace_id=?1 AND owner_id=?2 AND from_addr=?3 AND to_addr=?4 AND state=0 AND sender_ma_scope_id=?5 ORDER BY stream_id DESC LIMIT 1",
                 params![sender.workspace_id,sender.owner_id,encode(&message.from)?,encode(&message.to)?,sender.scope_id.to_string()],|row|row.get(0)
             ).optional().map_err(storage_error)?;
@@ -204,7 +205,7 @@ impl SqliteMailbox {
             .ok_or(MailboxError::InvalidMetadata)?;
         // Allocate from parents FIRST. A retained highest parent still owns its
         // rowid even after its outbox is GC'd; outbox-first would alias it.
-        tx.execute("INSERT INTO prx_mailbox_parents(stream_id,seq,workspace_id,owner_id,ma_scope_id,incarnation,generation,message_id,expires_at,parent_meta) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![stream.id,message.seq.to_be_bytes().as_slice(),sender.workspace_id,sender.owner_id,sender.scope_id.to_string(),sender.incarnation.to_string(),sender.generation,message.id.as_bytes().as_slice(),expiry,encode(&parent)?]).map_err(storage_error)?;
+        tx.execute_cached("INSERT INTO prx_mailbox_parents(stream_id,seq,workspace_id,owner_id,ma_scope_id,incarnation,generation,message_id,expires_at,parent_meta) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![stream.id,message.seq.to_be_bytes().as_slice(),sender.workspace_id,sender.owner_id,sender.scope_id.to_string(),sender.incarnation.to_string(),sender.generation,message.id.as_bytes().as_slice(),expiry,encode(&parent)?]).map_err(storage_error)?;
         let id = tx.last_insert_rowid();
         let meta = OutboxMeta {
             attempts: 0,
@@ -225,7 +226,7 @@ impl SqliteMailbox {
             ack_state: None,
             last_error: None,
         };
-        tx.execute("INSERT INTO prx_mailbox_outbox(id,outbox_key,stream_id,seq,workspace_id,owner_id,ma_scope_id,incarnation,generation,idempotency_key,message_id,state,body_bytes,envelope_meta,sender_run_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,0,?12,?13,?14)",params![id,key,stream.id,message.seq.to_be_bytes().as_slice(),sender.workspace_id,sender.owner_id,sender.scope_id.to_string(),sender.incarnation.to_string(),sender.generation,message.idempotency.as_str(),message.id.as_bytes().as_slice(),message.body.bytes,encode(&meta)?,sender_run]).map_err(storage_error)?;
+        tx.execute_cached("INSERT INTO prx_mailbox_outbox(id,outbox_key,stream_id,seq,workspace_id,owner_id,ma_scope_id,incarnation,generation,idempotency_key,message_id,state,body_bytes,envelope_meta,sender_run_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,0,?12,?13,?14)",params![id,key,stream.id,message.seq.to_be_bytes().as_slice(),sender.workspace_id,sender.owner_id,sender.scope_id.to_string(),sender.incarnation.to_string(),sender.generation,message.idempotency.as_str(),message.id.as_bytes().as_slice(),message.body.bytes,encode(&meta)?,sender_run]).map_err(storage_error)?;
         if let Some(next) = message.seq.checked_add(1) {
             stream.progress.next_seq = next;
         } else {

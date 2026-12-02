@@ -5,6 +5,7 @@ use super::{
     pin::check_scope,
     storage_error, stream,
 };
+use crate::memory::sqlite::statement_cache::CachedStatements as _;
 use crate::messaging::mailbox::{MailboxError, MailboxResult, MailboxScope, REPLAY_SECONDS, validate_body};
 use crate::messaging::{
     DeliveryState, ExecRef, IdempotencyKey, MessageBody, MessageKind, PrxMessage, RecipientPin, SessionAddr,
@@ -33,7 +34,7 @@ impl SqliteMailbox {
         let scope = self.session_scope(workspace, source, false)?;
         let writer = self.memory.pool.write();
         check_scope(&writer, &scope, source, None, true)?;
-        let raw: Option<String> = writer.query_row(
+        let raw: Option<String> = writer.query_row_cached(
             "SELECT s.to_addr FROM prx_mailbox_seq s JOIN prx_mailbox_outbox o ON o.stream_id=s.stream_id WHERE s.sender_ma_scope_id=?1 AND s.from_addr=?2 AND json_extract(s.to_addr,'$.instance')=?3 AND json_extract(s.to_addr,'$.session')=?4 AND json_extract(s.to_addr,'$.agent')=?5 AND o.state IN(0,1,2) AND json_extract(o.envelope_meta,'$.body_erased_at') IS NULL ORDER BY o.id DESC LIMIT 1",
             params![scope.scope_id.to_string(), encode(source)?,target.instance,target.session,target.agent], |r| r.get(0)).optional().map_err(storage_error)?;
         raw.map(|raw| decode(&raw)).transpose()
@@ -47,7 +48,7 @@ impl SqliteMailbox {
                 crate::messaging::mailbox::UnauthorizedReason::OutboxScopeMismatch,
             ));
         }
-        let mut query=tx.prepare("SELECT o.id,o.stream_id,o.seq,o.idempotency_key,o.message_id,o.body_bytes,o.envelope_meta FROM prx_mailbox_outbox o WHERE o.stream_id IN(SELECT stream_id FROM prx_mailbox_seq WHERE sender_ma_scope_id=?1 AND from_addr=?2) AND o.state IN(0,1) AND o.ma_scope_id=?1 ORDER BY o.stream_id,o.seq").map_err(storage_error)?;
+        let mut query=tx.prepare_cached("SELECT o.id,o.stream_id,o.seq,o.idempotency_key,o.message_id,o.body_bytes,o.envelope_meta FROM prx_mailbox_outbox o WHERE o.stream_id IN(SELECT stream_id FROM prx_mailbox_seq WHERE sender_ma_scope_id=?1 AND from_addr=?2) AND o.state IN(0,1) AND o.ma_scope_id=?1 ORDER BY o.stream_id,o.seq").map_err(storage_error)?;
         let rows = query
             .query_map(params![scope.scope_id.to_string(), encode(address)?], |r| {
                 Ok((
@@ -164,7 +165,7 @@ impl SqliteMailbox {
         let writer = self.memory.pool.write();
         let tx = Transaction::new_unchecked(&writer, TransactionBehavior::Immediate).map_err(storage_error)?;
         // Parent UNIQUE(W,O,id) is the query-backed lookup; ids are shared.
-        let found=tx.query_row("SELECT o.id,o.stream_id,o.state,o.envelope_meta FROM prx_mailbox_parents p JOIN prx_mailbox_outbox o ON o.id=p.id WHERE p.workspace_id=?1 AND p.owner_id=?2 AND p.message_id=?3 AND o.ma_scope_id=?4",params![scope.workspace_id,scope.owner_id,message_id.as_bytes().as_slice(),scope.scope_id.to_string()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?))).optional().map_err(storage_error)?.ok_or(MailboxError::InvalidMetadata)?;
+        let found=tx.query_row_cached("SELECT o.id,o.stream_id,o.state,o.envelope_meta FROM prx_mailbox_parents p JOIN prx_mailbox_outbox o ON o.id=p.id WHERE p.workspace_id=?1 AND p.owner_id=?2 AND p.message_id=?3 AND o.ma_scope_id=?4",params![scope.workspace_id,scope.owner_id,message_id.as_bytes().as_slice(),scope.scope_id.to_string()],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?))).optional().map_err(storage_error)?.ok_or(MailboxError::InvalidMetadata)?;
         let stream = stream::load(&tx, found.1)?;
         if stream.sender.as_ref() != Some(scope) || *peer != stream.to || stream.from.instance != self.local_instance {
             return Err(crate::messaging::mailbox::unauthorized(
@@ -203,7 +204,7 @@ impl SqliteMailbox {
         let expiry = terminal
             .checked_add(REPLAY_SECONDS)
             .ok_or(MailboxError::InvalidMetadata)?;
-        tx.execute(
+        tx.execute_cached(
             "UPDATE prx_mailbox_outbox SET state=?1,expires_at=?2,envelope_meta=?3 WHERE id=?4",
             params![code, expiry, encode(&meta)?, found.0],
         )
@@ -260,7 +261,7 @@ fn nack_slots(
     // Accepted and Delivered Acks still permit a stale_run Nack.
     // Consumed is final.
     let include_acked = error == MailboxError::StaleRun;
-    let mut query = conn.prepare("SELECT id,message_id,envelope_meta,state FROM prx_mailbox_outbox WHERE stream_id=?1 AND (state IN(0,1) OR (?4 AND state=2)) AND seq>=?2 AND seq<=?3").map_err(storage_error)?;
+    let mut query = conn.prepare_cached("SELECT id,message_id,envelope_meta,state FROM prx_mailbox_outbox WHERE stream_id=?1 AND (state IN(0,1) OR (?4 AND state=2)) AND seq>=?2 AND seq<=?3").map_err(storage_error)?;
     let rows = query
         .query_map(
             params![
@@ -300,7 +301,7 @@ fn nack_slots(
         let expiry = terminal
             .checked_add(REPLAY_SECONDS)
             .ok_or(MailboxError::InvalidMetadata)?;
-        conn.execute("UPDATE prx_mailbox_outbox SET state=3,expires_at=?1,envelope_meta=?2 WHERE id=?3 AND ma_scope_id=?4 AND state IN(0,1,2)",params![expiry,encode(&meta)?,id,sender.scope_id.to_string()]).map_err(storage_error)?;
+        conn.execute_cached("UPDATE prx_mailbox_outbox SET state=3,expires_at=?1,envelope_meta=?2 WHERE id=?3 AND ma_scope_id=?4 AND state IN(0,1,2)",params![expiry,encode(&meta)?,id,sender.scope_id.to_string()]).map_err(storage_error)?;
     }
     Ok(())
 }

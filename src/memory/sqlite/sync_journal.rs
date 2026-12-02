@@ -1,5 +1,6 @@
 //! Transactional header append and owner-scoped commit notification.
 use super::SqliteMemory;
+use crate::memory::sqlite::statement_cache::CachedStatements as _;
 use crate::memory::sync::{JournalPage, RestartCandidate, SyncStore};
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -41,7 +42,7 @@ pub(super) fn install_notify(conn: &mut Connection, runtime: &Arc<Runtime>) -> a
 }
 
 pub(super) fn init_schema(conn: &Connection) -> anyhow::Result<()> {
-    let existed: bool = conn.query_row(
+    let existed: bool = conn.query_row_cached(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='sync_journal' AND type='table')",
         [],
         |r| r.get(0),
@@ -66,20 +67,20 @@ pub(super) fn init_schema(conn: &Connection) -> anyhow::Result<()> {
         CREATE TABLE IF NOT EXISTS sync_config_sources(
         id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,agent TEXT NOT NULL,
         incarnation TEXT NOT NULL,revision TEXT,enabled INTEGER NOT NULL,deleted INTEGER NOT NULL) STRICT;")?;
-    conn.execute(
+    conn.execute_cached(
         "INSERT OR IGNORE INTO sync_meta(singleton,epoch) VALUES(1,?1)",
         [uuid::Uuid::new_v4().simple().to_string()],
     )?;
     super::sync_snapshot::init_schema(conn)?;
     super::sync_retained::init_schema(conn)?;
     if !existed {
-        conn.execute(
+        conn.execute_cached(
             "UPDATE sync_meta SET epoch=?1,floor=0,last_prune=0",
             [uuid::Uuid::new_v4().simple().to_string()],
         )?;
-        conn.execute("DELETE FROM sync_snapshot_rows", [])?;
-        conn.execute("DELETE FROM sync_snapshots", [])?;
-        conn.execute("DELETE FROM sync_agent_state", [])?;
+        conn.execute_cached("DELETE FROM sync_snapshot_rows", [])?;
+        conn.execute_cached("DELETE FROM sync_snapshots", [])?;
+        conn.execute_cached("DELETE FROM sync_agent_state", [])?;
     }
     Ok(())
 }
@@ -148,10 +149,10 @@ pub(super) const COLUMNS: &str = "seq,event_id,owner_id,kind,session,agent,incar
 
 pub(super) fn append(conn: &Connection, h: &Header) -> anyhow::Result<()> {
     anyhow::ensure!(!conn.is_autocommit(), crate::memory::sync::SyncError::InvalidSource);
-    let written=conn.execute("INSERT INTO sync_journal(event_id,owner_id,kind,session,agent,incarnation,run_id,parent_session,parent_run_id,root_session,root_run_id,source_ref,created_at,source_created_at)
+    let written=conn.execute_cached("INSERT INTO sync_journal(event_id,owner_id,kind,session,agent,incarnation,run_id,parent_session,parent_run_id,root_session,root_run_id,source_ref,created_at,source_created_at)
         SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14 WHERE NOT EXISTS(SELECT 1 FROM sync_journal WHERE event_id=?1)",params![h.event_id,h.owner,h.kind,h.session,h.agent,h.incarnation,h.run_id,h.parent_session,h.parent_run_id,h.root_session,h.root_run_id,h.source_ref,chrono::Utc::now().timestamp(),h.timestamp])?;
     if written == 0 {
-        let mut stored = conn.query_row(
+        let mut stored = conn.query_row_cached(
             &format!("SELECT {COLUMNS} FROM sync_journal WHERE event_id=?1"),
             [&h.event_id],
             Header::row,
@@ -187,7 +188,7 @@ fn is_bridge_session(session: &str) -> bool {
 /// An event of a bridge conversation, or of a run family rooted in one, has no
 /// header.
 pub(super) fn event_header(conn: &Connection, id: &str, kind: &str) -> anyhow::Result<Option<Header>> {
-    let event:Option<(String,String,Option<String>,Option<String>,String,String)>=conn.query_row(
+    let event:Option<(String,String,Option<String>,Option<String>,String,String)>=conn.query_row_cached(
         "SELECT workspace_id,session_key,run_id,parent_run_id,owner_id,created_at FROM message_events WHERE event_id=?1 AND owner_id IS NOT NULL AND session_key IS NOT NULL",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
     let Some((workspace, session, run, parent, owner, timestamp)) = event else {
         return Ok(None);
@@ -197,16 +198,16 @@ pub(super) fn event_header(conn: &Connection, id: &str, kind: &str) -> anyhow::R
     }
     // Prefer the root already recorded by WriteProvenance, then traverse
     // event ancestry before the child's first attributed effect exists.
-    let provenance_root:Option<String>=conn.query_row("SELECT root_run_id FROM memory_write_log WHERE run_id=?1 AND agent_partition IN(SELECT scope_id FROM agent_scopes WHERE workspace_id=?2 AND owner_id=?3) ORDER BY id LIMIT 1",params![run,workspace,owner],|r|r.get(0)).optional()?;
+    let provenance_root:Option<String>=conn.query_row_cached("SELECT root_run_id FROM memory_write_log WHERE run_id=?1 AND agent_partition IN(SELECT scope_id FROM agent_scopes WHERE workspace_id=?2 AND owner_id=?3) ORDER BY id LIMIT 1",params![run,workspace,owner],|r|r.get(0)).optional()?;
     let root_run = provenance_root.as_deref().or(parent.as_deref()).or(run.as_deref());
-    let root:Option<(String,String,String,Option<String>,Option<String>)>=conn.query_row(
+    let root:Option<(String,String,String,Option<String>,Option<String>)>=conn.query_row_cached(
         &format!("{FAMILY_CTE}
         SELECT a.session_key,a.agent_key,s.incarnation,a.run_id,s.session_key FROM rf_message_attempts a JOIN agent_scopes s ON s.scope_id=a.ma_scope_id WHERE a.workspace_id=?2 AND a.owner_id=?3 AND (a.run_id IN(SELECT run FROM family) OR a.message_event_id=?4) LIMIT 1"),
         params![root_run,workspace,owner,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
     let root = if root.is_some() {
         root
     } else {
-        conn.query_row(&format!("{FAMILY_CTE} SELECT e.session_key,s.agent_key,s.incarnation,e.run_id,s.session_key FROM message_events e JOIN agent_scopes s ON s.scope_id=e.ma_scope_id WHERE e.workspace_id=?2 AND e.owner_id=?3 AND s.agent_key GLOB 'n:*' AND e.source IN ('cron','xin') AND +e.parent_run_id IS NULL AND e.run_id IN(SELECT run FROM family) LIMIT 1"), params![root_run, workspace, owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?
+        conn.query_row_cached(&format!("{FAMILY_CTE} SELECT e.session_key,s.agent_key,s.incarnation,e.run_id,s.session_key FROM message_events e JOIN agent_scopes s ON s.scope_id=e.ma_scope_id WHERE e.workspace_id=?2 AND e.owner_id=?3 AND s.agent_key GLOB 'n:*' AND e.source IN ('cron','xin') AND +e.parent_run_id IS NULL AND e.run_id IN(SELECT run FROM family) LIMIT 1"), params![root_run, workspace, owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?
     };
     // A message-woken run is its own root in the receiver session: a top-level
     // run whose continuation input names the adoption row of its message. A
@@ -215,7 +216,7 @@ pub(super) fn event_header(conn: &Connection, id: &str, kind: &str) -> anyhow::R
     let root = if root.is_some() {
         root
     } else {
-        conn.query_row(&format!("{FAMILY_CTE} SELECT e.session_key,CASE WHEN s.agent_key='m' THEN 'main' ELSE s.agent_key END,s.incarnation,e.run_id,s.session_key FROM message_events e JOIN agent_scopes s ON s.scope_id=e.ma_scope_id WHERE e.workspace_id=?2 AND e.owner_id=?3 AND +e.parent_run_id IS NULL AND e.run_id IN(SELECT run FROM family) AND {CONTINUATION} AND e.session_key NOT GLOB '{BRIDGE_SESSION_PREFIX}*' LIMIT 1", CONTINUATION = super::mailbox_continuation::CONTINUATION_PREDICATE_E), params![root_run, workspace, owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?
+        conn.query_row_cached(&format!("{FAMILY_CTE} SELECT e.session_key,CASE WHEN s.agent_key='m' THEN 'main' ELSE s.agent_key END,s.incarnation,e.run_id,s.session_key FROM message_events e JOIN agent_scopes s ON s.scope_id=e.ma_scope_id WHERE e.workspace_id=?2 AND e.owner_id=?3 AND +e.parent_run_id IS NULL AND e.run_id IN(SELECT run FROM family) AND {CONTINUATION} AND e.session_key NOT GLOB '{BRIDGE_SESSION_PREFIX}*' LIMIT 1", CONTINUATION = super::mailbox_continuation::CONTINUATION_PREDICATE_E), params![root_run, workspace, owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?
     };
     let Some((root_session, agent, incarnation, root_id, _)) = root else {
         return Ok(None);
@@ -226,7 +227,7 @@ pub(super) fn event_header(conn: &Connection, id: &str, kind: &str) -> anyhow::R
     h.timestamp = timestamp;
 
     if let Some(parent) = parent {
-        let parent_session:Option<String>=conn.query_row("SELECT session_key FROM message_events WHERE workspace_id=?1 AND owner_id=?2 AND run_id=?3 AND session_key IS NOT NULL LIMIT 1",params![workspace,owner,parent],|r|r.get(0)).optional()?;
+        let parent_session:Option<String>=conn.query_row_cached("SELECT session_key FROM message_events WHERE workspace_id=?1 AND owner_id=?2 AND run_id=?3 AND session_key IS NOT NULL LIMIT 1",params![workspace,owner,parent],|r|r.get(0)).optional()?;
         h.parent_session = Some(parent_session.unwrap_or_else(|| root_session.clone()));
         h.parent_run_id = Some(parent);
         h.root_session = Some(root_session);
@@ -289,7 +290,7 @@ pub(super) fn event_written(conn: &Connection, event: &crate::memory::MessageEve
         if event.role == "user" {
             project_scheduled(conn, &event.event_id)?;
         } else {
-            conn.execute("INSERT INTO sessions(session_key,channel,sender,owner_id,created_at,updated_at) VALUES(?1,?2,?5,?3,?4,?4) ON CONFLICT(session_key) DO UPDATE SET updated_at=excluded.updated_at WHERE sessions.owner_id=excluded.owner_id",params![h.session,event.source.as_str(),h.owner,event.created_at,h.agent])?;
+            conn.execute_cached("INSERT INTO sessions(session_key,channel,sender,owner_id,created_at,updated_at) VALUES(?1,?2,?5,?3,?4,?4) ON CONFLICT(session_key) DO UPDATE SET updated_at=excluded.updated_at WHERE sessions.owner_id=excluded.owner_id",params![h.session,event.source.as_str(),h.owner,event.created_at,h.agent])?;
         }
         h.kind = if event.event_type == "scheduled.skipped" {
             "turn.failed"
@@ -311,7 +312,7 @@ pub(super) fn event_written(conn: &Connection, event: &crate::memory::MessageEve
     let own_session = event.parent_session_key.is_some() && event.parent_session_key == event.session_key;
     // Root user rows are appended by admit, after their attempt is inserted.
     if h.parent_run_id.is_some() && !own_session {
-        let first: bool = conn.query_row(
+        let first: bool = conn.query_row_cached(
             "SELECT NOT EXISTS(SELECT 1 FROM sync_journal WHERE owner_id=?1 AND session=?2 AND kind='session.upsert')",
             params![h.owner, h.session],
             |r| r.get(0),
@@ -353,7 +354,7 @@ pub(super) fn event_written(conn: &Connection, event: &crate::memory::MessageEve
         // A turn the parent already closed after its writer died keeps that
         // terminal; the real marker adds none.
         let closed: bool = match &h.run_id {
-            Some(run) => conn.query_row(
+            Some(run) => conn.query_row_cached(
                 "SELECT EXISTS(SELECT 1 FROM sync_journal WHERE event_id=?1)",
                 [super::sync_lifecycle::open_terminal_id(run)],
                 |r| r.get(0),
@@ -397,9 +398,9 @@ pub(super) fn event_written(conn: &Connection, event: &crate::memory::MessageEve
 
 /// Transcript projection shares the source/journal transaction and its erase stamp.
 fn project_scheduled(conn: &Connection, event: &str) -> anyhow::Result<()> {
-    conn.execute("INSERT INTO sessions(session_key,channel,sender,owner_id,created_at,updated_at) SELECT session_key,source,(SELECT substr(agent_key,3) FROM agent_scopes WHERE scope_id=ma_scope_id),owner_id,created_at,created_at FROM message_events WHERE event_id=?1 ON CONFLICT(session_key) DO UPDATE SET updated_at=excluded.updated_at WHERE sessions.owner_id=excluded.owner_id AND sessions.channel=excluded.channel",[event])?;
-    conn.execute("INSERT INTO conversation_turns(session_key,owner_id,role,content,timestamp,message_id,message_event_id,agent_id,persona_id,visibility,ma_scope_id) SELECT session_key,owner_id,role,content,created_at,event_id,event_id,agent_id,persona_id,visibility,ma_scope_id FROM message_events WHERE event_id=?1 AND NOT EXISTS(SELECT 1 FROM conversation_turns WHERE message_event_id=?1)",[event])?;
-    conn.execute("UPDATE sessions SET message_count=(SELECT COUNT(*) FROM conversation_turns t WHERE t.session_key=sessions.session_key AND t.owner_id=sessions.owner_id),last_message_preview=(SELECT substr(content,1,120) FROM message_events WHERE event_id=?1) WHERE session_key=(SELECT session_key FROM message_events WHERE event_id=?1) AND owner_id=(SELECT owner_id FROM message_events WHERE event_id=?1)",[event])?;
+    conn.execute_cached("INSERT INTO sessions(session_key,channel,sender,owner_id,created_at,updated_at) SELECT session_key,source,(SELECT substr(agent_key,3) FROM agent_scopes WHERE scope_id=ma_scope_id),owner_id,created_at,created_at FROM message_events WHERE event_id=?1 ON CONFLICT(session_key) DO UPDATE SET updated_at=excluded.updated_at WHERE sessions.owner_id=excluded.owner_id AND sessions.channel=excluded.channel",[event])?;
+    conn.execute_cached("INSERT INTO conversation_turns(session_key,owner_id,role,content,timestamp,message_id,message_event_id,agent_id,persona_id,visibility,ma_scope_id) SELECT session_key,owner_id,role,content,created_at,event_id,event_id,agent_id,persona_id,visibility,ma_scope_id FROM message_events WHERE event_id=?1 AND NOT EXISTS(SELECT 1 FROM conversation_turns WHERE message_event_id=?1)",[event])?;
+    conn.execute_cached("UPDATE sessions SET message_count=(SELECT COUNT(*) FROM conversation_turns t WHERE t.session_key=sessions.session_key AND t.owner_id=sessions.owner_id),last_message_preview=(SELECT substr(content,1,120) FROM message_events WHERE event_id=?1) WHERE session_key=(SELECT session_key FROM message_events WHERE event_id=?1) AND owner_id=(SELECT owner_id FROM message_events WHERE event_id=?1)",[event])?;
     Ok(())
 }
 
@@ -409,7 +410,7 @@ pub(super) fn admission(
     event: &crate::memory::MessageEvent,
 ) -> anyhow::Result<()> {
     let k = &admission.key;
-    let incarnation:String=conn.query_row("SELECT s.incarnation FROM message_events e JOIN agent_scopes s ON s.scope_id=e.ma_scope_id WHERE e.event_id=?1",[&event.event_id],|r|r.get(0))?;
+    let incarnation:String=conn.query_row_cached("SELECT s.incarnation FROM message_events e JOIN agent_scopes s ON s.scope_id=e.ma_scope_id WHERE e.event_id=?1",[&event.event_id],|r|r.get(0))?;
     let mut h = Header::new(
         &k.owner_id,
         "turn.started",
@@ -433,7 +434,7 @@ pub(super) fn admission(
 }
 
 pub(super) fn session_created(conn: &Connection, session: &str, owner: &str) -> anyhow::Result<()> {
-    let identity:Option<(String,String)>=conn.query_row("SELECT m.workspace,a.incarnation FROM sync_meta m JOIN agent_incarnations a ON a.workspace_id=m.workspace AND a.owner_id=?1 AND a.agent_key='m' AND a.state='active' WHERE m.owner_id=?1",[owner],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+    let identity:Option<(String,String)>=conn.query_row_cached("SELECT m.workspace,a.incarnation FROM sync_meta m JOIN agent_incarnations a ON a.workspace_id=m.workspace AND a.owner_id=?1 AND a.agent_key='m' AND a.state='active' WHERE m.owner_id=?1",[owner],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     if let Some((_, incarnation)) = identity {
         append(
             conn,
@@ -452,7 +453,7 @@ pub(super) fn session_created(conn: &Connection, session: &str, owner: &str) -> 
 
 pub(super) fn interrupted(conn: &Connection, workspace: &str, owner: &str, run: &str) -> anyhow::Result<()> {
     let id: Option<String> = conn
-        .query_row(
+        .query_row_cached(
             "SELECT message_event_id FROM rf_message_attempts WHERE workspace_id=?1 AND owner_id=?2 AND run_id=?3",
             params![workspace, owner, run],
             |r| r.get(0),
@@ -471,8 +472,8 @@ pub(super) fn interrupted(conn: &Connection, workspace: &str, owner: &str, run: 
 
 pub(super) fn prune(conn: &Connection) -> anyhow::Result<()> {
     let now = chrono::Utc::now().timestamp();
-    conn.execute("UPDATE sync_meta SET floor=MAX(floor,COALESCE((SELECT MAX(seq) FROM sync_journal WHERE created_at<?1 AND seq<COALESCE((SELECT MIN(seq) FROM sync_journal WHERE created_at>=?1),9223372036854775807)),0)),last_prune=?2 WHERE last_prune<?2-3600",params![now-14*86400,now])?;
-    conn.execute("DELETE FROM sync_journal WHERE seq<=(SELECT floor FROM sync_meta)", [])?;
+    conn.execute_cached("UPDATE sync_meta SET floor=MAX(floor,COALESCE((SELECT MAX(seq) FROM sync_journal WHERE created_at<?1 AND seq<COALESCE((SELECT MIN(seq) FROM sync_journal WHERE created_at>=?1),9223372036854775807)),0)),last_prune=?2 WHERE last_prune<?2-3600",params![now-14*86400,now])?;
+    conn.execute_cached("DELETE FROM sync_journal WHERE seq<=(SELECT floor FROM sync_meta)", [])?;
     Ok(())
 }
 
@@ -480,7 +481,7 @@ impl SyncStore for SqliteMemory {
     fn session_metadata(&self, owner: &str, session: &str) -> anyhow::Result<Option<serde_json::Value>> {
         let reader = self.pool.read()?;
         let conn = reader.connection()?;
-        let raw:Option<String>=conn.query_row("SELECT raw_payload_json FROM message_events WHERE owner_id=?1 AND session_key=?2 AND source IN ('cron','xin') AND parent_run_id IS NULL AND (role='user' OR event_type='scheduled.skipped') ORDER BY id DESC LIMIT 1",params![owner,session],|r|r.get(0)).optional()?.flatten();
+        let raw:Option<String>=conn.query_row_cached("SELECT raw_payload_json FROM message_events WHERE owner_id=?1 AND session_key=?2 AND source IN ('cron','xin') AND parent_run_id IS NULL AND (role='user' OR event_type='scheduled.skipped') ORDER BY id DESC LIMIT 1",params![owner,session],|r|r.get(0)).optional()?.flatten();
         raw.as_deref()
             .map(|raw| super::sync_projection::scheduled_metadata(Some(raw)))
             .transpose()
@@ -525,19 +526,19 @@ impl SyncStore for SqliteMemory {
     }
     fn journal(&self, owner: &str, after: i64, limit: usize) -> anyhow::Result<JournalPage> {
         let writer = self.pool.write();
-        let last: i64 = writer.query_row("SELECT last_prune FROM sync_meta", [], |r| r.get(0))?;
+        let last: i64 = writer.query_row_cached("SELECT last_prune FROM sync_meta", [], |r| r.get(0))?;
         if chrono::Utc::now().timestamp() - last >= 3600 {
             let tx = crate::runtime::sqlite_pool::begin_immediate(&writer)?;
             prune(&tx)?;
             tx.commit()?;
         }
         let tx = rusqlite::Transaction::new_unchecked(&writer, rusqlite::TransactionBehavior::Deferred)?;
-        let (epoch, floor, head) = tx.query_row(
+        let (epoch, floor, head) = tx.query_row_cached(
             "SELECT epoch,floor,MAX(floor,COALESCE((SELECT MAX(seq) FROM sync_journal),0)) FROM sync_meta",
             [],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
         )?;
-        let mut query = tx.prepare(&format!(
+        let mut query = tx.prepare_cached(&format!(
             "SELECT {COLUMNS} FROM sync_journal WHERE owner_id=?1 AND seq>?2 ORDER BY seq LIMIT ?3"
         ))?;
         let headers = query
@@ -567,7 +568,7 @@ impl SyncStore for SqliteMemory {
     fn configure(&self, workspace: &str, owner: &str) -> anyhow::Result<()> {
         let writer = self.pool.write();
         let conn: &Connection = &writer;
-        conn.execute(
+        conn.execute_cached(
             "UPDATE sync_meta SET workspace=?1,owner_id=?2 WHERE singleton=1",
             params![workspace, owner],
         )?;
@@ -580,7 +581,7 @@ impl SyncStore for SqliteMemory {
     }
     fn restart_candidates(&self, after: &str) -> anyhow::Result<Vec<RestartCandidate>> {
         let conn = self.pool.write();
-        let mut q=conn.prepare("SELECT workspace_id,owner_id,run_id,lifetime FROM rf_message_attempts a WHERE run_id>?1 AND interrupted=0 AND NOT EXISTS(SELECT 1 FROM message_events e WHERE e.workspace_id=a.workspace_id AND e.owner_id=a.owner_id AND e.idempotency_key IN('turn:'||a.run_id||':final','turn:'||a.run_id||':admission-failed')) ORDER BY run_id LIMIT 128")?;
+        let mut q=conn.prepare_cached("SELECT workspace_id,owner_id,run_id,lifetime FROM rf_message_attempts a WHERE run_id>?1 AND interrupted=0 AND NOT EXISTS(SELECT 1 FROM message_events e WHERE e.workspace_id=a.workspace_id AND e.owner_id=a.owner_id AND e.idempotency_key IN('turn:'||a.run_id||':final','turn:'||a.run_id||':admission-failed')) ORDER BY run_id LIMIT 128")?;
         Ok(q.query_map([after], |r| {
             Ok(RestartCandidate {
                 workspace: r.get(0)?,

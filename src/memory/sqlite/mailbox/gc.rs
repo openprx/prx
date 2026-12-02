@@ -6,6 +6,7 @@ use super::{
     runtime::SweepStart,
     storage_error, stream,
 };
+use crate::memory::sqlite::statement_cache::CachedStatements as _;
 use crate::messaging::DeliveryState;
 use crate::messaging::mailbox::{MailboxError, MailboxResult, MailboxScope, REPLAY_SECONDS};
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
@@ -33,7 +34,7 @@ impl MailboxGc {
 }
 
 pub(super) fn require_scope(conn: &Connection, scope: &MailboxScope) -> MailboxResult<()> {
-    let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM agent_scopes WHERE scope_id=?1 AND workspace_id=?2 AND owner_id=?3 AND incarnation=?4 AND generation=?5)",params![scope.scope_id.to_string(),scope.workspace_id,scope.owner_id,scope.incarnation.to_string(),scope.generation],|r|r.get(0)).map_err(storage_error)?;
+    let exists:bool=conn.query_row_cached("SELECT EXISTS(SELECT 1 FROM agent_scopes WHERE scope_id=?1 AND workspace_id=?2 AND owner_id=?3 AND incarnation=?4 AND generation=?5)",params![scope.scope_id.to_string(),scope.workspace_id,scope.owner_id,scope.incarnation.to_string(),scope.generation],|r|r.get(0)).map_err(storage_error)?;
     if !exists {
         return Err(MailboxError::StaleIncarnation);
     }
@@ -69,7 +70,9 @@ impl SqliteMailbox {
     /// scope/expiry index identify eligible rows.
     fn gc_owner_rows(&self, tx: &Connection, workspace: &str, owner: &str, writing: i64) -> MailboxResult<()> {
         let mut query = tx
-            .prepare("SELECT scope_id,incarnation,generation FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2")
+            .prepare_cached(
+                "SELECT scope_id,incarnation,generation FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2",
+            )
             .map_err(storage_error)?;
         let scopes = query
             .query_map(params![workspace, owner], |r| {
@@ -114,7 +117,7 @@ impl SqliteMailbox {
         let now = self.clock.now();
         require_scope(tx, scope)?;
         let mut report = MailboxGc::default();
-        let mut query=tx.prepare("SELECT id FROM prx_mailbox_receipts WHERE ma_scope_id=?1 AND expires_at<=?2 AND (state=2 OR json_extract(receipt_meta,'$.body_erased_at') IS NOT NULL) AND (?3 IS NULL OR stream_id<>?3) ORDER BY expires_at,id LIMIT 512").map_err(storage_error)?;
+        let mut query=tx.prepare_cached("SELECT id FROM prx_mailbox_receipts WHERE ma_scope_id=?1 AND expires_at<=?2 AND (state=2 OR json_extract(receipt_meta,'$.body_erased_at') IS NOT NULL) AND (?3 IS NULL OR stream_id<>?3) ORDER BY expires_at,id LIMIT 512").map_err(storage_error)?;
         let ids = query
             .query_map(params![scope.scope_id.to_string(), now, skip], |r| r.get::<_, i64>(0))
             .map_err(storage_error)?
@@ -134,8 +137,8 @@ impl SqliteMailbox {
         // The scope's newest parent always stays: the table's highest rowid is
         // then never freed, so a later parent (and its outbox) never takes a
         // previously used id, however many passes run before the next publish.
-        report.parents=tx.execute("DELETE FROM prx_mailbox_parents WHERE id IN(SELECT p.id FROM prx_mailbox_parents p WHERE p.ma_scope_id=?1 AND p.expires_at<=?2 AND NOT EXISTS(SELECT 1 FROM prx_mailbox_outbox o WHERE o.id=p.id) AND p.id<(SELECT max(n.id) FROM prx_mailbox_parents n WHERE n.ma_scope_id=?1) AND (?3 IS NULL OR p.stream_id<>?3) ORDER BY p.expires_at,p.id LIMIT 512)",params![scope.scope_id.to_string(),now,skip]).map_err(storage_error)?;
-        let mut query=tx.prepare("SELECT id,message_id,envelope_meta FROM prx_mailbox_outbox WHERE ma_scope_id=?1 AND expires_at<=?2 AND state IN(2,3) AND (?3 IS NULL OR stream_id<>?3) ORDER BY expires_at,id LIMIT 512").map_err(storage_error)?;
+        report.parents=tx.execute_cached("DELETE FROM prx_mailbox_parents WHERE id IN(SELECT p.id FROM prx_mailbox_parents p WHERE p.ma_scope_id=?1 AND p.expires_at<=?2 AND NOT EXISTS(SELECT 1 FROM prx_mailbox_outbox o WHERE o.id=p.id) AND p.id<(SELECT max(n.id) FROM prx_mailbox_parents n WHERE n.ma_scope_id=?1) AND (?3 IS NULL OR p.stream_id<>?3) ORDER BY p.expires_at,p.id LIMIT 512)",params![scope.scope_id.to_string(),now,skip]).map_err(storage_error)?;
+        let mut query=tx.prepare_cached("SELECT id,message_id,envelope_meta FROM prx_mailbox_outbox WHERE ma_scope_id=?1 AND expires_at<=?2 AND state IN(2,3) AND (?3 IS NULL OR stream_id<>?3) ORDER BY expires_at,id LIMIT 512").map_err(storage_error)?;
         let outboxes = query
             .query_map(params![scope.scope_id.to_string(), now, skip], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, String>(2)?))
@@ -152,12 +155,12 @@ impl SqliteMailbox {
                 if terminal.checked_add(REPLAY_SECONDS).ok_or(MailboxError::CorruptState)? > now {
                     return Ok(0);
                 }
-                tx.execute("DELETE FROM prx_mailbox_outbox WHERE id=?1", [id])
+                tx.execute_cached("DELETE FROM prx_mailbox_outbox WHERE id=?1", [id])
                     .map_err(storage_error)
             })?;
         }
         let cutoff = now.saturating_sub(REPLAY_SECONDS);
-        let mut query=tx.prepare("SELECT stream_id,updated_at FROM prx_mailbox_seq WHERE sender_ma_scope_id=?1 UNION SELECT stream_id,updated_at FROM prx_mailbox_seq WHERE recipient_ma_scope_id=?1").map_err(storage_error)?;
+        let mut query=tx.prepare_cached("SELECT stream_id,updated_at FROM prx_mailbox_seq WHERE sender_ma_scope_id=?1 UNION SELECT stream_id,updated_at FROM prx_mailbox_seq WHERE recipient_ma_scope_id=?1").map_err(storage_error)?;
         let streams = query
             .query_map([scope.scope_id.to_string()], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
@@ -229,7 +232,7 @@ impl SqliteMailbox {
     fn idle_sweep_batch(&self, after: Option<&str>) -> MailboxResult<Vec<(String, String, String, String, i64)>> {
         let writer = self.memory.pool.write();
         let mut query = writer
-            .prepare("SELECT scope_id,workspace_id,owner_id,incarnation,generation FROM agent_scopes WHERE scope_id>?1 ORDER BY scope_id LIMIT ?2")
+            .prepare_cached("SELECT scope_id,workspace_id,owner_id,incarnation,generation FROM agent_scopes WHERE scope_id>?1 ORDER BY scope_id LIMIT ?2")
             .map_err(storage_error)?;
         let limit = i64::try_from(SWEEP_SCOPES_PER_TICK).map_err(|_| MailboxError::InvalidMetadata)?;
         query
@@ -325,7 +328,7 @@ fn gc_receipt(tx: &Connection, scope: &MailboxScope, id: i64, now: i64) -> Mailb
         return Ok((0, 0));
     }
     let has_body: bool = tx
-        .query_row(
+        .query_row_cached(
             "SELECT EXISTS(SELECT 1 FROM prx_mailbox_messages WHERE id=?1)",
             [id],
             |r| r.get(0),
@@ -342,7 +345,7 @@ fn gc_receipt(tx: &Connection, scope: &MailboxScope, id: i64, now: i64) -> Mailb
         }
         // Body before receipt is a lifetime invariant, not a cascade.
         let count = tx
-            .execute(
+            .execute_cached(
                 "DELETE FROM prx_mailbox_messages WHERE id=?1 AND state=2 AND ma_scope_id=?2",
                 params![id, scope.scope_id.to_string()],
             )
@@ -355,7 +358,7 @@ fn gc_receipt(tx: &Connection, scope: &MailboxScope, id: i64, now: i64) -> Mailb
         return Err(MailboxError::CorruptState);
     }
     let receipts = tx
-        .execute("DELETE FROM prx_mailbox_receipts WHERE id=?1", [id])
+        .execute_cached("DELETE FROM prx_mailbox_receipts WHERE id=?1", [id])
         .map_err(storage_error)?;
     Ok((bodies, receipts))
 }

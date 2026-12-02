@@ -1,4 +1,5 @@
 //! Receipt identity is the durable replay/adoption checkpoint.
+use crate::memory::sqlite::statement_cache::CachedStatements as _;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
@@ -41,7 +42,7 @@ pub(super) const fn code(state: DeliveryState) -> i64 {
 }
 
 pub(super) fn load(conn: &Connection, id: i64) -> MailboxResult<Receipt> {
-    let raw=conn.query_row("SELECT ledger_key,stream_id,seq,workspace_id,owner_id,ma_scope_id,incarnation,generation,idempotency_key,message_id,state,expires_at,adopted_turn_id,receipt_meta FROM prx_mailbox_receipts WHERE id=?1",[id],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,i64>(1)?,r.get::<_,Vec<u8>>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,i64>(7)?,r.get::<_,String>(8)?,r.get::<_,Vec<u8>>(9)?,r.get::<_,i64>(10)?,r.get::<_,i64>(11)?,r.get::<_,Option<i64>>(12)?,r.get::<_,String>(13)?))).map_err(storage_error)?;
+    let raw=conn.query_row_cached("SELECT ledger_key,stream_id,seq,workspace_id,owner_id,ma_scope_id,incarnation,generation,idempotency_key,message_id,state,expires_at,adopted_turn_id,receipt_meta FROM prx_mailbox_receipts WHERE id=?1",[id],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,i64>(1)?,r.get::<_,Vec<u8>>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,i64>(7)?,r.get::<_,String>(8)?,r.get::<_,Vec<u8>>(9)?,r.get::<_,i64>(10)?,r.get::<_,i64>(11)?,r.get::<_,Option<i64>>(12)?,r.get::<_,String>(13)?))).map_err(storage_error)?;
     let message_id = uuid(&raw.9)?;
     let meta: ReceiptMeta = decode(&raw.13)?;
     meta.common.validate(message_id)?;
@@ -90,7 +91,7 @@ pub(super) fn load(conn: &Connection, id: i64) -> MailboxResult<Receipt> {
 
 pub(super) fn by_key(conn: &Connection, key: &[u8]) -> MailboxResult<Option<Receipt>> {
     let id = conn
-        .query_row("SELECT id FROM prx_mailbox_receipts WHERE ledger_key=?1", [key], |r| {
+        .query_row_cached("SELECT id FROM prx_mailbox_receipts WHERE ledger_key=?1", [key], |r| {
             r.get::<_, i64>(0)
         })
         .optional()
@@ -144,7 +145,7 @@ pub(super) fn reject_id_reuse(
     owner: &str,
     message: &PrxMessage,
 ) -> MailboxResult<()> {
-    let mut query=conn.prepare("SELECT id FROM prx_mailbox_receipts WHERE ma_scope_id IN(SELECT scope_id FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2) AND message_id=?3").map_err(storage_error)?;
+    let mut query=conn.prepare_cached("SELECT id FROM prx_mailbox_receipts WHERE ma_scope_id IN(SELECT scope_id FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2) AND message_id=?3").map_err(storage_error)?;
     let ids = query
         .query_map(params![workspace, owner, message.id.as_bytes().as_slice()], |r| {
             r.get::<_, i64>(0)
@@ -167,7 +168,7 @@ pub(super) fn parent_chain(
     owner: &str,
     id: Uuid,
 ) -> MailboxResult<(u8, Vec<Uuid>)> {
-    let mut query=conn.prepare("SELECT r.id FROM prx_mailbox_receipts r WHERE r.ma_scope_id IN(SELECT scope_id FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2) AND r.message_id=?3").map_err(storage_error)?;
+    let mut query=conn.prepare_cached("SELECT r.id FROM prx_mailbox_receipts r WHERE r.ma_scope_id IN(SELECT scope_id FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2) AND r.message_id=?3").map_err(storage_error)?;
     let ids = query
         .query_map(params![workspace, owner, id.as_bytes().as_slice()], |r| {
             r.get::<_, i64>(0)
@@ -179,13 +180,13 @@ pub(super) fn parent_chain(
         let receipt = load(conn, row_id)?;
         // Retained receipts alone are not an inbound parent lookup surface:
         // erase may have removed both its body and its transcript.
-        let retained:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM prx_mailbox_messages WHERE id=?1) OR EXISTS(SELECT 1 FROM message_events WHERE event_id=?2 AND workspace_id=?3 AND owner_id=?4)",params![row_id,receipt.meta.adopted_message_event_id.map(|id|id.to_string()),workspace,owner],|r|r.get(0)).map_err(storage_error)?;
+        let retained:bool=conn.query_row_cached("SELECT EXISTS(SELECT 1 FROM prx_mailbox_messages WHERE id=?1) OR EXISTS(SELECT 1 FROM message_events WHERE event_id=?2 AND workspace_id=?3 AND owner_id=?4)",params![row_id,receipt.meta.adopted_message_event_id.map(|id|id.to_string()),workspace,owner],|r|r.get(0)).map_err(storage_error)?;
         if retained {
             return Ok((receipt.meta.common.hop_count, receipt.meta.common.ancestry));
         }
     }
     let parent = conn
-        .query_row(
+        .query_row_cached(
             "SELECT parent_meta FROM prx_mailbox_parents WHERE workspace_id=?1 AND owner_id=?2 AND message_id=?3",
             params![workspace, owner, id.as_bytes().as_slice()],
             |r| r.get::<_, String>(0),
@@ -210,7 +211,7 @@ pub(super) fn parent_chain(
         return Ok((meta.hop_count, meta.ancestry));
     }
     let prefix = format!("prx_mailbox/{id}/");
-    let mut query=conn.prepare("SELECT source_ref_json FROM message_events WHERE workspace_id=?1 AND idempotency_key>=?2 AND idempotency_key<?3 AND owner_id=?4 AND source='prx_mailbox'").map_err(storage_error)?;
+    let mut query=conn.prepare_cached("SELECT source_ref_json FROM message_events WHERE workspace_id=?1 AND idempotency_key>=?2 AND idempotency_key<?3 AND owner_id=?4 AND source='prx_mailbox'").map_err(storage_error)?;
     let events = query
         .query_map(params![workspace, prefix, format!("{prefix}~"), owner], |r| {
             r.get::<_, String>(0)
@@ -278,9 +279,9 @@ pub(super) fn terminal_stale_slot(
     }
     saved.meta.body_erased_at = Some(now);
     saved.meta.updated_at = now;
-    conn.execute("DELETE FROM prx_mailbox_messages WHERE id=?1", [saved.id])
+    conn.execute_cached("DELETE FROM prx_mailbox_messages WHERE id=?1", [saved.id])
         .map_err(storage_error)?;
-    conn.execute(
+    conn.execute_cached(
         "UPDATE prx_mailbox_receipts SET receipt_meta=?1 WHERE id=?2",
         params![encode(&saved.meta)?, saved.id],
     )

@@ -434,6 +434,7 @@ pub struct SqlitePoolBuilder {
     writer_pragmas: &'static str,
     reader_pragmas: &'static str,
     reset_transactions_on_release: bool,
+    reuse_statements: bool,
 }
 
 impl SqlitePoolBuilder {
@@ -491,12 +492,29 @@ impl SqlitePoolBuilder {
         self
     }
 
+    /// Let statements kept in each connection's statement cache be reused.
+    ///
+    /// SQLite marks a statement for re-preparation whenever a parameter that
+    /// its plan looked at (a `LIMIT ?`, a parameter compared against a small
+    /// integer in a join or ordered query, a partial-index term) is rebound,
+    /// and the statement cache clears the bindings of every statement it takes
+    /// back, so without this every cached statement is compiled again on its
+    /// next use. This turns on SQLite's query planner stability guarantee
+    /// (plans no longer depend on the values bound) and sizes the cache to
+    /// [`STATEMENT_CACHE_CAPACITY`], on the writer and on every reader at
+    /// open. Results do not change; only how often a statement is compiled.
+    #[must_use]
+    pub const fn reuse_statements(mut self, reuse: bool) -> Self {
+        self.reuse_statements = reuse;
+        self
+    }
+
     /// Open the writer connection and return a pool with an empty reader set.
     ///
     /// Readers are opened lazily, so a workload that never reads concurrently
     /// never pays for connections it does not use.
     pub fn build(self) -> anyhow::Result<SqliteConnectionPool> {
-        let writer = open_connection(&self.db_path, self.open_timeout_secs)?;
+        let writer = open_connection(&self.db_path, self.open_timeout_secs, self.reuse_statements)?;
 
         // WAL is a prerequisite for the reader pool, not a tuning knob: without
         // it readers and the writer lock each other out and pooling readers
@@ -524,6 +542,7 @@ impl SqlitePoolBuilder {
             reader_pragmas: self.reader_pragmas,
             max_readers: self.max_readers,
             reset_transactions_on_release: self.reset_transactions_on_release,
+            reuse_statements: self.reuse_statements,
             metrics: PoolMetrics::default(),
         })
     }
@@ -545,6 +564,9 @@ pub struct SqliteConnectionPool {
     reader_pragmas: &'static str,
     max_readers: usize,
     reset_transactions_on_release: bool,
+    /// Whether every connection is opened for statement reuse
+    /// ([`SqlitePoolBuilder::reuse_statements`]).
+    reuse_statements: bool,
     metrics: PoolMetrics,
 }
 
@@ -559,6 +581,7 @@ impl SqliteConnectionPool {
             writer_pragmas: "",
             reader_pragmas: "",
             reset_transactions_on_release: false,
+            reuse_statements: false,
         }
     }
 
@@ -737,7 +760,7 @@ impl SqliteConnectionPool {
     /// read/write split at the call sites: a statement misrouted to a reader
     /// fails loudly instead of silently competing for SQLite's write lock.
     fn open_reader(&self) -> anyhow::Result<Connection> {
-        let conn = open_connection(&self.db_path, self.open_timeout_secs)?;
+        let conn = open_connection(&self.db_path, self.open_timeout_secs, self.reuse_statements)?;
         if !self.reader_pragmas.is_empty() {
             conn.execute_batch(self.reader_pragmas)
                 .context("SQLite failed to configure reader connection")?;
@@ -792,13 +815,29 @@ impl SqliteConnectionPool {
     }
 }
 
-/// Open one connection and give it this runtime's lock-waiting policy.
-fn open_connection(db_path: &Path, open_timeout_secs: Option<u64>) -> anyhow::Result<Connection> {
+/// Statements each connection of a pool opened for statement reuse keeps
+/// prepared: room for every distinct statement of a mailbox delivery round.
+pub const STATEMENT_CACHE_CAPACITY: usize = 128;
+
+/// Open one connection and give it this runtime's lock-waiting policy, and,
+/// when `reuse_statements` is set, a stable query planner and a statement
+/// cache of [`STATEMENT_CACHE_CAPACITY`] (see
+/// [`SqlitePoolBuilder::reuse_statements`]).
+fn open_connection(
+    db_path: &Path,
+    open_timeout_secs: Option<u64>,
+    reuse_statements: bool,
+) -> anyhow::Result<Connection> {
     let mut conn = match open_timeout_secs {
         Some(secs) => open_with_deadline(db_path, secs)?,
         None => Connection::open(db_path).context("SQLite failed to open database")?,
     };
     install_busy_handler(&mut conn).context("SQLite failed to install busy handler")?;
+    if reuse_statements {
+        conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)
+            .context("SQLite failed to enable the query planner stability guarantee")?;
+        conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
+    }
     Ok(conn)
 }
 

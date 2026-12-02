@@ -1,4 +1,5 @@
 //! Authenticated new accept and receipt replay, in the contract lookup order.
+use crate::memory::sqlite::statement_cache::CachedStatements as _;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
@@ -54,7 +55,7 @@ impl SqliteMailbox {
             saved.matches(&tx, &authority.workspace_id, &message)?;
             if saved.state != DeliveryState::Consumed && saved.meta.body_erased_at.is_some() {
                 let fenced: bool = tx
-                    .query_row(
+                    .query_row_cached(
                         "SELECT EXISTS(SELECT 1 FROM agent_erase_fences WHERE scope_id=?1)",
                         [saved.scope.scope_id.to_string()],
                         |row| row.get(0),
@@ -121,7 +122,7 @@ impl SqliteMailbox {
             return Err(MailboxError::SeqAlreadyConsumed);
         }
         let slot: bool = tx
-            .query_row(
+            .query_row_cached(
                 "SELECT EXISTS(SELECT 1 FROM prx_mailbox_messages WHERE stream_id=?1 AND state IN(0,1,2) AND seq=?2)",
                 params![stream.id, message.seq.to_be_bytes().as_slice()],
                 |r| r.get(0),
@@ -162,13 +163,13 @@ impl SqliteMailbox {
             interrupted_runs: Vec::new(),
         };
         let expiry = now.checked_add(REPLAY_SECONDS).ok_or(MailboxError::InvalidMetadata)?;
-        tx.execute("INSERT INTO prx_mailbox_receipts(ledger_key,stream_id,seq,workspace_id,owner_id,ma_scope_id,incarnation,generation,idempotency_key,message_id,state,expires_at,receipt_meta,sender_run_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13)",params![key,stream.id,message.seq.to_be_bytes().as_slice(),claims.scope.workspace_id,claims.scope.owner_id,claims.scope.scope_id.to_string(),claims.scope.incarnation.to_string(),claims.scope.generation,message.idempotency.as_str(),message.id.as_bytes().as_slice(),expiry,encode(&meta)?,sender_run]).map_err(storage_error)?;
+        tx.execute_cached("INSERT INTO prx_mailbox_receipts(ledger_key,stream_id,seq,workspace_id,owner_id,ma_scope_id,incarnation,generation,idempotency_key,message_id,state,expires_at,receipt_meta,sender_run_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?12,?13)",params![key,stream.id,message.seq.to_be_bytes().as_slice(),claims.scope.workspace_id,claims.scope.owner_id,claims.scope.scope_id.to_string(),claims.scope.incarnation.to_string(),claims.scope.generation,message.idempotency.as_str(),message.id.as_bytes().as_slice(),expiry,encode(&meta)?,sender_run]).map_err(storage_error)?;
         let id = tx.last_insert_rowid();
         let delivery = DeliveryMeta {
             to_pin_token: message.to_pin.token,
             pin_expires_at: claims.expires_at,
         };
-        tx.execute("INSERT INTO prx_mailbox_messages(id,stream_id,seq,workspace_id,owner_id,ma_scope_id,incarnation,generation,state,body_mime,body_bytes,delivery_meta) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?9,?10,?11)",params![id,stream.id,message.seq.to_be_bytes().as_slice(),claims.scope.workspace_id,claims.scope.owner_id,claims.scope.scope_id.to_string(),claims.scope.incarnation.to_string(),claims.scope.generation,message.body.mime,message.body.bytes,encode(&delivery)?]).map_err(storage_error)?;
+        tx.execute_cached("INSERT INTO prx_mailbox_messages(id,stream_id,seq,workspace_id,owner_id,ma_scope_id,incarnation,generation,state,body_mime,body_bytes,delivery_meta) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?9,?10,?11)",params![id,stream.id,message.seq.to_be_bytes().as_slice(),claims.scope.workspace_id,claims.scope.owner_id,claims.scope.scope_id.to_string(),claims.scope.incarnation.to_string(),claims.scope.generation,message.body.mime,message.body.bytes,encode(&delivery)?]).map_err(storage_error)?;
         stream::save_progress(&tx, &stream, now)?;
         let result = receipt::load(&tx, id)?.result(&tx)?;
         tx.commit().map_err(storage_error)?;
@@ -184,7 +185,9 @@ impl SqliteMailbox {
 
 fn reserve_gaps(conn: &Connection, stream: &stream::Stream, message: &PrxMessage) -> MailboxResult<()> {
     let mut query = conn
-        .prepare("SELECT seq FROM prx_mailbox_messages WHERE stream_id=?1 AND state IN(0,1,2) AND seq>?2 ORDER BY seq")
+        .prepare_cached(
+            "SELECT seq FROM prx_mailbox_messages WHERE stream_id=?1 AND state IN(0,1,2) AND seq>?2 ORDER BY seq",
+        )
         .map_err(storage_error)?;
     let raw = query
         .query_map(

@@ -16,7 +16,7 @@ pub(in crate::memory::sqlite) fn projection(
     canonical_key: &str,
 ) -> MailboxResult<(BTreeMap<i64, u64>, Vec<ChildMailboxTurn>)> {
     let mut query = conn
-        .prepare("SELECT stream_id FROM prx_mailbox_seq WHERE recipient_ma_scope_id=?1 AND to_addr=?2")
+        .prepare_cached("SELECT stream_id FROM prx_mailbox_seq WHERE recipient_ma_scope_id=?1 AND to_addr=?2")
         .map_err(storage_error)?;
     let ids = query
         .query_map(params![scope.scope_id.to_string(), encode(&context.addr)?], |r| {
@@ -35,7 +35,7 @@ pub(in crate::memory::sqlite) fn projection(
         cursors.insert(stream.id, stream.progress.consume_cursor);
         identities.insert(stream.id, (stream.wire_id, stream.from.instance));
     }
-    let mut query=conn.prepare("SELECT event_id,content,created_at,source_ref_json FROM message_events WHERE workspace_id=?1 AND session_key=?2 AND owner_id=?3 AND ma_scope_id=?4 AND source='prx_mailbox' ORDER BY id").map_err(storage_error)?;
+    let mut query=conn.prepare_cached("SELECT event_id,content,created_at,source_ref_json FROM message_events WHERE workspace_id=?1 AND session_key=?2 AND owner_id=?3 AND ma_scope_id=?4 AND source='prx_mailbox' ORDER BY id").map_err(storage_error)?;
     let events = query
         .query_map(
             params![

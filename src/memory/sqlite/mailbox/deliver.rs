@@ -5,6 +5,7 @@ use super::{
     pin::check_scope,
     receipt, storage_error, stream,
 };
+use crate::memory::sqlite::statement_cache::CachedStatements as _;
 use crate::messaging::mailbox::{GAP_SECONDS, MAX_HOLES, MailboxError, MailboxResult, MailboxScope, validate_body};
 use crate::messaging::{DeliveryState, ExecRef, MessageBody, MessageKind, PrxMessage, RecipientPin, SessionAddr};
 use rusqlite::{Transaction, TransactionBehavior, params};
@@ -74,7 +75,7 @@ impl SqliteMailbox {
         let tx = Transaction::new_unchecked(&writer, TransactionBehavior::Immediate).map_err(storage_error)?;
         check_scope(&tx, scope, address, None, true)?;
         let live_run = self.memory.mailbox_runtime.execution(address, scope);
-        let mut query=tx.prepare("SELECT stream_id FROM prx_mailbox_seq WHERE recipient_ma_scope_id=?1 AND to_addr=?2 ORDER BY stream_id").map_err(storage_error)?;
+        let mut query=tx.prepare_cached("SELECT stream_id FROM prx_mailbox_seq WHERE recipient_ma_scope_id=?1 AND to_addr=?2 ORDER BY stream_id").map_err(storage_error)?;
         let ids = query
             .query_map(params![scope.scope_id.to_string(), encode(address)?], |r| {
                 r.get::<_, i64>(0)
@@ -104,7 +105,7 @@ impl SqliteMailbox {
                     stepped = true;
                     continue;
                 }
-                let mut query=tx.prepare("SELECT id,seq FROM prx_mailbox_messages WHERE stream_id=?1 AND state IN(0,1) AND seq>=?2 ORDER BY seq LIMIT 1").map_err(storage_error)?;
+                let mut query=tx.prepare_cached("SELECT id,seq FROM prx_mailbox_messages WHERE stream_id=?1 AND state IN(0,1) AND seq>=?2 ORDER BY seq LIMIT 1").map_err(storage_error)?;
                 let candidates = query
                     .query_map(params![id, next.to_be_bytes().as_slice()], |r| {
                         Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
@@ -177,7 +178,7 @@ impl SqliteMailbox {
                     receipt::terminal_stale_slot(&tx, &mut stream, &mut saved, now)?;
                     continue;
                 }
-                let body:(String,Vec<u8>,String)=tx.query_row("SELECT body_mime,body_bytes,delivery_meta FROM prx_mailbox_messages WHERE id=?1 AND ma_scope_id=?2",params![row_id,scope.scope_id.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(storage_error)?;
+                let body:(String,Vec<u8>,String)=tx.query_row_cached("SELECT body_mime,body_bytes,delivery_meta FROM prx_mailbox_messages WHERE id=?1 AND ma_scope_id=?2",params![row_id,scope.scope_id.to_string()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(storage_error)?;
                 validate_body(&body.0)?;
                 let pin: DeliveryMeta = decode(&body.2)?;
                 if pin.to_pin_token.is_empty() || pin.pin_expires_at < 0 {
@@ -190,12 +191,12 @@ impl SqliteMailbox {
                 saved.state = DeliveryState::Delivered;
                 saved.meta.delivered_at.get_or_insert(now);
                 saved.meta.updated_at = now;
-                tx.execute(
+                tx.execute_cached(
                     "UPDATE prx_mailbox_receipts SET state=1,receipt_meta=?1 WHERE id=?2 AND state IN(0,1)",
                     params![encode(&saved.meta)?, row_id],
                 )
                 .map_err(storage_error)?;
-                tx.execute(
+                tx.execute_cached(
                     "UPDATE prx_mailbox_messages SET state=1 WHERE id=?1 AND state IN(0,1)",
                     [row_id],
                 )
@@ -226,7 +227,7 @@ impl SqliteMailbox {
             return Err(MailboxError::RoleBusy);
         }
         let mut query = tx
-            .prepare("SELECT stream_id FROM prx_mailbox_seq WHERE recipient_ma_scope_id=?1 AND to_addr=?2")
+            .prepare_cached("SELECT stream_id FROM prx_mailbox_seq WHERE recipient_ma_scope_id=?1 AND to_addr=?2")
             .map_err(storage_error)?;
         let ids = query
             .query_map(params![scope.scope_id.to_string(), encode(address)?], |r| {

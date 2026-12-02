@@ -1,4 +1,5 @@
 //! Opaque AEAD pins bind the scope, target and verified peer without disclosure.
+use crate::memory::sqlite::statement_cache::CachedStatements as _;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chacha20poly1305::{
     ChaCha20Poly1305, Nonce,
@@ -142,14 +143,14 @@ pub(in crate::memory::sqlite) fn check_scope(
         return Err(MailboxError::StaleIncarnation);
     }
     let key = agent_key(&address.agent)?;
-    let row=conn.query_row(
+    let row=conn.query_row_cached(
         "SELECT a.agent_key,a.session_key,i.state,(SELECT f.state FROM agent_erase_fences f WHERE f.scope_id=a.scope_id)
          FROM agent_scopes a JOIN agent_incarnations i ON i.workspace_id=a.workspace_id AND i.owner_id=a.owner_id AND i.agent_key=a.agent_key AND i.incarnation=a.incarnation
          WHERE a.scope_id=?1 AND a.workspace_id=?2 AND a.owner_id=?3 AND a.incarnation=?4 AND a.generation=?5",
         params![scope.scope_id.to_string(),scope.workspace_id,scope.owner_id,scope.incarnation.to_string(),scope.generation],
         |row|Ok((row.get::<_,String>(0)?,row.get::<_,Option<String>>(1)?,row.get::<_,String>(2)?,row.get::<_,Option<String>>(3)?))
     ).optional().map_err(storage_error)?.ok_or(MailboxError::StaleIncarnation)?;
-    let child:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM child_sessions WHERE ma_scope_id=?1 AND owner_id=?2 AND workspace_id=?3 AND session_id=?4 AND json_extract(record,'$.agent')=?5)",
+    let child:bool=conn.query_row_cached("SELECT EXISTS(SELECT 1 FROM child_sessions WHERE ma_scope_id=?1 AND owner_id=?2 AND workspace_id=?3 AND session_id=?4 AND json_extract(record,'$.agent')=?5)",
         params![scope.scope_id.to_string(),scope.owner_id,scope.workspace_id,address.session,address.agent],|r|r.get(0)).map_err(storage_error)?;
     if (row.0 != key && !child)
         || canonical.is_some_and(|expected| row.1.as_deref().is_some_and(|actual| actual != expected))
@@ -160,7 +161,7 @@ pub(in crate::memory::sqlite) fn check_scope(
         // A named child may inherit its parent's storage partition. The
         // child identity was verified above; its generation belongs to the
         // stored partition, not the presentation agent on its address.
-        let latest:i64=conn.query_row("SELECT max(generation) FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2 AND agent_key=?3 AND incarnation=?4 AND session_key IS ?5",params![scope.workspace_id,scope.owner_id,row.0,scope.incarnation.to_string(),row.1],|r|r.get(0)).map_err(storage_error)?;
+        let latest:i64=conn.query_row_cached("SELECT max(generation) FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2 AND agent_key=?3 AND incarnation=?4 AND session_key IS ?5",params![scope.workspace_id,scope.owner_id,row.0,scope.incarnation.to_string(),row.1],|r|r.get(0)).map_err(storage_error)?;
         if row.2 != "active" || latest != scope.generation || row.3.as_deref() == Some("erased") {
             return Err(MailboxError::StaleIncarnation);
         }

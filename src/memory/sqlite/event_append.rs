@@ -1,10 +1,11 @@
 //! Atomic event append, recovery fencing and child-session persistence.
-#[cfg(test)]
 use super::events::hold_append_snapshot_for_test;
 use super::recovery_authority::{self, FullSync};
 use super::recovery_keys::KeyDirectory;
 use super::{SqliteMemory, ingress_recovery};
 use crate::memory::ingress_recovery::AtomicIngressMutation;
+#[cfg(test)]
+use crate::memory::sqlite::statement_cache::CachedStatements as _;
 use crate::memory::{AgentScopeRefused, MessageEvent, MessageEventInput, PartitionKey};
 use anyhow::Context;
 use chrono::Utc;
@@ -158,7 +159,7 @@ impl SqliteMemory {
         );
         if bound_scope.is_none() && (child_message_source || child_audit_source) {
             bound_scope = tx
-                .query_row(
+                .query_row_cached(
                     "SELECT ma_scope_id FROM child_sessions WHERE workspace_id=?1 AND owner_id=?2 AND session_id=?3",
                     params![input.workspace_id, input.owner_id, input.session_key],
                     |r| r.get(0),
@@ -166,7 +167,7 @@ impl SqliteMemory {
                 .optional()?
                 .flatten();
             if let Some(scope) = &bound_scope {
-                let fenced: bool = tx.query_row(
+                let fenced: bool = tx.query_row_cached(
                     "SELECT EXISTS(SELECT 1 FROM agent_erase_fences WHERE scope_id=?1)",
                     [scope],
                     |r| r.get(0),
@@ -191,7 +192,7 @@ impl SqliteMemory {
                 )?);
             }
         }
-        let inserted = tx.execute(
+        let inserted = tx.execute_cached(
             "INSERT OR IGNORE INTO message_events (
                 event_id, idempotency_key, workspace_id, owner_id, source, channel, session_key,
                 parent_session_key, run_id, parent_run_id, agent_id, persona_id,
@@ -243,7 +244,7 @@ impl SqliteMemory {
         }
 
         let event = if let Some(ref idempotency_key) = input.idempotency_key {
-            tx.query_row(
+            tx.query_row_cached(
                 "SELECT id, event_id, idempotency_key, workspace_id, owner_id, source, channel, session_key,
                         parent_session_key, run_id, parent_run_id, agent_id, persona_id,
                         sender, recipient, role, event_type, source_ref_json, subject_ref_json,
@@ -258,7 +259,7 @@ impl SqliteMemory {
                 Self::message_event_from_row,
             )?
         } else {
-            tx.query_row(
+            tx.query_row_cached(
                 "SELECT id, event_id, idempotency_key, workspace_id, owner_id, source, channel, session_key,
                         parent_session_key, run_id, parent_run_id, agent_id, persona_id,
                         sender, recipient, role, event_type, source_ref_json, subject_ref_json,
@@ -272,7 +273,7 @@ impl SqliteMemory {
             )?
         };
 
-        let stored_scope: Option<String> = tx.query_row(
+        let stored_scope: Option<String> = tx.query_row_cached(
             "SELECT ma_scope_id FROM message_events WHERE event_id = ?1",
             params![event.event_id],
             |row| row.get(0),
@@ -293,7 +294,7 @@ impl SqliteMemory {
                 },
                 (None, None) => None,
             };
-            tx.execute(
+            tx.execute_cached(
                 "INSERT INTO memory_events (
                     event_id, workspace_id, owner_id, event_type, subject_table, subject_id, session_key,
                     agent_id, persona_id, visibility, payload_json, created_at, ma_scope_id

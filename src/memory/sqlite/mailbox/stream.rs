@@ -1,4 +1,5 @@
 //! Stream identity and scope rebinds; wire UUIDs never reset local rowids.
+use crate::memory::sqlite::statement_cache::CachedStatements as _;
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
@@ -51,7 +52,7 @@ fn role_scope(
 }
 
 pub(super) fn load(conn: &Connection, id: i64) -> MailboxResult<Stream> {
-    let raw=conn.query_row(
+    let raw=conn.query_row_cached(
         "SELECT workspace_id,owner_id,from_addr,to_addr,wire_stream_id,state,progress,
          sender_ma_scope_id,sender_incarnation,sender_generation,recipient_ma_scope_id,recipient_incarnation,recipient_generation
          FROM prx_mailbox_seq WHERE stream_id=?1",[id],
@@ -93,7 +94,7 @@ pub(super) fn load(conn: &Connection, id: i64) -> MailboxResult<Stream> {
 
 pub(super) fn save_progress(conn: &Connection, stream: &Stream, now: i64) -> MailboxResult<()> {
     stream.progress.validate(stream.retired)?;
-    conn.execute(
+    conn.execute_cached(
         "UPDATE prx_mailbox_seq SET progress=?1,state=?2,updated_at=?3 WHERE stream_id=?4",
         params![encode(&stream.progress)?, i64::from(stream.retired), now, stream.id],
     )
@@ -119,7 +120,7 @@ impl SqliteMailbox {
         let wire = message.stream_id.ok_or(MailboxError::InvalidMetadata)?;
         let from = encode(&message.from)?;
         let to = encode(&message.to)?;
-        let found=conn.query_row(
+        let found=conn.query_row_cached(
             "SELECT stream_id FROM prx_mailbox_seq WHERE workspace_id=?1 AND owner_id=?2 AND from_addr=?3 AND to_addr=?4 AND wire_stream_id=?5",
             params![scope.workspace_id,scope.owner_id,from,to,wire.as_bytes().as_slice()],|r|r.get::<_,i64>(0)
         ).optional().map_err(storage_error)?;
@@ -128,7 +129,7 @@ impl SqliteMailbox {
         } else {
             let sender = (role == Role::Sender).then_some(scope);
             let recipient = (role == Role::Recipient).then_some(scope);
-            conn.execute(
+            conn.execute_cached(
                 "INSERT INTO prx_mailbox_seq(workspace_id,owner_id,sender_ma_scope_id,sender_incarnation,sender_generation,recipient_ma_scope_id,recipient_incarnation,recipient_generation,from_addr,to_addr,wire_stream_id,state,progress,updated_at)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,0,?12,?13)",
                 params![scope.workspace_id,scope.owner_id,sender.map(|s|s.scope_id.to_string()),sender.map(|s|s.incarnation.to_string()),sender.map(|s|s.generation),recipient.map(|s|s.scope_id.to_string()),recipient.map(|s|s.incarnation.to_string()),recipient.map(|s|s.generation),from,to,wire.as_bytes().as_slice(),encode(&Progress::new(now))?,now]
@@ -158,7 +159,7 @@ impl SqliteMailbox {
             // All historical scopes, not only the current role: an old writer
             // could have rebound it while leaving a pending X-pinned receipt.
             let blocked: bool = conn
-                .query_row(
+                .query_row_cached(
                     "SELECT EXISTS(SELECT 1 FROM prx_mailbox_receipts WHERE ma_scope_id IN
                  (SELECT scope_id FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2)
                  AND stream_id=?3 AND state<>2 AND NOT(ma_scope_id=?4 AND incarnation=?5 AND generation=?6))",
@@ -183,9 +184,9 @@ impl SqliteMailbox {
             {
                 return Err(MailboxError::RoleBusy);
             }
-            conn.execute("UPDATE prx_mailbox_seq SET recipient_ma_scope_id=?1,recipient_incarnation=?2,recipient_generation=?3 WHERE stream_id=?4",params![scope.scope_id.to_string(),scope.incarnation.to_string(),scope.generation,id]).map_err(storage_error)?;
+            conn.execute_cached("UPDATE prx_mailbox_seq SET recipient_ma_scope_id=?1,recipient_incarnation=?2,recipient_generation=?3 WHERE stream_id=?4",params![scope.scope_id.to_string(),scope.incarnation.to_string(),scope.generation,id]).map_err(storage_error)?;
         } else {
-            let blocked:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM prx_mailbox_outbox WHERE ma_scope_id IN(SELECT scope_id FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2) AND stream_id=?3 AND state IN (0,1) AND NOT(ma_scope_id=?4 AND incarnation=?5 AND generation=?6))",params![scope.workspace_id,scope.owner_id,id,scope.scope_id.to_string(),scope.incarnation.to_string(),scope.generation],|r|r.get(0)).map_err(storage_error)?;
+            let blocked:bool=conn.query_row_cached("SELECT EXISTS(SELECT 1 FROM prx_mailbox_outbox WHERE ma_scope_id IN(SELECT scope_id FROM agent_scopes WHERE workspace_id=?1 AND owner_id=?2) AND stream_id=?3 AND state IN (0,1) AND NOT(ma_scope_id=?4 AND incarnation=?5 AND generation=?6))",params![scope.workspace_id,scope.owner_id,id,scope.scope_id.to_string(),scope.incarnation.to_string(),scope.generation],|r|r.get(0)).map_err(storage_error)?;
             if blocked {
                 return Err(MailboxError::RoleBusy);
             }
@@ -195,7 +196,7 @@ impl SqliteMailbox {
             {
                 return Err(MailboxError::RoleBusy);
             }
-            conn.execute("UPDATE prx_mailbox_seq SET sender_ma_scope_id=?1,sender_incarnation=?2,sender_generation=?3 WHERE stream_id=?4",params![scope.scope_id.to_string(),scope.incarnation.to_string(),scope.generation,id]).map_err(storage_error)?;
+            conn.execute_cached("UPDATE prx_mailbox_seq SET sender_ma_scope_id=?1,sender_incarnation=?2,sender_generation=?3 WHERE stream_id=?4",params![scope.scope_id.to_string(),scope.incarnation.to_string(),scope.generation,id]).map_err(storage_error)?;
         }
         load(conn, id)
     }
