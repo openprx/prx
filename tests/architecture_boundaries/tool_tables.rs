@@ -156,6 +156,10 @@ pub(super) const NON_TOOL_RECEIVER_TYPES: &[(&str, &str)] = &[
         "xin `BuiltinRegistry::execute(payload, config)` - internal task builtins",
     ),
     ("Client", "tokio-postgres `Client::execute(statement, params)`"),
+    (
+        "CachedStatement",
+        "rusqlite `CachedStatement::execute(params)` - a prepared SQL statement from the connection cache",
+    ),
     ("Connection", "rusqlite `Connection::execute(sql, params)`"),
     (
         "EffectExecutor",

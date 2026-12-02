@@ -7,7 +7,7 @@
 //! same results. A schema change still expires a cached statement, which
 //! SQLite then compiles again on its next step.
 
-use rusqlite::{Connection, Params, Row};
+use rusqlite::{CachedStatement, Connection, Params, Row};
 
 /// `Connection::query_row` and `Connection::execute` through the
 /// connection's statement cache.
@@ -32,6 +32,7 @@ impl CachedStatements for Connection {
     }
 
     fn execute_cached<P: Params>(&self, sql: &str, params: P) -> rusqlite::Result<usize> {
-        self.prepare_cached(sql)?.execute(params)
+        let mut statement: CachedStatement<'_> = self.prepare_cached(sql)?;
+        statement.execute(params)
     }
 }

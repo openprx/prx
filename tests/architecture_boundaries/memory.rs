@@ -226,6 +226,8 @@ const SQLITE_SEPARATE_MODULES: &[&str] = &[
     "router_learning.rs",
     // W1 content-free write log; SQL on transactions the backend passes in, opens nothing.
     "write_log.rs",
+    // Cached query_row/execute on connections the backend passes in; opens nothing.
+    "statement_cache.rs",
 ];
 
 const ALLOWED_PERSISTED_EVENT_TABLES: &[&str] = &[

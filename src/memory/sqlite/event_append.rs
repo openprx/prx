@@ -1,10 +1,10 @@
 //! Atomic event append, recovery fencing and child-session persistence.
+#[cfg(test)]
 use super::events::hold_append_snapshot_for_test;
 use super::recovery_authority::{self, FullSync};
 use super::recovery_keys::KeyDirectory;
 use super::{SqliteMemory, ingress_recovery};
 use crate::memory::ingress_recovery::AtomicIngressMutation;
-#[cfg(test)]
 use crate::memory::sqlite::statement_cache::CachedStatements as _;
 use crate::memory::{AgentScopeRefused, MessageEvent, MessageEventInput, PartitionKey};
 use anyhow::Context;
