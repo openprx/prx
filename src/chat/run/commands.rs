@@ -946,6 +946,9 @@ Retry with a compatible model: /provider {shown} <model>",
                                         }
                                     }
                                     match operator_source.scope(tool.execute_named("sessions_spawn", args)).await {
+                                        // The task's own `agent #N started` row announces a
+                                        // started task; the tool's run-id text is not echoed.
+                                        Ok(result) if result.success && result.output.starts_with("Sub-agent spawned") => {}
                                         Ok(result) => {
                                             let out = if result.output.is_empty() {
                                                 result

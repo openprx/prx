@@ -174,15 +174,8 @@ pub(super) fn push_conversation_transcript_lines<'a, V: BottomChromeView + ?Size
             continue;
         }
         // The spawn tool's `Sub-agent spawned (run_id: …)` text repeats the
-        // `agent #N started` row that follows it, with an internal id; the
-        // main view keeps only that row (Ctrl+O keeps both).
-        if is_spawn_boilerplate(line)
-            && conversation.get(idx.saturating_add(1)..).is_some_and(|later| {
-                later
-                    .iter()
-                    .any(|line| matches!(line, ConversationLine::System { content } if content.starts_with("agent #")))
-            })
-        {
+        // `agent #N started` row with an internal id; it is never drawn.
+        if is_spawn_boilerplate(line) {
             continue;
         }
         if let ConversationLine::ToolResult {
@@ -199,7 +192,7 @@ pub(super) fn push_conversation_transcript_lines<'a, V: BottomChromeView + ?Size
                 name: tool_name,
                 args_preview,
                 args_full,
-                result: result.as_deref(),
+                result: result.as_deref().filter(|text| !is_spawn_boilerplate_text(text)),
                 status: *status,
                 elapsed_ms: *elapsed_ms,
                 folded: *folded,
@@ -224,7 +217,13 @@ pub(super) fn push_conversation_transcript_lines<'a, V: BottomChromeView + ?Size
 
 /// The spawn tool's start text surfaced as a notice.
 fn is_spawn_boilerplate(line: &ConversationLine) -> bool {
-    matches!(line, ConversationLine::System { content } if content.starts_with("Sub-agent spawned"))
+    matches!(line, ConversationLine::System { content } if is_spawn_boilerplate_text(content))
+}
+
+/// The spawn tool's start text (`Sub-agent spawned (run_id: ...)`). Display
+/// layers hide it; the model still receives it as the tool result.
+pub(super) fn is_spawn_boilerplate_text(text: &str) -> bool {
+    text.starts_with("Sub-agent spawned")
 }
 
 /// The prompt text of a queued-prompt notice (`queued > <text>`), if `line`

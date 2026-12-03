@@ -156,6 +156,7 @@ pub(super) fn transcript_lines_from_conversation(conversation: &[ConversationLin
             ConversationLine::StreamingAssistant { content } => {
                 push_transcript_text(&mut lines, "\u{23FA} (streaming) ", content);
             }
+            ConversationLine::System { content } if super::render_conversation::is_spawn_boilerplate_text(content) => {}
             ConversationLine::System { content } | ConversationLine::Status { content, .. } => {
                 push_transcript_text(&mut lines, "\u{b7} ", content);
             }
@@ -180,12 +181,17 @@ pub(super) fn transcript_lines_from_conversation(conversation: &[ConversationLin
                     name: tool_name,
                     args_preview: "",
                     args_full,
-                    result: result.as_deref(),
+                    result: result
+                        .as_deref()
+                        .filter(|text| !super::render_conversation::is_spawn_boilerplate_text(text)),
                     status: *status,
                     elapsed_ms: *elapsed_ms,
                     folded: true,
                 }));
-                if let Some(result) = result {
+                if let Some(result) = result
+                    .as_deref()
+                    .filter(|text| !super::render_conversation::is_spawn_boilerplate_text(text))
+                {
                     // The output as the expanded row shows it: no process
                     // envelope, stderr labelled only when present.
                     for row in super::tool_rows::body_lines(result, true) {
