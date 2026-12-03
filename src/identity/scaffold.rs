@@ -87,12 +87,10 @@ fn ws_agents_template(agent: &str) -> String {
     format!(
         "# AGENTS.md \u{2014} {agent} Personal Assistant\n\n\
          ## Every Session (required)\n\n\
-         Before doing anything else:\n\n\
-         1. Read `SOUL.md` \u{2014} this is who you are\n\
-         2. Read `USER.md` \u{2014} this is who you're helping\n\
-         3. Use `memory_recall` for recent context (daily notes are on-demand)\n\
-         4. If in MAIN SESSION (direct chat): `MEMORY.md` is already injected\n\n\
-         Don't ask permission. Just do it.\n\n\
+         `SOUL.md`, `USER.md`, `IDENTITY.md`, `AGENTS.md` and the other identity files are already in\n\
+         your context at the start of every session. Do not read them again with tools.\n\
+         Use `memory_recall` for recent context (daily notes are on-demand).\n\
+         In the MAIN SESSION (direct chat) `MEMORY.md` is already injected too.\n\n\
          ## Memory System\n\n\
          You wake up fresh each session. These files ARE your continuity:\n\n\
          - **Daily notes:** `memory/YYYY-MM-DD.md` \u{2014} raw logs (accessed via memory tools)\n\
@@ -178,7 +176,7 @@ fn ws_soul_template(agent: &str, comm_style: &str) -> String {
          - You're not the user's voice \u{2014} be careful in group chats.\n\n\
          ## Continuity\n\n\
          Each session, you wake up fresh. These files ARE your memory.\n\
-         Read them. Update them. They're how you persist.\n\n\
+         They are already in your context. Update them when you learn something. They're how you persist.\n\n\
          ---\n\n\
          *This file is yours to evolve. As you learn who you are, update it.*\n"
     )
@@ -187,7 +185,7 @@ fn ws_soul_template(agent: &str, comm_style: &str) -> String {
 fn ws_user_template(agent: &str, user: &str, tz: &str, comm_style: &str) -> String {
     format!(
         "# USER.md \u{2014} Who You're Helping\n\n\
-         *{agent} reads this file every session to understand you.*\n\n\
+         *This file is in {agent}'s context every session, to understand you.*\n\n\
          ## About You\n\
          - **Name:** {user}\n\
          - **Timezone:** {tz}\n\
