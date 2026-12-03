@@ -28,6 +28,13 @@ const MAX_SHARED_EVENTS_PREAMBLE_BYTES: usize = 12_288;
 /// result (`MemoryFabric::record_worker_result`).
 const WORKER_RESULT_EVENT_TYPE: &str = "worker.result.created";
 
+/// Opens the shared events block. It is part of the user message, so it says
+/// that PRX added the rows and the user did not write them.
+const SHARED_EVENTS_HEADER: &str = "[Recalled records from other sessions of this workspace. PRX added them; the user did not write them in this message.]\n";
+
+/// Characters of a row's session id shown on its shared events line.
+const SHARED_EVENT_SESSION_ID_CHARS: usize = 8;
+
 /// Maximum bytes for document evidence injected into prompts.
 /// 🟡 Behavior-limits Phase 1: raised 2048 -> 12288 (6x).
 const MAX_DOCUMENT_CONTEXT_PREAMBLE_BYTES: usize = 12_288;
@@ -661,20 +668,35 @@ fn quoted_event_content<'a>(role: &str, content: &'a str) -> Cow<'a, str> {
     }
 }
 
+/// One recalled row of another session: `- [<source> <sid> · <role>] <content>`.
+/// `<sid>` is the first 8 characters of the last segment of the row's session
+/// key and is left out with its space when the row has none. The sender is not
+/// printed: another session's user text would carry the reader's own identity.
 fn format_shared_event_line(event: &MessageEvent) -> String {
-    let channel = event.channel.as_deref().unwrap_or("unknown");
-    let actor = event
-        .sender
+    let role = if event.event_type == WORKER_RESULT_EVENT_TYPE {
+        "sub-agent result"
+    } else {
+        event.role.as_str()
+    };
+    let session = event
+        .session_key
         .as_deref()
-        .or(event.agent_id.as_deref())
-        .or(event.persona_id.as_deref())
-        .unwrap_or("unknown");
+        .and_then(|key| key.rsplit(':').next())
+        .map(|id| {
+            id.char_indices()
+                .nth(SHARED_EVENT_SESSION_ID_CHARS)
+                .map_or(id, |(end, _)| id.get(..end).unwrap_or(id))
+        })
+        .filter(|id| !id.is_empty());
     let mut content = neutralize_quoted_content(&quoted_event_content(&event.role, &event.content));
     if content.len() > MAX_MEMORY_ENTRY_BYTES {
         let end = content.floor_char_boundary(MAX_MEMORY_ENTRY_BYTES);
         content = format!("{}...", content.get(..end).unwrap_or_default());
     }
-    format!("- [{}:{}:{}] {}\n", event.source, channel, actor, content)
+    match session {
+        Some(session) => format!("- [{} {session} · {role}] {content}\n", event.source),
+        None => format!("- [{} · {role}] {content}\n", event.source),
+    }
 }
 
 fn format_session_event_line(event: &MessageEvent) -> String {
@@ -708,7 +730,7 @@ fn build_shared_events_preamble_sourced(
     // D4 review: classify "current session" by the full candidate key set
     // (canonical + legacy), not the single canonical `session_key`. Otherwise a
     // legacy-keyed current-session event is not recognized as belonging to the
-    // current session and leaks into `[Recent shared workspace events]`.
+    // current session and leaks into the shared events block.
     let session_candidates = principal.session_key_candidates();
     let mut context = String::new();
     for event in events {
@@ -738,7 +760,7 @@ fn build_shared_events_preamble_sourced(
             continue;
         }
         if context.is_empty() {
-            context.push_str("[Recent shared workspace events]\n");
+            context.push_str(SHARED_EVENTS_HEADER);
         }
         let line = format_shared_event_line(event);
         if context.len() + line.len() > MAX_SHARED_EVENTS_PREAMBLE_BYTES {
