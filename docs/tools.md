@@ -1242,6 +1242,19 @@ entry and its derived copies:
   text of memory-tool results that quoted its key;
 - its entry in `MEMORY_SNAPSHOT.md`.
 
+It also records, in the same transaction, the SHA-256 digests of the value's
+identifier-like tokens (codes, ids, keys, numbers of six or more digits;
+compared in lower case) in the forget set of the memory's workspace and owner.
+The value itself is never stored there. A later context handoff replaces those
+tokens with `[forgotten]` in the text it summarizes and in the summary it
+stores or carries forward; when the forget set cannot be read, the handoff note
+is written without a summary. This covers only identifier-like tokens in the
+exact spelling of the value: values made of plain words (a name, a phrase),
+paraphrases, reformatted forms, tokens shorter than six characters, sealed
+values, the transcript itself, `transcript_history_lookup` results, the live
+recent messages and a handoff note written before the forget are not covered
+(see [Unified turn context](unified-turn-context.md)).
+
 It keeps, by design:
 
 - **Transcript rows** of the conversations in which the value was said. A forget

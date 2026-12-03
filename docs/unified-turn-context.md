@@ -1113,13 +1113,40 @@ that would push the note past its bound is dropped with status `omitted_size`.
 
 When the summary of a handoff is not written (`failed`, `empty`,
 `invalid_shape`) and its cold window opens with an earlier handoff that holds a
-summary (`written` or `carried`), the new note carries that summary verbatim
-with status `carried`; `parent_handoff_event_id` names the handoff it came
-from. A later written summary replaces it, and a carried summary that would
+summary (`written` or `carried`), the new note carries that summary forward
+(scrubbed of forgotten tokens) with status `carried`; `parent_handoff_event_id`
+names the handoff it came from. A later written summary replaces it, and a
+carried summary that would
 push the note past its bound gives the plain status. A first handoff with
 nothing to carry is unchanged. An older binary does not know `carried`, treats
 such a note as invalid and falls back to an older valid handoff on resume, so a
 downgrade loads more turns rather than losing any.
+
+Forgotten values are scrubbed from handoff summaries. `memory_forget` keeps the
+SHA-256 digests of the forgotten value's identifier-like tokens (a word or a
+`-`/`_` part of one with at least six characters that holds an ASCII digit and
+a letter, or six or more ASCII digits; compared in lower case), never the value
+itself, under the memory's workspace and owner. A `switch` handoff reads the
+digests of its workspace for its owner (plus those forgotten with no owner),
+replaces each matching token with `[forgotten]` in the cold-window text before
+the summary call and again in the cleaned reply, and does the same to a carried
+summary before it is stored. The summary prompt tells the model that
+`[forgotten]` text was deleted at the user's request. The switch row payload
+records the number of replacements as `forgotten_scrubbed`, and the
+`handoff summary recorded` info line carries it. When the digests cannot be
+read, no summary call is made: the note is written with status `failed`, no
+summary and no carried summary, and a WARN line says `handoff summary omitted:
+the forget set could not be read`; the handoff itself is still written.
+
+The limit is part of the contract. Covered are identifier-like tokens (codes,
+ids, keys, numbers of six or more digits) in the exact spelling of the
+forgotten value, in any letter case. Not covered: values made of plain words
+only (a name, a phrase), paraphrases, spelled-out or reformatted forms
+(`0b4c 4d3a`), tokens shorter than six characters, sealed values of an
+encrypted scope (unreadable when they are forgotten), the transcript itself and
+`transcript_history_lookup` results, the live recent messages, and a handoff
+note written before the forget (it is scrubbed only when it is folded or
+carried into a later note).
 
 A resume (gateway, channel and child session) keeps the turns after the
 newest row the newest handoff lists, except the rows it lists, so the messages
