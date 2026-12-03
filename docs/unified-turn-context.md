@@ -476,6 +476,25 @@ one to one with the message events (`src/chat/session_store.rs`,
 `src/chat/turn_replay.rs`). Otherwise the saved session is used. A reply that
 cannot be tied to its run keeps its tool evidence line.
 
+A turn's message rows and its `turn.finalized` marker are written before the
+session is saved, so a save that fails or times out (the chat then stops) leaves
+the saved session behind the log. Every load (`--continue`, `--session`,
+`/resume`) compares the saved session with the replay window it already reads
+(`src/chat/session_reconcile.rs`): after the saved session's newest turn with a
+known event id, each run with one user row, one later assistant row and a
+`turn.finalized` marker with status `completed` naming that assistant row is an
+answered turn and is appended with its event ids, in log order (only the reply
+when the saved session ends with that run's request). Turns without a completed
+marker (cancelled, failed, open) are not appended. Nothing is reconciled when
+the newest known turn is outside the window, when a `context.switch.created`
+row follows it, or when the saved session holds turns without an event id after
+it; each case logs a WARN. The user sees `Recovered <n> answered turn(s) from
+the event log: the last session save did not complete.` once per load, and the
+log gets the WARN `session record was behind its event log; appended answered
+turns` with the counts `appended`, `skipped_unanswered` and
+`skipped_ambiguous`. The load saves nothing; the next save of the session
+persists the appended turns, so a later load finds nothing more to append.
+
 ### Reduction points and commit
 
 A turn reduces its request at three points, each a fixed list of reduction

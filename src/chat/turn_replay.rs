@@ -13,10 +13,10 @@
 
 use super::chat_events::chat_runtime_envelope;
 use super::dispatcher::{ChatDispatcher, TurnCompletionSignal};
-use super::session::ChatSession;
+use super::session::{ChatSession, ChatTurn};
 use crate::context::reduce::ladder;
 use crate::context::reduce::stub_replayed::{ReplayedView, StubReplayed};
-use crate::context::transcript::{Attachment, Transcript, TurnReplay};
+use crate::context::transcript::{Attachment, ReplayLog, Transcript, TurnReplay};
 use crate::memory::Memory;
 use crate::providers::ChatMessage;
 use std::sync::Arc;
@@ -89,26 +89,33 @@ pub(super) async fn attach_turn_records(
         .await;
 }
 
+/// Whether [`attach_stored_replays`] has anything to attach to `session`: a
+/// turn paired with a stored event, or a reply that may be tied to its run by
+/// its text.
+pub(super) fn needs_stored_replays(session: &ChatSession, turn_event_ids: &[Option<String>]) -> bool {
+    turn_event_ids.iter().flatten().next().is_some() || session.turns.iter().any(|turn| turn.role == "assistant")
+}
+
+/// The durable log of `session_id`'s tool rounds and attachments, read once
+/// for [`attach_stored_replays`] and [`attach_replays_by_event`].
+pub(super) async fn read_replay_log(mem: &dyn Memory, workspace_id: &str, session_id: &str) -> ReplayLog {
+    let principal = chat_runtime_envelope(workspace_id, session_id).memory_principal();
+    Transcript::new(mem, principal).replay_log().await
+}
+
 /// A loaded session, projected from its MessageEvent rows: the sent form of
-/// each user turn and the tool rounds of each reply come from the durable log.
-/// `turn_event_ids` pairs each turn with its stored event (index for index with
-/// `session.turns`; empty or `None` when the turns were not projected from
-/// events). A paired user turn takes its stored attachment; a paired reply takes
-/// the rounds of its event's run. Any other reply is tied to its run by its
-/// text, from the newest back; a reply that does not match, and every older
-/// one, keeps its tool evidence line.
-pub(super) async fn attach_stored_replays(
-    mem: &dyn Memory,
-    workspace_id: &str,
-    session: &mut ChatSession,
-    turn_event_ids: &[Option<String>],
-) {
-    let has_user_event = turn_event_ids.iter().flatten().next().is_some();
-    if !has_user_event && !session.turns.iter().any(|turn| turn.role == "assistant") {
+/// each user turn and the tool rounds of each reply come from the durable log
+/// `log` ([`read_replay_log`]). `turn_event_ids` pairs each turn with its
+/// stored event (index for index with `session.turns`; empty or `None` when
+/// the turns were not projected from events). A paired user turn takes its
+/// stored attachment; a paired reply takes the rounds of its event's run. Any
+/// other reply is tied to its run by its text, from the newest back; a reply
+/// that does not match, and every older one, keeps its tool evidence line.
+/// Nothing is attached when [`needs_stored_replays`] is false.
+pub(super) fn attach_stored_replays(log: &ReplayLog, session: &mut ChatSession, turn_event_ids: &[Option<String>]) {
+    if !needs_stored_replays(session, turn_event_ids) {
         return;
     }
-    let principal = chat_runtime_envelope(workspace_id, &session.id).memory_principal();
-    let log = Transcript::new(mem, principal).replay_log().await;
     // The text match is the fallback for a reply without a stored event; it is
     // computed over every reply, indexed by reply order.
     let text_runs: Vec<Option<String>> = {
@@ -167,6 +174,31 @@ pub(super) async fn attach_stored_replays(
         replays_by_text,
         "attached stored replays"
     );
+}
+
+/// Turns recovered from the durable log ([`super::session_reconcile`]), each
+/// with its stored event id: a user turn takes its stored attachment, a reply
+/// the tool rounds of its event's run. Only these turns are touched; there is
+/// no text fallback, so nothing is attached by guess.
+pub(super) fn attach_replays_by_event(log: &ReplayLog, turns: &mut [ChatTurn]) {
+    for turn in turns {
+        let Some(event_id) = turn.event_id.as_deref() else {
+            continue;
+        };
+        match turn.role.as_str() {
+            "user" => {
+                if let Some(attachment) = log.attachment_of(event_id) {
+                    turn.tool_evidence.get_or_insert_with(Default::default).sent = Some(attachment.clone());
+                }
+            }
+            "assistant" => {
+                if let Some(replay) = log.run_of_event(event_id).and_then(|run| log.replay_of_run(run)) {
+                    turn.tool_evidence.get_or_insert_with(Default::default).replay = Some(Arc::new(replay));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Before a turn: replace the oldest replayed tool results held in `view` by a

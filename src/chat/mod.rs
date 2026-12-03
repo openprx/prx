@@ -104,6 +104,7 @@ mod pty_attach;
 mod resume_recap;
 mod run;
 mod session_glue;
+mod session_reconcile;
 mod session_store;
 mod session_switch;
 mod terminal;

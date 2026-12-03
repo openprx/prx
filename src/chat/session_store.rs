@@ -70,6 +70,9 @@ pub(super) struct ChatMessageEventProjection {
     /// was paired with a stored `message.created` event. All `None` unless
     /// `turns_from_events`.
     pub(super) turn_event_ids: Vec<Option<String>>,
+    /// Answered turns the record missed and the load appended from the event
+    /// log ([`super::session_reconcile`]).
+    pub(super) recovered_turns: usize,
 }
 
 /// Read the backend's session-key-filtered replay window. The query hard-filters
@@ -195,6 +198,7 @@ fn apply_chat_message_event_projection(
         turns_from_events,
         usage_from_events,
         turn_event_ids,
+        recovered_turns: 0,
     }
 }
 
@@ -221,13 +225,39 @@ pub(super) async fn project_chat_session_from_message_events(
                 turns_from_events: false,
                 usage_from_events: false,
                 turn_event_ids: Vec::new(),
+                recovered_turns: 0,
             };
         }
     };
+    // Answered turns of the log after the record's newest known event, decided
+    // on the record as loaded and the window already read.
+    let reconciliation = super::session_reconcile::reconcile(&snapshot.turns, &events);
     let mut projection = apply_chat_message_event_projection(snapshot, &events, cost_config);
-    // The tool rounds of each reply are read back from the durable log.
-    super::turn_replay::attach_stored_replays(mem, workspace_id, &mut projection.session, &projection.turn_event_ids)
-        .await;
+    let needs_replays = super::turn_replay::needs_stored_replays(&projection.session, &projection.turn_event_ids);
+    if needs_replays || !reconciliation.turns.is_empty() {
+        // The tool rounds of each reply are read back from the durable log,
+        // once for the loaded turns and the recovered ones.
+        let log = super::turn_replay::read_replay_log(mem, workspace_id, &session_id).await;
+        // Invariant: the turns of the loaded record are attached exactly as
+        // without reconciliation (same turns, same ids, before anything is
+        // appended), so each keeps the replay and evidence it would have had.
+        super::turn_replay::attach_stored_replays(&log, &mut projection.session, &projection.turn_event_ids);
+        if !reconciliation.turns.is_empty() {
+            let mut recovered = reconciliation.turns;
+            super::turn_replay::attach_replays_by_event(&log, &mut recovered);
+            let appended: usize = recovered.len();
+            projection.session.turns.extend(recovered);
+            projection.turn_event_ids.resize(projection.session.turns.len(), None);
+            projection.recovered_turns = reconciliation.recovered;
+            tracing::warn!(
+                session_id = %crate::agent::diagnostics::text_class(&session_id),
+                appended,
+                skipped_unanswered = reconciliation.skipped_unanswered,
+                skipped_ambiguous = reconciliation.skipped_ambiguous,
+                "session record was behind its event log; appended answered turns"
+            );
+        }
+    }
     tracing::debug!(
         session_id = %crate::agent::diagnostics::text_class(&session_id),
         turns_from_events = projection.turns_from_events,
@@ -237,20 +267,32 @@ pub(super) async fn project_chat_session_from_message_events(
     projection
 }
 
+#[cfg(test)]
 pub(super) async fn load_session_by_id_with_message_events(
     mem: &dyn Memory,
     workspace_id: &str,
     id: &str,
     cost_config: &crate::config::schema::CostConfig,
 ) -> Result<Option<session::ChatSession>> {
+    Ok(load_session_by_id_reconciled(mem, workspace_id, id, cost_config)
+        .await?
+        .map(|(session, _)| session))
+}
+
+/// The saved session `id`, projected from its MessageEvent rows and reconciled
+/// with its event log, and the number of answered turns the load recovered.
+/// `Ok(None)` when no session is stored under `id`.
+pub(super) async fn load_session_by_id_reconciled(
+    mem: &dyn Memory,
+    workspace_id: &str,
+    id: &str,
+    cost_config: &crate::config::schema::CostConfig,
+) -> Result<Option<(session::ChatSession, usize)>> {
     let Some(snapshot) = load_session_by_id(mem, id).await? else {
         return Ok(None);
     };
-    Ok(Some(
-        project_chat_session_from_message_events(mem, workspace_id, snapshot, cost_config)
-            .await
-            .session,
-    ))
+    let projection = project_chat_session_from_message_events(mem, workspace_id, snapshot, cost_config).await;
+    Ok(Some((projection.session, projection.recovered_turns)))
 }
 
 /// Load the most recent session.
@@ -269,19 +311,19 @@ pub(super) async fn load_latest_session(mem: &dyn Memory) -> Result<Option<sessi
     Ok(sessions.into_iter().next())
 }
 
-pub(super) async fn load_latest_session_with_message_events(
+/// The most recent saved session, projected from its MessageEvent rows and
+/// reconciled with its event log, and the number of answered turns the load
+/// recovered. `Ok(None)` when no session is saved.
+pub(super) async fn load_latest_session_reconciled(
     mem: &dyn Memory,
     workspace_id: &str,
     cost_config: &crate::config::schema::CostConfig,
-) -> Result<Option<session::ChatSession>> {
+) -> Result<Option<(session::ChatSession, usize)>> {
     let Some(snapshot) = load_latest_session(mem).await? else {
         return Ok(None);
     };
-    Ok(Some(
-        project_chat_session_from_message_events(mem, workspace_id, snapshot, cost_config)
-            .await
-            .session,
-    ))
+    let projection = project_chat_session_from_message_events(mem, workspace_id, snapshot, cost_config).await;
+    Ok(Some((projection.session, projection.recovered_turns)))
 }
 
 /// Parse session entries, distinguishing corruption from non-session entries.

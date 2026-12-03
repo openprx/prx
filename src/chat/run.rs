@@ -68,10 +68,9 @@ use super::session_glue::{
 use super::session_store::rewound_chat_session_from;
 use super::session_store::{
     bind_session_to_runtime_provider_model, branched_chat_session_from, format_saved_chat_sessions,
-    format_turn_boundaries, list_saved_sessions, load_latest_session_with_message_events,
-    load_session_by_id_with_message_events, parse_turn_boundary, persisted_history_for_current_turn,
-    provider_view_for_session, save_session, saved_chat_sessions, session_turns_to_history,
-    upsert_leading_system_prompt,
+    format_turn_boundaries, list_saved_sessions, load_latest_session_reconciled, load_session_by_id_reconciled,
+    parse_turn_boundary, persisted_history_for_current_turn, provider_view_for_session, save_session,
+    saved_chat_sessions, session_turns_to_history, upsert_leading_system_prompt,
 };
 #[cfg(feature = "terminal-tui")]
 use super::session_switch::request_diff_apply_approval;
@@ -337,7 +336,7 @@ async fn run_internal(
 
             // Pre-load construction: the only mutable session copy, consumed by the
             // reducer seed below. Afterwards the run loop reads the acknowledged session.
-            let mut initial_session = startup::resume_session(
+            let (mut initial_session, recovered_turns) = startup::resume_session_with_recovery(
                 session_id.as_deref(),
                 one_shot.is_some(),
                 &mem,
@@ -668,6 +667,12 @@ async fn run_internal(
                     println!("{recap}");
                 }
                 startup::spawn_line_input_listener(plain_mode, input_tx, stdin_closed.clone());
+            }
+            // After the banner: a system line in the TUI, stderr elsewhere.
+            if recovered_turns > 0 {
+                crate::runtime::operator_notice::emit(&super::session_reconcile::recovered_turns_notice(
+                    recovered_turns,
+                ));
             }
 
             let mut plain_mode_turn_failed = false;

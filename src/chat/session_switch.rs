@@ -1,7 +1,7 @@
 //! Chat session switching: resume, new session and approval clearing.
 
 use super::session_store::{
-    bind_session_to_runtime_provider_model, load_session_by_id_with_message_events, provider_view_for_session,
+    bind_session_to_runtime_provider_model, load_session_by_id_reconciled, provider_view_for_session,
 };
 #[cfg(feature = "terminal-tui")]
 use super::tui;
@@ -242,9 +242,9 @@ pub(super) async fn resume_saved_session_by_id(
     }
 
     let workspace_id = ctx.config.workspace_dir.to_string_lossy();
-    let loaded_session =
-        match load_session_by_id_with_message_events(mem, workspace_id.as_ref(), target_id, &ctx.config.cost).await {
-            Ok(Some(session)) => session,
+    let (loaded_session, recovered_turns) =
+        match load_session_by_id_reconciled(mem, workspace_id.as_ref(), target_id, &ctx.config.cost).await {
+            Ok(Some(loaded)) => loaded,
             Ok(None) => anyhow::bail!("Saved chat session '{target_id}' not found."),
             Err(e) => {
                 anyhow::bail!("Resume aborted: failed to load saved chat session '{target_id}': {e}")
@@ -261,9 +261,15 @@ pub(super) async fn resume_saved_session_by_id(
     if let Err(e) = apply_chat_session_switch(ctx, loaded_session, false).await {
         anyhow::bail!("Resume aborted: {e}");
     }
-    Ok(format!(
-        "Resumed saved chat session {loaded_id} ({loaded_title}, {loaded_turns} turns)."
-    ))
+    let resumed = format!("Resumed saved chat session {loaded_id} ({loaded_title}, {loaded_turns} turns).");
+    Ok(if recovered_turns > 0 {
+        format!(
+            "{resumed}\n{}",
+            super::session_reconcile::recovered_turns_notice(recovered_turns)
+        )
+    } else {
+        resumed
+    })
 }
 
 pub(super) async fn start_new_chat_session(ctx: ChatSwitchCtx<'_>) -> Result<String> {

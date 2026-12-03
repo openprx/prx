@@ -532,14 +532,14 @@ Retry with a compatible model: /provider {shown} <model>",
                                 continue;
                             }
 
-                            let loaded = match load_latest_session_with_message_events(
+                            let loaded = match load_latest_session_reconciled(
                                 mem.as_ref(),
                                 memory_fabric.workspace_id(),
                                 &config.cost,
                             )
                             .await
                             {
-                                Ok(Some(session)) => Some(session),
+                                Ok(Some(loaded)) => Some(loaded),
                                 Ok(None) => {
                                     emit_chat_output("No saved chat sessions to resume.");
                                     None
@@ -551,7 +551,7 @@ Retry with a compatible model: /provider {shown} <model>",
                                     None
                                 }
                             };
-                            let Some(loaded_session) = loaded else {
+                            let Some((loaded_session, recovered_turns)) = loaded else {
                                 continue;
                             };
 
@@ -602,6 +602,9 @@ Retry with a compatible model: /provider {shown} <model>",
                                 resumed.id,
                                 resumed.turn_count()
                             ));
+                            if recovered_turns > 0 {
+                                emit_chat_output(&super::session_reconcile::recovered_turns_notice(recovered_turns));
+                            }
                         }
                     }
                     continue;

@@ -2,8 +2,8 @@
 use super::{
     Arc, AtomicU64, Channel, Config, DOUBLE_CTRLC_WINDOW_MS, Memory, Ordering, Result, TerminalChannel, Tool,
     TracingChatGuard, dispatcher, ensure_chat_tracing_to_file, initial_chat_dispatcher_state,
-    load_latest_session_with_message_events, load_session_by_id_with_message_events, mpsc, now_ms,
-    provider_view_for_session, providers, session, startup_banner,
+    load_latest_session_reconciled, load_session_by_id_reconciled, mpsc, now_ms, provider_view_for_session, providers,
+    session, startup_banner,
 };
 #[cfg(feature = "terminal-tui")]
 use super::{
@@ -225,8 +225,8 @@ pub(super) fn session_tools(
     ))
 }
 
-/// `strict` (a one-shot naming a session, D2/D3): a missing session is an
-/// error instead of a fresh session, so the turn never runs elsewhere.
+/// [`resume_session_with_recovery`] without the recovered turn count.
+#[cfg(test)]
 pub(in crate::chat) async fn resume_session(
     session_id: Option<&str>,
     strict: bool,
@@ -236,6 +236,32 @@ pub(in crate::chat) async fn resume_session(
     provider_name: &str,
     model_name: &str,
 ) -> Result<session::ChatSession> {
+    resume_session_with_recovery(
+        session_id,
+        strict,
+        mem,
+        memory_fabric,
+        config,
+        provider_name,
+        model_name,
+    )
+    .await
+    .map(|(session, _)| session)
+}
+
+/// `strict` (a one-shot naming a session, D2/D3): a missing session is an
+/// error instead of a fresh session, so the turn never runs elsewhere. The
+/// count is the number of answered turns the load recovered from the event
+/// log (0 for a new session).
+pub(in crate::chat) async fn resume_session_with_recovery(
+    session_id: Option<&str>,
+    strict: bool,
+    mem: &Arc<dyn Memory>,
+    memory_fabric: &super::MemoryFabric,
+    config: &Config,
+    provider_name: &str,
+    model_name: &str,
+) -> Result<(session::ChatSession, usize)> {
     // ── Session: resume or create new ───────────────────────────
     Ok(match session_id {
         // D10/C1: distinguish None (no session -> new) from Err (storage failure).
@@ -244,17 +270,15 @@ pub(in crate::chat) async fn resume_session(
         // conversation and bury the original context (session-loss illusion),
         // not "overwrite the same key".
         Some("last") => {
-            match load_latest_session_with_message_events(mem.as_ref(), memory_fabric.workspace_id(), &config.cost)
-                .await
-            {
-                Ok(Some(s)) => {
+            match load_latest_session_reconciled(mem.as_ref(), memory_fabric.workspace_id(), &config.cost).await {
+                Ok(Some((s, recovered))) => {
                     info!(id = %crate::agent::diagnostics::text_class(&s.id), title_len = s.title.chars().count(), turns_count = s.turn_count(), "Resumed session");
-                    s
+                    (s, recovered)
                 }
                 Ok(None) if strict => anyhow::bail!("no saved chat session to continue"),
                 Ok(None) => {
                     info!("No previous session found, starting new");
-                    session::ChatSession::new(provider_name, model_name)
+                    (session::ChatSession::new(provider_name, model_name), 0)
                 }
                 Err(e) => {
                     anyhow::bail!(
@@ -264,17 +288,15 @@ pub(in crate::chat) async fn resume_session(
             }
         }
         Some(id) => {
-            match load_session_by_id_with_message_events(mem.as_ref(), memory_fabric.workspace_id(), id, &config.cost)
-                .await
-            {
-                Ok(Some(s)) => {
+            match load_session_by_id_reconciled(mem.as_ref(), memory_fabric.workspace_id(), id, &config.cost).await {
+                Ok(Some((s, recovered))) => {
                     info!(id = %crate::agent::diagnostics::text_class(&s.id), title_len = s.title.chars().count(), turns_count = s.turn_count(), "Resumed session");
-                    s
+                    (s, recovered)
                 }
                 Ok(None) if strict => anyhow::bail!("session '{id}' not found"),
                 Ok(None) => {
                     eprintln!("Session '{id}' not found, starting new session.");
-                    session::ChatSession::new(provider_name, model_name)
+                    (session::ChatSession::new(provider_name, model_name), 0)
                 }
                 Err(e) => {
                     anyhow::bail!(
@@ -283,7 +305,7 @@ pub(in crate::chat) async fn resume_session(
                 }
             }
         }
-        None => session::ChatSession::new(provider_name, model_name),
+        None => (session::ChatSession::new(provider_name, model_name), 0),
     })
 }
 
