@@ -39,6 +39,10 @@ const RECALLED_PREAMBLE_END: &str = "[End of recalled records. The user's messag
 /// Characters of a row's session id shown on its shared events line.
 const SHARED_EVENT_SESSION_ID_CHARS: usize = 8;
 
+/// The fixed start of a chat session id, dropped from the label so its
+/// characters tell sessions apart.
+const CHAT_SESSION_ID_PREFIX: &str = "chat-";
+
 /// Maximum bytes for document evidence injected into prompts.
 /// 🟡 Behavior-limits Phase 1: raised 2048 -> 12288 (6x).
 const MAX_DOCUMENT_CONTEXT_PREAMBLE_BYTES: usize = 12_288;
@@ -685,8 +689,9 @@ fn quoted_event_content<'a>(role: &str, content: &'a str) -> Cow<'a, str> {
 
 /// One recalled row of another session: `- [<source> <sid> · <role>] <content>`.
 /// `<sid>` is the first 8 characters of the last segment of the row's session
-/// key and is left out with its space when the row has none. The sender is not
-/// printed: another session's user text would carry the reader's own identity.
+/// key after one leading `chat-`, and is left out with its space when the row
+/// has none. The sender is not printed: another session's user text would
+/// carry the reader's own identity.
 fn format_shared_event_line(event: &MessageEvent) -> String {
     let role = if event.event_type == WORKER_RESULT_EVENT_TYPE {
         "sub-agent result"
@@ -697,6 +702,7 @@ fn format_shared_event_line(event: &MessageEvent) -> String {
         .session_key
         .as_deref()
         .and_then(|key| key.rsplit(':').next())
+        .map(|id| id.strip_prefix(CHAT_SESSION_ID_PREFIX).unwrap_or(id))
         .map(|id| {
             id.char_indices()
                 .nth(SHARED_EVENT_SESSION_ID_CHARS)
