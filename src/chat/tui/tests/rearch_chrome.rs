@@ -249,8 +249,8 @@ fn fullscreen_child_and_diff_views_use_large_panel_above_input() {
     let mut scroll = FullscreenTranscriptScroll::default();
     let child_rows = fullscreen_rows(&state, 84, 26, &mut scroll);
     assert!(
-        child_rows.iter().any(|row| row.contains("child #7")),
-        "child view header rendered in fullscreen panel: {child_rows:?}"
+        child_rows.iter().any(|row| row.contains("Viewing #7 agent")),
+        "child view opens with the Viewing row: {child_rows:?}"
     );
     assert!(
         child_rows.iter().any(|row| row.contains("child-line-039")),
