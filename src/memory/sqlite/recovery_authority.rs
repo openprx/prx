@@ -213,7 +213,7 @@ pub(in crate::memory::sqlite) fn framed(domain: &[u8], bytes: &[u8]) -> Vec<u8> 
     framed.extend_from_slice(bytes);
     framed
 }
-/// HMAC of [`framed`]`(domain, bytes)`, fed in pieces so a large input is
+/// HMAC of the [`framed`] encoding of `domain` and `bytes`, fed in pieces so a large input is
 /// never copied into one framed buffer. The tag equals the one-buffer form.
 fn framed_tag(key: &ring::hmac::Key, domain: &[u8], bytes: &[u8]) -> ring::hmac::Tag {
     let mut context = ring::hmac::Context::with_key(key);
