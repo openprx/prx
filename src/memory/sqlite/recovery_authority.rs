@@ -213,6 +213,16 @@ pub(in crate::memory::sqlite) fn framed(domain: &[u8], bytes: &[u8]) -> Vec<u8> 
     framed.extend_from_slice(bytes);
     framed
 }
+/// HMAC of [`framed`]`(domain, bytes)`, fed in pieces so a large input is
+/// never copied into one framed buffer. The tag equals the one-buffer form.
+fn framed_tag(key: &ring::hmac::Key, domain: &[u8], bytes: &[u8]) -> ring::hmac::Tag {
+    let mut context = ring::hmac::Context::with_key(key);
+    context.update(&(domain.len() as u64).to_be_bytes());
+    context.update(domain);
+    context.update(&(bytes.len() as u64).to_be_bytes());
+    context.update(bytes);
+    context.sign()
+}
 fn domain_mac(key: &ring::hmac::Key, domain: &[u8], bytes: &[u8]) -> Vec<u8> {
     ring::hmac::sign(key, &framed(domain, bytes)).as_ref().to_vec()
 }
@@ -910,7 +920,7 @@ impl RecoveryRepository for SqliteMemory {
         domain: RecoveryMacDomain,
         bytes: &[u8],
     ) -> anyhow::Result<RecoveryTag> {
-        anyhow::ensure!(bytes.len() <= MAX_SERIALIZED_FACTS, "oversized recovery MAC input");
+        anyhow::ensure!(bytes.len() <= domain.max_input(), "oversized recovery MAC input");
         let id = match key_id {
             Some(id) => id.to_owned(),
             None => {
@@ -919,15 +929,19 @@ impl RecoveryRepository for SqliteMemory {
             }
         };
         let key = self.capsule_key(&id)?;
-        let signed = ring::hmac::sign(&key, &framed(domain.bytes(), bytes));
+        let signed = framed_tag(&key, domain.bytes(), bytes);
         let tag = signed.as_ref().try_into().context("invalid recovery MAC length")?;
         Ok(RecoveryTag { key_id: id, tag })
     }
     fn verify_recovery_mac(&self, tag: &RecoveryTag, domain: RecoveryMacDomain, bytes: &[u8]) -> anyhow::Result<()> {
-        anyhow::ensure!(bytes.len() <= MAX_SERIALIZED_FACTS, "oversized recovery MAC input");
+        anyhow::ensure!(bytes.len() <= domain.max_input(), "oversized recovery MAC input");
         let key = self.capsule_key(&tag.key_id)?;
-        ring::hmac::verify(&key, &framed(domain.bytes(), bytes), &tag.tag)
-            .map_err(|_| anyhow::anyhow!("invalid recovery authentication"))
+        let expected = framed_tag(&key, domain.bytes(), bytes);
+        anyhow::ensure!(
+            bool::from(subtle::ConstantTimeEq::ct_eq(expected.as_ref(), tag.tag.as_slice())),
+            "invalid recovery authentication"
+        );
+        Ok(())
     }
     fn rotate_recovery_authority(&self) -> anyhow::Result<String> {
         self.recovery_activate(true)

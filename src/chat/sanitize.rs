@@ -14,6 +14,14 @@ const MAX_TOOL_OUTPUT_BYTES: usize = 10 * 1024; // 10KB
 /// box accepts the same amount, so nothing it sends is cut when stored.
 pub const MAX_USER_MESSAGE_BYTES: usize = 1024 * 1024;
 
+// A user message of the maximum size, JSON-escaped at worst sixfold, with its
+// identifiers, fits the durable ingress input budget (the event budget less
+// the capsule), so the store never refuses a message the input box accepted.
+const _: () = {
+    use crate::memory::ingress_recovery::{MAX_CAPSULE_BYTES, MAX_ID_BYTES, MAX_RECOVERY_EVENT_BYTES};
+    assert!(6 * MAX_USER_MESSAGE_BYTES + 32 * MAX_ID_BYTES <= MAX_RECOVERY_EVENT_BYTES - MAX_CAPSULE_BYTES);
+};
+
 /// Truncate content if it exceeds the maximum size, appending a hash reference.
 pub fn truncate_large_output(content: &str) -> String {
     truncate_large_output_with_total(content, content.len())

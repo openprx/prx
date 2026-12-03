@@ -536,7 +536,13 @@ pub enum IngressEventLookup {
     OwnedEventId(String),
     OwnedIdempotencyKey(String),
 }
-pub const MAX_RECOVERY_EVENT_BYTES: usize = 1024 * 1024;
+/// Byte budget of one durable ingress event: its stored columns, its JSON
+/// encoding and the MAC preimages that carry it whole. It holds the largest
+/// user message an entry point accepts (the chat input maximum of 1 MiB) even
+/// when JSON escaping expands every byte sixfold (`\u00XX`), plus the capsule
+/// and identifiers; `chat::sanitize` asserts that at compile time. It bounds
+/// memory per event; it is not a message limit.
+pub const MAX_RECOVERY_EVENT_BYTES: usize = 8 * 1024 * 1024;
 
 /// One bounded lifetime cache belongs to the concrete backend, not to a turn.
 /// Failed sessions remain failed until that backend owner is replaced.

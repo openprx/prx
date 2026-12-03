@@ -4,7 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Existing serialized recovery-facts and MAC-input budget.
+/// Serialized recovery-facts budget, and the MAC-input budget of every domain
+/// that does not carry a whole ingress input (see
+/// [`RecoveryMacDomain::max_input`]).
 pub(crate) const MAX_SERIALIZED_RECOVERY_FACTS: usize = 262_144;
 
 /// The key a v3 artifact needs is missing, retired or unusable. Recovery for
@@ -151,6 +153,16 @@ impl RecoveryMacDomain {
             Self::UsageDigestV1 => b"prx-recovery-usage-digest-v1",
             Self::OutboxV1 => b"prx-recovery-outbox-v1",
             Self::OutboxStateV1 => b"prx-recovery-outbox-state-v1",
+        }
+    }
+
+    /// Largest MAC input accepted in this domain. The input-digest and
+    /// transport preimages carry one whole ingress input, so they take the
+    /// ingress event budget; every other domain keeps the facts budget.
+    pub(crate) const fn max_input(self) -> usize {
+        match self {
+            Self::InputDigestV3 | Self::TransportV3 => crate::memory::ingress_recovery::MAX_RECOVERY_EVENT_BYTES,
+            _ => MAX_SERIALIZED_RECOVERY_FACTS,
         }
     }
 }
