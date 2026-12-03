@@ -50,6 +50,7 @@ const KNOWN_CHANNEL_LABELS: &[&str] = &[
     "dingtalk",
     "qq",
     "gateway",
+    "ramflux",
 ];
 
 /// The `provider` label: a catalog provider's canonical name, otherwise the
@@ -268,5 +269,11 @@ mod tests {
         for expected in ["default-model", "decider-2026-09", "primary", "fallback"] {
             assert!(models.iter().any(|model| model == expected), "{expected}: {models:?}");
         }
+    }
+
+    #[test]
+    fn ramflux_is_a_known_channel_label() {
+        assert_eq!(channel_label("ramflux"), "ramflux");
+        assert_eq!(channel_label("unrecognized-channel"), OTHER_LABEL);
     }
 }

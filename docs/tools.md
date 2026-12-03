@@ -1642,12 +1642,33 @@ Workspace skills also retain admission priority when the catalog reaches its
 256-skill limit.
 
 `skills_manage` is the agent control plane for `create`, `install`, `update`,
-`enable`, `disable`, `validate`, `repair`, `sync`, and `remove`. At the default
+`edit`, `enable`, `disable`, `validate`, `repair`, `sync`, and `remove`. At the default
 Full level no action asks for approval; below Full, mutating actions follow the
 configured execution and approval policy. The CLI exposes `list`, `sync`,
 `install`, `update`, `repair`, `enable`, `disable`, and `remove`. Disabled
 workspace skills remain installed but are removed from prompt selection and
 executable alias discovery.
+
+`edit` modifies an installed workspace skill in place: it requires `name` and at
+least one of `description` or `instructions`, refuses symlinked, read-only, or
+lifecycle-projected skill directories, and stages updated `SKILL.toml` /
+`SKILL.md` files to temporary files validated before rename so an invalid edit
+never corrupts a working skill.
+
+Skill tool calls emit payload-free `INFO` log lines on target `skill_usage`
+(`skill.read` for both main instruction reads and `resource_path` reads with
+`operation_id`, `run_id`, `skill`, `revision_id`, `action="read"`,
+`has_resource`, `duration_ms`, and `status`; `skill.manage` for every
+`skills_manage` action with `operation_id`, `run_id`, `skill`, `action`,
+`duration_ms`, and `status`). Instructions, resource contents, tool arguments,
+and filesystem paths are never logged.
+
+Each tool call in a round resolves its `call_id` once (the provider's non-empty
+call id when supplied, otherwise a fresh UUIDv7) and uses that exact id as
+`operation_id` across the tool scheduler, execution ledger, `tool.call.recorded`,
+`tool.result.recorded`, `skill.load.recorded` (which also carries workflow/step
+lineage when running inside a workflow), `tool_execution_audit`, `mcp.call`, and
+`skill_usage`.
 
 `validate` on a broken skill answers `valid: false` with the same `error`
 object (error text `skill <name> is broken: <file>:<line>:<column>: <message>`)
@@ -2544,7 +2565,10 @@ installed skill at every level.
 `sessions_spawn` accepts `action="continue"`, `session_key` (or an earlier
 `run_id`), and `task`. The child retains its session key and public history,
 uses a fresh admitted run, and can continue after the parent chat is resumed
-following a restart. A child remains depth one and cannot spawn or delegate.
+following a restart. When spawned or continued from a model tool call, the
+persisted `ChildSessionRecord` also records `parent_operation_id` alongside
+`parent_run` and `parent_session` so child sessions link directly back to the
+parent tool call that launched them. A child remains depth one and cannot spawn or delegate.
 In `prx chat`, Enter in a focused child starts a turn or queues behind its
 current turn. `/now` puts input first; `/steer` explicitly interrupts the
 current turn. Session commands operate on the focused child's context,
