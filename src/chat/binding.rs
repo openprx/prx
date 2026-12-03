@@ -66,6 +66,39 @@ fn persistence_cause_is_public(text: &str) -> bool {
             .all(|character| character.is_ascii() && !character.is_control())
 }
 
+/// A chat input refused at persistence with nothing of it stored: the turn
+/// does not run and the chat goes on. Carries only the public cause (the
+/// full error stays in the log) and the input's size in bytes.
+#[derive(Debug, thiserror::Error)]
+#[error("chat input not stored (brain.db, {bytes} bytes): {cause}")]
+pub(crate) struct ChatInputNotRecorded {
+    cause: String,
+    bytes: usize,
+}
+
+impl ChatInputNotRecorded {
+    fn new(error: &anyhow::Error, bytes: usize) -> Self {
+        Self {
+            cause: safe_persistence_cause(error),
+            bytes,
+        }
+    }
+
+    /// The one conversation line for this refusal, naming where the draft went.
+    pub(super) fn notice(&self, returned: super::image_input_check::RefusedInputReturn) -> String {
+        use super::image_input_check::RefusedInputReturn;
+        let draft = match returned {
+            RefusedInputReturn::InputBox => " Your message is back in the input.",
+            RefusedInputReturn::History => " Your message is in the input history (Ctrl+P).",
+            RefusedInputReturn::Nowhere => "",
+        };
+        format!(
+            "Not sent: the message ({} bytes) could not be stored: {}.{draft} Details are in chat.log.",
+            self.bytes, self.cause
+        )
+    }
+}
+
 /// Selection identity paired with the concrete provider instance. Only Chat's
 /// construction/switch path publishes it, before updating either UI slot.
 ///
@@ -118,10 +151,18 @@ impl ChatProviderBinding {
         ticket: crate::runtime::turn_cleanup::CleanupTicket,
         origin: Option<crate::runtime::h2_entry::TerminalInputProof>,
     ) -> anyhow::Result<(Option<MessageEvent>, Arc<ChatTurnBinding>, ChatAdmissionGuard)> {
-        let fabric = fabric
-            .with_ingress_recovery(&self.generation.effective, &ticket)
-            .await
-            .map_err(|error| chat_input_persistence_failure(&error))?;
+        let fabric = match fabric.with_ingress_recovery(&self.generation.effective, &ticket).await {
+            Ok(fabric) => fabric,
+            Err(error) => {
+                // The input write never started: this ticket has nothing
+                // unconfirmed. Store work inside the activation settles its
+                // own tickets.
+                let refusal = ChatInputNotRecorded::new(&error, input.len());
+                let _ = chat_input_persistence_failure(&error);
+                ticket.finish(true);
+                return Err(refusal.into());
+            }
+        };
         let (scope, session, admission_mode, has_conversation_history) = source;
         let run = scope.run_id.clone().context("chat input run is missing")?;
         let session = session.to_owned();
@@ -176,6 +217,7 @@ impl ChatProviderBinding {
                     Ok::<_, anyhow::Error>((event, source))
                 }
             };
+            let mut refused = None;
             let operation = async {
                 let event = match fabric
                     .record_inbound_user_message(
@@ -187,7 +229,12 @@ impl ChatProviderBinding {
                     .await
                 {
                     Ok(event) => Some(event),
-                    Err(error) => return Err(chat_input_persistence_failure(&error)),
+                    Err(error) => {
+                        // The store call returned: its write committed or
+                        // rolled back. Which one, the lookup below decides.
+                        refused = Some(ChatInputNotRecorded::new(&error, input.len()));
+                        return Err(chat_input_persistence_failure(&error));
+                    }
                 };
                 issue(event).await
             };
@@ -218,13 +265,22 @@ impl ChatProviderBinding {
                                 &scope.owner_id.clone().context("chat input owner missing")?,
                                 &key,
                             )
-                            .await?
-                            .context("chat input commit is unconfirmed")?;
-                        issue(Some(event)).await
+                            .await?;
+                        let Some(event) = event else {
+                            return Ok(None);
+                        };
+                        issue(Some(event)).await.map(Some)
                     };
-                    if let Ok(Ok((_, source))) =
-                        tokio::time::timeout(std::time::Duration::from_secs(15), recovery).await
-                    {
+                    let recovered = tokio::time::timeout(std::time::Duration::from_secs(15), recovery).await;
+                    if let (Ok(Ok(None)), Some(refusal)) = (&recovered, refused) {
+                        // The store call returned an error and no row carries
+                        // this input's key: nothing of it was stored, so the
+                        // turn is refused and nothing is left unconfirmed.
+                        ticket.finish(true);
+                        let _ = sender.send(Err(refusal.into()));
+                        return;
+                    }
+                    if let Ok(Ok(Some((_, source)))) = recovered {
                         let mut guard = ChatAdmissionGuard {
                             binding: Some(source),
                             fabric,

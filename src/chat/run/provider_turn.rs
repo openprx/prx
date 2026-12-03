@@ -88,11 +88,32 @@
         #[cfg(not(feature = "terminal-tui"))]
         let admitted_chat_mode = chat_session.session().mode;
         let has_conversation_history = history.iter().any(|message| message.role != "system");
-        let (chat_user_event, admitted_binding, mut admission_guard) = current_provider_binding.record_guarded_with_origin(
+        let recorded = current_provider_binding.record_guarded_with_origin(
             memory_fabric.clone(), (input_scope, &chat_session_key, binding::ChatAdmissionMode::Model(admitted_chat_mode), has_conversation_history), &user_input,
             format!("chat:{}:{turn_run_id}:{fabric_turn_seq}:user", chat_session.session().id),
             child_cleanup.register(cancellation.clone())?, entry::prepare_origin(terminal_origin,&msg,&user_input)?,
-        ).await?;
+        ).await;
+        let (chat_user_event, admitted_binding, mut admission_guard) = match recorded {
+            Ok(recorded) => recorded,
+            // Nothing of this input was stored: refuse the turn, give the
+            // draft back and keep the chat running.
+            Err(error) if error.is::<binding::ChatInputNotRecorded>() => {
+                #[cfg(feature = "terminal-tui")]
+                let returned = if super::is_local_operator_input(&msg) && !msg.sender_is_bot && mailbox_input.is_none() {
+                    super::image_input_check::return_refused_input(&user_input, redraw_tx_for_main.is_some(), &chat_mirror, &chat_dispatcher)
+                } else {
+                    super::image_input_check::RefusedInputReturn::Nowhere
+                };
+                #[cfg(not(feature = "terminal-tui"))]
+                let returned = super::image_input_check::RefusedInputReturn::Nowhere;
+                let notice = error
+                    .downcast_ref::<binding::ChatInputNotRecorded>()
+                    .map_or_else(|| error.to_string(), |refusal| refusal.notice(returned));
+                emit_chat_output(&notice);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let user_event_id = chat_user_event.as_ref().map(|event| event.event_id.clone());
         let admission = admitted_binding
             .issue_decision(&turn_service, &cancellation)
