@@ -120,17 +120,29 @@ impl RemoteTransport {
             mut message,
             attempts,
         } = pending;
+        // The specific reason of a transport failure; stored instead of the
+        // generic status reason. It never carries the peer address.
+        let mut transport = None;
         let (status, retry) = match self.attempt(&runtime, &scope, &source, &mut message).await {
             Ok(value) => value,
             Err(error) => {
+                let (reason, os_code) = attempt_reason(&error);
+                let address = self.peer(&message.to).ok().map(|peer| peer.address);
                 tracing::warn!(
-                    reason = attempt_reason(&error),
-                    attempt = attempts.saturating_add(1),
+                    reason,
+                    os_code,
+                    spiffe_id = %message.to.instance,
+                    address = address.as_deref(),
+                    message_id = %message.id,
+                    attempts = attempts.saturating_add(1),
                     "A2A outbound attempt failed"
                 );
                 if super::dispatch::permanent(&error) {
                     (403, None)
                 } else {
+                    if error.is::<reqwest::Error>() {
+                        transport = Some(reason_text(reason, os_code));
+                    }
                     (0, None)
                 }
             }
@@ -163,7 +175,7 @@ impl RemoteTransport {
                             .saturating_add(i64::try_from(delay).unwrap_or(300)),
                     )
                 };
-                let error = status_reason(status);
+                let error = transport.as_deref().unwrap_or_else(|| status_reason(status));
                 store.retry_outbox(&scope, &source, &message, next, error)?;
             }
             Ok::<_, MailboxError>(())
@@ -199,30 +211,63 @@ fn backoff(attempts: u32) -> u64 {
 #[derive(Debug, thiserror::Error)]
 #[error("peer configuration changed during delivery")]
 struct AttemptInterrupted;
-fn attempt_reason(error: &anyhow::Error) -> &'static str {
+fn attempt_reason(error: &anyhow::Error) -> (&'static str, Option<i32>) {
     if error.is::<AttemptInterrupted>() {
-        return "peer_configuration_changed";
+        return ("peer_configuration_changed", None);
     }
     if let Some(error) = error.downcast_ref::<reqwest::Error>() {
-        return if error.is_timeout() {
+        return transport_reason(error);
+    }
+    if let Some(error) = error.downcast_ref::<MailboxError>() {
+        return (
+            match error {
+                MailboxError::Unauthorized => "peer_not_allowed",
+                MailboxError::StaleIncarnation => "stale_incarnation",
+                _ => "mailbox_attempt_failed",
+            },
+            None,
+        );
+    }
+    if error.is::<serde_json::Error>() {
+        return ("peer_response_invalid", None);
+    }
+    ("peer_attempt_failed", None)
+}
+/// The transport reason of a failed request: the I/O error kind of the first
+/// I/O cause and its OS code, else the outermost reqwest classification.
+/// Contains no address, port or host name.
+fn transport_reason(error: &reqwest::Error) -> (&'static str, Option<i32>) {
+    use std::error::Error as _;
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        if let Some(error) = error.downcast_ref::<std::io::Error>() {
+            let reason = match error.kind() {
+                std::io::ErrorKind::ConnectionRefused => "peer_connection_refused",
+                std::io::ErrorKind::TimedOut => "peer_timeout",
+                std::io::ErrorKind::NetworkUnreachable => "peer_network_unreachable",
+                std::io::ErrorKind::HostUnreachable => "peer_host_unreachable",
+                std::io::ErrorKind::PermissionDenied => "peer_network_permission_denied",
+                _ => "peer_io_failed",
+            };
+            return (reason, error.raw_os_error());
+        }
+        cause = error.source();
+    }
+    (
+        if error.is_timeout() {
             "peer_timeout"
         } else if error.is_connect() {
             "peer_connect_failed"
         } else {
             "peer_request_failed"
-        };
-    }
-    if let Some(error) = error.downcast_ref::<MailboxError>() {
-        return match error {
-            MailboxError::Unauthorized => "peer_not_allowed",
-            MailboxError::StaleIncarnation => "stale_incarnation",
-            _ => "mailbox_attempt_failed",
-        };
-    }
-    if error.is::<serde_json::Error>() {
-        return "peer_response_invalid";
-    }
-    "peer_attempt_failed"
+        },
+        None,
+    )
+}
+/// The stored and tool-facing form of a transport reason: `<reason>` or
+/// `<reason> os_code=<n>`.
+fn reason_text(reason: &str, os_code: Option<i32>) -> String {
+    os_code.map_or_else(|| reason.to_owned(), |code| format!("{reason} os_code={code}"))
 }
 const fn status_reason(status: u16) -> &'static str {
     match status {
