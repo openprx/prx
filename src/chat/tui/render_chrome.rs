@@ -27,10 +27,12 @@ pub(super) fn render_fullscreen_overlays<V: BottomChromeView + ?Sized>(frame: &m
         return;
     }
     if let Some(switcher) = state.switcher() {
-        // The whole area above the input, cleared first: no transcript cell
-        // shows beside or under the list at any width.
-        frame.render_widget(Clear, frame_area);
-        render_switcher(frame, frame_area, switcher, state.ascii_fallback());
+        // Only the panel's own rectangle, at the bottom of the area above the
+        // input, is cleared first: no transcript cell shows beside or under the
+        // list at any width, and the conversation above it stays rendered.
+        let area = switcher_overlay_rect(frame_area, switcher);
+        frame.render_widget(Clear, area);
+        render_switcher(frame, area, switcher, state.ascii_fallback());
     }
 }
 
@@ -73,6 +75,21 @@ pub(super) fn slash_menu_overlay_rect(frame_area: Rect, menu: &SlashMenuState, b
     );
     let y = bottom_y.saturating_sub(height);
     Rect { x, y, width, height }
+}
+
+/// The Ctrl+G task list panel: full width of `frame_area`, as tall as its
+/// content (title row, up to 10 task rows, hint row), its last row being the
+/// last row of `frame_area` (directly above the input).
+pub(super) fn switcher_overlay_rect(frame_area: Rect, switcher: &crate::chat::sessions::SwitcherState) -> Rect {
+    let rows = u16::try_from(switcher.len().min(10)).unwrap_or(10);
+    let height = rows.saturating_add(2).min(frame_area.height);
+    let y = frame_area.y.saturating_add(frame_area.height.saturating_sub(height));
+    Rect {
+        x: frame_area.x,
+        y,
+        width: frame_area.width,
+        height,
+    }
 }
 
 pub(super) fn truncate_chars_with_ellipsis(input: &str, max_width: u16, ascii: bool) -> String {
