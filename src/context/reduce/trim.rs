@@ -1,8 +1,9 @@
 //! The trim steps of the agent loop: the last resort that drops messages from
-//! this request's view. The canonical history keeps every turn.
+//! this request's view. The canonical history keeps every turn, unless the
+//! trim degraded a `switch` and became a lossy fold of it.
 
 use super::compact::adopt_preflight_compaction;
-use super::engine::{AfterTools, Round};
+use super::engine::{AfterTools, Round, report_lossy_fold};
 use super::preflight::{
     PreflightCompaction, preflight_config, preflight_durable_compaction, preflight_trim_projection,
 };
@@ -44,6 +45,16 @@ impl<'a> Reducer<Round<'a>> for RoundTrim {
         )
         .await;
         state.budget = Some(projection.budget);
+        if let Some((before, fold)) = projection.lossy_fold {
+            report_lossy_fold(
+                state.services.runtime_adapter,
+                before,
+                state.turn_history.canonical_mut(state.history),
+                state.config,
+                fold.dropped_messages,
+            )
+            .await?;
+        }
         let items = messages_before.saturating_sub(state.history.len());
         let shortened = projection.kept.map(|kept| kept.tool_results_shortened);
         if items == 0 && shortened.unwrap_or(0) == 0 {
@@ -133,7 +144,8 @@ impl<'a> Reducer<AfterTools<'a>> for MidTurnTrim {
                 PreflightCompaction::default()
             }
         };
-        // A projection: the canonical history keeps the trimmed turns.
+        // A projection; a trim that degraded a switch also folds the canonical
+        // history, reported like any durable in-turn compaction.
         let projection = preflight_trim_projection(
             state.history,
             state.turn_history,
@@ -143,6 +155,16 @@ impl<'a> Reducer<AfterTools<'a>> for MidTurnTrim {
             AFTER_TOOLS_TRIGGER,
         )
         .await;
+        if let Some((before, fold)) = projection.lossy_fold {
+            report_lossy_fold(
+                services.runtime_adapter,
+                before,
+                state.turn_history.canonical_mut(state.history),
+                state.config,
+                fold.dropped_messages,
+            )
+            .await?;
+        }
         Ok(Outcome {
             reason: Reason::OverHardLimit,
             removed: Removed {

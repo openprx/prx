@@ -135,6 +135,7 @@ impl crate::agent::turn_contracts::ToolLoopEventSink for ReduxToolLoopEventSink 
                 turns_after,
                 tokens_after,
                 used_context_tokens,
+                lossy_dropped,
             } => {
                 let mut replayed = source_history;
                 if let Err(error) = replayed.apply_patch(&patch) {
@@ -190,6 +191,18 @@ impl crate::agent::turn_contracts::ToolLoopEventSink for ReduxToolLoopEventSink 
                     })
                     .await
                     .map_err(|_| anyhow::anyhow!("chat action channel closed"))?;
+                // A lossy fold dropped turns without a handoff: the user is
+                // told so, once, instead of reading it as a compaction.
+                if let Some(dropped_messages) = lossy_dropped {
+                    self.action_tx
+                        .send(Action::HistoryCompactionDegraded {
+                            reason: crate::chat::action::CompactReason::ContextOverflow,
+                            dropped_messages,
+                        })
+                        .await
+                        .map_err(|_| anyhow::anyhow!("chat action channel closed"))?;
+                    return Ok(());
+                }
                 self.action_tx
                     .send(Action::SystemMessageAdded {
                         text: crate::chat::format_compact_feedback(

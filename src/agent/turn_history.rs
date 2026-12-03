@@ -507,6 +507,13 @@ impl CanonicalHistory {
             .collect()
     }
 
+    /// Whether the message at `index` is an acknowledged turn of the session
+    /// (not the pending request, this turn's tool traffic, a refresh aside or
+    /// a caller-supplied message). `false` past the end.
+    pub(crate) fn is_acknowledged(&self, index: usize) -> bool {
+        self.origins.get(index) == Some(&MessageOrigin::Acknowledged)
+    }
+
     /// Per message, index for index, the stored event ids it derives from
     /// (empty when it has none). A kept message must resolve to its own row.
     pub(crate) fn recorded_event_ids(&self) -> Vec<Vec<String>> {

@@ -100,15 +100,42 @@ fn view_tokens(history: &CanonicalHistory) -> usize {
 /// pre-compaction canonical history `before` and whose replacement is the
 /// compacted canonical history `compacted` (never the provider view, which may
 /// hold this turn's earlier trims).
-/// Lossy trims are not reported: they are the projection of one request, and
-/// the session keeps the turns a later handoff can still recover (the run loop
-/// rebuilds an inline view that diverged from the session after the turn).
-/// Nothing is sent when nobody listens or nothing changed.
+/// A lossy trim alone is not reported: it is the projection of one request.
+/// When it became a lossy fold of the canonical history, the fold is reported
+/// through [`report_lossy_fold`]. Nothing is sent when nobody listens or
+/// nothing changed.
 pub(crate) async fn report_durable_compaction(
     runtime_adapter: &ToolLoopRuntimeAdapter,
     before: Option<CanonicalHistory>,
     compacted: &CanonicalHistory,
     config: &crate::config::AgentCompactionConfig,
+) -> Result<()> {
+    report_compaction_patch(runtime_adapter, before, compacted, config, None).await
+}
+
+/// Report one lossy fold ([`super::lossy_fold`]) the loop applied to its
+/// canonical history after a degraded trim: the same exact patch as
+/// [`report_durable_compaction`], marked with the `dropped_messages` the fold
+/// removed, so the session adopts the folded history like a switch and the
+/// user is told once. The provider view is not re-derived: the trimmed view is
+/// what this request sends.
+pub(crate) async fn report_lossy_fold(
+    runtime_adapter: &ToolLoopRuntimeAdapter,
+    before: CanonicalHistory,
+    compacted: &CanonicalHistory,
+    config: &crate::config::AgentCompactionConfig,
+    dropped_messages: usize,
+) -> Result<()> {
+    report_compaction_patch(runtime_adapter, Some(before), compacted, config, Some(dropped_messages)).await
+}
+
+/// The report both kinds share; `lossy_dropped` is set for a lossy fold.
+async fn report_compaction_patch(
+    runtime_adapter: &ToolLoopRuntimeAdapter,
+    before: Option<CanonicalHistory>,
+    compacted: &CanonicalHistory,
+    config: &crate::config::AgentCompactionConfig,
+    lossy_dropped: Option<usize>,
 ) -> Result<()> {
     let Some(source_history) = before else {
         return Ok(());
@@ -159,6 +186,7 @@ pub(crate) async fn report_durable_compaction(
                 .saturating_sub(system_messages(compacted_messages)),
             tokens_after: view_tokens(compacted),
             used_context_tokens,
+            lossy_dropped,
         },
     )
     .await

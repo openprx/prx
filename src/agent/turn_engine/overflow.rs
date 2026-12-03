@@ -7,17 +7,20 @@ use crate::agent::compaction::{
     COMPACTION_KEEP_RECENT_MESSAGES, CompactionBuild, build_configurable_compaction_patch_with_source_history,
     persist_context_switch_degradation,
 };
-use crate::agent::context_budget::{PRE_TURN_FLUSH_THRESHOLD, estimate_history_tokens, plan_context_budget};
+use crate::agent::context_budget::{
+    PRE_TURN_FLUSH_THRESHOLD, estimate_history_tokens, plan_context_budget, planning_history_tokens,
+};
 use crate::agent::context_preflight::{
     CapturedTurnRequest, RestoredRequestPosition, capture_current_turn_request, restore_current_turn_request,
 };
 use crate::agent::history::apply_aggressive_trim;
 use crate::agent::turn_history::TurnHistory;
-use crate::context::reduce::engine::report_durable_compaction;
+use crate::context::reduce::engine::{report_durable_compaction, report_lossy_fold};
 use crate::context::reduce::keep_progress::{
     ProgressTrim, budget_trim_keeping_round, current_turn_round_start, finish_kept_round, log_adopted_view,
     recent_messages_covering_round, trim_projection_keeping_progress,
 };
+use crate::context::reduce::lossy_fold::adopt_lossy_fold;
 use crate::providers::ChatMessage;
 
 use super::rederive_provider_view;
@@ -63,14 +66,18 @@ pub(super) async fn recover_from_overflow(
     tracing::warn!("Context overflow detected; running compaction and retrying LLM call");
     // The handoff or summary is built from and applied to the canonical
     // history and reported to the session authority; every trim below is
-    // this retry's projection of the provider view only, so the session
-    // keeps the turns a later handoff can still recover.
+    // this retry's projection of the provider view, except a trim that
+    // answered a `switch` with no exact handoff: that one is folded into the
+    // canonical history and reported as a lossy fold.
     let mut durable_applied = false;
     // The last trim of this retry's projection, for the adopted-view log.
     let mut adopted: Option<ProgressTrim> = None;
     if let Some(config) = compaction_config {
         let mut before_trim = plan_context_budget(history, config, PRE_TURN_FLUSH_THRESHOLD);
         let mut degraded_reason = None;
+        // Set when this retry trimmed without a handoff: the planning tokens of
+        // the view before that trim, for the lossy fold.
+        let mut planning_before_trim = None;
         let canonical = turn_history.canonical_mut(history);
         let canonical_request = capture_current_turn_request(canonical.messages());
         // Budgeted on the overflowed provider view, built from
@@ -152,6 +159,7 @@ pub(super) async fn recover_from_overflow(
                 }
             }
         } else {
+            planning_before_trim = Some(planning_history_tokens(history));
             let stream_provider = runtime_adapter.stream_provider;
             let handoff_failed = degraded_reason == Some("handoff_failed");
             adopted = Some(turn_history.reshape(history, |view| {
@@ -192,6 +200,31 @@ pub(super) async fn recover_from_overflow(
                 after_trim.available_input_tokens,
             )
             .await;
+            // The trim that answered a switch with no exact handoff is kept:
+            // the session starts from it, so the next request does not
+            // overflow again. The view is not re-derived.
+            if let Some(planning_before) = planning_before_trim {
+                let planning_after = planning_history_tokens(history);
+                if let Some((before, fold)) = adopt_lossy_fold(
+                    turn_history.canonical_mut(history),
+                    planning_before,
+                    planning_after,
+                    document_ingest.as_ref(),
+                    OVERFLOW_TRIGGER,
+                    reason,
+                )
+                .await
+                {
+                    report_lossy_fold(
+                        &runtime_adapter,
+                        before,
+                        turn_history.canonical_mut(history),
+                        config,
+                        fold.dropped_messages,
+                    )
+                    .await?;
+                }
+            }
         }
     } else {
         adopted = Some(turn_history.reshape(history, |view| {

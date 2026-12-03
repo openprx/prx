@@ -470,6 +470,10 @@ pub(crate) enum ToolLoopEvent {
         turns_after: usize,
         tokens_after: usize,
         used_context_tokens: usize,
+        /// `Some(n)` when the patch is a lossy fold after a degraded trim
+        /// (`n` user and assistant messages dropped from the session without a
+        /// handoff); `None` for a handoff, a summary or an evicted page.
+        lossy_dropped: Option<usize>,
     },
     ToolStarted {
         tool_call_id: String,

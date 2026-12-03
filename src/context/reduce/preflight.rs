@@ -3,12 +3,14 @@
 //! request's view after it.
 
 use super::keep_progress::{KeptProgress, log_adopted_view, trim_projection_keeping_progress};
+use super::lossy_fold::{LossyFold, adopt_lossy_fold};
 use crate::agent::compaction::{
     CompactionApply, apply_configurable_compaction_over_view, persist_context_switch_degradation,
 };
 use crate::agent::context_budget::{
     ContextBudgetSnapshot, PRE_TURN_FLUSH_THRESHOLD, budgeted_request_tool_tokens, budgeted_tokens,
-    estimate_budgeted_request_tokens, plan_context_budget, reserve_request_tool_surface, token_source_label,
+    estimate_budgeted_request_tokens, plan_context_budget, planning_history_tokens, reserve_request_tool_surface,
+    token_source_label,
 };
 use crate::agent::context_preflight::{RestoredRequestPosition, capture_current_turn_request};
 use crate::agent::document_ingest::DocumentIngestRuntime;
@@ -150,11 +152,18 @@ pub(crate) async fn preflight_durable_compaction(
 pub(crate) struct TrimProjection {
     pub(crate) budget: ContextBudgetSnapshot,
     pub(crate) kept: Option<KeptProgress>,
+    /// The canonical history before the lossy fold this trim became, and what
+    /// the fold removed; the caller reports it to its session authority
+    /// ([`super::engine::report_lossy_fold`]).
+    pub(crate) lossy_fold: Option<(crate::agent::turn_history::CanonicalHistory, LossyFold)>,
 }
 
 /// The projection phase of the hard budget preflight: a provider view still
-/// over the hard limit is trimmed for this request only (the canonical history
-/// keeps every turn), preserving the replacement the durable phase applied.
+/// over the hard limit is trimmed for this request, preserving the replacement
+/// the durable phase applied. When the trim degraded a `switch` that could not
+/// write an exact handoff, the same cut is folded into the canonical history
+/// (a lossy fold, [`super::lossy_fold`]); otherwise the canonical history
+/// keeps every turn.
 /// The request goes back when the trim took it. The newest tool round of the
 /// current turn stays, shortened rather than removed when it does not fit
 /// ([`super::keep_progress`]).
@@ -168,7 +177,11 @@ pub(crate) async fn preflight_trim_projection(
 ) -> TrimProjection {
     let budget = plan_context_budget(view, config, PRE_TURN_FLUSH_THRESHOLD);
     if !budget.over_hard_limit {
-        return TrimProjection { budget, kept: None };
+        return TrimProjection {
+            budget,
+            kept: None,
+            lossy_fold: None,
+        };
     }
     let is_switch = matches!(config.mode, crate::config::AgentCompactionMode::Switch);
     let replacement_len = compaction.replacement_len;
@@ -191,6 +204,7 @@ pub(crate) async fn preflight_trim_projection(
     // The newest tool round of this turn is the work the model just asked
     // for: it stays, in preference to everything older, or the model asks for
     // it again every round (see `keep_progress`).
+    let planning_before = planning_history_tokens(view);
     let trim = turn_history.reshape(view, |view| {
         let current_request = capture_current_turn_request(view);
         trim_projection_keeping_progress(
@@ -218,6 +232,7 @@ pub(crate) async fn preflight_trim_projection(
         Some(after.available_input_tokens),
         trim,
     );
+    let mut lossy_fold = None;
     if let Some(degraded) = degraded_reason {
         let reason: &'static str = degraded;
         tracing::warn!(
@@ -234,9 +249,19 @@ pub(crate) async fn preflight_trim_projection(
             after.available_input_tokens,
         )
         .await;
+        lossy_fold = adopt_lossy_fold(
+            turn_history.canonical_mut(view),
+            planning_before,
+            planning_history_tokens(view),
+            audit,
+            trigger,
+            reason,
+        )
+        .await;
     }
     TrimProjection {
         budget: after,
         kept: trim.kept,
+        lossy_fold,
     }
 }
