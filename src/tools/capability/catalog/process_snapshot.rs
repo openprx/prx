@@ -45,6 +45,8 @@ struct Entry {
     target: ExecutionTarget,
     binding_digest: Option<[u8; 32]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    mcp_process_binding: Option<crate::tools::mcp::McpProcessBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     skill_metadata: Option<crate::skills::SkillMetadata>,
     exposure: Exposure,
     availability: CapabilityAvailability,
@@ -88,6 +90,7 @@ impl CapabilityCatalog {
                     fingerprint: entry.fingerprint.0,
                     target: entry.target.clone(),
                     binding_digest: entry.binding_digest,
+                    mcp_process_binding: entry.mcp_process_binding,
                     skill_metadata: entry.skill_metadata.as_deref().cloned(),
                     exposure: entry.exposure.clone(),
                     availability: entry.availability.clone(),
@@ -160,6 +163,15 @@ impl CapabilityCatalog {
                     op_ids: ops.iter().map(|op| OpId::new(op)).collect(),
                 });
             anyhow::ensure!(entry.risk == risk_for_effect(effect), "process catalog risk is invalid");
+            if let Some(binding) = entry.mcp_process_binding {
+                anyhow::ensure!(
+                    family == CapabilityTarget::Mcp
+                        && entry.binding_digest.is_some()
+                        && binding.state_epoch < u64::MAX
+                        && binding.server_generation < u64::MAX,
+                    "process MCP binding metadata is invalid"
+                );
+            }
             if let Some(metadata) = &entry.skill_metadata {
                 anyhow::ensure!(
                     family == CapabilityTarget::Skill
@@ -191,6 +203,7 @@ impl CapabilityCatalog {
                     generation: expected_generation,
                     target: entry.target,
                     binding_digest: entry.binding_digest,
+                    mcp_process_binding: entry.mcp_process_binding,
                     skill_metadata: entry.skill_metadata.map(Arc::new),
                     exposure: entry.exposure,
                     availability: entry.availability,

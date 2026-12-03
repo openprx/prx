@@ -63,6 +63,7 @@ pub(crate) struct CapabilityEntry {
     pub generation: CatalogGeneration,
     pub target: ExecutionTarget,
     pub binding_digest: Option<[u8; 32]>,
+    pub mcp_process_binding: Option<crate::tools::mcp::McpProcessBinding>,
     pub skill_metadata: Option<Arc<SkillMetadata>>,
     pub exposure: Exposure,
     pub availability: CapabilityAvailability,
@@ -499,6 +500,7 @@ impl CapabilityCatalog {
             )?;
             entry.aliases.push(discovered.tool.clone());
             entry.binding_digest = Some(discovered.state_digest);
+            entry.mcp_process_binding = crate::tools::mcp::process_binding_for_digest(discovered.state_digest);
             entry.full_only = discovered.full_only;
             let op = OpId::new(&crate::security::op_id::op_id(
                 "mcp_call",
@@ -1120,6 +1122,7 @@ fn entry_from_spec(
         generation: CatalogGeneration([0; 32]),
         target,
         binding_digest: None,
+        mcp_process_binding: None,
         skill_metadata: None,
         exposure,
         availability,

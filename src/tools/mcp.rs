@@ -9,7 +9,6 @@ use parking_lot::{Mutex, RwLock};
 use rmcp::transport::TokioChildProcess;
 use serde::Serialize;
 use serde_json::json;
-use sha2::Digest;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -198,6 +197,13 @@ struct RuntimeState {
     /// them (filled only with `keep_full_only`; `effective_config` then holds
     /// the unnarrowed definition for Full callers).
     below_full: HashMap<String, McpServerConfig>,
+    /// Process-binding provenance for each currently discovered server in this
+    /// snapshot, re-recorded into the in-process provenance cache on
+    /// `capability_snapshot()`.
+    server_process_bindings: Vec<([u8; 32], process_binding::McpProcessBinding)>,
+    /// One-shot baseline seeded from an authenticated parent catalog in a
+    /// `session-worker` OS process; consumed on the worker's initial discovery.
+    process_baseline: Option<process_binding::ProcessBaseline>,
 }
 
 struct StdioSession {
@@ -366,6 +372,8 @@ impl McpTool {
             full_level: security.autonomy == crate::security::AutonomyLevel::Full,
             keep_full_only: false,
             below_full: HashMap::new(),
+            server_process_bindings: Vec::new(),
+            process_baseline: None,
         };
 
         let tool = Self {
@@ -550,7 +558,11 @@ impl McpTool {
     }
 
     pub(crate) fn capability_snapshot(&self) -> Vec<McpCapabilitySpec> {
-        self.state.read().capability_specs.clone()
+        let state = self.state.read();
+        for &(digest, binding) in &state.server_process_bindings {
+            process_binding::record(digest, binding);
+        }
+        state.capability_specs.clone()
     }
 
     fn rebuild_catalog_snapshot(&self) {
@@ -558,7 +570,7 @@ impl McpTool {
     }
 
     fn publish_catalog_snapshot(state: &mut RuntimeState, root: ToolSpec) {
-        let capabilities = Self::capability_specs_from_state(state);
+        let (capabilities, server_process_bindings) = Self::build_capability_specs_from_state(state);
         let mut specs = Vec::with_capacity(capabilities.len() + 1);
         specs.push((root, None));
         specs.extend(
@@ -568,13 +580,25 @@ impl McpTool {
         );
         state.catalog_snapshot = super::SharedToolCatalogSnapshot::new(specs);
         state.capability_specs = capabilities;
+        state.server_process_bindings = server_process_bindings;
     }
 
+    #[cfg(test)]
     fn capability_specs_from_state(state: &RuntimeState) -> Vec<McpCapabilitySpec> {
+        Self::build_capability_specs_from_state(state).0
+    }
+
+    fn build_capability_specs_from_state(
+        state: &RuntimeState,
+    ) -> (
+        Vec<McpCapabilitySpec>,
+        Vec<([u8; 32], process_binding::McpProcessBinding)>,
+    ) {
         let mut snapshot = Vec::new();
+        let mut server_bindings = Vec::new();
         // Epoch exhaustion cannot re-authorize an old reference.
         if state.mcp_state_epoch == u64::MAX {
-            return snapshot;
+            return (snapshot, server_bindings);
         }
         // One table over every server, so an alias is unique across servers as well.
         let aliases = alias::alias_table(state.discovered_tools.iter().filter_map(|(server, tools)| {
@@ -591,18 +615,17 @@ impl McpTool {
             if generation == u64::MAX {
                 continue;
             }
-            // `env` is a HashMap; canonicalize through Value's sorted map so
-            // equivalent effective launch configs have the same generation.
-            let Ok(config_bytes) = serde_json::to_value(server_config).and_then(|value| serde_json::to_vec(&value))
-            else {
+            let Some(config_bytes) = process_binding::canonical_server_config_bytes(server_config) else {
                 continue;
             };
-            let mut state_hasher = sha2::Sha256::new();
-            state_hasher.update(b"prx.mcp.runtime-binding.v2\0");
-            state_hasher.update(state.mcp_state_epoch.to_be_bytes());
-            state_hasher.update(generation.to_be_bytes());
-            state_hasher.update(config_bytes);
-            let state_digest: [u8; 32] = state_hasher.finalize().into();
+            let state_digest = process_binding::state_digest(state.mcp_state_epoch, generation, &config_bytes);
+            let binding = process_binding::McpProcessBinding {
+                config_digest: process_binding::config_digest(&config_bytes),
+                state_epoch: state.mcp_state_epoch,
+                server_generation: generation,
+            };
+            process_binding::record(state_digest, binding);
+            server_bindings.push((state_digest, binding));
             for (tool, metadata) in tools {
                 let Some(alias_name) = aliases.get(server).and_then(|names| names.get(tool)) else {
                     continue;
@@ -634,7 +657,7 @@ impl McpTool {
             }
         }
         snapshot.sort_by(|left, right| left.spec.name.cmp(&right.spec.name));
-        snapshot
+        (snapshot, server_bindings)
     }
 
     pub fn server_runtime_info(&self) -> Vec<McpServerRuntimeInfo> {
@@ -1270,8 +1293,13 @@ impl McpTool {
         *self.ttl_due.lock() = ttl_deadlines;
 
         let mut state = self.state.write();
-        state.mcp_state_epoch = state.mcp_state_epoch.saturating_add(1);
-        state.server_generations.clear();
+        let baseline = state.process_baseline.take();
+        if !force && let Some(baseline) = baseline {
+            process_binding::apply_baseline(baseline, &new_config, &mut state);
+        } else {
+            state.mcp_state_epoch = state.mcp_state_epoch.saturating_add(1);
+            state.server_generations.clear();
+        }
         state.effective_config = new_config;
         state.below_full = below_full;
         state.discovered_tools = discovered;
@@ -1807,6 +1835,8 @@ pub(super) mod level_view;
 mod lifecycle;
 mod listen;
 mod notify;
+mod process_binding;
+pub(crate) use process_binding::{McpProcessBinding, lookup as process_binding_for_digest};
 mod resources;
 mod result;
 pub(super) mod subscription_stream;

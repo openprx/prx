@@ -258,6 +258,17 @@ worker (allowed, hidden and direct names) inside its sealed `call_context`
 it does not read the tool tiering from its own configuration. The parity check
 above is unchanged.
 
+For dynamic MCP aliases, the sealed `ProcessCatalogSnapshot` carries each
+entry's canonical effective server-configuration digest and the parent's runtime
+counters (`state_epoch`, `server_generation`) alongside `binding_digest`. A
+process worker seeds its uninitialized `McpTool` with that authenticated
+baseline so its initial discovery aligns with the parent's sealed
+`binding_digest` if and only if the worker's canonical effective server
+configuration matches the parent's sealed digest bit-for-bit. The baseline is
+one-shot and consumed on initial discovery: any config drift, schema drift, or
+subsequent in-process refresh or tool-list change inside the worker advances the
+counters and fails parity or dispatch with `binding` / `StaleCapability`.
+
 Parent-proxy execution uses a bidirectional framed protocol separate from final
 human-readable output. Each request carries run id, tool call id, public tool
 name, arguments, sealed scope, and cancellation identity. The parent resolves

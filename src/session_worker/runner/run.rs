@@ -652,7 +652,7 @@ async fn run_owned_manifest(
         }
         extensions
     };
-    let mut full_tools = tools::all_tools_with_runtime_ext_and_extensions(
+    let full_tools_bundle = tools::all_tools_with_runtime_ext_and_extensions(
         Arc::new(tool_config.clone()),
         shared_config.clone(),
         &security,
@@ -668,8 +668,21 @@ async fn run_owned_manifest(
         &tool_config,
         extensions,
         Some(Arc::clone(&hooks)),
-    )
-    .tools;
+    );
+    if let Some(mcp) = &full_tools_bundle.mcp_tool {
+        let parent_catalog = ordinary_authority
+            .as_ref()
+            .map(|authority| authority.snapshots().catalog.as_ref())
+            .or_else(|| {
+                operator_authority
+                    .as_ref()
+                    .map(|authority| authority.snapshots().catalog.as_ref())
+            });
+        if let Some(catalog) = parent_catalog {
+            mcp.seed_process_baseline(catalog);
+        }
+    }
+    let mut full_tools = full_tools_bundle.tools;
 
     if let Some(source_reader) = source_skill_reader {
         let reader = full_tools
