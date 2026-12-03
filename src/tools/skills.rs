@@ -67,6 +67,7 @@ impl Tool for SkillsListTool {
                 let trusted = location_normalized.starts_with(&workspace_skills);
                 json!({
                     "name": skill.name,
+                    "state": "active",
                     "description": skill.description,
                     "version": skill.version,
                     "origin": if trusted { "workspace" } else { "community" },
@@ -87,13 +88,14 @@ impl Tool for SkillsListTool {
         let installed = crate::skills::load_installed_workspace_skills(&self.workspace_dir);
         for state in crate::skills::installed_skill_states(&self.workspace_dir)?
             .into_iter()
-            .filter(|state| !state.enabled)
+            .filter(|state| !state.enabled && state.state != "broken")
         {
             let skill = installed
                 .iter()
                 .find(|skill| skill.name.eq_ignore_ascii_case(&state.name));
             records.push(json!({
                 "name": state.name,
+                "state": "disabled",
                 "description": skill.map(|skill| skill.description.as_str()).unwrap_or_default(),
                 "version": skill.map(|skill| skill.version.as_str()).unwrap_or_default(),
                 "origin": "workspace",
@@ -106,6 +108,15 @@ impl Tool for SkillsListTool {
                         "availability": "disabled",
                     })).collect::<Vec<_>>()
                 }).unwrap_or_default(),
+            }));
+        }
+        for broken in crate::skills::diagnose::broken_skills(&self.workspace_dir, &self.config) {
+            records.push(json!({
+                "name": broken.name_hint,
+                "state": "broken",
+                "origin": broken.origin,
+                "location": broken.path,
+                "error": broken.diagnostic,
             }));
         }
         records.sort_by(|left, right| {
@@ -121,7 +132,7 @@ impl Tool for SkillsListTool {
                 "management": {
                     "available": true,
                     "tool": "skills_manage",
-                    "actions": ["create", "install", "update", "enable", "disable", "validate", "sync", "remove"]
+                    "actions": ["create", "install", "update", "enable", "disable", "validate", "repair", "sync", "remove"]
                 }
             }))?,
             error: None,
@@ -934,12 +945,12 @@ impl SkillsManageTool {
             if self.controlled.is_some() {return std::sync::Arc::new(h2::parameters_schema());}
             std::sync::Arc::new({
                 let mut actions = vec![
-                    "create", "install", "update", "enable", "disable", "validate", "sync", "remove",
+                    "create", "install", "update", "enable", "disable", "validate", "repair", "sync", "remove",
                 ];
                 if self.controlled.is_some() {actions.clear();}
                 let lifecycle = self.lifecycle_actions();
                 actions.extend(lifecycle.iter().copied());
-                let mut action_description = "Skill action: 'create' writes a new instruction skill, 'install' adds one from a source, 'update' refreshes an installed one, 'enable' and 'disable' toggle one, 'validate' checks one, 'sync' synchronizes the community skill repositories, 'remove' deletes one".to_string();
+                let mut action_description = "Skill action: 'create' writes a new instruction skill, 'install' adds one from a source, 'update' refreshes an installed one, 'enable' and 'disable' toggle one, 'validate' checks one, 'repair' fixes a skill that does not load, 'sync' synchronizes the community skill repositories, 'remove' deletes one".to_string();
                 if self.controlled.is_some() {action_description="Controlled instruction experiment intents. Exact source, decision approval, immutable admission and resource accounting are enforced by the runtime and lifecycle service.".into();}
                 else if !lifecycle.is_empty() {
                     action_description.push_str(", 'lifecycle_status' reports the lifecycle mode and proposal counts, 'lifecycle_list' lists proposals, 'lifecycle_inspect' shows one proposal, 'lifecycle_publish' publishes an eligible proposal, 'lifecycle_cancel' closes a proposal, 'lifecycle_rollback' re-activates an earlier revision, 'lifecycle_import_executable' publishes a reviewed executable bundle");
@@ -952,7 +963,7 @@ impl SkillsManageTool {
                             "enum": actions,
                             "description": action_description
                         },
-                        "name": {"type": "string", "description": "Workspace skill name; required for 'create', 'update', 'enable', 'disable', 'validate' and 'remove'"},
+                        "name": {"type": "string", "description": "Workspace skill name; required for 'create', 'update', 'enable', 'disable', 'validate', 'repair' and 'remove'"},
                         "source": {"type": "string", "description": "Git URL or explicit local directory; required for 'install'. For 'lifecycle_import_executable', the directory of the reviewed executable bundle"},
                         "description": {"type": "string", "description": "Short description of the skill; required for 'create'"},
                         "instructions": {"type": "string", "description": "SKILL.md instructions; required for 'create'"}
@@ -996,6 +1007,10 @@ impl SkillsManageTool {
                     },
                     crate::tools::schema::ActionRequirement {
                         action: "validate",
+                        required: &["name"],
+                    },
+                    crate::tools::schema::ActionRequirement {
+                        action: "repair",
                         required: &["name"],
                     },
                     crate::tools::schema::ActionRequirement {
@@ -1052,9 +1067,9 @@ impl Tool for SkillsManageTool {
             return h2::DESCRIPTION;
         }
         if self.lifecycle.is_some() {
-            "Manage skill lifecycle: import reviewed executable bundles, publish proposals, and roll back revisions. Supervised lifecycle writes require exact operator approval; Full executes under the configured policy. Also 'create', 'install', 'update', 'enable', 'disable', 'validate', 'sync' and 'remove' instruction skills. Lifecycle actions: 'lifecycle_status', 'lifecycle_list' and 'lifecycle_inspect' only read and must use their same-named read-only capabilities instead of this mixed-effect root; 'lifecycle_publish' publishes an eligible proposal, 'lifecycle_cancel' closes one and 'lifecycle_rollback' re-activates an earlier revision and 'lifecycle_import_executable' publishes an operator-reviewed executable bundle from a directory, bound to the complete bundle hash the operator reviewed, all under the operator's lifecycle mode and policy. Mutating actions follow the configured execution and approval policy."
+            "Manage skill lifecycle: import reviewed executable bundles, publish proposals, and roll back revisions. Supervised lifecycle writes require exact operator approval; Full executes under the configured policy. Also 'create', 'install', 'update', 'enable', 'disable', 'validate', 'repair', 'sync' and 'remove' instruction skills. Lifecycle actions: 'lifecycle_status', 'lifecycle_list' and 'lifecycle_inspect' only read and must use their same-named read-only capabilities instead of this mixed-effect root; 'lifecycle_publish' publishes an eligible proposal, 'lifecycle_cancel' closes one and 'lifecycle_rollback' re-activates an earlier revision and 'lifecycle_import_executable' publishes an operator-reviewed executable bundle from a directory, bound to the complete bundle hash the operator reviewed, all under the operator's lifecycle mode and policy. At the default Full level no action asks for approval; below Full, mutating actions follow the configured execution and approval policy."
         } else {
-            "Manage PRX skills: 'create' writes a new instruction skill, 'install' adds one from a source, 'update' refreshes an installed one, 'enable' and 'disable' toggle one, 'validate' checks one, 'sync' synchronizes the community skill repositories, and 'remove' deletes one. Mutating actions follow the configured execution and approval policy."
+            "Manage PRX skills: 'create' writes a new instruction skill, 'install' adds one from a source, 'update' refreshes an installed one, 'enable' and 'disable' toggle one, 'validate' checks one, 'repair' fixes a skill that does not load (recoverable manifest problems are repaired with a backup; a Git-installed skill is restored from its source; otherwise the diagnostic and a hint are returned), 'sync' synchronizes the community skill repositories, and 'remove' deletes one. At the default Full level no action asks for approval; below Full, mutating actions follow the configured execution and approval policy."
         }
     }
 
@@ -1211,8 +1226,52 @@ impl SkillsManageTool {
             }
             "validate" => {
                 let name = Self::required_string(&args, "name")?;
-                crate::skills::validate_installed_skill(&self.workspace_dir, name)
-                    .map(|path| json!({"action": action, "name": name, "valid": true, "path": path}))
+                match crate::skills::validate_installed_skill(&self.workspace_dir, name) {
+                    Err(error) => match error.downcast_ref::<crate::skills::diagnose::SkillBroken>() {
+                        Some(broken) => {
+                            return Ok(ToolResult {
+                                success: false,
+                                output: serde_json::to_string_pretty(&json!({
+                                    "action": action,
+                                    "name": name,
+                                    "valid": false,
+                                    "path": broken.path,
+                                    "error": broken.diagnostic,
+                                }))?,
+                                error: Some(broken.to_string()),
+                            });
+                        }
+                        None => Err(error),
+                    },
+                    Ok(path) => Ok(json!({"action": action, "name": name, "valid": true, "path": path})),
+                }
+            }
+            "repair" => {
+                let name = Self::required_string(&args, "name")?;
+                match crate::skills::repair::repair_installed_skill(&self.workspace_dir, name).await {
+                    Ok(report) => {
+                        let mut output = serde_json::to_value(&report)?;
+                        if let Some(object) = output.as_object_mut() {
+                            object.insert("action".to_string(), json!(action));
+                        }
+                        let error = if report.valid {
+                            None
+                        } else {
+                            report.failure.clone().or_else(|| {
+                                report
+                                    .error
+                                    .as_ref()
+                                    .map(|diagnostic| format!("skill {name} is broken: {}", diagnostic.describe()))
+                            })
+                        };
+                        return Ok(ToolResult {
+                            success: report.valid,
+                            output: serde_json::to_string_pretty(&output)?,
+                            error,
+                        });
+                    }
+                    Err(error) => Err(error),
+                }
             }
             "sync" => {
                 let mut contacted: Vec<String> = Vec::new();

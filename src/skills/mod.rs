@@ -13,8 +13,10 @@ use std::sync::{Arc, LazyLock};
 pub(crate) mod agent_selection;
 mod catalog_stamp;
 mod community_sync;
+pub mod diagnose;
 pub mod discovery;
 mod publication;
+pub mod repair;
 pub use community_sync::sync_community_skill_repositories;
 pub(crate) use publication::publish_staged_skill_inactive;
 pub mod lifecycle;
@@ -156,11 +158,11 @@ pub(crate) fn catalog_skill_metadata(workspace_dir: &Path, config: &crate::confi
         }
     }
     if let Some(root) = resolve_openclaw_skills_dir(config.skills.openclaw_skills_dir.as_deref()) {
-        collect_directory_skill_metadata(&root.join("skills"), &mut discovered);
+        collect_directory_skill_metadata(&root.join("skills"), &mut discovered, false);
     }
     let workspace_root = workspace_dir.join("skills");
     let mut workspace = BTreeMap::<String, SkillMetadata>::new();
-    collect_directory_skill_metadata(&workspace_root, &mut workspace);
+    collect_directory_skill_metadata(&workspace_root, &mut workspace, true);
     let disabled: BTreeSet<_> = sorted_directory_entries(&workspace_root.join(DISABLED_SKILL_MARKER))
         .unwrap_or_default()
         .into_iter()
@@ -193,12 +195,14 @@ pub(crate) fn catalog_skill_metadata(workspace_dir: &Path, config: &crate::confi
         .collect()
 }
 
-fn collect_directory_skill_metadata(root: &Path, discovered: &mut BTreeMap<String, SkillMetadata>) {
+/// `follow_links` is true only for the workspace root, whose linked entries the
+/// user installed on purpose; a community checkout's symlinks are never followed.
+fn collect_directory_skill_metadata(root: &Path, discovered: &mut BTreeMap<String, SkillMetadata>, follow_links: bool) {
     use sha2::Digest;
 
     for entry in sorted_directory_entries(root).unwrap_or_default() {
         let path = entry.path();
-        if entry.file_type().is_ok_and(|kind| kind.is_symlink()) || !path.is_dir() {
+        if (!follow_links && entry.file_type().is_ok_and(|kind| kind.is_symlink())) || !path.is_dir() {
             continue;
         }
         let Some(fallback_name) = entry.file_name().to_str().map(str::to_owned) else {
@@ -438,6 +442,15 @@ fn resolve_installed_skill_path(workspace_dir: &Path, name: &str) -> Result<Path
             return Ok(path);
         }
     }
+    // A skill that does not load is still addressable by its directory name, so
+    // validate, repair, enable, disable and remove can reach it.
+    for entry in sorted_directory_entries(&root).unwrap_or_default() {
+        if let Some((directory_name, path, _)) = diagnose::diagnose_workspace_entry(&entry)
+            && directory_name.eq_ignore_ascii_case(name)
+        {
+            return Ok(path);
+        }
+    }
     bail!("Skill not found: {name}")
 }
 
@@ -630,7 +643,13 @@ fn mark_open_skills_synced(repo_dir: &Path) -> Result<()> {
 /// Load a skill from a SKILL.toml manifest
 fn load_skill_toml(path: &Path) -> Result<Skill> {
     let content = read_utf8_bounded(path, MAX_MANIFEST_BYTES)?;
-    let manifest: SkillManifest = toml::from_str(&content)?;
+    Ok(skill_from_toml_text(&content, path)?)
+}
+
+/// Parse manifest text into a skill; the error keeps the TOML span so a
+/// diagnosis can name the line.
+fn skill_from_toml_text(content: &str, path: &Path) -> Result<Skill, toml::de::Error> {
+    let manifest: SkillManifest = toml::from_str(content)?;
 
     Ok(Skill {
         name: bounded_text(&manifest.skill.name, MAX_DESCRIPTION_BYTES),
@@ -1255,6 +1274,10 @@ pub struct InstalledSkillState {
     pub name: String,
     pub path: PathBuf,
     pub enabled: bool,
+    /// `active`, `disabled` or `broken`.
+    pub state: &'static str,
+    /// Why the entry does not load; set only when `state` is `broken`.
+    pub error: Option<diagnose::SkillDiagnostic>,
 }
 
 /// Return workspace-owned skill entries, including disabled entries that are
@@ -1266,22 +1289,26 @@ pub fn installed_skill_states(workspace_dir: &Path) -> Result<Vec<InstalledSkill
     }
     let mut states = Vec::new();
     for entry in sorted_directory_entries(&root)? {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let Some(directory_name) = entry.file_name().to_str().map(ToString::to_string) else {
+        let Some((directory_name, path, loaded)) = diagnose::diagnose_workspace_entry(&entry) else {
             continue;
         };
-        if directory_name.starts_with('.') || validate_skill_name(&directory_name).is_err() {
-            continue;
-        }
-        let Some(skill) = load_skill_from_entry_dir(&path) else {
-            continue;
-        };
-        let name = skill.name;
         let enabled = !disabled_skill_marker(workspace_dir, &directory_name).is_file();
-        states.push(InstalledSkillState { name, path, enabled });
+        states.push(match loaded {
+            Ok(skill) => InstalledSkillState {
+                name: skill.name,
+                path,
+                enabled,
+                state: if enabled { "active" } else { "disabled" },
+                error: None,
+            },
+            Err(diagnostic) => InstalledSkillState {
+                name: directory_name,
+                path,
+                enabled,
+                state: "broken",
+                error: Some(diagnostic),
+            },
+        });
     }
     Ok(states)
 }
@@ -1356,7 +1383,7 @@ pub async fn install_skill_from_source(workspace_dir: &Path, source: &str) -> Re
     if let Some(staged_skill) = load_skill_from_entry_dir(&staging) {
         let duplicate = installed_skill_states(workspace_dir)?
             .into_iter()
-            .any(|installed| installed.name.eq_ignore_ascii_case(&staged_skill.name));
+            .any(|installed| installed.state != "broken" && installed.name.eq_ignore_ascii_case(&staged_skill.name));
         if duplicate {
             cleanup_staged_skill(&staging);
             bail!("Skill already installed with manifest name: {}", staged_skill.name);
@@ -1418,6 +1445,14 @@ pub fn set_installed_skill_enabled(workspace_dir: &Path, name: &str, enabled: bo
 
 pub fn validate_installed_skill(workspace_dir: &Path, name: &str) -> Result<PathBuf> {
     let path = resolve_installed_skill_path(workspace_dir, name)?;
+    if let Err(diagnostic) = diagnose::diagnose_entry(&path) {
+        return Err(diagnose::SkillBroken {
+            name: name.to_string(),
+            path,
+            diagnostic,
+        }
+        .into());
+    }
     validate_staged_skill(&path)?;
     Ok(path)
 }
@@ -1521,9 +1556,10 @@ pub async fn handle_command(command: crate::SkillCommands, config: &crate::confi
             let skills = load_skills_with_config(workspace_dir, config);
             let disabled = installed_skill_states(workspace_dir)?
                 .into_iter()
-                .filter(|skill| !skill.enabled)
+                .filter(|skill| !skill.enabled && skill.state != "broken")
                 .collect::<Vec<_>>();
-            if skills.is_empty() && disabled.is_empty() {
+            let broken = diagnose::broken_skills(workspace_dir, config);
+            if skills.is_empty() && disabled.is_empty() && broken.is_empty() {
                 println!("No workspace skills installed.");
                 println!("Native skill management is available to the agent through skills_manage.");
                 println!();
@@ -1532,7 +1568,16 @@ pub async fn handle_command(command: crate::SkillCommands, config: &crate::confi
                 println!();
                 println!("  Or install: prx skills install <source>");
             } else {
-                println!("Skills ({} active, {} disabled):", skills.len(), disabled.len());
+                if broken.is_empty() {
+                    println!("Skills ({} active, {} disabled):", skills.len(), disabled.len());
+                } else {
+                    println!(
+                        "Skills ({} active, {} disabled, {} broken):",
+                        skills.len(),
+                        disabled.len(),
+                        broken.len()
+                    );
+                }
                 println!();
                 for skill in &skills {
                     println!(
@@ -1562,6 +1607,16 @@ pub async fn handle_command(command: crate::SkillCommands, config: &crate::confi
                         console::style(&skill.name).white().bold(),
                         console::style("disabled").yellow(),
                         skill.path.display()
+                    );
+                }
+                for skill in &broken {
+                    let diagnostic = &skill.diagnostic;
+                    println!(
+                        "  {} {} — {} {}",
+                        console::style(&skill.name_hint).white().bold(),
+                        console::style("broken").red(),
+                        diagnostic.location(),
+                        diagnostic.message
                     );
                 }
             }
@@ -1597,6 +1652,14 @@ pub async fn handle_command(command: crate::SkillCommands, config: &crate::confi
                 name,
                 target.display()
             );
+        }
+        crate::SkillCommands::Repair { name } => {
+            let report = repair::repair_installed_skill(workspace_dir, &name).await?;
+            if !report.valid {
+                eprintln!("{}", report.cli_text());
+                bail!("skill '{name}' could not be repaired");
+            }
+            println!("  {} {}", console::style("✓").green().bold(), report.cli_text());
         }
         crate::SkillCommands::Enable { name } => {
             set_installed_skill_enabled(workspace_dir, &name, true)?;

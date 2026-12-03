@@ -37,7 +37,10 @@ pub async fn get_skills(State(state): State<AppState>) -> Json<SkillsResponse> {
         })
         .collect();
     let installed = crate::skills::load_installed_workspace_skills(&config.workspace_dir);
-    for state in states.into_iter().filter(|state| !state.enabled) {
+    for state in states
+        .into_iter()
+        .filter(|state| !state.enabled && state.state != "broken")
+    {
         let description = installed
             .iter()
             .find(|skill| skill.name.eq_ignore_ascii_case(&state.name))

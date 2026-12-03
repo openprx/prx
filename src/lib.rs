@@ -259,6 +259,11 @@ pub enum SkillCommands {
         /// Skill name
         name: String,
     },
+    /// Repair a broken installed skill: normalise recoverable manifest problems or restore a Git-installed skill from its source
+    Repair {
+        /// Skill name
+        name: String,
+    },
     /// Enable an installed workspace skill
     Enable {
         /// Skill name
