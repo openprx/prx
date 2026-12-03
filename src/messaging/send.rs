@@ -59,8 +59,22 @@ pub fn send_result(result: MailboxResult<MailboxPublished>) -> Value {
     use super::mailbox::MailboxSendState;
     match result {
         Ok(sent) => {
-            json!({"status":match sent.state {MailboxSendState::Failed=>"failed",MailboxSendState::Acked=>"accepted",_=>"queued"},
-            "message_id":sent.message_id,"state":sent.ack_state,"error":sent.error})
+            let status = match sent.state {
+                MailboxSendState::Failed => "failed",
+                MailboxSendState::Acked => "accepted",
+                _ => "queued",
+            };
+            let mut value =
+                json!({"status":status,"message_id":sent.message_id,"state":sent.ack_state,"error":sent.error});
+            if status == "queued"
+                && let Some(object) = value.as_object_mut()
+            {
+                object.insert(
+                    "delivery".into(),
+                    json!("asynchronous; check session_status for the outcome"),
+                );
+            }
+            value
         }
         Err(error) => {
             let mut value = json!({"status":"failed","message_id":null,"state":null,"error":error.to_string()});
