@@ -280,20 +280,29 @@ pub fn project_status(status: &SubAgentStatus) -> ManagedStatus {
     }
 }
 
+/// Longest title carried to the displays; each display cuts it to its own width.
+const MAX_TITLE_CHARS: usize = 400;
+
+/// A task or command as one line: whitespace collapsed, capped at
+/// [`MAX_TITLE_CHARS`] characters.
+fn display_title(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() > MAX_TITLE_CHARS {
+        let truncated: String = line.chars().take(MAX_TITLE_CHARS).collect();
+        format!("{truncated}…")
+    } else {
+        line
+    }
+}
+
 /// Project a single registry run onto a [`ManagedSessionView`], assigning the
 /// supplied display sequence number.
 ///
-/// `title` is truncated to a reasonable display width to keep the `/sessions`
-/// list readable.
+/// `title` is the task on one line, capped at 400 characters; each display
+/// cuts it to its own width.
 #[must_use]
 pub fn project_run(run: &SubAgentRun, seq: u64) -> ManagedSessionView {
-    const MAX_TITLE: usize = 80;
-    let title = if run.task.chars().count() > MAX_TITLE {
-        let truncated: String = run.task.chars().take(MAX_TITLE).collect();
-        format!("{truncated}…")
-    } else {
-        run.task.clone()
-    };
+    let title = display_title(&run.task);
     let status = project_status(&run.status);
     let updated_at = if matches!(status, ManagedStatus::Running | ManagedStatus::NeedsInput) {
         Utc::now()
@@ -331,13 +340,7 @@ pub const fn project_shell_status(status: &ShellStatus) -> ManagedStatus {
 /// status line treat agents and shells uniformly (one seq space).
 #[must_use]
 pub fn project_shell(session: &ShellSession, seq: u64) -> ManagedSessionView {
-    const MAX_TITLE: usize = 80;
-    let title = if session.command.chars().count() > MAX_TITLE {
-        let truncated: String = session.command.chars().take(MAX_TITLE).collect();
-        format!("{truncated}…")
-    } else {
-        session.command.clone()
-    };
+    let title = display_title(&session.command);
     let status = project_shell_status(&session.status());
     let updated_at = if matches!(status, ManagedStatus::Running | ManagedStatus::NeedsInput) {
         Utc::now()
@@ -371,13 +374,7 @@ pub fn project_shell(session: &ShellSession, seq: u64) -> ManagedSessionView {
 #[cfg(feature = "terminal-tui")]
 #[must_use]
 pub fn project_pty(session: &super::pty::PtyShellSession, seq: u64) -> ManagedSessionView {
-    const MAX_TITLE: usize = 80;
-    let title = if session.command.chars().count() > MAX_TITLE {
-        let truncated: String = session.command.chars().take(MAX_TITLE).collect();
-        format!("{truncated}…")
-    } else {
-        session.command.clone()
-    };
+    let title = display_title(&session.command);
     let status = if session.has_exited() {
         ManagedStatus::Completed
     } else {
