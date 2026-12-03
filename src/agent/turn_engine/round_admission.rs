@@ -108,8 +108,13 @@ pub(super) fn round_admission_caps(
         .saturating_add(note)
             <= hard
     };
-    // The most local tokens the round may take: the planning is monotone in
-    // the local count, so a bisection finds it.
+    // The most local tokens the round may take, found by bisection. The
+    // planning is monotone in the local count with one exception: with an
+    // anchor ratio above 1.0 the estimate steps down where the local count
+    // passes `ANCHOR_OUTGROWN_FACTOR` times the anchor's request, because the
+    // ratio stops applying there. The bisection keeps `low` on a count that
+    // fits, so its result stays valid, but it may not be the largest budget
+    // that fits.
     let (mut low, mut high) = (0usize, hard.saturating_mul(4));
     if !fits(0) {
         high = 0;

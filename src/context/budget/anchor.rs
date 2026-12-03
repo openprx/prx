@@ -61,6 +61,14 @@ pub(crate) const ANCHOR_RATIO_MAX_MILLI: u64 = 1600;
 /// ratio to mean anything; below it the fixed framing of a request dominates.
 pub(crate) const ANCHOR_MIN_TOKENS: usize = 500;
 
+/// A request whose local estimate is more than this many times the local
+/// estimate of the anchor's request has outgrown the anchor: its ratio is not
+/// applied, and the request is planned from its local count plus the anchor
+/// margin. A ratio measured on a small request is dominated by the fixed
+/// framing the local estimator does not see, which does not grow with the
+/// request.
+pub(crate) const ANCHOR_OUTGROWN_FACTOR: usize = 2;
+
 /// Why a request is estimated by the local heuristic alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Fallback {
@@ -124,6 +132,25 @@ pub(crate) struct Anchored {
     pub ratio_milli: u64,
 }
 
+impl Anchored {
+    /// Whether a request of `local` local tokens has outgrown the anchor's
+    /// request (see [`ANCHOR_OUTGROWN_FACTOR`]). Only growth counts: a smaller
+    /// request keeps the anchor's ratio.
+    pub(crate) const fn is_outgrown_by(self, local: usize) -> bool {
+        local > self.planned_tokens.saturating_mul(ANCHOR_OUTGROWN_FACTOR)
+    }
+
+    /// The ratio, per mille, applied to a request of `local` local tokens:
+    /// the anchor's, or 1.000 when the request has outgrown it.
+    const fn ratio_milli_for(self, local: usize) -> u64 {
+        if self.is_outgrown_by(local) {
+            1000
+        } else {
+            self.ratio_milli
+        }
+    }
+}
+
 /// How the local token estimate of a request is corrected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Calibration {
@@ -155,12 +182,13 @@ impl Calibration {
     }
 
     /// A local estimate of `local` tokens, scaled and given its margin. The
-    /// local estimate is returned as it is when no anchor is in force.
+    /// local estimate is returned as it is when no anchor is in force; a
+    /// request that has outgrown the anchor keeps only the margin.
     pub(crate) fn apply(self, local: usize) -> usize {
         match self {
             Self::Heuristic(_) => local,
             Self::Anchored(anchored) => {
-                let scaled = scale(local, anchored.ratio_milli);
+                let scaled = scale(local, anchored.ratio_milli_for(local));
                 let margin = (scaled.saturating_mul(ANCHOR_MARGIN_PERCENT) / 100).max(ANCHOR_MARGIN_FLOOR_TOKENS);
                 scaled.saturating_add(margin)
             }
