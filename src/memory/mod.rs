@@ -13,6 +13,7 @@ pub mod encrypted_scope;
 pub mod erasure;
 pub mod fabric;
 pub mod filter;
+pub(crate) mod forgotten_tokens;
 pub mod hygiene;
 pub mod ingress_recovery;
 pub mod lucid;

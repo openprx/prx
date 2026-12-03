@@ -457,6 +457,22 @@ pub trait Memory: Send + Sync {
         Err(crate::memory::erasure::Unsupported("forget_message_idempotency").into())
     }
 
+    /// The forget set of `workspace_id` for `owner_id`: the SHA-256 digests of
+    /// the identifier-like tokens of values forgotten by that owner or by no
+    /// owner (`crate::memory::forgotten_tokens`). A context switch scrubs its
+    /// handoff summary against it.
+    ///
+    /// The default fails: a backend or wrapper that cannot answer makes the
+    /// switch write its note without a summary, never with an unscrubbed one.
+    async fn forgotten_token_digests(
+        &self,
+        workspace_id: &str,
+        owner_id: Option<&str>,
+    ) -> anyhow::Result<HashSet<String>> {
+        let _ = (workspace_id, owner_id);
+        Err(crate::memory::erasure::Unsupported("forgotten_token_digests").into())
+    }
+
     /// Delete one session prefix row (`context.prefix.recorded`) by its row id.
     /// Used when a freshly recorded prefix no longer matches the memories it was
     /// rendered from. Backends without an ordered event log fail fast.

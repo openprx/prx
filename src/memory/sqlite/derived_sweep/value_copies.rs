@@ -25,6 +25,10 @@
 //!   unrelated text: only the memory itself is forgotten;
 //! - a value this store cannot read (a sealed memory of an encrypted scope);
 //! - copies this store cannot read (sealed rows): they are left and counted.
+//!
+//! Every readable forgotten value also adds the digests of its identifier-like
+//! tokens to the forget set (`forgotten_digests`), in the same transaction, so
+//! a later context switch can scrub them from its handoff summary.
 use crate::memory::CopySweep;
 use rusqlite::{Connection, OptionalExtension, params, types::Value};
 
@@ -93,6 +97,9 @@ pub(in crate::memory::sqlite) fn remove_value_copies(
             sweep.value_unreadable = true;
             continue;
         };
+        // The forget set is written before the length check: a short value
+        // can still hold a qualifying token.
+        super::forgotten_digests::record(tx, probe.workspace_id.as_deref(), probe.owner_id.as_deref(), value)?;
         if value.chars().count() < MIN_VALUE_CHARS {
             sweep.value_too_short = true;
             continue;

@@ -1239,6 +1239,17 @@ impl SqliteMemory {
             [],
         )?;
 
+        // The forget set: SHA-256 digests of the identifier-like tokens of
+        // forgotten values, never the values (`derived_sweep::forgotten_digests`).
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS forgotten_value_tokens (
+                workspace_id TEXT NOT NULL,
+                owner_id TEXT NOT NULL DEFAULT '',
+                digest TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (workspace_id, owner_id, digest)
+            ) WITHOUT ROWID;",
+        )?;
         super::erasure_pool::init_schema(conn)?;
         super::agent_registry::init_schema(conn)?;
         super::agent_registry::add_schema_scope_columns(conn)?;

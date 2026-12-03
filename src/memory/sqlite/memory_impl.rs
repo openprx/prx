@@ -593,6 +593,22 @@ impl Memory for SqliteMemory {
         Ok(self.forget_unscoped_report(key).await?.removed)
     }
 
+    async fn forgotten_token_digests(
+        &self,
+        workspace_id: &str,
+        owner_id: Option<&str>,
+    ) -> anyhow::Result<std::collections::HashSet<String>> {
+        let pool = self.pool.clone();
+        let workspace_id = workspace_id.to_owned();
+        let owner_id = owner_id.map(str::to_owned);
+        crate::runtime::blocking::spawn_blocking(move || {
+            let reader = pool.read()?;
+            let conn = reader.connection()?;
+            super::derived_sweep::read_forgotten_digests(conn, &workspace_id, owner_id.as_deref())
+        })
+        .await?
+    }
+
     async fn delete_session_prefix_row(&self, row_id: i64) -> anyhow::Result<usize> {
         let pool = self.pool.clone();
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<usize> {

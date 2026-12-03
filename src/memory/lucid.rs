@@ -558,6 +558,14 @@ impl Memory for LucidMemory {
         self.local.forget(key).await
     }
 
+    async fn forgotten_token_digests(
+        &self,
+        workspace_id: &str,
+        owner_id: Option<&str>,
+    ) -> anyhow::Result<std::collections::HashSet<String>> {
+        self.local.forgotten_token_digests(workspace_id, owner_id).await
+    }
+
     async fn delete_session_prefix_row(&self, row_id: i64) -> anyhow::Result<usize> {
         self.local.delete_session_prefix_row(row_id).await
     }

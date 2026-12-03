@@ -217,6 +217,13 @@ impl Memory for SelectedMemoryView<'_> {
     async fn count(&self) -> anyhow::Result<usize> {
         anyhow::bail!("custom retrieval count is outside the selected read")
     }
+    async fn forgotten_token_digests(
+        &self,
+        workspace_id: &str,
+        owner_id: Option<&str>,
+    ) -> anyhow::Result<std::collections::HashSet<String>> {
+        self.backend.forgotten_token_digests(workspace_id, owner_id).await
+    }
     async fn recall_with_context(
         &self,
         query: &str,

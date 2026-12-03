@@ -3,8 +3,10 @@
 //! run is erased the printed text is replaced, in the erasing transaction. A
 //! tool result of a memory tool prints the key of each memory it quotes; once
 //! the memory is forgotten the printed text is replaced the same way.
+mod forgotten_digests;
 mod value_copies;
 
+pub(super) use forgotten_digests::read as read_forgotten_digests;
 pub(super) use value_copies::{delete_forgotten, remove_value_copies, value_probes};
 
 use super::rf_forget;
