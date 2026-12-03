@@ -169,18 +169,152 @@ pub struct RichMessage {
     pub timestamp_ms: u64,
 }
 
+/// Prefix of every PRX-authored group post header line.
+pub const GROUP_POST_HEADER_PREFIX: &str = "[group post | ";
+
+/// Maximum Unicode scalar values kept for a sender display name in a group header.
+const GROUP_DISPLAY_NAME_MAX_CHARS: usize = 64;
+
+/// Maximum Unicode scalar values kept for a sender principal id in a group header.
+const GROUP_PRINCIPAL_ID_MAX_CHARS: usize = 128;
+
+fn truncate_chars(value: &str, max_chars: usize) -> String {
+    let mut chars = value.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_none() {
+        return prefix;
+    }
+    let keep = max_chars.saturating_sub(1);
+    let mut out: String = prefix.chars().take(keep).collect();
+    out.push('…');
+    out
+}
+
+fn sanitize_header_field(value: &str) -> String {
+    value.chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect()
+}
+
+const fn trust_label(trust: Trust) -> &'static str {
+    match trust {
+        Trust::Verified => "verified",
+        Trust::Unverified => "unverified",
+        Trust::Stale => "stale",
+    }
+}
+
+/// Insert a zero-width space after `[` on any line of untrusted sender text
+/// that starts with `[group post`, so a group member cannot forge a PRX header.
+fn escape_forged_group_headers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("[group post") {
+            let leading = line.len().saturating_sub(trimmed.len());
+            if let Some((prefix, rest)) = line.split_at_checked(leading) {
+                out.push_str(prefix);
+                out.push('[');
+                out.push('\u{200B}');
+                if let Some(after_bracket) = rest.strip_prefix('[') {
+                    out.push_str(after_bracket);
+                }
+            } else {
+                out.push_str(line);
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+/// Format one group post with a PRX-authored attribution header on line 1,
+/// followed by the escaped sender text and, for context-only posts, one
+/// reference line per unfetched attachment.
+#[must_use]
+pub fn format_group_post(sender: &Sender, chat: &Chat, text: &str, context_attachments: &[AttachmentRef]) -> String {
+    let raw_name = sender
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("(no name)");
+    let display_name = truncate_chars(raw_name, GROUP_DISPLAY_NAME_MAX_CHARS);
+    let escaped_name = serde_json::to_string(&display_name).unwrap_or_else(|_| "\"(no name)\"".to_owned());
+    let principal = truncate_chars(
+        &sanitize_header_field(&sender.principal_id),
+        GROUP_PRINCIPAL_ID_MAX_CHARS,
+    );
+    let trust = trust_label(sender.trust);
+    let addressing = if chat.mentioned {
+        "addressed to you"
+    } else {
+        "context only"
+    };
+    let mut out = format!(
+        "{GROUP_POST_HEADER_PREFIX}from {escaped_name} | principal {principal} | trust {trust} | {addressing}]\n"
+    );
+    out.push_str(&escape_forged_group_headers(text));
+    if !chat.mentioned {
+        for attachment in context_attachments {
+            let raw_label = attachment
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(attachment.object_id.as_str());
+            let inert_label = crate::multimodal::make_media_markers_inert(raw_label);
+            let escaped_label =
+                serde_json::to_string(inert_label.as_ref()).unwrap_or_else(|_| "\"attachment\"".to_owned());
+            let sanitized_mime = sanitize_header_field(&attachment.mime);
+            let inert_mime = crate::multimodal::make_media_markers_inert(&sanitized_mime);
+            out.push('\n');
+            out.push_str(&format!(
+                "[attachment {escaped_label} {inert_mime} {} bytes | not fetched: posted without addressing you]",
+                attachment.size
+            ));
+        }
+    }
+    out
+}
+
+/// Return the sender text after a PRX-authored group post header, or `content`
+/// unchanged when no header is present.
+#[must_use]
+pub fn group_post_body(content: &str) -> &str {
+    if content.starts_with(GROUP_POST_HEADER_PREFIX) {
+        content.split_once('\n').map_or("", |(_, body)| body)
+    } else {
+        content
+    }
+}
+
 impl RichMessage {
     /// Project this message onto [`ChannelMessage`].
     ///
     /// `sender` is the principal id, `reply_target` is the conversation id,
-    /// and `chat_kind` follows [`Chat::kind`].
+    /// and `chat_kind` follows [`Chat::kind`]. Group posts carry a PRX-authored
+    /// attribution header on line 1 (and reference lines for unfetched
+    /// attachments when `chat.mentioned` is false).
     #[must_use]
     pub fn to_channel_message(&self) -> ChannelMessage {
         let chat_kind = match self.chat.kind {
             ChatRoomKind::Dm => ChatKind::Dm,
             ChatRoomKind::Group => ChatKind::Group,
         };
-        let content = self.text.clone();
+        let content = match self.chat.kind {
+            ChatRoomKind::Dm => self.text.clone(),
+            ChatRoomKind::Group => {
+                let context_attachments = if self.chat.mentioned {
+                    &[][..]
+                } else {
+                    self.attachments.as_slice()
+                };
+                format_group_post(&self.sender, &self.chat, &self.text, context_attachments)
+            }
+        };
         ChannelMessage {
             id: self.message_id.clone(),
             sender: self.sender.principal_id.clone(),
@@ -258,6 +392,7 @@ pub struct MessageDeletedInbound {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RichInbound {
     Message(RichMessage),
+    ContextPost(RichMessage),
     SurfaceAction(SurfaceActionInbound),
     TaskEvent(TaskEventInbound),
     Control(ControlInbound),
@@ -496,6 +631,31 @@ pub trait RichChannel: Channel {
     async fn project_final_surface(&self, _conversation_id: &str, _turn_id: &str, _text: &str) -> anyhow::Result<()> {
         Ok(())
     }
+
+    /// Take and clear the context-only marker for `(conversation_id, message_id)`.
+    /// When `true`, the message is recorded into shared group history only and
+    /// does not start a model turn.
+    fn take_context_post(&self, _conversation_id: &str, _message_id: &str) -> bool {
+        false
+    }
+
+    /// Release per-message state after a context-only post recording attempt.
+    /// When `recorded` is `true`, the durable waiting row is also removed.
+    fn finish_context_post(&self, _conversation_id: &str, _message_id: &str, _recorded: bool) {}
+
+    /// Whether `(conversation_id, message_id)` has been deleted or tombstoned.
+    fn is_message_deleted(&self, _conversation_id: &str, _message_id: &str) -> bool {
+        false
+    }
+
+    /// Current durable history epoch for a group conversation (`0` initially).
+    fn group_history_epoch(&self, _conversation_id: &str) -> u64 {
+        0
+    }
+
+    /// Clear a group conversation's shared history by advancing its durable
+    /// epoch and dropping any stashed attachments for `message_id`.
+    fn clear_group_history(&self, _conversation_id: &str, _message_id: &str) {}
 
     /// Attach process stores so a delete can reach history and memory.
     fn attach_stores(

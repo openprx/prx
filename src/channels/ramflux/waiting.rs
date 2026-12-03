@@ -8,11 +8,11 @@
 //! first, after the next `bridge.hello` or `agent_online`. Nothing of the
 //! content is logged.
 
-use super::inbound::InboundError;
+use super::inbound::{Admitted, InboundError};
 use super::protocol::InboundMessageParams;
 use super::turn_queue::{Admission, Waiting};
 use super::{Inner, MessageKey};
-use crate::channels::rich::RichMessage;
+use crate::channels::rich::{ChatRoomKind, RichMessage};
 use serde_json::Value;
 
 const PAYLOAD_VERSION: u8 = 1;
@@ -161,26 +161,39 @@ pub(super) async fn resume_waiting(inner: &std::sync::Arc<Inner>) {
             removed = removed.saturating_add(1);
             continue;
         };
-        if inner.queue.contains(&params.conversation_id, &params.message_id) {
+        if inner.queue.contains(&params.conversation_id, &params.message_id)
+            || inner.is_context_post(&params.conversation_id, &params.message_id)
+        {
             continue;
         }
         inner.note_derived(&params, &stored.source_message_id);
-        let reservation = match inner.rpc.turn_ids.reserve(
-            &params.conversation_id,
-            &params.message_id,
-            params.turn_id.as_deref(),
-            |run| inner.rpc.has_pending(run),
-        ) {
-            Ok(reservation) => reservation,
-            Err(error) => {
-                tracing::warn!(%error, "ramflux waiting message kept for a later resume");
-                continue;
+        let is_context_only = params.chat.kind == ChatRoomKind::Group && !params.chat.mentioned;
+        let reservation = if is_context_only {
+            None
+        } else {
+            match inner.rpc.turn_ids.reserve(
+                &params.conversation_id,
+                &params.message_id,
+                params.turn_id.as_deref(),
+                |run| inner.rpc.has_pending(run),
+            ) {
+                Ok(reservation) => Some(reservation),
+                Err(error) => {
+                    tracing::warn!(%error, "ramflux waiting message kept for a later resume");
+                    continue;
+                }
             }
         };
-        match super::inbound::admit_message(inner, &stored.params, Some(reservation), false) {
-            Ok(Some(admission)) => {
+        match super::inbound::admit_resumed(inner, &stored.params, reservation) {
+            Ok(Admitted::Context(message)) => {
                 resumed = resumed.saturating_add(1);
-                let message = match admission {
+                if let Err(error) = inner.emit_context_post(*message).await {
+                    tracing::debug!(%error, "ramflux resumed context post was not delivered");
+                }
+            }
+            Ok(Admitted::Admission(admission)) => {
+                resumed = resumed.saturating_add(1);
+                let message = match *admission {
                     Admission::Start(message) => message,
                     Admission::Interrupt(message, _) => {
                         inner.cancel_tokens(&message.conversation_id);
@@ -192,8 +205,9 @@ pub(super) async fn resume_waiting(inner: &std::sync::Arc<Inner>) {
                     tracing::debug!(%error, "ramflux resumed message was not delivered");
                 }
             }
+            Ok(Admitted::Duplicate) => continue,
             // Erased meanwhile, or its conversation or account was removed.
-            Ok(None) | Err(InboundError::NotAuthorized) => {
+            Ok(Admitted::Deleted) | Err(InboundError::NotAuthorized) => {
                 inner.store.remove_waiting_row(&account, &row);
                 removed = removed.saturating_add(1);
             }

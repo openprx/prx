@@ -12,22 +12,108 @@ use std::sync::Arc;
 
 /// The text a channel message is stored as: neutralised like fresh input,
 /// its secrets masked. The turn itself runs on the message as delivered.
-fn stored_input(content: &str) -> std::borrow::Cow<'_, str> {
+pub(in crate::channels) fn stored_input(content: &str) -> std::borrow::Cow<'_, str> {
     crate::runtime::turn_source::persisted_input(
         crate::tools::capability::turn_state::TurnSurfaceKind::Channel,
         content,
     )
 }
 
+/// Whether `message` belongs to a Ramflux bridge group conversation.
+pub(in crate::channels) fn is_bridge_group_message(message: &super::traits::ChannelMessage) -> bool {
+    super::ramflux::is_bridge_channel(&message.channel)
+        && super::chat_kind_from_message(message) == super::ChatKind::Group
+}
+
+/// Shared owner id for all members of a bridge group conversation.
+pub(in crate::channels) fn group_owner_id(workspace_id: &str, channel: &str, conversation_id: &str) -> String {
+    format!("owner:{workspace_id}:{channel}:#group:{conversation_id}")
+}
+
+/// Shared session key for a bridge group conversation at `epoch`.
+pub(in crate::channels) fn group_session_key(channel: &str, conversation_id: &str, epoch: u64) -> String {
+    if epoch == 0 {
+        format!("channel:{channel}:#group:{conversation_id}")
+    } else {
+        format!("channel:{channel}:#group:{conversation_id}:e{epoch}")
+    }
+}
+
+/// Derive the conversation key using an explicit bridge group history epoch.
+pub(in crate::channels) fn conversation_key_with_epoch(
+    message: &super::traits::ChannelMessage,
+    group_epoch: u64,
+) -> super::ConversationKey {
+    if is_bridge_group_message(message) {
+        let canonical = group_session_key(&message.channel, &message.reply_target, group_epoch);
+        return super::ConversationKey {
+            legacy: canonical.clone(),
+            canonical,
+        };
+    }
+    super::ConversationKey::from_message(message)
+}
+
+/// Derive the conversation key for a channel message, using the shared group
+/// history session key (and current `/new` epoch) for Ramflux group chats.
+pub(in crate::channels) fn conversation_key(
+    ctx: &super::ChannelRuntimeContext,
+    message: &super::traits::ChannelMessage,
+) -> super::ConversationKey {
+    let epoch = if is_bridge_group_message(message) {
+        ctx.channels_by_name
+            .get(&message.channel)
+            .and_then(|channel| channel.as_rich())
+            .map_or(0, |rich| rich.group_history_epoch(&message.reply_target))
+    } else {
+        0
+    };
+    conversation_key_with_epoch(message, epoch)
+}
+
 // A bridge conversation is an independent runtime session even when its
 // sender has another conversation open in the same account.
-fn source_session_key(message: &super::traits::ChannelMessage) -> String {
-    let key = super::ConversationKey::from_message(message);
+fn source_session_key(message: &super::traits::ChannelMessage, key: &super::ConversationKey) -> String {
     if super::ramflux::is_bridge_channel(&message.channel) {
-        key.canonical
+        key.canonical.clone()
     } else {
-        key.legacy
+        key.legacy.clone()
     }
+}
+
+/// Build the runtime envelope for a channel message (shared by both mentioned
+/// turns and context-only bridge group posts so all group rows share the same
+/// session key and owner id while preserving per-sender attribution).
+pub(in crate::channels) fn bridge_envelope(
+    workspace_id: &str,
+    generation: &Arc<ConfigGeneration>,
+    message: &super::traits::ChannelMessage,
+    key: &super::ConversationKey,
+    run_id: &str,
+) -> RuntimeEnvelope {
+    let session_key = source_session_key(message, key);
+    let mut envelope = RuntimeEnvelope::channel_with_session(
+        workspace_id.to_owned(),
+        session_key,
+        message.channel.clone(),
+        message.sender.clone(),
+        message.reply_target.clone(),
+        super::channel_message_visibility(message),
+    )
+    .with_run_id(run_id)
+    .with_config_generation(generation);
+    if is_bridge_group_message(message) {
+        envelope = envelope.with_owner_id(group_owner_id(workspace_id, &message.channel, &message.reply_target));
+    }
+    if let Some(topic_id) = message
+        .thread_ts
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        envelope = envelope.with_topic_id(topic_id);
+    }
+    envelope
 }
 
 pub(super) struct ChannelSourceReceipt {
@@ -129,18 +215,8 @@ impl ChannelSourceReceipt {
         .await?;
         let (sender, receiver) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let key = super::ConversationKey::from_message(&message);
-            let session_key = source_session_key(&message);
-            let envelope = RuntimeEnvelope::channel_with_session(
-                fabric.workspace_id(),
-                session_key,
-                message.channel.clone(),
-                message.sender.clone(),
-                message.reply_target.clone(),
-                super::channel_message_visibility(&message),
-            )
-            .with_run_id(&run)
-            .with_config_generation(&generation);
+            let key = conversation_key(ctx.as_ref(), &message);
+            let envelope = bridge_envelope(fabric.workspace_id(), &generation, &message, &key, &run);
             // The named agent bound to a bridge instance, so the scheduled
             // work this turn creates is recorded as that agent's.
             let serving = super::ramflux::serving_agent(
@@ -178,6 +254,7 @@ impl ChannelSourceReceipt {
                         persist_memory.as_ref(),
                         &generation,
                         &message,
+                        &key,
                         &run,
                         event.as_ref(),
                         serving.clone(),
@@ -251,6 +328,7 @@ impl ChannelSourceReceipt {
                                 persist_memory.as_ref(),
                                 &generation,
                                 &message,
+                                &key,
                                 &run,
                                 Some(&event),
                                 serving.clone(),
@@ -407,11 +485,12 @@ impl ChannelSourceReceipt {
         memory: &dyn Memory,
         generation: &Arc<ConfigGeneration>,
         message: &super::traits::ChannelMessage,
+        key: &super::ConversationKey,
         run_id: &str,
         recorded: Option<&MessageEvent>,
         serving_agent: Option<String>,
     ) -> anyhow::Result<Self> {
-        let mut envelope = Self::source_envelope(generation, message, run_id)?.with_serving_agent(serving_agent);
+        let mut envelope = Self::source_envelope(generation, message, key, run_id)?.with_serving_agent(serving_agent);
         if let Some(recorded) = recorded.filter(|event| event.id > 0 && !event.event_id.is_empty()) {
             let scope = envelope.message_scope();
             anyhow::ensure!(
@@ -465,32 +544,15 @@ impl ChannelSourceReceipt {
     fn source_envelope(
         generation: &Arc<ConfigGeneration>,
         message: &super::traits::ChannelMessage,
+        key: &super::ConversationKey,
         run_id: &str,
     ) -> anyhow::Result<RuntimeEnvelope> {
         anyhow::ensure!(
             !message.channel.is_empty() && !message.sender.is_empty() && !run_id.is_empty(),
             "channel source has incomplete transport identity"
         );
-        let session_key = source_session_key(message);
-        let mut envelope = RuntimeEnvelope::channel_with_session(
-            generation.effective.workspace_dir.to_string_lossy().to_string(),
-            session_key,
-            message.channel.clone(),
-            message.sender.clone(),
-            message.reply_target.clone(),
-            super::channel_message_visibility(message),
-        )
-        .with_run_id(run_id)
-        .with_config_generation(generation);
-        if let Some(topic_id) = message
-            .thread_ts
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            envelope = envelope.with_topic_id(topic_id);
-        }
-        Ok(envelope)
+        let workspace_id = generation.effective.workspace_dir.to_string_lossy();
+        Ok(bridge_envelope(&workspace_id, generation, message, key, run_id))
     }
 
     pub(super) const fn envelope(&self) -> &RuntimeEnvelope {
@@ -616,7 +678,8 @@ pub(crate) async fn recorded_fixture_source(
     run_id: &str,
     selection: (&str, &str),
 ) -> anyhow::Result<(ChannelTurnProof, RuntimeEnvelope)> {
-    let envelope = ChannelSourceReceipt::source_envelope(generation, message, run_id)?;
+    let key = conversation_key_with_epoch(message, 0);
+    let envelope = ChannelSourceReceipt::source_envelope(generation, message, &key, run_id)?;
     let fabric = crate::memory::MemoryFabric::new(
         Arc::clone(&memory),
         generation.effective.workspace_dir.to_string_lossy(),
@@ -625,6 +688,7 @@ pub(crate) async fn recorded_fixture_source(
     let event = fabric
         .record_inbound_user_message(envelope.message_scope(), &message.content, None, None)
         .await?;
-    let source = ChannelSourceReceipt::issue(memory.as_ref(), generation, message, run_id, Some(&event), None).await?;
+    let source =
+        ChannelSourceReceipt::issue(memory.as_ref(), generation, message, &key, run_id, Some(&event), None).await?;
     Ok((source.bind_model(selection.0, selection.1)?, source.envelope().clone()))
 }

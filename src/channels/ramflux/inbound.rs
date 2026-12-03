@@ -12,7 +12,7 @@ use super::protocol::{
 };
 use super::socket::unix_ms;
 use crate::channels::rich::{
-    ControlInbound, ControlKind, MessageDeletedInbound, RichInbound, RichMessage, SurfaceActionInbound,
+    ChatRoomKind, ControlInbound, ControlKind, MessageDeletedInbound, RichInbound, RichMessage, SurfaceActionInbound,
     TaskEventInbound,
 };
 use serde::de::DeserializeOwned;
@@ -325,19 +325,30 @@ pub(super) enum Admitted {
     Deleted,
     /// The message was already accepted: nothing was reserved or started.
     Duplicate,
+    /// Unmentioned group post: recorded into shared group history only; starts no turn.
+    Context(Box<RichMessage>),
     Admission(Box<super::turn_queue::Admission>),
 }
 
 impl Admitted {
-    /// The admission of a message, `None` when it was erased. A duplicate
-    /// reads as queued: it starts nothing.
+    /// The admission of a message, `None` when it was erased. A duplicate or
+    /// context-only post reads as queued: it starts no turn.
     pub(super) fn into_admission(self) -> Option<super::turn_queue::Admission> {
         match self {
             Self::Deleted => None,
-            Self::Duplicate => Some(super::turn_queue::Admission::Queued),
+            Self::Duplicate | Self::Context(_) => Some(super::turn_queue::Admission::Queued),
             Self::Admission(admission) => Some(*admission),
         }
     }
+}
+
+/// Admit a resumed waiting row without re-storing it.
+pub(super) fn admit_resumed(
+    inner: &Inner,
+    params: &Value,
+    reserved: Option<std::sync::Arc<super::turn_ids::Reservation>>,
+) -> Result<Admitted, InboundError> {
+    admit(inner, params, reserved, false, false)
 }
 
 /// Admit one host message. `resent` is durable evidence that the message was
@@ -419,6 +430,20 @@ pub(super) fn rich_message(
     }
 }
 
+fn rich_message_context_only(message: InboundMessageParams) -> RichMessage {
+    RichMessage {
+        reservation: None,
+        conversation_id: message.conversation_id,
+        message_id: message.message_id,
+        sender: message.sender,
+        chat: message.chat,
+        text: message.text,
+        attachments: message.attachments,
+        reply_target: message.reply_target,
+        timestamp_ms: message.timestamp_ms,
+    }
+}
+
 /// Admit one message. A message is never refused for depth: with `store` its
 /// params are stored sealed before it starts or is queued, and the row goes
 /// when its turn binds. A resumed row is admitted with `store` false.
@@ -488,13 +513,20 @@ fn admit(
     }
     // The durable erase fence owns deleted-message replay responses, even
     // when this process still remembers the original admission.
-    if duplicate || resent {
+    if duplicate || resent || inner.is_context_post(&message.conversation_id, &message.message_id) {
         return Ok(Admitted::Duplicate);
     }
     inner
         .conversations
         .lock()
         .insert(message.conversation_id.clone(), message.chat.clone());
+    if reserved.is_none() && message.chat.kind == ChatRoomKind::Group && !message.chat.mentioned {
+        let rich = rich_message_context_only(message);
+        if store {
+            super::waiting::store(inner, account_id.as_deref(), &rich, &source, params)?;
+        }
+        return Ok(Admitted::Context(Box::new(rich)));
+    }
     let reservation = match reserved {
         Some(reserved) => reserved,
         None => inner
@@ -586,6 +618,10 @@ pub(super) async fn on_message(inner: &std::sync::Arc<Inner>, params: &Value) ->
     let admission = match prepare_message(inner, params, resent)? {
         Admitted::Deleted => return Ok(json!({"ok":true,"deleted":true})),
         Admitted::Duplicate => return Ok(json!({"ok":true,"duplicate":true})),
+        Admitted::Context(message) => {
+            inner.emit_context_post(*message).await?;
+            return Ok(json!({"ok":true,"context":true}));
+        }
         Admitted::Admission(admission) => *admission,
     };
     match admission {

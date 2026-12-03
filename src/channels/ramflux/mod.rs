@@ -6,6 +6,7 @@
 mod accounts;
 mod approval;
 mod authorization;
+mod context;
 pub mod crypto;
 mod erase;
 mod erase_index;
@@ -29,6 +30,7 @@ mod turn_queue;
 mod unsolicited;
 mod waiting;
 
+pub(in crate::channels) use context::record_context_post;
 pub(crate) use instances::{BridgeAgentPlan, agent_plan, bound_agent, is_bridge_channel, serving_agent};
 pub use instances::{bridge_wanted, erase_account_data};
 pub(crate) use registry::{any_live, reconcile, stop_all, turn_tracker};
@@ -184,6 +186,10 @@ pub(crate) struct Inner {
     open_tools: Mutex<HashMap<String, tool_events::OpenTools>>,
     slot_messages: Mutex<std::collections::HashSet<MessageKey>>,
     slot_turns: Mutex<HashMap<String, TurnMessage>>,
+    /// Admitted unmentioned group posts awaiting context-only recording.
+    context_posts: Mutex<std::collections::HashSet<MessageKey>>,
+    /// Per-group durable history epoch cache (advanced by `/new`).
+    group_epochs: Mutex<HashMap<String, u64>>,
     expected_peer: Mutex<Option<u32>>,
     scopes: Mutex<HashMap<(String, String), Arc<dyn crate::memory::Memory>>>,
     message_memories: Mutex<HashMap<MessageKey, Arc<dyn crate::memory::Memory>>>,
@@ -418,6 +424,9 @@ impl Inner {
         self.slot_messages
             .lock()
             .retain(|key| key.conversation != conversation_id);
+        self.context_posts
+            .lock()
+            .retain(|key| key.conversation != conversation_id);
     }
 
     /// Cancel every running (bound) turn of the conversation. Waiting
@@ -520,6 +529,7 @@ impl Inner {
         for key in &family {
             self.queue.remove_queued(conversation_id, &key.message);
             self.rpc.turn_ids.release_message(conversation_id, &key.message);
+            self.context_posts.lock().remove(key);
         }
         let run_ids: Vec<String> = self
             .slot_turns
@@ -569,6 +579,7 @@ impl Inner {
         self.queue.drain_all();
         self.rpc.turn_ids.release_unbound(None);
         self.slot_messages.lock().clear();
+        self.context_posts.lock().clear();
     }
 
     fn drain_turns(&self) -> Vec<TurnSlot> {
@@ -1275,12 +1286,28 @@ impl Channel for RamfluxChannel {
                         );
                         (self.routed(message.to_channel_message()), message.reservation.clone())
                     }
+                    RichInbound::ContextPost(message) => {
+                        let channel_message = self.routed(message.to_channel_message());
+                        let key = MessageKey::new(&channel_message.reply_target, &channel_message.id);
+                        self.inner.context_posts.lock().insert(key.clone());
+                        let sent = tokio::select! {
+                            () = self.inner.shutdown.cancelled() => break,
+                            result = tx.send(channel_message) => result,
+                        };
+                        if sent.is_err() {
+                            self.inner.context_posts.lock().remove(&key);
+                            anyhow::bail!("channel dispatcher closed");
+                        }
+                        continue;
+                    }
                     RichInbound::SurfaceAction(action) => {
                         let chat = self.inner.conversations.lock().get(&action.conversation_id).cloned();
-                        let Some(chat) = chat else {
+                        let Some(mut chat) = chat else {
                             tracing::warn!("ramflux action has no conversation metadata");
                             continue;
                         };
+                        // Activating an agent card always addresses the agent.
+                        chat.mentioned = true;
                         // Surface values are user input, never approval authority.
                         // Only the dedicated host decision can resolve a waiter.
                         let content = serde_json::json!({"event":"surface_action", "message_id":action.message_id, "surface_id":action.surface_id, "action_id":action.action_id, "values":action.values}).to_string();
@@ -1472,17 +1499,22 @@ impl RichChannel for RamfluxChannel {
             .map(|secs| std::time::Duration::from_secs(secs.max(1)))
     }
 
-    fn augment_prompt(&self, prompt: &str, _conversation_id: &str) -> String {
+    fn augment_prompt(&self, prompt: &str, conversation_id: &str) -> String {
         let extra = self
             .inner
             .persona
             .lock()
             .as_ref()
             .and_then(|persona| persona.system_prompt.clone());
-        match extra {
+        let mut out = match extra {
             Some(extra) if !extra.is_empty() => format!("{extra}\n\n{prompt}"),
             _ => prompt.to_string(),
+        };
+        if let Some(addendum) = self.inner.group_prompt_addendum(conversation_id) {
+            out.push_str("\n\n");
+            out.push_str(&addendum);
         }
+        out
     }
 
     fn preferred_model(&self) -> Option<String> {
@@ -1631,6 +1663,27 @@ impl RichChannel for RamfluxChannel {
 
     async fn project_final_surface(&self, conversation_id: &str, turn_id: &str, text: &str) -> anyhow::Result<()> {
         hooks::project_final_surface(&self.inner, conversation_id, turn_id, text).await
+    }
+
+    fn take_context_post(&self, conversation_id: &str, message_id: &str) -> bool {
+        self.inner.take_context_post(conversation_id, message_id)
+    }
+
+    fn finish_context_post(&self, conversation_id: &str, message_id: &str, recorded: bool) {
+        self.inner.finish_context_post(conversation_id, message_id, recorded);
+    }
+
+    fn is_message_deleted(&self, conversation_id: &str, message_id: &str) -> bool {
+        self.inner.is_message_deleted(conversation_id, message_id)
+    }
+
+    fn group_history_epoch(&self, conversation_id: &str) -> u64 {
+        self.inner.group_history_epoch(conversation_id)
+    }
+
+    fn clear_group_history(&self, conversation_id: &str, message_id: &str) {
+        let _ = self.take_attachments(conversation_id, message_id);
+        self.inner.advance_group_history_epoch(conversation_id);
     }
 
     fn attach_stores(

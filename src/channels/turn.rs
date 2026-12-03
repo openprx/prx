@@ -2,8 +2,8 @@
 
 use super::history::{CurrentRow, append_sender_turn, cached_turns, logged_bridge_turns, logged_turns_matching_cache};
 use super::inbound_policy::{
-    ConversationKey, authorize_channel_autosave, authorize_channel_inbound, authorize_channel_outbound,
-    chat_kind_from_message, conversation_memory_key, group_reply_mode_for, is_bot_mentioned, is_mention_only_enabled,
+    authorize_channel_autosave, authorize_channel_inbound, authorize_channel_outbound, chat_kind_from_message,
+    conversation_memory_key, group_reply_mode_for, is_bot_mentioned, is_mention_only_enabled,
     should_process_inbound_message, strip_channel_metadata,
 };
 use super::prompt_context::{
@@ -74,6 +74,10 @@ pub(super) async fn process_channel_message(
     let turn_run_id = uuid::Uuid::new_v4().to_string();
     if let Some(channel) = ctx.channels_by_name.get(&msg.channel) {
         if let Some(rich) = channel.as_rich() {
+            if rich.take_context_post(&msg.reply_target, &msg.id) {
+                super::ramflux::record_context_post(ctx, msg, turn_run_id).await;
+                return;
+            }
             if !rich.accepts_message(&msg.reply_target, &msg.id) {
                 rich.reject_slot(&msg.reply_target, &msg.id);
                 return;
@@ -347,13 +351,28 @@ pub(super) async fn run_channel_turn(
         Arc::clone(&ctx.security.load_full().security)
     };
     if handle_runtime_command_if_needed(ctx.as_ref(), &config_generation, &msg, target_channel.as_ref()).await {
+        if let Some(channel) = target_channel.as_ref().filter(|channel| channel.as_rich().is_some()) {
+            if let Some(status) = rich_status.as_mut() {
+                status.defuse();
+            }
+            crate::channels::rich_turn::complete_turn(
+                channel.as_ref(),
+                &msg.reply_target,
+                &turn_run_id,
+                0,
+                "",
+                crate::channels::rich::TurnState::Done,
+                "done",
+            )
+            .await;
+        }
         return;
     }
     if !should_process_inbound_message(ctx.as_ref(), &msg) {
         return;
     }
 
-    let history_key = ConversationKey::from_message(&msg);
+    let history_key = turn_source::conversation_key(ctx.as_ref(), &msg);
     let message_visibility = channel_message_visibility(&msg);
     let mut route = get_route_selection_for_generation(ctx.as_ref(), &history_key, &config_generation);
     if let Some(rich) = target_channel.as_ref().and_then(|channel| channel.as_rich()) {

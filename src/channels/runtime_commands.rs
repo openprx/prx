@@ -334,12 +334,50 @@ pub(super) fn build_providers_help_response(current: &ChannelRouteSelection) -> 
     response
 }
 
+/// Whether `msg` is a mentioned Ramflux group `/new` command.
+///
+/// Splits the sender's text (after stripping any PRX-authored group header) on
+/// Unicode/ASCII whitespace, drops any token starting with `'@'`, and matches
+/// if and only if exactly one token remains and equals `"/new"` ASCII
+/// case-insensitively. No role or permission check is applied here.
+fn is_ramflux_group_new_command(msg: &traits::ChannelMessage) -> bool {
+    if !msg.mentioned || !super::turn_source::is_bridge_group_message(msg) {
+        return false;
+    }
+    let body = super::rich::group_post_body(&msg.content);
+    let mut remaining = body.split_whitespace().filter(|token| !token.starts_with('@'));
+    matches!(
+        (remaining.next(), remaining.next()),
+        (Some(token), None) if token.eq_ignore_ascii_case("/new")
+    )
+}
+
 pub(super) async fn handle_runtime_command_if_needed(
     ctx: &ChannelRuntimeContext,
     config_generation: &Arc<crate::config::ConfigGeneration>,
     msg: &traits::ChannelMessage,
     target_channel: Option<&Arc<dyn Channel>>,
 ) -> bool {
+    if is_ramflux_group_new_command(msg) {
+        let sender_key = super::turn_source::conversation_key(ctx, msg);
+        clear_sender_history(ctx, &sender_key);
+        if let Some(channel) = target_channel {
+            if let Some(rich) = channel.as_rich() {
+                rich.clear_group_history(&msg.reply_target, &msg.id);
+            }
+            let response = "Started a new conversation. Earlier group context has been cleared.".to_string();
+            if let Err(err) = send_recording_activity(
+                channel.as_ref(),
+                &SendMessage::new(response, &msg.reply_target).in_thread(msg.thread_ts.clone()),
+            )
+            .await
+            {
+                tracing::warn!("Failed to send runtime command response on {}: {err}", channel.name());
+            }
+        }
+        return true;
+    }
+
     let Some(command) = parse_runtime_command(&msg.channel, &msg.content) else {
         return false;
     };
@@ -348,7 +386,7 @@ pub(super) async fn handle_runtime_command_if_needed(
         return true;
     };
 
-    let sender_key = ConversationKey::from_message(msg);
+    let sender_key = super::turn_source::conversation_key(ctx, msg);
     let mut current = get_route_selection_for_generation(ctx, &sender_key, config_generation);
 
     let response = match command {

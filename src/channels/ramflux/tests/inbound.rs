@@ -56,7 +56,10 @@ async fn text_reply_and_message_round_trip() {
     let channel_message = message.to_channel_message();
     assert_eq!(channel_message.sender, "human-1");
     assert_eq!(channel_message.reply_target, "conv-1");
-    assert_eq!(channel_message.content, "hello bridge");
+    assert_eq!(
+        channel_message.content,
+        "[group post | from \"(no name)\" | principal human-1 | trust verified | addressed to you]\nhello bridge"
+    );
     assert!(channel_message.is_group_hint);
     host.send(&json!({
         "jsonrpc": "2.0",
@@ -315,7 +318,8 @@ async fn a_closed_turns_surface_action_keeps_values_and_group_kind() {
         .expect("test: channel open");
     assert!(action.is_group_hint);
     assert_eq!(action.chat_kind, crate::channels::traits::ChatKind::Group);
-    let content: serde_json::Value = serde_json::from_str(&action.content).expect("test: structured action");
+    let content: serde_json::Value =
+        serde_json::from_str(crate::channels::rich::group_post_body(&action.content)).expect("test: structured action");
     assert_eq!(content["action_id"], "choose");
     assert_eq!(content["values"], json!({"flavor":"mint","count":2}));
 }

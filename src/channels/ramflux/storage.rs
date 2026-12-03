@@ -426,6 +426,10 @@ fn name(value: &str) -> String {
 /// Blob kind of a sealed waiting turn.
 const WAITING_KIND: &str = "inbound";
 
+/// Blob kind and fixed key of a group conversation's durable `/new` epoch.
+const GROUP_EPOCH_KIND: &str = "group_epoch";
+const GROUP_EPOCH_KEY: &str = "epoch";
+
 fn waiting_key(message_id: &str) -> String {
     name(&format!("inbound:{message_id}"))
 }
@@ -647,6 +651,47 @@ impl ChannelStore {
             }
         }
         Ok(())
+    }
+
+    /// Store the group conversation's durable history epoch (advanced by `/new`).
+    /// Owned by the conversation, so a single-message delete leaves it alone and
+    /// `agent_revoked`, `agent_removed`, or account purge erases it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] without the transactional store or when the
+    /// write fails.
+    pub fn put_group_epoch(&self, account_id: &str, conversation_id: &str, epoch: u64) -> Result<(), StorageError> {
+        let backend = self.backend().map_err(|error| StorageError::Io(error.to_string()))?;
+        let origin = crate::memory::erasure::ErasureOrigin::new(account_id, conversation_id, "").conversation_owner();
+        backend
+            .put_blob(&origin, GROUP_EPOCH_KIND, GROUP_EPOCH_KEY, &epoch.to_le_bytes())
+            .map_err(|error| StorageError::Io(error.to_string()))
+    }
+
+    /// Load the group conversation's durable history epoch, or `None` when unset.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] without the transactional store or when the
+    /// read fails.
+    pub fn load_group_epoch(&self, account_id: &str, conversation_id: &str) -> Result<Option<u64>, StorageError> {
+        let backend = self.backend().map_err(|error| StorageError::Io(error.to_string()))?;
+        let Some(bytes) = backend
+            .get_blob(
+                &name(account_id),
+                &name(conversation_id),
+                GROUP_EPOCH_KIND,
+                GROUP_EPOCH_KEY,
+            )
+            .map_err(|error| StorageError::Io(error.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let Ok(raw) = <[u8; 8]>::try_from(bytes.as_slice()) else {
+            return Ok(None);
+        };
+        Ok(Some(u64::from_le_bytes(raw)))
     }
 
     /// Cache one inbound attachment as a sealed chunked file at its media
