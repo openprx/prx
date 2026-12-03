@@ -45,7 +45,7 @@ pub(crate) fn resolve_supervised_approval_override(raw: Option<&str>) -> bool {
 /// detection.
 ///
 /// [`CanonicalHistory::reducer_form`]: crate::agent::turn_history::CanonicalHistory::reducer_form
-fn compaction_patch_for_reducer(
+pub(super) fn compaction_patch_for_reducer(
     source_history: &crate::agent::turn_history::CanonicalHistory,
     compacted_history: &crate::agent::turn_history::CanonicalHistory,
 ) -> Option<crate::agent::turn_contracts::CompactionPatch> {
@@ -63,11 +63,14 @@ fn compaction_patch_for_reducer(
 /// patch was applied, `None` when the caller still owes the history its own
 /// token-aware trim. `degraded` is the part that used to be invisible — the
 /// rollover could not stay lossless, so whatever the caller trims next is
-/// context nobody can get back.
+/// context nobody can get back. `degraded_reason` is the reason recorded on the
+/// degradation row, which decides whether the caller's trim becomes a lossy
+/// fold ([`crate::context::reduce::lossy_fold::folds_on`]).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ContextRolloverOutcome {
     pub(super) replacement_len: Option<usize>,
     pub(super) degraded: bool,
+    pub(super) degraded_reason: Option<&'static str>,
 }
 
 /// Tell the user, once per turn, that context was dropped for good.
@@ -180,6 +183,7 @@ pub(super) async fn apply_redux_context_rollover(
             return Ok(ContextRolloverOutcome {
                 replacement_len: None,
                 degraded,
+                degraded_reason: degraded.then(|| not_built.degraded_reason()),
             });
         }
         // An automatic switch this turn already spent: nothing new to record;
@@ -213,6 +217,7 @@ pub(super) async fn apply_redux_context_rollover(
             return Ok(ContextRolloverOutcome {
                 replacement_len: None,
                 degraded: true,
+                degraded_reason: Some("handoff_failed"),
             });
         }
     };
@@ -253,6 +258,7 @@ pub(super) async fn apply_redux_context_rollover(
             return Ok(ContextRolloverOutcome {
                 replacement_len: None,
                 degraded: true,
+                degraded_reason: Some("handoff_failed"),
             });
         }
     };
@@ -344,6 +350,7 @@ pub(super) async fn apply_redux_context_rollover(
     Ok(ContextRolloverOutcome {
         replacement_len: Some(replacement_len),
         degraded: false,
+        degraded_reason: None,
     })
 }
 

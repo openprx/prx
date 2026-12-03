@@ -444,13 +444,54 @@ pub(super) async fn drive_start_turn_stream(
             }
             caller_rollover = replacement_len.is_some()
                 || !crate::agent::turn_history::same_messages(&history, &view_before_rollover);
+            // A switch that could not write an exact handoff: the trim above
+            // becomes the session's new start (a lossy fold of the guard
+            // source), adopted by the reducer like a switch, so later turns and
+            // processes do not overflow and trim again. The reducer patch is
+            // guarded by the reducer's own history (the original source).
+            let mut folded_dropped = None;
+            if replacement_len.is_none()
+                && let Some(reason) = outcome.degraded_reason
+                && crate::context::reduce::lossy_fold::folds_on(reason)
+                && let Some(original) = reducer_source_history.as_ref()
+                && let Some((folded, fold)) = crate::context::reduce::lossy_fold::fold_lossy(
+                    &compaction_guard_history,
+                    crate::agent::context_budget::planning_history_tokens(&view_before_rollover),
+                    crate::agent::context_budget::planning_history_tokens(&history),
+                )
+                && let Some(reducer_patch) = super::rollover::compaction_patch_for_reducer(original, &folded)
+                && crate::context::reduce::lossy_fold::record_lossy_fold(
+                    compaction_audit.as_ref(),
+                    "redux_preflight",
+                    reason,
+                    &fold,
+                )
+                .await
+            {
+                if action_tx
+                    .send(Action::HistoryCompactionPatchApplied {
+                        reason: crate::chat::action::CompactReason::ContextOverflow,
+                        patch: reducer_patch,
+                        compaction_config: config.clone(),
+                    })
+                    .await
+                    .is_err()
+                {
+                    tracing::debug!("StartTurn: action_tx closed on lossy-fold patch");
+                    return;
+                }
+                compaction_guard_history = folded;
+                reducer_source_history = Some(compaction_guard_history.clone());
+                folded_dropped = Some(fold.dropped_messages);
+            }
             // The rollover produced no patch, so every message the trim above
-            // removed is gone without a summary or an event to recover it from.
+            // removed is gone without a summary or an event to recover it from;
+            // after a fold, the count is what left the session.
             if outcome.degraded
                 && send_context_degraded_notice(
                     &action_tx,
                     crate::chat::action::CompactReason::ContextOverflow,
-                    messages_before_rollover.saturating_sub(history.len()),
+                    folded_dropped.unwrap_or_else(|| messages_before_rollover.saturating_sub(history.len())),
                 )
                 .await
                 .is_err()

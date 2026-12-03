@@ -98,15 +98,19 @@ pub fn print_embedding_upgrade_notice_to_stderr(config: &Config) {
     }
 }
 
-/// One line telling the user that context was dropped and cannot be recovered.
+/// One line telling the user that context was dropped from the session.
 ///
 /// A `switch` rollover that cannot resolve exact provenance has no summary and
-/// no event to look the dropped messages up with, so the wording has to say
+/// no handoff to look the dropped messages up with, so the wording has to say
 /// "lossy" rather than "compacted": the difference decides whether the user
-/// re-states what the model just lost.
+/// re-states what the model just lost. The trim is folded into the session
+/// (a lossy fold), so the line appears once per fold, not once per turn; the
+/// transcript log keeps the dropped messages.
 pub(crate) fn format_context_degraded_notice(dropped_messages: usize) -> String {
     let plural = if dropped_messages == 1 { "message" } else { "messages" };
-    format!("Context trimmed (lossy): {dropped_messages} older {plural} dropped without a recoverable handoff.")
+    format!(
+        "Context trimmed (lossy): {dropped_messages} older {plural} dropped from this session; no recoverable handoff could be written. The transcript log still holds them."
+    )
 }
 
 /// Whether an explicit `/compact` has anything to compact: more non-system

@@ -517,6 +517,7 @@ async fn a_switch_rollover_whose_handoff_insert_fails_logs_no_stored_content() {
             Ok(ContextRolloverOutcome {
                 replacement_len: None,
                 degraded: true,
+                degraded_reason: Some("handoff_failed"),
             }),
             "a refused handoff insert degrades the rollover"
         );

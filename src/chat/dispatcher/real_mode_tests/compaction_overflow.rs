@@ -962,6 +962,7 @@ async fn redux_switch_without_exact_provenance_degrades_instead_of_failing_the_t
         Ok(ContextRolloverOutcome {
             replacement_len: None,
             degraded: true,
+            degraded_reason: Some("handoff_unavailable"),
         }),
         "a switch without exact provenance must hand the caller its trim fallback (flagged lossy), not end the turn"
     );
