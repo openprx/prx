@@ -262,7 +262,13 @@ fn summarize_tool_call(notif: &ToolCallNotification) -> Option<String> {
             ..
         } => {
             let mark = if *success { "ok" } else { "fail" };
-            Some(format!("✓ {name} [{mark} {duration_ms}ms]"))
+            // The block's time format; under a second, milliseconds.
+            let took = if *duration_ms < 1_000 {
+                format!("{duration_ms}ms")
+            } else {
+                super::model::format_elapsed_compact(duration_ms / 1_000)
+            };
+            Some(format!("✓ {name} [{mark} {took}]"))
         }
         // Progress ticks are noise for the attach view; the status line already
         // conveys running state.
