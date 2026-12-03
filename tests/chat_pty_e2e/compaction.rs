@@ -147,6 +147,48 @@ fn wait_for_start_banner(session: &mut TrackedSession) -> String {
     }
 }
 
+/// Wait until the `/compact` sent right before this call has been submitted and
+/// produced fresh output naming `"window"` (either `"Compacted ..."` or
+/// `"Nothing to compact ..."`), never matching stale screen text from an
+/// earlier turn or returning while `/compact` is still in the input box.
+fn wait_for_fresh_compact_report(session: &mut TrackedSession, before_screen: &str, cap: Duration) {
+    session.enter_phase("wait[fresh compact report]");
+    let limit = cap.min(session.deadline.remaining());
+    let started = Instant::now();
+    let mut accum = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut pending = String::new();
+    loop {
+        let view = String::from_utf8_lossy(&accum);
+        let visible = session.screen.contents();
+        let input_cleared = !visible.contains("› /compact");
+        let fresh_match = view.contains("Nothing to compact")
+            || view.contains("Compacted")
+            || (input_cleared && view.contains("window"));
+        let screen_updated_match =
+            input_cleared && visible != before_screen && visible.contains("window") && started.elapsed() >= DRAIN_SLICE;
+        if fresh_match || screen_updated_match {
+            return;
+        }
+        assert!(
+            started.elapsed() < limit,
+            "timed out waiting for fresh /compact report. Captured:\n{view}\nScreen:\n{visible}"
+        );
+        match session.try_read(&mut buf) {
+            Ok(0) => panic!("PTY hit EOF waiting for fresh /compact report. Screen:\n{visible}"),
+            Ok(n) => {
+                accum.extend_from_slice(&buf[..n]);
+                session.record(&buf[..n]);
+                ack_all_dsr_with_pending(session, &buf[..n], &mut pending);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!("PTY read error waiting for fresh /compact report: {error}"),
+        }
+    }
+}
+
 fn exit(session: &mut SessionGuard) {
     let session = session.session();
     session.send("/exit\r").expect("send /exit");
@@ -190,11 +232,14 @@ fn switch_compaction_and_recall() {
     }
     let id = chat_session_id(&workspace(&guard));
     // Right after the automatic switch: both read the compacted state.
+    // Drain any buffered bytes before sending `/compact` so an earlier screen
+    // containing `"window"` cannot satisfy the wait before `/compact` runs and
+    // merge `/branch 1` into the same paste burst.
+    drain_with_dsr(session.session(), DRAIN_SLICE);
+    let before_compact_screen = session.session().screen.contents();
     session.session().send("/compact\r").expect("send /compact");
-    // One command per write: keys that arrive together are a pasted burst, and
-    // an Enter inside a burst is a line break, so the next command waits for
-    // this one's report (compacted, or nothing to compact: both name the window).
-    read_until_with_dsr(session.session(), "window", PHASE_CAP);
+    wait_for_fresh_compact_report(session.session(), &before_compact_screen, PHASE_CAP);
+    drain_with_dsr(session.session(), Duration::from_millis(150));
     session.session().send("/branch 1\r").expect("send /branch");
     let branched = screen_text(&read_until_with_dsr(session.session(), "Created branch", PHASE_CAP));
     replies += 1;
