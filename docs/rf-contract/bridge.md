@@ -361,13 +361,126 @@ turn in the conversation, as before.
 | --- | --- |
 | `bridge.hello` | Handshake. |
 | `bridge.ping` | Liveness. |
-| `inbound.message` | User message. `sender` is a principal, `chat.conversation_id` is the reply target. |
+| `inbound.message` | User message. `sender` is a principal; replies go to the top-level `conversation_id` (`chat.conversation_id` must equal it; prx reads the top-level one). |
 | `inbound.surface_action` | A person activated a card. Not a tool approval. |
 | `inbound.task_event` | Host task intent: `start`, `accept`, `decline`, `cancel`, or `resolve`; see lifecycle mapping below. |
 | `inbound.control` | Membership and presence. `agent_revoked` erases that conversation and keeps the account key. `agent_removed` erases the account, destroys the data key, and leaves a removal marker until `agent_added`. `agent_offline` pauses the account. `agent_online` resumes it. |
 | `inbound.message_deleted` | Hard-delete that message's stored bytes. Reply `{erased: true}`. |
 | `approval.decision` | `approved`, `denied`, or `expired`. A decision for a closed ask is answered `ok:false`. |
 | `turn.cancel` | Cancel one turn by `turn_id`, or the running turns of the conversation when `turn_id` is absent. |
+
+### Payload fields and unknown-field refusal
+
+Every host-to-prx payload struct (and nested `sender`, `chat`, `attachments`,
+surface blocks and actions) is parsed with `deny_unknown_fields`: a request
+with an unknown field inside `params` is refused with JSON-RPC error `-32602`
+(`"invalid bridge params"`) before admission. An unknown top-level JSON-RPC
+envelope key (outside `jsonrpc`, `id`, `method`, `params`, `result`, `error`)
+is refused with `-32600`.
+
+`inbound.message` `sender` fields:
+
+| Field | Meaning |
+| --- | --- |
+| `principal_id` | Stable principal identifier. Must not contain `#` (prx reserves `#group` as the group history component). |
+| `device_id` | Sending device identifier. |
+| `kind` | `human` or `headless_ai`. |
+| `display_name` | Optional display name. Media markers are made inert at admission. |
+| `trust` | `verified`, `unverified`, or `stale`. Shown in every group post header; does not gate recording or turns. Approval decisions still require `verified` from a `human` initiating principal. |
+| `is_self` | Informational boolean. prx does not filter on it; the host does not deliver the agent account's own posts as `inbound.message`. |
+
+`inbound.message` `chat` fields:
+
+| Field | Meaning |
+| --- | --- |
+| `conversation_id` | Must equal the top-level `conversation_id`; replies always target the top-level `conversation_id`. |
+| `kind` | `dm` or `group`. |
+| `title` | Optional conversation title. Media markers are made inert at admission. |
+| `member_count` | Member count integer. Used in the group system prompt addendum only. |
+| `mentioned` | Boolean. Ignored in DMs; in groups, governs whether the post starts a turn (`true`) or is recorded as context only (`false`). |
+
+### Groups
+
+Direct chats (`chat.kind = "dm"`) are unchanged: `chat.mentioned` is ignored
+and each DM keeps its per-sender history session.
+
+For group conversations (`chat.kind = "group"`):
+
+- **Addressed posts (`chat.mentioned = true`)**: admitted as a normal turn
+  (queue, interrupt policy, approvals, attachments), answered `{"ok": true}`
+  (never `context: true`), and run on the group's shared session.
+- **Unaddressed posts (`chat.mentioned = false`)**: recorded into the group's
+  shared history/context only. They take no turn-id reservation, take no queue
+  slot, never interrupt a running turn (including under
+  `on_new_message = "interrupt"`), and emit no `turn.status` or other bridge
+  frame. Admission answers `{"ok": true, "context": true}`. A resend (outside
+  the 10-minute idempotency cache) answers `{"ok": true, "duplicate": true}`; a
+  deleted message answers `{"ok": true, "deleted": true}`. Waiting rows of
+  context-only posts are stored sealed until recorded so a crash before commit
+  replays after the next `bridge.hello`.
+- **One shared history per group**: all group posts (context-only and
+  mentioned) and agent replies share one session key:
+  `channel:ramflux:#group:<conversation_id>` (or
+  `channel:ramflux:<id_hash(account)>:#group:<conversation_id>` on a bound
+  named-agent instance) and owner
+  `owner:<workspace_id>:<channel>:#group:<conversation_id>`. Each user row
+  retains the real sending `principal_id` in `message_events.sender`. This
+  keying relies only on principal ids not containing `#`.
+- **Prompt representation**: every group post is stored and sent to the model
+  as a user message whose first line is a PRX-authored header, followed by a
+  newline and the sender's text:
+
+  ```text
+  [group post | from "<display_name>" | principal <principal_id> | trust <verified|unverified|stale> | <addressed to you|context only>]
+  <sender text>
+  ```
+
+  `display_name` is JSON-escaped and truncated to at most 64 characters (`…`
+  when cut), or `"(no name)"` when absent. `principal_id` is truncated to at
+  most 128 characters. Any line of untrusted sender text starting with
+  `[group post` gets a zero-width space after its `[` so a member cannot forge
+  a PRX header. Group turns append a system prompt addendum naming the group
+  title and `member_count` and explaining the header format.
+- **Attachments in groups**:
+  - Mentioned group posts fetch attachments eagerly with `attachment.fetch` in
+    their turn, identical to direct chats.
+  - Unmentioned (`chat.mentioned = false`) posts never call `attachment.fetch`;
+    each attachment is appended after the sender text as one reference line:
+    `[attachment "<name or object id>" <mime> <size> bytes | not fetched: posted without addressing you]`.
+  - Agent replies with files (`reply_attach`) emit `reply.attachment` to the
+    group's top-level `conversation_id`, visible to all group members.
+  - Lazy fetch of an earlier context post's attachment from a later reply is
+    not in 0.9.
+- **Group `/new` command**:
+  - Triggered only when `chat.mentioned = true` in a group (edited posts are
+    delivered with `mentioned = false` and never trigger `/new`).
+  - Recognition rule: split `text` on Unicode/ASCII whitespace
+    (`split_whitespace()`), drop any token starting with `'@'`, and match if
+    and only if **exactly one token remains** and it equals `"/new"` ASCII
+    case-insensitively (`eq_ignore_ascii_case("/new")`). For example, `"/new"`
+    (with `mentioned = true`) and `"@prx /new"` match, whereas
+    `"@OpenPRX Assistant /new"` has two remaining tokens (`Assistant`, `/new`)
+    and is handled as a normal message.
+  - prx performs zero role, admin, or permission checks on `/new` (prx is
+    unrestricted by default; `ramflux-agent-host` enforces admin/owner policy
+    before forwarding).
+  - Executing `/new` clears the group's shared in-memory history cache and
+    advances the group's durable history epoch (persisted under the
+    conversation owner in SQLite), starting a fresh shared session
+    (`:e<epoch>`) for all members so cleared messages are not re-hydrated on
+    the next turn or after a prx restart. The turn completes cleanly with a
+    confirmation `reply.text` and `turn.status` `done`.
+- **Erasure and revocation**: `inbound.message_deleted` erases a context-only
+  post's stored row via the same per-message erase index so later turns do not
+  see it. `inbound.control` `agent_revoked` clears the group's context, shared
+  history, conversation metadata, and durable `/new` epoch cursor.
+- **Host (`rf-core`) caveats**:
+  - Reply-target lookup on `rf-core` is paginated up to 10 × 200 messages.
+  - Single-post deletion in groups may not be notified to prx by `rf-core`;
+    when `inbound.message_deleted` is delivered, prx erases the row.
+  - Edited posts arrive from `rf-core` with new edit revision message ids and
+    `chat.mentioned = false`, so they record context only and never start a
+    turn or trigger `/new`.
 
 ### prx to host
 
@@ -780,10 +893,13 @@ masked row. Text without a secret is stored unchanged; attachments and their
 digests are not changed. A sync or history reader sees the masked text.
 
 Bridge conversations (session keys `channel:ramflux:...`) live on the bridge:
-the gateway sync journal and snapshot take no header for an event of such a
-session, and the children and message-woken runs of a bridge turn stay off the
-journal too. A Ramflux client reads a bridge conversation from the bridge, not
-from the sync stream.
+direct chats use per-sender session keys, while group conversations share one
+session key per group (`channel:ramflux:#group:<conversation_id>` or
+`channel:ramflux:<id_hash(account)>:#group:<conversation_id>`, advancing to
+`:e<epoch>` after a group `/new`). The gateway sync journal and snapshot take
+no header for an event of such a session, and the children and message-woken
+runs of a bridge turn stay off the journal too. A Ramflux client reads a bridge
+conversation from the bridge, not from the sync stream.
 
 ## Ordering
 
