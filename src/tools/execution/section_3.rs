@@ -931,6 +931,9 @@ impl ToolExecutionService {
             "sessions_spawn" => Some("sessions_spawn"),
             "sessions_send" => Some("sessions_send"),
             "mcp_call" => Some("mcp_call"),
+            // Reads the outbox under the same owner and session key that
+            // `sessions_send` writes it with, for every calling session.
+            "session_status" => Some("session_status"),
             _ => None,
         };
         let child_call_context = child_tool_name.map(|tool_name| ChildCallContext {
