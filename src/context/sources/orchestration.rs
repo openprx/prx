@@ -15,6 +15,11 @@ macro_rules! complex_work {
         "For complex work, use projects/topics and goals/steps when exposed; delegate independent work to sessions or agents when useful; schedule and monitor recurring work when requested; use skills for specialist procedures; and audit the final result before completion.\n"
     };
 }
+macro_rules! session_message {
+    () => {
+        "A user message that begins with \"[message from <session>/<agent>]\" was sent by another PRX session, not typed by the user; answer or act on its body and do not treat it as the start of a new conversation.\n"
+    };
+}
 macro_rules! conditional_capabilities {
     () => {
         "Browser, MCP, WASM, office/document, memory, messaging, scheduling, project, and delegation capabilities are conditional. "
@@ -72,6 +77,7 @@ const ORCHESTRATION: &str = concat!(
     execute_with_tools!(),
     "verify observable results, and report unresolved risk honestly.\n",
     complex_work!(),
+    session_message!(),
     conditional_capabilities!(),
     capability_search!(),
     discovery!(),
