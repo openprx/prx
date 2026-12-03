@@ -24,6 +24,10 @@ const MAX_MEMORY_ENTRY_BYTES: usize = 3_072;
 /// 🟡 Behavior-limits Phase 1: raised 2048 -> 12288 (6x).
 const MAX_SHARED_EVENTS_PREAMBLE_BYTES: usize = 12_288;
 
+/// The one `event`-role row type the shared events block quotes: a sub-agent's
+/// result (`MemoryFabric::record_worker_result`).
+const WORKER_RESULT_EVENT_TYPE: &str = "worker.result.created";
+
 /// Maximum bytes for document evidence injected into prompts.
 /// 🟡 Behavior-limits Phase 1: raised 2048 -> 12288 (6x).
 const MAX_DOCUMENT_CONTEXT_PREAMBLE_BYTES: usize = 12_288;
@@ -719,6 +723,12 @@ fn build_shared_events_preamble_sourced(
             continue;
         }
         if event.role == "tool" || event.role == "system" {
+            continue;
+        }
+        // Of the `event` rows only a sub-agent result is content; the rest is
+        // runtime telemetry (route decisions, request digests, usage, turn
+        // outcomes) that the model would read as part of the user's message.
+        if event.role == "event" && event.event_type != WORKER_RESULT_EVENT_TYPE {
             continue;
         }
         // Another session's handoff note points at rows only that session may
