@@ -28,8 +28,10 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 pub(super) const PASSIVE_MAX_ROWS: usize = 5;
 /// Task rows of the focused list.
 pub(super) const FOCUSED_MAX_ROWS: usize = 10;
-/// Conversation rows the panel leaves free on a short terminal.
+/// The pane height minus this many rows is the most the block may take.
 pub(super) const MIN_CONVERSATION_ROWS: u16 = 6;
+/// Under this many pane rows the block is not shown.
+const MIN_BLOCK_TERMINAL_ROWS: u16 = 6;
 /// The blank row above the block is dropped below this many terminal rows.
 const BLANK_ROW_MIN_TERMINAL_ROWS: u16 = 16;
 
@@ -60,7 +62,10 @@ pub(super) fn order_tasks(entries: &mut [SwitcherEntry]) {
     entries.sort_by(|a, b| {
         a.is_terminal().cmp(&b.is_terminal()).then_with(|| {
             if a.is_terminal() {
-                b.updated_at.cmp(&a.updated_at).then(b.seq.cmp(&a.seq))
+                b.updated_at
+                    .timestamp_millis()
+                    .cmp(&a.updated_at.timestamp_millis())
+                    .then(b.seq.cmp(&a.seq))
             } else {
                 a.seq.cmp(&b.seq)
             }
@@ -172,13 +177,28 @@ pub(super) fn task_panel_rows<V: BottomChromeView + ?Sized>(
     chrome_height: u16,
 ) -> PanelRows {
     let none = PanelRows { blank: 0, block: 0 };
+    // The block is hidden only on a pane under six rows.
+    if total_height < MIN_BLOCK_TERMINAL_ROWS {
+        return none;
+    }
     let avail = total_height.saturating_sub(chrome_height);
-    let blank = u16::from(total_height >= BLANK_ROW_MIN_TERMINAL_ROWS);
-    let max = avail.saturating_sub(MIN_CONVERSATION_ROWS).saturating_sub(blank);
-    let Some(plan) = panel_plan(state, max) else {
+    // Rows for the blank row and the block: what is needed, at most the pane
+    // height minus six (at least two), and always one conversation row.
+    let space = total_height
+        .saturating_sub(MIN_CONVERSATION_ROWS)
+        .max(2)
+        .min(avail.saturating_sub(1));
+    let Some(full) = panel_plan(state, u16::MAX) else {
         return none;
     };
-    let block = plan.height().min(avail.saturating_sub(1).saturating_sub(blank));
+    let blank_wanted = u16::from(total_height >= BLANK_ROW_MIN_TERMINAL_ROWS);
+    // The blank row goes first, then task rows from the bottom, the title last.
+    let (blank, block) = if full.height().saturating_add(blank_wanted) <= space {
+        (blank_wanted, full.height())
+    } else {
+        let plan = panel_plan(state, space);
+        (0, plan.map_or(0, |plan| plan.height().min(space)))
+    };
     if block == 0 {
         return none;
     }
@@ -258,46 +278,76 @@ fn pad_to(text: &str, width: usize) -> String {
     format!("{text}{}", " ".repeat(pad))
 }
 
-/// `text` cut to `room` columns in the middle: its first 12 characters, the
-/// ellipsis, then the end that fits, starting at a word where that costs only a
-/// few characters. Cut on character boundaries by display width.
-fn middle_truncate(text: &str, room: usize, ascii: bool) -> String {
+/// The summary of a task cut to `room` columns, head first. A summary that
+/// fits is shown whole. Otherwise its head form is the first `room - 1`
+/// columns and an ellipsis, cut at a space when one lies within the last ten
+/// columns. When another task's head form is the same, the row shows from the
+/// word where the two prompts part (`...` first), so rows can be told apart.
+fn summary_text(text: &str, own_seq: u64, siblings: &[(u64, String)], room: usize, ascii: bool) -> String {
+    if column_width(text) <= room {
+        return text.to_owned();
+    }
+    let head = head_form(text, room, ascii);
+    if room < 12 {
+        return head;
+    }
+    let common = siblings
+        .iter()
+        .filter(|(seq, other)| *seq != own_seq && head_form(other, room, ascii) == head)
+        .map(|(_, other)| text.chars().zip(other.chars()).take_while(|(a, b)| a == b).count())
+        .max();
+    let Some(common) = common else {
+        return head;
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let word_start = chars
+        .get(..common.min(chars.len()))
+        .and_then(|prefix| prefix.iter().rposition(|ch| *ch == ' '))
+        .map_or(0, |space| space.saturating_add(1));
+    let rest: String = chars.get(word_start..).unwrap_or(&[]).iter().collect();
+    let ellipsis = if ascii { "..." } else { "\u{2026}" };
+    let inner = head_form(&rest, room.saturating_sub(column_width(ellipsis)), ascii);
+    format!("{ellipsis}{inner}")
+}
+
+/// The first `room - 1` columns of `text` and an ellipsis, cut at a space when
+/// one lies within the last ten columns of the cut; `text` itself when it fits.
+fn head_form(text: &str, room: usize, ascii: bool) -> String {
     if column_width(text) <= room {
         return text.to_owned();
     }
     let ellipsis = if ascii { "..." } else { "\u{2026}" };
-    let ellipsis_w = column_width(ellipsis);
-    let head_cols = 12usize.min(room.saturating_sub(ellipsis_w).saturating_div(2).max(1));
-    let mut head = String::new();
-    let mut head_w = 0usize;
-    for ch in text.chars() {
-        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if head_w.saturating_add(w) > head_cols {
-            break;
-        }
-        head.push(ch);
-        head_w = head_w.saturating_add(w);
-    }
-    let tail_room = room.saturating_sub(head_w).saturating_sub(ellipsis_w);
-    if tail_room == 0 {
+    let keep = room.saturating_sub(column_width(ellipsis));
+    if keep == 0 {
         return truncate_chars_with_ellipsis(text, u16::try_from(room).unwrap_or(u16::MAX), ascii);
     }
-    let mut tail: Vec<char> = Vec::new();
-    let mut tail_w = 0usize;
-    for ch in text.chars().rev() {
+    let mut cut: Vec<char> = Vec::new();
+    let mut cols = 0usize;
+    for ch in text.chars() {
         let w = UnicodeWidthChar::width(ch).unwrap_or(0);
-        if tail_w.saturating_add(w) > tail_room {
+        if cols.saturating_add(w) > keep {
             break;
         }
-        tail.push(ch);
-        tail_w = tail_w.saturating_add(w);
+        cut.push(ch);
+        cols = cols.saturating_add(w);
     }
-    tail.reverse();
-    // Start at a word when that drops at most three characters.
-    if let Some(space) = tail.iter().take(4).position(|ch| *ch == ' ') {
-        tail = tail.split_off(space.saturating_add(1));
+    // A space within the last ten columns of the cut: cut there instead.
+    let mut tail_cols = 0usize;
+    let mut at = None;
+    for (idx, ch) in cut.iter().enumerate().rev() {
+        if tail_cols >= 10 {
+            break;
+        }
+        if *ch == ' ' {
+            at = Some(idx);
+            break;
+        }
+        tail_cols = tail_cols.saturating_add(UnicodeWidthChar::width(*ch).unwrap_or(0));
     }
-    format!("{head}{ellipsis}{}", tail.into_iter().collect::<String>())
+    if let Some(idx) = at {
+        cut.truncate(idx);
+    }
+    format!("{}{ellipsis}", cut.into_iter().collect::<String>())
 }
 
 fn title_line(running: usize, done: usize, hints: &[&str], width: usize, ascii: bool) -> Line<'static> {
@@ -347,7 +397,14 @@ fn time_text(entry: &SwitcherEntry) -> String {
 /// One task row: `<lead><marker> #<n> <kind>  <summary>  <time>`, the summary
 /// cut in the middle to the room left and the time right-aligned in a column of
 /// one width for all rows.
-fn task_row(entry: &SwitcherEntry, selected: bool, columns: &Columns, width: usize, ascii: bool) -> Line<'static> {
+fn task_row(
+    entry: &SwitcherEntry,
+    selected: bool,
+    columns: &Columns,
+    siblings: &[(u64, String)],
+    width: usize,
+    ascii: bool,
+) -> Line<'static> {
     let lead = if selected {
         format!("{} ", session_active_marker(true, ascii))
     } else {
@@ -386,7 +443,7 @@ fn task_row(entry: &SwitcherEntry, selected: bool, columns: &Columns, width: usi
     let summary = if summary_room == 0 {
         String::new()
     } else {
-        middle_truncate(&single_line, summary_room, ascii)
+        summary_text(&single_line, entry.seq, siblings, summary_room, ascii)
     };
     let summary_text = if summary.is_empty() {
         String::new()
@@ -488,9 +545,14 @@ pub(super) fn render_task_panel<V: BottomChromeView + ?Sized>(
             .unwrap_or(0)
             .max(6),
     };
+    // Every task of the list, for telling rows with the same head apart.
+    let siblings: Vec<(u64, String)> = entries
+        .iter()
+        .map(|entry| (entry.seq, entry.title.split_whitespace().collect::<Vec<_>>().join(" ")))
+        .collect();
     for entry in shown {
         let is_selected = focused && selected_id == Some(entry.seq);
-        lines.push(task_row(entry, is_selected, &columns, width, ascii));
+        lines.push(task_row(entry, is_selected, &columns, &siblings, width, ascii));
     }
     let hidden = total.saturating_sub(shown.len());
     if plan.more && hidden > 0 {
