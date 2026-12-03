@@ -34,7 +34,8 @@ const BASE: Color = Color::Gray;
 /// Whether a segment is always shown or fills remaining width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Drop {
-    /// Always shown: mode, access, ctx, background tasks, queue, expanded.
+    /// Shown while they fit, dropped whole by keep rank: mode, access, ctx,
+    /// background tasks, queue, expanded.
     Never,
     /// Filled second (after the mode's key hint).
     Tokens,
@@ -51,6 +52,9 @@ struct Segment {
     text: String,
     color: Color,
     drop: Drop,
+    /// Keep rank of an always-shown segment when the line is too narrow for all
+    /// of them: the highest rank is dropped first, the mode (rank 0) never.
+    keep: u8,
 }
 
 impl Segment {
@@ -59,7 +63,13 @@ impl Segment {
             text: text.into(),
             color,
             drop,
+            keep: u8::MAX,
         }
+    }
+
+    const fn kept(mut self, rank: u8) -> Self {
+        self.keep = rank;
+        self
     }
 
     fn measured_width(&self) -> usize {
@@ -175,8 +185,8 @@ fn usage_segments(summary: Option<MainSessionTokenUsageSummary>) -> [Segment; 2]
 
 fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
     let mut segments = vec![
-        Segment::new(state.chat_mode().label(), BASE, Drop::Never),
-        Segment::new(access_label(state.autonomy_level()), BASE, Drop::Never),
+        Segment::new(state.chat_mode().label(), BASE, Drop::Never).kept(0),
+        Segment::new(access_label(state.autonomy_level()), BASE, Drop::Never).kept(4),
     ];
     let child_view = state.active_session_view().filter(|view| view.kind == "agent");
     if child_view.is_none() {
@@ -188,31 +198,26 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
             .conversation_lines()
             .iter()
             .any(|line| matches!(line, super::ConversationLine::Assistant { .. }));
-        segments.push(ctx_segment(
-            state.context_used_tokens(),
-            state.context_window_tokens(),
-            has_history,
-        ));
+        segments.push(ctx_segment(state.context_used_tokens(), state.context_window_tokens(), has_history).kept(5));
     }
     let background = background_task_count(state);
     if background > 0 {
         let noun = if background == 1 { "task" } else { "tasks" };
-        segments.push(Segment::new(
-            format!("{background} background {noun}"),
-            status_style::ACTIVE,
-            Drop::Never,
-        ));
-        segments.push(Segment::new(format!("{MANAGE_KEY} to manage"), BASE, Drop::Never));
+        segments.push(
+            Segment::new(
+                format!("{background} background {noun}"),
+                status_style::ACTIVE,
+                Drop::Never,
+            )
+            .kept(1),
+        );
+        segments.push(Segment::new(format!("{MANAGE_KEY} to manage"), BASE, Drop::Never).kept(2));
     }
     if let Some(queue) = render_main_queue_status(state.main_queue_status()) {
-        segments.push(Segment::new(queue, status_style::ATTENTION, Drop::Never));
+        segments.push(Segment::new(queue, status_style::ATTENTION, Drop::Never).kept(3));
     }
     if super::tool_rows::tool_output_expanded_now() {
-        segments.push(Segment::new(
-            "tools expanded (Ctrl+T)",
-            status_style::ATTENTION,
-            Drop::Never,
-        ));
+        segments.push(Segment::new("tools expanded (Ctrl+T)", status_style::ATTENTION, Drop::Never).kept(6));
     }
     if let Some(view) = child_view {
         segments.push(Segment::new(
@@ -255,7 +260,8 @@ fn joined_width(segments: &[Segment], sep: &str) -> usize {
     text.saturating_add(seps).saturating_add(1)
 }
 
-/// The segments shown at `width`: every always-shown segment, then, while
+/// The segments shown at `width`: the always-shown segments that fit (see the
+/// keep ranks), then, while
 /// room remains, the mode's key hint, tokens, the model (full, then its last
 /// path segment, then elided in the middle) and the cost, each skipped when
 /// it does not fit.
@@ -271,6 +277,19 @@ fn fitted_segments<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> Vec<S
         } else {
             optional.push(segment);
         }
+    }
+    // Too narrow for every always-shown segment: whole segments are dropped,
+    // lowest keep rank first (expanded, ctx, access, queue, manage, then the
+    // background count); the mode stays. Nothing is cut mid-word.
+    while joined_width(&shown, sep) > width
+        && let Some(at) = shown
+            .iter()
+            .enumerate()
+            .skip(1)
+            .max_by_key(|(_, segment)| segment.keep)
+            .map(|(at, _)| at)
+    {
+        shown.remove(at);
     }
     let mut used = joined_width(&shown, sep);
     let hint_width = UnicodeWidthStr::width(MODE_KEY_HINT);
