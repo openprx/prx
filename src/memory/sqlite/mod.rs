@@ -343,6 +343,16 @@ impl SqliteMemory {
     /// Build SQLite memory using an explicit database file path.
     ///
     /// Uses the noop embedder and default weights/cache values, matching `new`.
+    /// Return the workspace directory backing `self.db_path` (`<workspace>/memory/brain.db` -> `<workspace>`).
+    pub(crate) fn db_workspace_dir(&self) -> Option<PathBuf> {
+        let parent = self.db_path.parent()?;
+        if parent.file_name().and_then(std::ffi::OsStr::to_str) == Some("memory") {
+            parent.parent().map(Path::to_path_buf)
+        } else {
+            Some(parent.to_path_buf())
+        }
+    }
+
     pub fn new_with_path(db_path: PathBuf) -> anyhow::Result<Self> {
         Self::with_embedder_and_path_with_acl(
             db_path,

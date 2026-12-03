@@ -62,7 +62,7 @@ impl ChildLaunchSource {
                 && proof.config_generation_id() == generation.id.0
                 && proof.config_source_revision() == generation.source_revision.fingerprint_sha256
                 && proof.workspace_id() == fabric.workspace_id()
-                && proof.workspace_id() == generation.effective.workspace_dir.to_string_lossy()
+                && proof.workspace_id() == generation.effective.workspace_id()
                 && !proof.owner_id().is_empty()
                 && !task.is_empty(),
             "operator source identity differs"

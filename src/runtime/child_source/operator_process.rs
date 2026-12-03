@@ -133,7 +133,8 @@ impl OperatorProcessAuthority {
         let security = crate::security::SecurityPolicy::from_config(
             &source.generation.effective.autonomy,
             &source.generation.effective.workspace_dir,
-        );
+        )
+        .with_workspace_id(source.generation.effective.workspace_id().into_owned());
         source.publication.verify_policy(
             &security,
             crate::security::agent_level::named_child_level(

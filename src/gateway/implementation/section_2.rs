@@ -356,8 +356,9 @@ async fn run_gateway_inner(
     // first turn and cancelled with the gateway's shutdown token.
     let cost_projector = shared_config_for_reload.ensure_runtime_writable().is_ok().then(|| {
         crate::runtime::cost_recovery::warn_legacy_files_once(&config.workspace_dir);
-        crate::runtime::cost_recovery::CostOutboxProjector::start(
+        crate::runtime::cost_recovery::CostOutboxProjector::start_for_workspace(
             Arc::clone(&mem),
+            config.workspace_id().into_owned(),
             config.workspace_dir.clone(),
             config.cost.clone(),
             &shutdown,
@@ -533,7 +534,7 @@ async fn run_gateway_inner(
     )?;
     shared_config_for_reload.register_audit_sink(Arc::new(ConfigGenerationMessageAuditSink {
         memory: Arc::clone(&mem),
-        workspace_id: config.workspace_dir.to_string_lossy().to_string(),
+        workspace_id: config.workspace_id().into_owned(),
         runtime_handle: tokio::runtime::Handle::current(),
     }));
     // A gateway that owns its SharedConfig watches config.toml itself, as the
@@ -1082,7 +1083,7 @@ async fn run_gateway_chat_with_multimodal(
         .map_or(provider_label, |binding| binding.provider_name());
     let config_generation = Arc::clone(&turn_runtime.config_generation);
     let config_snapshot = Arc::clone(&config_generation.effective);
-    let workspace_id = config_generation.effective.workspace_dir.to_string_lossy().to_string();
+    let workspace_id = config_generation.effective.workspace_id().into_owned();
     let event_recording = config_generation.effective.memory.event_recording_config();
     let fabric = MemoryFabric::new(state.mem.clone(), workspace_id.clone()).with_event_recording(event_recording);
     let run_id = Uuid::new_v4().to_string();

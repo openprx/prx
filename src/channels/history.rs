@@ -363,8 +363,9 @@ pub(super) async fn append_sender_turn(
     // the conversation-turn cache (above) and its persistence (below); legacy
     // conversation-turn rows stay readable via the merged-read fallback, so no
     // turn is lost.
+    let workspace_id = config_generation.effective.workspace_id().into_owned();
     let envelope = RuntimeEnvelope::channel_with_session(
-        ctx.workspace_dir.as_path().to_string_lossy().to_string(),
+        workspace_id.clone(),
         key.legacy.clone(),
         channel.to_string(),
         sender.to_string(),
@@ -397,11 +398,7 @@ pub(super) async fn append_sender_turn(
         );
     }
 
-    let fabric = MemoryFabric::new(
-        Arc::clone(memory),
-        ctx.workspace_dir.as_path().to_string_lossy().to_string(),
-    )
-    .with_event_recording(ctx.memory_event_recording);
+    let fabric = MemoryFabric::new(Arc::clone(memory), workspace_id).with_event_recording(ctx.memory_event_recording);
     let scope = if role == "assistant" {
         envelope.message_scope().with_sender("prx")
     } else {
@@ -444,11 +441,11 @@ pub(super) async fn append_sender_turn(
 }
 
 pub(super) async fn load_persisted_histories(
-    workspace_dir: &std::path::Path,
+    workspace_id: &str,
     memory: &dyn Memory,
 ) -> HashMap<String, Vec<ChatMessage>> {
     let principal = MemoryPrincipal {
-        workspace_id: workspace_dir.to_string_lossy().to_string(),
+        workspace_id: workspace_id.to_owned(),
         agent_id: None,
         persona_id: None,
         session_key: None,

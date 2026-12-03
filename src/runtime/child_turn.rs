@@ -206,7 +206,7 @@ impl ChildSegmentTurn {
         let skills = self.prompt_skills()?;
         let model = self.service.resolve_agent_model(self.proof.as_ref())?;
         let mut child_config = config.clone();
-        child_config.workspace_dir = std::path::PathBuf::from(self.proof.workspace_id());
+        child_config.workspace_identity = Some(self.proof.workspace_id().to_owned());
         child_config.autonomy.level = self.execution.child_scope.as_ref().map_or_else(
             || self.service.security().autonomy,
             |scope| scope.gate_inputs().0.authority.level,

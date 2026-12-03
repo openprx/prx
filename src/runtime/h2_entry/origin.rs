@@ -138,7 +138,7 @@ impl TerminalInputProof {
         ensure!(
             self.0.profile.kind == EntryKind::Terminal
                 && source.surface() == crate::tools::capability::turn_state::TurnSurfaceKind::Interactive
-                && source.workspace_id() == self.0.profile.workspace.to_string_lossy()
+                && source.workspace_id() == self.0.profile.workspace_id
                 && Some(source.owner_id()) == self.0.profile.principal.as_deref()
                 && source.policy_channel() == "terminal"
                 && source.policy_sender() == "local-user"
@@ -240,7 +240,7 @@ impl ControlledH2Profile {
                 && source.owner_isolated()
                 && source.surface() == crate::tools::capability::turn_state::TurnSurfaceKind::Server
                 && self.principal.as_deref() == Some(source.owner_id())
-                && source.workspace_id() == self.workspace.to_string_lossy(),
+                && source.workspace_id() == self.workspace_id,
             "authenticated Gateway source is outside the local delegation"
         );
         let event = source

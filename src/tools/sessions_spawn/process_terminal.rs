@@ -49,7 +49,7 @@ fn admit_unconfirmed_warning(
 
 pub(super) async fn run_restart_recovery(
     fabric: MemoryFabric,
-    workspace: std::path::PathBuf,
+    workspace: String,
     worker_root: std::path::PathBuf,
     runs: std::sync::Arc<tokio::sync::RwLock<Vec<super::SubAgentRun>>>,
 ) {
@@ -383,12 +383,12 @@ pub(super) struct RestartRecoveryOutcome {
 
 pub(super) async fn recover_restart_page(
     fabric: &MemoryFabric,
-    workspace: &std::path::Path,
+    workspace: &str,
     after_id: i64,
     limit: usize,
 ) -> anyhow::Result<RestartRecoveryPage> {
     anyhow::ensure!(
-        fabric.workspace_id() == workspace.to_string_lossy() && after_id >= 0 && (1..=128).contains(&limit),
+        fabric.workspace_id() == workspace && after_id >= 0 && (1..=128).contains(&limit),
         "restart recovery requires exact workspace, nonnegative cursor and limit 1..=128"
     );
     let events = fabric
@@ -414,7 +414,7 @@ pub(super) async fn recover_restart_page(
 
 async fn recover_restart_event(
     fabric: &MemoryFabric,
-    workspace: &std::path::Path,
+    workspace: &str,
     event: MessageEvent,
 ) -> anyhow::Result<Option<RecoveredProcessRun>> {
     anyhow::ensure!(

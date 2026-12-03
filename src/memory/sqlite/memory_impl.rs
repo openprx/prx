@@ -1026,6 +1026,10 @@ impl Memory for SqliteMemory {
             .await
     }
 
+    fn workspace_dir(&self) -> Option<std::path::PathBuf> {
+        self.db_workspace_dir()
+    }
+
     async fn acquire_ingress_lifetime(
         &self,
         workspace_id: &str,

@@ -18,6 +18,7 @@ mod tests {
 
     pub(super) async fn drive_search_console_entry(config: Config, input: &str) -> anyhow::Result<()> {
         use crate::agent::turn_tests::reachability::{boxed_root_probe, provider, registry};
+        let workspace_id = config.workspace_id().into_owned();
         let workspace = config.workspace_dir.clone();
         let memory: Arc<dyn Memory> = Arc::new(crate::memory::SqliteMemory::new(&workspace)?);
         let provider: Arc<dyn Provider> = Arc::from(provider(&config)?);
@@ -30,7 +31,7 @@ mod tests {
         cleanup
             .run(boxed_root_probe(|| async move {
                 let envelope = console_runtime_envelope_for_workspace(
-                    workspace.to_string_lossy().to_string(),
+                    workspace_id,
                     "prx_search_console",
                     "console",
                     "prx_user",
@@ -1595,7 +1596,7 @@ mod tests {
             body.get("next_cursor").is_some_and(serde_json::Value::is_null),
             "{body}"
         );
-        let workspace = state.config.pin().effective.workspace_dir.to_string_lossy().to_string();
+        let workspace = state.config.pin().effective.workspace_id().into_owned();
         memory
             .append_message_event(pending_event(
                 &workspace,

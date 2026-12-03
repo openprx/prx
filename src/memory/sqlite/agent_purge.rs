@@ -147,6 +147,9 @@ pub(super) fn begin(memory: &SqliteMemory, request: &AgentPurge) -> anyhow::Resu
         erase_id: purge_id.clone(),
         scope_id: first.0.clone(),
         workspace: request.workspace.clone(),
+        workspace_dir: memory
+            .db_workspace_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from(&request.workspace)),
         owner: request.owner.clone(),
         session: first.3.clone(),
         agent: request.agent.clone(),

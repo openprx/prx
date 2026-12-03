@@ -22,7 +22,7 @@ struct DocumentIngestRuntime {
 
 impl DocumentIngestRuntime {
     fn workspace_id(&self) -> String {
-        self.workspace_dir.to_string_lossy().to_string()
+        self.security.effective_workspace_id().into_owned()
     }
 
     async fn content_from_args(

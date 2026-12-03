@@ -228,6 +228,7 @@ impl BootstrapProfile {
 pub(crate) fn build_security_policy(config: &Config) -> Arc<SecurityPolicy> {
     Arc::new(crate::security::tool_approvals::with_tool_approvals(
         SecurityPolicy::from_config(&config.autonomy, &config.workspace_dir)
+            .with_workspace_id(config.workspace_id().into_owned())
             .with_audit_config(config.security.audit.clone()),
         &config.agent.tool_approvals,
     ))

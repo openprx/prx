@@ -286,7 +286,7 @@ pub(super) async fn refresh_history(inner: &Inner, account: &str, conversation: 
     };
     let scoped = inner.scoped_memory(memory, account, conversation);
     let principal = crate::memory::MemoryPrincipal {
-        workspace_id: inner.workspace.to_string_lossy().into_owned(),
+        workspace_id: inner.workspace_id.clone(),
         agent_id: None,
         persona_id: None,
         session_key: None,

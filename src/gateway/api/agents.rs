@@ -212,7 +212,7 @@ fn registry<'a>(state: &'a AppState, principal: &'a ApiPrincipal) -> Outcome<Reg
     })?;
     Ok(Registry {
         store,
-        workspace: state.config.load_full().workspace_dir.to_string_lossy().into_owned(),
+        workspace: state.config.load_full().workspace_id().into_owned(),
         owner: &principal.owner_id,
     })
 }

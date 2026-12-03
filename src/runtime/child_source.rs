@@ -589,8 +589,7 @@ impl ChildProviderBinding {
         caller: Option<&crate::tools::execution::ChildCallContext>,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
-            Arc::ptr_eq(provider, &self.provider)
-                && workspace_id == self.generation.effective.workspace_dir.to_string_lossy(),
+            Arc::ptr_eq(provider, &self.provider) && workspace_id == self.generation.effective.workspace_id(),
             "ordinary child input differs from its provider snapshot"
         );
         anyhow::ensure!(

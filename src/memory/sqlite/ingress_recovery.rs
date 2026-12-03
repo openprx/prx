@@ -1100,7 +1100,15 @@ mod local {
                 .context("ingress database parent missing")?
                 .canonicalize()?;
             let database = database_parent.join(database.file_name().context("ingress database name missing")?);
-            let workspace_path = Path::new(&workspace).canonicalize()?;
+            let workspace_path = if database_parent.file_name().and_then(std::ffi::OsStr::to_str) == Some("memory")
+                && let Some(root) = database_parent.parent()
+            {
+                root.canonicalize()?
+            } else if Path::new(&workspace).is_dir() {
+                Path::new(&workspace).canonicalize()?
+            } else {
+                database_parent.clone()
+            };
             let workspace_dir = directory(&workspace_path, false, uid)?;
             let database_dir = directory(&database_parent, false, uid)?;
             // `lstat`, never `open`: see `Lease::database_identity`. A symlink
@@ -1486,10 +1494,21 @@ mod inspect {
             uuid::Uuid::parse_str(token)?.to_string() == token,
             "ingress lifetime is not canonical"
         );
-        let workspace = match std::path::Path::new(workspace).canonicalize() {
-            Ok(path) => path,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(IngressLockReach::Missing),
-            Err(error) => return Err(error).context("ingress workspace cannot be inspected"),
+        let workspace = if let Some(database_parent) = database.parent()
+            && database_parent.file_name().and_then(std::ffi::OsStr::to_str) == Some("memory")
+            && let Some(root) = database_parent.parent()
+        {
+            match root.canonicalize() {
+                Ok(path) => path,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(IngressLockReach::Missing),
+                Err(error) => return Err(error).context("ingress workspace cannot be inspected"),
+            }
+        } else {
+            match std::path::Path::new(workspace).canonicalize() {
+                Ok(path) => path,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(IngressLockReach::Missing),
+                Err(error) => return Err(error).context("ingress workspace cannot be inspected"),
+            }
         };
         let path = workspace
             .join(super::local::RECOVERY_DIRECTORY)

@@ -153,7 +153,7 @@ fn harness(agents: Agents<'_>, switch: bool, seed: impl FnOnce(&rusqlite::Connec
     let config = config(dir.path(), agents, switch);
     std::fs::create_dir_all(&config.workspace_dir).expect("test: workspace dir");
     let memory = Arc::new(SqliteMemory::new(&config.workspace_dir).expect("test: sqlite memory"));
-    seed(&db(dir.path()), &config.workspace_dir.to_string_lossy());
+    seed(&db(dir.path()), &config.workspace_id());
     let db_dir = dir.path().to_owned();
     start(dir, db_dir, config, memory)
 }

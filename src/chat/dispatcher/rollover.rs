@@ -570,7 +570,7 @@ pub(crate) fn chat_tool_execution_context(
     task_id: Option<crate::chat::turn_scheduler::TurnTaskId>,
     draft_id: &str,
 ) -> ToolExecutionContext {
-    let workspace_id = policy.workspace_dir.to_string_lossy().to_string();
+    let workspace_id = policy.effective_workspace_id().into_owned();
     let session_key = turn_spawn_ctx.map_or_else(
         || format!("chat:redux:{draft_id}"),
         |context| context.session_scope_key.clone(),

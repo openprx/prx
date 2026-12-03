@@ -75,6 +75,10 @@ pub struct Config {
     /// Workspace directory - computed from home, not serialized
     #[serde(skip)]
     pub workspace_dir: PathBuf,
+    /// Path-independent workspace identity stored in `<workspace_dir>/memory/workspace-id`.
+    /// Computed on load, not serialized.
+    #[serde(skip)]
+    pub workspace_identity: Option<String>,
     /// Path to config.toml - computed from home, not serialized
     #[serde(skip)]
     pub config_path: PathBuf,
@@ -432,6 +436,7 @@ impl Default for Config {
 
         Self {
             workspace_dir: openprx_dir.join("workspace"),
+            workspace_identity: None,
             config_path: openprx_dir.join("config.toml"),
             api_key: None,
             api_url: None,

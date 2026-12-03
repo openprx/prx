@@ -292,6 +292,7 @@ pub(super) fn build(
     workspace_dir: &Path,
     secrets_dir: &Path,
     binding: Option<Binding<'_>>,
+    workspace_id: Option<&str>,
 ) -> anyhow::Result<RamfluxChannel> {
     config.validate()?;
     let agent_supervised = binding.as_ref().is_some_and(|binding| binding.agent_supervised);
@@ -381,7 +382,9 @@ pub(super) fn build(
         crypto,
         store,
         queue,
-        workspace: workspace_dir.to_path_buf(),
+        workspace_id: workspace_id
+            .map(str::to_owned)
+            .unwrap_or_else(|| workspace_dir.to_string_lossy().into_owned()),
         persona: Mutex::new(None),
         bound_persona,
         object_dir: Mutex::new(None),

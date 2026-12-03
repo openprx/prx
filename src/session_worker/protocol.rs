@@ -172,6 +172,9 @@ pub struct WorkerManifest {
     #[serde(default)]
     pub runtime_config_source_revision: Option<String>,
     pub workspace_dir: PathBuf,
+    /// Path-independent logical workspace identity of the parent workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
     pub memory_db_path: PathBuf,
     #[serde(default)]
     pub memory_workspace_id: Option<String>,
@@ -594,6 +597,7 @@ mod tests {
             runtime_config_generation_id: Some(42),
             runtime_config_source_revision: Some("revision-42".into()),
             workspace_dir: PathBuf::from("/tmp/ws"),
+            workspace_id: None,
             memory_db_path: PathBuf::from("/tmp/ws/brain.db"),
             memory_workspace_id: Some("/tmp/parent-ws".into()),
             memory_strategy: Some("shared_fabric".into()),
@@ -788,6 +792,7 @@ mod tests {
             runtime_config_generation_id: None,
             runtime_config_source_revision: None,
             workspace_dir: PathBuf::from("/tmp"),
+            workspace_id: None,
             memory_db_path: PathBuf::from("/tmp/brain.db"),
             memory_workspace_id: None,
             memory_strategy: None,

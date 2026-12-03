@@ -707,7 +707,7 @@ pub(crate) async fn is_plain_call(state: &super::AppState, id: &str) -> bool {
     let Ok(authority) = RunCallAuthority::parse_call_id(id) else {
         return false;
     };
-    let workspace = state.config.load_full().workspace_dir.to_string_lossy().into_owned();
+    let workspace = state.config.load_full().workspace_id().into_owned();
     let Ok(Some(pending)) = state
         .mem
         .find_message_event_by_idempotency_key(&workspace, &authority.pending_key())
@@ -735,7 +735,7 @@ async fn recorded(
     let Ok(authority) = RunCallAuthority::parse_call_id(id) else {
         return error(StatusCode::NOT_FOUND, "approval_unknown", "approval unknown");
     };
-    let workspace = state.config.load_full().workspace_dir.to_string_lossy().into_owned();
+    let workspace = state.config.load_full().workspace_id().into_owned();
     let load = async {
         let pending = state
             .mem

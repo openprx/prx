@@ -697,11 +697,8 @@ async fn run_agent_job_with_origin(
         || format!("immediate-{}", uuid::Uuid::new_v4()),
         |claim| claim.attempt_id.clone(),
     );
-    let mut runtime_envelope = crate::runtime::envelope::RuntimeEnvelope::cron(
-        config.workspace_dir.to_string_lossy().to_string(),
-        job.id.clone(),
-        attempt_id,
-    );
+    let mut runtime_envelope =
+        crate::runtime::envelope::RuntimeEnvelope::cron(config.workspace_id().into_owned(), job.id.clone(), attempt_id);
     if let Some(claim) = claim {
         let guard_config = config.clone();
         let guard_job_id = job.id.clone();

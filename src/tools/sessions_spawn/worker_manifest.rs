@@ -151,6 +151,9 @@ pub(super) fn build_session_worker_manifest(
         runtime_config_generation_id: scope.and_then(|ctx| ctx.config_generation_id),
         runtime_config_source_revision: scope.and_then(|ctx| ctx.config_source_revision.clone()),
         workspace_dir: worker_workspace,
+        workspace_id: source_launch
+            .as_ref()
+            .map(|launch| launch.generation().effective.workspace_id().into_owned()),
         memory_db_path,
         memory_workspace_id: Some(memory_workspace_id),
         memory_strategy: Some(normalized_memory_strategy.to_string()),

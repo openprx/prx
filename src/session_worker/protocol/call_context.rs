@@ -58,7 +58,7 @@ pub struct WorkerCallInputs<'a> {
     pub session_key: &'a str,
     pub agent_id: Option<&'a str>,
     pub level: AutonomyLevel,
-    pub workspace_root: &'a str,
+    pub workspace_root: &'a Path,
     pub working_root: Option<&'a Path>,
     pub provider: &'a str,
     pub model: &'a str,
@@ -114,10 +114,10 @@ impl WorkerCallContext {
             agent_id: inputs.agent_id.map(str::to_owned),
             level: inputs.level,
             level_reason: LevelReason::ChildScope,
-            workspace_root: PathBuf::from(inputs.workspace_root),
+            workspace_root: inputs.workspace_root.to_path_buf(),
             working_dir: inputs
                 .working_root
-                .map_or_else(|| PathBuf::from(inputs.workspace_root), Path::to_path_buf),
+                .map_or_else(|| inputs.workspace_root.to_path_buf(), Path::to_path_buf),
             provider: inputs.provider.to_owned(),
             model: inputs.model.to_owned(),
             surface: WorkerPublishedSurface {

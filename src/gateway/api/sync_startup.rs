@@ -25,7 +25,7 @@ async fn startup_inner(state: &AppState, shutdown: &CancellationToken) -> anyhow
     let generation = state.config.pin();
     let config = Arc::clone(&generation.effective);
     let revision = generation.source_revision.fingerprint_sha256.clone();
-    let workspace = config.workspace_dir.to_string_lossy().into_owned();
+    let workspace = config.workspace_id().into_owned();
     let sync = Arc::clone(&store);
     let who = owner.clone();
     crate::runtime::blocking::spawn_blocking(move || sync.configure(&workspace, &who)).await??;

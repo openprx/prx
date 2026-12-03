@@ -53,6 +53,7 @@ pub(in crate::runtime::h2_entry) fn profile_over(kind: EntryKind, config: &Confi
     Arc::new(ControlledH2Profile {
         boot: uuid::Uuid::new_v4().to_string(),
         kind,
+        workspace_id: workspace.to_string_lossy().into_owned(),
         workspace,
         owner,
         principal: Some(principal),

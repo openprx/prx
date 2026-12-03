@@ -214,7 +214,7 @@ pub(crate) struct Inner {
     crypto: Arc<crypto::AccountCrypto>,
     store: storage::ChannelStore,
     queue: turn_queue::TurnQueue,
-    workspace: PathBuf,
+    workspace_id: String,
     persona: Mutex<Option<accounts::Persona>>,
     /// The persona of the agent this instance is bound to (none when unbound);
     /// it becomes the live persona at every hello.
@@ -1078,7 +1078,7 @@ impl RamfluxChannel {
         workspace_dir: impl AsRef<Path>,
         secrets_dir: impl AsRef<Path>,
     ) -> anyhow::Result<Self> {
-        instances::build(config, workspace_dir.as_ref(), secrets_dir.as_ref(), None)
+        instances::build(config, workspace_dir.as_ref(), secrets_dir.as_ref(), None, None)
     }
 
     /// Approval gate, for in-crate tests of the three decision outcomes.

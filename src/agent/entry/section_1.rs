@@ -435,7 +435,7 @@ impl AgentTurnProof {
         );
         anyhow::ensure!(
             fabric.workspace_id() == self.workspace_id.as_ref()
-                && config.workspace_dir.to_string_lossy() == self.workspace_id.as_ref(),
+                && config.workspace_id() == self.workspace_id.as_ref(),
             "CLI admission failure workspace changed"
         );
         let Some(event_id) = self.source_event_id.as_deref() else {
@@ -675,7 +675,7 @@ fn issue_cli_agent_turn_proof_for_session(
         .run_id
         .as_deref()
         .ok_or(AgentTurnOriginError::Mismatch("missing_run_id"))?;
-    let workspace_id = generation.effective.workspace_dir.to_string_lossy();
+    let workspace_id = generation.effective.workspace_id();
     let owner_id = crate::memory::principal::OwnerPrincipal::new(
         workspace_id.as_ref(),
         "cli",
@@ -794,7 +794,7 @@ pub(crate) fn test_cli_agent_turn_proof_with_run(
     routing_input: &str,
     run_id: &str,
 ) -> AgentTurnProof {
-    let envelope = RuntimeEnvelope::agent(generation.effective.workspace_dir.to_string_lossy(), run_id)
+    let envelope = RuntimeEnvelope::agent(generation.effective.workspace_id(), run_id)
         .with_config_generation(generation);
     issue_cli_agent_turn_proof(
         None,
@@ -836,9 +836,9 @@ pub(crate) async fn test_recorded_cli_agent_turn_proof_with_selection(
     run_id: &str,
     selection: (&str, &str),
 ) -> AgentTurnProof {
-    let envelope = RuntimeEnvelope::agent(generation.effective.workspace_dir.to_string_lossy(), run_id)
+    let envelope = RuntimeEnvelope::agent(generation.effective.workspace_id(), run_id)
         .with_config_generation(generation);
-    let fabric = crate::memory::MemoryFabric::new(memory, generation.effective.workspace_dir.to_string_lossy())
+    let fabric = crate::memory::MemoryFabric::new(memory, generation.effective.workspace_id())
         .with_event_recording(generation.effective.memory.event_recording_config());
     let event = fabric
         .record_inbound_user_message(envelope.message_scope(), input, None, None)
@@ -865,13 +865,13 @@ pub(crate) async fn test_recovery_cli_agent_turn_proof_with_selection(
     run_id: &str,
     selection: (&str, &str),
 ) -> AgentTurnProof {
-    let envelope = RuntimeEnvelope::agent(generation.effective.workspace_dir.to_string_lossy(), run_id)
+    let envelope = RuntimeEnvelope::agent(generation.effective.workspace_id(), run_id)
         .with_config_generation(generation);
     let owner = Arc::new(crate::runtime::turn_cleanup::CleanupTracker::default());
     let ticket = owner
         .register(tokio_util::sync::CancellationToken::new())
         .expect("test: ingress owner");
-    let fabric = crate::memory::MemoryFabric::new(memory, generation.effective.workspace_dir.to_string_lossy())
+    let fabric = crate::memory::MemoryFabric::new(memory, generation.effective.workspace_id())
         .with_event_recording(generation.effective.memory.event_recording_config())
         .with_ingress_recovery(&generation.effective, &ticket)
         .await

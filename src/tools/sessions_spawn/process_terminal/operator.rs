@@ -493,7 +493,7 @@ fn verify_segment_replay(payload: &serde_json::Value) -> anyhow::Result<()> {
 /// when no launch was recorded.
 pub(super) async fn retained_launch(
     fabric: &MemoryFabric,
-    workspace: &std::path::Path,
+    workspace: &str,
     owner: &str,
     run: &str,
 ) -> anyhow::Result<Option<super::retained::RetainedLaunch>> {
@@ -513,7 +513,7 @@ pub(super) fn stored_launch_worker_absent(workspace: &str, run: &str, payload: &
 
 pub(super) async fn recover_restart_event(
     fabric: &MemoryFabric,
-    workspace: &std::path::Path,
+    workspace: &str,
     event: MessageEvent,
 ) -> anyhow::Result<Option<RecoveredProcessRun>> {
     let owner = event.owner_id.as_deref().context("operator recovery owner missing")?;
@@ -552,7 +552,7 @@ pub(super) async fn recover_restart_event(
 /// identity. It carries no permission to signal, resume or launch a process.
 pub(in crate::tools::sessions_spawn) struct OperatorProcessRecovery {
     fabric: MemoryFabric,
-    workspace: std::path::PathBuf,
+    workspace: String,
     owner: String,
     run: String,
 }
@@ -560,11 +560,11 @@ pub(in crate::tools::sessions_spawn) struct OperatorProcessRecovery {
 impl OperatorProcessRecovery {
     pub(in crate::tools::sessions_spawn) fn new(
         fabric: MemoryFabric,
-        workspace: std::path::PathBuf,
+        workspace: String,
         owner: String,
         run: String,
     ) -> anyhow::Result<Self> {
-        let workspace_matches = workspace.to_string_lossy() == fabric.workspace_id();
+        let workspace_matches = workspace == fabric.workspace_id();
         anyhow::ensure!(
             !owner.is_empty() && !run.is_empty() && workspace_matches,
             "operator monitor recovery requires exact source identity"

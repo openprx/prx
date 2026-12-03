@@ -40,6 +40,27 @@ pub(super) fn main_incarnation(conn: &Connection, workspace: &str, owner: &str) 
     if let Some(incarnation) = existing {
         return Ok(incarnation);
     }
+    if let Some(suffix) = owner.strip_prefix(&format!("owner:{workspace}:"))
+        && !suffix.is_empty()
+    {
+        let tail = format!(":{suffix}");
+        let other_workspace: Option<String> = conn
+            .query_row(
+                "SELECT workspace_id FROM agent_incarnations
+                 WHERE agent_key = 'm' AND state = 'active' AND workspace_id <> ?1
+                   AND length(owner_id) > length(?2)
+                   AND substr(owner_id, length(owner_id) - length(?2) + 1) = ?2
+                 LIMIT 1",
+                params![workspace, tail],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if other_workspace.is_some() {
+            tracing::warn!(
+                "minting a new active Main incarnation while another active Main incarnation exists for the same owner suffix"
+            );
+        }
+    }
     let incarnation = uuid::Uuid::new_v4().to_string();
     conn.execute(
         "INSERT INTO agent_incarnations VALUES (?1, ?2, 'm', ?3, 'active', ?4)",

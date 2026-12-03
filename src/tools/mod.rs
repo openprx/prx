@@ -604,14 +604,14 @@ pub fn all_tools_with_runtime_ext_and_extensions(
         tool_arcs.push(Arc::new(TranscriptHistoryLookupTool::new(memory.clone())));
         tool_arcs.push(Arc::new(transcript_search::TranscriptSearchTool::new(memory.clone())));
         transcript_search::warm_index_in_background(memory.clone());
-        tool_arcs.push(Arc::new(DocumentSearchTool::new(
-            workspace_dir.to_path_buf(),
-            memory.clone(),
-        )));
-        tool_arcs.push(Arc::new(DocumentGetChunkTool::new(
-            workspace_dir.to_path_buf(),
-            memory.clone(),
-        )));
+        let doc_workspace_id = config.workspace_id().into_owned();
+        tool_arcs.push(Arc::new(
+            DocumentSearchTool::new(workspace_dir.to_path_buf(), memory.clone())
+                .with_workspace_id(doc_workspace_id.clone()),
+        ));
+        tool_arcs.push(Arc::new(
+            DocumentGetChunkTool::new(workspace_dir.to_path_buf(), memory.clone()).with_workspace_id(doc_workspace_id),
+        ));
         tool_arcs.push(Arc::new(DocumentIngestTool::new(
             workspace_dir.to_path_buf(),
             memory.clone(),

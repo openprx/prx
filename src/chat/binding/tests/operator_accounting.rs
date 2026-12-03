@@ -386,6 +386,7 @@ async fn restore_operator_process(
         runtime_config_generation_id: scope.config_generation_id,
         runtime_config_source_revision: scope.config_source_revision.clone(),
         workspace_dir: workspace.clone(),
+        workspace_id: Some(source.proof().workspace_id().to_owned()),
         memory_db_path: workspace.join("memory/brain.db"),
         memory_workspace_id: Some(source.proof().workspace_id().to_owned()),
         memory_strategy: Some("shared_fabric".to_owned()),

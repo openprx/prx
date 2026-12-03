@@ -324,12 +324,12 @@ impl SessionsSpawnTool {
         }
         anyhow::ensure!(self.restart_recovery.is_none(), "worker recovery is already attached");
         let fabric = self.memory_fabric().context("worker recovery requires shared memory")?;
-        let workspace = std::path::PathBuf::from(fabric.workspace_id());
+        let workspace = fabric.workspace_id().to_owned();
         let worker_root = super::resolve_worker_workspace_root(
             self.hint_config
                 .as_ref()
                 .and_then(|config| config.sessions_spawn.worker_workspace_root.as_deref()),
-            &workspace,
+            &self.workspace_dir,
         );
         let runs = Arc::clone(&self.active_runs);
         let handle = tokio::runtime::Handle::try_current()?;

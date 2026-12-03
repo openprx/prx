@@ -11,16 +11,29 @@ const MAX_LIMIT: usize = 200;
 
 pub struct DocumentSearchTool {
     workspace_dir: PathBuf,
+    workspace_id: Option<String>,
     memory: Arc<dyn Memory>,
 }
 
 impl DocumentSearchTool {
     pub fn new(workspace_dir: PathBuf, memory: Arc<dyn Memory>) -> Self {
-        Self { workspace_dir, memory }
+        Self {
+            workspace_dir,
+            workspace_id: None,
+            memory,
+        }
+    }
+
+    #[must_use]
+    pub fn with_workspace_id(mut self, workspace_id: impl Into<String>) -> Self {
+        self.workspace_id = Some(workspace_id.into());
+        self
     }
 
     fn workspace_id(&self) -> String {
-        self.workspace_dir.to_string_lossy().to_string()
+        self.workspace_id
+            .clone()
+            .unwrap_or_else(|| self.workspace_dir.to_string_lossy().to_string())
     }
 }
 

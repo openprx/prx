@@ -46,7 +46,7 @@ pub(super) fn chat_memory(
         .memory
         .clone()
         .ok_or_else(|| anyhow::anyhow!("bootstrap did not build a memory backend for chat"))?;
-    let fabric = super::MemoryFabric::new(memory.clone(), config.workspace_dir.to_string_lossy())
+    let fabric = super::MemoryFabric::new(memory.clone(), config.workspace_id())
         .with_event_recording(config.memory.event_recording_config());
     Ok((memory, fabric))
 }
@@ -86,7 +86,7 @@ pub(super) fn session_tools(
     // available, so chat appends these tools to its owned base registry instead.
     let active_runs: Arc<tokio::sync::RwLock<Vec<crate::tools::sessions_spawn::SubAgentRun>>> =
         Arc::new(tokio::sync::RwLock::new(Vec::new()));
-    let sessions_workspace_id = config.workspace_dir.to_string_lossy().to_string();
+    let sessions_workspace_id = config.workspace_id().into_owned();
     // Event bridge (v1.1a): the chat main loop owns the single `SessionEvent`
     // receiver; the spawn tool gets the matching library-level sink so task-mode
     // `/bg` sub-agents stream incremental output + tool calls (via a per-session
@@ -336,7 +336,7 @@ pub(super) fn initial_conversation(
     // The previous multi-line "PRX Chat — ... \n Type /help for commands"
     // hint has moved to the persistent footer instead. `chat_session` is no
     // longer queried for the banner but stays in scope for downstream use.
-    let envelope = crate::chat::chat_runtime_envelope(&config.workspace_dir.to_string_lossy(), &chat_session_key);
+    let envelope = crate::chat::chat_runtime_envelope(&config.workspace_id(), &chat_session_key);
     let banner = format!(
         "{}\nMailbox session={} owner={} agent=main",
         startup_banner(provider_name, model_name),

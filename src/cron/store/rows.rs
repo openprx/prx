@@ -99,7 +99,7 @@ pub(super) struct JobLineage {
 }
 
 pub(super) fn workspace_id(config: &Config) -> String {
-    config.workspace_dir.to_string_lossy().to_string()
+    config.workspace_id().into_owned()
 }
 
 pub(super) fn load_job_lineage(conn: &Connection, job_id: &str) -> Result<Option<JobLineage>> {
@@ -196,7 +196,7 @@ pub(crate) struct MirrorLineage<'a> {
 /// Mirror a SQLite cron lifecycle event into the colocated SQLite
 /// `memory_events` fabric. The Postgres store writes its configured Postgres
 /// event table transactionally and only reuses the payload builder below.
-pub(super) fn deliver_pending_cron_event_outbox(conn: &Connection) -> Result<usize> {
+pub(super) fn deliver_pending_cron_event_outbox(conn: &Connection, workspace_dir: &std::path::Path) -> Result<usize> {
     let mut stmt = conn.prepare(
         "SELECT event_id, workspace_id, job_id, event_type, payload_json
          FROM cron_event_outbox
@@ -220,7 +220,7 @@ pub(super) fn deliver_pending_cron_event_outbox(conn: &Connection) -> Result<usi
     let mut delivered = 0;
     for (event_id, workspace_id, job_id, event_type, payload_json) in pending {
         let result = crate::memory::sqlite::append_task_event_mirror_idempotent(
-            std::path::Path::new(&workspace_id),
+            workspace_dir,
             &event_id,
             crate::memory::sqlite::SqliteTaskEventMirror {
                 workspace_id: &workspace_id,

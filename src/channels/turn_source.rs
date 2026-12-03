@@ -206,13 +206,10 @@ impl ChannelSourceReceipt {
             })
             .transpose()?
             .unwrap_or_else(|| Arc::clone(&ctx.memory));
-        let fabric = crate::memory::MemoryFabric::new(
-            Arc::clone(&persist_memory),
-            generation.effective.workspace_dir.to_string_lossy(),
-        )
-        .with_event_recording(generation.effective.memory.event_recording_config())
-        .with_ingress_recovery(&generation.effective, &ticket)
-        .await?;
+        let fabric = crate::memory::MemoryFabric::new(Arc::clone(&persist_memory), generation.effective.workspace_id())
+            .with_event_recording(generation.effective.memory.event_recording_config())
+            .with_ingress_recovery(&generation.effective, &ticket)
+            .await?;
         let (sender, receiver) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             let key = conversation_key(ctx.as_ref(), &message);
@@ -551,7 +548,7 @@ impl ChannelSourceReceipt {
             !message.channel.is_empty() && !message.sender.is_empty() && !run_id.is_empty(),
             "channel source has incomplete transport identity"
         );
-        let workspace_id = generation.effective.workspace_dir.to_string_lossy();
+        let workspace_id = generation.effective.workspace_id();
         Ok(bridge_envelope(&workspace_id, generation, message, key, run_id))
     }
 
@@ -680,11 +677,8 @@ pub(crate) async fn recorded_fixture_source(
 ) -> anyhow::Result<(ChannelTurnProof, RuntimeEnvelope)> {
     let key = conversation_key_with_epoch(message, 0);
     let envelope = ChannelSourceReceipt::source_envelope(generation, message, &key, run_id)?;
-    let fabric = crate::memory::MemoryFabric::new(
-        Arc::clone(&memory),
-        generation.effective.workspace_dir.to_string_lossy(),
-    )
-    .with_event_recording(generation.effective.memory.event_recording_config());
+    let fabric = crate::memory::MemoryFabric::new(Arc::clone(&memory), generation.effective.workspace_id())
+        .with_event_recording(generation.effective.memory.event_recording_config());
     let event = fabric
         .record_inbound_user_message(envelope.message_scope(), &message.content, None, None)
         .await?;

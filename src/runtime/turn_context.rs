@@ -339,7 +339,7 @@ pub(crate) fn validate_agent_turn_origin(
         || (surface != TurnSurfaceKind::Worker && proof.child_scope().is_some())
         || proof.config_generation_id() != generation.id.0
         || proof.config_source_revision() != generation.source_revision.fingerprint_sha256
-        || proof.workspace_id() != generation.effective.workspace_dir.to_string_lossy()
+        || proof.workspace_id() != generation.effective.workspace_id()
     {
         return Err(TurnOriginMismatch);
     }

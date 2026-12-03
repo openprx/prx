@@ -106,7 +106,7 @@ pub(super) fn with_connection<T>(config: &Config, f: impl FnOnce(&mut Connection
     .context("Failed to backfill terminal state for historical one-shot jobs")?;
 
     let result = f(&mut conn);
-    if let Err(error) = deliver_pending_cron_event_outbox(&conn) {
+    if let Err(error) = deliver_pending_cron_event_outbox(&conn, &config.workspace_dir) {
         tracing::warn!("failed to drain Cron event outbox: {error}");
     }
     result

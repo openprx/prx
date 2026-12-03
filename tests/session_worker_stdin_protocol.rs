@@ -82,6 +82,7 @@ fn manifest_for(config_dir: &Path, workspace_dir: &Path) -> WorkerManifest {
         runtime_config_generation_id: None,
         runtime_config_source_revision: None,
         workspace_dir: workspace_dir.to_path_buf(),
+        workspace_id: None,
         memory_db_path: workspace_dir.join("brain.db"),
         memory_workspace_id: Some(workspace_dir.to_string_lossy().to_string()),
         memory_strategy: Some("shared_fabric".to_string()),

@@ -80,7 +80,7 @@ pub(crate) fn runtime_approval_grant_for_call(
         };
     };
 
-    let workspace_id = scope.policy.workspace_dir.to_string_lossy().to_string();
+    let workspace_id = scope.policy.effective_workspace_id().into_owned();
     let principal = crate::memory::principal::OwnerPrincipal::new(
         workspace_id.as_str(),
         scope.channel,
@@ -268,7 +268,7 @@ pub(super) fn agent_tool_execution_context(
         || unscoped_policy.unwrap_or_else(|| Arc::new(SecurityPolicy::default())),
         |scope| Arc::new(scope.policy.clone()),
     );
-    let workspace_id = policy.workspace_dir.to_string_lossy().to_string();
+    let workspace_id = policy.effective_workspace_id().into_owned();
     let session_key = scope.map_or_else(
         || format!("agent:{}", Uuid::now_v7()),
         |scope| scope.chat_id.to_string(),

@@ -35,6 +35,7 @@ pub(crate) fn base_manifest(workspace: &Path, capability: &str) -> WorkerManifes
         runtime_config_generation_id: None,
         runtime_config_source_revision: None,
         workspace_dir: workspace.to_path_buf(),
+        workspace_id: None,
         memory_db_path: workspace.join("memory").join("brain.db"),
         memory_workspace_id: Some(workspace.to_string_lossy().to_string()),
         memory_strategy: Some("shared_fabric".to_string()),

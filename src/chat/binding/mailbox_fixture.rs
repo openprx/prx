@@ -26,10 +26,10 @@ pub(crate) async fn spawn(
     let input = "Use sessions_spawn to run the mailbox worker";
     let session = "chat:prx-mailbox-parent";
     let run = uuid::Uuid::new_v4().to_string();
-    let envelope = crate::chat::chat_runtime_envelope(&config.workspace_dir.to_string_lossy(), session)
+    let envelope = crate::chat::chat_runtime_envelope(&config.workspace_id(), session)
         .with_config_generation(&generation)
         .with_run_id(run.clone());
-    let fabric = MemoryFabric::new(Arc::clone(&memory), config.workspace_dir.to_string_lossy())
+    let fabric = MemoryFabric::new(Arc::clone(&memory), config.workspace_id())
         .with_event_recording(config.memory.event_recording_config());
     let event = fabric
         .record_inbound_user_message(envelope.message_scope(), input, None, None)

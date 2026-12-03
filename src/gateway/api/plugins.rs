@@ -123,7 +123,7 @@ impl crate::tools::ApprovalStrategy for ConsolePlaneApproval {
 
 #[cfg(feature = "wasm-plugins")]
 fn console_plugin_context(config: &crate::config::Config) -> crate::tools::ToolExecutionContext {
-    let workspace_id = config.workspace_dir.to_string_lossy().into_owned();
+    let workspace_id = config.workspace_id().into_owned();
     // The manage tool is not owner-isolation aware, so this envelope does not
     // set that flag: the service would refuse the call. The channel and sender
     // still name the console operator plane for admission and audit.

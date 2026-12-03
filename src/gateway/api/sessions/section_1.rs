@@ -309,7 +309,7 @@ fn json_error(status: StatusCode, message: &str) -> Response {
 
 fn console_runtime_envelope(state: &AppState, session_id: &str, channel: &str, sender: &str) -> RuntimeEnvelope {
     let generation = state.config.pin();
-    let workspace_id = generation.effective.workspace_dir.to_string_lossy().to_string();
+    let workspace_id = generation.effective.workspace_id().into_owned();
     console_runtime_envelope_for_workspace(workspace_id, session_id, channel, sender)
         .with_config_generation(&generation)
 }
@@ -424,7 +424,7 @@ async fn recover_console_history(
     if !console_recordable(&runtime.config_generation.effective, state.mem.as_ref()) {
         return Ok(());
     }
-    let workspace = runtime.config_generation.effective.workspace_dir.to_string_lossy();
+    let workspace = runtime.config_generation.effective.workspace_id();
     let cancellation = tokio_util::sync::CancellationToken::new();
     let mut cleanup = None;
     let recovery = async {

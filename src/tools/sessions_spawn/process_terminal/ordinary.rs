@@ -146,7 +146,7 @@ pub(super) async fn authenticate_launch(
         .as_ref()
         .context("ordinary launch source missing")?;
     anyhow::ensure!(
-        fabric.workspace_id() == generation.effective.workspace_dir.to_string_lossy(),
+        fabric.workspace_id() == generation.effective.workspace_id(),
         "ordinary completion requires its exact launch source"
     );
     let recording = generation.effective.memory.event_recording_config();
@@ -472,7 +472,7 @@ async fn recover_journal(
 /// when no launch was recorded.
 pub(super) async fn retained_launch(
     fabric: &MemoryFabric,
-    workspace: &std::path::Path,
+    workspace: &str,
     owner: &str,
     run: &str,
 ) -> anyhow::Result<Option<super::retained::RetainedLaunch>> {
@@ -494,7 +494,7 @@ pub(super) fn stored_launch_worker_absent(workspace: &str, run: &str, payload: &
 
 pub(super) async fn recover_restart_event(
     fabric: &MemoryFabric,
-    workspace: &std::path::Path,
+    workspace: &str,
     event: MessageEvent,
 ) -> anyhow::Result<Option<RecoveredProcessRun>> {
     let owner = event.owner_id.as_deref().context("ordinary recovery owner missing")?;
@@ -533,7 +533,7 @@ pub(super) async fn recover_restart_event(
 /// identity. It carries no permission to signal, resume or launch a process.
 pub(in crate::tools::sessions_spawn) struct OrdinaryProcessRecovery {
     fabric: MemoryFabric,
-    workspace: std::path::PathBuf,
+    workspace: String,
     owner: String,
     run: String,
 }
@@ -541,11 +541,11 @@ pub(in crate::tools::sessions_spawn) struct OrdinaryProcessRecovery {
 impl OrdinaryProcessRecovery {
     pub(in crate::tools::sessions_spawn) fn new(
         fabric: MemoryFabric,
-        workspace: std::path::PathBuf,
+        workspace: String,
         owner: String,
         run: String,
     ) -> anyhow::Result<Self> {
-        let workspace_matches = workspace.to_string_lossy() == fabric.workspace_id();
+        let workspace_matches = workspace == fabric.workspace_id();
         anyhow::ensure!(
             !owner.is_empty() && !run.is_empty() && workspace_matches,
             "ordinary monitor recovery requires exact source identity"

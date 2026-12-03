@@ -149,7 +149,7 @@ impl AuxiliaryProviderCall {
         if event.id > 0 {
             let scope = &proposal.scope;
             anyhow::ensure!(
-                event.workspace_id == config.workspace_dir.to_string_lossy()
+                event.workspace_id == config.workspace_id()
                     && event.owner_id == scope.owner_id
                     && event.run_id == scope.run_id
                     && event.source == scope.source

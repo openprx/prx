@@ -320,7 +320,7 @@ impl OperatorProcessLaunch {
                 session_key: source.proof.session_key(),
                 agent_id: worker.agent_id.as_deref(),
                 level,
-                workspace_root: &snapshots.publication.workspace,
+                workspace_root: &source.generation.effective.workspace_dir,
                 working_root: snapshots.config_generation.working_root.as_deref(),
                 provider: source.resolved.provider_label(),
                 model: source.resolved.model(),

@@ -39,6 +39,8 @@ pub struct EraseWork {
     pub erase_id: String,
     pub scope_id: String,
     pub workspace: String,
+    #[serde(default)]
+    pub workspace_dir: std::path::PathBuf,
     pub owner: String,
     pub session: String,
     pub agent: String,

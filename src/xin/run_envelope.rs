@@ -52,7 +52,7 @@ pub(super) fn xin_task_runtime_envelope(
                 store::step_lease_is_current(&guard_config, &guard_task_id, lease, Utc::now())
             }
         });
-    let workspace = config.workspace_dir.to_string_lossy().to_string();
+    let workspace = config.workspace_id().into_owned();
     let base = match goal_id {
         Some(goal_id) => {
             let mut step = RuntimeEnvelope::xin_goal_step(workspace, goal_id, task.id.clone(), lease_epoch);

@@ -562,14 +562,14 @@ impl Tool for DelegateTool {
         let delegate_run_id = uuid::Uuid::new_v4().to_string();
         let memory_fabric = ordinary_publication.source_fabric();
         let mut event_scope = delegate_event_scope(
-            &security.workspace_dir.to_string_lossy(),
+            &security.effective_workspace_id(),
             &delegate_run_id,
             agent_name,
             scope.as_ref(),
         );
         child_binding.bind_ordinary_input_scope(
             &provider,
-            &security.workspace_dir.to_string_lossy(),
+            &security.effective_workspace_id(),
             &mut event_scope,
             caller.as_ref(),
         )?;

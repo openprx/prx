@@ -367,7 +367,7 @@ impl ParentSource {
                 && !fields.session_key.is_empty()
                 && fields.run_id != worker.run_id
                 && fields.workspace_id == constraints.authority.workspace
-                && fields.workspace_id == generation.effective.workspace_dir.to_string_lossy()
+                && fields.workspace_id == generation.effective.workspace_id()
                 && fields.owner_id == constraints.authority.owner
                 && fields.config_generation_id == generation.id.0
                 && fields.config_source_revision == generation.source_revision.fingerprint_sha256

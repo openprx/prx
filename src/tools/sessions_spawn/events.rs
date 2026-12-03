@@ -171,7 +171,7 @@ pub(super) async fn record_owner_loss_terminal(
     run_id: &str,
     reason: super::OwnerLossReason,
 ) -> anyhow::Result<bool> {
-    if run_family_deleted(workspace, run_id).await {
+    if run_family_deleted(fabric, workspace, run_id).await {
         tracing::debug!(run_id = %run_id, "owner-loss terminal skipped: run family deleted");
         return Ok(false);
     }
@@ -322,8 +322,11 @@ async fn record_owner_loss_task_event(
 
 /// The family check of `MailboxAnnouncement::family_deleted`: an open or
 /// check failure answers `false`, so the owner-loss rows are written as today.
-async fn run_family_deleted(workspace: &str, run_id: &str) -> bool {
-    let path = std::path::PathBuf::from(workspace);
+async fn run_family_deleted(fabric: &MemoryFabric, workspace: &str, run_id: &str) -> bool {
+    let path = fabric
+        .memory()
+        .workspace_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from(workspace));
     let memory = match crate::runtime::blocking::spawn_blocking(move || crate::memory::SqliteMemory::new(&path)).await {
         Ok(Ok(memory)) => memory,
         Ok(Err(error)) => {

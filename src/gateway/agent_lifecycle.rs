@@ -48,7 +48,7 @@ impl AgentLifecycle {
         let Some(registry) = memory.agent_registry() else {
             return;
         };
-        let workspace = config.workspace_dir.to_string_lossy();
+        let workspace = config.workspace_id();
         match revisions(config).and_then(|revisions| registry.reconcile(&workspace, &revisions)) {
             Ok(()) => self.registry_unreconciled.store(false, Ordering::SeqCst),
             Err(error) => {
@@ -99,7 +99,7 @@ impl AgentReconcile {
                 .pending_removals
                 .lock()
                 .extend(self.removed.iter().cloned());
-            self.retired = registry.retire_removed(&self.next.workspace_dir.to_string_lossy(), &self.removed)?;
+            self.retired = registry.retire_removed(&self.next.workspace_id(), &self.removed)?;
         }
         Ok(())
     }

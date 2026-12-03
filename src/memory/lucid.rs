@@ -644,6 +644,10 @@ impl Memory for LucidMemory {
             .await
     }
 
+    fn workspace_dir(&self) -> Option<std::path::PathBuf> {
+        self.local.workspace_dir()
+    }
+
     async fn acquire_ingress_lifetime(
         &self,
         workspace_id: &str,

@@ -397,7 +397,7 @@ async fn record_reply(inner: &Inner, conversation_id: &str, turn_id: &str, text:
             return;
         }
     };
-    let fabric = crate::memory::MemoryFabric::new(memory, inner.workspace.to_string_lossy().to_string());
+    let fabric = crate::memory::MemoryFabric::new(memory, inner.workspace_id.clone());
     let scope = session.with_sender("prx").with_run_id(turn_id);
     if let Err(error) = fabric
         .record_assistant_message_idempotent(

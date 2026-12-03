@@ -119,13 +119,7 @@ fn bearer_headers(subject: &str) -> HeaderMap {
 
 /// The owner id the handler derives for `bearer_headers(subject)`.
 fn handler_owner_id(config: &crate::config::Config, subject: &str) -> String {
-    external_identity_for(
-        HANDLER_JWT_ISSUER,
-        "bearer-jwt",
-        subject,
-        &config.workspace_dir.to_string_lossy(),
-    )
-    .prx_owner_id
+    external_identity_for(HANDLER_JWT_ISSUER, "bearer-jwt", subject, &config.workspace_id()).prx_owner_id
 }
 
 /// Call the real `mcp_tools_call` handler and flatten its result into the
@@ -190,7 +184,7 @@ async fn mcp_handler_runs_a_default_exposed_tool_for_a_bearer_caller() {
 
 /// The `mtls` identity a forged `x-client-cert-subject: victim` used to mint.
 fn forged_mtls_victim(config: &crate::config::Config) -> ExternalAgentIdentity {
-    external_identity_for("mtls", "mtls", "victim", &config.workspace_dir.to_string_lossy())
+    external_identity_for("mtls", "mtls", "victim", &config.workspace_id())
 }
 
 fn forged_mtls_headers() -> HeaderMap {
@@ -978,7 +972,7 @@ async fn run_admitted_webhook_spawn(
     let fabric =
         crate::gateway::GatewayFabricContext::generic_webhook(Some(sender), &format!("bearer:{sender}-token"), None);
     let generation = Arc::clone(&runtime.config_generation);
-    let workspace_id = generation.effective.workspace_dir.to_string_lossy().to_string();
+    let workspace_id = generation.effective.workspace_id().into_owned();
     let owner_id = fabric
         .webhook_owner_id(&workspace_id)
         .ok_or_else(|| anyhow::anyhow!("credential-scoped webhook owner missing"))?;

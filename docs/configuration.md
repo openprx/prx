@@ -60,8 +60,22 @@ limits under `[decision_engine]` (see
 
 Every omitted field takes the default in this index. Nested structs use the
 same omitted-field defaults. `workspace_dir` and `config_path` are computed
-and are not written. `enabled` keys listed under Removed Configuration Keys
-and the module-gate family are absorbed on load; they are not live switches.
+and are not written. Each state directory also carries a path-independent
+workspace identity in `<workspace_dir>/memory/workspace-id` (one UTF-8 line,
+1–512 bytes, mode `0600`, not a TOML key). On write-capable startup, PRX reads
+that file if present; if absent and `memory/brain.db` exists, it adopts the
+stored identity from existing Main incarnations and memories (choosing the
+candidate with the most `memories` rows when multiple exist, or failing on a
+tie without writing); otherwise it mints a fresh `ws-<uuid-v4>` and writes it
+once atomically (concurrent first starts converge on the winning file).
+Read-only commands resolve the identity without writing to disk. At startup,
+if `memory/brain.db` already contains Main incarnations and none carries the
+value in `workspace-id`, startup fails with a cross-check message naming the
+stored identity and the file. Moving or restoring a state directory preserves
+its identity; copying a state directory creates a clone carrying the same
+identity with its own database and ingress lock directory. `enabled` keys
+listed under Removed Configuration Keys and the module-gate family are absorbed
+on load; they are not live switches.
 
 ### Root keys
 

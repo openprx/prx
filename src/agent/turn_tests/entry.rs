@@ -469,7 +469,7 @@ async fn stored_creator_job_fixture(
     // Persist the job through the real tool service: it owns the trusted
     // creator projection. The model arguments contain no scope or origin.
     let creator_envelope = RuntimeEnvelope::chat_terminal(
-        config.workspace_dir.to_string_lossy(),
+        config.workspace_id(),
         "prx_creator_chat",
         crate::memory::MemoryVisibility::Workspace,
     )
@@ -506,7 +506,7 @@ async fn stored_creator_job_fixture(
             if channel == "telegram" && sender == "creator" && chat_type == "private"
     ));
     let mut envelope = RuntimeEnvelope::cron(
-        config.workspace_dir.to_string_lossy(),
+        config.workspace_id(),
         job.id.clone(),
         format!("immediate-{}", uuid::Uuid::new_v4()),
     );

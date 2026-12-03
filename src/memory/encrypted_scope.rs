@@ -1067,6 +1067,10 @@ impl Memory for EncryptedScope {
         self.inner.project_console_message(&durable).await
     }
 
+    fn workspace_dir(&self) -> Option<std::path::PathBuf> {
+        self.inner.workspace_dir()
+    }
+
     async fn acquire_ingress_lifetime(
         &self,
         workspace_id: &str,

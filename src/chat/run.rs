@@ -294,15 +294,17 @@ async fn run_internal(
     if one_shot.is_some() {
         // The process may exit before the background projector's first pass
         // finishes, so a one-shot awaits one pass before its turn (AR-R2).
-        crate::runtime::cost_recovery::CostOutboxProjector::run_once(
+        crate::runtime::cost_recovery::CostOutboxProjector::run_once_for_workspace(
             Arc::clone(&mem),
+            config.workspace_id().into_owned(),
             config.workspace_dir.clone(),
             config.cost.clone(),
         )
         .await;
     }
-    let cost_projector = crate::runtime::cost_recovery::CostOutboxProjector::start(
+    let cost_projector = crate::runtime::cost_recovery::CostOutboxProjector::start_for_workspace(
         Arc::clone(&mem),
+        config.workspace_id().into_owned(),
         config.workspace_dir.clone(),
         config.cost.clone(),
         &shutdown,

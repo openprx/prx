@@ -749,8 +749,7 @@ pub(super) fn start_assignment_enrolment(
     }
     let client = assignment::AssignmentClient::new(config);
     if let Ok(runtime) = crate::messaging::runtime::MessagingRuntime::for_config(config) {
-        let owner =
-            super::chat_runtime_envelope(&config.workspace_dir.to_string_lossy(), message_session).resolved_owner_id();
+        let owner = super::chat_runtime_envelope(&config.workspace_id(), message_session).resolved_owner_id();
         client.set_message_target(runtime.address(&owner, message_session, "main"));
     }
     let cancel = CancellationToken::new();

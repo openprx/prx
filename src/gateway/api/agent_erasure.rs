@@ -107,8 +107,7 @@ pub(super) async fn get_terminal_history(
     }
     let config = state.config.load_full();
     match crate::runtime::blocking::spawn_blocking(move || {
-        let owner =
-            crate::chat::chat_runtime_envelope(&config.workspace_dir.to_string_lossy(), &session).resolved_owner_id();
+        let owner = crate::chat::chat_runtime_envelope(&config.workspace_id(), &session).resolved_owner_id();
         let runtime = crate::messaging::runtime::MessagingRuntime::for_config(&config)?;
         let target = runtime.address(&owner, &session, &agent);
         runtime.resolve_scope(&target).map_err(anyhow::Error::from)
@@ -169,8 +168,7 @@ async fn history(
     // The terminal owner is derived exclusively from this installation's workspace.
     if terminal {
         let config = state.config.load_full();
-        let owner =
-            crate::chat::chat_runtime_envelope(&config.workspace_dir.to_string_lossy(), &session).resolved_owner_id();
+        let owner = crate::chat::chat_runtime_envelope(&config.workspace_id(), &session).resolved_owner_id();
         let target_session = session.clone();
         let target_agent = agent.clone();
         let selected_owner = owner.clone();
@@ -239,7 +237,7 @@ async fn history(
     let config = state.config.load_full();
     let owner = principal.owner_id.clone();
     let request = HistoryErase {
-        workspace: config.workspace_dir.to_string_lossy().into_owned(),
+        workspace: config.workspace_id().into_owned(),
         owner: principal.owner_id,
         session: session.clone(),
         agent: agent.clone(),
@@ -399,7 +397,7 @@ pub(super) async fn post_purge(
     };
     let owner = principal.owner_id.clone();
     let request = crate::memory::agent_erasure::AgentPurge {
-        workspace: desired.config.workspace_dir.to_string_lossy().into_owned(),
+        workspace: desired.config.workspace_id().into_owned(),
         owner: principal.owner_id,
         agent: agent.clone(),
         key,
@@ -451,7 +449,7 @@ pub(super) async fn post_purge(
     // erases them again.
     let desired = state.config.desired();
     let config = desired.config.clone();
-    let workspace = config.workspace_dir.to_string_lossy().into_owned();
+    let workspace = config.workspace_id().into_owned();
     let accounts = match bridge_accounts(&state, &config, &workspace, &agent).await {
         Ok(accounts) => accounts,
         Err(error) => return failure(&error.context(ErasureStep::EraseSideStores), true),

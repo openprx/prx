@@ -64,7 +64,7 @@ pub(in crate::gateway) async fn recover_startup(state: &AppState) {
         tracing::warn!("session mailbox startup wake scan failed");
         return;
     };
-    let workspace = config.workspace_dir.to_string_lossy().into_owned();
+    let workspace = config.workspace_id().into_owned();
     for (owner, session, partition) in roots {
         let Ok(Some(summary)) = state.mem.get_conversation_session(&session).await else {
             continue;
@@ -259,10 +259,8 @@ async fn run(
     // A woken turn counts as live for the whole turn, so an rf delete of the
     // run family that woke it waits for its end (`rf_delete::is_live`) and the
     // settle runs when this guard drops.
-    let _in_flight = super::rf_message::RunInFlight::enter(
-        &turn_runtime.config_generation.effective.workspace_dir.to_string_lossy(),
-        &run_id,
-    );
+    let _in_flight =
+        super::rf_message::RunInFlight::enter(&turn_runtime.config_generation.effective.workspace_id(), &run_id);
     let root = receiver_root(&runtime, &input, &run_id).await?;
     let sender_session = input.message.from.session.clone();
     envelope.run_id = Some(run_id);

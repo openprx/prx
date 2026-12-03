@@ -882,7 +882,7 @@ async fn record_context(
         return rf_replay::unrecorded();
     }
     let envelope = super::console_runtime_envelope_for_workspace(
-        config.workspace_dir.to_string_lossy().into_owned(),
+        config.workspace_id().into_owned(),
         session_id,
         &session.channel,
         &session.sender,

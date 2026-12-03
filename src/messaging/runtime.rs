@@ -117,6 +117,10 @@ impl Drop for SessionInbox {
 }
 
 impl MessagingRuntime {
+    pub(crate) fn workspace_dir(&self) -> PathBuf {
+        self.config.read().workspace_dir.clone()
+    }
+
     pub fn for_config(config: &crate::config::Config) -> anyhow::Result<Arc<Self>> {
         anyhow::ensure!(
             config.memory.backend == "sqlite",
@@ -150,7 +154,7 @@ impl MessagingRuntime {
             turns: Default::default(),
             caches: Default::default(),
             store,
-            workspace: path.to_string_lossy().into_owned(),
+            workspace: config.workspace_id().into_owned(),
             instance,
             config: RwLock::new(Arc::new(config.clone())),
             inboxes: Mutex::new(HashMap::new()),
@@ -193,7 +197,7 @@ impl MessagingRuntime {
         let config = Arc::clone(config);
         drop(crate::runtime::blocking::spawn_blocking(move || {
             let _running = Running;
-            let workspace = config.workspace_dir.to_string_lossy();
+            let workspace = config.workspace_id();
             let runtime = {
                 let mut held = HELD.get_or_init(Mutex::default).lock();
                 match held.as_ref().filter(|runtime| runtime.workspace == workspace) {

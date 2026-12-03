@@ -200,7 +200,7 @@ async fn persist(before: crate::config::Config, after: crate::config::Config) ->
 
 fn local_owner(config: &crate::config::Config) -> String {
     crate::runtime::envelope::RuntimeEnvelope::chat_canonical(
-        config.workspace_dir.to_string_lossy().into_owned(),
+        config.workspace_id().into_owned(),
         "peer-management",
         crate::memory::MemoryVisibility::Workspace,
     )

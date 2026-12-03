@@ -236,13 +236,16 @@ impl std::fmt::Debug for RunContinuation {
 }
 impl RunContinuation {
     pub(crate) fn ensure_active(&self, workspace: &std::path::Path, owner: &str) -> Result<()> {
-        self.body
+        let profile = self
+            .body
             .profile
             .upgrade()
-            .ok_or_else(|| anyhow::anyhow!("controlled entry owner ended"))?
-            .ensure_live()?;
+            .ok_or_else(|| anyhow::anyhow!("controlled entry owner ended"))?;
+        profile.ensure_live()?;
+        let workspace_matches = (workspace == profile.workspace && self.body.workspace == profile.workspace_id)
+            || workspace.to_string_lossy() == self.body.workspace;
         ensure!(
-            workspace.to_string_lossy() == self.body.workspace && owner == self.body.target_owner,
+            workspace_matches && owner == self.body.target_owner,
             "controlled continuation moved to another target"
         );
         Ok(())

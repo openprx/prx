@@ -427,12 +427,8 @@ impl SessionsSpawnTool {
                 .as_ref()
                 .and_then(|scope| scope.owner_id.as_deref())
                 .context("child owner missing")?;
-            let address = crate::messaging::SessionAddr::new(
-                child_model_config.workspace_dir.to_string_lossy(),
-                owner,
-                &session_scope_key,
-                None,
-            );
+            let address =
+                crate::messaging::SessionAddr::new(child_model_config.workspace_id(), owner, &session_scope_key, None);
             Some(crate::messaging::receiver::gate(&address).lock_owned().await)
         } else {
             None

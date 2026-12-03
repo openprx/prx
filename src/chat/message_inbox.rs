@@ -34,7 +34,7 @@ impl ChatInbox {
             return Ok(None);
         }
         let runtime = MessagingRuntime::for_config(config)?;
-        let owner = super::chat_runtime_envelope(&config.workspace_dir.to_string_lossy(), session).resolved_owner_id();
+        let owner = super::chat_runtime_envelope(&config.workspace_id(), session).resolved_owner_id();
         let inbox = runtime.register(runtime.address(&owner, session, "main"))?;
         Ok(Some(Self {
             runtime,
@@ -163,7 +163,7 @@ pub(super) async fn send_command(
         "/msg requires local operator input"
     );
     let runtime = MessagingRuntime::for_config(config)?;
-    let owner = super::chat_runtime_envelope(&config.workspace_dir.to_string_lossy(), parent).resolved_owner_id();
+    let owner = super::chat_runtime_envelope(&config.workspace_id(), parent).resolved_owner_id();
     let source_session = if let Some(focused) = focused {
         sessions
             .child_run(focused)
@@ -200,6 +200,7 @@ pub(super) async fn send_command(
     let policy = crate::security::SecurityPolicy {
         autonomy: level,
         ..crate::security::SecurityPolicy::from_config(&config.autonomy, &config.workspace_dir)
+            .with_workspace_id(config.workspace_id().into_owned())
     };
     crate::security::SideEffectGate::new(&policy)
         .authorize_resource_operation(

@@ -8,7 +8,7 @@ pub(super) fn restore(
     transport: &AuthenticatedWorkerTransport,
 ) -> Result<OperatorProcessSnapshots> {
     transport.verify_manifest(manifest)?;
-    let workspace = config.workspace_dir.to_string_lossy();
+    let workspace = config.workspace_id();
     let key = crate::security::runtime_key::DecisionKey::from_worker_channel(
         &transport.key,
         &workspace,

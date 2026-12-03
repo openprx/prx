@@ -520,7 +520,7 @@ impl ChatOperatorSpawn {
     ) -> anyhow::Result<(serde_json::Value, crate::runtime::operator_spawn::ChildLaunchSource)> {
         let generation = &self.binding.generation;
         let run = uuid::Uuid::new_v4().to_string();
-        let workspace = generation.effective.workspace_dir.to_string_lossy();
+        let workspace = generation.effective.workspace_id();
         let envelope = super::chat_runtime_envelope(&workspace, session)
             .with_config_generation(generation)
             .with_run_id(run.clone());
@@ -1079,7 +1079,7 @@ impl ChatSourceReceipt {
             !session_key.is_empty() && !run_id.is_empty(),
             "chat source identity is missing"
         );
-        let workspace = generation.effective.workspace_dir.to_string_lossy();
+        let workspace = generation.effective.workspace_id();
         let envelope = super::chat_runtime_envelope(&workspace, session_key)
             .with_config_generation(generation)
             .with_run_id(run_id.to_owned());
@@ -1097,7 +1097,7 @@ impl ChatSourceReceipt {
         raw_input: &str,
         recorded: &MessageEvent,
     ) -> anyhow::Result<Self> {
-        let workspace = generation.effective.workspace_dir.to_string_lossy();
+        let workspace = generation.effective.workspace_id();
         let envelope = super::chat_runtime_envelope(&workspace, session_key)
             .with_config_generation(generation)
             .with_run_id(run_id.to_owned())

@@ -62,7 +62,7 @@ pub(super) fn check_retained_worker_folders(config: &Config, items: &mut Vec<Dia
     } else {
         None
     };
-    let workspace = config.workspace_dir.to_string_lossy();
+    let workspace = config.workspace_id();
     let (mut dead, mut unverified, mut credential, mut unreadable) = (0_usize, 0_usize, 0_usize, 0_usize);
     for folder in &scan.folders {
         match connection

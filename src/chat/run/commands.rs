@@ -366,7 +366,7 @@ Retry with a compatible model: /provider {shown} <model>",
                 .effective_compaction();
             let compact_config = tool_surface_reserve.reserved_config(&compact_context.config);
             let compact_envelope =
-                super::chat_runtime_envelope(&config.workspace_dir.to_string_lossy(), &chat_session_key);
+                super::chat_runtime_envelope(&config.workspace_id(), &chat_session_key);
             let (compact_turns_before, compact_tokens_before) =
                 super::compaction::chat_history_turns_and_tokens(&history);
             let compact_outcome = super::compaction::run_manual_compact(

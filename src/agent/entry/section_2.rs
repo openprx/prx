@@ -318,7 +318,7 @@ pub(crate) async fn run_with_runtime_envelope(
         .as_ref()
         .map(|envelope| {
             anyhow::ensure!(
-                envelope.workspace_id == config.workspace_dir.to_string_lossy()
+                envelope.workspace_id == config.workspace_id()
                     && !envelope.session_key.trim().is_empty(),
                 "scoped runtime workspace or session does not match this invocation"
             );
@@ -473,12 +473,13 @@ pub(crate) async fn run_with_runtime_envelope(
             .memory
             .clone()
             .ok_or_else(|| anyhow::anyhow!("bootstrap did not build a memory backend for the agent CLI"))?;
-        let memory_fabric = MemoryFabric::new(mem.clone(), config.workspace_dir.to_string_lossy())
+        let memory_fabric = MemoryFabric::new(mem.clone(), config.workspace_id())
             .with_event_recording(config.memory.event_recording_config());
         // One cost outbox pass before the turn (one-shot entry; D§5.2).
         crate::runtime::cost_recovery::warn_legacy_files_once(&config.workspace_dir);
-        crate::runtime::cost_recovery::CostOutboxProjector::run_once(
+        crate::runtime::cost_recovery::CostOutboxProjector::run_once_for_workspace(
             Arc::clone(&mem),
+            config.workspace_id().into_owned(),
             config.workspace_dir.clone(),
             config.cost.clone(),
         )

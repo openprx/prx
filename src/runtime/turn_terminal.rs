@@ -993,7 +993,7 @@ impl super::ingress_recovery::RecoveryScope {
         let mut stage = super::turn_cleanup::diagnostic::Stage::current(
             super::turn_cleanup::diagnostic::StageName::RejoinPreconditions,
         );
-        let workspace_id = self.workspace.to_string_lossy();
+        let workspace_id = self.workspace_id.as_str();
         anyhow::ensure!(
             matches!(
                 self.surface,
@@ -1176,7 +1176,7 @@ impl super::ingress_recovery::RecoveryScope {
             source: event.source.as_str().to_owned(),
             run_id: terminal_id.to_owned(),
         };
-        if chain.workspace_id != self.workspace.to_string_lossy() {
+        if chain.workspace_id != self.workspace_id {
             return Err(crate::memory::ingress_recovery::IngressAttestationError::Mismatch("workspace").into());
         }
         if chain.owner_id != owner_id {

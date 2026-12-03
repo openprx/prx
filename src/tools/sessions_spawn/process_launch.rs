@@ -275,7 +275,7 @@ impl SessionsSpawnTool {
         };
         let process_memory_fabric = Some(memory_fabric.clone());
         let process_result_scope = spawn_scope_for_event.clone();
-        let process_workspace = workspace_root.to_string_lossy().into_owned();
+        let process_workspace = child_model_config.workspace_id().into_owned();
         let process_lineage = run_lineage.clone();
         let process_cost_config = child_model_config.cost.clone();
         let monitor_process_control = process_control.clone();
@@ -314,7 +314,7 @@ impl SessionsSpawnTool {
                 process_memory_fabric
                     .clone()
                     .context("ordinary recovery fabric missing")?,
-                workspace_root.clone(),
+                process_workspace.clone(),
                 run_lineage
                     .owner_id
                     .clone()
@@ -332,7 +332,7 @@ impl SessionsSpawnTool {
                 process_memory_fabric
                     .clone()
                     .context("operator recovery fabric missing")?,
-                workspace_root.clone(),
+                process_workspace.clone(),
                 run_lineage
                     .owner_id
                     .clone()

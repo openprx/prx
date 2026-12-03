@@ -755,7 +755,7 @@ impl SessionsSpawnTool {
         trace: &mut JoinTrace,
     ) -> anyhow::Result<(Vec<BatchMember>, Option<String>)> {
         let recorded = if let Some(fabric) = fabric {
-            batch_journal::read(fabric, std::path::Path::new(fabric.workspace_id()), batch, owner_scope).await?
+            batch_journal::read(fabric, fabric.workspace_id(), batch, owner_scope).await?
         } else {
             None
         };

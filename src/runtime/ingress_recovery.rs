@@ -31,6 +31,7 @@ pub(crate) struct RecoveryAuthority {
 pub(crate) struct RecoveryScope {
     pub(super) memory: Arc<dyn Memory>,
     pub(super) workspace: std::path::PathBuf,
+    pub(super) workspace_id: String,
     pub(super) recordable: bool,
     pub(super) surface: crate::tools::capability::turn_state::TurnSurfaceKind,
     pub(super) authority: Arc<RecoveryAuthority>,
@@ -42,9 +43,11 @@ impl RecoveryScope {
         workspace: std::path::PathBuf,
         surface: crate::tools::capability::turn_state::TurnSurfaceKind,
     ) -> Self {
+        let workspace_id = workspace.to_string_lossy().into_owned();
         Self {
             memory,
             workspace,
+            workspace_id,
             recordable: false,
             surface,
             authority: Arc::new(RecoveryAuthority { repository: None }),
@@ -79,6 +82,7 @@ impl RecoveryScope {
         let scope = Arc::new(Self {
             memory,
             workspace: config.workspace_dir.clone(),
+            workspace_id: config.workspace_id().into_owned(),
             recordable,
             surface,
             authority: Arc::new(RecoveryAuthority {
@@ -106,7 +110,7 @@ impl RecoveryScope {
         surface: crate::tools::capability::turn_state::TurnSurfaceKind,
     ) -> bool {
         Arc::ptr_eq(memory, &self.memory)
-            && self.workspace.to_string_lossy() == workspace
+            && self.workspace_id == workspace
             && self.surface == surface
             && self.ingress_recovery_enabled()
     }
@@ -124,7 +128,7 @@ impl RecoveryScope {
         owner: &Arc<super::turn_cleanup::CleanupTracker>,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
-            capsule.scope.workspace_id == self.workspace.to_string_lossy(),
+            capsule.scope.workspace_id == self.workspace_id,
             "recovery service workspace differs from capsule"
         );
         self.rejoin_terminal_inner(
@@ -219,7 +223,7 @@ impl IngressRecorder {
         if !activation {
             return Ok(None);
         }
-        let workspace = config.workspace_dir.to_string_lossy().into_owned();
+        let workspace = config.workspace_id().into_owned();
         let lifetime = memory
             .acquire_ingress_lifetime(&workspace, &uuid::Uuid::new_v4().to_string(), deadline)
             .await?;

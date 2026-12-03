@@ -15,6 +15,25 @@ static REPORTED_UNTARGETABLE_AGENTS: std::sync::LazyLock<parking_lot::Mutex<std:
     std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::HashSet::new()));
 
 impl Config {
+    /// Return the path-independent workspace identity stored in
+    /// `<workspace_dir>/memory/workspace-id`, falling back to the workspace
+    /// path string for configurations constructed in memory without a state
+    /// directory.
+    #[must_use]
+    pub fn workspace_id(&self) -> std::borrow::Cow<'_, str> {
+        self.workspace_identity
+            .as_deref()
+            .map_or_else(|| self.workspace_dir.to_string_lossy(), std::borrow::Cow::Borrowed)
+    }
+
+    /// Borrow the workspace identity as `&str` when valid UTF-8.
+    #[must_use]
+    pub fn workspace_id_str(&self) -> Option<&str> {
+        self.workspace_identity
+            .as_deref()
+            .or_else(|| self.workspace_dir.to_str())
+    }
+
     /// Return the upgrade notice when this configuration inherited local vector
     /// recall from the flipped default instead of asking for it.
     ///
@@ -107,14 +126,33 @@ impl Config {
         Self::from_stored_tree(merged, config_path, workspace_dir)
     }
 
+    fn load_from_path_with_identity_mode(
+        config_path: &Path,
+        workspace_dir: PathBuf,
+        identity_mode: crate::config::workspace_identity::ResolveMode,
+    ) -> Result<Self> {
+        let merged = read_merged_toml_with_gate(config_path)?;
+        Self::from_stored_tree_with_identity_mode(merged, config_path, workspace_dir, identity_mode)
+    }
+
     /// Load a merged stored tree that belongs to `config_path` exactly as
     /// [`load_from_path`](Self::load_from_path) loads the files: secrets are
     /// decrypted with that directory's key, then the tree is deserialized
     /// and validated. Used to check a staged candidate before it is written.
-    pub(crate) fn from_stored_tree(
+    pub(crate) fn from_stored_tree(merged: toml::Value, config_path: &Path, workspace_dir: PathBuf) -> Result<Self> {
+        Self::from_stored_tree_with_identity_mode(
+            merged,
+            config_path,
+            workspace_dir,
+            crate::config::workspace_identity::ResolveMode::ReadOnly,
+        )
+    }
+
+    fn from_stored_tree_with_identity_mode(
         mut merged: toml::Value,
         config_path: &Path,
         workspace_dir: PathBuf,
+        identity_mode: crate::config::workspace_identity::ResolveMode,
     ) -> Result<Self> {
         let openprx_dir = config_path
             .parent()
@@ -128,6 +166,14 @@ impl Config {
         let mut config = Self::deserialize_merged(merged, Some(config_path))?;
         config.config_path = config_path.to_path_buf();
         config.workspace_dir = workspace_dir;
+        let workspace_id = crate::config::workspace_identity::resolve(&config.workspace_dir, identity_mode)
+            .context("Failed to resolve workspace identity")?;
+        if matches!(identity_mode, crate::config::workspace_identity::ResolveMode::Write) {
+            let db_path = crate::config::workspace_identity::brain_db_path(&config.workspace_dir);
+            crate::config::workspace_identity::cross_check(&db_path, &workspace_id)
+                .context("Workspace identity store cross-check failed")?;
+        }
+        config.workspace_identity = Some(workspace_id);
         config.agent.compaction.max_context_tokens_explicit = compaction_max_context_explicit;
         config.memory.embedding_provider_explicit = embedding_provider_explicit;
         config.runtime.workdir = config
@@ -237,7 +283,11 @@ impl Config {
                 }
             }
 
-            let config = Self::load_from_path(&config_path, workspace_dir)?;
+            let config = Self::load_from_path_with_identity_mode(
+                &config_path,
+                workspace_dir,
+                crate::config::workspace_identity::ResolveMode::Write,
+            )?;
             tracing::info!(
                 path = %config.config_path.display(),
                 workspace = %config.workspace_dir.display(),
@@ -257,6 +307,15 @@ impl Config {
             let mut config = Self::default();
             config.config_path = config_path.clone();
             config.workspace_dir = workspace_dir;
+            let workspace_id = crate::config::workspace_identity::resolve(
+                &config.workspace_dir,
+                crate::config::workspace_identity::ResolveMode::Write,
+            )
+            .context("Failed to resolve workspace identity")?;
+            let db_path = crate::config::workspace_identity::brain_db_path(&config.workspace_dir);
+            crate::config::workspace_identity::cross_check(&db_path, &workspace_id)
+                .context("Workspace identity store cross-check failed")?;
+            config.workspace_identity = Some(workspace_id);
             config.save().await?;
 
             // Restrict permissions on newly created config file (may contain API keys)

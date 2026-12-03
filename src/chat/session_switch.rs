@@ -241,7 +241,7 @@ pub(super) async fn resume_saved_session_by_id(
         anyhow::bail!("Resume aborted: failed to save current session before switching: {e}");
     }
 
-    let workspace_id = ctx.config.workspace_dir.to_string_lossy();
+    let workspace_id = ctx.config.workspace_id();
     let (loaded_session, recovered_turns) =
         match load_session_by_id_reconciled(mem, workspace_id.as_ref(), target_id, &ctx.config.cost).await {
             Ok(Some(loaded)) => loaded,

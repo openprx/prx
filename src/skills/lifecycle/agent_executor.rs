@@ -643,11 +643,8 @@ impl AgentCaseExecutor {
             container.clone()
         };
         let run_config = self.run_config(&workspace, request)?;
-        let owner_id = crate::runtime::envelope::RuntimeEnvelope::agent(
-            run_config.workspace_dir.to_string_lossy(),
-            request.run_id,
-        )
-        .resolved_owner_id();
+        let owner_id = crate::runtime::envelope::RuntimeEnvelope::agent(run_config.workspace_id(), request.run_id)
+            .resolved_owner_id();
         let owner = OwnerScope::new(&owner_id)?;
         let controlled_scope = if self.controlled.is_some() {
             let private = container.join("case-data");

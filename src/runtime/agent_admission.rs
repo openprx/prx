@@ -38,11 +38,7 @@ pub(crate) fn admit(config: &Config, owner: &str, name: &str) -> Result<Option<A
     let Some(agent) = config.agents.get(name) else {
         return Ok(None);
     };
-    let key = (
-        config.workspace_dir.to_string_lossy().into_owned(),
-        owner.to_owned(),
-        name.to_owned(),
-    );
+    let key = (config.workspace_id().into_owned(), owner.to_owned(), name.to_owned());
     let mut turns = TURNS.lock();
     let count = turns.get(&key).copied().unwrap_or(0);
     if agent.limits.max_concurrent_turns.is_some_and(|limit| count >= limit) {

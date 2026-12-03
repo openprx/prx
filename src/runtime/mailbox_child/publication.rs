@@ -13,6 +13,7 @@ pub(super) fn fresh(
     let security = Arc::new(crate::security::SecurityPolicy {
         autonomy: level,
         ..crate::security::SecurityPolicy::from_config(&config.autonomy, &config.workspace_dir)
+            .with_workspace_id(config.workspace_id().into_owned())
     });
     let mut policy = crate::runtime::turn_publication::surface_policy(
         parent.surface,

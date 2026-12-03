@@ -32,6 +32,7 @@ pub(crate) struct ControlledH2Profile {
     pub(super) boot: String,
     pub(super) kind: EntryKind,
     pub(super) workspace: PathBuf,
+    pub(super) workspace_id: String,
     pub(super) owner: OwnerScope,
     pub(super) principal: Option<String>,
     pub(super) configuration: String,
@@ -106,12 +107,9 @@ impl ControlledH2Profile {
         }
         let principal = if kind == EntryKind::Terminal {
             Some(
-                crate::runtime::envelope::RuntimeEnvelope::chat(
-                    config.workspace_dir.to_string_lossy(),
-                    "h2-os-startup",
-                )
-                .with_recipient("terminal:user")
-                .resolved_owner_id(),
+                crate::runtime::envelope::RuntimeEnvelope::chat(config.workspace_id(), "h2-os-startup")
+                    .with_recipient("terminal:user")
+                    .resolved_owner_id(),
             )
         } else {
             principal
@@ -143,6 +141,7 @@ impl ControlledH2Profile {
             boot: uuid::Uuid::new_v4().to_string(),
             kind,
             workspace,
+            workspace_id: config.workspace_id().into_owned(),
             owner,
             principal,
             configuration,

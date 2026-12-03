@@ -882,6 +882,8 @@ pub struct SecurityPolicy {
     pub evaluation_sandbox: bool,
     pub autonomy: AutonomyLevel,
     pub workspace_dir: PathBuf,
+    /// Path-independent workspace identity for memory/owner scoping.
+    pub workspace_id: String,
     pub workspace_only: bool,
     pub forbidden_paths: Vec<String>,
     pub max_cost_per_day_cents: u32,
@@ -907,7 +909,10 @@ impl Default for SecurityPolicy {
     fn default() -> Self {
         // The programmatic fallback stays confined (fail closed). A running
         // install builds its policy with `from_config`, whose default is open.
-        Self::from_config(&crate::config::AutonomyConfig::confined(), Path::new("."))
+        Self {
+            workspace_id: String::new(),
+            ..Self::from_config(&crate::config::AutonomyConfig::confined(), Path::new("."))
+        }
     }
 }
 
@@ -1549,6 +1554,7 @@ impl SecurityPolicy {
             evaluation_sandbox: autonomy_config.evaluation_sandbox,
             autonomy: autonomy_config.level,
             workspace_dir: workspace_dir.to_path_buf(),
+            workspace_id: workspace_dir.to_string_lossy().into_owned(),
             workspace_only: autonomy_config.workspace_only,
             forbidden_paths: autonomy_config.forbidden_paths.clone(),
             max_cost_per_day_cents: autonomy_config.effective_max_cost_per_day_cents(),

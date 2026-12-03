@@ -385,8 +385,7 @@ pub async fn post_pull(
         let config = state.config.load_full();
         let runtime = crate::messaging::runtime::MessagingRuntime::for_config(&config)
             .map_err(|_| refusal(StatusCode::SERVICE_UNAVAILABLE, "mailbox unavailable"))?;
-        let owner = crate::chat::chat_runtime_envelope(&config.workspace_dir.to_string_lossy(), &target.session)
-            .resolved_owner_id();
+        let owner = crate::chat::chat_runtime_envelope(&config.workspace_id(), &target.session).resolved_owner_id();
         if target.owner != owner {
             return Err(refusal(StatusCode::FORBIDDEN, "peer_not_allowed"));
         }

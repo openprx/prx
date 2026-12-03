@@ -150,7 +150,7 @@ pub(super) fn terminal_scope(event: &MessageEvent) -> MessageEventScope {
 }
 
 /// The signed launch of `run`, ordinary or operator, if one was recorded.
-async fn launch_of(fabric: &MemoryFabric, workspace: &Path, run: &str) -> anyhow::Result<Option<RetainedLaunch>> {
+async fn launch_of(fabric: &MemoryFabric, workspace: &str, run: &str) -> anyhow::Result<Option<RetainedLaunch>> {
     let memory = fabric.memory();
     let ordinary = format!("worker:{run}:ordinary-launch");
     if let Some(candidate) = memory
@@ -191,7 +191,7 @@ struct SweepSummary {
 /// rewrites the same keyed row on the next start, which the store ignores.
 pub(super) async fn sweep_retained_worker_folders(
     fabric: &MemoryFabric,
-    workspace: &Path,
+    workspace: &str,
     worker_root: &Path,
     runs: &tokio::sync::RwLock<Vec<crate::tools::sessions_spawn::SubAgentRun>>,
 ) {
@@ -246,7 +246,7 @@ pub(super) async fn sweep_retained_worker_folders(
         let created = match super::super::record_owner_loss_terminal(
             fabric,
             launch.scope,
-            &workspace.to_string_lossy(),
+            workspace,
             &folder.run_id,
             OwnerLossReason::OwnerGone,
         )

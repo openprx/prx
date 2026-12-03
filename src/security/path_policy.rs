@@ -181,6 +181,24 @@ impl std::fmt::Display for PathRefusal {
 }
 
 impl SecurityPolicy {
+    /// Attach the path-independent workspace identity from `Config::workspace_id()`.
+    #[must_use]
+    pub fn with_workspace_id(mut self, workspace_id: impl Into<String>) -> Self {
+        self.workspace_id = workspace_id.into();
+        self
+    }
+
+    /// Return the workspace identity for memory and owner scoping, falling back
+    /// to `workspace_dir` when `workspace_id` was left empty by `Default::default()`.
+    #[must_use]
+    pub fn effective_workspace_id(&self) -> std::borrow::Cow<'_, str> {
+        if self.workspace_id.is_empty() {
+            self.workspace_dir.to_string_lossy()
+        } else {
+            std::borrow::Cow::Borrowed(&self.workspace_id)
+        }
+    }
+
     /// Legacy callers execute relative to the workspace.
     pub fn is_path_allowed(&self, path: &str) -> bool {
         self.is_path_allowed_at(&self.workspace_dir, path)

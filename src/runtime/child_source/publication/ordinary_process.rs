@@ -97,7 +97,7 @@ impl OrdinaryProcessLaunch {
             ("session_scope_key", worker.session_scope_key == proof.session_key()),
             (
                 "workspace",
-                publication.generation().effective.workspace_dir.to_string_lossy() == proof.workspace_id(),
+                publication.generation().effective.workspace_id() == proof.workspace_id(),
             ),
             ("owner_id", worker.owner_id.as_deref() == Some(proof.owner_id())),
             ("parent_run_id", worker.parent_run_id == envelope.parent_run_id),
@@ -264,7 +264,7 @@ impl OrdinaryProcessLaunch {
             session_key: proof.session_key(),
             agent_id: worker.agent_id.as_deref(),
             level: child.authority.level,
-            workspace_root: &source.parent_constraints.workspace,
+            workspace_root: &publication.generation().effective.workspace_dir,
             working_root: source.config_generation.working_root.as_deref(),
             provider: resolved.provider_label(),
             model: resolved.model(),

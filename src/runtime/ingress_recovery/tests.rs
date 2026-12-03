@@ -734,6 +734,7 @@ fn terminal_scope(memory: Arc<dyn Memory>, workspace: &Path) -> RecoveryScope {
     RecoveryScope {
         memory,
         workspace: workspace.to_path_buf(),
+        workspace_id: workspace.to_string_lossy().into_owned(),
         recordable: true,
         surface: crate::tools::capability::turn_state::TurnSurfaceKind::AgentLoop,
         authority: Arc::new(RecoveryAuthority { repository: None }),

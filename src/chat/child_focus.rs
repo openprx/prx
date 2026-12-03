@@ -77,7 +77,7 @@ impl ChildFocusContext<'_> {
         })
     }
     pub(super) async fn restore(&self) -> anyhow::Result<()> {
-        let workspace = self.generation.effective.workspace_dir.to_string_lossy();
+        let workspace = self.generation.effective.workspace_id();
         let owner = super::chat_runtime_envelope(&workspace, self.parent).resolved_owner_id();
         let Some(store) = self.memory.child_session_store() else {
             return Ok(());
@@ -136,7 +136,7 @@ impl ChildFocusContext<'_> {
         Ok(())
     }
     fn record(&self, target: &str) -> anyhow::Result<ChildSessionRecord> {
-        let workspace = self.generation.effective.workspace_dir.to_string_lossy();
+        let workspace = self.generation.effective.workspace_id();
         let owner = super::chat_runtime_envelope(&workspace, self.parent).resolved_owner_id();
         self.memory
             .child_session_store()
@@ -489,7 +489,7 @@ impl ChildFocus {
             let messages = async {
                 let runtime = crate::messaging::runtime::MessagingRuntime::for_config(&ctx.generation.effective)?;
                 self.message_queue.retain(|(_, input)| input.verify(&runtime).is_ok());
-                let workspace = ctx.generation.effective.workspace_dir.to_string_lossy();
+                let workspace = ctx.generation.effective.workspace_id();
                 let owner = super::chat_runtime_envelope(&workspace, ctx.parent).resolved_owner_id();
                 let store = ctx.memory.child_session_store().context("child storage unavailable")?;
                 for record in store

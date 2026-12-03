@@ -97,11 +97,19 @@ pub(super) async fn record_hybrid_worker_draft_if_needed(
 
 fn shared_worker_workspace_id(manifest: &WorkerManifest) -> String {
     manifest
-        .shared_memory_db_path
-        .as_ref()
-        .and_then(|path| path.parent().and_then(std::path::Path::parent))
-        .map(|path| path.to_string_lossy().to_string())
-        .or_else(|| manifest.memory_workspace_id.clone())
+        .workspace_id
+        .as_deref()
+        .or(manifest.memory_workspace_id.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            manifest
+                .shared_memory_db_path
+                .as_ref()
+                .and_then(|path| path.parent().and_then(std::path::Path::parent))
+                .map(|path| path.to_string_lossy().to_string())
+        })
         .unwrap_or_else(|| manifest.workspace_dir.to_string_lossy().to_string())
 }
 
@@ -117,6 +125,7 @@ pub(super) fn worker_runtime_envelope(manifest: &WorkerManifest) -> RuntimeEnvel
     let workspace_id = manifest
         .memory_workspace_id
         .as_deref()
+        .or(manifest.workspace_id.as_deref())
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)

@@ -225,13 +225,10 @@ impl EmbeddedAgentBinding {
             self.select_model(input)?
         };
         let ticket = owner.register(cancellation.clone())?;
-        let fabric = MemoryFabric::new(
-            Arc::clone(&self.memory),
-            self.generation.effective.workspace_dir.to_string_lossy(),
-        )
-        .with_event_recording(self.generation.effective.memory.event_recording_config())
-        .with_ingress_recovery(&self.generation.effective, &ticket)
-        .await?;
+        let fabric = MemoryFabric::new(Arc::clone(&self.memory), self.generation.effective.workspace_id())
+            .with_event_recording(self.generation.effective.memory.event_recording_config())
+            .with_ingress_recovery(&self.generation.effective, &ticket)
+            .await?;
         let binding = Arc::clone(self);
         let input = input.to_owned();
         let run = uuid::Uuid::now_v7().to_string();
@@ -313,7 +310,7 @@ impl EmbeddedAgentBinding {
     ) -> anyhow::Result<EmbeddedAgentSource> {
         #[cfg(not(feature = "llm-router"))]
         let _ = router_learning;
-        let mut envelope = RuntimeEnvelope::agent(self.generation.effective.workspace_dir.to_string_lossy(), run)
+        let mut envelope = RuntimeEnvelope::agent(self.generation.effective.workspace_id(), run)
             .with_channel("agent_api")
             .with_sender("embedded-caller")
             .with_recipient(self.session.clone())

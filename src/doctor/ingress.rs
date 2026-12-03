@@ -75,7 +75,7 @@ fn sqlite_rows(config: &Config, items: &mut Vec<DiagItem>) {
         return;
     }
     let now = chrono::Utc::now();
-    let workspace = config.workspace_dir.to_string_lossy();
+    let workspace = config.workspace_id();
     for row in &inspection.rows {
         items.push(row_item(row, &workspace, now));
     }

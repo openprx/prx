@@ -18,7 +18,7 @@ impl TurnRuntimeService {
     pub(crate) fn live_approval_ledger(
         &self,
     ) -> Option<crate::security::approval_ledger::strategy::ExecutionApprovalLedger> {
-        let workspace = self.generation.effective.workspace_dir.to_str()?.to_owned();
+        let workspace = self.generation.effective.workspace_id_str()?.to_owned();
         Some(crate::security::approval_ledger::strategy::ExecutionApprovalLedger {
             memory: std::sync::Arc::clone(&self.memory),
             state_key: std::sync::Arc::clone(&self.state_key),
@@ -33,7 +33,7 @@ impl TurnRuntimeService {
     ) -> anyhow::Result<LedgerApprovalStrategy<'_>> {
         anyhow::ensure!(self.recordable, "call approvals are disabled");
         anyhow::ensure!(
-            envelope.workspace_id == self.generation.effective.workspace_dir.to_string_lossy(),
+            envelope.workspace_id == self.generation.effective.workspace_id(),
             "call approval workspace changed"
         );
         Ok(LedgerApprovalStrategy {
@@ -43,8 +43,7 @@ impl TurnRuntimeService {
                 workspace: self
                     .generation
                     .effective
-                    .workspace_dir
-                    .to_str()
+                    .workspace_id_str()
                     .ok_or_else(|| anyhow::anyhow!("approval workspace is not UTF-8"))?,
                 keyring: WitnessKeyring::global()?,
             },

@@ -157,7 +157,7 @@ pub(in crate::channels) async fn record_context_post(
                 return;
             }
         };
-    let workspace_id = generation.effective.workspace_dir.to_string_lossy().to_string();
+    let workspace_id = generation.effective.workspace_id().into_owned();
     let key = turn_source::conversation_key(ctx.as_ref(), &msg);
     let envelope = turn_source::bridge_envelope(&workspace_id, &generation, &msg, &key, &run_id);
     let input_key = rich

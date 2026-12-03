@@ -217,9 +217,13 @@ impl Tool for SessionStatusTool {
             let owner = caller.context().envelope.resolved_owner_id();
             let session = caller.context().envelope.session_key.clone();
             let workspace = self.workspace_id.clone();
+            let workspace_dir = self
+                .memory
+                .as_ref()
+                .and_then(|memory| memory.workspace_dir())
+                .unwrap_or_else(|| std::path::PathBuf::from(&workspace));
             let rows = crate::runtime::blocking::spawn_blocking(move || {
-                crate::memory::SqliteMemory::new(std::path::Path::new(&workspace))?
-                    .mailbox_send_status(&workspace, &owner, &session)
+                crate::memory::SqliteMemory::new(&workspace_dir)?.mailbox_send_status(&workspace, &owner, &session)
             })
             .await??;
             if !rows.is_empty() {

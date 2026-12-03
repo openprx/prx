@@ -802,7 +802,7 @@ fn derive_external_agent_identity(
     headers: &HeaderMap,
     config: &crate::config::Config,
 ) -> Option<ExternalAgentIdentity> {
-    let workspace_id = config.workspace_dir.to_string_lossy();
+    let workspace_id = config.workspace_id();
     // Proxy-asserted identities (branches 1 and 2 below) exist only behind a
     // trusted proxy. Without one they never mint an identity and never pre-empt
     // a bearer: the request authenticates by bearer, as anonymous when auth is

@@ -209,7 +209,13 @@ pub(crate) async fn reconcile(
         if ENTRIES.lock().contains_key(&path) {
             continue;
         }
-        match instances::build(bridge.clone(), workspace_dir, &secrets, Some(binding)) {
+        match instances::build(
+            bridge.clone(),
+            workspace_dir,
+            &secrets,
+            Some(binding),
+            Some(&config.workspace_id()),
+        ) {
             Ok(channel) => {
                 ENTRIES.lock().insert(path, Entry { fingerprint, channel });
             }

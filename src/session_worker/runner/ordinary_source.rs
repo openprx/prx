@@ -25,7 +25,7 @@ pub(super) fn restore(
                 == Some(source.config_generation.source_revision.fingerprint_sha256.as_str()),
         "ordinary worker source and configuration lineage differ"
     );
-    let workspace = config.workspace_dir.to_string_lossy();
+    let workspace = config.workspace_id();
     let key = crate::security::runtime_key::DecisionKey::from_worker_channel(
         &transport.key,
         &workspace,

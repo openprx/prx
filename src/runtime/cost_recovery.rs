@@ -120,14 +120,27 @@ impl Drop for CostOutboxProjector {
 impl CostOutboxProjector {
     /// Start the projector eagerly, before the first turn, under the process
     /// `shutdown` token. Must be called inside a Tokio runtime.
+    #[cfg(test)]
     pub(crate) fn start(
         memory: Arc<dyn Memory>,
         workspace_dir: PathBuf,
         cost_config: CostConfig,
         shutdown: &CancellationToken,
     ) -> Self {
-        Self::spawn(
+        let workspace_id = workspace_dir.to_string_lossy().into_owned();
+        Self::start_for_workspace(memory, workspace_id, workspace_dir, cost_config, shutdown)
+    }
+
+    pub(crate) fn start_for_workspace(
+        memory: Arc<dyn Memory>,
+        workspace_id: String,
+        workspace_dir: PathBuf,
+        cost_config: CostConfig,
+        shutdown: &CancellationToken,
+    ) -> Self {
+        Self::spawn_for_workspace(
             memory,
+            workspace_id,
             workspace_dir,
             cost_config,
             shutdown.child_token(),
@@ -136,8 +149,30 @@ impl CostOutboxProjector {
         )
     }
 
+    #[cfg(test)]
     fn spawn(
         memory: Arc<dyn Memory>,
+        workspace_dir: PathBuf,
+        cost_config: CostConfig,
+        cancel: CancellationToken,
+        cadence: Cadence,
+        observer: PassObserver,
+    ) -> Self {
+        let workspace_id = workspace_dir.to_string_lossy().into_owned();
+        Self::spawn_for_workspace(
+            memory,
+            workspace_id,
+            workspace_dir,
+            cost_config,
+            cancel,
+            cadence,
+            observer,
+        )
+    }
+
+    fn spawn_for_workspace(
+        memory: Arc<dyn Memory>,
+        workspace_id: String,
         workspace_dir: PathBuf,
         cost_config: CostConfig,
         cancel: CancellationToken,
@@ -151,6 +186,7 @@ impl CostOutboxProjector {
                 let epoch = REARM_EPOCH.load(std::sync::atomic::Ordering::Acquire);
                 let report = pass_off_runtime(
                     Arc::clone(&memory),
+                    workspace_id.clone(),
                     workspace_dir.clone(),
                     cost_config.clone(),
                     task_cancel.clone(),
@@ -198,8 +234,26 @@ impl CostOutboxProjector {
 
     /// One pass with the 15 s deadline, for a one-shot entry (`prx chat --message`,
     /// the internal agent engine) before its turn.
+    #[cfg(test)]
     pub(crate) async fn run_once(memory: Arc<dyn Memory>, workspace_dir: PathBuf, cost_config: CostConfig) {
-        pass_off_runtime(memory, workspace_dir, cost_config, CancellationToken::new()).await;
+        let workspace_id = workspace_dir.to_string_lossy().into_owned();
+        Self::run_once_for_workspace(memory, workspace_id, workspace_dir, cost_config).await;
+    }
+
+    pub(crate) async fn run_once_for_workspace(
+        memory: Arc<dyn Memory>,
+        workspace_id: String,
+        workspace_dir: PathBuf,
+        cost_config: CostConfig,
+    ) {
+        pass_off_runtime(
+            memory,
+            workspace_id,
+            workspace_dir,
+            cost_config,
+            CancellationToken::new(),
+        )
+        .await;
     }
 }
 
@@ -213,11 +267,11 @@ pub(crate) fn rearm() {
 /// the scheduler retries it.
 async fn pass_off_runtime(
     memory: Arc<dyn Memory>,
+    workspace_id: String,
     workspace_dir: PathBuf,
     cost_config: CostConfig,
     cancel: CancellationToken,
 ) -> PassReport {
-    let workspace_id = workspace_dir.to_string_lossy().into_owned();
     match crate::runtime::blocking::spawn_blocking(move || {
         run_pass(memory.as_ref(), &workspace_id, &workspace_dir, &cost_config, &cancel)
     })

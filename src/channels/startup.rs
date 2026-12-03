@@ -113,7 +113,7 @@ pub async fn start_channels_with_config(
         hooks.set_plugin_runtime(Arc::clone(runtime)).await;
     }
     let conversation_histories = Arc::new(Mutex::new(
-        load_persisted_histories(&config.workspace_dir, mem.as_ref()).await,
+        load_persisted_histories(&config.workspace_id(), mem.as_ref()).await,
     ));
     let (composio_key, composio_entity_id) = if config.composio.configured() {
         (
@@ -516,8 +516,9 @@ pub async fn start_channels_with_config(
             .with_process_recovery(true)?;
         let handle = spawn_tool.tools_handle();
         crate::runtime::cost_recovery::warn_legacy_files_once(&config.workspace_dir);
-        cost_projector = Some(crate::runtime::cost_recovery::CostOutboxProjector::start(
+        cost_projector = Some(crate::runtime::cost_recovery::CostOutboxProjector::start_for_workspace(
             Arc::clone(&mem),
+            config.workspace_id().into_owned(),
             config.workspace_dir.clone(),
             config.cost.clone(),
             &shutdown,
@@ -525,7 +526,7 @@ pub async fn start_channels_with_config(
         let active_runs = spawn_tool.active_runs_arc();
 
         // sessions_list: dedicated listing tool (OpenClaw alignment)
-        let workspace_id = config.workspace_dir.to_string_lossy().to_string();
+        let workspace_id = config.workspace_id().into_owned();
         tools_list.push(Box::new(
             tools::SessionsListTool::new(active_runs.clone())
                 .with_shared_memory(Arc::clone(&mem), workspace_id.clone()),

@@ -373,7 +373,7 @@ pub(super) fn resolve_incarnation(
             Some(_) => Ok(()),
         }
     };
-    let workspace = runtime.config_generation.effective.workspace_dir.to_string_lossy();
+    let workspace = runtime.config_generation.effective.workspace_id();
     match registry.resolve_incarnation(&workspace, owner_id, &key, &revision, &admit) {
         Ok(Ok(incarnation)) => Ok(incarnation),
         Ok(Err(AgentRefusal::Unknown)) => Err(super::TargetRefusal::Selector(TargetError::Unknown)),

@@ -12,6 +12,7 @@ async fn config_save_and_load_tmpdir() {
     let config_path = dir.join("config.toml");
     let config = Config {
         workspace_dir: dir.join("workspace"),
+        workspace_identity: None,
         config_path: config_path.clone(),
         api_key: Some("sk-roundtrip".into()),
         api_url: None,

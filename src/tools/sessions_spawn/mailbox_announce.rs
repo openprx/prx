@@ -165,7 +165,7 @@ impl MailboxAnnouncement {
     /// Whether the rf turn this run descends from was deleted (message or
     /// reply, settled or pending). A failed read announces as before.
     async fn family_deleted(&self, run_id: &str) -> bool {
-        let workspace = std::path::PathBuf::from(&self.runtime.workspace);
+        let workspace = self.runtime.workspace_dir();
         let memory = match crate::runtime::blocking::spawn_blocking(move || {
             crate::memory::SqliteMemory::new(&workspace)
         })

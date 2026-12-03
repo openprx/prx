@@ -592,6 +592,7 @@ async fn chat_config_roundtrips_without_renderer_mode() {
 async fn config_toml_roundtrip() {
     let config = Config {
         workspace_dir: PathBuf::from("/tmp/test/workspace"),
+        workspace_identity: None,
         config_path: PathBuf::from("/tmp/test/config.toml"),
         api_key: Some("sk-test-key".into()),
         api_url: None,

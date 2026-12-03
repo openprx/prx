@@ -71,7 +71,7 @@ fn result_envelope(config: &Config, goal: &XinGoal, finished_at: &str) -> Runtim
 
 /// The goal's own Xin session and lineage under `run_id`.
 fn goal_envelope(config: &Config, goal: &XinGoal, run_id: String) -> RuntimeEnvelope {
-    let workspace = config.workspace_dir.to_string_lossy().to_string();
+    let workspace = config.workspace_id().into_owned();
     let mut envelope = RuntimeEnvelope::xin(workspace, goal.id.clone(), 0).with_run_id(run_id);
     if let Some(owner_id) = goal.owner_id.as_deref() {
         envelope = envelope.with_owner_id(owner_id);

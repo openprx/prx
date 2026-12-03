@@ -215,7 +215,7 @@ fn parse_xin_lineage_scope(cfg: &Config, args: &serde_json::Value) -> XinLineage
     let owner_id = explicit_owner_id.or_else(|| match (channel, sender) {
         (Some(channel), Some(sender)) => Some(
             crate::memory::principal::OwnerPrincipal::new(
-                cfg.workspace_dir.to_string_lossy().to_string(),
+                cfg.workspace_id().into_owned(),
                 channel,
                 sender,
                 chat_id,
@@ -402,7 +402,7 @@ mod tests {
         });
 
         let scope = parse_xin_lineage_scope(&config, &args);
-        let expected_owner = format!("owner:{}:telegram:alice", config.workspace_dir.to_string_lossy());
+        let expected_owner = format!("owner:{}:telegram:alice", config.workspace_id());
 
         assert_eq!(scope.owner_id.as_deref(), Some(expected_owner.as_str()));
         assert_eq!(scope.topic_id.as_deref(), Some("topic-1"));

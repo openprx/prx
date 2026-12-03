@@ -941,6 +941,11 @@ pub trait Memory: Send + Sync {
         Err(crate::memory::branch_copy::BranchCopyError::Unsupported.into())
     }
 
+    /// Workspace directory backing this memory backend on disk, when known.
+    fn workspace_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// Create a backend lifetime owner. Unsupported backends fail explicitly.
     async fn acquire_ingress_lifetime(
         &self,

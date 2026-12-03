@@ -362,7 +362,7 @@ impl ScheduledAdmission {
         let (input, choice) = input;
         anyhow::ensure!(
             envelope == &self.envelope.clone().with_config_generation(generation)
-                && envelope.workspace_id == generation.effective.workspace_dir.to_string_lossy(),
+                && envelope.workspace_id == generation.effective.workspace_id(),
             "scheduled persistence source changed after admission"
         );
         let event_id = if let Some(event) = recorded.filter(|event| event.id > 0 && !event.event_id.is_empty()) {
@@ -497,7 +497,7 @@ impl ScheduledAdmission {
         let mut expected = self.envelope.clone().with_config_generation(generation);
         anyhow::ensure!(envelope == &expected, "scheduled source changed after admission");
         anyhow::ensure!(
-            envelope.workspace_id == generation.effective.workspace_dir.to_string_lossy(),
+            envelope.workspace_id == generation.effective.workspace_id(),
             "scheduled workspace differs from the pinned configuration"
         );
         if let Some(guard) = envelope.authority_guard.clone() {

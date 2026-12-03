@@ -94,7 +94,7 @@ impl EvolutionModel {
                     self.purpose.label().as_bytes()
                 },
                 call_id.as_bytes(),
-                self.config.workspace_dir.to_string_lossy().as_bytes(),
+                self.config.workspace_id().as_bytes(),
                 self.binding.digest().as_bytes(),
             ],
         );

@@ -169,6 +169,7 @@ fn process_mode_task_arg_is_not_json_encoded() {
         runtime_config_generation_id: None,
         runtime_config_source_revision: None,
         workspace_dir: std::path::PathBuf::from("/tmp/ws"),
+        workspace_id: None,
         memory_db_path: std::path::PathBuf::from("/tmp/ws/brain.db"),
         memory_workspace_id: Some("/tmp/ws".to_string()),
         memory_strategy: Some("shared_fabric".to_string()),

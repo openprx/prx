@@ -67,7 +67,7 @@ impl SubagentsTool {
         let memory_view = crate::memory::active_view::select_optional(&self.memory);
         self.source_fabric.clone().or_else(|| {
             memory_view.as_ref().map(|memory| {
-                MemoryFabric::new(memory.clone(), self.security.workspace_dir.to_string_lossy())
+                MemoryFabric::new(memory.clone(), self.security.effective_workspace_id())
                     .with_event_recording(self.event_recording)
             })
         })

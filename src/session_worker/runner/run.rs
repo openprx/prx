@@ -30,7 +30,7 @@ use crate::session_worker::refusal::{self, WorkerRefusalReason};
 use crate::tools;
 use crate::tools::sessions_spawn::steering_instruction;
 use anyhow::{Context, Result};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -180,7 +180,7 @@ fn worker_decision_fabric(
     let parent_workspace = worker_source_workspace(manifest)?;
     let config = &generation.effective;
     anyhow::ensure!(
-        config.workspace_dir.to_string_lossy() == parent_workspace
+        config.workspace_id() == parent_workspace
             && manifest.runtime_config_generation_id == Some(generation.id.0)
             && manifest.runtime_config_source_revision.as_deref()
                 == Some(generation.source_revision.fingerprint_sha256.as_str()),
@@ -390,13 +390,20 @@ async fn run_owned_manifest(
     // identity as the loaded configuration.
     let source_workspace = worker_source_workspace(&manifest)?;
     anyhow::ensure!(
-        crate::config::generation::process_paths_match(&config.workspace_dir, Path::new(source_workspace))?,
+        config.workspace_id() == source_workspace,
         "session-worker parent workspace differs from configuration"
     );
     anyhow::ensure!(
-        call.workspace_root == Path::new(source_workspace),
+        crate::config::generation::process_paths_match(&config.workspace_dir, &call.workspace_root)?,
         "session-worker call context workspace differs from its sealed source"
     );
+    if let Some(manifest_workspace_id) = manifest.workspace_id.as_deref() {
+        anyhow::ensure!(
+            manifest_workspace_id == source_workspace,
+            "session-worker manifest workspace identity differs from its sealed source"
+        );
+    }
+    let parent_workspace_id = config.workspace_id().into_owned();
     config.workspace_dir = call.workspace_root.clone();
     // All three sources are covered by the worker transport signature. The
     // effective-config seal below additionally authenticates this override.
@@ -488,6 +495,7 @@ async fn run_owned_manifest(
         SecurityPolicy {
             autonomy: level,
             ..SecurityPolicy::from_config(&config.autonomy, &parent_workspace)
+                .with_workspace_id(parent_workspace_id.clone())
                 .with_audit_config(config.security.audit.clone())
         },
         presets,
@@ -510,13 +518,16 @@ async fn run_owned_manifest(
         };
 
     let memory: Arc<dyn Memory> = if normalized_worker_memory_strategy(&manifest)? == "shared_fabric" {
-        let parent_workspace = manifest
+        let declared_workspace_id = manifest
             .memory_workspace_id
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
             .context("shared_fabric session-worker requires parent memory_workspace_id")?;
+        anyhow::ensure!(
+            declared_workspace_id == parent_workspace_id,
+            "shared_fabric session-worker memory_workspace_id differs from parent workspace"
+        );
         Arc::from(crate::memory::create_memory_with_storage_and_routes_with_acl(
             &config.memory,
             &config.embedding_routes_with_references(),
@@ -545,6 +556,7 @@ async fn run_owned_manifest(
     let memory_workspace_id = manifest
         .memory_workspace_id
         .as_deref()
+        .or(manifest.workspace_id.as_deref())
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
@@ -701,7 +713,11 @@ async fn run_owned_manifest(
     let session_fabric = decision_fabric.clone().unwrap_or_else(|| {
         MemoryFabric::new(
             Arc::clone(&memory),
-            manifest.workspace_dir.to_string_lossy().to_string(),
+            manifest
+                .workspace_id
+                .clone()
+                .or_else(|| manifest.memory_workspace_id.clone())
+                .unwrap_or_else(|| manifest.workspace_dir.to_string_lossy().to_string()),
         )
         .with_event_recording(config.memory.event_recording_config())
     });

@@ -418,7 +418,7 @@ async fn load_persisted_histories_rehydrates_legacy_and_canonical_for_merge() {
         .await
         .unwrap();
 
-    let hydrated = load_persisted_histories(tmp.path(), memory.as_ref()).await;
+    let hydrated = load_persisted_histories(&tmp.path().to_string_lossy(), memory.as_ref()).await;
     // Both keys must survive hydration (no merge-at-load), so the per-message
     // ConversationKey can union them on read.
     assert!(hydrated.contains_key(&key.legacy), "legacy session must hydrate");
@@ -477,7 +477,7 @@ async fn load_persisted_histories_defuses_a_stored_user_turn_with_a_reserved_mar
         .await
         .unwrap();
 
-    let hydrated = load_persisted_histories(tmp.path(), memory.as_ref()).await;
+    let hydrated = load_persisted_histories(&tmp.path().to_string_lossy(), memory.as_ref()).await;
     let merged = merged_history(&hydrated, &key);
     assert_eq!(merged.len(), 2);
     assert_eq!(merged[0].role, "user");

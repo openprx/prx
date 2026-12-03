@@ -1624,7 +1624,7 @@ fn register_gateway_turn_tools(
         // `GET /mcp/v1/tools/list` advertises (V02-R7). Pushed before
         // `spawn_tool` is moved into the list below.
         let active_runs = spawn_tool.active_runs_arc();
-        let workspace_id = config.workspace_dir.to_string_lossy().to_string();
+        let workspace_id = config.workspace_id().into_owned();
         tools_list.push(Box::new(
             tools::SessionsListTool::new(active_runs.clone())
                 .with_shared_memory(Arc::clone(memory), workspace_id.clone()),

@@ -229,11 +229,11 @@ pub(super) fn stored_worker_absent(workspace: &str, run: &str, payload: &str) ->
 
 pub(super) async fn read(
     fabric: &MemoryFabric,
-    workspace: &std::path::Path,
+    workspace: &str,
     owner: &str,
     run: &str,
 ) -> anyhow::Result<Option<VerifiedLaunch>> {
-    let workspace_matches = workspace.to_string_lossy() == fabric.workspace_id();
+    let workspace_matches = workspace == fabric.workspace_id();
     anyhow::ensure!(
         !owner.is_empty() && !run.is_empty() && workspace_matches,
         "ordinary recovery requires exact workspace, owner and run"

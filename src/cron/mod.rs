@@ -370,7 +370,7 @@ pub fn lineage_from_trusted_scope(config: &Config, args: &serde_json::Value) -> 
     let owner_id = explicit_owner_id.or_else(|| match (channel, sender) {
         (Some(channel), Some(sender)) => Some(
             crate::memory::principal::OwnerPrincipal::new(
-                config.workspace_dir.to_string_lossy().to_string(),
+                config.workspace_id().into_owned(),
                 channel,
                 sender,
                 chat_id,
@@ -514,7 +514,7 @@ mod tests {
         });
 
         let lineage = lineage_from_trusted_scope(&config, &args);
-        let expected_owner = format!("owner:{}:telegram:alice", config.workspace_dir.to_string_lossy());
+        let expected_owner = format!("owner:{}:telegram:alice", config.workspace_id());
         assert_eq!(lineage.owner_id.as_deref(), Some(expected_owner.as_str()));
         assert_eq!(lineage.topic_id.as_deref(), Some("topic-1"));
         assert_eq!(lineage.parent_task_id.as_deref(), Some("task-parent"));

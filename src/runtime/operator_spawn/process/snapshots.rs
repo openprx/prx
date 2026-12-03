@@ -51,7 +51,7 @@ impl OperatorProcessSnapshots {
                     == Some(source.config_generation.source_revision.fingerprint_sha256.as_str()),
             "operator worker source and configuration lineage differ"
         );
-        let workspace = config.workspace_dir.to_string_lossy();
+        let workspace = config.workspace_id();
         let catalog = crate::tools::capability::catalog::CapabilityCatalog::restore_process(
             &source.catalog,
             &key,
@@ -110,7 +110,8 @@ impl OperatorProcessSnapshots {
         let security = crate::security::SecurityPolicy::from_config(
             &generation.effective.autonomy,
             &generation.effective.workspace_dir,
-        );
+        )
+        .with_workspace_id(generation.effective.workspace_id().into_owned());
         publication.verify_policy(
             &security,
             crate::security::agent_level::named_child_level(

@@ -69,7 +69,7 @@ pub(super) struct TaskLineage {
 }
 
 pub(super) fn workspace_id(config: &Config) -> String {
-    config.workspace_dir.to_string_lossy().to_string()
+    config.workspace_id().into_owned()
 }
 
 pub(super) fn load_task_lineage(conn: &Connection, task_id: &str) -> Result<Option<TaskLineage>> {
@@ -191,7 +191,7 @@ fn build_xin_task_event_mirror(
 /// Rows that failed fewer times go first, so one row that keeps failing does
 /// not hold back the rows behind it. A failure is logged on the 1st, 2nd,
 /// 4th, 8th, ... attempt of its row; `last_error` keeps the latest one.
-pub(super) fn deliver_pending_xin_event_outbox(conn: &Connection) -> Result<usize> {
+pub(super) fn deliver_pending_xin_event_outbox(conn: &Connection, workspace_dir: &std::path::Path) -> Result<usize> {
     let mut stmt = conn.prepare(
         "SELECT event_id, workspace_id, task_id, event_type, payload_json, attempt_count
          FROM xin_event_outbox
@@ -216,7 +216,7 @@ pub(super) fn deliver_pending_xin_event_outbox(conn: &Connection) -> Result<usiz
     let mut delivered = 0;
     for (event_id, workspace_id, task_id, event_type, payload_json, attempt_count) in pending {
         let result = crate::memory::sqlite::append_task_event_mirror_idempotent(
-            std::path::Path::new(&workspace_id),
+            workspace_dir,
             &event_id,
             crate::memory::sqlite::SqliteTaskEventMirror {
                 workspace_id: &workspace_id,

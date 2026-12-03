@@ -231,14 +231,11 @@ impl PreparedBatch {
 
 pub(super) async fn read(
     fabric: &MemoryFabric,
-    workspace: &std::path::Path,
+    workspace: &str,
     batch: &str,
     owners: &crate::tools::sessions_read_model::RunOwnerScope,
 ) -> anyhow::Result<Option<BatchRoster>> {
-    anyhow::ensure!(
-        fabric.workspace_id() == workspace.to_string_lossy(),
-        "batch lookup workspace differs"
-    );
+    anyhow::ensure!(fabric.workspace_id() == workspace, "batch lookup workspace differs");
     let memory = fabric.memory();
     let lookup = format!("batch:{batch}:plan");
     let Some(plan) = memory
@@ -363,7 +360,7 @@ pub(super) async fn batch_of_run(
             if !names_run {
                 continue;
             }
-            let roster = read(fabric, std::path::Path::new(fabric.workspace_id()), batch, owners).await?;
+            let roster = read(fabric, fabric.workspace_id(), batch, owners).await?;
             if roster.is_some_and(|roster| roster.members.iter().any(|member| member.run_id == run)) {
                 return Ok(Some(batch.to_owned()));
             }
@@ -463,7 +460,7 @@ pub(super) async fn verify_ordinary_member(
     );
     let roster = read(
         fabric,
-        std::path::Path::new(fabric.workspace_id()),
+        fabric.workspace_id(),
         batch,
         &crate::tools::sessions_read_model::RunOwnerScope::Isolated(Some(owner.to_owned())),
     )

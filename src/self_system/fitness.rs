@@ -297,7 +297,7 @@ async fn load_evidence_events(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 ) -> Result<Vec<MessageEvent>> {
-    let workspace_id = config.workspace_dir.to_string_lossy().to_string();
+    let workspace_id = config.workspace_id().into_owned();
     let principal = MemoryPrincipal {
         workspace_id: workspace_id.clone(),
         agent_id: Some("self_system".to_string()),

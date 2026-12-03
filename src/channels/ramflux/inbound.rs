@@ -402,9 +402,9 @@ pub(super) async fn resent_message(inner: &Inner, params: &Value) -> bool {
         return false;
     };
     let key = input_key(&account, &message.conversation_id, &message.message_id);
-    let workspace = inner.workspace.to_string_lossy();
+    let workspace = inner.workspace_id.as_str();
     memory
-        .find_message_event_by_idempotency_key(&workspace, &key)
+        .find_message_event_by_idempotency_key(workspace, &key)
         .await
         .map_or_else(
             |_| {

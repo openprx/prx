@@ -126,7 +126,11 @@ const XIN_STORES: &[(&str, &str)] = &[
 /// (the install owner's or an rf conversation's) owns it. The receipt stays
 /// keyed by the purging owner.
 pub(crate) fn purge(work: &crate::memory::agent_erasure::EraseWork) -> Result<BTreeMap<String, u64>> {
-    let workspace = std::path::Path::new(&work.workspace);
+    let workspace = if work.workspace_dir.as_os_str().is_empty() {
+        std::path::Path::new(&work.workspace)
+    } else {
+        work.workspace_dir.as_path()
+    };
     let mut counts = BTreeMap::new();
     for (path, owners, stores) in [
         (workspace.join("cron/jobs.db"), "cron_job_owners", CRON_STORES),

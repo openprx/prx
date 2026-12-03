@@ -14,6 +14,7 @@ pub mod plugins;
 pub mod schema;
 pub mod secret_paths;
 pub mod skills_lifecycle;
+pub mod workspace_identity;
 
 pub use generation::{
     ConfigApplyReport, ConfigGeneration, ConfigGenerationAuditEvent, ConfigGenerationAuditSink, ConfigGenerationId,

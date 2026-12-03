@@ -209,11 +209,17 @@ pub(super) async fn run_sub_agent_process(
     let shared_memory_db_path = shared_worker_memory_db_path(logical_workspace_root);
     let worker_memory_db_path = private_worker_memory_db_path(&worker_workspace);
     let normalized_memory_strategy = normalize_process_memory_strategy(memory_strategy).map_err(refused_here)?;
+    let logical_workspace_id = process_generation.as_ref().map_or_else(
+        || {
+            source_fabric.map_or_else(
+                || logical_workspace_root.to_string_lossy().into_owned(),
+                |fabric| fabric.workspace_id().to_owned(),
+            )
+        },
+        |generation| generation.effective.workspace_id().into_owned(),
+    );
     let (memory_db_path, memory_workspace_id) = match normalized_memory_strategy {
-        PROCESS_MEMORY_STRATEGY_SHARED => (
-            shared_memory_db_path.clone(),
-            logical_workspace_root.to_string_lossy().to_string(),
-        ),
+        PROCESS_MEMORY_STRATEGY_SHARED => (shared_memory_db_path.clone(), logical_workspace_id),
         PROCESS_MEMORY_STRATEGY_ISOLATED | PROCESS_MEMORY_STRATEGY_HYBRID => (
             worker_memory_db_path.clone(),
             worker_workspace.to_string_lossy().to_string(),

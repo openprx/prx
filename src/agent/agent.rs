@@ -371,13 +371,19 @@ impl AgentBuilder {
         // human, so a tool the autonomy level wants confirmed is refused rather
         // than auto-approved.
         let policy = self.security_policy.unwrap_or_else(|| {
-            Arc::new(crate::security::SecurityPolicy::from_config(
+            let base = crate::security::SecurityPolicy::from_config(
                 &runtime
                     .as_ref()
                     .map(|(generation, _)| generation.effective.autonomy.clone())
                     .unwrap_or_default(),
                 &workspace_dir,
-            ))
+            );
+            let policy = if let Some((generation, _)) = &runtime {
+                base.with_workspace_id(generation.effective.workspace_id().into_owned())
+            } else {
+                base
+            };
+            Arc::new(policy)
         });
         #[cfg(test)]
         let tool_execution = Arc::new(crate::tools::ToolExecutionService::from_shared_boxed_registry(
@@ -481,8 +487,12 @@ impl Agent {
     /// (after classification, routing or escalation), not the configured one.
     #[cfg(test)]
     fn tool_execution_context(&self, model: &str) -> crate::tools::ToolExecutionContext {
+        let workspace_id = self.runtime_generation.as_ref().map_or_else(
+            || self.security.effective_workspace_id().into_owned(),
+            |generation| generation.effective.workspace_id().into_owned(),
+        );
         let envelope = crate::runtime::envelope::RuntimeEnvelope::chat_terminal(
-            self.workspace_dir.to_string_lossy().to_string(),
+            workspace_id,
             self.session_key.clone(),
             crate::memory::MemoryVisibility::Workspace,
         )

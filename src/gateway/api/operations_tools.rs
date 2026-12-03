@@ -52,7 +52,7 @@ pub(super) async fn execute_operation(
     args: Value,
 ) -> ToolExecutionOutcome {
     let envelope = crate::runtime::envelope::RuntimeEnvelope::gateway(
-        config.workspace_dir.to_string_lossy().into_owned(),
+        config.workspace_id().into_owned(),
         format!("console:{}", principal.owner_id),
         "console",
         principal.owner_id.clone(),

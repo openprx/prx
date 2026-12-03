@@ -98,7 +98,7 @@ impl DocumentIngestRuntime {
     }
 
     pub(crate) fn from_scope(memory: Arc<dyn Memory>, scope: &ScopeContext<'_>) -> Self {
-        let workspace_id = scope.policy.workspace_dir.to_string_lossy().to_string();
+        let workspace_id = scope.policy.effective_workspace_id().into_owned();
         let owner_id = scope.owner_id.map(str::to_owned).or_else(|| {
             Some(
                 crate::memory::principal::OwnerPrincipal::new(

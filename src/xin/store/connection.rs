@@ -359,7 +359,7 @@ pub(super) fn with_connection<T>(config: &Config, f: impl FnOnce(&Connection) ->
     let changes = result
         .is_ok()
         .then(|| conn.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0)));
-    if let Err(error) = deliver_pending_xin_event_outbox(&conn) {
+    if let Err(error) = deliver_pending_xin_event_outbox(&conn, &config.workspace_dir) {
         tracing::warn!("failed to drain Xin event outbox: {error}");
     }
     match changes {

@@ -200,6 +200,9 @@ pub(super) fn begin_history(memory: &SqliteMemory, request: &HistoryErase) -> an
         erase_id: erase_id.clone(),
         scope_id: scope_id.clone(),
         workspace: request.workspace.clone(),
+        workspace_dir: memory
+            .db_workspace_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from(&request.workspace)),
         owner: request.owner.clone(),
         session: request.session.clone(),
         agent: request.agent.clone(),
@@ -748,7 +751,9 @@ pub(super) fn finish_history(memory: &SqliteMemory, work: &EraseWork) -> anyhow:
 }
 
 fn erase_side_stores(memory: &SqliteMemory, work: &EraseWork, scopes: &str) -> anyhow::Result<()> {
-    let workspace = std::path::Path::new(&work.workspace);
+    let workspace = memory
+        .db_workspace_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from(&work.workspace));
     for path in [
         workspace.join("decision-engine.sqlite"),
         workspace.join("state/chat-mailbox.db"),

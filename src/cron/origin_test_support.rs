@@ -204,7 +204,7 @@ impl Drop for ScriptedStoreModel {
 /// A turn context for `surface`, shaped the way that surface's entry point
 /// builds it.
 pub(crate) fn surface_context(config: &Config, surface: Surface) -> ToolExecutionContext {
-    let workspace = config.workspace_dir.to_string_lossy().to_string();
+    let workspace = config.workspace_id().into_owned();
     let (channel, sender, chat_type, chat_id) = match surface {
         Surface::Webhook => ("webhook", "client-a", "gateway", "gateway:webhook:bearer:0f0f:client-a"),
         Surface::AgentCli => ("cli", "agent", "private", "agent:local"),

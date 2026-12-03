@@ -313,7 +313,7 @@ impl MemoryFabric {
             return Ok(self);
         }
         anyhow::ensure!(
-            self.workspace_id == config.workspace_dir.to_string_lossy(),
+            self.workspace_id == config.workspace_id(),
             "ingress fabric workspace differs from its pinned configuration"
         );
         let ownership = ticket.owner().register(tokio_util::sync::CancellationToken::new())?;

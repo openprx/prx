@@ -547,10 +547,11 @@ pub(super) async fn run_channel_turn(
     // Only auto-save DM messages; group messages are noise unless explicitly stored by the agent.
     if autosave_allowed && ctx.auto_save_memory && is_direct_chat && memory::should_autosave_content(&msg.content) {
         let autosave_key = conversation_memory_key(&msg);
+        let workspace_id = config_generation.effective.workspace_id().into_owned();
         let write_ctx = MemoryWriteContext {
             agent_partition: None,
             session_key: None,
-            workspace_id: Some(ctx.workspace_dir.as_path().to_string_lossy().to_string()),
+            workspace_id: Some(workspace_id.clone()),
             channel: Some(msg.channel.clone()),
             chat_type: Some(inferred_chat_type.to_string()),
             chat_id: Some(msg.reply_target.clone()),
@@ -569,7 +570,7 @@ pub(super) async fn run_channel_turn(
                 None,
                 Some(&write_ctx),
                 crate::memory::MemoryStoreMetadata {
-                    workspace_id: Some(ctx.workspace_dir.as_path().to_string_lossy().to_string()),
+                    workspace_id: Some(workspace_id),
                     owner_id: inbound_event.as_ref().and_then(|event| event.owner_id.clone()),
                     agent_id: None,
                     persona_id: None,
@@ -1409,7 +1410,7 @@ pub(super) async fn run_channel_turn(
                                         .with_event_fabric(
                                             MemoryFabric::new(
                                                 Arc::clone(&turn_memory),
-                                                ctx.workspace_dir.as_path().to_string_lossy().to_string(),
+                                                runtime_envelope.workspace_id.clone(),
                                             )
                                             .with_event_recording(ctx.memory_event_recording),
                                         )

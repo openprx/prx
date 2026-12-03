@@ -1068,7 +1068,7 @@ pub(crate) fn repository_from_config(config: &Config) -> Result<WebhookRepositor
             Ok(WebhookRepositoryHandle {
                 repository: Arc::new(SqliteWebhookRepository::new(
                     db_path,
-                    config.workspace_dir.to_string_lossy().to_string(),
+                    config.workspace_id().into_owned(),
                 )?),
             })
         }
@@ -1087,7 +1087,7 @@ pub(crate) fn repository_from_config(config: &Config) -> Result<WebhookRepositor
                     &storage.table,
                     storage.connect_timeout_secs,
                     storage.pool_max_size,
-                    config.workspace_dir.to_string_lossy().to_string(),
+                    config.workspace_id().into_owned(),
                 )?),
             })
         }

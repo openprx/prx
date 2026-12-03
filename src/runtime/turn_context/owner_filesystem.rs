@@ -47,7 +47,7 @@ impl TurnRuntimeService {
     async fn open_console_filesystem(&self, workspace: &str, owner: &str) -> anyhow::Result<Arc<OwnerFilesystem>> {
         let config = &self.generation.effective;
         anyhow::ensure!(
-            !owner.is_empty() && workspace == config.workspace_dir.to_string_lossy(),
+            !owner.is_empty() && workspace == config.workspace_id(),
             "Console filesystem identity differs from the pinned workspace"
         );
         let root = config

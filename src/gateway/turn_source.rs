@@ -33,7 +33,7 @@ impl GatewaySourceReceipt {
         }
         anyhow::ensure!(
             envelope.source == crate::runtime::envelope::RuntimeSource::Gateway
-                && envelope.workspace_id == generation.effective.workspace_dir.to_string_lossy()
+                && envelope.workspace_id == generation.effective.workspace_id()
                 && envelope.config_generation_id == Some(generation.id.0)
                 && envelope.config_source_revision.as_deref()
                     == Some(generation.source_revision.fingerprint_sha256.as_str())
@@ -92,7 +92,7 @@ impl GatewaySourceReceipt {
         anyhow::ensure!(
             recorded.id > 0
                 && !recorded.event_id.is_empty()
-                && recorded.workspace_id == generation.effective.workspace_dir.to_string_lossy()
+                && recorded.workspace_id == generation.effective.workspace_id()
                 && recorded.workspace_id == envelope.workspace_id
                 && recorded.owner_id.as_deref() == Some(envelope.resolved_owner_id().as_str())
                 && recorded.source == source
@@ -414,7 +414,7 @@ impl GatewaySourceReceipt {
             envelope.source == crate::runtime::envelope::RuntimeSource::Console
                 && (envelope.owner_isolated || !principal.is_local())
                 && envelope.owner_id.as_deref() == Some(principal.owner_id.as_str())
-                && envelope.workspace_id == runtime.config_generation.effective.workspace_dir.to_string_lossy()
+                && envelope.workspace_id == runtime.config_generation.effective.workspace_id()
                 && envelope.run_id.as_deref().is_some_and(|id| !id.is_empty())
                 && !envelope.session_key.is_empty(),
             "console input does not belong to its authenticated API principal"
