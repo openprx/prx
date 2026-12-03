@@ -201,7 +201,7 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
         segments.push(ctx_segment(state.context_used_tokens(), state.context_window_tokens(), has_history).kept(5));
     }
     let background = background_task_count(state);
-    if background > 0 && !super::task_panel::task_block_shown(state) {
+    if background > 0 && child_view.is_none() && !super::task_panel::task_block_shown(state) {
         let noun = if background == 1 { "task" } else { "tasks" };
         segments.push(
             Segment::new(
@@ -220,11 +220,17 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
         segments.push(Segment::new("tools expanded (Ctrl+T)", status_style::ATTENTION, Drop::Never).kept(6));
     }
     if let Some(view) = child_view {
-        segments.push(Segment::new(
-            format!("child #{} {}", view.seq, view.title),
-            BASE,
-            Drop::Model,
-        ));
+        // The child's `provider / model · level` title, written like the main
+        // chat's `provider/model`; its number and level are in the `Viewing` row.
+        let model = view
+            .title
+            .split(" \u{00B7} ")
+            .next()
+            .unwrap_or(view.title.as_str())
+            .replace(" / ", "/");
+        if !model.trim().is_empty() {
+            segments.push(Segment::new(model, BASE, Drop::Model));
+        }
         let usage = state
             .sessions_entries()
             .iter()
@@ -309,13 +315,8 @@ fn fitted_segments<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> Vec<S
         };
         let room = width.saturating_sub(used).saturating_sub(sep_width);
         if drop == Drop::Model && segment.measured_width() > room {
-            // A provider/model path loses its prefix first; a child title is
-            // only elided.
-            let short = if segment.text.starts_with("child #") {
-                segment.text.clone()
-            } else {
-                segment.text.rsplit('/').next().unwrap_or(&segment.text).to_owned()
-            };
+            // A provider/model path loses its prefix first.
+            let short = segment.text.rsplit('/').next().unwrap_or(&segment.text).to_owned();
             segment.text = if UnicodeWidthStr::width(short.as_str()) <= room || room < MODEL_MIN_COLUMNS {
                 short
             } else {
