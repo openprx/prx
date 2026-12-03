@@ -188,7 +188,13 @@ paste never sends itself. A sent message of more than 12 lines is shown as its
 first 8 lines and a `... N more lines` row; `Ctrl+O` shows it whole, and the
 input history (`Ctrl+P` / `Ctrl+N`; the arrow keys scroll the transcript)
 brings the placeholders back. A user message is stored with its
-secrets masked and cut at 1 MiB.
+secrets masked and cut at 1 MiB; a message of any size the input box accepts
+is stored whole and sent as one message. If the store refuses a message and
+nothing of it was stored, the turn does not run: the conversation shows one
+line `Not sent: the message (N bytes) could not be stored: <cause>.`, the
+message goes back to the input box (or the input history when a new draft is
+being typed), and the chat goes on. Only a write whose outcome cannot be
+confirmed ends the chat, so that a restart can recover it.
 
 `Ctrl+C` interrupts a running turn and clears a draft in the input box. On an
 empty input with no turn running, the first `Ctrl+C` only shows `Press Ctrl+C
