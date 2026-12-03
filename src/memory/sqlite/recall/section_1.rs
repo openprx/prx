@@ -6,7 +6,7 @@ use crate::memory::principal::{
     ChatType, MemoryWriteContext, Principal, classify_memory_with_signals, log_access, memory_risk_signals,
     post_filter,
 };
-use crate::memory::topic::{delete_orphan_topic, resolve_topic_with_candidates, topic_candidates};
+use crate::memory::topic::{delete_orphan_topic, resolve_topic_with_candidates, topic_candidates_for_row};
 use crate::memory::traits::{
     DecisionMemoryHit, Memory, MemoryCategory, MemoryEntry, MemoryReadMode, MemoryStoreMetadata,
     validate_memory_write_target,
@@ -370,7 +370,7 @@ impl SqliteMemory {
                 let derived = write_ctx.as_ref().map(|_| {
                     let candidates = pool
                         .read()
-                        .and_then(|reader| topic_candidates(reader.connection()?, &content))
+                        .and_then(|reader| topic_candidates_for_row(reader.connection()?, &key, &content))
                         .unwrap_or_else(|error| {
                             tracing::warn!(error = %crate::agent::diagnostics::error_class(&error), "memory topic candidate search failed");
                             Vec::new()

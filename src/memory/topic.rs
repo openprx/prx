@@ -417,6 +417,32 @@ pub fn topic_candidates(conn: &Connection, content: &str) -> Result<Vec<Topic>> 
     search_topics_fts(conn, content, 5)
 }
 
+/// [`topic_candidates`] for a rewrite of the memory row `key`. When that row
+/// already carries a topic whose normalised title equals this content's, the
+/// row keeps it: that topic is the one candidate and the full-text search is
+/// skipped. A session snapshot is rewritten under one key every turn and
+/// keeps its title, so its search cost no longer grows with the transcript.
+pub fn topic_candidates_for_row(conn: &Connection, key: &str, content: &str) -> Result<Vec<Topic>> {
+    if !needs_topic(content) {
+        return Ok(Vec::new());
+    }
+    let existing = conn
+        .query_row(
+            "SELECT t.id, t.title, t.project, t.external_id, t.fingerprint, t.status, t.created_at, t.updated_at
+             FROM memories m JOIN topics t ON t.id = m.topic_id
+             WHERE m.key = ?1",
+            params![key],
+            map_topic,
+        )
+        .optional()?;
+    if let Some(topic) = existing
+        && normalize_title(&topic.title) == normalize_title(&generate_topic_title(content))
+    {
+        return Ok(vec![topic]);
+    }
+    search_topics_fts(conn, content, 5)
+}
+
 /// [`resolve_topic`] with candidates found earlier by [`topic_candidates`].
 /// A candidate removed since is skipped.
 pub fn resolve_topic_with_candidates(
