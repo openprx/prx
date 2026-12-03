@@ -92,15 +92,30 @@ impl Inner {
 
     /// Advance and persist the group history epoch for `conversation_id`.
     pub(super) fn advance_group_history_epoch(&self, conversation_id: &str) -> u64 {
-        let current = self.group_history_epoch(conversation_id);
-        let next = current.saturating_add(1);
-        self.group_epochs.lock().insert(conversation_id.to_owned(), next);
         let account = self.account_id.lock().clone();
-        if let Some(account) = account {
-            if let Err(error) = self.store.put_group_epoch(&account, conversation_id, next) {
-                tracing::warn!(%error, "ramflux group epoch was not persisted");
-            }
+        let mut epochs = self.group_epochs.lock();
+        let current = epochs.get(conversation_id).copied().unwrap_or_else(|| {
+            account
+                .as_deref()
+                .and_then(|account| match self.store.load_group_epoch(account, conversation_id) {
+                    Ok(epoch) => epoch,
+                    Err(error) => {
+                        tracing::debug!(%error, "ramflux group epoch was not loaded");
+                        None
+                    }
+                })
+                .unwrap_or(0)
+        });
+        let next = current.saturating_add(1);
+        if let Some(account) = account.as_deref()
+            && self.store.backend().is_ok()
+            && let Err(error) = self.store.put_group_epoch(account, conversation_id, next)
+        {
+            tracing::warn!(%error, "ramflux group epoch was not persisted; keeping current epoch");
+            epochs.entry(conversation_id.to_owned()).or_insert(current);
+            return current;
         }
+        epochs.insert(conversation_id.to_owned(), next);
         next
     }
 

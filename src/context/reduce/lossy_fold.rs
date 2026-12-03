@@ -30,6 +30,10 @@ pub(crate) struct LossyFold {
     pub(crate) last_event_id: Option<String>,
     /// The index of the first folded message in the history before the fold.
     pub(crate) start: usize,
+    /// The exclusive end index of the folded range in the history before the fold.
+    pub(crate) end: usize,
+    /// Short deterministic digest of the folded range (`guard.replaced_hash` prefix).
+    pub(crate) range_hash: String,
 }
 
 /// Whether a degraded trim with this reason becomes a lossy fold: only when no
@@ -127,6 +131,7 @@ pub(crate) fn fold_lossy(
     let folded_ids = recorded.get(start..end).unwrap_or_default();
     let first_event_id = folded_ids.iter().find_map(|ids| ids.first().cloned());
     let last_event_id = folded_ids.iter().rev().find_map(|ids| ids.last().cloned());
+    let range_hash: String = guard.replaced_hash.chars().take(16).collect();
     let patch = crate::agent::turn_contracts::CompactionPatch {
         replacement: Vec::new(),
         append_after: Vec::new(),
@@ -150,8 +155,19 @@ pub(crate) fn fold_lossy(
             first_event_id,
             last_event_id,
             start,
+            end,
+            range_hash,
         },
     ))
+}
+
+fn fold_range_key(fold: &LossyFold) -> String {
+    fold.first_event_id.clone().unwrap_or_else(|| {
+        format!(
+            "{}-{}-{}-{}",
+            fold.start, fold.end, fold.dropped_messages, fold.range_hash
+        )
+    })
 }
 
 /// Record `fold` as one `context.compaction.folded` row of the session and log
@@ -166,7 +182,7 @@ pub(crate) async fn record_lossy_fold(
     fold: &LossyFold,
 ) -> bool {
     if let Some(audit) = audit {
-        let range_key = fold.first_event_id.clone().unwrap_or_else(|| fold.start.to_string());
+        let range_key = fold_range_key(fold);
         let detail = serde_json::json!({
             "trigger": trigger,
             "reason": reason,
@@ -257,4 +273,40 @@ pub(crate) async fn adopt_lossy_fold(
         return None;
     }
     Some((std::mem::replace(canonical, folded), fold))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consecutive_lossy_folds_without_event_ids_have_distinct_range_keys() {
+        let mut history = CanonicalHistory::from_acknowledged_with_request(
+            Some("sys"),
+            [
+                ("user", "first question with enough tokens to fold"),
+                ("assistant", "first answer with enough tokens to fold"),
+                ("user", "second question with enough tokens to fold"),
+                ("assistant", "second answer with enough tokens to fold"),
+                ("user", "live request"),
+            ],
+            4,
+        );
+        let (after_first, first_fold) = fold_lossy(&history, 100, 80).expect("test: first fold");
+        assert!(first_fold.first_event_id.is_none());
+        let first_key = fold_range_key(&first_fold);
+        // Re-computing on the same canonical history yields the identical deterministic key.
+        let (_, first_repeat) = fold_lossy(&history, 100, 80).expect("test: first fold repeat");
+        assert_eq!(first_key, fold_range_key(&first_repeat));
+
+        history = after_first;
+        let (_, second_fold) = fold_lossy(&history, 100, 80).expect("test: second fold");
+        assert!(second_fold.first_event_id.is_none());
+        let second_key = fold_range_key(&second_fold);
+        assert_eq!(first_fold.start, second_fold.start);
+        assert_ne!(
+            first_key, second_key,
+            "two distinct folds in the same turn must not collide on idempotency_key"
+        );
+    }
 }

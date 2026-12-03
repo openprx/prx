@@ -8,7 +8,7 @@
 //! integrity chains.
 
 use std::collections::{BTreeSet, HashMap};
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -19,6 +19,7 @@ use rusqlite::{Connection, OpenFlags};
 pub const WORKSPACE_ID_FILENAME: &str = "workspace-id";
 
 const MAX_WORKSPACE_ID_BYTES: usize = 512;
+const MAX_WORKSPACE_ID_FILE_BYTES: usize = MAX_WORKSPACE_ID_BYTES + 2;
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 static LOGGED_READ_ONLY_MINT: AtomicBool = AtomicBool::new(false);
@@ -196,10 +197,14 @@ pub fn write_once(path: &Path, value: &str) -> Result<String, WorkspaceIdentityE
         reason,
     })?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    reject_symlink(parent)?;
+    reject_symlink(path)?;
     crate::util::create_private_dir_all(parent).map_err(|source| WorkspaceIdentityError::Io {
         path: parent.to_path_buf(),
         source,
     })?;
+    reject_symlink(parent)?;
+    reject_symlink(path)?;
 
     let tmp_name = format!(
         ".{WORKSPACE_ID_FILENAME}.tmp.{}.{}",
@@ -308,25 +313,87 @@ fn validate_value(raw: &str) -> Result<String, &'static str> {
     Ok(trimmed.to_owned())
 }
 
-fn read_existing_file(path: &Path) -> Result<Option<String>, WorkspaceIdentityError> {
-    match std::fs::read(path) {
-        Ok(bytes) => {
-            let text = String::from_utf8(bytes).map_err(|_| WorkspaceIdentityError::InvalidFile {
-                path: path.to_path_buf(),
-                reason: "file is not valid UTF-8",
-            })?;
-            let validated = validate_value(&text).map_err(|reason| WorkspaceIdentityError::InvalidFile {
-                path: path.to_path_buf(),
-                reason,
-            })?;
-            Ok(Some(validated))
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+fn reject_symlink(path: &Path) -> Result<(), WorkspaceIdentityError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(WorkspaceIdentityError::InvalidFile {
+            path: path.to_path_buf(),
+            reason: "symlink is not permitted",
+        }),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(WorkspaceIdentityError::Io {
             path: path.to_path_buf(),
             source,
         }),
     }
+}
+
+fn read_existing_file(path: &Path) -> Result<Option<String>, WorkspaceIdentityError> {
+    if let Some(parent) = path.parent() {
+        reject_symlink(parent)?;
+    }
+    reject_symlink(path)?;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        #[cfg(unix)]
+        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(WorkspaceIdentityError::InvalidFile {
+                path: path.to_path_buf(),
+                reason: "symlink is not permitted",
+            });
+        }
+        Err(source) => {
+            return Err(WorkspaceIdentityError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+
+    let metadata = file.metadata().map_err(|source| WorkspaceIdentityError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if !metadata.is_file() {
+        return Err(WorkspaceIdentityError::InvalidFile {
+            path: path.to_path_buf(),
+            reason: "not a regular file",
+        });
+    }
+
+    let read_limit = u64::try_from(MAX_WORKSPACE_ID_FILE_BYTES.saturating_add(1)).unwrap_or(u64::MAX);
+    let mut bytes = Vec::new();
+    file.take(read_limit)
+        .read_to_end(&mut bytes)
+        .map_err(|source| WorkspaceIdentityError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    if bytes.len() > MAX_WORKSPACE_ID_FILE_BYTES {
+        return Err(WorkspaceIdentityError::InvalidFile {
+            path: path.to_path_buf(),
+            reason: "file exceeds maximum size",
+        });
+    }
+
+    let text = String::from_utf8(bytes).map_err(|_| WorkspaceIdentityError::InvalidFile {
+        path: path.to_path_buf(),
+        reason: "file is not valid UTF-8",
+    })?;
+    let validated = validate_value(&text).map_err(|reason| WorkspaceIdentityError::InvalidFile {
+        path: path.to_path_buf(),
+        reason,
+    })?;
+    Ok(Some(validated))
 }
 
 fn open_store_read_only(db: &Path) -> Result<Option<Connection>, WorkspaceIdentityError> {
@@ -593,5 +660,67 @@ mod tests {
 
         let err = resolve(dir.path(), ResolveMode::Write).expect_err("test: multiline rejected");
         assert!(err.to_string().contains("contains newline"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_workspace_id_file_is_refused_on_read_and_write() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let workspace = dir.path().join("workspace");
+        let memory_dir = workspace.join("memory");
+        std::fs::create_dir_all(&memory_dir).expect("test: mkdir memory");
+
+        let outside = dir.path().join("outside-id");
+        std::fs::write(&outside, "ws-outside\n").expect("test: write outside");
+        let id_path = identity_file_path(&workspace);
+        std::os::unix::fs::symlink(&outside, &id_path).expect("test: symlink file");
+
+        let read_err = resolve(&workspace, ResolveMode::ReadOnly).expect_err("test: read symlink refused");
+        assert!(read_err.to_string().contains("symlink"), "{read_err}");
+
+        let write_err = resolve(&workspace, ResolveMode::Write).expect_err("test: write symlink refused");
+        assert!(write_err.to_string().contains("symlink"), "{write_err}");
+
+        let direct_err = write_once(&id_path, "ws-new").expect_err("test: write_once symlink refused");
+        assert!(direct_err.to_string().contains("symlink"), "{direct_err}");
+
+        assert_eq!(
+            std::fs::read_to_string(&outside).expect("test: read outside"),
+            "ws-outside\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_memory_dir_is_refused_on_read_and_write() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let workspace = dir.path().join("workspace");
+        let outside_dir = dir.path().join("outside-memory");
+        std::fs::create_dir_all(&workspace).expect("test: mkdir workspace");
+        std::fs::create_dir_all(&outside_dir).expect("test: mkdir outside");
+        std::fs::write(outside_dir.join(WORKSPACE_ID_FILENAME), "ws-outside\n").expect("test: write outside id");
+        std::os::unix::fs::symlink(&outside_dir, workspace.join("memory")).expect("test: symlink memory dir");
+
+        let read_err = resolve(&workspace, ResolveMode::ReadOnly).expect_err("test: read symlink dir refused");
+        assert!(read_err.to_string().contains("symlink"), "{read_err}");
+
+        let write_err = resolve(&workspace, ResolveMode::Write).expect_err("test: write symlink dir refused");
+        assert!(write_err.to_string().contains("symlink"), "{write_err}");
+
+        let direct_err =
+            write_once(&identity_file_path(&workspace), "ws-new").expect_err("test: write_once symlink dir refused");
+        assert!(direct_err.to_string().contains("symlink"), "{direct_err}");
+    }
+
+    #[test]
+    fn oversized_workspace_id_file_is_refused() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let id_path = identity_file_path(dir.path());
+        std::fs::create_dir_all(id_path.parent().expect("test: parent")).expect("test: mkdir");
+        let padded = format!("{}ws-1\n", " ".repeat(10 * 1024));
+        std::fs::write(&id_path, padded).expect("test: write padded");
+
+        let err = resolve(dir.path(), ResolveMode::ReadOnly).expect_err("test: oversized file refused");
+        assert!(err.to_string().contains("exceeds maximum size"), "{err}");
     }
 }

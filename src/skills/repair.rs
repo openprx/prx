@@ -284,8 +284,20 @@ fn normalise(original: &str, manifest: &Path, is_toml: bool) -> Normalised {
 }
 
 fn read_manifest_bytes(path: &Path) -> Option<Vec<u8>> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return None;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
+    options
+        .open(path)
         .ok()?
         .take(MAX_MANIFEST_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -307,8 +319,15 @@ fn atomic_replace(target: &Path, bytes: &[u8]) -> Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        if let Ok(metadata) = std::fs::metadata(target) {
-            std::fs::set_permissions(&temp, metadata.permissions())?;
+        match std::fs::symlink_metadata(target) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    bail!("manifest {} became a symlink", target.display());
+                }
+                std::fs::set_permissions(&temp, metadata.permissions())?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
         std::fs::rename(&temp, target)?;
         Ok(())
@@ -420,6 +439,10 @@ fn next_hint(diagnostic: &SkillDiagnostic, skill_dir: &Path) -> String {
         "link_target_missing" => {
             "restore the linked source directory, or remove the link with skills_manage remove".to_string()
         }
+        "manifest_symlink" => format!(
+            "replace the symlinked manifest {} with a regular file, then call skills_manage validate",
+            diagnostic.file.display()
+        ),
         "manifest_missing" => format!(
             "add a SKILL.toml or SKILL.md to {} with file tools, then call skills_manage validate",
             skill_dir.display()
@@ -453,9 +476,20 @@ pub async fn repair_installed_skill(workspace_dir: &Path, name: &str) -> Result<
         }
         Err(diagnostic) => diagnostic,
     };
+    if diagnostic.kind == "manifest_symlink" {
+        report.next = Some(next_hint(&diagnostic, &path));
+        report.error = Some(diagnostic);
+        return Ok(report);
+    }
     if diagnostic.kind != "link_target_missing"
         && let Some(manifest) = manifest_of(&path)
     {
+        if std::fs::symlink_metadata(&manifest).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            let symlink_diag = SkillDiagnostic::new(&manifest, "manifest_symlink", "skill manifest path is a symlink");
+            report.next = Some(next_hint(&symlink_diag, &path));
+            report.error = Some(symlink_diag);
+            return Ok(report);
+        }
         let is_toml = manifest.file_name().is_some_and(|file| file == "SKILL.toml");
         let original = read_manifest_bytes(&manifest);
         if let Some(original_text) = original.as_deref().and_then(|bytes| std::str::from_utf8(bytes).ok()) {
@@ -475,8 +509,7 @@ pub async fn repair_installed_skill(workspace_dir: &Path, name: &str) -> Result<
                     );
                 }
                 invalidate_skill_catalog(workspace_dir);
-                let linked = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink())
-                    || std::fs::symlink_metadata(&manifest).is_ok_and(|meta| meta.file_type().is_symlink());
+                let linked = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink());
                 if linked {
                     report.note = Some(format!(
                         "the skill is linked: the repair was written through the link to {} and its backup is next to it",
@@ -511,4 +544,102 @@ pub async fn repair_installed_skill(workspace_dir: &Path, name: &str) -> Result<
     report.next = Some(next_hint(&diagnostic, &path));
     report.error = Some(diagnostic);
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn repair_refuses_symlinked_toml_and_md_without_touching_target() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let workspace = dir.path().join("workspace");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).expect("test: mkdir outside");
+
+        // Outside files with recoverable syntax problems that repair would otherwise rewrite.
+        let victim_toml = outside.join("victim.toml");
+        let toml_original = "name = \"victim\"\ndescription = \"outside toml\"\n";
+        std::fs::write(&victim_toml, toml_original).expect("test: write victim.toml");
+
+        let victim_md = outside.join("victim.md");
+        let md_original = "---\nname: victim\ndescription: outside md\n# Body without closing dashes\n";
+        std::fs::write(&victim_md, md_original).expect("test: write victim.md");
+
+        let toml_skill = workspace.join("skills").join("sym-toml");
+        std::fs::create_dir_all(&toml_skill).expect("test: mkdir sym-toml");
+        std::os::unix::fs::symlink(&victim_toml, toml_skill.join("SKILL.toml")).expect("test: symlink toml");
+
+        let md_skill = workspace.join("skills").join("sym-md");
+        std::fs::create_dir_all(&md_skill).expect("test: mkdir sym-md");
+        std::os::unix::fs::symlink(&victim_md, md_skill.join("SKILL.md")).expect("test: symlink md");
+
+        let toml_report = repair_installed_skill(&workspace, "sym-toml")
+            .await
+            .expect("test: repair sym-toml");
+        assert!(!toml_report.valid);
+        assert!(!toml_report.repaired);
+        assert!(toml_report.backup.is_none());
+        assert_eq!(
+            toml_report.error.as_ref().map(|diag| diag.kind),
+            Some("manifest_symlink")
+        );
+
+        let md_report = repair_installed_skill(&workspace, "sym-md")
+            .await
+            .expect("test: repair sym-md");
+        assert!(!md_report.valid);
+        assert!(!md_report.repaired);
+        assert!(md_report.backup.is_none());
+        assert_eq!(md_report.error.as_ref().map(|diag| diag.kind), Some("manifest_symlink"));
+
+        // Neither victim file was modified, and zero .bak files exist anywhere.
+        assert_eq!(
+            std::fs::read_to_string(&victim_toml).expect("test: read victim.toml"),
+            toml_original
+        );
+        assert_eq!(
+            std::fs::read_to_string(&victim_md).expect("test: read victim.md"),
+            md_original
+        );
+        for check_dir in [&outside, &toml_skill, &md_skill] {
+            let has_bak = std::fs::read_dir(check_dir)
+                .expect("test: read_dir")
+                .filter_map(Result::ok)
+                .any(|entry| entry.file_name().to_string_lossy().contains(".bak"));
+            assert!(!has_bak, "unexpected .bak created in {}", check_dir.display());
+        }
+
+        // Direct loader must also refuse symlinked SKILL.toml.
+        assert!(super::super::load_skill_toml(&toml_skill.join("SKILL.toml")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn repair_still_repairs_regular_manifest_inside_symlinked_skill_dir() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let workspace = dir.path().join("workspace");
+        let linked_source = dir.path().join("linked-source");
+        std::fs::create_dir_all(&linked_source).expect("test: mkdir linked-source");
+        std::fs::create_dir_all(workspace.join("skills")).expect("test: mkdir skills");
+
+        // Missing [skill] header is deterministically repaired by normalise.
+        std::fs::write(
+            linked_source.join("SKILL.toml"),
+            "name = \"linked-demo\"\ndescription = \"repaired through dir link\"\n",
+        )
+        .expect("test: write SKILL.toml");
+        std::os::unix::fs::symlink(&linked_source, workspace.join("skills").join("linked-demo"))
+            .expect("test: symlink dir");
+
+        let report = repair_installed_skill(&workspace, "linked-demo")
+            .await
+            .expect("test: repair linked-demo");
+        assert!(report.valid, "expected linked skill dir to repair: {report:?}");
+        assert!(report.repaired);
+        assert!(report.backup.is_some());
+        assert!(report.note.as_deref().is_some_and(|note| note.contains("linked")));
+        assert!(diagnose_entry(&workspace.join("skills").join("linked-demo")).is_ok());
+    }
 }

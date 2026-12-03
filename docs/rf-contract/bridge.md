@@ -382,7 +382,7 @@ is refused with `-32600`.
 
 | Field | Meaning |
 | --- | --- |
-| `principal_id` | Stable principal identifier. Must not contain `#` (prx reserves `#group` as the group history component). |
+| `principal_id` | Stable principal identifier. Must not be empty or contain `:`, `#`, or ASCII control characters (prx reserves `:` as the session-key delimiter and `#group` as the group history component; invalid ids are refused with `-32602`). |
 | `device_id` | Sending device identifier. |
 | `kind` | `human` or `headless_ai`. |
 | `display_name` | Optional display name. Media markers are made inert at admission. |
@@ -393,7 +393,7 @@ is refused with `-32600`.
 
 | Field | Meaning |
 | --- | --- |
-| `conversation_id` | Must equal the top-level `conversation_id`; replies always target the top-level `conversation_id`. |
+| `conversation_id` | Must equal the top-level `conversation_id`; replies always target the top-level `conversation_id`. Must not be empty or contain `:`, `#`, or ASCII control characters (refused with `-32602`). |
 | `kind` | `dm` or `group`. |
 | `title` | Optional conversation title. Media markers are made inert at admission. |
 | `member_count` | Member count integer. Used in the group system prompt addendum only. |
@@ -424,8 +424,10 @@ For group conversations (`chat.kind = "group"`):
   `channel:ramflux:<id_hash(account)>:#group:<conversation_id>` on a bound
   named-agent instance) and owner
   `owner:<workspace_id>:<channel>:#group:<conversation_id>`. Each user row
-  retains the real sending `principal_id` in `message_events.sender`. This
-  keying relies only on principal ids not containing `#`.
+  retains the real sending `principal_id` in `message_events.sender`. prx
+  rejects `:`, `#`, and ASCII control characters in `conversation_id` and
+  `sender.principal_id` with `-32602`, and percent-encodes `%`, `:`, and `#` in
+  group keys so group and DM scopes cannot collide.
 - **Prompt representation**: every group post is stored and sent to the model
   as a user message whose first line is a PRX-authored header, followed by a
   newline and the sender's text:

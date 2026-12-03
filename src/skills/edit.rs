@@ -67,6 +67,9 @@ pub fn edit_installed_skill(
                     ensure_editable_file(&md_path, name, "SKILL.md")?;
                 }
                 let updated_md = format!("{new_instructions}\n");
+                if u64::try_from(updated_md.len()).unwrap_or(u64::MAX) > MAX_MANIFEST_BYTES {
+                    bail!("Edited SKILL.md for '{name}' exceeds the {MAX_MANIFEST_BYTES}-byte limit");
+                }
                 if !diagnose::md_text_is_valid(&updated_md) {
                     bail!("Edited SKILL.md instructions for '{name}' have invalid frontmatter");
                 }
@@ -81,6 +84,9 @@ pub fn edit_installed_skill(
             ensure_editable_file(&md_path, name, "SKILL.md")?;
             let existing = read_utf8_bounded(&md_path, MAX_MANIFEST_BYTES)?;
             let updated_md = update_skill_md(&existing, &directory_name, name, description, instructions)?;
+            if u64::try_from(updated_md.len()).unwrap_or(u64::MAX) > MAX_MANIFEST_BYTES {
+                bail!("Edited SKILL.md for '{name}' exceeds the {MAX_MANIFEST_BYTES}-byte limit");
+            }
             if !diagnose::md_text_is_valid(&updated_md) {
                 bail!("Edited SKILL.md for '{name}' has invalid frontmatter");
             }
@@ -193,7 +199,10 @@ fn update_skill_md(
     description: Option<&str>,
     instructions: Option<&str>,
 ) -> Result<String> {
-    if let Some(after_open) = existing.strip_prefix("---\n") {
+    if let Some(after_open) = existing
+        .strip_prefix("---\n")
+        .or_else(|| existing.strip_prefix("---\r\n"))
+    {
         return update_frontmatter_skill_md(after_open, name, description, instructions);
     }
     Ok(update_plain_skill_md(
@@ -219,7 +228,10 @@ fn update_frontmatter_skill_md(
     let after_close = after_open
         .get(close_offset + 4..)
         .context("Invalid SKILL.md body boundary")?;
-    let existing_body = after_close.strip_prefix('\n').unwrap_or(after_close);
+    let existing_body = after_close
+        .strip_prefix("\r\n")
+        .or_else(|| after_close.strip_prefix('\n'))
+        .unwrap_or(after_close);
 
     let updated_yaml = if let Some(new_description) = description {
         let bounded = bounded_text(new_description, MAX_DESCRIPTION_BYTES);
@@ -240,7 +252,7 @@ fn update_frontmatter_skill_md(
         }
         lines.join("\n")
     } else {
-        yaml_block.to_string()
+        yaml_block.lines().collect::<Vec<_>>().join("\n")
     };
 
     let updated_body = instructions.map_or_else(
@@ -336,8 +348,15 @@ fn stage_file(target: &Path, bytes: &[u8]) -> Result<StagedFile> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        if let Ok(metadata) = std::fs::metadata(target) {
-            std::fs::set_permissions(&temp, metadata.permissions())?;
+        match std::fs::symlink_metadata(target) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    bail!("Target manifest {} is a symlink", target.display());
+                }
+                std::fs::set_permissions(&temp, metadata.permissions())?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
         Ok(())
     })();
@@ -349,4 +368,76 @@ fn stage_file(target: &Path, bytes: &[u8]) -> Result<StagedFile> {
         temp,
         target: target.to_path_buf(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_refuses_oversized_skill_md_in_both_branches() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let workspace = dir.path().join("workspace");
+        let oversized = "x".repeat(usize::try_from(MAX_MANIFEST_BYTES).expect("test: usize") + 10);
+
+        // Branch 1: SKILL.toml + instructions -> SKILL.md
+        let toml_skill = workspace.join("skills").join("toml-sized");
+        std::fs::create_dir_all(&toml_skill).expect("test: mkdir toml-sized");
+        std::fs::write(
+            toml_skill.join("SKILL.toml"),
+            "[skill]\nname = \"toml-sized\"\ndescription = \"ok\"\n",
+        )
+        .expect("test: write SKILL.toml");
+        let err = edit_installed_skill(&workspace, "toml-sized", None, Some(&oversized))
+            .expect_err("test: oversized SKILL.md must fail in has_toml branch");
+        assert!(err.to_string().contains("exceeds"), "{err}");
+        assert!(!toml_skill.join("SKILL.md").exists());
+
+        // Branch 2: SKILL.md-only
+        let md_skill = workspace.join("skills").join("md-sized");
+        std::fs::create_dir_all(&md_skill).expect("test: mkdir md-sized");
+        std::fs::write(
+            md_skill.join("SKILL.md"),
+            "---\nname: md-sized\ndescription: \"ok\"\n---\n\nInitial body.\n",
+        )
+        .expect("test: write SKILL.md");
+        let err = edit_installed_skill(&workspace, "md-sized", None, Some(&oversized))
+            .expect_err("test: oversized SKILL.md must fail in md-only branch");
+        assert!(err.to_string().contains("exceeds"), "{err}");
+        let kept = std::fs::read_to_string(md_skill.join("SKILL.md")).expect("test: read kept");
+        assert!(kept.contains("Initial body."));
+    }
+
+    #[test]
+    fn edit_preserves_crlf_yaml_frontmatter() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let workspace = dir.path().join("workspace");
+        let skill_dir = workspace.join("skills").join("crlf-skill");
+        std::fs::create_dir_all(&skill_dir).expect("test: mkdir crlf-skill");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\r\nname: crlf-skill\r\ndescription: \"old desc\"\r\n---\r\n# Heading\r\nOld body.\r\n",
+        )
+        .expect("test: write CRLF SKILL.md");
+
+        edit_installed_skill(&workspace, "crlf-skill", Some("new desc"), None).expect("test: edit description");
+        let after_desc = std::fs::read_to_string(skill_dir.join("SKILL.md")).expect("test: read after desc");
+        assert!(after_desc.starts_with("---\n"), "{after_desc:?}");
+        assert!(after_desc.contains("name: crlf-skill\n"), "{after_desc:?}");
+        assert!(
+            after_desc.contains("description: \"new desc\"\n---\n"),
+            "{after_desc:?}"
+        );
+        assert!(after_desc.contains("# Heading"), "{after_desc:?}");
+        assert!(after_desc.contains("Old body."), "{after_desc:?}");
+
+        edit_installed_skill(&workspace, "crlf-skill", None, Some("Updated instructions."))
+            .expect("test: edit instructions");
+        let after_instr = std::fs::read_to_string(skill_dir.join("SKILL.md")).expect("test: read after instr");
+        assert!(
+            after_instr.starts_with("---\nname: crlf-skill\ndescription: \"new desc\"\n---\n"),
+            "{after_instr:?}"
+        );
+        assert!(after_instr.contains("Updated instructions."), "{after_instr:?}");
+    }
 }

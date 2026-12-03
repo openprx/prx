@@ -31,7 +31,7 @@ pub struct SkillDiagnostic {
 }
 
 impl SkillDiagnostic {
-    fn new(file: &Path, kind: &'static str, message: &str) -> Self {
+    pub(super) fn new(file: &Path, kind: &'static str, message: &str) -> Self {
         Self {
             file: file.to_path_buf(),
             line: None,
@@ -151,10 +151,35 @@ fn toml_diagnostic(path: &Path, text: &str, error: &toml::de::Error) -> SkillDia
     }
 }
 
+fn open_no_follow(path: &Path) -> std::io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
 fn diagnose_toml(path: &Path) -> Result<Skill, SkillDiagnostic> {
-    let metadata = std::fs::metadata(path).map_err(|error| {
+    let metadata = std::fs::symlink_metadata(path).map_err(|error| {
         SkillDiagnostic::new(path, "manifest_missing", &format!("cannot stat the manifest: {error}"))
     })?;
+    if metadata.file_type().is_symlink() {
+        return Err(SkillDiagnostic::new(
+            path,
+            "manifest_symlink",
+            "skill manifest path is a symlink",
+        ));
+    }
+    if !metadata.is_file() {
+        return Err(SkillDiagnostic::new(
+            path,
+            "manifest_missing",
+            "skill manifest path is not a regular file",
+        ));
+    }
     if metadata.len() > MAX_MANIFEST_BYTES {
         return Err(SkillDiagnostic::new(
             path,
@@ -163,7 +188,7 @@ fn diagnose_toml(path: &Path) -> Result<Skill, SkillDiagnostic> {
         ));
     }
     let mut bytes = Vec::new();
-    File::open(path)
+    open_no_follow(path)
         .and_then(|file| file.take(MAX_MANIFEST_BYTES.saturating_add(1)).read_to_end(&mut bytes))
         .map_err(|error| {
             SkillDiagnostic::new(path, "manifest_missing", &format!("cannot read the manifest: {error}"))
@@ -202,7 +227,7 @@ fn check_md(path: &Path) -> Result<(), SkillDiagnostic> {
         ));
     }
     let mut bytes = Vec::new();
-    File::open(path)
+    open_no_follow(path)
         .and_then(|file| file.take(MAX_SKILL_FRONTMATTER_BYTES).read_to_end(&mut bytes))
         .map_err(|error| {
             SkillDiagnostic::new(path, "manifest_missing", &format!("cannot read the manifest: {error}"))
@@ -239,15 +264,19 @@ fn diagnose_md(path: &Path, dir: &Path) -> Result<Skill, SkillDiagnostic> {
     load_skill_md(path, dir).map_err(|error| SkillDiagnostic::new(path, "manifest_missing", &error.to_string()))
 }
 
+fn manifest_present(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink() || metadata.is_file())
+}
+
 /// Which manifest file a skill directory is loaded from: `SKILL.toml` first,
 /// then `SKILL.md`, exactly as the loaders choose.
 pub(super) fn manifest_of(dir: &Path) -> Option<PathBuf> {
     let toml_path = dir.join("SKILL.toml");
-    if toml_path.is_file() {
+    if manifest_present(&toml_path) {
         return Some(toml_path);
     }
     let md_path = dir.join("SKILL.md");
-    md_path.is_file().then_some(md_path)
+    manifest_present(&md_path).then_some(md_path)
 }
 
 fn link_target_missing(dir: &Path) -> SkillDiagnostic {

@@ -1104,8 +1104,6 @@ mod local {
                 && let Some(root) = database_parent.parent()
             {
                 root.canonicalize()?
-            } else if Path::new(&workspace).is_dir() {
-                Path::new(&workspace).canonicalize()?
             } else {
                 database_parent.clone()
             };
@@ -1473,7 +1471,7 @@ mod inspect {
                 received_at: received
                     .and_then(|text| chrono::DateTime::parse_from_rfc3339(&text).ok())
                     .map(|time| time.with_timezone(&chrono::Utc)),
-                lock: probe_lock(&workspace, &canonical, &namespace, &lifetime)?,
+                lock: probe_lock(&canonical, &namespace, &lifetime)?,
                 cause: cause.as_deref().and_then(OrphanCause::from_code),
                 workspace_id: workspace,
             });
@@ -1481,12 +1479,7 @@ mod inspect {
         Ok(inspection)
     }
 
-    fn probe_lock(
-        workspace: &str,
-        database: &std::path::Path,
-        namespace: &str,
-        token: &str,
-    ) -> anyhow::Result<IngressLockReach> {
+    fn probe_lock(database: &std::path::Path, namespace: &str, token: &str) -> anyhow::Result<IngressLockReach> {
         use fs2::FileExt;
         use rustix::fs::{Mode, OFlags};
         use std::os::unix::fs::MetadataExt;
@@ -1494,21 +1487,18 @@ mod inspect {
             uuid::Uuid::parse_str(token)?.to_string() == token,
             "ingress lifetime is not canonical"
         );
-        let workspace = if let Some(database_parent) = database.parent()
-            && database_parent.file_name().and_then(std::ffi::OsStr::to_str) == Some("memory")
+        let database_parent = database.parent().context("ingress database parent missing")?;
+        let workspace_candidate = if database_parent.file_name().and_then(std::ffi::OsStr::to_str) == Some("memory")
             && let Some(root) = database_parent.parent()
         {
-            match root.canonicalize() {
-                Ok(path) => path,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(IngressLockReach::Missing),
-                Err(error) => return Err(error).context("ingress workspace cannot be inspected"),
-            }
+            root
         } else {
-            match std::path::Path::new(workspace).canonicalize() {
-                Ok(path) => path,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(IngressLockReach::Missing),
-                Err(error) => return Err(error).context("ingress workspace cannot be inspected"),
-            }
+            database_parent
+        };
+        let workspace = match workspace_candidate.canonicalize() {
+            Ok(path) => path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(IngressLockReach::Missing),
+            Err(error) => return Err(error).context("ingress workspace cannot be inspected"),
         };
         let path = workspace
             .join(super::local::RECOVERY_DIRECTORY)

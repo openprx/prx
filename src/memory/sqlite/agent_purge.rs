@@ -149,7 +149,7 @@ pub(super) fn begin(memory: &SqliteMemory, request: &AgentPurge) -> anyhow::Resu
         workspace: request.workspace.clone(),
         workspace_dir: memory
             .db_workspace_dir()
-            .unwrap_or_else(|| std::path::PathBuf::from(&request.workspace)),
+            .ok_or_else(|| anyhow::anyhow!("sqlite memory store has no workspace directory"))?,
         owner: request.owner.clone(),
         session: first.3.clone(),
         agent: request.agent.clone(),

@@ -323,3 +323,49 @@ async fn a_closed_turns_surface_action_keeps_values_and_group_kind() {
     assert_eq!(content["action_id"], "choose");
     assert_eq!(content["values"], json!({"flavor":"mint","count":2}));
 }
+
+#[tokio::test]
+async fn inbound_rejects_delimiter_injection_in_conversation_and_principal_ids() {
+    let mut host = Host::connect(RamfluxConfig::default()).await;
+    host.hello("full").await;
+
+    let cases = [
+        (201, "room1:e1", "human-1"),
+        (202, "room1", "#group:room1"),
+        (203, "room1", "#group"),
+        (204, "room1#2", "human-1"),
+        (205, "room1", "alice\0bob"),
+    ];
+    for (id, conv, principal) in cases {
+        host.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "inbound.message",
+            "params": {
+                "conversation_id": conv,
+                "message_id": format!("m-{id}"),
+                "sender": {
+                    "principal_id": principal,
+                    "device_id": "device-1",
+                    "kind": "human",
+                    "trust": "verified",
+                    "is_self": false
+                },
+                "chat": {
+                    "conversation_id": conv,
+                    "kind": "dm",
+                    "member_count": 2,
+                    "mentioned": false
+                },
+                "text": "probe",
+                "timestamp_ms": id
+            }
+        }))
+        .await;
+        let reply = host.recv().await;
+        assert_eq!(
+            reply["error"]["code"], -32602,
+            "expected -32602 for conv={conv:?} principal={principal:?}, got {reply}"
+        );
+    }
+}

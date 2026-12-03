@@ -644,6 +644,13 @@ fn mark_open_skills_synced(repo_dir: &Path) -> Result<()> {
 
 /// Load a skill from a SKILL.toml manifest
 fn load_skill_toml(path: &Path) -> Result<Skill> {
+    if std::fs::symlink_metadata(path)
+        .with_context(|| format!("failed to stat {}", path.display()))?
+        .file_type()
+        .is_symlink()
+    {
+        bail!("skill manifest is a symlink");
+    }
     let content = read_utf8_bounded(path, MAX_MANIFEST_BYTES)?;
     Ok(skill_from_toml_text(&content, path)?)
 }
@@ -706,12 +713,26 @@ fn load_open_skill_md(path: &Path) -> Result<Skill> {
 }
 
 fn read_utf8_bounded(path: &Path, max_bytes: u64) -> Result<String> {
-    let metadata = std::fs::metadata(path).with_context(|| format!("failed to stat {}", path.display()))?;
+    let metadata = std::fs::symlink_metadata(path).with_context(|| format!("failed to stat {}", path.display()))?;
+    if metadata.file_type().is_symlink() {
+        bail!("skill manifest is a symlink");
+    }
+    if !metadata.is_file() {
+        bail!("{} is not a regular file", path.display());
+    }
     if metadata.len() > max_bytes {
         bail!("{} exceeds the {max_bytes}-byte skill input limit", path.display());
     }
     let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
-    File::open(path)?
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options
+        .open(path)?
         .take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {

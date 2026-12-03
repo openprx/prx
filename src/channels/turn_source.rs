@@ -25,17 +25,32 @@ pub(in crate::channels) fn is_bridge_group_message(message: &super::traits::Chan
         && super::chat_kind_from_message(message) == super::ChatKind::Group
 }
 
+fn encode_group_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            ':' => out.push_str("%3A"),
+            '#' => out.push_str("%23"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// Shared owner id for all members of a bridge group conversation.
 pub(in crate::channels) fn group_owner_id(workspace_id: &str, channel: &str, conversation_id: &str) -> String {
-    format!("owner:{workspace_id}:{channel}:#group:{conversation_id}")
+    let encoded = encode_group_component(conversation_id);
+    format!("owner:{workspace_id}:{channel}:#group:{encoded}")
 }
 
 /// Shared session key for a bridge group conversation at `epoch`.
 pub(in crate::channels) fn group_session_key(channel: &str, conversation_id: &str, epoch: u64) -> String {
+    let encoded = encode_group_component(conversation_id);
     if epoch == 0 {
-        format!("channel:{channel}:#group:{conversation_id}")
+        format!("channel:{channel}:#group:{encoded}")
     } else {
-        format!("channel:{channel}:#group:{conversation_id}:e{epoch}")
+        format!("channel:{channel}:#group:{encoded}:e{epoch}")
     }
 }
 
@@ -685,4 +700,39 @@ pub(crate) async fn recorded_fixture_source(
     let source =
         ChannelSourceReceipt::issue(memory.as_ref(), generation, message, &key, run_id, Some(&event), None).await?;
     Ok((source.bind_model(selection.0, selection.1)?, source.envelope().clone()))
+}
+
+#[cfg(test)]
+mod group_key_tests {
+    use super::*;
+
+    #[test]
+    fn group_session_key_is_injective_across_epochs_and_delimiters() {
+        // Clean IDs retain the exact documented format.
+        assert_eq!(
+            group_session_key("ramflux", "conv-grp-1", 0),
+            "channel:ramflux:#group:conv-grp-1"
+        );
+        assert_eq!(
+            group_session_key("ramflux", "conv-grp-1", 1),
+            "channel:ramflux:#group:conv-grp-1:e1"
+        );
+        assert_eq!(
+            group_owner_id("ws-1", "ramflux", "conv-grp-1"),
+            "owner:ws-1:ramflux:#group:conv-grp-1"
+        );
+
+        // Even if called directly with ':' in conversation_id, epoch 0 vs epoch 1 never collide.
+        let crafted_epoch0 = group_session_key("ramflux", "room1:e1", 0);
+        let plain_epoch1 = group_session_key("ramflux", "room1", 1);
+        assert_ne!(crafted_epoch0, plain_epoch1);
+        assert_eq!(crafted_epoch0, "channel:ramflux:#group:room1%3Ae1");
+        assert_eq!(plain_epoch1, "channel:ramflux:#group:room1:e1");
+
+        // Percent-encoding is injective on literal '%' sequences as well.
+        assert_ne!(
+            group_session_key("ramflux", "room1%3Ae1", 0),
+            group_session_key("ramflux", "room1:e1", 0)
+        );
+    }
 }

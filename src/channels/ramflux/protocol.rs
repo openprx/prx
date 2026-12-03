@@ -758,3 +758,35 @@ pub fn idempotency_key(params: &Value) -> Option<String> {
         .and_then(Value::as_str)
         .map(str::to_string)
 }
+
+/// Validate characters of a bridge routing identifier (`conversation_id` or
+/// `sender.principal_id`): disallows `:`, `#`, and ASCII control bytes so
+/// identifiers cannot collide with session-key or owner-id delimiters.
+///
+/// # Errors
+///
+/// Returns a human-readable validation message when `value` contains a
+/// forbidden character.
+pub fn validate_bridge_id_chars(field: &str, value: &str) -> Result<(), String> {
+    if value
+        .bytes()
+        .any(|byte| byte == b':' || byte == b'#' || byte < 0x20 || byte == 0x7f)
+    {
+        return Err(format!("{field} must not contain ':', '#', or control characters"));
+    }
+    Ok(())
+}
+
+/// Validate a non-empty bridge routing identifier (`conversation_id` or
+/// `sender.principal_id`).
+///
+/// # Errors
+///
+/// Returns a human-readable validation message when `value` is empty or
+/// contains `:`, `#`, or ASCII control bytes.
+pub fn validate_bridge_id(field: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!("{field} must not be empty"));
+    }
+    validate_bridge_id_chars(field, value)
+}
