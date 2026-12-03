@@ -82,7 +82,9 @@ impl Eq for CallTokenBudget {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TurnSurface {
-    registry_generation: Option<[u8; 32]>,
+    /// Per published name, the digest of the exact live definition
+    /// (descriptor and dispatch binding) the model was shown.
+    digests: Arc<BTreeMap<String, [u8; 32]>>,
     published: BTreeSet<String>,
     capability_ids: Arc<BTreeMap<String, String>>,
     exclusions: BTreeSet<String>,
@@ -106,16 +108,12 @@ impl TurnSurface {
         };
         let exclusions: BTreeSet<_> = effective.always_exclude.into_iter().collect();
         let mut surface = Self {
-            registry_generation: live_generation(service),
+            digests: Arc::new(BTreeMap::new()),
             published: BTreeSet::new(),
             capability_ids: Arc::new(BTreeMap::new()),
             exclusions,
         };
-        if surface.registry_generation.is_none() {
-            // Fail closed: without a generation no later call can be proven current.
-            tracing::warn!("tool registry generation unavailable; publishing no tools for this turn");
-            return surface;
-        }
+        let mut digests = BTreeMap::new();
         for descriptor in candidates {
             let name = &descriptor.public_name;
             if surface.exclusions.contains(name)
@@ -124,8 +122,23 @@ impl TurnSurface {
             {
                 continue;
             }
+            match tool_digest(service, name) {
+                Ok(Some(digest)) => {
+                    digests.insert(name.clone(), digest);
+                }
+                // No single live owner: published as today, and every call of
+                // it is refused as stale because no digest proves it current.
+                Ok(None) => {}
+                Err(error) => {
+                    // Fail closed: without a digest no later call can be proven current.
+                    tracing::warn!(%error, tool = %name, "tool definition digest unavailable; publishing no tools for this turn");
+                    surface.published.clear();
+                    return surface;
+                }
+            }
             surface.published.insert(name.clone());
         }
+        surface.digests = Arc::new(digests);
         surface
     }
 
@@ -172,35 +185,31 @@ impl TurnSurface {
     }
 }
 
-// Bind the complete live registry, including dynamic destination/epoch digests.
-// It is recomputed on every dispatch on purpose: MCP, skill and other backends
-// own their state and mutate it without a shared epoch, so a cached value could
-// not observe their changes. One pass over the inventory, streaming each entry
-// into a single hasher, keeps this O(N). Entries are sorted so backend order
-// does not matter. Each entry is length-framed because JSON entries are variable.
-fn registry_generation(service: &ToolExecutionService) -> Result<[u8; 32], serde_json::Error> {
-    let mut entries = service.live_descriptors_with_bindings();
-    entries.sort_by(|(a, _), (b, _)| {
-        a.public_name
-            .cmp(&b.public_name)
-            .then_with(|| a.backend_name.cmp(&b.backend_name))
-    });
+// Bind one tool's exact live definition: its descriptor and its dispatch
+// binding (destination, epoch). Publication and admission read it through the
+// same resolution that dispatch uses, so the digest proves that the call runs
+// the definition the model was shown. It is recomputed on every dispatch on
+// purpose: MCP, skill and other backends own their state and mutate it without
+// a shared epoch, so a cached value could not observe their changes. Unrelated
+// tools are not part of it: a change to one tool refuses only that tool.
+// `Ok(None)`: the name has no single live owner.
+fn tool_digest(service: &ToolExecutionService, name: &str) -> Result<Option<[u8; 32]>, serde_json::Error> {
+    let Some((descriptor, binding)) = service.current_descriptor_with_binding(name, true) else {
+        return Ok(None);
+    };
+    let encoded = serde_json::to_vec(&(&descriptor, binding))?;
     let mut digest = Sha256::new();
-    let mut buffer = Vec::new();
-    for (descriptor, binding) in &entries {
-        buffer.clear();
-        serde_json::to_writer(&mut buffer, &(descriptor, binding))?;
-        digest.update((buffer.len() as u64).to_be_bytes());
-        digest.update(&buffer);
-    }
-    Ok(digest.finalize().into())
+    digest.update((encoded.len() as u64).to_be_bytes());
+    digest.update(&encoded);
+    Ok(Some(digest.finalize().into()))
 }
 
-/// Fail closed: a generation that cannot be computed is treated as no generation.
-fn live_generation(service: &ToolExecutionService) -> Option<[u8; 32]> {
-    registry_generation(service)
-        .inspect_err(|error| tracing::warn!(%error, "tool registry generation unavailable"))
+/// Fail closed: a digest that cannot be computed is treated as no digest.
+fn live_tool_digest(service: &ToolExecutionService, name: &str) -> Option<[u8; 32]> {
+    tool_digest(service, name)
+        .inspect_err(|error| tracing::warn!(%error, tool = name, "tool definition digest unavailable"))
         .ok()
+        .flatten()
 }
 
 fn outside_surface(name: &str) -> (ToolExecutionStatus, String) {
@@ -339,7 +348,7 @@ pub(super) fn child_autonomy(
 /// with the same `<=` rule as the candidate predicate. It runs before the
 /// no-surface return and again before invocation, and needs no bindings or
 /// decision context. The schema comes from the current descriptor, which equals
-/// the pinned one while the generation check holds (`admit`); drift is stale.
+/// the pinned one while its definition digest holds (`admit`); drift is stale.
 /// Discovery is a zero-token action. A missing estimate refuses. Grouped
 /// native-file sums stay with the decision gate: the group is a directive-era
 /// concept, and card 03 retires that predicate with directives.
@@ -453,15 +462,19 @@ pub(super) fn admit(
         return Err(outside_surface(name));
     }
     let descriptor = service.current_descriptor(name);
-    // The registry generation below binds every descriptor field, so an
-    // unchanged generation already proves the published schema is current.
+    // The digest below binds every descriptor field and the dispatch binding
+    // of this tool, so an unchanged digest proves its published schema is current.
     let stale = descriptor.as_ref().is_none_or(|descriptor| {
         descriptor.availability.level < crate::capability::CapabilityAvailabilityLevel::Configured
     });
-    if stale || surface.registry_generation.is_none() || surface.registry_generation != live_generation(service) {
+    let published = surface.digests.get(name);
+    if stale || published.is_none() || published.copied() != live_tool_digest(service, name) {
         return Err((
             ToolExecutionStatus::StaleCapability,
-            format!("tool '{name}' changed after turn publication"),
+            format!(
+                "tool '{name}' changed during this turn (the skill catalog or its backend changed); \
+                 it is available again from the next turn. Finish this turn without it."
+            ),
         ));
     }
     Ok(())
