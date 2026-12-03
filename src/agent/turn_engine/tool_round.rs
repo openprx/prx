@@ -23,7 +23,7 @@ use crate::agent::turn_history::TurnHistory;
 use crate::context::api::hook_points;
 use crate::context::budget::anchor::{self};
 use crate::context::reduce::engine::{AfterTools, Services};
-use crate::context::transcript::{RoundLog, append_hook_contributions, call_id_for};
+use crate::context::transcript::{RoundLog, append_hook_contributions, resolve_call_ids};
 use crate::providers::ToolCall;
 
 use super::batch_forget::{forgotten_in_batch, masked_for_forget};
@@ -193,6 +193,10 @@ pub(super) async fn run_tools(
     // Conservative scheduler:
     // - run read-only tools in small bounded batches;
     // - keep all stateful tools strictly serial.
+    // Resolve each call's operation/call id once per round so live events,
+    // transcript rows, skill-load rows, execution ledger, and MCP/skill logs
+    // share the exact same id even when the provider omits `tool_call_id`.
+    let call_ids = resolve_call_ids(tool_calls.len(), &native_tool_calls);
     let mut tool_results = String::new();
     for (index, call) in tool_calls.iter().enumerate() {
         hooks
@@ -207,10 +211,9 @@ pub(super) async fn run_tools(
         if let Some(tx) = on_tool_call {
             let args_str = scrub_credentials(&call.arguments.to_string());
             let args_summary = truncate_with_ellipsis(&args_str, 80);
-            let id = native_tool_calls
+            let id = call_ids
                 .get(index)
-                .map(|native| native.id.clone())
-                .filter(|id| !id.is_empty())
+                .cloned()
                 .unwrap_or_else(|| format!("{}#{index}", call.name));
             let _ = tx
                 .send(ToolCallNotification::Started {
@@ -241,13 +244,14 @@ pub(super) async fn run_tools(
         .unwrap_or_else(|| round.execution_adapter.tool_execution_context.envelope.message_scope());
     let round_log = RoundLog::new(event_fabric.as_ref(), &tool_event_scope, state.iteration);
     if let Some(log) = round_log.as_ref() {
-        log.append_calls(&tool_calls, &native_tool_calls).await;
+        log.append_calls(&tool_calls, &call_ids).await;
     }
     let executed = ExecutedToolRecords::new(history, &recorder, &tool_calls, &native_tool_calls);
 
     let (individual_results, execution_order) = match execute_tools_with_order(
         &tool_calls,
         &native_tool_calls,
+        &call_ids,
         &round.execution_adapter,
         read_only_schedule.clone(),
         cancellation_token.as_ref(),
@@ -296,7 +300,10 @@ pub(super) async fn run_tools(
             .map(|(index, (call, outcome))| {
                 (
                     call.name.as_str(),
-                    call_id_for(&call.name, index, &native_tool_calls),
+                    call_ids
+                        .get(index)
+                        .cloned()
+                        .unwrap_or_else(|| outcome.operation_id.clone()),
                     outcome.succeeded(),
                     outcome.content.as_str(),
                 )
@@ -399,11 +406,10 @@ pub(super) async fn run_tools(
             )
             .await;
         if let Some(tx) = on_tool_call {
-            let id = native_tool_calls
+            let id = call_ids
                 .get(index)
-                .map(|native| native.id.clone())
-                .filter(|id| !id.is_empty())
-                .unwrap_or_else(|| format!("{}#{index}", call.name));
+                .cloned()
+                .unwrap_or_else(|| outcome.operation_id.clone());
             let _ = tx
                 .send(ToolCallNotification::Finished {
                     id,
@@ -478,7 +484,9 @@ pub(super) async fn run_tools(
             chunk_reader,
         );
         if let Some(log) = round_log.as_ref() {
-            let call_id = call_id_for(&call.name, index, &native_tool_calls);
+            let call_id = call_ids
+                .get(index)
+                .map_or(outcome.operation_id.as_str(), String::as_str);
             if let Some(marker) = masked {
                 let stored = ObservedToolResult {
                     content: marker.to_owned(),
@@ -495,10 +503,10 @@ pub(super) async fn run_tools(
                         )
                         .await;
                 }
-                log.append_result(&call_id, &call.name, &stored, marker, "pending_document_backend")
+                log.append_result(call_id, &call.name, &stored, marker, "pending_document_backend")
                     .await;
             } else {
-                log.append_result(&call_id, &call.name, observed, &truncated_result, document_status)
+                log.append_result(call_id, &call.name, observed, &truncated_result, document_status)
                     .await;
             }
         }

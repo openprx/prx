@@ -32,14 +32,18 @@ pub(crate) const ATTACHMENT_EVENT_TYPE: &str = "message.attachment.recorded";
 /// Status `persist_tool_output_document` reports for a stored document.
 const STORED_DOCUMENT_STATUS: &str = "persisted_document_backend";
 
-/// The id a call is paired by: the provider's call id, or `<tool>#<index>`
-/// for a call that has none (the same fallback the live notifications use).
-pub(crate) fn call_id_for(tool: &str, index: usize, native: &[ToolCall]) -> String {
-    native
-        .get(index)
-        .map(|call| call.id.clone())
-        .filter(|id| !id.is_empty())
-        .unwrap_or_else(|| format!("{tool}#{index}"))
+/// Resolve one stable call/operation id per tool call of a round: the
+/// provider's non-empty call id when supplied, otherwise a fresh UUIDv7.
+pub(crate) fn resolve_call_ids(count: usize, native: &[ToolCall]) -> Vec<String> {
+    (0..count)
+        .map(|index| {
+            native
+                .get(index)
+                .map(|call| call.id.clone())
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| uuid::Uuid::now_v7().to_string())
+        })
+        .collect()
 }
 
 /// Cut `text` to at most `max_bytes` on a char boundary, saying so.
@@ -70,8 +74,8 @@ impl<'a> RoundLog<'a> {
     }
 
     /// Append one `tool.call.recorded` row per call of the round.
-    pub(crate) async fn append_calls(&self, calls: &[ParsedToolCall], native: &[ToolCall]) {
-        record_tool_calls(self.fabric, self.scope, self.round, calls, native).await;
+    pub(crate) async fn append_calls(&self, calls: &[ParsedToolCall], call_ids: &[String]) {
+        record_tool_calls(self.fabric, self.scope, self.round, calls, call_ids).await;
     }
 
     /// Append the `tool.result.recorded` row of one call.
@@ -104,10 +108,13 @@ async fn record_tool_calls(
     scope: &MessageEventScope,
     round: usize,
     calls: &[ParsedToolCall],
-    native: &[ToolCall],
+    call_ids: &[String],
 ) {
     for (index, call) in calls.iter().enumerate() {
-        let call_id = call_id_for(&call.name, index, native);
+        let call_id = call_ids
+            .get(index)
+            .filter(|id| !id.is_empty())
+            .map_or_else(|| uuid::Uuid::now_v7().to_string(), Clone::clone);
         let arguments = crate::agent::terminal::redact_persisted_json(call.arguments.clone());
         let mut payload = serde_json::json!({
             "schema_version": 1,

@@ -30,7 +30,7 @@ pub(crate) use replay::{Attachment, History, InterruptedCall, ReplayLog, TurnRep
 pub(crate) use schedule_rows::{SCHEDULE_SEEN_EVENT_TYPE, mark_results_seen, unseen_results_note};
 pub(crate) use skill_rows::{SkillLoad, skill_load_of, skills_in_use};
 pub(crate) use sources::AttachmentSources;
-pub(crate) use tool_rows::{RoundLog, append_attachment, call_id_for};
+pub(crate) use tool_rows::{RoundLog, append_attachment, resolve_call_ids};
 
 use crate::memory::session_transcript::SessionTranscriptUnsupported;
 use crate::memory::{ConversationTurn, Memory, MemoryPrincipal, MessageEvent};

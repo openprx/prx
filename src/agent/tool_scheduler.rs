@@ -83,6 +83,7 @@ async fn execute_one_with_service(
     index: usize,
     call: &ParsedToolCall,
     native_tool_calls: &[ToolCall],
+    call_ids: &[String],
     adapter: &ToolLoopRuntimeAdapter,
     cancellation: Option<&CancellationToken>,
     chat_mode: ChatMode,
@@ -93,6 +94,7 @@ async fn execute_one_with_service(
         index,
         call,
         native_tool_calls,
+        call_ids,
         adapter,
         cancellation,
         chat_mode,
@@ -122,6 +124,7 @@ async fn execute_one_unrecorded(
     index: usize,
     call: &ParsedToolCall,
     native_tool_calls: &[ToolCall],
+    call_ids: &[String],
     adapter: &ToolLoopRuntimeAdapter,
     cancellation: Option<&CancellationToken>,
     chat_mode: ChatMode,
@@ -130,10 +133,16 @@ async fn execute_one_unrecorded(
     if cancellation.is_some_and(CancellationToken::is_cancelled) {
         return Err(ToolLoopCancelled.into());
     }
-    let tool_call_id = native_tool_calls
+    let tool_call_id = call_ids
         .get(index)
-        .map(|native| native.id.clone())
         .filter(|id| !id.is_empty())
+        .cloned()
+        .or_else(|| {
+            native_tool_calls
+                .get(index)
+                .map(|native| native.id.clone())
+                .filter(|id| !id.is_empty())
+        })
         .unwrap_or_else(|| Uuid::now_v7().to_string());
 
     if let Some(result) = native_tool_calls.get(index).and_then(unparseable_native_arguments) {
@@ -530,9 +539,11 @@ pub(super) async fn execute_tools_with_service(
     observer: &dyn Observer,
     recorder: &ToolResultRecorder,
 ) -> Result<Vec<ObservedToolResult>> {
+    let call_ids = crate::context::transcript::resolve_call_ids(tool_calls.len(), native_tool_calls);
     execute_tools_with_order(
         tool_calls,
         native_tool_calls,
+        &call_ids,
         adapter,
         schedule,
         cancellation,
@@ -551,6 +562,7 @@ pub(super) async fn execute_tools_with_service(
 pub(super) async fn execute_tools_with_order(
     tool_calls: &[ParsedToolCall],
     native_tool_calls: &[ToolCall],
+    call_ids: &[String],
     adapter: &ToolLoopRuntimeAdapter,
     schedule: ReadOnlyToolScheduleConfig,
     cancellation: Option<&CancellationToken>,
@@ -606,6 +618,7 @@ pub(super) async fn execute_tools_with_order(
                         batch_index,
                         batch_call,
                         native_tool_calls,
+                        call_ids,
                         adapter,
                         cancellation,
                         chat_mode,
@@ -651,6 +664,7 @@ pub(super) async fn execute_tools_with_order(
             index,
             call,
             native_tool_calls,
+            call_ids,
             adapter,
             cancellation,
             chat_mode,

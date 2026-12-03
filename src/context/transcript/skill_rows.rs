@@ -76,7 +76,7 @@ pub(super) async fn append_skill_load(
     call_id: &str,
     load: &SkillLoad,
 ) {
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "schema_version": 1,
         "run_id": scope.run_id,
         "round": round,
@@ -85,6 +85,7 @@ pub(super) async fn append_skill_load(
         "revision_id": load.revision_id,
         "content_bytes": load.content_bytes,
     });
+    crate::runtime::workflow_lineage::insert_payload_keys(&mut payload, scope);
     if let Err(error) = fabric
         .record_tool_round_event(
             scope.clone(),
