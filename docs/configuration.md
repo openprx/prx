@@ -4088,7 +4088,13 @@ messaging, missing peers and scope-binding failures; no message, token or key
 is logged. Local targets default to the authenticated sender's owner. Remote
 targets use the full SPIFFE ID and session; the receiving owner is learned
 from its authenticated pins response. Typed routing refusals include
-`peer_unknown`, `peer_not_allowed`, `owner_mismatch`, and `remote_not_enabled`.
+`peer_unknown`, `peer_not_allowed`, `owner_mismatch`, and `remote_not_enabled`;
+a peer that cannot be reached returns `peer_unavailable` or `peer_unreachable`
+with a `reason` field naming the transport failure (no address). A failed
+delivery attempt logs `A2A outbound attempt failed` at WARN with `reason`,
+`os_code`, the peer `spiffe_id` and `address`, `message_id` and `attempts`; a
+message still undelivered 24 hours after it was created logs
+`A2A outbound message expired undelivered` once.
 
 Fresh `prx init` starts with no paired bearer. A serialized empty
 `gateway.paired_tokens = []` does not block pairing. `prx token issue --out ...`

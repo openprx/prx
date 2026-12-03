@@ -2679,8 +2679,24 @@ message or receipt row is written.
 Remote `sessions_send` targets supply `instance`, `session`, and optionally `agent`.
 Omit `owner`: the authenticated receiver's `/a2a/v1/pins` response supplies it.
 A queued result always contains a durable message UUID; an assistant's text alone
-is not a delivery receipt. Unknown peers, absent owner grants, foreign owners, and
+is not a delivery receipt. It also carries
+`"delivery":"asynchronous; check session_status for the outcome"`: the message is
+stored and delivered in the background, and `session_status` lists the outcome of
+each outbox row (its `error` names the last failure, for example
+`peer_host_unreachable os_code=65` after an attempt that could not connect).
+Unknown peers, absent owner grants, foreign owners, and
 disabled remote messaging return typed refusals before a write.
+
+A first send to a remote session resolves the receiver through the peer's pins
+route. When that request fails and no earlier pin for the target is stored, the
+send fails before a write: a refused connection, a timeout or an unreachable
+network returns `peer_unavailable`; any other transport failure (for example an
+unreachable host or a denied local network permission) returns
+`peer_unreachable`. Both results carry a `reason` field with the transport
+reason, the I/O error kind and `os_code=<n>` when the system reported one, for
+example `{"status":"failed","error":"peer_unreachable","reason":"peer_host_unreachable os_code=65",...}`.
+The reason never contains the peer address. `peer_not_allowed` is kept for a
+refusal by the peer or by local configuration.
 
 A paired local operator erases a terminal chat or child through
 `DELETE /api/terminal/sessions/{url-encoded-session-key}/agents/{agent}/history`.
