@@ -1150,9 +1150,8 @@ pub(super) fn run_tui_unified_loop(
                     tui::KeyDispatch::TaskPanelDown => {
                         if fullscreen_scroll.offset_from_bottom == 0 {
                             // At the end of the conversation: focus the task panel.
-                            if let tui::KeyDispatch::SwitcherOpened { entries } =
-                                tui::open_task_panel(&mut mirror.lock())
-                            {
+                            let opened = tui::open_task_panel(&mut mirror.lock());
+                            if let tui::KeyDispatch::SwitcherOpened { entries } = opened {
                                 let _ = chat_dispatcher.dispatch_or_log(
                                     crate::chat::action::Action::SwitcherOpened { entries },
                                     "chat.task_panel_focused",
