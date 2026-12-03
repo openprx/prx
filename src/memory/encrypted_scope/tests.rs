@@ -426,7 +426,7 @@ impl ScopedSession {
             .expect("test: record an undecryptable row");
     }
 
-    /// Assert the cold window `(question, answer)` is refused as ambiguous
+    /// Assert the cold window `(question, answer)` is refused as unproven
     /// and no switch row is written.
     async fn assert_switch_refused(&self, cold: (String, String)) {
         let history = vec![
@@ -446,7 +446,7 @@ impl ScopedSession {
         assert_eq!(
             resolution,
             crate::agent::compaction::ProvenanceResolution::Unavailable(
-                crate::agent::compaction::ProvenanceGap::TurnAmbiguous
+                crate::agent::compaction::ProvenanceGap::PoolUnproven
             ),
             "a page holding an undecryptable row leaves the pool unproven"
         );

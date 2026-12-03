@@ -774,7 +774,7 @@ fn pool_pairs(pairs: usize, text: impl Fn(usize) -> usize, run: impl Fn(usize) -
 }
 
 #[test]
-fn switch_provenance_reports_an_exhausted_search_as_ambiguous() {
+fn switch_provenance_reports_an_exhausted_search_as_search_budget() {
     const PAIRS: usize = 30;
     const SMALL_BUDGET: usize = 40;
     // Identical run-less pairs: every user row matches every user message.
@@ -795,8 +795,8 @@ fn switch_provenance_reports_an_exhausted_search_as_ambiguous() {
     assert_eq!(
         match_segment_within(&identical_segment, 0, &identical_pool, &HashSet::new(), SMALL_BUDGET)
             .map(|rows| rows.len()),
-        Err(ProvenanceGap::TurnAmbiguous),
-        "a search that runs out of budget is ambiguous"
+        Err(ProvenanceGap::SearchBudget),
+        "a search that runs out of budget reports search_budget"
     );
 
     // Unique pairs: one admissible assignment, found within the full budget
@@ -813,7 +813,7 @@ fn switch_provenance_reports_an_exhausted_search_as_ambiguous() {
     let unique_pool = pool_pairs(PAIRS, |pair| pair, |_| None);
     assert_eq!(
         match_segment_within(&unique_segment, 0, &unique_pool, &HashSet::new(), SMALL_BUDGET).map(|rows| rows.len()),
-        Err(ProvenanceGap::TurnAmbiguous),
+        Err(ProvenanceGap::SearchBudget),
         "an exhausted budget never yields a guess, even when one assignment exists"
     );
     assert_eq!(
@@ -943,7 +943,7 @@ async fn switch_provenance_pages_past_the_first_window_and_resolves_exact() {
             )
             .await
             .expect("test: the first page reads"),
-            ProvenanceResolution::Unavailable(ProvenanceGap::TurnAmbiguous),
+            ProvenanceResolution::Unavailable(ProvenanceGap::PoolUnproven),
             "a backend that cannot page leaves the pool unproven"
         );
 
@@ -974,7 +974,7 @@ async fn switch_provenance_refuses_a_session_past_the_pool_bound() {
             .expect("test: the pool reads");
         assert_eq!(
             bounded.err(),
-            Some(ProvenanceGap::TurnAmbiguous),
+            Some(ProvenanceGap::PoolUnproven),
             "a session past the pool bound has an unproven pool"
         );
 
