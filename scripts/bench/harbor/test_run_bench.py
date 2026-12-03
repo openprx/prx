@@ -1,6 +1,7 @@
 import argparse
 import io
 import json
+import os
 from contextlib import redirect_stdout
 from pathlib import Path
 import subprocess
@@ -70,10 +71,11 @@ class RunBenchTests(unittest.TestCase):
         proc = Mock()
         proc.wait.return_value = 0
         for task, n in plan[:2]:
-            (run_dir / "jobs" / run_bench.job_name("r1", task, n) / "t").mkdir(parents=True)
-            (run_dir / "jobs" / run_bench.job_name("r1", task, n) / "t" / "config.json").write_text("{}")
-            write_result(run_dir, task, n, {"agent_execution": {"x": 1}, "verifier_result": {"rewards": {"reward": 1.0}}})
-            run_bench.run_unit(self.args, run_dir, task, n, self.dataset, "d", [], launch=lambda c: proc)
+            def launch_ok(_cmd, t=task, num=n):
+                write_result(run_dir, t, num,
+                             {"agent_execution": {"x": 1}, "verifier_result": {"rewards": {"reward": 1.0}}})
+                return proc
+            run_bench.run_unit(self.args, run_dir, task, n, self.dataset, "d", [], launch=launch_ok)
         self.assertEqual(run_bench.pending(run_dir, plan), plan[2:])
         failing = Mock()
         failing.wait.return_value = 3
@@ -114,8 +116,10 @@ class RunBenchTests(unittest.TestCase):
             "d": ({"agent_execution": {"x": 1}, "verifier_result": {"rewards": {"reward": 0.0}}}, "done", "", 0.0),
         }
         for task, (result, status, error_class, reward) in cases.items():
-            write_result(run_dir, task, 1, result)
-            record = run_bench.run_unit(self.args, run_dir, task, 1, self.dataset, "d", [], launch=lambda c: proc)
+            def launch_case(_cmd, t=task, res=result):
+                write_result(run_dir, t, 1, res)
+                return proc
+            record = run_bench.run_unit(self.args, run_dir, task, 1, self.dataset, "d", [], launch=launch_case)
             self.assertEqual((record["status"], record["error_class"], record["reward"]), (status, error_class, reward), task)
         self.assertEqual(json.loads(run_bench.marker(run_dir, "d", 1).read_text())["verdict"], "fail")
         self.assertEqual(len(run_bench.pending(run_dir, run_bench.units(["a", "b", "c", "d"], 1))), 3)
@@ -176,6 +180,99 @@ class RunBenchTests(unittest.TestCase):
         run_bench.ensure_dataset(nested, run=Mock())
         self.assertEqual(run_bench.list_tasks(nested), ["x"])
 
+    def test_retry_archives_stale_job_dir(self):
+        run_dir = self.root / "runs" / "r1"
+        name = run_bench.job_name("r1", "a", 1)
+        job = run_dir / "jobs" / name
+        write_result(run_dir, "a", 1, {"exception_info": {"exception_type": "StaleError"}})
+        proc = Mock()
+        proc.wait.return_value = 0
+
+        def launch_fresh(_cmd):
+            # Harbor must see a clean job path rather than the stale error directory.
+            self.assertFalse(job.exists())
+            write_result(run_dir, "a", 1,
+                         {"agent_execution": {"x": 1}, "verifier_result": {"rewards": {"reward": 1.0}}})
+            return proc
+
+        record = run_bench.run_unit(self.args, run_dir, "a", 1, self.dataset, "d", [], launch=launch_fresh)
+        self.assertEqual(record["status"], "done")
+        self.assertEqual(record["reward"], 1.0)
+        self.assertIn("archived_job_dir", record)
+        archived = run_dir / "jobs" / record["archived_job_dir"]
+        self.assertTrue(archived.is_dir())
+        self.assertIn("StaleError", (archived / "t" / "result.json").read_text())
+
+        # Second archive in the same second gets a distinct suffix rather than colliding.
+        second = run_bench.archive_stale_job_dir(job)
+        self.assertIsNotNone(second)
+        self.assertNotEqual(second.name, archived.name)
+        self.assertTrue(second.is_dir())
+
+    def test_task_wall_limit_stops_harbor_and_containers(self):
+        run_dir = self.root / "runs" / "r1"
+        self.args.task_wall_limit_sec = 5.0
+        self.args.container_cli = "podman"
+        stuck = Mock()
+        stuck.wait.side_effect = [subprocess.TimeoutExpired("h", 5), 0]
+        stuck.pid = 7777
+        killpg = Mock()
+        podman = FakePodman({}, [("c1", "a__t1__env-1", "img1"), ("c2", "b__t1__env-1", "img2")])
+        times = iter([100.0, 105.5])
+        record = run_bench.run_unit(self.args, run_dir, "a", 1, self.dataset, "d", [],
+                                    launch=lambda c: stuck, killpg=killpg,
+                                    clock=lambda: next(times), container_run=podman)
+        self.assertEqual(record["status"], "timeout")
+        self.assertEqual(record["outcome"], "timeout-wall")
+        self.assertEqual(record["limit_kind"], "task")
+        self.assertEqual(record["containers_stopped"], ["c1"])
+        self.assertEqual(podman.containers, [("c2", "b__t1__env-1", "img2")])
+
+    def test_job_wall_limit_and_disk_stop_halt_later_units(self):
+        run_dir = self.root / "runs" / "r1"
+        halt = {}
+        r1 = run_bench.run_unit(self.args, run_dir, "a", 1, self.dataset, "d", [],
+                                deadline=10.0, clock=lambda: 12.0, halt=halt)
+        self.assertEqual(r1["status"], "not-run")
+        self.assertEqual(r1["outcome"], "not-run: job-limit")
+        r2 = run_bench.run_unit(self.args, run_dir, "b", 1, self.dataset, "d", [],
+                                deadline=100.0, clock=lambda: 12.0, halt=halt)
+        self.assertEqual(r2["outcome"], "not-run: job-limit")
+
+        self.args.disk_stop_gib = 10.0
+        self.args.image_store = self.root
+        halt_disk = {}
+        r3 = run_bench.run_unit(self.args, run_dir, "c", 1, self.dataset, "d", [],
+                                halt=halt_disk, free=lambda p: 5 * 1024 ** 3)
+        self.assertEqual(r3["status"], "not-run")
+        self.assertEqual(r3["outcome"], "not-run: disk-limit")
+
+    def test_load_max_waits_until_load_drops(self):
+        run_dir = self.root / "runs" / "r1"
+        self.args.load_max = 2.0
+        loads = iter([(4.0, 0.0, 0.0), (3.0, 0.0, 0.0), (1.5, 0.0, 0.0)])
+        slept = []
+        proc = Mock()
+        proc.wait.return_value = 0
+
+        def launch_ok(_cmd):
+            write_result(run_dir, "a", 1,
+                         {"agent_execution": {"x": 1}, "verifier_result": {"rewards": {"reward": 1.0}}})
+            return proc
+
+        record = run_bench.run_unit(self.args, run_dir, "a", 1, self.dataset, "d", [],
+                                    launch=launch_ok, loadavg=lambda: next(loads), pause=slept.append)
+        self.assertEqual(record["status"], "done")
+        self.assertEqual(slept, [30, 30])
+
+    def test_bench_harbor_env_override_and_limit_flag_validation(self):
+        with unittest.mock.patch.dict(os.environ, {"BENCH_HARBOR": "/custom/bin/harbor"}):
+            cmd = run_bench.harbor_command(self.args, self.dataset / "a", "r1__a__t1", 100, "dig", [])
+        self.assertEqual(cmd[0], "/custom/bin/harbor")
+        for flag in ("--task-wall-limit-sec", "--job-wall-limit-sec", "--disk-stop-gib", "--load-max"):
+            with self.assertRaises(SystemExit):
+                run_bench.main(["--profile", "mock", "--run-id", "r1", flag, "0", "--dry-run"])
+
 
 class FakePodman:
     """Stateful stand-in for the container CLI: images by ID, containers as (id, name, image id)."""
@@ -189,7 +286,9 @@ class FakePodman:
         if verb == "images":
             return 0, "\n".join(self.images) + "\n"
         if verb == "ps":
-            return 0, "".join(f"{c} {n} {i}\n" for c, n, i in self.containers)
+            if "{{.ImageID}}" in command[-1]:
+                return 0, "".join(f"{c} {n} {i}\n" for c, n, i in self.containers)
+            return 0, "".join(f"{c} {n}\n" for c, n, _ in self.containers)
         if verb == "image":
             size = self.images.get(command[-1])
             return (0, f"{size}\n") if size is not None else (1, "")

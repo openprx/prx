@@ -62,11 +62,25 @@ needs, so it is unchanged; `openai-codex` (Responses API, OAuth) bypasses it.
 ## Running
 
 Options of `run_tb2.sh` (it passes everything to `run_bench.py`):
-`--profile`, `--run-id`, `--binary`, `--git-sha`, `--key-file`, `--trials`
-(default 5), `--concurrency` (default 2), `--subset N`, `--tasks a,b`,
-`--agent-timeout-multiplier`, `--verifier-timeout-multiplier` (Harbor's verifier timeout multiplier, default 1), `--proxy-bind`, `--proxy-peers`, `--allow-github`,
-`--allow-unpinned`, `--image-store` (default `/data`), `--container-cli`
-(default `podman`), `--oracle`, `--dry-run`.
+`--profile`, `--run-id`, `--binary`, `--git-sha`, `--key-file`, `--runs-dir`,
+`--dataset-dir`, `--trials` (default 5), `--concurrency` (default 2),
+`--subset N`, `--tasks a,b`, `--agent-timeout-multiplier`,
+`--verifier-timeout-multiplier` (Harbor's verifier timeout multiplier, default 1),
+`--task-wall-limit-sec` (stop a single trial after N seconds, remove its
+containers, and mark `outcome: timeout-wall`), `--job-wall-limit-sec` (stop the
+active trial when total job elapsed time reaches M seconds, mark remaining units
+`not-run: job-limit`, and exit with code 3), `--disk-stop-gib` (before starting
+a unit, if free space on `--image-store` is below N GiB, mark remaining units
+`not-run: disk-limit` and exit with code 4), `--load-max` (before starting a
+unit, poll every 30 s up to 600 s while the 1-minute load average exceeds this
+value), `--proxy-bind`, `--proxy-peers`, `--allow-github`, `--allow-unpinned`,
+`--image-store` (default `/data`), `--container-cli` (default `podman`),
+`--oracle`, `--dry-run`.
+
+Environment overrides for `run_bench.py`: `BENCH_HARBOR` (Harbor CLI path;
+defaults to `harbor` next to the active Python interpreter or on `PATH`),
+`BENCH_ROOT` (base directory for default `--dataset-dir` / `--runs-dir`,
+default `./.bench`), `BENCH_DATASETS_DIR`, and `BENCH_RUNS_DIR`.
 
 ```
 # (a) mock dry run: prints the plan, starts nothing
@@ -87,7 +101,10 @@ scripts/bench/harbor/run_tb2.sh --profile kimi --run-id kimi-full1 \
 The unit of work is one trial = one Harbor job (`-n 1`), so concurrency,
 failure isolation and resume work per trial. A failed, timed-out or crashing
 trial is recorded and the run goes on. A rerun skips every trial whose marker
-`results/<task>__t<n>.json` says `done` and retries the others.
+`results/<task>__t<n>.json` says `done` and retries the others. Before launching
+a retry, any stale `jobs/<run-id>__<task>__t<n>` directory from a prior non-done
+attempt is moved aside (`<job>__prev-<UTC-timestamp>`) so Harbor starts a fresh
+job rather than reusing stale state.
 
 Marker `status` values: `done` (the agent ran and Harbor's `result.json` holds a verifier
 reward), `error` (environment start failure, an exception, or no verifier result; `error_class`

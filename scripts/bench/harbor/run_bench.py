@@ -1,7 +1,8 @@
 """Terminal-Bench runner: parallel, resumable, one Harbor job per (task, trial).
 
-Runs on the QA host under the venv python that has Harbor installed (see
-run_tb2.sh). `--dry-run` prints the plan and needs neither Harbor nor podman.
+Runs under a Python 3.11+ interpreter with Harbor available (override the Harbor
+binary with BENCH_HARBOR). `--dry-run` prints the plan and needs neither Harbor
+nor podman.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -23,10 +24,24 @@ import pins
 from profile import load_profile, read_bounded
 
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-DATASETS = Path("/opt/ops/bench/datasets")
-RUNS = Path("/opt/ops/bench/runs")
-HARBOR = "/opt/ops/bench/venv/bin/harbor"
+BENCH_ROOT = Path(os.environ.get("BENCH_ROOT", Path.cwd() / ".bench"))
+DATASETS = Path(os.environ.get("BENCH_DATASETS_DIR", BENCH_ROOT / "datasets"))
+RUNS = Path(os.environ.get("BENCH_RUNS_DIR", BENCH_ROOT / "runs"))
 ORACLE_AGENT = "oracle"
+JOB_LIMIT_EXIT = 3  # exit code when --job-wall-limit-sec ends the job
+DISK_LIMIT_EXIT = 4  # exit code when --disk-stop-gib stops the job
+LOAD_WAIT_SEC = 600  # --load-max: longest wait before a task starts
+
+
+def resolve_harbor():
+    """Return the Harbor CLI path from BENCH_HARBOR, sibling of sys.executable, or PATH."""
+    env = os.environ.get("BENCH_HARBOR")
+    if env:
+        return env
+    sibling = Path(sys.executable).with_name("harbor")
+    if sibling.is_file():
+        return str(sibling)
+    return shutil.which("harbor") or "harbor"
 
 
 def build_parser():
@@ -39,8 +54,11 @@ def build_parser():
     p.add_argument("--binary", type=Path)
     p.add_argument("--git-sha")
     p.add_argument("--key-file", type=Path)
-    p.add_argument("--runs-dir", type=Path, default=RUNS)
-    p.add_argument("--dataset-dir", type=Path, default=DATASETS / f"terminal-bench-{pins.DATASET_VERSION}")
+    p.add_argument("--runs-dir", type=Path, default=RUNS,
+                   help="root directory for benchmark runs (default: $BENCH_RUNS_DIR or $BENCH_ROOT/runs or ./.bench/runs)")
+    p.add_argument("--dataset-dir", type=Path, default=DATASETS / f"terminal-bench-{pins.DATASET_VERSION}",
+                   help="directory containing exported benchmark tasks "
+                        "(default: $BENCH_DATASETS_DIR/terminal-bench-<ver>)")
     p.add_argument("--trials", type=int, default=pins.TRIALS_DEFAULT)
     p.add_argument("--concurrency", type=int, default=pins.CONCURRENCY_DEFAULT)
     p.add_argument("--subset", type=int, help="evenly spaced sample of N tasks (dry runs)")
@@ -48,6 +66,18 @@ def build_parser():
     p.add_argument("--agent-timeout-multiplier", type=float, default=1)
     p.add_argument("--verifier-timeout-multiplier", type=float, default=1,
                    help="multiplier for the verifier timeout, passed to Harbor (default 1)")
+    p.add_argument("--task-wall-limit-sec", type=float, default=None,
+                   help="stop a task whose trial runs longer than N seconds: its harbor child, then its containers; "
+                        "the marker gets outcome timeout-wall (default off)")
+    p.add_argument("--job-wall-limit-sec", type=float, default=None,
+                   help="when the job's elapsed time passes M seconds, stop the current task (marked timeout-wall), "
+                        "mark the remaining tasks not-run: job-limit and exit with code 3 (default off)")
+    p.add_argument("--disk-stop-gib", type=float, default=None,
+                   help="before a task starts, if free space on the image store is under N GiB, the remaining tasks are "
+                        "marked not-run: disk-limit and the script exits with code 4 (default off)")
+    p.add_argument("--load-max", type=float, default=None,
+                   help="before a task starts, wait (up to 600 s, polling every 30 s) while the 1-minute load average "
+                        "is above this value (default off)")
     p.add_argument("--proxy-bind")
     p.add_argument("--proxy-peers")
     p.add_argument("--image-store", type=Path, default=Path(pins.IMAGE_STORE_DEFAULT),
@@ -70,6 +100,10 @@ def check_args(p, a):
         p.error("timeout multiplier must be finite and positive")
     if not math.isfinite(a.verifier_timeout_multiplier) or a.verifier_timeout_multiplier <= 0:
         p.error("verifier timeout multiplier must be finite and positive")
+    for flag, value in (("--task-wall-limit-sec", a.task_wall_limit_sec), ("--job-wall-limit-sec", a.job_wall_limit_sec),
+                        ("--disk-stop-gib", a.disk_stop_gib), ("--load-max", a.load_max)):
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            p.error(f"{flag} must be finite and positive")
     if a.trials < pins.TRIALS_DEFAULT and not a.dry_run and a.subset is None and not a.tasks:
         p.error(f"a submittable run needs at least {pins.TRIALS_DEFAULT} trials")
     if not a.oracle and not a.profile:
@@ -86,7 +120,7 @@ def ensure_dataset(dataset, run=subprocess.run):
     """Export the pinned dataset once; flatten the dataset-name directory Harbor adds."""
     dataset = Path(dataset)
     if not list_tasks(dataset):
-        run([HARBOR, "download", f"{pins.DATASET_NAME}@{pins.DATASET_VERSION}", "-o", str(dataset)],
+        run([resolve_harbor(), "download", f"{pins.DATASET_NAME}@{pins.DATASET_VERSION}", "-o", str(dataset)],
             timeout=900, check=True)
         for nested in [d for d in dataset.iterdir() if d.is_dir() and list_tasks(d)]:
             for child in nested.iterdir():
@@ -139,13 +173,14 @@ def pending(run_dir, plan):
 
 
 def harbor_command(a, task_dir, name, seconds, digest, block_hosts):
+    harbor = resolve_harbor()
     if getattr(a, "oracle", False):
         # The agent name is passed through the same command path; confirm it on the host with `harbor run --help`.
-        return [HARBOR, "run", "-p", str(task_dir), "-a", ORACLE_AGENT, "-n", "1",
+        return [harbor, "run", "-p", str(task_dir), "-a", ORACLE_AGENT, "-n", "1",
                 "-o", str(Path(a.runs_dir) / a.run_id / "jobs"), "--job-name", name,
                 "--agent-timeout-multiplier", str(a.agent_timeout_multiplier),
                 "--verifier-timeout-multiplier", str(getattr(a, "verifier_timeout_multiplier", 1))]
-    command = [HARBOR, "run", "-p", str(task_dir), "-a", "prx_agent:PrxAgent", "-m",
+    command = [harbor, "run", "-p", str(task_dir), "-a", "prx_agent:PrxAgent", "-m",
                "{provider}/{model}".format(**load_profile(a.profile)), "-n", "1",
                "-o", str(Path(a.runs_dir) / a.run_id / "jobs"), "--job-name", name,
                "--agent-timeout-multiplier", str(a.agent_timeout_multiplier),
@@ -199,19 +234,103 @@ def trial_outcome(trial):
     return "done", reward, error_class
 
 
+def stop_task_containers(cli, task, run=None):
+    """Remove the containers of one task by id (names start with the task name, as the disk guard matches them)."""
+    run = run or cli_run
+    rc, out = run([cli, "ps", "-a", "--no-trunc", "--format", "{{.ID}} {{.Names}}"])
+    if rc != 0:
+        return []
+    stopped = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].lower().startswith(task.lower() + "__"):
+            if run([cli, "rm", "-f", parts[0]])[0] == 0:
+                stopped.append(parts[0])
+    return stopped
+
+
+def write_not_run(run_dir, task, n, name, outcome, detail):
+    """Marker for a unit that did not start (job or disk limit)."""
+    record = {"task": task, "trial": n, "job": name, "status": "not-run", "detail": detail,
+              "outcome": outcome, "error_class": "", "reward": None, "verdict": None,
+              "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    path = marker(run_dir, task, n)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, indent=2) + "\n")
+    return record
+
+
+def archive_stale_job_dir(job):
+    """Move an existing job directory aside before retrying so Harbor starts a fresh job."""
+    job = Path(job)
+    if not (job.exists() or job.is_symlink()):
+        return None
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    base = f"{job.name}__prev-{stamp}"
+    dest = job.with_name(base)
+    idx = 2
+    while dest.exists() or dest.is_symlink():
+        dest = job.with_name(f"{base}-{idx}")
+        idx += 1
+    job.rename(dest)
+    return dest
+
+
 def run_unit(a, run_dir, task, n, dataset, digest, block_hosts, launch=launch_group, finalize=None, scan=None,
-             killpg=os.killpg):
-    """One trial as its own Harbor job. Never raises: a failure is recorded and the run goes on."""
+             killpg=os.killpg, deadline=None, clock=time.monotonic, halt=None, free=None, loadavg=os.getloadavg,
+             pause=time.sleep, container_run=None):
+    """One trial as its own Harbor job. Never raises: a failure is recorded and the run goes on.
+
+    `deadline` is a monotonic time after which the whole job is over (--job-wall-limit-sec): a unit that
+    starts after it is marked not-run, and a running unit is stopped at it.
+    """
     task_dir = (Path(dataset) / task).resolve(strict=True)
     config = tomllib.loads(read_bounded(task_dir / "task.toml").decode())
     seconds = float(config["agent"]["timeout_sec"]) * a.agent_timeout_multiplier
     name = job_name(a.run_id, task, n)
     job = Path(run_dir) / "jobs" / name
+    # `halt` is a dict shared by the units of one run: once a limit stops the job, later units are not-run.
+    halt = halt if halt is not None else {}
+    if halt.get("outcome"):
+        return write_not_run(run_dir, task, n, name, halt["outcome"], "an earlier unit stopped the job")
+    disk_stop = getattr(a, "disk_stop_gib", None)
+    if disk_stop is not None:
+        image_store = getattr(a, "image_store", Path(pins.IMAGE_STORE_DEFAULT))
+        free_bytes = (free or (lambda p: shutil.disk_usage(p).free))(image_store)
+        if free_bytes < disk_stop * 1024 ** 3:
+            halt["outcome"] = "not-run: disk-limit"
+            return write_not_run(run_dir, task, n, name, halt["outcome"],
+                                 f"free {free_bytes / 1024 ** 3:.1f} GiB < {disk_stop:g} GiB on {image_store}")
+    if deadline is not None and clock() >= deadline:
+        halt["outcome"] = "not-run: job-limit"
+        return write_not_run(run_dir, task, n, name, halt["outcome"], "job wall limit")
+    load_max = getattr(a, "load_max", None)
+    load_waited = 0
+    if load_max is not None:
+        while loadavg()[0] > load_max and load_waited < LOAD_WAIT_SEC:
+            pause(30)
+            load_waited += 30
     status, detail, reward, error_class, timed_out = "failed", "", None, "", False
+    wall_stop, wall_kind, wall_limit, stopped_containers = None, None, None, []
+    archived = None
+    harbor_limit = seconds + 1800
+    limits = []
+    wall = getattr(a, "task_wall_limit_sec", None)
+    if wall is not None:
+        limits.append(("task", float(wall)))
+    if deadline is not None:
+        limits.append(("job", max(deadline - clock(), 0.0)))
+    if limits:
+        wall_kind, wall_limit = min(limits, key=lambda item: item[1])
+    if wall_limit is not None and wall_limit >= harbor_limit:
+        wall_kind, wall_limit = None, None
+    wait_for = harbor_limit if wall_limit is None else wall_limit
+    started = clock()
     try:
+        archived = archive_stale_job_dir(job)
         proc = launch(harbor_command(a, task_dir, name, seconds, digest, block_hosts))
         try:
-            rc = proc.wait(timeout=seconds + 1800)
+            rc = proc.wait(timeout=wait_for)
         except subprocess.TimeoutExpired:
             timed_out = True
             kill_group(proc, signal.SIGINT, killpg)
@@ -222,6 +341,11 @@ def run_unit(a, run_dir, task, n, dataset, digest, block_hosts, launch=launch_gr
                 rc = proc.wait(timeout=30)
             kill_group(proc, signal.SIGKILL, killpg)  # stragglers that outlived the leader
             detail = "harbor deadline"
+            if wall_limit is not None:
+                wall_stop = clock() - started
+                detail = f"{wall_kind} wall limit"
+                stopped_containers = stop_task_containers(getattr(a, "container_cli", "podman"), task,
+                                                          run=container_run)
         trials = sorted(job.glob("*/config.json"))
         for cfg in trials:
             try:
@@ -256,6 +380,11 @@ def run_unit(a, run_dir, task, n, dataset, digest, block_hosts, launch=launch_gr
               "error_class": error_class, "reward": reward,
               "verdict": None if reward is None else ("pass" if reward == 1.0 else "fail"),
               "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    if archived is not None:
+        record["archived_job_dir"] = archived.name
+    if wall_stop is not None:
+        record.update({"outcome": "timeout-wall", "limit_kind": wall_kind, "limit_sec": round(wall_limit, 1),
+                       "elapsed_sec": round(wall_stop, 1), "containers_stopped": stopped_containers})
     path = marker(run_dir, task, n)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record, indent=2) + "\n")
@@ -505,7 +634,7 @@ def dry_run_report(a, tasks, todo):
 def execute(a, run_dir, todo, block):
     from record import finalize, scan_secrets
     from prx_agent import read_key_file  # the PRX adapter imports Harbor, so it is loaded only on the host
-    version = subprocess.run([HARBOR, "--version"], capture_output=True, text=True, timeout=30).stdout
+    version = subprocess.run([resolve_harbor(), "--version"], capture_output=True, text=True, timeout=30).stdout
     if pins.HARBOR_VERSION not in version:
         raise SystemExit(f"harbor {pins.HARBOR_VERSION} required, found: {version.strip()[:60]!r}")
     digest_now = dataset_digest(a.dataset_dir)
@@ -530,11 +659,20 @@ def execute(a, run_dir, todo, block):
     scan = (lambda trial: scan_secrets(trial, secret)) if secret else None
     finalize = None if a.oracle else finalize
     guard = DiskGuard(a.dataset_dir, run_dir, todo, a.image_store, a.container_cli)
+    deadline = None if a.job_wall_limit_sec is None else time.monotonic() + a.job_wall_limit_sec
+    halt = {}
     with ThreadPoolExecutor(max_workers=a.concurrency) as pool:
         results = list(pool.map(lambda u: guard.run_unit(a, run_dir, *u, a.dataset_dir, digest, block,
-                                                         finalize=finalize, scan=scan), todo))
+                                                         finalize=finalize, scan=scan, deadline=deadline,
+                                                         halt=halt), todo))
     failed = [r for r in results if r["status"] != "done"]
     print(f"{len(results) - len(failed)} unit(s) done, {len(failed)} not done (failed, error or timeout); rerun the same command to retry the failed ones")
+    if any(r.get("outcome") == "not-run: disk-limit" for r in results):
+        print(f"disk limit {a.disk_stop_gib:g} GiB reached before a task: remaining tasks marked not-run: disk-limit; exit {DISK_LIMIT_EXIT}")
+        return DISK_LIMIT_EXIT
+    if any(r.get("outcome") == "not-run: job-limit" or r.get("limit_kind") == "job" for r in results):
+        print(f"job wall limit {a.job_wall_limit_sec:g} s reached: remaining tasks marked not-run: job-limit; exit {JOB_LIMIT_EXIT}")
+        return JOB_LIMIT_EXIT
     return 1 if failed else 0
 
 
