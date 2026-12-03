@@ -390,7 +390,7 @@ pub(super) fn fullscreen_transcript_area<V: BottomChromeView + ?Sized>(
     total_height: u16,
 ) -> Rect {
     let chrome_height = fullscreen_bottom_chrome_height_for_width(state, total_width).min(total_height);
-    let panel_height = super::task_panel::task_panel_height(state, total_height, chrome_height);
+    let panel_height = super::task_panel::task_panel_rows(state, total_height, chrome_height).total();
     let content_area = Rect {
         x: 0,
         y: 0,
@@ -418,7 +418,7 @@ pub fn fullscreen_bottom_chrome_height<V: BottomChromeView + ?Sized>(state: &V) 
 
 pub fn fullscreen_transcript_page_rows<V: BottomChromeView + ?Sized>(state: &V, total_height: u16) -> usize {
     let chrome_height = fullscreen_bottom_chrome_height(state).min(total_height);
-    let panel_height = super::task_panel::task_panel_height(state, total_height, chrome_height);
+    let panel_height = super::task_panel::task_panel_rows(state, total_height, chrome_height).total();
     usize::from(
         total_height
             .saturating_sub(chrome_height.saturating_add(panel_height))

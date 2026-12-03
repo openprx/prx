@@ -69,7 +69,7 @@ pub(crate) use render_chrome::turn_elapsed_ms;
 #[cfg(test)]
 use render_chrome::{
     ASCII_SPINNER_FRAMES, UNICODE_SPINNER_FRAMES, active_session_visible_lines, render_saved_session_picker_row,
-    render_switcher_row, session_status_glyph_for_tick, slash_menu_overlay_rect, truncate_chars_with_ellipsis,
+    session_status_glyph_for_tick, slash_menu_overlay_rect, truncate_chars_with_ellipsis,
 };
 pub use render_chrome::{
     bottom_running_entry_active_for_view, execution_activity_active_for_view, periodic_redraw_active_for_view,

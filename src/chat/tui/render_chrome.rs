@@ -2,7 +2,6 @@ use super::keys::bottom_chrome_session_entries_with_workers;
 use super::layout::{BOTTOM_CHROME_MIN_HEIGHT, BottomChromeView, fullscreen_bottom_chrome_height};
 use super::slash_menu::{SlashMenuEntry, SlashMenuState};
 use super::status_style;
-use super::views::switcher_entry_display_id;
 use super::{ConversationLine, ToolStatus};
 use crate::agent::turn_contracts::ChatMode;
 use crate::chat::action::MainQueueStatus;
@@ -176,6 +175,7 @@ pub(super) fn render_active_session_view(
     frame: &mut Frame,
     area: Rect,
     view: &crate::chat::sessions::ActiveSessionView,
+    entry: Option<&crate::chat::sessions::SwitcherEntry>,
     ascii: bool,
 ) {
     if area.height == 0 || area.width == 0 {
@@ -192,11 +192,26 @@ pub(super) fn render_active_session_view(
     } else if view.kind == crate::chat::sessions::model::ManagedKind::Worker.as_str() {
         format!("{marker} main chat turn {} ", view.seq)
     } else {
-        format!("{marker} attached #{} {} ", view.seq, view.kind)
+        String::new()
     };
     let suffix = if view.truncated { " [output truncated]" } else { "" };
     let fixed_cols = prefix.chars().count().saturating_add(suffix.chars().count());
-    let header = if fixed_cols >= usize::from(max_width) {
+    let viewing = prefix.is_empty();
+    let header = if viewing {
+        // A background session: one highlighted row naming it, its state and
+        // the way back.
+        let dot = if ascii { "|" } else { "\u{00B7}" };
+        let mut parts = vec![format!(" Viewing #{} {}", view.seq, view.kind)];
+        if let Some(entry) = entry {
+            parts.push(entry.status.to_owned());
+            parts.push(entry.elapsed_label());
+        }
+        parts.push("Esc back to main chat".to_owned());
+        let text = format!("{}{suffix}", parts.join(&format!(" {dot} ")));
+        let text = truncate_chars_with_ellipsis(&text, area.width, ascii);
+        let pad = usize::from(area.width).saturating_sub(UnicodeWidthStr::width(text.as_str()));
+        format!("{text}{}", " ".repeat(pad))
+    } else if fixed_cols >= usize::from(max_width) {
         truncate_chars_with_ellipsis(&format!("{}{}", prefix.trim_end(), suffix), max_width, ascii)
     } else {
         let title_budget = u16::try_from(usize::from(max_width).saturating_sub(fixed_cols)).unwrap_or(u16::MAX);
@@ -205,10 +220,15 @@ pub(super) fn render_active_session_view(
             truncate_chars_with_ellipsis(&view.title, title_budget, ascii)
         )
     };
-    lines.push(Line::from(Span::styled(
-        header,
-        Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD),
-    )));
+    let header_style = if viewing {
+        Style::default()
+            .fg(Color::White)
+            .bg(Color::Blue)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD)
+    };
+    lines.push(Line::from(Span::styled(header, header_style)));
 
     let body_rows = usize::from(area.height.saturating_sub(1));
     for line in active_session_visible_lines(view, body_rows) {
@@ -494,77 +514,6 @@ pub(super) fn render_slash_menu(frame: &mut Frame, area: Rect, menu: &SlashMenuS
     lines.push(Line::from(Span::styled(hint, Style::default().fg(Color::DarkGray))));
 
     frame.render_widget(Paragraph::new(Text::from(lines)), inner);
-}
-
-/// Render the Ctrl+G session switcher popup (v1.1b) inside the reserved bottom
-/// chrome (never an alternate screen).
-///
-/// Layout: a bordered block titled `Sessions`, one row per session, then a
-/// trailing hint row. The highlighted row is reverse-video + bold (plus a `>`
-/// marker so it reads even without colour). When the list is taller than the
-/// available rows it scrolls to keep the selection visible and shows a
-/// `N more` overflow hint (narrow/short-terminal degrade, plan §0.4).
-/// Build the text body for one switcher row (v5).
-///
-/// Pure (no `Frame`/`Rect`/lock) so it is unit-testable. Layout:
-/// - wide:   `<glyph> #N <kind> <origin> <status> <title>`
-/// - narrow: `<glyph> #N <kind> <title>` (origin + long status dropped, title
-///   hard-truncated to fit `max_width` columns) so a row never overflows a
-///   small terminal.
-///
-/// `max_width` is the column budget for the body (the caller already reserves
-/// space for the selection marker). A `0` budget yields an empty string. Title
-/// truncation counts `char`s (not bytes) and appends `…` when it elides.
-pub(super) fn render_switcher_row(
-    entry: &crate::chat::sessions::SwitcherEntry,
-    glyph: &str,
-    narrow: bool,
-    max_width: u16,
-) -> String {
-    if max_width == 0 {
-        return String::new();
-    }
-    let max_width = max_width as usize;
-    // Fixed prefix (everything but the title), then fit the title into whatever
-    // columns remain so the whole row stays within `max_width`.
-    // One grammar for every row: `<glyph> <id> <kind> · <status> · <time> ·
-    // <usage> · <title>`, separator ` · ` only.
-    let usage = entry
-        .token_usage_summary()
-        .and_then(crate::chat::session::format_session_usage_short);
-    let display_id = switcher_entry_display_id(entry);
-    let mut head = format!("{glyph} {display_id}");
-    if !super::views::is_provider_worker_switcher_entry(entry) {
-        head.push(' ');
-        head.push_str(entry.kind);
-    }
-    let mut facts = vec![entry.status.to_owned(), entry.elapsed_label()];
-    // No origin label: `entry.origin` is derived from the run's parent run id,
-    // which an operator `/bg` run carries too, so it cannot tell who started
-    // the task. A narrow row drops the usage instead.
-    if !narrow && let Some(usage) = usage {
-        facts.push(usage);
-    }
-    let prefix = format!("{head} \u{00B7} {} \u{00B7} ", facts.join(" \u{00B7} "));
-    let prefix_cols = prefix.chars().count();
-    if prefix_cols >= max_width {
-        // No room for the title at all: clamp the prefix itself.
-        return prefix.chars().take(max_width).collect();
-    }
-    let title_budget = max_width - prefix_cols;
-    let title_cols = entry.title.chars().count();
-    let title = if title_cols <= title_budget {
-        entry.title.clone()
-    } else if title_budget == 0 {
-        String::new()
-    } else {
-        // Reserve one column for the ellipsis when we actually elide.
-        let take = title_budget.saturating_sub(1);
-        let mut t: String = entry.title.chars().take(take).collect();
-        t.push('\u{2026}');
-        t
-    };
-    format!("{prefix}{title}")
 }
 
 /// The countdown of the turn's provider wait (`waiting: rate limit 9m58s`),

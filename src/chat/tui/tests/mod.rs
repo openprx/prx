@@ -123,42 +123,6 @@ fn entry(seq: u64) -> crate::chat::sessions::SwitcherEntry {
     }
 }
 
-fn usage_record(
-    source: crate::llm::route_decision::TokenUsageSource,
-) -> crate::llm::route_decision::MeteredTokenUsageRecord {
-    crate::llm::route_decision::MeteredTokenUsageRecord {
-        root_agent: None,
-        settlement_id: None,
-        provider: "openai".to_string(),
-        model: "gpt-4o-mini".to_string(),
-        prompt_tokens: 8_000,
-        completion_tokens: 4_300,
-        total_tokens: 12_300,
-        cache_creation_input_tokens: 0,
-        cache_read_input_tokens: 0,
-        source,
-        cost_usd: Some(0.0042),
-        settlement_class: None,
-    }
-}
-
-// ── v5: switcher row layout (origin tag + narrow-terminal degradation) ────
-
-fn pty_entry(seq: u64, title: &str) -> crate::chat::sessions::SwitcherEntry {
-    let now = chrono::Utc::now();
-    crate::chat::sessions::SwitcherEntry {
-        seq,
-        kind: "pty",
-        origin: "user",
-        status: "running",
-        title: title.to_string(),
-        created_at: now,
-        updated_at: now,
-        token_usage_records: Vec::new(),
-        idle_warning: false,
-    }
-}
-
 fn elapsed_entry(seq: u64, status: &'static str, elapsed_seconds: i64) -> crate::chat::sessions::SwitcherEntry {
     let created_at = chrono::DateTime::parse_from_rfc3339("2026-07-04T12:00:00Z")
         .expect("test timestamp")

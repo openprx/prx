@@ -587,7 +587,7 @@ fn input_history_moves_to_ctrl_p_n_when_slash_menu_closed() {
     state.input.history.push("newer command".to_string().into());
     assert_eq!(
         dispatch_global_key(key(KeyCode::Down), &mut state),
-        KeyDispatch::ScrollTranscriptDown
+        KeyDispatch::TaskPanelDown
     );
     assert_eq!(
         dispatch_global_key(key(KeyCode::Right), &mut state),

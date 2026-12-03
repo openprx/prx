@@ -223,13 +223,21 @@ fn fullscreen_running_child_shows_background_count_not_session_rows() {
 
     assert!(
         rows.last()
-            .is_some_and(|row| row.contains("1 background task") && row.contains("Ctrl+G to manage")),
-        "a running child shows as a background count with the manage hint on the status line: {rows:?}"
+            .is_some_and(|row| row.contains("#1") && row.contains("task 1")),
+        "a running child shows as a row of the task block, the last row of the screen: {rows:?}"
     );
     assert!(
-        !joined.contains("#1") && !joined.contains("main chat") && !joined.contains("task 1"),
-        "the main screen draws no session rows; they live in the Ctrl+G overlay: {rows:?}"
+        rows.iter()
+            .any(|row| row.contains("Background tasks") && row.contains("1 running")),
+        "the block has a title row: {rows:?}"
     );
+    assert!(
+        rows.iter()
+            .filter(|row| row.contains("full access"))
+            .all(|row| !row.contains("background task") && !row.contains("Ctrl+G")),
+        "the status line leaves out the segments the block replaces: {rows:?}"
+    );
+    assert!(!joined.contains("main chat"), "no main-chat row: {rows:?}");
     assert!(
         !joined.contains("\u{2190}/\u{2192} session"),
         "the session navigation hint row is gone: {rows:?}"

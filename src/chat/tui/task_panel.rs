@@ -1,25 +1,26 @@
-//! Background-task panel of the fullscreen chat: the rows between the input and
-//! the status line.
+//! Background-task block of the fullscreen chat: the last rows of the screen,
+//! under the status line (one blank row between them on a tall terminal).
 //!
-//! Passive state: shown whenever a background task runs, rows only (no title,
-//! no hint), at most [`PASSIVE_MAX_ROWS`] rows and a dim `... N more` row. The
-//! input keeps the focus. Focused state (Down at the end of the conversation,
-//! or Ctrl+G): the same place, a selection marker, up to [`FOCUSED_MAX_ROWS`]
-//! rows and one hint row. With no task running, Ctrl+G lists the finished
-//! tasks under a title row. The panel is part of the bottom layout: the
-//! conversation viewport shrinks by its height.
+//! A title row (`Background tasks - N running`, the key hint right-aligned),
+//! then one row per task in three columns (marker, id and kind; summary; time
+//! at the right edge): at most [`PASSIVE_MAX_ROWS`] rows while the input keeps
+//! the focus, [`FOCUSED_MAX_ROWS`] with the selection when the block has the
+//! focus (Down at the end of the conversation, or Ctrl+G), and a dim
+//! `... N more` row when more exist. The block is part of the bottom layout:
+//! the conversation viewport shrinks by its height.
 
 use super::layout::BottomChromeView;
-use super::render_chrome::{render_switcher_row, session_active_marker, session_status_glyph};
+use super::render_chrome::{session_active_marker, session_status_glyph, truncate_chars_with_ellipsis};
 use super::status_style;
-use super::views::switcher_task_entries;
+use super::views::{switcher_entry_display_id, switcher_task_entries};
 use crate::chat::sessions::SwitcherEntry;
 use crate::chat::sessions::model::ManagedKind;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
 
 /// Task rows of the passive panel.
 pub(super) const PASSIVE_MAX_ROWS: usize = 5;
@@ -27,6 +28,23 @@ pub(super) const PASSIVE_MAX_ROWS: usize = 5;
 pub(super) const FOCUSED_MAX_ROWS: usize = 10;
 /// Conversation rows the panel leaves free on a short terminal.
 pub(super) const MIN_CONVERSATION_ROWS: u16 = 6;
+/// The blank row above the block is dropped below this many terminal rows.
+const BLANK_ROW_MIN_TERMINAL_ROWS: u16 = 16;
+
+/// Rows the block takes under the status line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PanelRows {
+    /// The blank separator row between the status line and the block.
+    pub blank: u16,
+    /// The block itself (title and task rows).
+    pub block: u16,
+}
+
+impl PanelRows {
+    pub(super) const fn total(self) -> u16 {
+        self.blank.saturating_add(self.block)
+    }
+}
 
 fn is_task(entry: &SwitcherEntry) -> bool {
     [ManagedKind::Agent, ManagedKind::Shell, ManagedKind::Pty]
@@ -71,22 +89,22 @@ pub(super) fn entries_for_panel_focus(sessions: &[SwitcherEntry]) -> Vec<Switche
 
 struct Plan {
     title: bool,
-    hint: bool,
     rows: usize,
     total: usize,
 }
 
 impl Plan {
-    fn new(total: usize, cap: usize, title: bool, hint: bool, max_height: u16) -> Self {
-        let fixed = usize::from(title).saturating_add(usize::from(hint));
+    /// Title, `rows` task rows and a more-row when tasks are hidden. The rows
+    /// shrink (never below one) before the title row is dropped.
+    fn new(total: usize, cap: usize, max_height: u16) -> Self {
         let max = usize::from(max_height);
+        let height = |rows: usize| 1usize.saturating_add(rows).saturating_add(usize::from(rows < total));
         let mut rows = total.min(cap);
-        while rows > 1 && fixed.saturating_add(rows).saturating_add(usize::from(rows < total)) > max {
+        while rows > 1 && height(rows) > max {
             rows = rows.saturating_sub(1);
         }
         Self {
-            title,
-            hint,
+            title: total == 0 || height(rows) <= max,
             rows,
             total,
         }
@@ -99,7 +117,6 @@ impl Plan {
             usize::from(self.title)
                 .saturating_add(self.rows)
                 .saturating_add(usize::from(self.rows < self.total))
-                .saturating_add(usize::from(self.hint))
         };
         u16::try_from(height).unwrap_or(u16::MAX)
     }
@@ -109,95 +126,200 @@ fn panel_plan<V: BottomChromeView + ?Sized>(state: &V, max_height: u16) -> Optio
     if state.saved_session_picker().is_some() {
         return None;
     }
-    let passive = passive_task_entries(state.sessions_entries()).len();
     if let Some(switcher) = state.switcher() {
-        return Some(Plan::new(
-            switcher.len(),
-            FOCUSED_MAX_ROWS,
-            passive == 0,
-            true,
-            max_height,
-        ));
+        return Some(Plan::new(switcher.len(), FOCUSED_MAX_ROWS, max_height));
     }
+    let passive = passive_task_entries(state.sessions_entries()).len();
     if passive == 0 || state.pending_tool_approval().is_some() || state.active_session_view().is_some() {
         return None;
     }
-    Some(Plan::new(passive, PASSIVE_MAX_ROWS, false, false, max_height))
+    Some(Plan::new(passive, PASSIVE_MAX_ROWS, max_height))
 }
 
-/// Rows the panel takes below the input, given the frame height and the height
-/// of the rest of the bottom chrome. Never leaves the conversation without a
-/// row; keeps [`MIN_CONVERSATION_ROWS`] when the rows can be reduced.
-pub(super) fn task_panel_height<V: BottomChromeView + ?Sized>(state: &V, total_height: u16, chrome_height: u16) -> u16 {
+/// Whether the block is on screen. While it is, the status line leaves out the
+/// background-task segments the block replaces.
+pub(super) fn task_block_shown<V: BottomChromeView + ?Sized>(state: &V) -> bool {
+    panel_plan(state, u16::MAX).is_some()
+}
+
+/// Rows the block takes under the status line, given the frame height and the
+/// height of the rest of the bottom chrome. Keeps [`MIN_CONVERSATION_ROWS`]
+/// when the rows can be reduced and never leaves the conversation without a
+/// row.
+pub(super) fn task_panel_rows<V: BottomChromeView + ?Sized>(
+    state: &V,
+    total_height: u16,
+    chrome_height: u16,
+) -> PanelRows {
+    let none = PanelRows { blank: 0, block: 0 };
     let avail = total_height.saturating_sub(chrome_height);
-    let max = avail.saturating_sub(MIN_CONVERSATION_ROWS);
-    panel_plan(state, max).map_or(0, |plan| plan.height().min(avail.saturating_sub(1)))
+    let blank = u16::from(total_height >= BLANK_ROW_MIN_TERMINAL_ROWS);
+    let max = avail.saturating_sub(MIN_CONVERSATION_ROWS).saturating_sub(blank);
+    let Some(plan) = panel_plan(state, max) else {
+        return none;
+    };
+    let block = plan.height().min(avail.saturating_sub(1).saturating_sub(blank));
+    if block == 0 {
+        return none;
+    }
+    PanelRows { blank, block }
+}
+
+fn live_entry<'a>(live: &'a [SwitcherEntry], entry: &'a SwitcherEntry) -> &'a SwitcherEntry {
+    live.iter()
+        .find(|candidate| candidate.seq == entry.seq)
+        .unwrap_or(entry)
+}
+
+fn column_width(text: &str) -> usize {
+    UnicodeWidthStr::width(text)
+}
+
+fn pad_to(text: &str, width: usize) -> String {
+    let pad = width.saturating_sub(column_width(text));
+    format!("{text}{}", " ".repeat(pad))
+}
+
+fn title_line(running: usize, done: usize, hint: &str, width: usize, ascii: bool) -> Line<'static> {
+    let sep = if ascii { "-" } else { "\u{00B7}" };
+    let mut left = format!(" Background tasks {sep} {running} running");
+    if done > 0 {
+        left.push_str(&format!(" {sep} {done} done"));
+    }
+    let left_w = column_width(&left);
+    let hint_w = column_width(hint);
+    let title_style = Style::default().add_modifier(Modifier::BOLD);
+    if left_w.saturating_add(2).saturating_add(hint_w) <= width {
+        let gap = width.saturating_sub(left_w).saturating_sub(hint_w).saturating_sub(1);
+        return Line::from(vec![
+            Span::styled(left, title_style),
+            Span::raw(" ".repeat(gap)),
+            Span::styled(hint.to_owned(), Style::default().fg(Color::DarkGray)),
+            Span::raw(" "),
+        ]);
+    }
+    let max = u16::try_from(width).unwrap_or(u16::MAX);
+    Line::from(Span::styled(
+        truncate_chars_with_ellipsis(&left, max, ascii),
+        title_style,
+    ))
+}
+
+/// One task row: `<lead><marker> #<n> <kind>  <summary>  <time>`, the summary
+/// truncated to the room left and the time at the right edge.
+fn task_row(entry: &SwitcherEntry, selected: bool, kind_width: usize, width: usize, ascii: bool) -> Line<'static> {
+    let lead = if selected {
+        format!("{} ", session_active_marker(true, ascii))
+    } else {
+        "  ".to_owned()
+    };
+    let glyph = session_status_glyph(entry, ascii);
+    let id = switcher_entry_display_id(entry);
+    let head = format!("{lead}{glyph} {id} {}", pad_to(entry.kind, kind_width));
+    let time = match entry.status {
+        "failed" | "cancelled" => format!("{} {}", entry.status, entry.elapsed_label()),
+        _ => entry.elapsed_label(),
+    };
+    let head_w = column_width(&head);
+    let time_w = column_width(&time);
+    let summary_room = width.saturating_sub(head_w).saturating_sub(time_w).saturating_sub(3);
+    let color = status_style::session_color(entry.status);
+    let mut base = Style::default().fg(color);
+    let mut plain = Style::default();
+    let mut dim = Style::default().fg(Color::DarkGray);
+    if selected {
+        base = base.bg(Color::DarkGray).add_modifier(Modifier::BOLD);
+        plain = plain.bg(Color::DarkGray).add_modifier(Modifier::BOLD);
+        dim = dim.fg(Color::White).bg(Color::DarkGray);
+    }
+    if head_w.saturating_add(time_w).saturating_add(1) > width {
+        // No room for the columns: the head alone, cut on a character boundary.
+        let max = u16::try_from(width).unwrap_or(u16::MAX);
+        return Line::from(Span::styled(truncate_chars_with_ellipsis(&head, max, ascii), base));
+    }
+    let single_line: String = entry.title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let summary = if summary_room == 0 {
+        String::new()
+    } else {
+        truncate_chars_with_ellipsis(&single_line, u16::try_from(summary_room).unwrap_or(u16::MAX), ascii)
+    };
+    let gap = width
+        .saturating_sub(head_w)
+        .saturating_sub(column_width(&summary))
+        .saturating_sub(time_w)
+        .saturating_sub(1);
+    let summary_text = if summary.is_empty() {
+        String::new()
+    } else {
+        format!(" {summary}")
+    };
+    let gap = gap.saturating_sub(usize::from(!summary_text.is_empty()));
+    Line::from(vec![
+        Span::styled(head, base),
+        Span::styled(summary_text, plain),
+        Span::styled(" ".repeat(gap), plain),
+        Span::styled(time, dim),
+        Span::styled(" ", plain),
+    ])
 }
 
 pub(super) fn render_task_panel<V: BottomChromeView + ?Sized>(frame: &mut Frame, area: Rect, state: &V) {
-    if area.height == 0 {
+    if area.height == 0 || area.width == 0 {
         return;
     }
     let Some(plan) = panel_plan(state, area.height) else {
         return;
     };
     let ascii = state.ascii_fallback();
-    let (entries, selected) = match state.switcher() {
-        Some(switcher) => (switcher.entries.clone(), Some(switcher.selected)),
-        None => (passive_task_entries(state.sessions_entries()), None),
+    let width = usize::from(area.width);
+    let live = state.sessions_entries();
+    let (entries, selected, focused): (Vec<SwitcherEntry>, usize, bool) = match state.switcher() {
+        Some(switcher) => (
+            switcher
+                .entries
+                .iter()
+                .map(|entry| live_entry(live, entry).clone())
+                .collect(),
+            switcher.selected,
+            true,
+        ),
+        None => (passive_task_entries(live), usize::MAX, false),
     };
-    let inner = if plan.title {
-        let block = Block::default()
-            .borders(Borders::TOP)
-            .title(" Background tasks (Ctrl+G) ")
-            .border_style(Style::default().fg(Color::Blue));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        inner
-    } else {
-        area
+    let running = entries.iter().filter(|entry| entry.status == "running").count();
+    let done = entries.iter().filter(|entry| entry.is_terminal()).count();
+    let hint = match (focused, ascii) {
+        (false, false) => "\u{2193} select \u{00B7} Enter open",
+        (false, true) => "Down select | Enter open",
+        (true, false) => "\u{2191}\u{2193} move \u{00B7} Enter open \u{00B7} Esc back",
+        (true, true) => "Up/Down move | Enter open | Esc back",
     };
-    if inner.height == 0 {
-        return;
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(usize::from(area.height));
+    if plan.title {
+        lines.push(title_line(running, done, hint, width, ascii));
     }
     if entries.is_empty() {
-        let empty = Paragraph::new(" No background tasks. Start one with /bg <prompt>. Esc back to chat. ")
-            .style(Style::default().fg(Color::DarkGray));
-        frame.render_widget(empty, inner);
+        lines.push(Line::from(Span::styled(
+            " No background tasks. Start one with /bg <prompt>. Esc back to chat. ",
+            Style::default().fg(Color::DarkGray),
+        )));
+        frame.render_widget(Paragraph::new(Text::from(lines)), area);
         return;
     }
-
-    let marker = session_active_marker(true, ascii);
     let total = entries.len();
     let rows = plan.rows;
     let start = if rows == 0 || total <= rows {
         0
+    } else if focused {
+        selected.saturating_sub(rows / 2).min(total.saturating_sub(rows))
     } else {
-        selected
-            .unwrap_or(0)
-            .saturating_sub(rows / 2)
-            .min(total.saturating_sub(rows))
+        0
     };
     let end = start.saturating_add(rows).min(total);
-    let narrow = inner.width < 48;
-    let mut lines: Vec<Line<'_>> = Vec::with_capacity(rows.saturating_add(2));
-    for (idx, entry) in entries.get(start..end).unwrap_or(&[]).iter().enumerate() {
-        let is_selected = selected == Some(start.saturating_add(idx));
-        let head = if is_selected {
-            format!("{marker} ")
-        } else {
-            "  ".to_string()
-        };
-        let glyph = session_status_glyph(entry, ascii);
-        let body = render_switcher_row(entry, glyph, narrow, inner.width.saturating_sub(2));
-        let mut style = Style::default().fg(status_style::session_color(entry.status));
-        if is_selected {
-            style = style.bg(Color::DarkGray).add_modifier(Modifier::BOLD);
-            if status_style::session_color(entry.status) == status_style::CONTEXT {
-                style = style.fg(Color::White);
-            }
-        }
-        lines.push(Line::from(Span::styled(format!("{head}{body}"), style)));
+    let shown = entries.get(start..end).unwrap_or(&[]);
+    let kind_width = shown.iter().map(|entry| column_width(entry.kind)).max().unwrap_or(0);
+    for (idx, entry) in shown.iter().enumerate() {
+        let is_selected = focused && selected == start.saturating_add(idx);
+        lines.push(task_row(entry, is_selected, kind_width, width, ascii));
     }
     let hidden = total.saturating_sub(end).saturating_add(start);
     if hidden > 0 {
@@ -207,14 +329,5 @@ pub(super) fn render_task_panel<V: BottomChromeView + ?Sized>(frame: &mut Frame,
             Style::default().fg(Color::DarkGray),
         )));
     }
-    if plan.hint {
-        let hint = " \u{2191}\u{2193} move \u{00B7} Enter open \u{00B7} Esc back to chat ".to_string();
-        let hint = if ascii {
-            hint.replace('\u{2191}', "Up").replace('\u{2193}', "Down")
-        } else {
-            hint
-        };
-        lines.push(Line::from(Span::styled(hint, Style::default().fg(Color::DarkGray))));
-    }
-    frame.render_widget(Paragraph::new(Text::from(lines)), inner);
+    frame.render_widget(Paragraph::new(Text::from(lines)), area);
 }

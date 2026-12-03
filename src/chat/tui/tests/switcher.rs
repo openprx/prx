@@ -141,95 +141,6 @@ fn p0_8_esc_empty_main_cancels() {
 }
 
 #[test]
-fn switcher_row_wide_includes_kind_origin_status() {
-    let e = pty_entry(3, "vim notes.md");
-    let row = render_switcher_row(&e, "⏳", false, 80);
-    assert!(row.contains("#3"), "row carries the seq: {row}");
-    assert!(row.contains("pty"), "row carries the kind: {row}");
-    assert!(
-        row.contains("pty \u{00B7} running \u{00B7} 0s \u{00B7} vim notes.md"),
-        "row reads `<kind> · <status> · <time> · <title>`: {row}"
-    );
-    assert!(
-        !row.contains("user"),
-        "a user-started session shows no origin tag: {row}"
-    );
-    let mut agent_started = pty_entry(5, "audit");
-    agent_started.origin = "model";
-    for narrow in [false, true] {
-        let row = render_switcher_row(&agent_started, "\u{23F3}", narrow, 80);
-        assert!(
-            !row.contains("started by the agent") && !row.contains("model"),
-            "no origin label is shown, wide or narrow (narrow={narrow}): {row}"
-        );
-    }
-}
-
-#[test]
-fn switcher_row_includes_elapsed() {
-    let e = elapsed_entry(4, "running", 63);
-    let row = render_switcher_row(&e, "⏳", false, 80);
-    assert!(row.contains("1m03s"), "row carries compact elapsed: {row}");
-}
-
-#[test]
-fn switcher_row_includes_subsession_token_usage() {
-    let mut e = elapsed_entry(4, "completed", 63);
-    e.token_usage_records = vec![usage_record(crate::llm::route_decision::TokenUsageSource::Reported)];
-
-    let row = render_switcher_row(&e, "✓", false, 96);
-
-    assert!(
-        row.contains("1m03s \u{00B7} 12.3k tok \u{00B7} $0.0042"),
-        "row carries elapsed plus usage: {row}"
-    );
-}
-
-#[test]
-fn switcher_row_narrow_drops_origin_and_keeps_kind() {
-    // narrow=true → origin + long status text dropped to save columns.
-    let e = pty_entry(3, "vim notes.md");
-    let row = render_switcher_row(&e, "⏳", true, 30);
-    assert!(row.contains("#3"));
-    assert!(row.contains("pty"), "kind is still shown when narrow: {row}");
-    assert!(!row.contains("user"), "origin tag dropped when narrow: {row}");
-}
-
-#[test]
-fn switcher_row_never_exceeds_budget_and_truncates_title() {
-    let e = pty_entry(
-        7,
-        "a-very-long-interactive-command-that-will-not-fit-in-a-tiny-terminal",
-    );
-    // 40 columns leave room for part of the title: it is elided with an ellipsis.
-    let budget: u16 = 40;
-    let row = render_switcher_row(&e, "\u{23F3}", true, budget);
-    assert!(
-        row.chars().count() <= budget as usize,
-        "row ({} cols) must fit budget {budget}: {row}",
-        row.chars().count()
-    );
-    assert!(row.contains('\u{2026}'), "an elided title ends with an ellipsis: {row}");
-    // Where even the fixed prefix does not fit, the row is clamped to the budget.
-    let tiny: u16 = 24;
-    let clamped = render_switcher_row(&e, "\u{23F3}", true, tiny);
-    assert!(
-        clamped.chars().count() <= tiny as usize,
-        "row ({} cols) must fit budget {tiny}: {clamped}",
-        clamped.chars().count()
-    );
-}
-
-#[test]
-fn switcher_row_zero_budget_is_empty() {
-    let e = pty_entry(1, "x");
-    assert!(
-        render_switcher_row(&e, "⏳", false, 0).is_empty(),
-        "expected an empty value"
-    );
-}
-
-#[test]
 fn running_status_glyph_animates_with_shared_spinner_frames() {
     let running = elapsed_entry(1, "running", 0);
     assert_eq!(session_status_glyph_for_tick(&running, false, 0), "⠋");
@@ -602,14 +513,10 @@ fn worker_switcher_row_reads_turn_n_without_internal_numbers() {
         worker.title, "main chat turn",
         "the worker is named as a chat turn, not by worker and task numbers"
     );
-    let text = render_switcher_row(&worker, "\u{23F3}", false, 120);
-    assert!(
-        text.contains("turn 3 \u{00B7} running") && text.contains("main chat turn"),
-        "worker row reads `turn N · running · … · main chat turn`: {text}"
-    );
-    assert!(
-        !text.contains("w#3") && !text.contains("task=42") && !text.contains("foreground_awaited"),
-        "internal worker and task numbers stay out of the row: {text}"
+    assert_eq!(
+        super::super::views::switcher_entry_display_id(&worker),
+        "turn 3",
+        "the worker row reads `turn N`"
     );
 }
 
@@ -729,8 +636,9 @@ fn main_screen_has_no_session_navigation_hint_when_entries_exist() {
         "no horizontal session navigation hint is drawn: {rows:?}"
     );
     assert!(
-        rows.last().is_some_and(|row| row.contains("Ctrl+G to manage")),
-        "the status line names Ctrl+G as the way to the sessions: {rows:?}"
+        rows.iter()
+            .any(|row| row.contains("Background tasks") && row.contains("Enter open")),
+        "the task block's title row names the way into the sessions: {rows:?}"
     );
 }
 

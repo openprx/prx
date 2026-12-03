@@ -409,8 +409,8 @@ fn saved_session_picker_closed_keeps_ctrl_p_n_input_history_behavior() {
     state.sessions_cache = vec![entry(1)];
     assert_eq!(
         dispatch_global_key(key(KeyCode::Down), &mut state),
-        KeyDispatch::ScrollTranscriptDown,
-        "bare Down keeps transcript scroll even when bottom entries exist"
+        KeyDispatch::TaskPanelDown,
+        "bare Down at the end of the input enters the task block while a task runs"
     );
 }
 

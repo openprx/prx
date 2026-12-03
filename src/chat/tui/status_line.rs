@@ -201,7 +201,7 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
         segments.push(ctx_segment(state.context_used_tokens(), state.context_window_tokens(), has_history).kept(5));
     }
     let background = background_task_count(state);
-    if background > 0 {
+    if background > 0 && !super::task_panel::task_block_shown(state) {
         let noun = if background == 1 { "task" } else { "tasks" };
         segments.push(
             Segment::new(

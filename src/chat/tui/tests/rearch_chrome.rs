@@ -154,9 +154,13 @@ fn fullscreen_switcher_overlay_renders_over_large_frame_with_chrome_pinned() {
         "switcher row rendered: {rows:?}"
     );
     assert!(
-        rows.last()
-            .is_some_and(|row| row.starts_with(" edit") && row.contains("full access") && row.contains("ctx:")),
-        "status line remains pinned below the overlay: {rows:?}"
+        rows.iter()
+            .any(|row| row.starts_with(" edit") && row.contains("full access") && row.contains("ctx:")),
+        "the status line stays under the input: {rows:?}"
+    );
+    assert!(
+        rows.last().is_some_and(|row| row.contains("task 2")),
+        "the task block is the last rows of the screen: {rows:?}"
     );
 }
 
@@ -355,8 +359,8 @@ fn child_sessions_add_no_rows_between_transcript_and_input() {
         "the input rule sits directly above the prompt: {rows:?}"
     );
     assert!(
-        !rows.iter().any(|row| row.contains("#1") || row.contains("main chat")),
-        "no session rows are drawn in the main screen: {rows:?}"
+        rows.last().is_some_and(|row| row.contains("#3")) && !rows.iter().any(|row| row.contains("main chat")),
+        "the task block is the last rows of the screen, below the status line: {rows:?}"
     );
 }
 
@@ -754,8 +758,8 @@ fn status_line_with_two_background_tasks_and_unmeasured_ctx_fits_80_columns_with
 
     assert_eq!(
         line.trim(),
-        "edit (Shift+Tab) \u{00B7} full access \u{00B7} ctx:\u{2013} \u{00B7} 2 background tasks \u{00B7} Ctrl+G to manage",
-        "mode with its key hint, access, ctx, the background count and the manage hint, measured as written: {line:?}"
+        "edit (Shift+Tab) \u{00B7} full access \u{00B7} ctx:\u{2013}",
+        "mode with its key hint, access and ctx; the task block replaces the background count and the manage hint: {line:?}"
     );
     assert!(UnicodeWidthStr::width(line.as_str()) <= 80, "{line:?}");
 }

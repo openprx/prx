@@ -12,7 +12,7 @@ use super::render_input::{
 };
 use super::status_line::render_status_line;
 use super::status_style;
-use super::task_panel::{render_task_panel, task_panel_height};
+use super::task_panel::{PanelRows, render_task_panel, task_panel_rows};
 use super::tool_card::{estimate_reasoning_tokens, render_reasoning_card, tool_card_glyphs};
 use super::tool_rows::{ToolCallView, push_tool_run};
 use super::{
@@ -485,23 +485,27 @@ pub(super) fn fullscreen_bottom_chrome_height_for_width<V: BottomChromeView + ?S
 }
 
 /// Bottom chrome, top to bottom: the gap row (the "new output below" notice
-/// while scrolled up), the input box, and the one status line. Nothing else
-/// sits between the transcript and the input; background sessions are
-/// reached through Ctrl+G.
+/// while scrolled up), the input box, the one status line and, while
+/// background tasks run, a blank row and the task block as the last rows.
 pub(super) fn render_fullscreen_bottom_chrome_at<V: BottomChromeView + ?Sized>(
     frame: &mut Frame,
     area: Rect,
     state: &V,
     show_new_output_below: bool,
-    panel_rows: u16,
+    panel: PanelRows,
 ) {
     let visible_input_rows = input_visual_rows_for_width(state, area.width).clamp(1, INPUT_MAX_VISIBLE_ROWS);
     let input_height = u16::try_from(visible_input_rows.saturating_add(1)).unwrap_or(2);
     let fixed_rows = TRANSCRIPT_CHROME_GAP_HEIGHT
         .saturating_add(input_height)
         .saturating_add(STATUS_LINE_HEIGHT);
-    let panel_rows = panel_rows.min(area.height.saturating_sub(fixed_rows));
-    let spacer_rows = area.height.saturating_sub(fixed_rows.saturating_add(panel_rows));
+    let block_rows = panel.block.min(area.height.saturating_sub(fixed_rows));
+    let blank_rows = panel
+        .blank
+        .min(area.height.saturating_sub(fixed_rows).saturating_sub(block_rows));
+    let spacer_rows = area
+        .height
+        .saturating_sub(fixed_rows.saturating_add(block_rows).saturating_add(blank_rows));
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -509,13 +513,14 @@ pub(super) fn render_fullscreen_bottom_chrome_at<V: BottomChromeView + ?Sized>(
             Constraint::Length(TRANSCRIPT_CHROME_GAP_HEIGHT),
             Constraint::Length(spacer_rows),
             Constraint::Length(input_height),
-            Constraint::Length(panel_rows),
             Constraint::Length(STATUS_LINE_HEIGHT),
+            Constraint::Length(blank_rows),
+            Constraint::Length(block_rows),
         ])
         .split(area);
 
-    let (Some(&gap_area), Some(&input_area), Some(&panel_area), Some(&status_area)) =
-        (chunks.first(), chunks.get(2), chunks.get(3), chunks.get(4))
+    let (Some(&gap_area), Some(&input_area), Some(&status_area), Some(&panel_area)) =
+        (chunks.first(), chunks.get(2), chunks.get(3), chunks.get(5))
     else {
         return;
     };
@@ -526,8 +531,8 @@ pub(super) fn render_fullscreen_bottom_chrome_at<V: BottomChromeView + ?Sized>(
     if !matches!(state.focus(), crate::chat::sessions::FocusTarget::Transcript) {
         render_input(frame, input_area, state);
     }
-    render_task_panel(frame, panel_area, state);
     render_status_line(frame, status_area, state);
+    render_task_panel(frame, panel_area, state);
 }
 
 pub fn render_fullscreen_chat<V: BottomChromeView + ?Sized>(
@@ -548,8 +553,8 @@ pub fn render_fullscreen_chat_with_selection<V: BottomChromeView + ?Sized>(
     frame.render_widget(Clear, frame_area);
 
     let chrome_height = fullscreen_bottom_chrome_height_for_width(state, frame_area.width).min(frame_area.height);
-    let panel_height = task_panel_height(state, frame_area.height, chrome_height);
-    let chrome_height = chrome_height.saturating_add(panel_height).min(frame_area.height);
+    let panel_rows = task_panel_rows(state, frame_area.height, chrome_height);
+    let chrome_height = chrome_height.saturating_add(panel_rows.total()).min(frame_area.height);
     let content_height = frame_area.height.saturating_sub(chrome_height);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -562,7 +567,7 @@ pub fn render_fullscreen_chat_with_selection<V: BottomChromeView + ?Sized>(
     let (transcript_area, panel_area) = fullscreen_content_areas(content_area, state);
     render_fullscreen_transcript(frame, transcript_area, state, scroll, selection);
     render_fullscreen_panel(frame, panel_area, state);
-    render_fullscreen_bottom_chrome_at(frame, chrome_area, state, scroll.new_output_below, panel_height);
+    render_fullscreen_bottom_chrome_at(frame, chrome_area, state, scroll.new_output_below, panel_rows);
     render_fullscreen_overlays(frame, content_area, state);
 }
 
@@ -621,7 +626,8 @@ pub(super) fn render_fullscreen_panel<V: BottomChromeView + ?Sized>(frame: &mut 
             state.ascii_fallback(),
         );
     } else if let Some(view) = state.active_session_view() {
-        render_active_session_view(frame, area, view, state.ascii_fallback());
+        let entry = state.sessions_entries().iter().find(|entry| entry.seq == view.seq);
+        render_active_session_view(frame, area, view, entry, state.ascii_fallback());
     }
 }
 
