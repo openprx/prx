@@ -46,8 +46,14 @@ pub enum MailboxError {
     PeerNotAllowed,
     #[error("owner_mismatch")]
     OwnerMismatch,
+    /// The peer did not answer; the transport reason when one is known.
     #[error("peer_unavailable")]
-    PeerUnavailable,
+    PeerUnavailable(Option<String>),
+    /// The peer could not be reached for a reason other than a refused
+    /// connection, a timeout or an unreachable network (for example a denied
+    /// local network permission or an unreachable host).
+    #[error("peer_unreachable")]
+    PeerUnreachable(String),
     #[error("remote_not_enabled")]
     RemoteNotEnabled,
     #[error("invalid_address")]
@@ -108,6 +114,36 @@ pub enum MailboxError {
     Unauthorized,
     #[error("mailbox_identity_immutable")]
     IdentityImmutable,
+}
+
+impl MailboxError {
+    /// The transport reason of an unavailable or unreachable peer.
+    #[must_use]
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::PeerUnavailable(reason) => reason.as_deref(),
+            Self::PeerUnreachable(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
+    /// The form a process child receives through the worker pipe: the code,
+    /// then the reason after a line break when there is one.
+    #[must_use]
+    pub(crate) fn to_wire(&self) -> String {
+        self.reason()
+            .map_or_else(|| self.to_string(), |reason| format!("{self}\n{reason}"))
+    }
+
+    /// The inverse of [`Self::to_wire`] in a process child.
+    #[must_use]
+    pub(crate) fn from_wire(text: String) -> Self {
+        match text.split_once('\n') {
+            Some(("peer_unavailable", reason)) => Self::PeerUnavailable(Some(reason.to_owned())),
+            Some(("peer_unreachable", reason)) => Self::PeerUnreachable(reason.to_owned()),
+            _ => Self::PublicationRefused(text),
+        }
+    }
 }
 
 pub type MailboxResult<T> = Result<T, MailboxError>;

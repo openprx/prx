@@ -1,5 +1,5 @@
 //! Resolve receiving owners through the authenticated pin route, never tool JSON.
-use super::{RemoteTransport, bounded_response, transport_reason};
+use super::{RemoteTransport, bounded_response, reason_text, transport_reason};
 use crate::messaging::{
     RecipientPin, SessionAddr,
     mailbox::{MailboxAuthority, MailboxError, MailboxResult},
@@ -28,7 +28,8 @@ impl RemoteTransport {
                     MailboxError::PeerNotAllowed => "peer_not_allowed",
                     MailboxError::OwnerMismatch => "owner_mismatch",
                     MailboxError::RemoteNotEnabled => "remote_not_enabled",
-                    MailboxError::PeerUnavailable => "peer_unavailable",
+                    MailboxError::PeerUnavailable(_) => "peer_unavailable",
+                    MailboxError::PeerUnreachable(_) => "peer_unreachable",
                     _ => "peer_resolution_failed",
                 };
                 tracing::warn!(reason, "A2A recipient resolution refused");
@@ -73,7 +74,7 @@ impl RemoteTransport {
             .json(&serde_json::json!({"to":{"instance":target.instance,"session":target.session,"agent":target.agent}}))
             .send();
         let response = tokio::select! {
-            () = cancellation.cancelled() => return Err(MailboxError::PeerUnavailable),
+            () = cancellation.cancelled() => return Err(MailboxError::PeerUnavailable(None)),
             response = request => response,
         }
         .inspect_err(|error| {
@@ -88,11 +89,15 @@ impl RemoteTransport {
                 serde_json::from_slice::<PinResponse>(
                     &bounded_response(response)
                         .await
-                        .map_err(|_| MailboxError::PeerUnavailable)?,
+                        .map_err(|_| MailboxError::PeerUnavailable(None))?,
                 )
                 .map_err(|_| MailboxError::InvalidPin)?
             }
-            Err(error) if offline(&error) => {
+            Err(error) => {
+                let refusal = pin_failure(&error);
+                if !offline(&error) {
+                    return Err(refusal);
+                }
                 let store = runtime.store.clone();
                 let (source, target) = (source.clone(), target.clone());
                 let workspace = runtime.workspace.clone();
@@ -101,7 +106,7 @@ impl RemoteTransport {
                 })
                 .await
                 .map_err(|_| MailboxError::Storage)??
-                .ok_or(MailboxError::PeerUnavailable)?;
+                .ok_or(refusal)?;
                 PinResponse {
                     to,
                     pin: RecipientPin {
@@ -112,7 +117,6 @@ impl RemoteTransport {
                     expires_at: chrono::Utc::now().timestamp() + 86400,
                 }
             }
-            Err(_) => return Err(MailboxError::PeerNotAllowed),
         };
         if pin.to.instance != target.instance || pin.to.session != target.session || pin.to.agent != target.agent {
             return Err(MailboxError::InvalidPin);
@@ -131,6 +135,21 @@ impl RemoteTransport {
             pin: pin.pin,
             pin_expires_at: pin.expires_at,
         })
+    }
+}
+/// The refusal of a failed pin request. Connection refused, timeout and an
+/// unreachable network keep `peer_unavailable`; every other transport error
+/// is `peer_unreachable`. Both carry the transport reason, never the address.
+fn pin_failure(error: &reqwest::Error) -> MailboxError {
+    let (reason, os_code) = transport_reason(error);
+    let text = reason_text(reason, os_code);
+    if matches!(
+        reason,
+        "peer_connection_refused" | "peer_timeout" | "peer_network_unreachable"
+    ) {
+        MailboxError::PeerUnavailable(Some(text))
+    } else {
+        MailboxError::PeerUnreachable(text)
     }
 }
 fn offline(error: &reqwest::Error) -> bool {

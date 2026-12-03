@@ -62,6 +62,12 @@ pub fn send_result(result: MailboxResult<MailboxPublished>) -> Value {
             json!({"status":match sent.state {MailboxSendState::Failed=>"failed",MailboxSendState::Acked=>"accepted",_=>"queued"},
             "message_id":sent.message_id,"state":sent.ack_state,"error":sent.error})
         }
-        Err(error) => json!({"status":"failed","message_id":null,"state":null,"error":error.to_string()}),
+        Err(error) => {
+            let mut value = json!({"status":"failed","message_id":null,"state":null,"error":error.to_string()});
+            if let (Some(reason), Some(object)) = (error.reason(), value.as_object_mut()) {
+                object.insert("reason".into(), json!(reason));
+            }
+            value
+        }
     }
 }

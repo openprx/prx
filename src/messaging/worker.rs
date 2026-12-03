@@ -135,7 +135,7 @@ impl WorkerMailboxFactory for WorkerMailboxes {
                                 }.await.map_err(|error| {
                                     // Resolver and store errors contain typed causes only.
                                     error.downcast_ref::<super::mailbox::MailboxError>()
-                                        .map_or_else(|| "mailbox_storage_error".to_owned(), ToString::to_string)
+                                        .map_or_else(|| "mailbox_storage_error".to_owned(), super::mailbox::MailboxError::to_wire)
                                 });
                                 controls.send(WorkerControlFrame::MessageResult { message_id, result })
                                     .await.context("worker control closed")
@@ -304,6 +304,6 @@ impl MailboxSender for WorkerSender {
         received
             .await
             .map_err(|_| MailboxError::Storage)?
-            .map_err(MailboxError::PublicationRefused)
+            .map_err(MailboxError::from_wire)
     }
 }
