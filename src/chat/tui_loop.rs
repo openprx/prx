@@ -1011,7 +1011,6 @@ pub(super) fn run_tui_unified_loop(
                         }
                     }
                     tui::KeyDispatch::AttachSession { seq } => {
-                        tracing::info!(seq, key = ?key.code, "chat.attach_requested_by_key");
                         // Close the switcher in the snapshot, then route a
                         // synthetic `/attach <seq>` through the same input channel
                         // user submissions use, so the async main loop performs
