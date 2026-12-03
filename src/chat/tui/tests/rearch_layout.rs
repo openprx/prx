@@ -279,13 +279,30 @@ fn fullscreen_focused_completed_session_stays_named_in_the_prompt_until_detach()
     state.sessions_cache = vec![done];
     state.sessions_status = "sessions: 1 completed".to_string();
     state.focus = crate::chat::sessions::FocusTarget::Session { seq: 1 };
+    state.active_session_view = Some(crate::chat::sessions::ActiveSessionView {
+        turns: Vec::new(),
+        seq: 1,
+        kind: "agent".to_string(),
+        title: "p / m".to_string(),
+        lines: vec!["child output".to_string()],
+        truncated: false,
+        scroll_offset: 0,
+    });
     let mut scroll = FullscreenTranscriptScroll::default();
 
     let rows = fullscreen_rows(&state, 100, 24, &mut scroll);
 
+    // The child view is named by its first row (the prompt is the main chat's
+    // `\u{203A}`), which stays until the user detaches.
     assert!(
-        rows.iter().any(|row| row.starts_with("agent #1 \u{25B8}")),
-        "the focused child stays named in the input prompt until the user detaches: {rows:?}"
+        rows.first().is_some_and(|row| row.contains("Viewing #1 agent")
+            && row.contains("done")
+            && row.contains("Esc back to main chat")),
+        "the focused child stays named in the Viewing row until the user detaches: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.starts_with('\u{203A}')),
+        "the input prompt is the main chat's: {rows:?}"
     );
 }
 

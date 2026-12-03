@@ -302,8 +302,8 @@ fn fullscreen_scroll_focus_rules_do_not_steal_input_or_child_keys() {
     let out = dispatch_global_key(key(KeyCode::Down), &mut strip_state);
     assert_eq!(
         out,
-        KeyDispatch::ScrollTranscriptDown,
-        "bottom entries do not steal bare Down from transcript scrolling"
+        KeyDispatch::TaskPanelDown,
+        "bare Down with a running task asks the loop to focus the task block"
     );
     assert!(strip_state.input.is_empty());
 
@@ -758,8 +758,8 @@ fn status_line_with_two_background_tasks_and_unmeasured_ctx_fits_80_columns_with
 
     assert_eq!(
         line.trim(),
-        "edit (Shift+Tab) \u{00B7} full access \u{00B7} ctx:\u{2013}",
-        "mode with its key hint, access and ctx; the task block replaces the background count and the manage hint: {line:?}"
+        "edit (Shift+Tab) \u{00B7} full access \u{00B7} ctx:\u{2013} \u{00B7} 0 tok used \u{00B7} p/m \u{00B7} $0.00",
+        "the task block replaces the background count and the manage hint, so the room they took goes to tokens, model and cost: {line:?}"
     );
     assert!(UnicodeWidthStr::width(line.as_str()) <= 80, "{line:?}");
 }
@@ -840,13 +840,13 @@ fn background_list_overlay_footer_and_empty_text() {
     let rows = fullscreen_rows(&state, 100, 20, &mut scroll);
     assert!(
         rows.iter()
-            .any(|row| row.contains("\u{2191}\u{2193} move \u{00B7} Enter open \u{00B7} Esc back to chat")),
-        "footer names Esc as the way back to the chat: {rows:?}"
+            .any(|row| row.contains("\u{2191}\u{2193} move \u{00B7} Enter open \u{00B7} Esc back to input")),
+        "the title row's hint names Esc as the way back to the input: {rows:?}"
     );
     assert!(
         rows.iter()
-            .all(|row| !row.contains("transcript") && !row.contains("T #0")),
-        "no transcript row: {rows:?}"
+            .all(|row| !row.contains("Transcript (read-only)") && !row.contains("T #0")),
+        "no transcript viewer row in the list: {rows:?}"
     );
 
     state.switcher = Some(crate::chat::sessions::SwitcherState::new(Vec::new()));

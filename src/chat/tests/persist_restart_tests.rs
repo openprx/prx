@@ -440,15 +440,20 @@ async fn guarded_inbound_failure_returns_store_cause_and_recovery_hint() {
         let config = config_at(dir.path());
         let generation = crate::config::new_shared(config).pin();
         let result = guarded_input(memory, &generation, "prx-rejected-run").await;
+        // A store-rejected input with nothing stored is refused, not fatal: the
+        // chat shows one line naming the cause and the size.
         let text = match result {
-            Err(error) => error.to_string(),
+            Err(error) => error
+                .downcast_ref::<crate::chat::binding::ChatInputNotRecorded>()
+                .map(|refusal| refusal.notice(crate::chat::image_input_check::RefusedInputReturn::InputBox))
+                .unwrap_or_else(|| panic!("a refused input must be ChatInputNotRecorded: {error:#}")),
             Ok(_) => panic!("failed inbound write was accepted"),
         };
         for expected in [
-            "chat input persistence failed",
-            "brain.db",
+            "Not sent: the message (2 bytes) could not be stored:",
             "inbound write rejected by store",
-            "Restart to retry ingress recovery",
+            "Your message is back in the input.",
+            "Details are in chat.log.",
         ] {
             assert!(text.contains(expected), "missing {expected}: {text}");
         }
@@ -481,20 +486,25 @@ async fn recovery_failure_keeps_run_and_store_names_in_reply_and_chat_log() {
         Err(error) => error,
         Ok(_) => panic!("a store fault on the new row must refuse the input"),
     };
-    let reply = error.to_string();
+    // The line the chat shows for the refusal; the run and the store are named
+    // in chat.log, not in the reply.
+    let reply = error
+        .downcast_ref::<crate::chat::binding::ChatInputNotRecorded>()
+        .map(|refusal| refusal.notice(crate::chat::image_input_check::RefusedInputReturn::InputBox))
+        .unwrap_or_else(|| panic!("a refused input must be ChatInputNotRecorded: {error:#}"));
     let log = std::fs::read_to_string(&log_path).unwrap();
     let line = log
         .lines()
         .find(|line| line.contains("chat input persistence failed"))
         .unwrap();
     for expected in [
-        run,
-        "brain.db",
-        "inbound write rejected by store",
-        "Restart to retry ingress recovery",
+        "Not sent: the message (",
+        "could not be stored: inbound write rejected by store",
+        "Details are in chat.log.",
     ] {
         assert!(reply.contains(expected), "missing {expected}: {reply}");
     }
+    assert!(!reply.contains(run), "the reply does not carry the run id: {reply}");
     // The run id reaches the log as its class (length and digest), never as text.
     let run_class = format!("run_id=kind=text len={}", run.len());
     let run_digest = crate::agent::diagnostics::text_class(run).to_string();

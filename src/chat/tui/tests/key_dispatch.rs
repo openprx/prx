@@ -1036,8 +1036,8 @@ fn dispatch_directional_session_switching_obeys_focus_input_matrix() {
     );
     assert_eq!(
         dispatch_global_key(key(KeyCode::Down), &mut state),
-        KeyDispatch::ScrollTranscriptDown,
-        "main+empty Down scrolls the transcript"
+        KeyDispatch::TaskPanelDown,
+        "main+empty Down on the input's last line, with tasks running, asks the loop to focus the task block (it scrolls instead while the conversation is scrolled up)"
     );
     assert_eq!(
         dispatch_global_key(key(KeyCode::Left), &mut state),
