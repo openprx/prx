@@ -283,12 +283,37 @@ pub(super) fn push_live_turn_transcript_lines<'a, V: BottomChromeView + ?Sized>(
     push_waiting_queued_lines(lines, state);
 }
 
+/// The child's output joined into one text, without blank rows right before a
+/// closing code fence or at the end (they draw as an empty `|` row).
+fn trim_blank_rows_before_closing_fence(lines: &[String]) -> String {
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut in_fence = false;
+    for line in lines {
+        if line.trim_start().starts_with("```") {
+            if in_fence {
+                while out.last().is_some_and(|last| last.trim().is_empty()) {
+                    out.pop();
+                }
+            }
+            in_fence = !in_fence;
+        }
+        out.push(line.as_str());
+    }
+    while out.last().is_some_and(|last| last.trim().is_empty()) {
+        out.pop();
+    }
+    out.join("\n")
+}
+
 fn push_live_turn_rows<'a, V: BottomChromeView + ?Sized>(lines: &mut Vec<Line<'a>>, state: &'a V) {
     if let Some(view) = state.active_session_view().filter(|view| view.kind == "agent") {
         if !view.lines.is_empty() {
             push_assistant_rendered_lines(
                 lines,
-                render_streaming_assistant_markdown_lines(&view.lines.join("\n"), state.ascii_fallback()),
+                render_streaming_assistant_markdown_lines(
+                    &trim_blank_rows_before_closing_fence(&view.lines),
+                    state.ascii_fallback(),
+                ),
                 state.ascii_fallback(),
             );
         }
@@ -717,6 +742,19 @@ pub(super) fn render_fullscreen_transcript<V: BottomChromeView + ?Sized>(
     scroll.last_tail_marker = tail_marker;
     let top_scroll = u16::try_from(top_scroll).unwrap_or(u16::MAX);
 
+    // A child transcript shorter than the view sits at the bottom of it, above
+    // the input.
+    let child_view = state.active_session_view().is_some_and(|view| view.kind == "agent");
+    let area = if child_view && total_rows < visible_rows {
+        let pad = u16::try_from(visible_rows.saturating_sub(total_rows)).unwrap_or(0);
+        Rect {
+            y: area.y.saturating_add(pad),
+            height: area.height.saturating_sub(pad),
+            ..area
+        }
+    } else {
+        area
+    };
     let paragraph = Paragraph::new(Text::from(lines))
         .wrap(Wrap { trim: false })
         .scroll((top_scroll, 0));

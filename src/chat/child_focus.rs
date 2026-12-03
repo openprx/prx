@@ -62,12 +62,16 @@ impl ChildFocusContext<'_> {
                     .collect();
             }
         }
+        // The same rules whether the child runs or has finished: the turns are
+        // what the user and the model said, the lines are the run's retained
+        // output (text and tool rows), kept after the task ends.
+        let turns = public_child_turns(turns, !lines.is_empty());
         Ok(super::sessions::ActiveSessionView {
             seq,
             kind: "agent".into(),
             title: format!("{} / {} · {:?}", record.provider, record.model, record.level),
             turns,
-            lines: if self.busy(&record).await { lines } else { Vec::new() },
+            lines,
             truncated: false,
             scroll_offset,
         })
@@ -573,4 +577,102 @@ impl ChildFocus {
         }
         outputs
     }
+}
+
+/// The turns of a child view as the user reads them. The stored history is the
+/// model's raw messages: a user message carries recalled records and a clock
+/// line, an assistant tool call is JSON, a tool result is JSON. User turns lose
+/// what PRX added. With retained run output (`has_output`) the assistant and
+/// tool rows are that output and are dropped here; without it (a restored
+/// child) they are rebuilt as the live rows `-> tool(args)` and `ok tool`.
+fn public_child_turns(turns: Vec<ChildTurn>, has_output: bool) -> Vec<ChildTurn> {
+    let mut out: Vec<ChildTurn> = Vec::new();
+    let mut rows: Vec<String> = Vec::new();
+    let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let flush = |out: &mut Vec<ChildTurn>, rows: &mut Vec<String>, at: chrono::DateTime<chrono::Utc>| {
+        if !rows.is_empty() {
+            out.push(ChildTurn {
+                role: "assistant".into(),
+                content: rows.join("\n"),
+                timestamp: at,
+                event_id: None,
+            });
+            rows.clear();
+        }
+    };
+    for turn in turns {
+        match turn.role.as_str() {
+            "user" => {
+                flush(&mut out, &mut rows, turn.timestamp);
+                let text = crate::agent::context_recall::user_authored_text(&turn.content)
+                    .trim()
+                    .to_owned();
+                if !text.is_empty() {
+                    out.push(ChildTurn { content: text, ..turn });
+                }
+            }
+            "assistant" if !has_output => {
+                let value = serde_json::from_str::<serde_json::Value>(&turn.content).ok();
+                let calls = value
+                    .as_ref()
+                    .and_then(|value| value.get("tool_calls"))
+                    .and_then(serde_json::Value::as_array);
+                let Some(calls) = calls else {
+                    flush(&mut out, &mut rows, turn.timestamp);
+                    out.push(turn);
+                    continue;
+                };
+                if let Some(text) = value
+                    .as_ref()
+                    .and_then(|value| value.get("content"))
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|text| !text.trim().is_empty())
+                {
+                    flush(&mut out, &mut rows, turn.timestamp);
+                    out.push(ChildTurn {
+                        content: text.to_owned(),
+                        ..turn.clone()
+                    });
+                }
+                for call in calls {
+                    let name = call.get("name").and_then(serde_json::Value::as_str).unwrap_or("tool");
+                    if let Some(id) = call.get("id").and_then(serde_json::Value::as_str) {
+                        names.insert(id.to_owned(), name.to_owned());
+                    }
+                    let args = call
+                        .get("arguments")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                        .map(|args| args.to_string())
+                        .unwrap_or_default();
+                    rows.push(if args.is_empty() || args == "{}" {
+                        format!("\u{2192} {name}")
+                    } else {
+                        format!("\u{2192} {name}({args})")
+                    });
+                }
+            }
+            "tool" if !has_output => {
+                let name = serde_json::from_str::<serde_json::Value>(&turn.content)
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .get("tool_call_id")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .and_then(|id| names.get(&id).cloned())
+                    .unwrap_or_else(|| "tool".to_owned());
+                rows.push(format!("\u{2713} {name}"));
+            }
+            "assistant" | "tool" => {}
+            _ => {
+                flush(&mut out, &mut rows, turn.timestamp);
+                out.push(turn);
+            }
+        }
+    }
+    let at = out.last().map_or_else(chrono::Utc::now, |turn| turn.timestamp);
+    flush(&mut out, &mut rows, at);
+    out
 }

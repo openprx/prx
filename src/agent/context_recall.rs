@@ -36,6 +36,17 @@ const SHARED_EVENTS_HEADER: &str = "[Recalled records from other sessions of thi
 /// document evidence together), so the typed text starts on its own line after it.
 const RECALLED_PREAMBLE_END: &str = "[End of recalled records. The user's message follows.]\n";
 
+/// The text the user wrote in a stored user message: without the recalled
+/// records PRX put before it and without the clock line it appended. A message
+/// that carries neither is returned whole.
+pub(crate) fn user_authored_text(content: &str) -> &str {
+    let text = content
+        .rfind(RECALLED_PREAMBLE_END)
+        .and_then(|at| content.get(at.saturating_add(RECALLED_PREAMBLE_END.len())..))
+        .unwrap_or(content);
+    super::turn_contracts::without_current_time_tail(text).unwrap_or(text)
+}
+
 /// Characters of a row's session id shown on its shared events line.
 const SHARED_EVENT_SESSION_ID_CHARS: usize = 8;
 

@@ -1190,10 +1190,19 @@ Retry with a compatible model: /provider {shown} <model>",
                                 Ok(run_id) => {
                                     let sid = crate::chat::sessions::id::SessionId::from_run_id(&run_id);
                                     let was_following_before_attach = attached_follow.is_some();
-                                    let is_terminal = chat_sessions.is_terminal_for_seq(seq).await.unwrap_or(false);
                                     let views = chat_sessions.snapshot().await;
                                     let view_meta = views.iter().find(|view| view.seq == seq);
-                                    let tail_lines = match chat_sessions.tail(seq, ATTACH_TAIL_LINES).await {
+                                    // An agent's stored history is the model's raw
+                                    // messages (recalled context, JSON tool calls); its
+                                    // view is built from the turns and the retained run
+                                    // output by the child view, not from the raw tail.
+                                    let is_agent = view_meta.is_some_and(|view| {
+                                        view.kind == crate::chat::sessions::model::ManagedKind::Agent
+                                    });
+                                    let tail_lines = if is_agent {
+                                        Vec::new()
+                                    } else {
+                                        match chat_sessions.tail(seq, ATTACH_TAIL_LINES).await {
                                         Ok(lines) => lines
                                             .into_iter()
                                             .map(|line| format!("[{}] {}", line.role, line.content))
@@ -1202,15 +1211,14 @@ Retry with a compatible model: /provider {shown} <model>",
                                             emit_chat_output(&format!("Attach tail failed: {e}"));
                                             Vec::new()
                                         }
+                                        }
                                     };
                                     let (ring_lines, truncated) = session_rings.get(&sid).map_or_else(
                                         || (Vec::new(), false),
                                         |ring| {
-                                            let lines = if is_terminal {
-                                                Vec::new()
-                                            } else {
-                                                ring.recent_lines(crate::chat::sessions::event::DEFAULT_RING_CAPACITY)
-                                            };
+                                            // The retained output shows after the task ends too.
+                                            let lines =
+                                                ring.recent_lines(crate::chat::sessions::event::DEFAULT_RING_CAPACITY);
                                             (lines, ring.is_truncated())
                                         },
                                     );
