@@ -493,9 +493,12 @@ async fn recovery_failure_keeps_run_and_store_names_in_reply_and_chat_log() {
         .map(|refusal| refusal.notice(crate::chat::image_input_check::RefusedInputReturn::InputBox))
         .unwrap_or_else(|| panic!("a refused input must be ChatInputNotRecorded: {error:#}"));
     let log = std::fs::read_to_string(&log_path).unwrap();
+    // The store refused the row and nothing was written: the log says so and
+    // that there is nothing to recover. No run was recorded, so the line names
+    // the store and classifies the error, not a run.
     let line = log
         .lines()
-        .find(|line| line.contains("chat input persistence failed"))
+        .find(|line| line.contains("chat input not stored; nothing was written and there is nothing to recover"))
         .unwrap();
     for expected in [
         "Not sent: the message (",
@@ -505,7 +508,42 @@ async fn recovery_failure_keeps_run_and_store_names_in_reply_and_chat_log() {
         assert!(reply.contains(expected), "missing {expected}: {reply}");
     }
     assert!(!reply.contains(run), "the reply does not carry the run id: {reply}");
-    // The run id reaches the log as its class (length and digest), never as text.
+    for expected in ["brain.db", "sha256="] {
+        assert!(
+            line.contains(expected),
+            "the log line names the store and classifies the error: missing {expected}: {line}"
+        );
+    }
+    assert!(
+        !line.contains(run),
+        "the log line never carries the run id text: {line}"
+    );
+    assert!(
+        !log.lines()
+            .any(|line| line.contains("restart to retry ingress recovery")),
+        "a refusal with nothing written does not promise a recovery: {log}"
+    );
+    assert!(!reply.contains('/'), "full paths must stay out of the reply: {reply}");
+    let store = dir.path().join("memory/brain.db");
+    assert!(
+        !line.contains(store.to_str().unwrap()) && !line.contains("inbound write rejected by store"),
+        "the log line carries the error's class, never its text or the store path: {line}"
+    );
+
+    // An unconfirmed write (a timeout, a found row, a failed lookup) keeps the
+    // recovery wording and classifies the run id: its length and digest, never
+    // the text.
+    let unconfirmed =
+        anyhow::anyhow!("disk I/O error").context(crate::runtime::ingress_recovery::IngressRecoveryDiagnostic {
+            run_id: run.into(),
+            memory_store: dir.path().join("memory/brain.db"),
+        });
+    let _ = crate::chat::binding::chat_input_persistence_failure(&unconfirmed);
+    let log = std::fs::read_to_string(&log_path).unwrap();
+    let line = log
+        .lines()
+        .find(|line| line.contains("chat input persistence failed"))
+        .unwrap();
     let run_class = format!("run_id=kind=text len={}", run.len());
     let run_digest = crate::agent::diagnostics::text_class(run).to_string();
     for expected in [run_class.as_str(), run_digest.as_str(), "brain.db", "sha256="] {
@@ -517,12 +555,6 @@ async fn recovery_failure_keeps_run_and_store_names_in_reply_and_chat_log() {
     assert!(
         !line.contains(run),
         "the log line never carries the run id text: {line}"
-    );
-    assert!(!reply.contains('/'), "full paths must stay out of the reply: {reply}");
-    let store = dir.path().join("memory/brain.db");
-    assert!(
-        !line.contains(store.to_str().unwrap()) && !line.contains("inbound write rejected by store"),
-        "the log line carries the error's class, never its text or the store path: {line}"
     );
     assert!(line.contains("run_id="), "missing structured run field: {line}");
 
