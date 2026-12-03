@@ -243,10 +243,10 @@ fn update_frontmatter_skill_md(
         yaml_block.to_string()
     };
 
-    let updated_body = match instructions {
-        Some(new_instructions) => format!("\n{new_instructions}\n"),
-        None => existing_body.to_string(),
-    };
+    let updated_body = instructions.map_or_else(
+        || existing_body.to_string(),
+        |new_instructions| format!("\n{new_instructions}\n"),
+    );
 
     Ok(format!("---\n{updated_yaml}\n---\n{updated_body}"))
 }
@@ -297,10 +297,10 @@ fn update_plain_skill_md(
                 .and_then(|idx| lines.get(idx))
                 .map(|line| line.trim())
                 .filter(|line| !line.is_empty());
-            match existing_desc {
-                Some(desc) => format!("{heading}\n\n{desc}\n\n{new_instr}\n"),
-                None => format!("{heading}\n\n{new_instr}\n"),
-            }
+            existing_desc.map_or_else(
+                || format!("{heading}\n\n{new_instr}\n"),
+                |desc| format!("{heading}\n\n{desc}\n\n{new_instr}\n"),
+            )
         }
         (None, None) => existing.to_string(),
     }
