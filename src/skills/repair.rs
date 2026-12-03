@@ -424,16 +424,20 @@ fn next_hint(diagnostic: &SkillDiagnostic, skill_dir: &Path) -> String {
             "add a SKILL.toml or SKILL.md to {} with file tools, then call skills_manage validate",
             skill_dir.display()
         ),
-        _ => match diagnostic.line {
-            Some(line) => format!(
-                "fix {} at line {line} with file_edit, then call skills_manage validate",
-                diagnostic.file.display()
-            ),
-            None => format!(
-                "fix {} with file_edit, then call skills_manage validate",
-                diagnostic.file.display()
-            ),
-        },
+        _ => diagnostic.line.map_or_else(
+            || {
+                format!(
+                    "fix {} with file_edit, then call skills_manage validate",
+                    diagnostic.file.display()
+                )
+            },
+            |line| {
+                format!(
+                    "fix {} at line {line} with file_edit, then call skills_manage validate",
+                    diagnostic.file.display()
+                )
+            },
+        ),
     }
 }
 

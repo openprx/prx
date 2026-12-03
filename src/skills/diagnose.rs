@@ -41,7 +41,7 @@ impl SkillDiagnostic {
         }
     }
 
-    fn at(mut self, line: u32, column: Option<u32>) -> Self {
+    const fn at(mut self, line: u32, column: Option<u32>) -> Self {
         self.line = Some(line);
         self.column = column;
         self
