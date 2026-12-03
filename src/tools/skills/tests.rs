@@ -650,7 +650,7 @@ fn offered_actions(tool: &SkillsManageTool) -> Vec<String> {
 fn lifecycle_actions_offered_match_the_policy_owner_split() {
     let workspace = TempDir::new().unwrap();
     let legacy = [
-        "create", "install", "update", "enable", "disable", "validate", "repair", "sync", "remove",
+        "create", "install", "update", "edit", "enable", "disable", "validate", "repair", "sync", "remove",
     ];
     let plain = SkillsManageTool::new(
         workspace.path().to_path_buf(),
@@ -1295,6 +1295,7 @@ async fn isolated_lifecycle_callers_cannot_write_the_shared_workspace() {
         "create",
         "install",
         "update",
+        "edit",
         "enable",
         "disable",
         "validate",
@@ -1345,4 +1346,105 @@ async fn a_refused_call_does_not_spend_its_grant() {
         "the grant was not burned by the refused call: {:?}",
         then.error
     );
+}
+
+#[tokio::test]
+async fn skills_manage_edit_updates_workspace_skills_atomically() {
+    let temp = TempDir::new().unwrap();
+    let tool = SkillsManageTool::new(
+        temp.path().to_path_buf(),
+        test_config(temp.path()),
+        Arc::new(SecurityPolicy::default()),
+    );
+    let created = tool
+        .execute(json!({
+            "action": "create",
+            "name": "editable-skill",
+            "description": "Original description",
+            "instructions": "Original step 1"
+        }))
+        .await
+        .unwrap();
+    assert!(created.success, "{:?}", created.error);
+
+    // Requires at least one of description or instructions.
+    let missing_fields = tool
+        .execute(json!({"action": "edit", "name": "editable-skill"}))
+        .await
+        .unwrap();
+    assert!(!missing_fields.success);
+
+    // Edit description only, preserving instructions.
+    let edited_desc = tool
+        .execute(json!({
+            "action": "edit",
+            "name": "editable-skill",
+            "description": "Updated description"
+        }))
+        .await
+        .unwrap();
+    assert!(edited_desc.success, "{:?}", edited_desc.error);
+    let md_path = temp.path().join("skills/editable-skill/SKILL.md");
+    let body = std::fs::read_to_string(&md_path).unwrap();
+    assert!(body.contains("Updated description"));
+    assert!(body.contains("Original step 1"));
+
+    // Edit instructions only, preserving description.
+    let edited_instr = tool
+        .execute(json!({
+            "action": "edit",
+            "name": "editable-skill",
+            "instructions": "Updated step 2"
+        }))
+        .await
+        .unwrap();
+    assert!(edited_instr.success, "{:?}", edited_instr.error);
+    let body = std::fs::read_to_string(&md_path).unwrap();
+    assert!(body.contains("Updated description"));
+    assert!(body.contains("Updated step 2"));
+    assert!(!body.contains("Original step 1"));
+
+    // Edit a SKILL.toml skill's description and instructions.
+    let toml_dir = temp.path().join("skills/toml-skill");
+    std::fs::create_dir_all(&toml_dir).unwrap();
+    std::fs::write(
+        toml_dir.join("SKILL.toml"),
+        "[skill]\nname = \"toml-skill\"\ndescription = \"Old toml desc\"\nversion = \"1.2.3\"\n",
+    )
+    .unwrap();
+    let edited_toml = tool
+        .execute(json!({
+            "action": "edit",
+            "name": "toml-skill",
+            "description": "New toml desc",
+            "instructions": "Follow the toml skill steps."
+        }))
+        .await
+        .unwrap();
+    assert!(edited_toml.success, "{:?}", edited_toml.error);
+    let toml_text = std::fs::read_to_string(toml_dir.join("SKILL.toml")).unwrap();
+    assert!(toml_text.contains("New toml desc"));
+    assert!(toml_text.contains("1.2.3"));
+    let toml_md = std::fs::read_to_string(toml_dir.join("SKILL.md")).unwrap();
+    assert!(toml_md.contains("Follow the toml skill steps."));
+
+    // Symlinked skills cannot be edited in place.
+    #[cfg(unix)]
+    {
+        let external = TempDir::new().unwrap();
+        let linked_src = external.path().join("linked-skill");
+        std::fs::create_dir_all(&linked_src).unwrap();
+        std::fs::write(linked_src.join("SKILL.md"), "# linked\n\nLinked desc\n\nBody\n").unwrap();
+        std::os::unix::fs::symlink(&linked_src, temp.path().join("skills/linked-skill")).unwrap();
+        let linked_edit = tool
+            .execute(json!({
+                "action": "edit",
+                "name": "linked-skill",
+                "description": "Attempted edit"
+            }))
+            .await
+            .unwrap();
+        assert!(!linked_edit.success);
+        assert!(linked_edit.error.unwrap_or_default().contains("symlink"));
+    }
 }

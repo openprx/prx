@@ -1,4 +1,5 @@
 mod h2;
+mod usage;
 use super::traits::{Tool, ToolCategory, ToolResult, ToolSpec, ToolTier};
 use crate::config::Config;
 use crate::runtime::RuntimeAdapter;
@@ -132,7 +133,7 @@ impl Tool for SkillsListTool {
                 "management": {
                     "available": true,
                     "tool": "skills_manage",
-                    "actions": ["create", "install", "update", "enable", "disable", "validate", "repair", "sync", "remove"]
+                    "actions": ["create", "install", "update", "edit", "enable", "disable", "validate", "repair", "sync", "remove"]
                 }
             }))?,
             error: None,
@@ -296,7 +297,7 @@ impl SkillReadTool {
         name: &str,
         resource_path: Option<&str>,
         args: &serde_json::Value,
-    ) -> anyhow::Result<Option<ToolResult>> {
+    ) -> anyhow::Result<Option<(ToolResult, String)>> {
         let Some(owner_id) = execute_managed::checked_run_owner("skill_read", args) else {
             return Ok(None);
         };
@@ -352,21 +353,64 @@ impl SkillReadTool {
         let Some(read) = read else {
             return Ok(None);
         };
-        Ok(Some(ToolResult {
-            success: true,
-            output: serde_json::to_string_pretty(&json!({
-                "skill": name,
-                "resource": read.bundle_dir.join(&read.resource_path),
-                "skill_root": read.bundle_dir,
-                "trust": if read.untrusted_origin { "community_untrusted" } else { "workspace_trusted" },
-                "content": read.content,
-                "managed": true,
-                "revision_id": read.pin.revision_id.as_str(),
-                "generation": read.pin.generation,
-                "pinned": read.pinned,
-            }))?,
-            error: None,
-        }))
+        let revision_id = read.pin.revision_id.as_str().to_owned();
+        Ok(Some((
+            ToolResult {
+                success: true,
+                output: serde_json::to_string_pretty(&json!({
+                    "skill": name,
+                    "resource": read.bundle_dir.join(&read.resource_path),
+                    "skill_root": read.bundle_dir,
+                    "trust": if read.untrusted_origin { "community_untrusted" } else { "workspace_trusted" },
+                    "content": read.content,
+                    "managed": true,
+                    "revision_id": revision_id,
+                    "generation": read.pin.generation,
+                    "pinned": read.pinned,
+                }))?,
+                error: None,
+            },
+            revision_id,
+        )))
+    }
+
+    async fn execute_read(&self, args: &serde_json::Value) -> anyhow::Result<(ToolResult, Option<String>)> {
+        let name = args
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("Missing non-empty 'name' parameter"))?;
+        self.check_child_metadata(name)?;
+        let resource_path = args.get("resource_path").and_then(serde_json::Value::as_str);
+        if let Some((result, revision_id)) = self.read_lifecycle_managed(name, resource_path, args).await? {
+            return Ok((result, Some(revision_id)));
+        }
+        let (target, root, trusted) = self.resolve_target(name, resource_path)?;
+        let metadata = tokio::fs::metadata(&target).await?;
+        if metadata.len() > MAX_SKILL_RESOURCE_BYTES {
+            anyhow::bail!(
+                "Skill resource {} exceeds the {}-byte limit",
+                target.display(),
+                MAX_SKILL_RESOURCE_BYTES
+            );
+        }
+        let content = tokio::fs::read_to_string(&target).await?;
+
+        Ok((
+            ToolResult {
+                success: true,
+                output: serde_json::to_string_pretty(&json!({
+                    "skill": name,
+                    "resource": target,
+                    "skill_root": root,
+                    "trust": if trusted { "workspace_trusted" } else { "community_untrusted" },
+                    "content": content,
+                }))?,
+                error: None,
+            },
+            None,
+        ))
     }
 
     fn resolve_target(&self, name: &str, resource_path: Option<&str>) -> anyhow::Result<(PathBuf, PathBuf, bool)> {
@@ -499,39 +543,31 @@ impl Tool for SkillReadTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<ToolResult> {
-        let name = args
+        let started = std::time::Instant::now();
+        let raw_name = args
             .get("name")
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|name| !name.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("Missing non-empty 'name' parameter"))?;
-        self.check_child_metadata(name)?;
-        let resource_path = args.get("resource_path").and_then(serde_json::Value::as_str);
-        if let Some(result) = self.read_lifecycle_managed(name, resource_path, &args).await? {
-            return Ok(result);
-        }
-        let (target, root, trusted) = self.resolve_target(name, resource_path)?;
-        let metadata = tokio::fs::metadata(&target).await?;
-        if metadata.len() > MAX_SKILL_RESOURCE_BYTES {
-            anyhow::bail!(
-                "Skill resource {} exceeds the {}-byte limit",
-                target.display(),
-                MAX_SKILL_RESOURCE_BYTES
-            );
-        }
-        let content = tokio::fs::read_to_string(&target).await?;
-
-        Ok(ToolResult {
-            success: true,
-            output: serde_json::to_string_pretty(&json!({
-                "skill": name,
-                "resource": target,
-                "skill_root": root,
-                "trust": if trusted { "workspace_trusted" } else { "community_untrusted" },
-                "content": content,
-            }))?,
-            error: None,
-        })
+            .map(str::to_owned);
+        let has_resource = args
+            .get("resource_path")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .is_some_and(|path| !path.is_empty());
+        let outcome = self.execute_read(&args).await;
+        let (revision_id, status) = match &outcome {
+            Ok((result, revision_id)) => (revision_id.as_deref(), if result.success { "ok" } else { "error" }),
+            Err(_) => (None, "error"),
+        };
+        usage::log_read(
+            raw_name.as_deref().unwrap_or("-"),
+            revision_id,
+            has_resource,
+            started.elapsed(),
+            status,
+        );
+        outcome.map(|(result, _)| result)
     }
 
     fn tier(&self) -> ToolTier {
@@ -945,12 +981,12 @@ impl SkillsManageTool {
             if self.controlled.is_some() {return std::sync::Arc::new(h2::parameters_schema());}
             std::sync::Arc::new({
                 let mut actions = vec![
-                    "create", "install", "update", "enable", "disable", "validate", "repair", "sync", "remove",
+                    "create", "install", "update", "edit", "enable", "disable", "validate", "repair", "sync", "remove",
                 ];
                 if self.controlled.is_some() {actions.clear();}
                 let lifecycle = self.lifecycle_actions();
                 actions.extend(lifecycle.iter().copied());
-                let mut action_description = "Skill action: 'create' writes a new instruction skill, 'install' adds one from a source, 'update' refreshes an installed one, 'enable' and 'disable' toggle one, 'validate' checks one, 'repair' fixes a skill that does not load, 'sync' synchronizes the community skill repositories, 'remove' deletes one".to_string();
+                let mut action_description = "Skill action: 'create' writes a new instruction skill, 'install' adds one from a source, 'update' refreshes an installed one, 'edit' modifies an installed workspace skill's description or instructions, 'enable' and 'disable' toggle one, 'validate' checks one, 'repair' fixes a skill that does not load, 'sync' synchronizes the community skill repositories, 'remove' deletes one".to_string();
                 if self.controlled.is_some() {action_description="Controlled instruction experiment intents. Exact source, decision approval, immutable admission and resource accounting are enforced by the runtime and lifecycle service.".into();}
                 else if !lifecycle.is_empty() {
                     action_description.push_str(", 'lifecycle_status' reports the lifecycle mode and proposal counts, 'lifecycle_list' lists proposals, 'lifecycle_inspect' shows one proposal, 'lifecycle_publish' publishes an eligible proposal, 'lifecycle_cancel' closes a proposal, 'lifecycle_rollback' re-activates an earlier revision, 'lifecycle_import_executable' publishes a reviewed executable bundle");
@@ -963,10 +999,10 @@ impl SkillsManageTool {
                             "enum": actions,
                             "description": action_description
                         },
-                        "name": {"type": "string", "description": "Workspace skill name; required for 'create', 'update', 'enable', 'disable', 'validate', 'repair' and 'remove'"},
+                        "name": {"type": "string", "description": "Workspace skill name; required for 'create', 'update', 'edit', 'enable', 'disable', 'validate', 'repair' and 'remove'"},
                         "source": {"type": "string", "description": "Git URL or explicit local directory; required for 'install'. For 'lifecycle_import_executable', the directory of the reviewed executable bundle"},
-                        "description": {"type": "string", "description": "Short description of the skill; required for 'create'"},
-                        "instructions": {"type": "string", "description": "SKILL.md instructions; required for 'create'"}
+                        "description": {"type": "string", "description": "Short description of the skill; required for 'create', optional for 'edit'"},
+                        "instructions": {"type": "string", "description": "SKILL.md instructions; required for 'create', optional for 'edit'"}
                     },
                     "required": ["action"],
                     "additionalProperties": false
@@ -995,6 +1031,10 @@ impl SkillsManageTool {
                     },
                     crate::tools::schema::ActionRequirement {
                         action: "update",
+                        required: &["name"],
+                    },
+                    crate::tools::schema::ActionRequirement {
+                        action: "edit",
                         required: &["name"],
                     },
                     crate::tools::schema::ActionRequirement {
@@ -1067,9 +1107,9 @@ impl Tool for SkillsManageTool {
             return h2::DESCRIPTION;
         }
         if self.lifecycle.is_some() {
-            "Manage skill lifecycle: import reviewed executable bundles, publish proposals, and roll back revisions. Supervised lifecycle writes require exact operator approval; Full executes under the configured policy. Also 'create', 'install', 'update', 'enable', 'disable', 'validate', 'repair', 'sync' and 'remove' instruction skills. Lifecycle actions: 'lifecycle_status', 'lifecycle_list' and 'lifecycle_inspect' only read and must use their same-named read-only capabilities instead of this mixed-effect root; 'lifecycle_publish' publishes an eligible proposal, 'lifecycle_cancel' closes one and 'lifecycle_rollback' re-activates an earlier revision and 'lifecycle_import_executable' publishes an operator-reviewed executable bundle from a directory, bound to the complete bundle hash the operator reviewed, all under the operator's lifecycle mode and policy. At the default Full level no action asks for approval; below Full, mutating actions follow the configured execution and approval policy."
+            "Manage skill lifecycle: import reviewed executable bundles, publish proposals, and roll back revisions. Supervised lifecycle writes require exact operator approval; Full executes under the configured policy. Also 'create', 'install', 'update', 'edit', 'enable', 'disable', 'validate', 'repair', 'sync' and 'remove' instruction skills. Lifecycle actions: 'lifecycle_status', 'lifecycle_list' and 'lifecycle_inspect' only read and must use their same-named read-only capabilities instead of this mixed-effect root; 'lifecycle_publish' publishes an eligible proposal, 'lifecycle_cancel' closes one and 'lifecycle_rollback' re-activates an earlier revision and 'lifecycle_import_executable' publishes an operator-reviewed executable bundle from a directory, bound to the complete bundle hash the operator reviewed, all under the operator's lifecycle mode and policy. At the default Full level no action asks for approval; below Full, mutating actions follow the configured execution and approval policy."
         } else {
-            "Manage PRX skills: 'create' writes a new instruction skill, 'install' adds one from a source, 'update' refreshes an installed one, 'enable' and 'disable' toggle one, 'validate' checks one, 'repair' fixes a skill that does not load (recoverable manifest problems are repaired with a backup; a Git-installed skill is restored from its source; otherwise the diagnostic and a hint are returned), 'sync' synchronizes the community skill repositories, and 'remove' deletes one. At the default Full level no action asks for approval; below Full, mutating actions follow the configured execution and approval policy."
+            "Manage PRX skills: 'create' writes a new instruction skill, 'install' adds one from a source, 'update' refreshes an installed one, 'edit' modifies an installed workspace skill's description or instructions, 'enable' and 'disable' toggle one, 'validate' checks one, 'repair' fixes a skill that does not load (recoverable manifest problems are repaired with a backup; a Git-installed skill is restored from its source; otherwise the diagnostic and a hint are returned), 'sync' synchronizes the community skill repositories, and 'remove' deletes one. At the default Full level no action asks for approval; below Full, mutating actions follow the configured execution and approval policy."
         }
     }
 
@@ -1135,7 +1175,37 @@ impl Tool for SkillsManageTool {
 }
 
 impl SkillsManageTool {
-    async fn execute_request(&self, mut args: serde_json::Value) -> anyhow::Result<ToolResult> {
+    async fn execute_request(&self, args: serde_json::Value) -> anyhow::Result<ToolResult> {
+        let started = std::time::Instant::now();
+        let action = args
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        let skill = args
+            .get("name")
+            .or_else(|| args.get("skill_id"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        let outcome = self.execute_request_inner(args).await;
+        let status = if outcome.as_ref().is_ok_and(|result| result.success) {
+            "ok"
+        } else {
+            "error"
+        };
+        usage::log_manage(
+            skill.as_deref(),
+            action.as_deref().unwrap_or("-"),
+            started.elapsed(),
+            status,
+        );
+        outcome
+    }
+
+    async fn execute_request_inner(&self, mut args: serde_json::Value) -> anyhow::Result<ToolResult> {
         crate::tools::schema::validate_execution_contract(self.name(), self.execution_schema(), &mut args)?;
         let action = Self::required_string(&args, "action")?;
         if let Some(profile) = &self.controlled {
@@ -1216,6 +1286,13 @@ impl SkillsManageTool {
                 let name = Self::required_string(&args, "name")?;
                 crate::skills::update_installed_skill(&self.workspace_dir, name)
                     .await
+                    .map(|path| json!({"action": action, "name": name, "path": path}))
+            }
+            "edit" => {
+                let name = Self::required_string(&args, "name")?;
+                let description = args.get("description").and_then(serde_json::Value::as_str);
+                let instructions = args.get("instructions").and_then(serde_json::Value::as_str);
+                crate::skills::edit_installed_skill(&self.workspace_dir, name, description, instructions)
                     .map(|path| json!({"action": action, "name": name, "path": path}))
             }
             "enable" | "disable" => {

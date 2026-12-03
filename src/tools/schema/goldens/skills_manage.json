@@ -58,6 +58,23 @@
       "if": {
         "properties": {
           "action": {
+            "const": "edit"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "name"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
             "const": "enable"
           }
         },
@@ -142,11 +159,12 @@
   ],
   "properties": {
     "action": {
-      "description": "Skill action: 'create' writes a new instruction skill, 'install' adds one from a source, 'update' refreshes an installed one, 'enable' and 'disable' toggle one, 'validate' checks one, 'repair' fixes a skill that does not load, 'sync' synchronizes the community skill repositories, 'remove' deletes one",
+      "description": "Skill action: 'create' writes a new instruction skill, 'install' adds one from a source, 'update' refreshes an installed one, 'edit' modifies an installed workspace skill's description or instructions, 'enable' and 'disable' toggle one, 'validate' checks one, 'repair' fixes a skill that does not load, 'sync' synchronizes the community skill repositories, 'remove' deletes one",
       "enum": [
         "create",
         "install",
         "update",
+        "edit",
         "enable",
         "disable",
         "validate",
@@ -157,17 +175,17 @@
       "type": "string"
     },
     "description": {
-      "description": "Short description of the skill; required for 'create'",
+      "description": "Short description of the skill; required for 'create', optional for 'edit'",
       "minLength": 1,
       "type": "string"
     },
     "instructions": {
-      "description": "SKILL.md instructions; required for 'create'",
+      "description": "SKILL.md instructions; required for 'create', optional for 'edit'",
       "minLength": 1,
       "type": "string"
     },
     "name": {
-      "description": "Workspace skill name; required for 'create', 'update', 'enable', 'disable', 'validate', 'repair' and 'remove'",
+      "description": "Workspace skill name; required for 'create', 'update', 'edit', 'enable', 'disable', 'validate', 'repair' and 'remove'",
       "minLength": 1,
       "type": "string"
     },
