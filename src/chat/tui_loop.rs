@@ -404,6 +404,23 @@ fn close_saved_session_picker_for_text(
     }
 }
 
+/// A printable character typed while the task panel has the focus (tasks
+/// running) returns the focus to the input, where the character lands.
+fn close_task_panel_focus_for_text(
+    mirror: &Arc<parking_lot::Mutex<tui::TuiState>>,
+    chat_dispatcher: &dispatcher::ChatDispatcher,
+) {
+    let mut guard = mirror.lock();
+    if guard.switcher.is_some() && tui::task_panel_has_running(&guard.sessions_cache) {
+        guard.switcher = None;
+        drop(guard);
+        let _ = chat_dispatcher.dispatch_or_log(
+            crate::chat::action::Action::SwitcherClosed,
+            "chat.task_panel_closed_text",
+        );
+    }
+}
+
 fn refresh_at_path_candidates_for_tui(
     mirror: &Arc<parking_lot::Mutex<tui::TuiState>>,
     chat_dispatcher: &dispatcher::ChatDispatcher,
@@ -799,6 +816,7 @@ pub(super) fn run_tui_unified_loop(
                 // Enter then submits the input, not the highlighted row.
                 if is_printable_text_key(&key) {
                     close_saved_session_picker_for_text(&mirror, chat_dispatcher);
+                    close_task_panel_focus_for_text(&mirror, chat_dispatcher);
                 }
                 let _ = chat_dispatcher.dispatch_or_log(Action::KeyPressed(key), "chat.tui_key_pressed");
 
@@ -1127,6 +1145,22 @@ pub(super) fn run_tui_unified_loop(
                     }
                     tui::KeyDispatch::ScrollTranscriptUp => {
                         fullscreen_scroll.line_up();
+                        let _ = redraw_tx.try_send(());
+                    }
+                    tui::KeyDispatch::TaskPanelDown => {
+                        if fullscreen_scroll.offset_from_bottom == 0 {
+                            // At the end of the conversation: focus the task panel.
+                            if let tui::KeyDispatch::SwitcherOpened { entries } =
+                                tui::open_task_panel(&mut mirror.lock())
+                            {
+                                let _ = chat_dispatcher.dispatch_or_log(
+                                    crate::chat::action::Action::SwitcherOpened { entries },
+                                    "chat.task_panel_focused",
+                                );
+                            }
+                        } else if mirror.lock().input.is_empty() {
+                            fullscreen_scroll.line_down();
+                        }
                         let _ = redraw_tx.try_send(());
                     }
                     tui::KeyDispatch::ScrollTranscriptDown => {

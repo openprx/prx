@@ -27,6 +27,7 @@ mod sinks;
 mod slash_menu;
 mod status_line;
 mod status_style;
+mod task_panel;
 mod tool_card;
 mod tool_rows;
 mod user_rows;
@@ -46,7 +47,7 @@ use crossterm::event::KeyEvent;
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 pub use draft_buffer::DraftLineBuffer;
 pub use input::{ReverseSearchState, TuiInput};
-pub use keys::{InputOutcome, KeyDispatch, dispatch_global_key};
+pub use keys::{InputOutcome, KeyDispatch, dispatch_global_key, open_task_panel};
 pub use layout::{
     ACTIVE_SESSION_VIEW_DESIRED_ROWS, BOTTOM_CHROME_MAX_HEIGHT, BOTTOM_CHROME_MIN_HEIGHT, BottomChromeView,
     FullscreenTranscriptScroll, TranscriptSelection, fullscreen_bottom_chrome_height, fullscreen_transcript_page_rows,
@@ -95,6 +96,7 @@ use status_line::render_status_bar_text;
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::LazyLock;
+pub use task_panel::task_panel_has_running;
 pub(crate) use tool_card::build_tool_args_preview;
 #[cfg(test)]
 use tool_card::{build_args_preview, estimate_reasoning_tokens, one_line_summary, reasoning_card_glyphs};

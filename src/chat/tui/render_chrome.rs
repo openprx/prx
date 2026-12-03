@@ -24,16 +24,8 @@ pub(super) fn render_fullscreen_overlays<V: BottomChromeView + ?Sized>(frame: &m
         let area = slash_menu_overlay_rect(frame_area, menu, fullscreen_bottom_chrome_height(state));
         frame.render_widget(Clear, area);
         render_slash_menu(frame, area, menu, state.ascii_fallback());
-        return;
     }
-    if let Some(switcher) = state.switcher() {
-        // Only the panel's own rectangle, at the bottom of the area above the
-        // input, is cleared first: no transcript cell shows beside or under the
-        // list at any width, and the conversation above it stays rendered.
-        let area = switcher_overlay_rect(frame_area, switcher);
-        frame.render_widget(Clear, area);
-        render_switcher(frame, area, switcher, state.ascii_fallback());
-    }
+    // The Ctrl+G task list is part of the bottom layout (`task_panel`), not an overlay.
 }
 
 pub(super) fn centered_overlay_rect(frame_area: Rect, width_pct: u16, height_pct: u16, min_height: u16) -> Rect {
@@ -75,21 +67,6 @@ pub(super) fn slash_menu_overlay_rect(frame_area: Rect, menu: &SlashMenuState, b
     );
     let y = bottom_y.saturating_sub(height);
     Rect { x, y, width, height }
-}
-
-/// The Ctrl+G task list panel: full width of `frame_area`, as tall as its
-/// content (title row, up to 10 task rows, hint row), its last row being the
-/// last row of `frame_area` (directly above the input).
-pub(super) fn switcher_overlay_rect(frame_area: Rect, switcher: &crate::chat::sessions::SwitcherState) -> Rect {
-    let rows = u16::try_from(switcher.len().min(10)).unwrap_or(10);
-    let height = rows.saturating_add(2).min(frame_area.height);
-    let y = frame_area.y.saturating_add(frame_area.height.saturating_sub(height));
-    Rect {
-        x: frame_area.x,
-        y,
-        width: frame_area.width,
-        height,
-    }
 }
 
 pub(super) fn truncate_chars_with_ellipsis(input: &str, max_width: u16, ascii: bool) -> String {
@@ -588,94 +565,6 @@ pub(super) fn render_switcher_row(
         t
     };
     format!("{prefix}{title}")
-}
-
-pub(super) fn render_switcher(
-    frame: &mut Frame,
-    area: Rect,
-    switcher: &crate::chat::sessions::SwitcherState,
-    ascii: bool,
-) {
-    let marker = session_active_marker(true, ascii);
-    let block = Block::default()
-        .borders(Borders::TOP)
-        .title(" Background tasks (Ctrl+G) ")
-        .border_style(Style::default().fg(Color::Blue));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.height == 0 {
-        return;
-    }
-
-    // Reserve the last inner row for the hint/footer; the rest lists sessions.
-    let hint_rows: u16 = 1;
-    let list_height = inner.height.saturating_sub(hint_rows) as usize;
-
-    if switcher.is_empty() {
-        let empty = Paragraph::new(" No background tasks. Start one with /bg <prompt>. Esc back to chat. ")
-            .style(Style::default().fg(Color::DarkGray));
-        frame.render_widget(empty, inner);
-        return;
-    }
-
-    // Scroll so the selected row stays visible when the list overflows.
-    let total = switcher.len();
-    let start = if list_height == 0 || total <= list_height {
-        0
-    } else {
-        // Keep the selection roughly centred but clamped to valid bounds.
-        let half = list_height / 2;
-        switcher
-            .selected
-            .saturating_sub(half)
-            .min(total.saturating_sub(list_height))
-    };
-    let end = (start + list_height).min(total);
-
-    let mut lines: Vec<Line<'_>> = Vec::with_capacity(list_height.saturating_add(1));
-    for (idx, entry) in switcher.entries.get(start..end).unwrap_or(&[]).iter().enumerate() {
-        let abs = start + idx;
-        let selected = abs == switcher.selected;
-        let head = if selected {
-            format!("{marker} ")
-        } else {
-            "  ".to_string()
-        };
-        // Accessibility (§0.2.1 F): status is conveyed by a leading glyph
-        // (shape), not only by the grey-out colour, so it survives no-color
-        // terminals. We also tag the kind (agent/shell/pty) and origin
-        // (user/model, §17) so the operator can tell at a glance which sessions
-        // the model started for itself. On a narrow terminal we drop the origin
-        // tag and hard-truncate the title so the row never overflows / wraps.
-        let glyph = session_status_glyph(entry, ascii);
-        let narrow = inner.width < 48;
-        let body = render_switcher_row(entry, glyph, narrow, inner.width.saturating_sub(2));
-        let mut style = Style::default().fg(status_style::session_color(entry.status));
-        if selected {
-            style = style.bg(Color::DarkGray).add_modifier(Modifier::BOLD);
-            if status_style::session_color(entry.status) == status_style::CONTEXT {
-                style = style.fg(Color::White);
-            }
-        }
-        lines.push(Line::from(Span::styled(format!("{head}{body}"), style)));
-    }
-
-    // Hint / overflow row.
-    let hidden = total.saturating_sub(end).saturating_add(start);
-    let hint = if hidden > 0 {
-        format!(" \u{2191}\u{2193}/Ctrl+N/P move \u{00B7} Enter open \u{00B7} Esc back to chat \u{00B7} {hidden} more ")
-    } else {
-        " \u{2191}\u{2193}/Ctrl+N/P move \u{00B7} Enter open \u{00B7} Esc back to chat ".to_string()
-    };
-    let hint = if ascii {
-        hint.replace('\u{2191}', "Up").replace('\u{2193}', "Down")
-    } else {
-        hint
-    };
-    lines.push(Line::from(Span::styled(hint, Style::default().fg(Color::DarkGray))));
-
-    let widget = Paragraph::new(Text::from(lines));
-    frame.render_widget(widget, inner);
 }
 
 /// The countdown of the turn's provider wait (`waiting: rate limit 9m58s`),

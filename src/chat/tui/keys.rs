@@ -3,7 +3,7 @@ use super::render_chrome::cycle_chat_mode;
 use super::slash_menu::{SlashMenuSources, dispatch_slash_menu_key_with_sources};
 use super::views::{
     focus_active_entry_seq, is_provider_worker_switcher_entry, provider_worker_sequence_from_switcher_seq,
-    provider_worker_switcher_entries, switcher_task_entries,
+    provider_worker_switcher_entries,
 };
 use crate::agent::turn_contracts::ChatMode;
 use crate::chat::action::ProviderWorkerStatus;
@@ -79,6 +79,10 @@ pub enum KeyDispatch {
     /// v1.1b: the switcher overlay was closed (Esc / Ctrl+G toggle / after
     /// attach). The key loop dispatches `Action::SwitcherClosed`.
     SwitcherClosed,
+    /// Down in the input with the task panel visible: the key loop focuses the
+    /// panel when the conversation is at its end (the scroll offset lives in
+    /// the loop, not in the state).
+    TaskPanelDown,
     /// P7c: saved chat-session picker moved.
     SavedSessionPickerMoved { selected: usize },
     /// P7c: saved chat-session picker closed.
@@ -505,9 +509,7 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
     // Never falls through to the input box. Opening an empty switcher is still
     // valid — it shows the "no child TUI sessions" hint with an Esc to close.
     if key.code == KeyCode::Char('g') && key.modifiers == KeyModifiers::CONTROL {
-        let entries = switcher_task_entries(&state.sessions_cache);
-        state.switcher = Some(crate::chat::sessions::SwitcherState::new(entries.clone()));
-        return KeyDispatch::SwitcherOpened { entries };
+        return open_task_panel(state);
     }
     if key.modifiers == KeyModifiers::NONE && matches!(state.focus, crate::chat::sessions::FocusTarget::Main) {
         match key.code {
@@ -526,6 +528,17 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
             KeyCode::End => return KeyDispatch::SessionEnd,
             _ => {}
         }
+    }
+    // Down on the input's last line with background tasks running: the key
+    // loop moves the focus into the task panel when the conversation is at its
+    // end. In a multi-line input above the last line Down moves the cursor.
+    if key.code == KeyCode::Down
+        && key.modifiers == KeyModifiers::NONE
+        && matches!(state.focus, crate::chat::sessions::FocusTarget::Main)
+        && state.input.cursor.0.saturating_add(1) >= state.input.lines.len()
+        && !super::task_panel::passive_task_entries(&state.sessions_cache).is_empty()
+    {
+        return KeyDispatch::TaskPanelDown;
     }
     if state.input.is_empty()
         && key.modifiers == KeyModifiers::NONE
@@ -658,12 +671,27 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
 /// global shortcuts while the popup has focus. Mutates the mirror switcher in
 /// place and returns the matching [`KeyDispatch`] so the key loop can mirror the
 /// change into the render snapshot.
+/// Focus the task panel: the running tasks (and the ones that finished since)
+/// while a task runs, otherwise the finished tasks. Shared by Ctrl+G and Down.
+pub fn open_task_panel(state: &mut TuiState) -> KeyDispatch {
+    let entries = super::task_panel::entries_for_panel_focus(&state.sessions_cache);
+    state.switcher = Some(crate::chat::sessions::SwitcherState::new(entries.clone()));
+    KeyDispatch::SwitcherOpened { entries }
+}
+
 pub(super) fn dispatch_switcher_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     // Up / Ctrl+P → previous; Down / Ctrl+N → next.
     let up = key.code == KeyCode::Up || (ctrl && key.code == KeyCode::Char('p'));
     let down = key.code == KeyCode::Down || (ctrl && key.code == KeyCode::Char('n'));
     if up || down {
+        let at_first_row = state.switcher.as_ref().is_some_and(|s| s.selected == 0);
+        // Up on the first row of the panel over running tasks hands the focus
+        // back to the input.
+        if up && at_first_row && !super::task_panel::passive_task_entries(&state.sessions_cache).is_empty() {
+            state.switcher = None;
+            return KeyDispatch::SwitcherClosed;
+        }
         let Some(switcher) = state.switcher.as_mut() else {
             return KeyDispatch::Consumed;
         };
