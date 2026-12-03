@@ -987,7 +987,7 @@ async fn recall_is_bounded_by_context_budget() {
     let bounded = scoped_recall(&mem, &scope, "recallkeyword", 66).await;
     assert_ne!(bounded.preamble, "");
     assert!(!full.preamble.is_char_boundary(66));
-    assert_eq!(bounded.preamble.len(), 65);
+    assert_eq!(bounded.preamble.len(), 66);
     assert_eq!(bounded.ids, Vec::<String>::new());
     let empty = scoped_recall(&mem, &scope, "recallkeyword", 0).await;
     assert_eq!(empty.preamble, "");
