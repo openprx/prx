@@ -197,11 +197,14 @@ pub(super) fn bottom_chrome_session_entries(
     focus: crate::chat::sessions::FocusTarget,
 ) -> Vec<crate::chat::sessions::SwitcherEntry> {
     let active_seq = focus_active_entry_seq(focus);
-    entries
+    let mut shown: Vec<crate::chat::sessions::SwitcherEntry> = entries
         .iter()
         .filter(|entry| entry.is_transcript() || !entry.is_terminal() || active_seq == Some(entry.seq))
         .cloned()
-        .collect()
+        .collect();
+    // Left/Right cycle in the task block's order.
+    super::task_panel::order_tasks(&mut shown);
+    shown
 }
 
 pub(super) fn bottom_chrome_session_entries_with_workers(
@@ -685,26 +688,17 @@ pub(super) fn dispatch_switcher_key(key: KeyEvent, state: &mut TuiState) -> KeyD
     let up = key.code == KeyCode::Up || (ctrl && key.code == KeyCode::Char('p'));
     let down = key.code == KeyCode::Down || (ctrl && key.code == KeyCode::Char('n'));
     if up || down {
-        // Tasks started since the list was focused join it at the end.
-        if let Some(switcher) = state.switcher.as_mut() {
-            super::task_panel::append_new_tasks(&mut switcher.entries, &state.sessions_cache);
-        }
-        let at_first_row = state.switcher.as_ref().is_some_and(|s| s.selected == 0);
-        // Up on the first row hands the focus back to the input.
-        if up && at_first_row {
-            state.switcher = None;
-            return KeyDispatch::SwitcherClosed;
-        }
         let Some(switcher) = state.switcher.as_mut() else {
             return KeyDispatch::Consumed;
         };
-        if up {
-            switcher.select_prev();
-        } else {
-            switcher.select_next();
-        }
-        return KeyDispatch::SwitcherMoved {
-            selected: switcher.selected,
+        // One displayed row per key, in the block's order; the selection is a
+        // task id. Up on the first row hands the focus back to the input.
+        return match super::task_panel::move_panel_selection(switcher, &state.sessions_cache, up) {
+            super::task_panel::PanelMove::To(selected) => KeyDispatch::SwitcherMoved { selected },
+            super::task_panel::PanelMove::Close => {
+                state.switcher = None;
+                KeyDispatch::SwitcherClosed
+            }
         };
     }
     // Enter → attach the highlighted session, then close. Empty list → just close.

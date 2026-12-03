@@ -171,6 +171,67 @@ pub(super) fn active_session_visible_lines(
         .unwrap_or_default()
 }
 
+/// The label of a task's state in the `Viewing` row.
+fn viewing_state_label(status: &str) -> &str {
+    if status == "completed" { "done" } else { status }
+}
+
+/// The one highlighted row that opens a child view: ` Viewing #<n> <kind> ·
+/// <state> · <elapsed> · ←→ switch · Esc back to main chat`, padded to `width`.
+/// When the width is short, parts go from the right: the switch hint, the
+/// elapsed time, then `Esc back to main chat` shortens to `Esc back`; the
+/// `Viewing #<n>` part stays.
+pub(super) fn viewing_header_text(
+    seq: u64,
+    kind: &str,
+    entry: Option<&crate::chat::sessions::SwitcherEntry>,
+    width: u16,
+    ascii: bool,
+) -> String {
+    let dot = format!(" {} ", if ascii { "|" } else { "\u{00B7}" });
+    let head = format!(" Viewing #{seq} {kind}");
+    let state = entry.map(|entry| viewing_state_label(entry.status).to_owned());
+    let elapsed = entry.map(crate::chat::sessions::SwitcherEntry::elapsed_label);
+    let switch = if ascii {
+        "Left/Right switch"
+    } else {
+        "\u{2190}\u{2192} switch"
+    };
+    let join = |parts: &[Option<&str>]| -> String {
+        let mut text = head.clone();
+        for part in parts.iter().flatten() {
+            text.push_str(&dot);
+            text.push_str(part);
+        }
+        text
+    };
+    let state = state.as_deref();
+    let elapsed = elapsed.as_deref();
+    let candidates = [
+        join(&[state, elapsed, Some(switch), Some("Esc back to main chat")]),
+        join(&[state, elapsed, Some("Esc back to main chat")]),
+        join(&[state, Some("Esc back to main chat")]),
+        join(&[state, Some("Esc back")]),
+        join(&[Some("Esc back")]),
+        head.clone(),
+    ];
+    let max = usize::from(width);
+    let text = candidates
+        .into_iter()
+        .find(|text| UnicodeWidthStr::width(text.as_str()) <= max)
+        .unwrap_or_else(|| truncate_chars_with_ellipsis(&head, width, ascii));
+    let pad = max.saturating_sub(UnicodeWidthStr::width(text.as_str()));
+    format!("{text}{}", " ".repeat(pad))
+}
+
+/// Style of the `Viewing` row: bold on the same grey bar as the selected task row.
+pub(super) fn viewing_header_style() -> Style {
+    Style::default()
+        .fg(Color::White)
+        .bg(Color::DarkGray)
+        .add_modifier(Modifier::BOLD)
+}
+
 pub(super) fn render_active_session_view(
     frame: &mut Frame,
     area: Rect,
@@ -198,19 +259,7 @@ pub(super) fn render_active_session_view(
     let fixed_cols = prefix.chars().count().saturating_add(suffix.chars().count());
     let viewing = prefix.is_empty();
     let header = if viewing {
-        // A background session: one highlighted row naming it, its state and
-        // the way back.
-        let dot = if ascii { "|" } else { "\u{00B7}" };
-        let mut parts = vec![format!(" Viewing #{} {}", view.seq, view.kind)];
-        if let Some(entry) = entry {
-            parts.push(entry.status.to_owned());
-            parts.push(entry.elapsed_label());
-        }
-        parts.push("Esc back to main chat".to_owned());
-        let text = format!("{}{suffix}", parts.join(&format!(" {dot} ")));
-        let text = truncate_chars_with_ellipsis(&text, area.width, ascii);
-        let pad = usize::from(area.width).saturating_sub(UnicodeWidthStr::width(text.as_str()));
-        format!("{text}{}", " ".repeat(pad))
+        viewing_header_text(view.seq, &view.kind, entry, area.width, ascii)
     } else if fixed_cols >= usize::from(max_width) {
         truncate_chars_with_ellipsis(&format!("{}{}", prefix.trim_end(), suffix), max_width, ascii)
     } else {
@@ -221,10 +270,7 @@ pub(super) fn render_active_session_view(
         )
     };
     let header_style = if viewing {
-        Style::default()
-            .fg(Color::White)
-            .bg(Color::Blue)
-            .add_modifier(Modifier::BOLD)
+        viewing_header_style()
     } else {
         Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD)
     };

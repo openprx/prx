@@ -34,16 +34,6 @@ pub fn transcript_switcher_entry() -> crate::chat::sessions::SwitcherEntry {
     }
 }
 
-/// The Ctrl+G list: the background tasks the status line counts, plus
-/// finished ones as before. The main transcript (Ctrl+O, or Esc back to the
-/// chat) and the foreground turn's workers (`/workers`) are not tasks, so the
-/// first task is preselected.
-pub(super) fn switcher_task_entries(
-    entries: &[crate::chat::sessions::SwitcherEntry],
-) -> Vec<crate::chat::sessions::SwitcherEntry> {
-    entries.iter().filter(|entry| !entry.is_transcript()).cloned().collect()
-}
-
 pub(super) fn provider_worker_switcher_entries(
     workers: ProviderWorkerStatus,
     focus: crate::chat::sessions::FocusTarget,

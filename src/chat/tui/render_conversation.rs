@@ -5,7 +5,7 @@ use super::layout::{
 };
 use super::render_chrome::{
     current_animation_tick, format_turn_duration, render_active_session_view, render_fullscreen_overlays,
-    spinner_frame_for_tick, turn_elapsed_ms,
+    spinner_frame_for_tick, turn_elapsed_ms, viewing_header_style, viewing_header_text,
 };
 use super::render_input::{
     input_visual_rows_for_width, render_approval, render_input, render_new_output_notice, wrap_line_ranges,
@@ -492,6 +492,7 @@ pub(super) fn render_fullscreen_bottom_chrome_at<V: BottomChromeView + ?Sized>(
     area: Rect,
     state: &V,
     show_new_output_below: bool,
+    scrolled_up: bool,
     panel: PanelRows,
 ) {
     let visible_input_rows = input_visual_rows_for_width(state, area.width).clamp(1, INPUT_MAX_VISIBLE_ROWS);
@@ -532,7 +533,7 @@ pub(super) fn render_fullscreen_bottom_chrome_at<V: BottomChromeView + ?Sized>(
         render_input(frame, input_area, state);
     }
     render_status_line(frame, status_area, state);
-    render_task_panel(frame, panel_area, state);
+    render_task_panel(frame, panel_area, state, scrolled_up);
 }
 
 pub fn render_fullscreen_chat<V: BottomChromeView + ?Sized>(
@@ -567,13 +568,42 @@ pub fn render_fullscreen_chat_with_selection<V: BottomChromeView + ?Sized>(
     let (transcript_area, panel_area) = fullscreen_content_areas(content_area, state);
     render_fullscreen_transcript(frame, transcript_area, state, scroll, selection);
     render_fullscreen_panel(frame, panel_area, state);
-    render_fullscreen_bottom_chrome_at(frame, chrome_area, state, scroll.new_output_below, panel_rows);
+    if let Some(view) = state.active_session_view().filter(|view| view.kind == "agent")
+        && content_area.height >= 2
+    {
+        let entry = state.sessions_entries().iter().find(|entry| entry.seq == view.seq);
+        let text = viewing_header_text(view.seq, &view.kind, entry, content_area.width, state.ascii_fallback());
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(text, viewing_header_style()))),
+            Rect {
+                height: 1,
+                ..content_area
+            },
+        );
+    }
+    render_fullscreen_bottom_chrome_at(
+        frame,
+        chrome_area,
+        state,
+        scroll.new_output_below,
+        scroll.offset_from_bottom > 0,
+        panel_rows,
+    );
     render_fullscreen_overlays(frame, content_area, state);
 }
 
 pub(super) fn fullscreen_content_areas<V: BottomChromeView + ?Sized>(area: Rect, state: &V) -> (Rect, Option<Rect>) {
     if state.active_session_view().is_some_and(|view| view.kind == "agent") {
-        return (area, None);
+        // The child's conversation under the one `Viewing` row.
+        let header = u16::from(area.height >= 2);
+        return (
+            Rect {
+                y: area.y.saturating_add(header),
+                height: area.height.saturating_sub(header),
+                ..area
+            },
+            None,
+        );
     }
     // The transcript viewer (Ctrl+O) takes the whole area above the input, so
     // the live chat is not shown twice.
