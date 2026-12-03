@@ -1068,7 +1068,9 @@ that is not built records its reason on the degradation: `nothing_foldable`
 (nothing before the live request could be folded), `below_limit` (the request
 already fits), or `handoff_unavailable` (provenance, the audit scope or the note
 size refused the switch), and that reason is stored as a
-`context.compaction.degraded` row. The turn then continues on a lossy trim.
+`context.compaction.degraded` row. The turn then continues on a lossy trim; for
+`handoff_unavailable` and `handoff_failed` that trim is also folded into the
+session (see "Lossy fold" below).
 
 The provider view renders each note as one line (plus the optional lines
 described below when the note carries them): `[context_handoff]
@@ -1166,10 +1168,31 @@ In chat, `/compact` and the preflight report their outcome: compacted (new
 generation, turns and tokens after), "No durable compaction available;
 requests will be trimmed per request. Nothing was changed." when no handoff or
 summary can be built, or refused with the reason and "Nothing was changed."
-Only a durable compaction (a handoff or a summary) changes the saved session. A lossy trim, wherever it runs (the chat preflight,
+Only a durable compaction (a handoff, a summary or a lossy fold) changes the saved session. A lossy trim, wherever it runs (the chat preflight,
 the per-provider preflight, an overflow retry, a rollover still over budget),
-is a projection of one provider request: it is never saved, so the session
-keeps every turn a later handoff can still recover. The summary's
+is a projection of one provider request, with one exception: the lossy fold.
+
+**Lossy fold.** When a `switch` could not build an exact handoff (degraded
+reason `handoff_unavailable` or `handoff_failed`) and the request was trimmed
+instead, at `redux_preflight`, `pre_provider_call`, `after_tools` or
+`overflow_retry`, the same cut is applied to the session: the oldest
+acknowledged turns that cover the trim's saving are dropped (never the system
+prompt, the newest leading handoff, the live request or this turn's rounds; the
+kept history starts on a user message). The fold is written as one
+`context.compaction.folded` row first (role `event`, source `context_switch`,
+payload `trigger`, `reason`, `dropped_messages`, `dropped_tokens`,
+`first_event_id`, `last_event_id`), then adopted and saved like a switch; a
+fold whose row cannot be written is not adopted. The chat shows once
+`Context trimmed (lossy): N older messages dropped from this session; no
+recoverable handoff could be written. The transcript log still holds them.`
+The next request, turn and process start from the folded history, so they do
+not overflow and trim again. The folded rows stay in the transcript log and
+are named only by the fold row; no handoff note points at them. A later switch
+folds from the kept handoff as usual. A spent switch, nothing foldable, a
+request already under the limit, a handoff still over the limit and mode `off`
+never fold; a cancelled turn keeps a fold, as it keeps a switch. Every other
+lossy trim is never saved, so the session keeps every turn a later handoff can
+still recover. The summary's
 `[Post-compaction context refresh]` aside is such a projection too; it never
 becomes a session turn.
 `/branch` of a compacted session copies the handoff chain and the kept turns
