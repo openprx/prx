@@ -497,10 +497,13 @@ async fn load_persisted_histories_defuses_a_stored_user_turn_with_a_reserved_mar
 async fn append_sender_turn_records_channel_message_event() {
     let tmp = TempDir::new().unwrap();
     let memory: Arc<dyn Memory> = Arc::new(SqliteMemory::new(tmp.path()).unwrap());
+    let mut config = Config::default();
+    config.workspace_dir = tmp.path().to_path_buf();
+    let shared_config = crate::config::new_shared(config);
     let ctx = ChannelRuntimeContext {
         publication_slot: Arc::new(turn_source::publication_slot::ChannelPublicationSlot::default()),
-        config: crate::config::new_shared(Config::default()),
-        config_generation: crate::config::new_shared(Config::default()).pin(),
+        config: Arc::clone(&shared_config),
+        config_generation: shared_config.pin(),
         channels_by_name: Arc::new(HashMap::new()),
         provider: Arc::new(DummyProvider),
         default_provider: Arc::new("test-provider".to_string()),

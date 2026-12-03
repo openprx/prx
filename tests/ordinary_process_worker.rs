@@ -114,7 +114,7 @@ fn start_server(
 fn workspace_event_types(workspace: &Path) -> Vec<String> {
     let memory = openprx::memory::SqliteMemory::new(workspace).expect("test: parent memory");
     let principal = openprx::memory::MemoryPrincipal {
-        workspace_id: workspace.to_string_lossy().into_owned(),
+        workspace_id: parent::workspace_id(workspace),
         ..openprx::memory::MemoryPrincipal::default()
     };
     runtime()
@@ -298,7 +298,7 @@ fn batch_children_issue_without_decision_records() {
         assert_completion_journal(&fixture.parent_workspace, &child.manifest);
     }
     let memory = openprx::memory::SqliteMemory::new(&fixture.parent_workspace).expect("test: parent memory");
-    let workspace_id = fixture.parent_workspace.to_string_lossy().into_owned();
+    let workspace_id = parent::workspace_id(&fixture.parent_workspace);
     let runtime = runtime();
     for phase in ["plan", "dispatch"] {
         let event = runtime
@@ -323,9 +323,10 @@ fn batch_children_issue_without_decision_records() {
 /// (restart recovery only recovers an absent process).
 fn wait_for_worker_exit(workspace: &Path, manifest: &WorkerManifest) {
     let memory = openprx::memory::SqliteMemory::new(workspace).expect("test: parent memory");
+    let workspace_id = parent::workspace_id(workspace);
     let launch = runtime()
         .block_on(memory.find_owned_message_event_by_idempotency_key(
-            &workspace.to_string_lossy(),
+            &workspace_id,
             owner(manifest),
             &format!("worker:{}:ordinary-launch", manifest.run_id),
         ))

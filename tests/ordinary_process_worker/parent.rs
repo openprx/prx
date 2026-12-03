@@ -277,12 +277,22 @@ pub fn owner(manifest: &WorkerManifest) -> &str {
     manifest.owner_id.as_deref().expect("test: worker owner")
 }
 
+/// The path-independent workspace identity persisted by the real parent.
+pub fn workspace_id(workspace: &Path) -> String {
+    let path = openprx::config::workspace_identity::identity_file_path(workspace);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("test: workspace identity at {} missing: {error}", path.display()))
+        .trim()
+        .to_owned()
+}
+
 /// The ordinary completion journal record of a worker run, if written.
 pub fn completion_event(workspace: &Path, manifest: &WorkerManifest) -> Option<openprx::memory::MessageEvent> {
     let memory = openprx::memory::SqliteMemory::new(workspace).expect("test: parent memory");
+    let workspace_id = workspace_id(workspace);
     runtime()
         .block_on(memory.find_owned_message_event_by_idempotency_key(
-            &workspace.to_string_lossy(),
+            &workspace_id,
             owner(manifest),
             &format!("worker:{}:ordinary-completion", manifest.run_id),
         ))
@@ -293,8 +303,8 @@ pub fn completion_event(workspace: &Path, manifest: &WorkerManifest) -> Option<o
 pub fn assert_completion_journal(workspace: &Path, manifest: &WorkerManifest) {
     let source = manifest.ordinary_source.as_ref().expect("test: ordinary source");
     assert_eq!(
-        Path::new(source.parent_constraints.workspace.as_str()),
-        workspace,
+        source.parent_constraints.workspace,
+        workspace_id(workspace),
         "journal workspace lineage"
     );
     let event = completion_event(workspace, manifest).expect("test: ordinary completion journal");

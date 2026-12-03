@@ -171,6 +171,7 @@ async fn root_pwd(override_root: bool) -> anyhow::Result<()> {
             .is_none(),
         "test: disk must contain no root"
     );
+    crate::config::workspace_identity::resolve(&workspace, crate::config::workspace_identity::ResolveMode::Write)?;
     config = crate::config::Config::load_existing_read_only_with_config_dir(Some(
         config_dir.to_str().context("test: config path UTF-8")?,
     ))
@@ -199,12 +200,12 @@ async fn root_pwd(override_root: bool) -> anyhow::Result<()> {
     }
     let generation = crate::config::new_shared(config.clone()).pin();
     let memory: Arc<dyn crate::memory::Memory> = Arc::new(crate::memory::SqliteMemory::new(&workspace)?);
-    let fabric = crate::memory::MemoryFabric::new(memory.clone(), workspace.to_string_lossy())
+    let fabric = crate::memory::MemoryFabric::new(memory.clone(), config.workspace_id())
         .with_event_recording(config.memory.event_recording_config());
-    let security = Arc::new(crate::security::SecurityPolicy::from_config(
-        &config.autonomy,
-        &workspace,
-    ));
+    let security = Arc::new(
+        crate::security::SecurityPolicy::from_config(&config.autonomy, &workspace)
+            .with_workspace_id(config.workspace_id().into_owned()),
+    );
     let provider: Arc<dyn crate::providers::Provider> =
         Arc::from(crate::providers::create_provider(&provider, config.api_key.as_deref())?);
     let provider_name = config.default_provider.as_deref().context("test: provider")?;
@@ -414,8 +415,8 @@ async fn root_pwd(override_root: bool) -> anyhow::Result<()> {
         workspace
     };
     assert_eq!(
-        std::path::Path::new(actual),
-        expected,
+        std::fs::canonicalize(actual)?,
+        std::fs::canonicalize(expected)?,
         "test: root must come only from signed carry or the parent workspace"
     );
     Ok(())

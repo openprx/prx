@@ -99,7 +99,6 @@ fn shared_worker_workspace_id(manifest: &WorkerManifest) -> String {
     manifest
         .workspace_id
         .as_deref()
-        .or(manifest.memory_workspace_id.as_deref())
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
@@ -109,6 +108,14 @@ fn shared_worker_workspace_id(manifest: &WorkerManifest) -> String {
                 .as_ref()
                 .and_then(|path| path.parent().and_then(std::path::Path::parent))
                 .map(|path| path.to_string_lossy().to_string())
+        })
+        .or_else(|| {
+            manifest
+                .memory_workspace_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
         })
         .unwrap_or_else(|| manifest.workspace_dir.to_string_lossy().to_string())
 }

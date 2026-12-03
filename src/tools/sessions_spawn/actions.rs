@@ -17,8 +17,12 @@ impl SessionsSpawnTool {
         let memory_view = crate::memory::active_view::select_optional(&self.memory);
         self.source_fabric.clone().or_else(|| {
             memory_view.as_ref().map(|memory| {
-                MemoryFabric::new(memory.clone(), self.security.effective_workspace_id())
-                    .with_event_recording(self.event_recording)
+                let workspace_id = if self.security.workspace_id.is_empty() {
+                    self.workspace_dir.to_string_lossy()
+                } else {
+                    std::borrow::Cow::Borrowed(self.security.workspace_id.as_str())
+                };
+                MemoryFabric::new(memory.clone(), workspace_id).with_event_recording(self.event_recording)
             })
         })
     }

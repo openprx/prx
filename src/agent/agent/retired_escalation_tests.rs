@@ -111,11 +111,11 @@ impl ListenerOwner {
 fn build_agent<'a>(
     workspace: &'a std::path::Path,
     listener: &'a ListenerOwner,
-) -> std::pin::Pin<Box<impl std::future::Future<Output = anyhow::Result<Agent>> + 'a>> {
+) -> std::pin::Pin<Box<impl std::future::Future<Output = anyhow::Result<(Agent, String)>> + 'a>> {
     Box::pin(build_agent_work(workspace, listener))
 }
 
-async fn build_agent_work(workspace: &std::path::Path, listener: &ListenerOwner) -> anyhow::Result<Agent> {
+async fn build_agent_work(workspace: &std::path::Path, listener: &ListenerOwner) -> anyhow::Result<(Agent, String)> {
     let url = format!("http://{}", listener.address);
     let label = format!("custom:{url}");
     let memory: Arc<dyn Memory> = Arc::new(SqliteMemory::new(workspace)?);
@@ -191,6 +191,7 @@ async fn build_agent_work(workspace: &std::path::Path, listener: &ListenerOwner)
         ),
     )?;
     let config = Config::load_from_path(&config.config_path, workspace.to_owned())?;
+    let workspace_id = config.workspace_id().into_owned();
     let provider = OpenAiCompatibleProvider::new_optional_credential(&label, &url, None, AuthStyle::Bearer);
     let agent = Agent::builder()
         .runtime_config(config, &label)
@@ -208,7 +209,7 @@ async fn build_agent_work(workspace: &std::path::Path, listener: &ListenerOwner)
     // This helper records an actual source before deriving owner/private/chat metadata.
     // The anchor is not a model turn or a fabricated decision grant.
     agent.seed_scoped_query_memory_for_test(INPUT).await;
-    Ok(agent)
+    Ok((agent, workspace_id))
 }
 
 fn turn(agent: &mut Agent) -> std::pin::Pin<Box<impl std::future::Future<Output = anyhow::Result<String>> + '_>> {
@@ -221,7 +222,7 @@ async fn check_legacy_input(turns: usize) -> anyhow::Result<()> {
     let listener = ListenerOwner::start().await?;
     let result = Box::pin(
         std::panic::AssertUnwindSafe(async {
-            let mut agent = build_agent(workspace.path(), &listener).await?;
+            let (mut agent, workspace_id) = build_agent(workspace.path(), &listener).await?;
             for _ in 0..turns {
                 let reply = tokio::time::timeout(Duration::from_secs(5), turn(&mut agent)).await??;
                 agent.cleanup_state.confirm().await?;
@@ -285,11 +286,7 @@ async fn check_legacy_input(turns: usize) -> anyhow::Result<()> {
             assert!(domain.bytes().all(|byte| byte.is_ascii_hexdigit()));
             for terminal in &terminals {
                 assert_eq!(
-                    reader.learning_terminal_count(
-                        &terminal.run_id,
-                        &domain,
-                        workspace.path().to_string_lossy().as_ref()
-                    )?,
+                    reader.learning_terminal_count(&terminal.run_id, &domain, &workspace_id)?,
                     1
                 );
             }

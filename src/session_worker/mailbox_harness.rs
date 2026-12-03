@@ -248,6 +248,7 @@ pub async fn run(workspace: &Path, turns: usize) -> Result<()> {
     std::fs::create_dir_all(workspace)?;
     let workspace = std::fs::canonicalize(workspace)?;
     let config_dir = crate::config::process_config_dir().context("mailbox process fixture requires --config-dir")?;
+    crate::config::workspace_identity::resolve(&workspace, crate::config::workspace_identity::ResolveMode::Write)?;
     let mut config = crate::config::Config::load_existing_read_only_with_config_dir(Some(
         config_dir.to_str().context("mailbox config path must be UTF-8")?,
     ))
@@ -272,7 +273,7 @@ pub async fn run(workspace: &Path, turns: usize) -> Result<()> {
     let factory = Arc::new(Factory {
         memory: Arc::clone(&memory),
         store,
-        workspace: workspace.to_string_lossy().into_owned(),
+        workspace: config.workspace_id().into_owned(),
         hold: workspace.join("provider-hold"),
         wire: Uuid::new_v4(),
         active: Mutex::new(HashMap::new()),
@@ -284,10 +285,10 @@ pub async fn run(workspace: &Path, turns: usize) -> Result<()> {
         .run(async {
             for turn in 0..turns {
                 let runs = Arc::new(RwLock::new(Vec::new()));
-                let security = Arc::new(crate::security::SecurityPolicy::from_config(
-                    &config.autonomy,
-                    &workspace,
-                ));
+                let security = Arc::new(
+                    crate::security::SecurityPolicy::from_config(&config.autonomy, &workspace)
+                        .with_workspace_id(config.workspace_id().into_owned()),
+                );
                 let tool = crate::tools::sessions_spawn::SessionsSpawnTool::new_with_registry(
                     Arc::new(crate::channels::CliChannel::new()),
                     "mock",
