@@ -33,6 +33,15 @@ pub(super) fn chat_input_persistence_failure(error: &anyhow::Error) -> anyhow::E
     )
 }
 
+/// Log a chat input the store refused with nothing of it written: there is
+/// no row, so a restart has nothing to recover for it.
+fn log_input_not_stored(error: &anyhow::Error) {
+    let cause = safe_persistence_cause(error);
+    let detail = crate::security::redaction::redact_provider_text(&format!("{error:#}"));
+    tracing::error!(store = "brain.db", error = %crate::agent::diagnostics::error_class(&detail), cause = %crate::agent::diagnostics::error_class(&cause),
+        "chat input not stored; nothing was written and there is nothing to recover");
+}
+
 fn safe_persistence_cause(error: &anyhow::Error) -> String {
     let mut selected = None;
     for cause in error.chain() {
@@ -158,7 +167,7 @@ impl ChatProviderBinding {
                 // unconfirmed. Store work inside the activation settles its
                 // own tickets.
                 let refusal = ChatInputNotRecorded::new(&error, input.len());
-                let _ = chat_input_persistence_failure(&error);
+                log_input_not_stored(&error);
                 ticket.finish(true);
                 return Err(refusal.into());
             }
@@ -217,7 +226,7 @@ impl ChatProviderBinding {
                     Ok::<_, anyhow::Error>((event, source))
                 }
             };
-            let mut refused = None;
+            let mut store_error = None;
             let operation = async {
                 let event = match fabric
                     .record_inbound_user_message(
@@ -231,9 +240,10 @@ impl ChatProviderBinding {
                     Ok(event) => Some(event),
                     Err(error) => {
                         // The store call returned: its write committed or
-                        // rolled back. Which one, the lookup below decides.
-                        refused = Some(ChatInputNotRecorded::new(&error, input.len()));
-                        return Err(chat_input_persistence_failure(&error));
+                        // rolled back. Which one, the lookup below decides,
+                        // and with it how the failure is logged and reported.
+                        store_error = Some(error);
+                        return Err(anyhow::anyhow!("chat input store call failed"));
                     }
                 };
                 issue(event).await
@@ -272,14 +282,17 @@ impl ChatProviderBinding {
                         issue(Some(event)).await.map(Some)
                     };
                     let recovered = tokio::time::timeout(std::time::Duration::from_secs(15), recovery).await;
-                    if let (Ok(Ok(None)), Some(refusal)) = (&recovered, refused) {
+                    if let (Ok(Ok(None)), Some(raw)) = (&recovered, &store_error) {
                         // The store call returned an error and no row carries
                         // this input's key: nothing of it was stored, so the
                         // turn is refused and nothing is left unconfirmed.
+                        log_input_not_stored(raw);
                         ticket.finish(true);
-                        let _ = sender.send(Err(refusal.into()));
+                        let _ = sender.send(Err(ChatInputNotRecorded::new(raw, input.len()).into()));
                         return;
                     }
+                    // A row may exist or still land: the restart wording holds.
+                    let error = store_error.as_ref().map_or(error, chat_input_persistence_failure);
                     if let Ok(Ok(Some((_, source)))) = recovered {
                         let mut guard = ChatAdmissionGuard {
                             binding: Some(source),
