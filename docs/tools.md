@@ -2658,7 +2658,8 @@ and process children, and gateway sessions. It lists the 64 newest sends from
 that session key by that owner, newest first, as one line
 `Message outbox: [...]` with `message_id`, `to`, `status` (`queued`,
 `accepted`, `failed` or `expired`) and `error` (the last delivery error, for
-example `peer_connection_refused os_code=61`), without message bodies or
+example `peer_connection_refused os_code=61`; `null` for an `accepted` send,
+even one delivered after failed attempts), without message bodies or
 recipient tokens. Older sends are not listed and not counted. Sends from other
 sessions of the same owner are not listed. The line is omitted when the
 session has sent nothing, and on other memory backends.

@@ -171,7 +171,9 @@ impl crate::memory::SqliteMemory {
         rows.into_iter().map(|(id,state,raw,target)| {
             let meta:OutboxMeta=decode(&raw)?;
             let status=if meta.last_error.as_deref()==Some("expired") {"expired"} else {match state {0|1=>"queued",2=>"accepted",_=>"failed"}};
-            Ok(serde_json::json!({"message_id":uuid::Uuid::from_slice(&id)?,"to":serde_json::from_str::<SessionAddr>(&target)?,"status":status,"error":meta.last_error}))
+            // An accepted send succeeded; the stored error of earlier attempts stays as history only.
+            let error=if status=="accepted" {None} else {meta.last_error};
+            Ok(serde_json::json!({"message_id":uuid::Uuid::from_slice(&id)?,"to":serde_json::from_str::<SessionAddr>(&target)?,"status":status,"error":error}))
         }).collect()
     }
 }
