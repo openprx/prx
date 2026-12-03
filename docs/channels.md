@@ -28,7 +28,10 @@ id)>`) and socket. `prx channel doctor` prints, per account, the socket path,
 the permission check, and the effective mode (`full`, `supervised (config)`, `supervised (agent)` or `supervised (host)`). The
 bridge has no default turn wall clock, approval expiry, answer deadline,
 replay cap or surface limit; each optional limit applies only when the
-operator sets it.
+operator sets it. Per-message inbound, outbound, attachment, tool-event,
+approval, and cancel bridge logs carry structured correlation IDs (`turn_id`,
+`message_id`, `attachment_id`, `tool_call_id`) and a 12-hex SHA-256 `account`
+hash without logging message text, file names, or raw account IDs.
 
 Protocol, config keys, encryption, and erase behavior are in
 [rf-contract/bridge.md](rf-contract/bridge.md).

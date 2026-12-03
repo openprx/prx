@@ -35,6 +35,9 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
         // Nothing of a turn follows its terminal status, a second terminal
         // status included: the first one wins.
         tracing::debug!(
+            account = %inner_account_hash(inner),
+            conversation_id = %conversation_id,
+            turn_id = %turn_id,
             terminal = terminal_status,
             "ramflux frame dropped: its turn already reported its terminal status"
         );
@@ -144,6 +147,14 @@ async fn send_stopped_terminal(inner: &Inner, status: &TurnStatus) -> anyhow::Re
 /// Store and write one `turn.status` without waiting for its answer. The
 /// frame stays queued for replay until the host acknowledges it.
 pub(super) async fn post_status(inner: &Inner, status: &TurnStatus) -> anyhow::Result<()> {
+    tracing::info!(
+        account = %inner_account_hash(inner),
+        conversation_id = %status.conversation_id,
+        turn_id = %status.turn_id,
+        state = ?status.state,
+        approval_id = %status.approval_id.as_deref().unwrap_or(""),
+        "ramflux turn status posted"
+    );
     let params = TurnStatusParams {
         conversation_id: &status.conversation_id,
         turn_id: &status.turn_id,
@@ -185,6 +196,23 @@ pub async fn send_surface(inner: &super::Inner, surface: &SurfaceReply) -> anyho
 }
 
 async fn send_surface_frame(rpc: &RpcHub, surface: &SurfaceReply) -> anyhow::Result<()> {
+    if surface.is_final.unwrap_or(false) {
+        tracing::info!(
+            conversation_id = %surface.conversation_id,
+            turn_id = %surface.turn_id,
+            surface_id = %surface.surface_id,
+            op = ?surface.op,
+            "ramflux reply surface"
+        );
+    } else {
+        tracing::debug!(
+            conversation_id = %surface.conversation_id,
+            turn_id = %surface.turn_id,
+            surface_id = %surface.surface_id,
+            op = ?surface.op,
+            "ramflux reply surface"
+        );
+    }
     let params = ReplySurfaceParams {
         conversation_id: &surface.conversation_id,
         turn_id: &surface.turn_id,
@@ -223,7 +251,13 @@ pub(super) async fn run_task_updates(rpc: Arc<RpcHub>, mut jobs: tokio::sync::mp
         match job {
             TaskUpdateJob::Update(update) => {
                 if let Err(error) = write_task_update(&rpc, &update).await {
-                    tracing::warn!(%error, "ramflux task intent was not projected");
+                    tracing::warn!(
+                        conversation_id = %update.conversation_id,
+                        turn_id = %update.turn_id,
+                        task_id = %update.task_id,
+                        %error,
+                        "ramflux task intent was not projected"
+                    );
                 }
             }
             // Every update queued before it is written by now.
@@ -299,6 +333,13 @@ pub async fn send_attachment(rpc: &RpcHub, attachment: &AttachmentReply) -> anyh
         object_name: None,
     };
     drop(bytes);
+    tracing::info!(
+        conversation_id = %attachment.conversation_id,
+        turn_id = %attachment.turn_id,
+        attachment_id = %attachment_id,
+        size = params.size,
+        "ramflux reply attachment"
+    );
     request(rpc, protocol::METHOD_REPLY_ATTACHMENT, &params).await
 }
 
@@ -308,6 +349,15 @@ pub async fn send_tool_event(
     turn_id: &str,
     event: &ToolEvent,
 ) -> anyhow::Result<()> {
+    tracing::info!(
+        conversation_id = %conversation_id,
+        turn_id = %turn_id,
+        tool_call_id = %event.tool_call_id,
+        kind = ?event.kind,
+        iteration = event.iteration,
+        duration_ms = event.duration_ms,
+        "ramflux tool event"
+    );
     let params = ToolEventParams {
         conversation_id,
         turn_id,
@@ -328,6 +378,13 @@ pub async fn fetch_attachment(
     object_id: &str,
     max_bytes: u64,
 ) -> anyhow::Result<AttachmentFetchResult> {
+    tracing::info!(
+        conversation_id = %conversation_id,
+        turn_id = %turn_id,
+        attachment_id = %object_id,
+        max_bytes,
+        "ramflux attachment fetch"
+    );
     let params = AttachmentFetchParams {
         conversation_id,
         turn_id,
@@ -355,6 +412,21 @@ fn wire_steps(steps: &[TaskStep]) -> Vec<TaskStepWire<'_>> {
 }
 
 pub async fn send_text(rpc: &RpcHub, text: &TextReply) -> anyhow::Result<()> {
+    if text.is_final {
+        tracing::info!(
+            conversation_id = %text.conversation_id,
+            turn_id = %text.turn_id,
+            bytes = text.text.len(),
+            "ramflux reply text"
+        );
+    } else {
+        tracing::debug!(
+            conversation_id = %text.conversation_id,
+            turn_id = %text.turn_id,
+            bytes = text.text.len(),
+            "ramflux reply text chunk"
+        );
+    }
     let params = ReplyTextParams {
         conversation_id: &text.conversation_id,
         turn_id: &text.turn_id,
@@ -375,6 +447,13 @@ pub async fn send_typing(rpc: &RpcHub, typing: &TypingReply) -> anyhow::Result<(
 }
 
 pub async fn send_status(rpc: &RpcHub, status: &TurnStatus) -> anyhow::Result<()> {
+    tracing::info!(
+        conversation_id = %status.conversation_id,
+        turn_id = %status.turn_id,
+        state = ?status.state,
+        approval_id = %status.approval_id.as_deref().unwrap_or(""),
+        "ramflux turn status"
+    );
     let params = TurnStatusParams {
         conversation_id: &status.conversation_id,
         turn_id: &status.turn_id,
@@ -399,6 +478,13 @@ pub(super) async fn send_provider_wait(
     if !inner.auth.provider_waiting() {
         return Ok(());
     }
+    tracing::info!(
+        account = %inner_account_hash(inner),
+        conversation_id = %conversation_id,
+        turn_id = %turn_id,
+        wait_ms,
+        "ramflux turn provider waiting"
+    );
     let params = protocol::ProviderWaitingParams {
         conversation_id,
         turn_id,
@@ -418,8 +504,13 @@ pub(super) async fn send_attachment_refused(inner: &Inner, object_id: &str, code
     if !inner.auth.attachment_refused() {
         return;
     }
+    let account = inner_account_hash(inner);
     let Some(turn) = crate::channels::rich_turn::active_turn() else {
-        tracing::debug!("attachment.refused has no active turn");
+        tracing::debug!(
+            account = %account,
+            attachment_id = %object_id,
+            "attachment.refused has no active turn"
+        );
         return;
     };
     if inner.turn_closed(&turn.conversation_id, &turn.turn_id) {
@@ -434,7 +525,14 @@ pub(super) async fn send_attachment_refused(inner: &Inner, object_id: &str, code
     let mut value = match serde_json::to_value(&params) {
         Ok(value) => value,
         Err(error) => {
-            tracing::debug!(%error, "attachment.refused could not be encoded");
+            tracing::debug!(
+                account = %account,
+                conversation_id = %turn.conversation_id,
+                turn_id = %turn.turn_id,
+                attachment_id = %object_id,
+                %error,
+                "attachment.refused could not be encoded"
+            );
             return;
         }
     };
@@ -444,7 +542,23 @@ pub(super) async fn send_attachment_refused(inner: &Inner, object_id: &str, code
         .post_as(protocol::METHOD_ATTACHMENT_REFUSED, &value, &turn.turn_id)
         .await
     {
-        tracing::debug!(%error, "attachment.refused was not sent");
+        tracing::debug!(
+            account = %account,
+            conversation_id = %turn.conversation_id,
+            turn_id = %turn.turn_id,
+            attachment_id = %object_id,
+            %error,
+            "attachment.refused was not sent"
+        );
+    } else {
+        tracing::info!(
+            account = %account,
+            conversation_id = %turn.conversation_id,
+            turn_id = %turn.turn_id,
+            attachment_id = %object_id,
+            code = ?code,
+            "ramflux attachment refused"
+        );
     }
 }
 
@@ -611,6 +725,14 @@ impl ReplyOutputSink for TurnOutputs {
             if !state.closed {
                 if let Some(entry) = state.entries.iter_mut().find(|entry| entry.key == key) {
                     entry.record = Some(record.clone());
+                    tracing::info!(
+                        account = %account_hash(&account),
+                        conversation_id = %self.conversation_id,
+                        turn_id = %self.turn_id,
+                        attachment_id = %record.attachment_id,
+                        size = record.size,
+                        "ramflux reply attachment registered"
+                    );
                     return Ok(record);
                 }
             }
@@ -653,10 +775,15 @@ fn sweep_leftovers(inner: &Inner, turns: &HashMap<String, Arc<TurnOutputs>>) {
     if SWEPT_ACCOUNTS.lock().contains(&account) || inner.store.backend().is_err() {
         return;
     }
+    let account_tag = account_hash(&account);
     let pending = match inner.pending_attachments(&account) {
         Ok(pending) => pending,
         Err(error) => {
-            tracing::warn!(%error, "ramflux leftover reply attachments were not removed");
+            tracing::warn!(
+                account = %account_tag,
+                %error,
+                "ramflux leftover reply attachments were not removed"
+            );
             return;
         }
     };
@@ -681,7 +808,11 @@ fn sweep_leftovers(inner: &Inner, turns: &HashMap<String, Arc<TurnOutputs>>) {
         Ok(()) => {
             SWEPT_ACCOUNTS.lock().insert(account);
         }
-        Err(error) => tracing::warn!(%error, "ramflux leftover reply attachments were not removed"),
+        Err(error) => tracing::warn!(
+            account = %account_tag,
+            %error,
+            "ramflux leftover reply attachments were not removed"
+        ),
     }
 }
 
@@ -719,7 +850,11 @@ async fn settle_outputs(inner: &Inner, turn_id: &str, send: bool) {
             }
         }
     } else if !entries.is_empty() {
-        tracing::warn!("ramflux reply attachments were not settled: the bridge account is not available");
+        tracing::warn!(
+            conversation_id = %outputs.conversation_id,
+            turn_id = %turn_id,
+            "ramflux reply attachments were not settled: the bridge account is not available"
+        );
     }
     TURN_OUTPUTS.lock().remove(turn_id);
 }
@@ -808,18 +943,39 @@ async fn send_object(
         })
         .await
     };
+    let account_tag = account_hash(account);
     match written {
         Ok(Ok(Some(_))) => {}
         Ok(Ok(None)) => {
-            tracing::debug!("ramflux reply attachment was erased before it was sent");
+            tracing::debug!(
+                account = %account_tag,
+                conversation_id = %outputs.conversation_id,
+                turn_id = %outputs.turn_id,
+                attachment_id = %record.attachment_id,
+                "ramflux reply attachment was erased before it was sent"
+            );
             return CopyFate::Remove;
         }
         Ok(Err(error)) => {
-            tracing::warn!(%error, "ramflux reply attachment file was not written");
+            tracing::warn!(
+                account = %account_tag,
+                conversation_id = %outputs.conversation_id,
+                turn_id = %outputs.turn_id,
+                attachment_id = %record.attachment_id,
+                %error,
+                "ramflux reply attachment file was not written"
+            );
             return CopyFate::Remove;
         }
         Err(error) => {
-            tracing::warn!(%error, "ramflux reply attachment file was not written");
+            tracing::warn!(
+                account = %account_tag,
+                conversation_id = %outputs.conversation_id,
+                turn_id = %outputs.turn_id,
+                attachment_id = %record.attachment_id,
+                %error,
+                "ramflux reply attachment file was not written"
+            );
             return CopyFate::Remove;
         }
     }
@@ -828,17 +984,42 @@ async fn send_object(
     let value = match serde_json::to_value(&params) {
         Ok(value) => value,
         Err(error) => {
-            tracing::warn!(%error, "ramflux reply attachment was not encoded");
+            tracing::warn!(
+                account = %account_tag,
+                conversation_id = %outputs.conversation_id,
+                turn_id = %outputs.turn_id,
+                attachment_id = %record.attachment_id,
+                %error,
+                "ramflux reply attachment was not encoded"
+            );
             object_ref::remove_object(dir, name);
             return CopyFate::Remove;
         }
     };
     match inner.rpc.request(protocol::METHOD_REPLY_ATTACHMENT, &value).await {
-        Ok(_) => CopyFate::Remove,
+        Ok(_) => {
+            tracing::info!(
+                account = %account_tag,
+                conversation_id = %outputs.conversation_id,
+                turn_id = %outputs.turn_id,
+                attachment_id = %record.attachment_id,
+                size = record.size,
+                transport = "object_ref",
+                "ramflux reply attachment sent"
+            );
+            CopyFate::Remove
+        }
         // Written or queued, not answered: replay sends it again.
         Err(RpcFailure::Cancelled | RpcFailure::ConnectionLost) => CopyFate::Keep,
         Err(error) => {
-            tracing::warn!(%error, "ramflux reply attachment was not delivered");
+            tracing::warn!(
+                account = %account_tag,
+                conversation_id = %outputs.conversation_id,
+                turn_id = %outputs.turn_id,
+                attachment_id = %record.attachment_id,
+                %error,
+                "ramflux reply attachment was not delivered"
+            );
             object_ref::remove_object(dir, name);
             CopyFate::Remove
         }
@@ -848,8 +1029,13 @@ async fn send_object(
 /// Send one output inline. A copy over the inline limit is skipped: the
 /// connection lost its `object_dir` after the output was registered.
 async fn send_inline(inner: &Inner, outputs: &TurnOutputs, account: &str, entry: &OutputEntry, record: &ReplyOutput) {
+    let account_tag = account_hash(account);
     if record.size > object_ref::INLINE_MAX_BYTES {
         tracing::warn!(
+            account = %account_tag,
+            conversation_id = %outputs.conversation_id,
+            turn_id = %outputs.turn_id,
+            attachment_id = %record.attachment_id,
             size = record.size,
             "ramflux reply attachment is over the inline limit of this connection; not sent"
         );
@@ -865,11 +1051,24 @@ async fn send_inline(inner: &Inner, outputs: &TurnOutputs, account: &str, entry:
     ) {
         Ok(Some(_)) => {}
         Ok(None) => {
-            tracing::debug!("ramflux reply attachment was erased before it was sent");
+            tracing::debug!(
+                account = %account_tag,
+                conversation_id = %outputs.conversation_id,
+                turn_id = %outputs.turn_id,
+                attachment_id = %record.attachment_id,
+                "ramflux reply attachment was erased before it was sent"
+            );
             return;
         }
         Err(error) => {
-            tracing::warn!(%error, "ramflux reply attachment was not read");
+            tracing::warn!(
+                account = %account_tag,
+                conversation_id = %outputs.conversation_id,
+                turn_id = %outputs.turn_id,
+                attachment_id = %record.attachment_id,
+                %error,
+                "ramflux reply attachment was not read"
+            );
             return;
         }
     }
@@ -879,7 +1078,14 @@ async fn send_inline(inner: &Inner, outputs: &TurnOutputs, account: &str, entry:
     let mut value = match serde_json::to_value(&params) {
         Ok(value) => value,
         Err(error) => {
-            tracing::warn!(%error, "ramflux reply attachment was not encoded");
+            tracing::warn!(
+                account = %account_tag,
+                conversation_id = %outputs.conversation_id,
+                turn_id = %outputs.turn_id,
+                attachment_id = %record.attachment_id,
+                %error,
+                "ramflux reply attachment was not encoded"
+            );
             return;
         }
     };
@@ -888,14 +1094,51 @@ async fn send_inline(inner: &Inner, outputs: &TurnOutputs, account: &str, entry:
         object.insert("bytes_b64".to_owned(), Value::String(bytes_b64));
     }
     if let Err(error) = request_value(&inner.rpc, protocol::METHOD_REPLY_ATTACHMENT, &value).await {
-        tracing::warn!(%error, "ramflux reply attachment was not delivered");
+        tracing::warn!(
+            account = %account_tag,
+            conversation_id = %outputs.conversation_id,
+            turn_id = %outputs.turn_id,
+            attachment_id = %record.attachment_id,
+            %error,
+            "ramflux reply attachment was not delivered"
+        );
+    } else {
+        tracing::info!(
+            account = %account_tag,
+            conversation_id = %outputs.conversation_id,
+            turn_id = %outputs.turn_id,
+            attachment_id = %record.attachment_id,
+            size = record.size,
+            transport = "inline",
+            "ramflux reply attachment sent"
+        );
     }
 }
 
 fn remove_output(inner: &Inner, account: &str, conversation_id: &str, key: &str) {
     if let Err(error) = inner.store.remove_reply_output(account, conversation_id, key) {
-        tracing::warn!(%error, "ramflux reply attachment was not removed");
+        tracing::warn!(
+            account = %account_hash(account),
+            conversation_id = %conversation_id,
+            %error,
+            "ramflux reply attachment was not removed"
+        );
     }
+}
+
+/// 12-hex SHA-256 prefix of a bridge account id for payload-free log correlation.
+fn account_hash(account_id: &str) -> String {
+    let mut hash = super::crypto::id_hash(account_id);
+    hash.truncate(12);
+    hash
+}
+
+fn inner_account_hash(inner: &Inner) -> String {
+    inner
+        .account_id
+        .lock()
+        .as_deref()
+        .map_or_else(|| "-".to_owned(), account_hash)
 }
 
 /// A display name safe for the frame: path separators and control

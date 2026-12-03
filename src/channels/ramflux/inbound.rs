@@ -74,7 +74,11 @@ pub async fn on_frame(inner: &std::sync::Arc<Inner>, bytes: &[u8]) -> Result<(),
                 let inner = std::sync::Arc::clone(inner);
                 tokio::spawn(async move {
                     if let Err(error) = dispatch(&inner, &method, &params).await {
-                        tracing::warn!(%error, "ramflux control failed");
+                        tracing::warn!(
+                            account = %inner_account_hash(&inner),
+                            %error,
+                            "ramflux control failed"
+                        );
                     }
                 });
                 return Ok(());
@@ -290,6 +294,7 @@ fn on_hello(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     let model = persona.model.clone();
     let provider = persona.provider.clone();
     tracing::info!(
+        account = %account_hash(&hello.agent_account_id),
         account_len = hello.agent_account_id.len(),
         authorization = authorization.as_str(),
         effective = inner.auth.effective().as_str(),
@@ -384,7 +389,14 @@ pub(super) async fn resent_message(inner: &Inner, params: &Value) -> bool {
     {
         Ok(Some(_)) => return true,
         Ok(None) => {}
-        Err(error) => tracing::warn!(%error, "ramflux waiting row lookup failed; message admitted"),
+        Err(error) => tracing::warn!(
+            account = %account_hash(&account),
+            conversation_id = %message.conversation_id,
+            message_id = %message.message_id,
+            turn_id = %message.turn_id.as_deref().unwrap_or(""),
+            %error,
+            "ramflux waiting row lookup failed; message admitted"
+        ),
     }
     let Some(memory) = inner.attached_memory.lock().clone() else {
         return false;
@@ -397,7 +409,13 @@ pub(super) async fn resent_message(inner: &Inner, params: &Value) -> bool {
         .map_or_else(
             |_| {
                 // The error text may name the key; keep it out of the log.
-                tracing::warn!("ramflux input receipt lookup failed; message admitted");
+                tracing::warn!(
+                    account = %account_hash(&account),
+                    conversation_id = %message.conversation_id,
+                    message_id = %message.message_id,
+                    turn_id = %message.turn_id.as_deref().unwrap_or(""),
+                    "ramflux input receipt lookup failed; message admitted"
+                );
                 false
             },
             |event| event.is_some_and(|event| event.idempotency_key.as_deref() == Some(key.as_str())),
@@ -480,18 +498,25 @@ fn admit(
             )
             .map_err(InboundError::TurnId)?;
     super::turn_ids::TurnIds::validate(message.turn_id.as_deref()).map_err(InboundError::TurnId)?;
-    tracing::debug!(
+    let account_id = inner.account_id.lock().clone();
+    let account = account_id.as_deref().map_or_else(|| "-".to_owned(), account_hash);
+    tracing::info!(
+        account = %account,
         conversation_id = %message.conversation_id,
         message_id = %message.message_id,
+        turn_id = %message.turn_id.as_deref().unwrap_or(""),
         bytes = message.text.len(),
+        attachments = message.attachments.len(),
         "ramflux inbound message"
     );
-    let account_id = inner.account_id.lock().clone();
     let source = inner.source_message_id(&message.conversation_id, &message.message_id);
     if let Some(account_id) = account_id.clone() {
         if super::accounts::is_removed(&inner.store, &account_id, &message.conversation_id) {
             tracing::info!(
+                account = %account,
                 conversation_id = %message.conversation_id,
+                message_id = %message.message_id,
+                turn_id = %message.turn_id.as_deref().unwrap_or(""),
                 "ramflux message was not started because the agent was removed"
             );
             return Err(InboundError::NotAuthorized);
@@ -645,8 +670,11 @@ async fn on_surface(inner: &Inner, params: &Value) -> Result<Value, InboundError
         // Grants are authenticated through approval.decision, never card values.
         return Err(InboundError::NotAuthorized);
     }
-    tracing::debug!(
+    tracing::info!(
+        account = %inner_account_hash(inner),
         conversation_id = %action.conversation_id,
+        message_id = %action.message_id,
+        turn_id = %action.turn_id.as_deref().unwrap_or(""),
         surface_id = %action.surface_id,
         action_id = %action.action_id,
         "ramflux surface action"
@@ -710,6 +738,7 @@ async fn on_task(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
 async fn on_control(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     let control: ControlParams = parse(params)?;
     tracing::info!(
+        account = %inner_account_hash(inner),
         conversation_id = %control.conversation_id,
         kind = ?control.kind,
         "ramflux control event"
@@ -790,6 +819,7 @@ fn schedule_delete(
     ensure_running(inner, &deleted.conversation_id)?;
     inner.store.backend().map_err(|_| InboundError::Unsupported)?;
     tracing::info!(
+        account = %inner_account_hash(inner),
         conversation_id = %deleted.conversation_id,
         message_id = %deleted.message_id,
         "ramflux message deleted"
@@ -865,6 +895,7 @@ fn schedule_delete(
 fn on_decision(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     let decision: ApprovalDecisionParams = parse(params)?;
     tracing::info!(
+        account = %inner_account_hash(inner),
         conversation_id = %decision.conversation_id,
         approval_id = %decision.approval_id,
         decision = ?decision.decision,
@@ -882,6 +913,7 @@ fn on_decision(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
 fn on_cancel(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     let cancel: TurnCancelParams = parse(params)?;
     tracing::info!(
+        account = %inner_account_hash(inner),
         conversation_id = %cancel.conversation_id,
         turn_id = %cancel.turn_id.as_deref().unwrap_or(""),
         "ramflux turn cancel"
@@ -914,6 +946,21 @@ fn ensure_running(inner: &Inner, conversation_id: &str) -> Result<(), InboundErr
 
 fn parse<T: DeserializeOwned>(params: &Value) -> Result<T, InboundError> {
     serde_json::from_value(params.clone()).map_err(InboundError::BadParams)
+}
+
+/// 12-hex SHA-256 prefix of a bridge account id for payload-free log correlation.
+fn account_hash(account_id: &str) -> String {
+    let mut hash = super::crypto::id_hash(account_id);
+    hash.truncate(12);
+    hash
+}
+
+fn inner_account_hash(inner: &Inner) -> String {
+    inner
+        .account_id
+        .lock()
+        .as_deref()
+        .map_or_else(|| "-".to_owned(), account_hash)
 }
 
 fn error_body(error: &InboundError) -> RpcErrorBody {
