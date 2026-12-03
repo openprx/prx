@@ -84,6 +84,20 @@ origin marker and the existing execution policy. CLI installs are unchanged.
 
 Local CLI paths are explicit operator input and remain trusted. They are staged
 as a link/copy, validated, and atomically activated through the same lifecycle.
+Linked workspace skills are part of the metadata catalog that `skill_read`
+resolves and that the skills epoch watches; symlinks inside a community
+checkout are never followed.
+
+A skill that fails to load is not dropped silently: `skills_list`, `validate`
+and `prx skills list` show it as `broken` with the file, line, column, kind and
+message of the failure, and it is never executable. `skills_manage repair`
+and `prx skills repair <name>` fix the deterministic cases (byte-order mark,
+CRLF, unclosed `SKILL.md` front matter, an unclosed single-line TOML string, a
+missing `[skill]` header) after writing a verified `.prx-repair-<UTC>.bak`
+backup next to the manifest, or restore a Git-installed skill from its
+recorded source while keeping the broken directory as `.<name>.broken-<UTC>`.
+Repair never deletes user content; for a linked skill it writes through the
+link to the source file and the backup sits next to that file.
 
 Remote updates clone the recorded source into a fresh staging directory,
 validate it, and swap it into place while retaining a rollback copy until the

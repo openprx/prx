@@ -1610,9 +1610,15 @@ action's required fields when it is omitted. This covers `sessions_spawn`
 (`spawn`), `mcp_call` (`call`), `message_send` (`send`), `subagents` (`list`)
 and `managed_session` (`list`).
 
-`skills_list` reports active and disabled skills, their origin/loading mode,
-and whether each supported `SKILL.toml` tool is executable through the skill
-adapter. `skill_read` resolves a skill by catalog name, then reads its
+`skills_list` reports active, disabled and broken skills, their origin/loading
+mode, and whether each supported `SKILL.toml` tool is executable through the
+skill adapter. Every record carries `state`: `active`, `disabled` or `broken`.
+A skill whose `SKILL.toml` or `SKILL.md` fails to load is listed under its
+directory name with `state: broken` and an `error` object (`file`, `line`,
+`column`, `kind`, `message`; `kind` is one of `toml_parse`,
+`frontmatter_unclosed`, `not_utf8`, `too_large`, `manifest_missing`,
+`manifest_symlink`, `link_target_missing`). A broken skill is never executable
+and publishes no tools. `skill_read` resolves a skill by catalog name, then reads its
 instruction file or a relative resource under that skill's own canonical root.
 It never turns an arbitrary absolute path into a file-read bypass.
 Markdown skill discovery reads at most the first 8 KiB for metadata; instruction
@@ -1622,11 +1628,35 @@ a community skill of the same name even if an older catalog snapshot is cached.
 Workspace skills also retain admission priority when the catalog reaches its
 256-skill limit.
 
-`skills_manage` is the approval-gated agent control plane for `create`,
-`install`, `update`, `enable`, `disable`, `validate`, `sync`, and `remove`.
-The CLI exposes `list`, `sync`, `install`, `update`, `enable`, `disable`, and
-`remove`. Disabled workspace skills remain installed but are removed from
-prompt selection and executable alias discovery.
+`skills_manage` is the agent control plane for `create`, `install`, `update`,
+`enable`, `disable`, `validate`, `repair`, `sync`, and `remove`. At the default
+Full level no action asks for approval; below Full, mutating actions follow the
+configured execution and approval policy. The CLI exposes `list`, `sync`,
+`install`, `update`, `repair`, `enable`, `disable`, and `remove`. Disabled
+workspace skills remain installed but are removed from prompt selection and
+executable alias discovery.
+
+`validate` on a broken skill answers `valid: false` with the same `error`
+object (error text `skill <name> is broken: <file>:<line>:<column>: <message>`)
+instead of `Skill not found`. `repair <name>` (CLI: `prx skills repair <name>`)
+is deterministic and uses no model. It stops at the first step that leaves the
+skill valid: a skill that already loads reports `repaired: false`; otherwise
+the manifest is normalised in memory (`bom`: a UTF-8 byte-order mark removed;
+`crlf`: CRLF changed to LF; `close_frontmatter`: a `SKILL.md` front matter with
+no closing `---` is closed at the first blank line when every line before it is
+`key: value`; `close_string`: a single-line `SKILL.toml` string left open gets
+its closing quote; `add_skill_header`: top-level `name` and `description`
+without a `[skill]` table get the header). The original is first copied to
+`<file>.prx-repair-<UTC yyyymmddThhmmssZ>.bak` next to it (a counter is added
+when the name exists), read back and compared, and the new text replaces the
+file through a temp file and rename, so a failed write leaves the original
+untouched. For a linked skill the write goes through the link to the source
+file. A Git-installed skill that is still invalid is cloned again from its
+recorded source; the broken directory is kept as `.<name>.broken-<UTC>` in the
+skills root. Repair never deletes anything. When no step applies, nothing is
+written and the result is `valid: false` with the `error` object and a `next`
+hint (fix the file at the reported line with the file tools, then call
+`validate`); the CLI exits with code 1.
 
 `skill_execute` is the root execution fallback for enabled skill tools. It also
 exports up to 32 deterministic `skill__<skill>__<tool>` aliases and is recorded
