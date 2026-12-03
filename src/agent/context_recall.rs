@@ -714,10 +714,10 @@ fn format_shared_event_line(event: &MessageEvent) -> String {
         let end = content.floor_char_boundary(MAX_MEMORY_ENTRY_BYTES);
         content = format!("{}...", content.get(..end).unwrap_or_default());
     }
-    match session {
-        Some(session) => format!("- [{} {session} · {role}] {content}\n", event.source),
-        None => format!("- [{} · {role}] {content}\n", event.source),
-    }
+    session.map_or_else(
+        || format!("- [{} · {role}] {content}\n", event.source),
+        |session| format!("- [{} {session} · {role}] {content}\n", event.source),
+    )
 }
 
 fn format_session_event_line(event: &MessageEvent) -> String {
