@@ -163,8 +163,11 @@ pub fn find_topic_by_fingerprint(conn: &Connection, fingerprint: &str) -> Result
     .map_err(Into::into)
 }
 
+/// Topics matching any distinct term of `query`, best first. Each term is
+/// queried once: FTS5 cost grows faster than linearly with the number of OR
+/// terms, and a repeated term matches no other topic.
 pub fn search_topics_fts(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Topic>> {
-    let fts_query = build_safe_fts_query(query);
+    let fts_query = build_distinct_fts_query(query);
     if fts_query.is_empty() {
         return Ok(Vec::new());
     }
@@ -400,6 +403,29 @@ pub fn resolve_topic(
     principal: &Principal,
     writer_scope: Option<&str>,
 ) -> Result<Option<String>> {
+    let candidates = topic_candidates(conn, content)?;
+    resolve_topic_with_candidates(conn, content, principal, writer_scope, &candidates)
+}
+
+/// The full-text candidates [`resolve_topic`] considers for `content`. A
+/// read only: a writer runs it on a reader before taking the write lock, so
+/// the search never holds the writer.
+pub fn topic_candidates(conn: &Connection, content: &str) -> Result<Vec<Topic>> {
+    if !needs_topic(content) {
+        return Ok(Vec::new());
+    }
+    search_topics_fts(conn, content, 5)
+}
+
+/// [`resolve_topic`] with candidates found earlier by [`topic_candidates`].
+/// A candidate removed since is skipped.
+pub fn resolve_topic_with_candidates(
+    conn: &Connection,
+    content: &str,
+    principal: &Principal,
+    writer_scope: Option<&str>,
+    candidates: &[Topic],
+) -> Result<Option<String>> {
     if !needs_topic(content) {
         return Ok(None);
     }
@@ -416,12 +442,18 @@ pub fn resolve_topic(
     }
 
     let normalized_title = normalize_title(&generate_topic_title(content));
-    let candidates = search_topics_fts(conn, content, 5)?;
-    if let Some(candidate) = candidates
-        .into_iter()
-        .find(|topic| normalize_title(&topic.title) == normalized_title)
+    for candidate in candidates
+        .iter()
+        .filter(|topic| normalize_title(&topic.title) == normalized_title)
     {
-        return reuse_topic(conn, &candidate.id, principal, writer_scope);
+        let present: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM topics WHERE id = ?1)",
+            params![&candidate.id],
+            |row| row.get(0),
+        )?;
+        if present {
+            return reuse_topic(conn, &candidate.id, principal, writer_scope);
+        }
     }
 
     let title = generate_topic_title(content);
@@ -517,6 +549,19 @@ pub(crate) fn build_safe_fts_query(query: &str) -> String {
         .split_whitespace()
         .map(sanitize_fts_token)
         .filter(|token| token.chars().count() >= 3)
+        .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
+/// [`build_safe_fts_query`] with each term once, in first-seen order. Terms
+/// that differ only in ASCII case are one FTS5 term (unicode61 folds case).
+fn build_distinct_fts_query(query: &str) -> String {
+    let mut seen = HashSet::new();
+    query
+        .split_whitespace()
+        .map(sanitize_fts_token)
+        .filter(|token| token.chars().count() >= 3 && seen.insert(token.to_ascii_lowercase()))
         .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
         .collect::<Vec<_>>()
         .join(" OR ")

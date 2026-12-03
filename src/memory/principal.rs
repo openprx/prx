@@ -828,9 +828,22 @@ pub fn principal_from_policy(
 }
 
 pub fn classify_memory(ctx: &MemoryWriteContext, content: &str, principal: &Principal) -> MemoryClassification {
-    let risk_signals =
-        classification_risk_signals(content, sensitive_patterns().map(Vec::as_slice), email_re(), ipv4_re());
+    classify_memory_with_signals(ctx, principal, memory_risk_signals(content))
+}
 
+/// The risk signals [`classify_memory`] derives from `content`. Content only:
+/// a writer computes them before it takes the write lock.
+pub fn memory_risk_signals(content: &str) -> Vec<String> {
+    classification_risk_signals(content, sensitive_patterns().map(Vec::as_slice), email_re(), ipv4_re())
+}
+
+/// [`classify_memory`] with the content's risk signals computed earlier by
+/// [`memory_risk_signals`].
+pub fn classify_memory_with_signals(
+    ctx: &MemoryWriteContext,
+    principal: &Principal,
+    risk_signals: Vec<String>,
+) -> MemoryClassification {
     let chat_type = ctx.chat_type.as_deref().map(ChatType::from_str).unwrap_or(ChatType::Dm);
 
     let base_visibility = match (&principal.role, &chat_type) {

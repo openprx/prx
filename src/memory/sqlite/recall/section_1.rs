@@ -2,8 +2,11 @@
 
 use super::vector;
 use crate::memory::filter::{MemorySafetyFilter, SourceMetadata, safety_rejection_message};
-use crate::memory::principal::{ChatType, MemoryWriteContext, Principal, classify_memory, log_access, post_filter};
-use crate::memory::topic::{delete_orphan_topic, resolve_topic};
+use crate::memory::principal::{
+    ChatType, MemoryWriteContext, Principal, classify_memory_with_signals, log_access, memory_risk_signals,
+    post_filter,
+};
+use crate::memory::topic::{delete_orphan_topic, resolve_topic_with_candidates, topic_candidates};
 use crate::memory::traits::{
     DecisionMemoryHit, Memory, MemoryCategory, MemoryEntry, MemoryReadMode, MemoryStoreMetadata,
     validate_memory_write_target,
@@ -360,6 +363,20 @@ impl SqliteMemory {
             let provenance = self.write_provenance.clone();
 
             let outcome = crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<WriteOutcome> {
+                // Content-derived work runs before the writer is taken: the
+                // risk scan and the topic full-text search grow with the
+                // content, and a large message must not hold the one writer
+                // that session history commits wait for.
+                let derived = write_ctx.as_ref().map(|_| {
+                    let candidates = pool
+                        .read()
+                        .and_then(|reader| topic_candidates(reader.connection()?, &content))
+                        .unwrap_or_else(|error| {
+                            tracing::warn!(error = %crate::agent::diagnostics::error_class(&error), "memory topic candidate search failed");
+                            Vec::new()
+                        });
+                    (memory_risk_signals(&content), candidates)
+                });
                 let conn = pool.write();
                 let tx = begin_immediate(&conn)?;
                 // Session prefix rows this write deleted (and so queued); the drain after
@@ -392,7 +409,7 @@ impl SqliteMemory {
                     .optional()?
                     .flatten();
 
-                if let Some(ctx) = write_ctx {
+                if let (Some(ctx), Some((risk_signals, candidates))) = (write_ctx, derived) {
                     if let Some(owner) = isolated_owner.as_deref() {
                         let stored_owner: Option<Option<String>> = tx
                             .query_row(
@@ -409,8 +426,14 @@ impl SqliteMemory {
                         }
                     }
                     let principal = sqlite_read_principal(&tx, &ctx);
-                    let classified = classify_memory(&ctx, &content, &principal);
-                    let topic_id = match resolve_topic(&tx, &content, &principal, bound_scope.as_deref()) {
+                    let classified = classify_memory_with_signals(&ctx, &principal, risk_signals);
+                    let topic_id = match resolve_topic_with_candidates(
+                        &tx,
+                        &content,
+                        &principal,
+                        bound_scope.as_deref(),
+                        &candidates,
+                    ) {
                         Ok(topic_id) => topic_id,
                         Err(error) => {
                             tracing::warn!(error = %crate::agent::diagnostics::error_class(&error), "memory topic resolve failed");
