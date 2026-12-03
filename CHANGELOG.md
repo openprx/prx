@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.9.0] - 2026-12-02
+## [0.9.0] - 2026-12-03
 
 ### Removed
 
@@ -233,6 +233,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a hash suffix. Calls still send the original tool name.
 
 ### Added
+
+- Path-independent workspace identity (`<workspace_dir>/memory/workspace-id`,
+  mode `0600`, `ws-<uuid>`): moving or copying a state directory preserves the
+  same workspace identity, session continuation (`--continue`), and Main agent
+  incarnation without creating a fresh incarnation. Pre-existing stores without
+  a `workspace-id` file adopt their stored identity on first write-mode load,
+  and mismatched values fail closed on startup cross-check.
+- Broken installed skills now appear in `skills_list` and `prx skills list`
+  with their parse error (`file`, `line`, `column`, `kind`) instead of
+  vanishing, `skills_manage` adds deterministic backup-preserving `repair`
+  (also `prx skills repair`) and atomic `edit` actions, and symlinked skill
+  directories are followed in catalog metadata while symlinked manifest files
+  remain refused.
+- Per-tool turn-surface freshness checks (`TurnSurface`): modifying a skill or
+  backend mid-turn refuses only the changed tools until the next turn
+  republishes, instead of invalidating unrelated tools in the active turn.
+  Same-turn process children omit changed skill-family tools with an INFO log
+  rather than aborting.
+- Ramflux bridge group conversations: unmentioned group posts
+  (`chat.mentioned = false`) are stored as conversation context and answered
+  `{"ok": true, "context": true}` without starting or interrupting a turn;
+  group turns share one history per group
+  (`channel:ramflux:<account_hash>:#group:<conversation_id>[:e<epoch>]`); and a
+  mentioned `/new` advances the durable group epoch with no permission gate.
+- Unified invocation traceability and observability: `call_id == operation_id`
+  across tool scheduling, transcript records, and `skill.load.recorded` (with
+  `workflow_lineage`); `ChildSessionRecord.parent_operation_id` links spawned
+  children to the invoking tool call; payload-free `skill_usage` INFO logs
+  track skill operations; and Ramflux bridge logs emit payload-free
+  `conversation_id`, `message_id`, `turn_id`, and 12-hex account hashes.
+- Context engine reliability and overflow recovery: recorded-IDs-first
+  provenance resolution (`ProvenanceGap` split into `SearchBudget`,
+  `PoolUnproven`, and `RecordedMismatch`) with resume reconciliation for
+  answered turns; durable lossy fold (`context.compaction.folded`) preventing
+  repeated overflow loops on relaunch; and SHA-256 digest-based scrubbing of
+  forgotten identifier tokens (6+ chars containing a digit; documented scope
+  limit) from handoff summaries, failing closed if the forget set is
+  unreadable.
+- Cross-process MCP binding parity: HMAC-sealed `McpProcessBinding` snapshots
+  let `sessions_spawn mode="process"` workers preserve refreshed MCP state
+  parity while retaining in-process ABA invalidation.
+- Fullscreen TUI idle key repaint within one frame and isolation of raw stdout
+  writes away from the fullscreen surface.
+- Aligned dual MIT / Apache-2.0 licence texts, `NOTICE`, `README.md`, and
+  `third_party/zeroclaw/` upstream attribution records.
 
 - The ramflux bridge can start an agent turn with no user message before
   it: a host that lists `bridge_unsolicited_turn_v1` in its `bridge.hello`
@@ -501,6 +546,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scheduled wait, so the host's per-turn silence timer is fed.
 
 ### Security
+
+- Harden skill manifest handling, bridge identity parsing, and workspace
+  identity loading: refuse symlinked `SKILL.toml` / `SKILL.md` manifests across
+  diagnosis, loading, repair, and editing (`O_NOFOLLOW` + `symlink_metadata`);
+  enforce the 256 KiB manifest bound on `skills_manage edit` `SKILL.md` writes;
+  reject `:`, `#`, and ASCII control bytes (`-32602`) in Ramflux
+  `conversation_id` and `principal_id` fields alongside percent-encoded group
+  keys to prevent cross-group/epoch and DM-vs-group session collisions; refuse
+  symlinked `memory/` and `memory/workspace-id` paths with `O_NOFOLLOW |
+  O_NONBLOCK` bounded reads; and never fall back to interpreting `workspace_id`
+  as a filesystem path in ingress recovery or agent erasure.
 
 - BREAKING (operators behind a mandatory proxy): the `web_fetch` and
   `http_request` tools resolve a host once, refuse it when any address is
