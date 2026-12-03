@@ -32,6 +32,10 @@ const WORKER_RESULT_EVENT_TYPE: &str = "worker.result.created";
 /// that PRX added the rows and the user did not write them.
 const SHARED_EVENTS_HEADER: &str = "[Recalled records from other sessions of this workspace. PRX added them; the user did not write them in this message.]\n";
 
+/// Closes a non-empty recalled preamble (shared events, memory context and
+/// document evidence together), so the typed text starts on its own line after it.
+const RECALLED_PREAMBLE_END: &str = "[End of recalled records. The user's message follows.]\n";
+
 /// Characters of a row's session id shown on its shared events line.
 const SHARED_EVENT_SESSION_ID_CHARS: usize = 8;
 
@@ -290,12 +294,23 @@ async fn recall_with_session(
         results: Vec::new(),
     };
     let mut ids = bundle.recalled_memory_ids;
-    if preamble.len() > budget {
-        preamble.truncate(preamble.floor_char_boundary(budget));
+    if preamble.len() + RECALLED_PREAMBLE_END.len() > budget {
+        // The closing line and a line break before it are reserved, so the
+        // clip removes recalled text only.
+        let room = budget.saturating_sub(RECALLED_PREAMBLE_END.len() + 1);
+        preamble.truncate(preamble.floor_char_boundary(room));
         // A clipped bundle cannot reliably attribute every recalled id.
         ids.clear();
     }
+    // The closing line goes after the recalled text, so the range is taken on
+    // the recalled text alone.
     let semantic_range = semantic_start.min(preamble.len())..semantic_end.min(preamble.len());
+    if !preamble.is_empty() {
+        if !preamble.ends_with('\n') {
+            preamble.push('\n');
+        }
+        preamble.push_str(RECALLED_PREAMBLE_END);
+    }
     RecalledMemoryContext {
         preamble,
         summaries: if ids.is_empty() {
