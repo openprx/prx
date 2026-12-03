@@ -62,6 +62,29 @@ use tokio_util::sync::CancellationToken;
 #[cfg(feature = "terminal-tui")]
 const DIRECTIONAL_SWITCH_DEBOUNCE: Duration = Duration::from_millis(100);
 
+/// How long after a terminal input event (key, paste, resize, mouse) the loop
+/// waits in short slices instead of the idle or animation poll. The visible
+/// result of a key comes back from the dispatcher as a new snapshot or a
+/// redraw request, and neither can wake `crossterm::event::poll`; slicing the
+/// wait lets the loop pick it up within one slice instead of one tick.
+#[cfg(feature = "terminal-tui")]
+const INPUT_ECHO_WINDOW: Duration = Duration::from_secs(2);
+
+/// Wait slice inside [`INPUT_ECHO_WINDOW`]: the longest a dispatched key's
+/// echo waits for the next frame (about one 60 Hz frame).
+#[cfg(feature = "terminal-tui")]
+const INPUT_ECHO_POLL: Duration = Duration::from_millis(16);
+
+/// The event wait for this loop iteration: `tick_poll` normally, at most
+/// [`INPUT_ECHO_POLL`] while an input echo window is open.
+#[cfg(feature = "terminal-tui")]
+fn event_wait(tick_poll: Duration, input_echo_until: Option<Instant>, now: Instant) -> Duration {
+    match input_echo_until {
+        Some(until) if now < until => tick_poll.min(INPUT_ECHO_POLL),
+        _ => tick_poll,
+    }
+}
+
 #[cfg(feature = "terminal-tui")]
 pub(super) fn debounce_directional_switch_dispatch(
     key: crossterm::event::KeyEvent,
@@ -226,6 +249,27 @@ impl RenderSource {
             }
         }
     }
+
+    /// True once per snapshot the dispatcher published since the last call,
+    /// which marks it seen; the caller draws right after. The dispatcher
+    /// executes a reduced action's `RequestRedraw` before it publishes the
+    /// snapshot, so a redraw request alone can paint the previous snapshot;
+    /// the snapshot change itself is what owes the next frame. The mirror
+    /// source is written in place and has no change marker.
+    pub(crate) fn take_snapshot_changed(&mut self) -> bool {
+        match self {
+            Self::Mirror(_) => false,
+            Self::Snapshot(rx) => {
+                // `Err` means the dispatcher dropped its sender (shutdown):
+                // nothing new can arrive, so nothing is owed.
+                let changed = rx.has_changed().unwrap_or(false);
+                if changed {
+                    rx.mark_unchanged();
+                }
+                changed
+            }
+        }
+    }
 }
 
 #[cfg(feature = "terminal-tui")]
@@ -310,9 +354,11 @@ fn new_fullscreen_terminal() -> Result<ChatTerminal> {
 ///     (keys / resize / paste / focus / mouse) or a timeout — and on every
 ///     iteration we redraw, so an in-flight LLM stream pushing deltas into
 ///     `mirror` shows up within ~50 ms even with no keypress.
-///   * `redraw_rx` lets the UiActor wake us immediately when a streaming
-///     event arrives; we drain it (coalesce) and let the next loop top
-///     redraw.
+///   * `redraw_rx` and a newly published snapshot are checked (coalesced) at
+///     the loop top; neither can interrupt the event wait. After a terminal
+///     input event the wait is cut into [`INPUT_ECHO_POLL`] slices for
+///     [`INPUT_ECHO_WINDOW`], so the dispatcher's answer to a key paints
+///     within one slice instead of one idle or animation tick.
 ///   * `shutdown` cancels the loop on `Ctrl+D` (empty buffer), double
 ///     `Ctrl+C`, or SIGTERM.
 ///
@@ -599,7 +645,7 @@ pub(super) fn run_tui_unified_loop(
     use crate::chat::action::Action;
     use crossterm::event::{Event, KeyEventKind};
 
-    let render_source = snapshot_rx.map_or_else(
+    let mut render_source = snapshot_rx.map_or_else(
         || RenderSource::Mirror(Arc::clone(&mirror)),
         |rx| {
             tracing::info!("S4-A Commit 4: run_tui_unified_loop using RenderSource::Snapshot");
@@ -642,6 +688,8 @@ pub(super) fn run_tui_unified_loop(
     // poll so a completed/empty TUI does not keep a fixed redraw/tick cadence.
     let active_animation_poll = Duration::from_millis(150);
     let idle_poll = Duration::from_secs(1);
+    // End of the current input echo window, see [`INPUT_ECHO_WINDOW`].
+    let mut input_echo_until: Option<Instant> = None;
 
     loop {
         if shutdown.is_cancelled()
@@ -687,6 +735,7 @@ pub(super) fn run_tui_unified_loop(
         }
         redraw_requested |= deferred_redraw_requested;
         deferred_redraw_requested = false;
+        redraw_requested |= render_source.take_snapshot_changed();
         let periodic_redraw_active = render_source.with_view(|view| tui::periodic_redraw_active_for_view(view))
             || mirror.lock().periodic_redraw_active();
         if skip_next_draw && !redraw_requested {
@@ -720,16 +769,17 @@ pub(super) fn run_tui_unified_loop(
         let ev = if let Some(ev) = pending_events.pop_front() {
             ev
         } else {
-            let poll = if periodic_redraw_active || clipboard_paste.is_reading() {
+            let tick_poll = if periodic_redraw_active || clipboard_paste.is_reading() {
                 active_animation_poll
             } else {
                 idle_poll
             };
-            if !crossterm::event::poll(poll)? {
+            if !crossterm::event::poll(event_wait(tick_poll, input_echo_until, Instant::now()))? {
                 continue;
             }
             crossterm::event::read()?
         };
+        input_echo_until = Instant::now().checked_add(INPUT_ECHO_WINDOW);
         log_tui_input_event(&ev);
         match ev {
             Event::Key(key) => {
