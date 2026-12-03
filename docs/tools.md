@@ -2652,8 +2652,16 @@ tool approvals are relayed to the root session's approval surface, like task
 and delegate approvals; `no_resolver` remains only where the relay is not armed
 (a backend without the authenticated mailbox pipe, or an operator-rooted child).
 
-`session_status` includes the caller session's last 64 outbox states, including
-`expired` and permanent refusals, without message bodies or recipient tokens.
+`session_status` includes the caller session's outbox on the SQLite memory
+backend, for every calling session: the main chat session, named agents, task
+and process children, and gateway sessions. It lists the 64 newest sends from
+that session key by that owner, newest first, as one line
+`Message outbox: [...]` with `message_id`, `to`, `status` (`queued`,
+`accepted`, `failed` or `expired`) and `error` (the last delivery error, for
+example `peer_connection_refused os_code=61`), without message bodies or
+recipient tokens. Older sends are not listed and not counted. Sends from other
+sessions of the same owner are not listed. The line is omitted when the
+session has sent nothing, and on other memory backends.
 
 Terminal chats use the durable mailbox session key `chat:terminal:local-user:<chat-id>`.
 The startup banner prints the complete session key and owner. Child focus accepts
