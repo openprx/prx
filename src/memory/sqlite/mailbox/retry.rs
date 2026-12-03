@@ -43,7 +43,7 @@ impl SqliteMailbox {
         message: &PrxMessage,
         next: Option<i64>,
         error: &str,
-    ) -> MailboxResult<()> {
+    ) -> MailboxResult<bool> {
         let writer = self.memory.pool.write();
         let tx = Transaction::new_unchecked(&writer, TransactionBehavior::Immediate).map_err(storage_error)?;
         pin::check_scope(&tx, scope, source, None, true)?;
@@ -76,9 +76,15 @@ impl SqliteMailbox {
             ],
         )
         .map_err(storage_error)?;
-        tx.commit().map_err(storage_error)
+        tx.commit().map_err(storage_error)?;
+        Ok(expired)
     }
-    pub(crate) fn outbox_retry(&self, scope: &MailboxScope, message: &PrxMessage) -> MailboxResult<(u32, i64)> {
+    /// Attempts so far, creation time and the last stored reason of an outbox row.
+    pub(crate) fn outbox_retry(
+        &self,
+        scope: &MailboxScope,
+        message: &PrxMessage,
+    ) -> MailboxResult<(u32, i64, Option<String>)> {
         let writer = self.memory.pool.write();
         let raw: String = writer
             .query_row(
@@ -88,7 +94,7 @@ impl SqliteMailbox {
             )
             .map_err(storage_error)?;
         let meta: OutboxMeta = decode(&raw)?;
-        Ok((meta.attempts, meta.created_at))
+        Ok((meta.attempts, meta.created_at, meta.last_error))
     }
     pub(crate) fn refresh_outbox_pin(
         &self,

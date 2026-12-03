@@ -26,9 +26,10 @@ fn ready(runtime: &MessagingRuntime, mut selected: HashSet<String>) -> Result<Ve
                 continue;
             }
             let message = message.clone();
-            let (attempts, created) = runtime.store.outbox_retry(&scope, &message)?;
+            let (attempts, created, last_error) = runtime.store.outbox_retry(&scope, &message)?;
             if chrono::Utc::now().timestamp().saturating_sub(created) >= 86400 {
                 runtime.store.retry_outbox(&scope, &source, &message, None, "expired")?;
+                expired(&message, attempts, last_error.as_deref());
             } else {
                 pending.push(Pending {
                     scope: scope.clone(),
@@ -40,6 +41,16 @@ fn ready(runtime: &MessagingRuntime, mut selected: HashSet<String>) -> Result<Ve
         }
     }
     Ok(pending)
+}
+/// The one log line of an outbound message that expired undelivered.
+pub(super) fn expired(message: &PrxMessage, attempts: u32, last_error: Option<&str>) {
+    tracing::warn!(
+        message_id = %message.id,
+        spiffe_id = %message.to.instance,
+        attempts,
+        last_error,
+        "A2A outbound message expired undelivered"
+    );
 }
 pub(super) async fn run(
     transport: Arc<RemoteTransport>,

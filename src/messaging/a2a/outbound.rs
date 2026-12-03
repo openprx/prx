@@ -176,7 +176,9 @@ impl RemoteTransport {
                     )
                 };
                 let error = transport.as_deref().unwrap_or_else(|| status_reason(status));
-                store.retry_outbox(&scope, &source, &message, next, error)?;
+                if store.retry_outbox(&scope, &source, &message, next, error)? {
+                    super::dispatch::expired(&message, attempts.saturating_add(1), Some(error));
+                }
             }
             Ok::<_, MailboxError>(())
         })
