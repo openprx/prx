@@ -4,6 +4,10 @@
 //! the turn's own model writes one summary of it, and the reply is cleaned and
 //! bounded before the note stores it. A failed, empty or ill-shaped reply never
 //! fails the turn: the note records the status instead.
+//!
+//! Tokens of forgotten memory values (`crate::memory::forgotten_tokens`) are
+//! replaced in the source text and in the reply, so the summary cannot repeat
+//! a forgotten code or id; the limits of that scrub are in that module.
 
 use super::handoff_note::{
     CONTEXT_HANDOFF_END, CONTEXT_HANDOFF_START, HANDOFF_SUMMARY_MAX_BYTES, format_compact_context_handoff,
@@ -14,9 +18,10 @@ use crate::agent::response_guard::strip_assistant_fabricated_tool_markers;
 use crate::agent::tool_evidence::strip_model_written_tool_evidence;
 use crate::agent::turn_contracts::TOOL_RESULTS_PREFIX;
 use crate::context::transcript::Attachment;
+use crate::memory::forgotten_tokens::scrub;
 use crate::providers::{ChatMessage, Provider};
 use crate::security::redaction::redact_secrets;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Lower bound of the source text the summary reads, in characters.
 const SOURCE_BUDGET_MIN_CHARS: usize = 4_000;
@@ -68,7 +73,8 @@ const SYSTEM_PROMPT: &str = "You write the summary of a conversation that is bei
     ## Tools and skills used\n\
     Under each heading write short bullet points, or the word none when nothing applies. Copy identifiers, \
     paths, numbers and names exactly as they appear in the conversation. Do not invent facts. Keep the whole \
-    summary at most 600 words and at most 5,000 bytes. Start directly with the first heading, with no preamble.";
+    summary at most 600 words and at most 5,000 bytes. Start directly with the first heading, with no preamble. \
+    Text shown as [forgotten] was deleted at the user's request; never try to restore or guess it.";
 
 /// What the summary call produced, with the size of the source it read.
 #[derive(Debug, PartialEq, Eq)]
@@ -78,6 +84,8 @@ pub(crate) struct HandoffSummary {
     source_chars: usize,
     /// Whether the source text was cut to fit its budget.
     source_cut: bool,
+    /// Forgotten tokens replaced in the source text and in the summary.
+    forgotten_scrubbed: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -104,6 +112,22 @@ impl HandoffSummary {
         }
     }
 
+    /// A summary that was not asked for because the forget set could not be
+    /// read: status `failed`, nothing read, nothing written.
+    pub(crate) const fn omitted() -> Self {
+        Self {
+            outcome: SummaryOutcome::Failed,
+            source_chars: 0,
+            source_cut: false,
+            forgotten_scrubbed: 0,
+        }
+    }
+
+    /// Forgotten tokens replaced in the source text and in the summary.
+    pub(crate) const fn forgotten_scrubbed(&self) -> usize {
+        self.forgotten_scrubbed
+    }
+
     /// The summary text, present exactly when the status is `written`.
     pub(crate) fn text(&self) -> Option<&str> {
         match &self.outcome {
@@ -113,8 +137,10 @@ impl HandoffSummary {
     }
 
     /// The one info line a handoff summary leaves: its trigger, its final
-    /// `status`, the source size and the summary size. Never any text.
-    pub(crate) fn log(&self, trigger: &'static str, status: &'static str) {
+    /// `status`, the source size, the summary size and `forgotten_scrubbed`,
+    /// the forgotten tokens replaced in the note (source, summary and carried
+    /// summary). Never any text.
+    pub(crate) fn log(&self, trigger: &'static str, status: &'static str, forgotten_scrubbed: usize) {
         let summary_bytes = self.text().map_or(0, str::len);
         tracing::info!(
             trigger,
@@ -122,25 +148,29 @@ impl HandoffSummary {
             source_chars = self.source_chars,
             summary_bytes,
             source_cut = self.source_cut,
+            forgotten_scrubbed,
             "handoff summary recorded"
         );
     }
 }
 
-/// The cold window to summarize: its messages, and the stored event id of each
-/// one (`None` when the message has none, or more than one).
+/// The cold window to summarize: its messages, the stored event id of each
+/// one (`None` when the message has none, or more than one), and the forget set
+/// of the session's workspace and owner, whose tokens are replaced in the
+/// bounded source text before the call and in the cleaned reply.
 #[derive(Clone, Copy)]
 pub(crate) struct ColdWindow<'a> {
     pub(crate) messages: &'a [ChatMessage],
     pub(crate) event_ids: &'a [Option<String>],
+    pub(crate) forgotten: &'a HashSet<String>,
 }
 
 /// Asks `provider` once, with `model`, for the summary of the cold window
 /// `cold`. `attachments` are the stored attachments of the session's rows, which
 /// let a user message be read as the user wrote it. `max_context_tokens` sizes
 /// the source text read; `extra_instructions` are appended to the system prompt,
-/// one per line. Never fails: a provider error is logged by its digest and
-/// reported as a failed summary.
+/// one per line. Never fails: a provider error is logged by its
+/// digest and reported as a failed summary.
 pub(crate) async fn summarize_cold_window(
     provider: &dyn Provider,
     model: &str,
@@ -150,7 +180,11 @@ pub(crate) async fn summarize_cold_window(
     extra_instructions: &[String],
     trigger: &'static str,
 ) -> HandoffSummary {
-    let (source, source_cut) = build_cold_window_source(cold, attachments, source_budget_chars(max_context_tokens));
+    let forgotten = cold.forgotten;
+    let (bounded, source_cut) = build_cold_window_source(cold, attachments, source_budget_chars(max_context_tokens));
+    // After the bound: scrubbing first would let the cut split a token so
+    // that its tail survives.
+    let (source, source_scrubbed) = scrub(&bounded, forgotten);
     let source_chars = source.chars().count();
     let system = system_prompt(extra_instructions);
     let user = format!(
@@ -163,9 +197,11 @@ pub(crate) async fn summarize_cold_window(
         .chat_with_system(Some(system.as_str()), &user, model, SUMMARY_TEMPERATURE)
         .await;
     crate::agent::idle::beat(crate::agent::idle::ProgressKind::Compaction);
+    let mut output_scrubbed = 0_usize;
     let outcome = match reply {
         Ok(raw) => {
-            let cleaned = clean_summary(&raw);
+            let (cleaned, scrubbed) = scrub_summary(&clean_summary(&raw), forgotten);
+            output_scrubbed = scrubbed;
             if cleaned.is_empty() {
                 SummaryOutcome::Empty
             } else if !has_summary_shape(&cleaned) {
@@ -189,7 +225,22 @@ pub(crate) async fn summarize_cold_window(
         outcome,
         source_chars,
         source_cut,
+        forgotten_scrubbed: source_scrubbed.saturating_add(output_scrubbed),
     }
+}
+
+/// `summary`, cleaned and bounded, with the tokens of `forgotten` replaced,
+/// and the number of replacements. The scrub runs after the clean-up, so the
+/// secret redaction has already read the whole text; a placeholder longer than
+/// the token it replaced may push the text past its bound, and it is then cut
+/// again the same way.
+pub(crate) fn scrub_summary(summary: &str, forgotten: &HashSet<String>) -> (String, usize) {
+    let (scrubbed, replaced) = scrub(summary, forgotten);
+    if scrubbed.len() <= HANDOFF_SUMMARY_MAX_BYTES {
+        return (scrubbed, replaced);
+    }
+    let body = cut_bytes(&scrubbed, HANDOFF_SUMMARY_MAX_BYTES - CUT_MARKER.len());
+    (format!("{body}{CUT_MARKER}"), replaced)
 }
 
 /// Whether `text` opens with the first heading and carries the six headings

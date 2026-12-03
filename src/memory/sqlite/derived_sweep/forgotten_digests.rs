@@ -8,7 +8,7 @@
 //! scrubs the handoff summary against it.
 
 use crate::memory::forgotten_tokens::qualifying_digests;
-use rusqlite::{Connection, params};
+use rusqlite::{CachedStatement, Connection, params};
 use std::collections::HashSet;
 
 /// Record the digests of `value`'s qualifying tokens for `workspace_id` and
@@ -30,7 +30,7 @@ pub(in crate::memory::sqlite) fn record(
     }
     let created_at = chrono::Utc::now().to_rfc3339();
     let owner_id = owner_id.unwrap_or_default();
-    let mut statement = tx.prepare_cached(
+    let mut statement: CachedStatement<'_> = tx.prepare_cached(
         "INSERT OR IGNORE INTO forgotten_value_tokens (workspace_id, owner_id, digest, created_at)
          VALUES (?1, ?2, ?3, ?4)",
     )?;

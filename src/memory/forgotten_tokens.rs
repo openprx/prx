@@ -34,7 +34,10 @@
 //! forget (it is scrubbed only when it is folded or carried into a later note).
 
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+
+/// What replaces a forgotten token in a scrubbed text.
+pub(crate) const FORGOTTEN_PLACEHOLDER: &str = "[forgotten]";
 
 /// Shortest candidate, in characters, that qualifies as a token.
 const MIN_TOKEN_CHARS: usize = 6;
@@ -51,6 +54,62 @@ pub(crate) fn qualifying_digests(text: &str) -> BTreeSet<String> {
         }
     }
     digests
+}
+
+/// `text` with every token whose digest is in `digests` replaced by
+/// [`FORGOTTEN_PLACEHOLDER`], and the number of replacements.
+pub(crate) fn scrub(text: &str, digests: &HashSet<String>) -> (String, usize) {
+    if digests.is_empty() {
+        return (text.to_string(), 0);
+    }
+    let is_forgotten = |candidate: &str| qualifying_digest(candidate).is_some_and(|digest| digests.contains(&digest));
+    let mut out = String::with_capacity(text.len());
+    let mut replaced = 0_usize;
+    let mut rest = text;
+    while let Some(start) = rest.find(is_word_char) {
+        let Some((before, from_word)) = rest.split_at_checked(start) else {
+            break;
+        };
+        out.push_str(before);
+        rest = from_word;
+        let end = rest
+            .find(|character: char| !is_word_char(character))
+            .unwrap_or(rest.len());
+        let Some((word, after)) = rest.split_at_checked(end) else {
+            break;
+        };
+        if is_forgotten(word) {
+            out.push_str(FORGOTTEN_PLACEHOLDER);
+            replaced = replaced.saturating_add(1);
+        } else if !word.contains(is_separator) {
+            out.push_str(word);
+        } else {
+            // Each part, then the separator that ended it (none after the last).
+            let mut part_rest = word;
+            loop {
+                let part_end = part_rest.find(is_separator).unwrap_or(part_rest.len());
+                let Some((part, tail)) = part_rest.split_at_checked(part_end) else {
+                    out.push_str(part_rest);
+                    break;
+                };
+                if is_forgotten(part) {
+                    out.push_str(FORGOTTEN_PLACEHOLDER);
+                    replaced = replaced.saturating_add(1);
+                } else {
+                    out.push_str(part);
+                }
+                let mut tail_chars = tail.chars();
+                let Some(separator) = tail_chars.next() else {
+                    break;
+                };
+                out.push(separator);
+                part_rest = tail_chars.as_str();
+            }
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    (out, replaced)
 }
 
 /// The words of `text`, in order.

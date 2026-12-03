@@ -6,7 +6,7 @@ use super::handoff_note::{
     MAX_HANDOFF_MESSAGE_BYTES, context_handoff_lineage, format_context_handoff_message, validated_context_handoff,
     validated_context_handoff_note,
 };
-use super::handoff_summary::{ColdWindow, summarize_cold_window};
+use super::handoff_summary::{ColdWindow, HandoffSummary, scrub_summary, summarize_cold_window};
 use super::provenance::{
     COMPACTION_PROVENANCE_EXACT_WITH_TOOL_ROUNDTRIPS, attach_compaction_event_provenance, stored_attachments,
 };
@@ -427,51 +427,77 @@ pub(crate) async fn build_configurable_compaction_patch_with_source_history(
             );
             return Ok(CompactionBuild::NotNeeded(NotNeededReason::Oversized));
         }
-        // The stored attachments of the session's own rows (the same key the switch
-        // row is written to), so the summary reads each user message's own words. A
-        // failed read gives none, and the summary then reads the replayed text.
-        let attachments = stored_attachments(
-            audit.memory.as_ref(),
-            &crate::memory::MemoryPrincipal {
-                legacy_session_key: None,
-                ..audit.memory_principal()
-            },
-        )
-        .await;
-        // One model summary of the cold window, asked of this turn's own model. It
-        // never fails the turn: a failed or empty call writes the note without one.
-        // K-H3: the before-handoff context hooks of this turn add summary instructions.
-        let instructions = crate::context::api::hook_points::summary_instructions(
-            trigger,
-            compacted_source_messages.map_or(0, <[_]>::len),
-        )
-        .await;
-        let cold_event_ids = cold_window_event_ids(&recorded, start, compact_end);
-        let cold_summary = summarize_cold_window(
-            provider,
-            model,
-            ColdWindow {
-                messages: compacted_source_messages.unwrap_or_default(),
-                event_ids: &cold_event_ids,
-            },
-            &attachments,
-            config.max_context_tokens,
-            &instructions,
-            trigger,
-        )
-        .await;
+        // The forget set of this session's workspace and owner. A failed read
+        // (including a backend that cannot answer) fails closed on content: no
+        // summary call and no carried summary, the handoff itself is still written.
+        let forgotten = match audit
+            .memory
+            .forgotten_token_digests(&audit.workspace_id, audit.owner_id.as_deref())
+            .await
+        {
+            Ok(digests) => Some(digests),
+            Err(error) => {
+                tracing::warn!(
+                    trigger,
+                    error = %crate::agent::diagnostics::error_class(&error),
+                    "handoff summary omitted: the forget set could not be read"
+                );
+                None
+            }
+        };
+        let cold_summary = match forgotten.as_ref() {
+            Some(forgotten) => {
+                // The stored attachments of the session's own rows (the same key the switch
+                // row is written to), so the summary reads each user message's own words. A
+                // failed read gives none, and the summary then reads the replayed text.
+                let attachments = stored_attachments(
+                    audit.memory.as_ref(),
+                    &crate::memory::MemoryPrincipal {
+                        legacy_session_key: None,
+                        ..audit.memory_principal()
+                    },
+                )
+                .await;
+                // One model summary of the cold window, asked of this turn's own model. It
+                // never fails the turn: a failed or empty call writes the note without one.
+                // K-H3: the before-handoff context hooks of this turn add summary instructions.
+                let instructions = crate::context::api::hook_points::summary_instructions(
+                    trigger,
+                    compacted_source_messages.map_or(0, <[_]>::len),
+                )
+                .await;
+                let cold_event_ids = cold_window_event_ids(&recorded, start, compact_end);
+                summarize_cold_window(
+                    provider,
+                    model,
+                    ColdWindow {
+                        messages: compacted_source_messages.unwrap_or_default(),
+                        event_ids: &cold_event_ids,
+                        forgotten,
+                    },
+                    &attachments,
+                    config.max_context_tokens,
+                    &instructions,
+                    trigger,
+                )
+                .await
+            }
+            None => HandoffSummary::omitted(),
+        };
         // No summary written for this window: when it opens with an earlier handoff
         // that holds one (`written` or `carried`), the note carries that summary
-        // forward verbatim instead of dropping it from the chain.
-        let carried = if cold_summary.text().is_none() {
-            compacted_source_messages
+        // forward, scrubbed of forgotten tokens, instead of dropping it from the
+        // chain. Nothing is carried when the forget set could not be read.
+        let (carried, carried_scrubbed) = match forgotten.as_ref() {
+            Some(forgotten) if cold_summary.text().is_none() => compacted_source_messages
                 .and_then(<[ChatMessage]>::first)
                 .filter(|message| message.role == "assistant")
                 .and_then(|message| validated_context_handoff(&message.content))
-                .and_then(|handoff| handoff.summary().map(str::to_string))
-        } else {
-            None
+                .and_then(|handoff| handoff.summary().map(|summary| scrub_summary(summary, forgotten)))
+                .map_or((None, 0), |(summary, scrubbed)| (Some(summary), scrubbed)),
+            _ => (None, 0),
         };
+        let forgotten_scrubbed = cold_summary.forgotten_scrubbed().saturating_add(carried_scrubbed);
         let (first_status, first_text) = match (cold_summary.text(), carried.as_deref()) {
             (Some(text), _) => (cold_summary.status(), Some(text)),
             (None, Some(text)) => ("carried", Some(text)),
@@ -491,7 +517,7 @@ pub(crate) async fn build_configurable_compaction_patch_with_source_history(
             note_json = serde_json::to_string(&build_note(final_status, None))?;
             handoff_message = format_context_handoff_message(&note_json);
         }
-        cold_summary.log(trigger, final_status);
+        cold_summary.log(trigger, final_status, forgotten_scrubbed);
         // Every applied handoff is one a later load can validate, within its
         // size bound; anything else is refused before it is written.
         if validated_context_handoff_note(&handoff_message).is_none() {
@@ -504,7 +530,16 @@ pub(crate) async fn build_configurable_compaction_patch_with_source_history(
             );
             return Ok(CompactionBuild::NotNeeded(NotNeededReason::Oversized));
         }
-        persist_context_switch(audit, trigger, source, &handoff_event_id, &handoff_message, &note_json).await?;
+        persist_context_switch(
+            audit,
+            trigger,
+            source,
+            &handoff_event_id,
+            &handoff_message,
+            &note_json,
+            forgotten_scrubbed,
+        )
+        .await?;
         if automatic_switch {
             audit.mark_automatic_switch_spent();
         }

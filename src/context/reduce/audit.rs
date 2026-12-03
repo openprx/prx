@@ -42,6 +42,9 @@ pub(crate) fn switch_refusal_reason(source: &CompactionAuditSource) -> &'static 
     "bound:row_span"
 }
 
+/// Append the `context.switch.created` row of a handoff. `forgotten_scrubbed`,
+/// the number of forgotten tokens the handoff summary replaced, goes into the
+/// row's payload beside the note, never into the note itself.
 pub(crate) async fn persist_context_switch(
     audit: &DocumentIngestRuntime,
     trigger: &'static str,
@@ -49,6 +52,7 @@ pub(crate) async fn persist_context_switch(
     handoff_event_id: &str,
     handoff_message: &str,
     note_json: &str,
+    forgotten_scrubbed: usize,
 ) -> Result<()> {
     let Some(range) = source.source_event_range.as_ref() else {
         return Ok(());
@@ -88,7 +92,8 @@ pub(crate) async fn persist_context_switch(
             raw_payload_json: Some(
                 serde_json::json!({
                     "trigger": trigger,
-                    "handoff_note": serde_json::from_str::<serde_json::Value>(note_json).unwrap_or_default()
+                    "handoff_note": serde_json::from_str::<serde_json::Value>(note_json).unwrap_or_default(),
+                    "forgotten_scrubbed": forgotten_scrubbed
                 })
                 .to_string(),
             ),
