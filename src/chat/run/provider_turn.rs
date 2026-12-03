@@ -1389,7 +1389,13 @@
                     // exits 2 with its reply, any other failure exits 1.
                     one_shot::note_turn_failure(chat_turn_binding.as_deref(), &e);
                     let err_text = e.to_string();
-                    super::output::print_turn_failure(plain_mode, &err_text);
+                    // Under the fullscreen TUI the failure reaches the
+                    // transcript: as `StreamFailed` for a draft, else here.
+                    if !crate::channels::terminal::fullscreen_tui_owns_terminal() {
+                        super::output::print_turn_failure(plain_mode, &err_text);
+                    } else if draft_id.is_none() {
+                        surface_session_message(&chat_dispatcher, sessions_redraw_handle.as_ref(), &format!("Error: {err_text}"));
+                    }
                     if plain_mode {
                         plain_mode_turn_failed = true;
                     }
@@ -1845,8 +1851,13 @@
 
         // ── Extract and display media markers (images, documents, etc.) ──
         let (clean_response, media_items) = extract_outgoing_media(&response)?;
+        // The fullscreen TUI owns the terminal: a marker goes into the
+        // transcript, never as a raw write (inline image protocols included).
+        let tui_owns_terminal = crate::channels::terminal::fullscreen_tui_owns_terminal();
         for (media_type, path) in &media_items {
-            if media_type == "IMAGE" && std::path::Path::new(path).exists() {
+            if tui_owns_terminal {
+                surface_session_message(&chat_dispatcher, sessions_redraw_handle.as_ref(), &format!("[{}: {path}]", media_type.to_ascii_lowercase()));
+            } else if media_type == "IMAGE" && std::path::Path::new(path).exists() {
                 if let Err(e) = terminal_proto::display_image(path) {
                     tracing::debug!(error = %crate::agent::diagnostics::error_class(&e), "Image display failed");
                     println!("  [image: {path}]");

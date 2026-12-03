@@ -1,5 +1,3 @@
-#![allow(clippy::print_stdout, clippy::print_stderr)]
-
 //! Cron job persistence.
 //!
 //! FIX-P2-05 (F2-PG) — dual-backend. Cron scheduling state (`cron_jobs` /
@@ -457,9 +455,7 @@ pub fn unmarked_shell_jobs(config: &Config) -> Result<Vec<(String, String)>> {
 
 pub fn remove_job(config: &Config, id: &str) -> Result<()> {
     if let Some(store) = pg_store(config)? {
-        store.remove_job(&workspace_id(config), id)?;
-        println!("✅ Removed cron job {id}");
-        return Ok(());
+        return store.remove_job(&workspace_id(config), id);
     }
     let changed = with_connection(config, |conn| {
         if let Some(lineage) = load_job_lineage(conn, id)? {
@@ -481,7 +477,6 @@ pub fn remove_job(config: &Config, id: &str) -> Result<()> {
         anyhow::bail!("Cron job '{id}' not found");
     }
 
-    println!("✅ Removed cron job {id}");
     Ok(())
 }
 

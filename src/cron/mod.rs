@@ -194,7 +194,7 @@ pub fn handle_command(command: crate::CronCommands, config: &Config) -> Result<(
             println!("  Cmd : {}", job.command);
             Ok(())
         }
-        crate::CronCommands::Remove { id } => remove_job(config, &id),
+        crate::CronCommands::Remove { id } => remove_job(config, &id).map(|()| println!("✅ Removed cron job {id}")),
         crate::CronCommands::MarkOperator { id } => {
             // Only the local operator reaches `handle_command` (CRON-ORIGIN),
             // the same gate as `prx cron add`.
