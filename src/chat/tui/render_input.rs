@@ -178,6 +178,14 @@ pub(super) fn render_input<V: BottomChromeView + ?Sized>(frame: &mut Frame, area
         .session_seq()
         .and_then(|seq| focused_session_kind(state, seq));
     let (prompt_span, prompt_width) = prompt_indicator(state.focus(), state.ascii_fallback(), session_kind);
+    // While the task list has the keyboard focus the input is inactive: its
+    // prompt is dim grey and the terminal cursor is hidden.
+    let list_focused = state.switcher().is_some();
+    let prompt_span = if list_focused {
+        Span::styled(prompt_span.content.clone(), Style::default().fg(Color::Indexed(8)))
+    } else {
+        prompt_span
+    };
     let continuation = " ".repeat(prompt_width);
     let max_visible_rows = area.height.saturating_sub(1).max(1) as usize;
     let content_width = usize::from(area.width).saturating_sub(prompt_width).max(1);
@@ -231,7 +239,7 @@ pub(super) fn render_input<V: BottomChromeView + ?Sized>(frame: &mut Frame, area
     // `area.y + 1` and the prompt prefix takes `prompt_width` columns (the
     // input-target indicator width, which varies between `main` and `agent #N`).
     let cursor_visible_row = cursor_visual_row.saturating_sub(first_visible_line);
-    if cursor_line < input_ref.lines.len() && cursor_visible_row < max_visible_rows {
+    if !list_focused && cursor_line < input_ref.lines.len() && cursor_visible_row < max_visible_rows {
         let row_text = display_lines.get(cursor_line).map(String::as_str).unwrap_or("");
         // Width-aware column: count *display* columns (not char count) up to
         // the byte offset. CJK and wide East-Asian glyphs occupy 2 columns,
