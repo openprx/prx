@@ -574,20 +574,20 @@ fn prompt_indicator_main_vs_session() {
     let (main_ascii_span, _) = prompt_indicator(crate::chat::sessions::FocusTarget::Main, true, None);
     assert_eq!(main_ascii_span.content.as_ref(), "> ");
     let (sess_span, sess_w) = prompt_indicator(crate::chat::sessions::FocusTarget::Session { seq: 4 }, false, None);
-    assert!(sess_span.content.contains("agent #4"), "carries the target as text");
-    assert!(sess_span.content.contains('\u{25B8}'), "uses the ▸ glyph");
-    assert_eq!(sess_w, UnicodeWidthStr::width(sess_span.content.as_ref()));
-    // ASCII fallback drops the unicode glyph but keeps the text target.
+    assert_eq!(
+        sess_span.content.as_ref(),
+        "\u{203A} ",
+        "a child view uses the main chat's prompt"
+    );
+    assert_eq!(sess_w, 2);
     let (ascii_span, _) = prompt_indicator(crate::chat::sessions::FocusTarget::Session { seq: 4 }, true, None);
-    assert!(ascii_span.content.contains("agent #4"));
-    assert!(!ascii_span.content.contains('\u{25B8}'), "ascii fallback omits ▸");
+    assert_eq!(ascii_span.content.as_ref(), "> ");
     let (shell_span, _) = prompt_indicator(
         crate::chat::sessions::FocusTarget::Session { seq: 4 },
         false,
         Some("shell"),
     );
-    assert!(shell_span.content.contains("shell #4"));
-    assert!(!shell_span.content.contains("agent #4"));
+    assert_eq!(shell_span.content.as_ref(), "\u{203A} ");
     let (transcript_span, transcript_w) = prompt_indicator(crate::chat::sessions::FocusTarget::Transcript, false, None);
     assert!(transcript_span.content.contains("transcript"));
     assert!(transcript_span.content.contains('\u{25B8}'));

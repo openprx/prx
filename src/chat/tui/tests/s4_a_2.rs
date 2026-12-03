@@ -260,15 +260,10 @@ fn s4_a_2_snapshot_prompt_uses_shell_kind_for_attached_session() {
             .and_then(|seq| focused_session_kind(&snap, seq)),
     );
 
-    assert!(
-        span.content.contains("shell #1"),
-        "attached shell prompt must identify the ManagedKind: {}",
-        span.content
-    );
-    assert!(
-        !span.content.contains("agent #1"),
-        "shell attach prompt must not fall back to agent: {}",
-        span.content
+    assert_eq!(
+        span.content.as_ref(),
+        "\u{203A} ",
+        "an attached session uses the main chat's prompt; the Viewing row names the task"
     );
     assert_eq!(width, UnicodeWidthStr::width(span.content.as_ref()));
 }
