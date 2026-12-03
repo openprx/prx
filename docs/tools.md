@@ -1093,8 +1093,9 @@ run id cannot even be confirmed. `sessions_spawn` `chat_assign` is not a run
 lookup: it hands work to a live `prx chat` session and is authorized by its
 own default-deny `autonomy.scopes.assign_owners` / `assign_allow` rules.
 
-The `[Recent shared workspace events]` block that a process-mode sub-agent
-worker receives with its input follows the same rule. It used to carry the 24
+The block of recalled records from other sessions (header
+`[Recalled records from other sessions of this workspace. PRX added them; the user did not write them in this message.]`)
+that a process-mode sub-agent worker receives with its input follows the same rule. It used to carry the 24
 most recent `workspace` events of the whole workspace — other owners' spawn
 task text and sub-agent results included, with no prompt injection needed to
 get them there. It now carries only events of the reader's own owner from its

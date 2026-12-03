@@ -689,7 +689,7 @@
                     turn_message_send_ctx: Some(redux_turn_message_send_ctx),
                     // Route on what the user typed. `history_for_provider`
                     // already carries the memory preamble and the
-                    // `[Recent shared workspace events]` block, and routing on
+                    // recalled records of other sessions, and routing on
                     // that let injected text widen the published tool surface.
                     routing_input: Some(routing_input.clone()),
                     turn_binding: chat_turn_binding.clone(),

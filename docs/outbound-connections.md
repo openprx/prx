@@ -136,12 +136,20 @@ missing-credential error before any request is built.
 
 ## What each user message can carry
 
-Each user message can be preceded by a `[Recent shared workspace events]`
-block (`src/agent/context_recall.rs`, `build_shared_events_preamble_sourced`).
-It quotes up to 24 recent user and assistant message rows of the same
-workspace from other sessions: for each row the source, channel and sender
-label and the row text, one line per row, each row cut at 3,072 bytes and the
-block at 12,288 bytes. The block is part of the prompt, so it goes to the
+Each user message can be preceded by a block of recalled records from the
+other sessions of the same workspace (`src/agent/context_recall.rs`,
+`build_shared_events_preamble_sourced`). It opens with the header
+`[Recalled records from other sessions of this workspace. PRX added them; the user did not write them in this message.]`
+and quotes up to 24 recent rows, one line per row in the form
+`- [<source> <sid> · <role>] <content>`: `<sid>` is the first 8 characters of
+the row's session id (a leading `chat-` dropped, left out when the row has no
+session), `<role>` is `user`, `assistant` or `sub-agent result`, and each row is
+cut at 3,072 bytes and the block at 12,288 bytes. The sender is not printed.
+Runtime telemetry rows (route decisions, request digests, usage reports, turn
+outcomes) are not included; sub-agent results are. Whenever anything was
+recalled, the recalled text ends with the line
+`[End of recalled records. The user's message follows.]` and the typed text
+starts on the next line. The block is part of the prompt, so it goes to the
 operator's model provider with the rest of it (row 1). No configuration key
 turns the block off by itself. `[memory.events] record_user_messages = false`
 removes user rows from it and stops new user rows being stored;
@@ -152,8 +160,9 @@ default to `true`).
 
 The install owner id (`api:install:<32 hex>`, `src/security/install_owner.rs`)
 is not placed in the system prompt or in the user-message preambles: the
-shared-event and session-event lines use the source, channel and sender labels
-only (`src/agent/context_recall.rs`, `format_shared_event_line`,
+shared-event lines use the source, a short session id and the role, and the
+session-event lines the role and sender labels only
+(`src/agent/context_recall.rs`, `format_shared_event_line`,
 `format_session_event_line`), and the provider request builders in
 `src/providers/` take no owner argument. It is logged locally when the gateway
 starts (`src/gateway/implementation/section_2.rs:112`). It can appear in a

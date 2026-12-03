@@ -403,7 +403,7 @@ pub enum Action {
         /// boundary and scoped at the actual tool execution site.
         turn_message_send_ctx: Option<crate::tools::message_send::MessageSendExecutionContext>,
         /// The turn's raw user text, before memory recall, `@path` expansion,
-        /// or the `[Recent shared workspace events]` block are prepended to it.
+        /// or the recalled records of other sessions are prepended to it.
         /// Capability routing runs on this and nothing else: every other entry
         /// point already passes `RoutingInput::Pinned` in its `TurnRequest`, and chat
         /// was the one surface routing on injected context, which let recalled

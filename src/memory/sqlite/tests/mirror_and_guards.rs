@@ -165,7 +165,7 @@ async fn private_event_is_not_readable_by_a_same_named_agent_under_another_owner
     );
 }
 
-/// OV-D (D-019 Q-4): "[Recent shared workspace events]" — the feed every
+/// OV-D (D-019 Q-4): the recalled records of other sessions — the feed every
 /// process-mode sub-agent worker gets in its prompt — used to carry the
 /// whole workspace's `workspace` events, other owners' spawn task text and
 /// sub-agent results included. It now carries the reader's own owner's
