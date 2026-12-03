@@ -938,7 +938,7 @@ impl crate::agent::turn_contracts::ToolLoopEventSink for InlineCompactionSink {
                 config,
                 ..
             } => {
-                self.adopt_patch(source_history, *compacted_history, patch, config)
+                self.adopt_patch(*source_history, *compacted_history, patch, config)
                     .await
             }
             // Text and tool progress reach the terminal through the turn's

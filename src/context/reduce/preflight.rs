@@ -232,8 +232,7 @@ pub(crate) async fn preflight_trim_projection(
         Some(after.available_input_tokens),
         trim,
     );
-    let mut lossy_fold = None;
-    if let Some(degraded) = degraded_reason {
+    let lossy_fold = if let Some(degraded) = degraded_reason {
         let reason: &'static str = degraded;
         tracing::warn!(
             trigger,
@@ -249,7 +248,7 @@ pub(crate) async fn preflight_trim_projection(
             after.available_input_tokens,
         )
         .await;
-        lossy_fold = adopt_lossy_fold(
+        adopt_lossy_fold(
             turn_history.canonical_mut(view),
             planning_before,
             planning_history_tokens(view),
@@ -257,8 +256,10 @@ pub(crate) async fn preflight_trim_projection(
             trigger,
             reason,
         )
-        .await;
-    }
+        .await
+    } else {
+        None
+    };
     TrimProjection {
         budget: after,
         kept: trim.kept,

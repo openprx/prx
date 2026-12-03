@@ -458,7 +458,7 @@ pub(crate) enum ToolLoopEvent {
         patch: CompactionPatch,
         /// The canonical history the patch is guarded by (never a provider
         /// view).
-        source_history: crate::agent::turn_history::CanonicalHistory,
+        source_history: Box<crate::agent::turn_history::CanonicalHistory>,
         /// `source_history` with `patch` applied, with the provenance of
         /// every message (which are acknowledged turns, which are this turn's
         /// tool rounds). Adapters check that the patch replays to it and

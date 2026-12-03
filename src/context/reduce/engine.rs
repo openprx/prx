@@ -177,7 +177,7 @@ async fn report_compaction_patch(
                 .len()
                 .saturating_sub(system_messages(source_history.messages())),
             tokens_before: view_tokens(&source_history),
-            source_history,
+            source_history: Box::new(source_history),
             compacted_history: Box::new(compacted.clone()),
             patch,
             config: config.clone(),

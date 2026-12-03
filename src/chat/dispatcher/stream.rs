@@ -137,7 +137,7 @@ impl crate::agent::turn_contracts::ToolLoopEventSink for ReduxToolLoopEventSink 
                 used_context_tokens,
                 lossy_dropped,
             } => {
-                let mut replayed = source_history;
+                let mut replayed = *source_history;
                 if let Err(error) = replayed.apply_patch(&patch) {
                     // No mutation and no reducer patch: the reducer keeps its
                     // acknowledged history and the worker's own view proceeds.
@@ -449,8 +449,7 @@ pub(super) async fn drive_start_turn_stream(
             // source), adopted by the reducer like a switch, so later turns and
             // processes do not overflow and trim again. The reducer patch is
             // guarded by the reducer's own history (the original source).
-            let mut folded_dropped = None;
-            if replacement_len.is_none()
+            let folded_dropped = if replacement_len.is_none()
                 && let Some(reason) = outcome.degraded_reason
                 && crate::context::reduce::lossy_fold::folds_on(reason)
                 && let Some(original) = reducer_source_history.as_ref()
@@ -482,8 +481,10 @@ pub(super) async fn drive_start_turn_stream(
                 }
                 compaction_guard_history = folded;
                 reducer_source_history = Some(compaction_guard_history.clone());
-                folded_dropped = Some(fold.dropped_messages);
-            }
+                Some(fold.dropped_messages)
+            } else {
+                None
+            };
             // The rollover produced no patch, so every message the trim above
             // removed is gone without a summary or an event to recover it from;
             // after a fold, the count is what left the session.
