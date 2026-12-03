@@ -189,9 +189,25 @@ live specs (`skill_execute` lists the installed skills, MCP refreshes). When the
 live registry differs from the pinned catalog during a turn, the turn continues
 on its pinned surface and its one service: nothing is rebuilt mid-turn and the
 budget, recovery and trace state are untouched. One info line per turn records
-the catalog generation. A call to a tool that still exists runs against the live
-tool, which validates its own arguments; a call to a name the live registry no
-longer has returns the ordinary unknown-tool result. The service is not reused
+the catalog generation.
+
+Freshness is checked per tool, not per registry. At publication the turn
+surface stores, for each published name, a digest of that tool's exact live
+definition: its descriptor and its dispatch binding (destination and epoch),
+read through the same resolution that dispatch uses. Each call recomputes the
+digest of the called tool only. An equal digest admits the call; a different or
+missing digest, or a tool that is no longer available, refuses that call with
+`tool '<name>' changed during this turn (the skill catalog or its backend
+changed); it is available again from the next turn. Finish this turn without
+it.` A change to one tool therefore refuses only that tool: after a skill
+install, update, repair or file edit, `shell`, `file_*`, `skills_manage` and
+`skills_list` keep working in the same turn, while `skill_execute`,
+`skill_read` and `skill__*` aliases whose own definitions changed are refused
+until the next turn. A call never runs under a definition other than the one
+the model was shown for that tool. A digest that cannot be computed at
+publication publishes no tools for the turn; one that cannot be computed at
+call time refuses that call. A call to a name the live registry no longer has
+and that was never published returns the ordinary unknown-tool result. The service is not reused
 for the next turn: the chat, gateway and channel owners compare the live
 registry at the turn boundary and publish again, and each scheduled run builds
 its own service. The checks that stay exact are the service and actor identity of
@@ -221,6 +237,20 @@ worker manifest. Each entry records an execution location:
 
 The worker compares its reconstructed local catalog with the manifest before the
 first model request. Missing parent capabilities cannot be silently ignored.
+
+A parity failure names the first entry that failed and the comparison, with no
+argument or schema content: `catalog and execution registry differ: tool
+'<name>' (<reason>)`, or `catalog and execution registry differ (<reason>)`
+when no single entry is at fault. The reasons are `missing` (no entry or no
+live executor for the name), `generation` (the sealed reference or manifest
+belongs to another catalog generation), `fingerprint` (the sealed reference's
+schema fingerprint differs from the catalog entry), `unavailable` (the entry is
+unavailable or not configured), `descriptor` (the live descriptor differs from
+the catalog entry), `binding` (the live dispatch binding differs), `argument`
+(a skill or node entry's dispatch argument no longer matches its root),
+`authority` (the scope, manifest or publication authority did not verify) and
+`drift` (a root publication's live registry moved on). A child refusal logs the
+same name and reason at WARN.
 
 The manifest also carries the published surface the parent decided for the
 worker (allowed, hidden and direct names) inside its sealed `call_context`
