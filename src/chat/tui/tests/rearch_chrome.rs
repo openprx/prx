@@ -146,13 +146,8 @@ fn fullscreen_switcher_overlay_renders_over_large_frame_with_chrome_pinned() {
     let rows = fullscreen_rows(&state, 80, 24, &mut scroll);
 
     assert!(
-        rows.first()
-            .is_some_and(|row| row.contains("Background tasks (Ctrl+G)")),
-        "switcher overlay is titled `Background tasks (Ctrl+G)` and starts at the top of the area above the input: {rows:?}"
-    );
-    assert!(
-        rows.iter().all(|row| !row.contains("transcript is empty")),
-        "the overlay covers the whole area above the input: {rows:?}"
+        rows.iter().any(|row| row.contains("transcript is empty")),
+        "the conversation stays visible above the list, which sits below the input: {rows:?}"
     );
     assert!(
         rows.iter().any(|row| row.contains("task 1")),
@@ -841,7 +836,7 @@ fn background_list_overlay_footer_and_empty_text() {
     let rows = fullscreen_rows(&state, 100, 20, &mut scroll);
     assert!(
         rows.iter()
-            .any(|row| row.contains("\u{2191}\u{2193}/Ctrl+N/P move \u{00B7} Enter open \u{00B7} Esc back to chat")),
+            .any(|row| row.contains("\u{2191}\u{2193} move \u{00B7} Enter open \u{00B7} Esc back to chat")),
         "footer names Esc as the way back to the chat: {rows:?}"
     );
     assert!(
@@ -870,8 +865,8 @@ fn queued_prompt_notice_is_hidden_from_the_transcript_and_spawn_boilerplate_foll
     });
     let alone = transcript_plain_rows(&state, 100).join("\n");
     assert!(
-        alone.contains("Sub-agent spawned"),
-        "with no `agent #N` row after it, the spawn text stays: {alone}"
+        !alone.contains("Sub-agent spawned"),
+        "the spawn text is never drawn: {alone}"
     );
     assert_eq!(
         alone.matches("queued: later prompt").count(),
