@@ -153,6 +153,6 @@ info@sylvode.org — general and partnership enquiries. Report security issues p
 
 ## Origin & License
 
-Forked from [zeroclaw-labs/zeroclaw](https://github.com/zeroclaw-labs/zeroclaw) (MIT / Apache-2.0). "ZeroClaw" is a trademark of ZeroClaw Labs. This project is **OpenPRX**, an independent fork.
+OpenPRX is an independent fork of [zeroclaw-labs/zeroclaw](https://github.com/zeroclaw-labs/zeroclaw). "ZeroClaw" is a trademark of ZeroClaw Labs; OpenPRX is not affiliated with or endorsed by ZeroClaw Labs.
 
-Dual-licensed under [MIT](LICENSE-MIT) and [Apache-2.0](LICENSE-APACHE).
+Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. Copyright and attribution notices, including those of the ZeroClaw code, are in [NOTICE](NOTICE); the upstream licence files are kept in [third_party/zeroclaw](third_party/zeroclaw).

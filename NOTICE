@@ -1,14 +1,59 @@
 OpenPRX
 Copyright 2026 OpenPRX Contributors
 
-This product is a derivative work of ZeroClaw, originally developed by
-ZeroClaw Labs (https://github.com/zeroclaw-labs/zeroclaw).
+OpenPRX is a derivative work of ZeroClaw. It contains code taken from the
+ZeroClaw repository (https://github.com/zeroclaw-labs/zeroclaw) up to upstream
+revision c88a737eb606f178d73e7a06696293e16dd8e5ff (2026-02-20). OpenPRX
+Contributors have changed that code since 2026-02-20. The files that contain
+changed ZeroClaw code are listed in third_party/zeroclaw/MODIFIED-FILES.
 
-Original work: Copyright 2025 ZeroClaw Labs (MIT / Apache-2.0)
-Modifications: Copyright 2026 OpenPRX Contributors
+Licence
+=======
 
-Licensed under the MIT License and/or Apache License, Version 2.0.
-See LICENSE and LICENSE-APACHE for details.
+OpenPRX is licensed under either of
 
-"ZeroClaw" is a trademark of ZeroClaw Labs. This project is "OpenPRX",
-an independent fork, and is not affiliated with or endorsed by ZeroClaw Labs.
+  * the MIT License (LICENSE-MIT), or
+  * the Apache License, Version 2.0 (LICENSE-APACHE; the same text is in LICENSE),
+
+at your option.
+
+The licence files under which the ZeroClaw code was received are kept
+verbatim in third_party/zeroclaw/ (LICENSE, LICENSE-APACHE, LICENSE-v0.1.0
+and NOTICE).
+
+Copyright notices of the ZeroClaw code
+======================================
+
+  Copyright (c) 2025 ZeroClaw Labs
+  Copyright (c) 2025-2026 theonlyhennygod
+
+Attribution notices from the ZeroClaw NOTICE file
+=================================================
+
+The following notices are reproduced from the NOTICE file of ZeroClaw at
+revision c88a737eb606f178d73e7a06696293e16dd8e5ff:
+
+  ZeroClaw
+  Copyright 2025 ZeroClaw Labs
+
+  This product includes software developed at ZeroClaw Labs (https://github.com/zeroclaw-labs).
+
+  For the latest contributor list, see the repository contributors page:
+  https://github.com/zeroclaw-labs/zeroclaw/graphs/contributors
+
+  All contributors retain copyright ownership of their contributions.
+  Contributions are permanently attributed in the repository commit history.
+
+Trademarks
+==========
+
+"ZeroClaw" is a trademark of ZeroClaw Labs. OpenPRX is an independent fork
+and is not affiliated with or endorsed by ZeroClaw Labs. The name ZeroClaw is
+used here only to describe the origin of the software.
+
+Third-party dependencies
+========================
+
+OpenPRX uses third-party libraries, each under its own licence terms. See
+Cargo.lock for the Rust dependencies and console/package.json for the web
+console.
