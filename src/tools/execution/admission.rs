@@ -291,7 +291,12 @@ pub(super) fn admit_child(
     if !full && !scope.gate_inputs().0.allowed.contains(&reference) {
         return Err(stale());
     }
-    pin.catalog.check_child_parity(service, scope).map_err(|_| stale())?;
+    pin.catalog.check_child_parity(service, scope).map_err(|error| {
+        (
+            ToolExecutionStatus::StaleCapability,
+            format!("tool '{name}' lacks current child authority: {error}"),
+        )
+    })?;
     // Both launchers need live depth and a verified outgoing authority; the
     // launcher bodies repeat their own checks, but none may be reached without them.
     if matches!(name, "delegate" | "sessions_spawn") {

@@ -26,7 +26,9 @@ use crate::runtime::turn_publication::service::TurnModelError;
 use crate::runtime::turn_source::TurnSourceProof;
 use crate::security::SecurityPolicy;
 use crate::security::runtime_key::DecisionKey;
-use crate::tools::capability::catalog::{CapabilityCatalog, CatalogScope, CatalogView, ParityError, SurfacePolicy};
+use crate::tools::capability::catalog::{
+    CapabilityCatalog, CatalogScope, CatalogView, ParityError, ParityReason, SurfacePolicy,
+};
 use crate::tools::capability::child::VerifiedChildScope;
 use crate::tools::capability::turn_state::{TurnBudgets, TurnSurfaceKind};
 use crate::tools::execution::ToolExecutionService;
@@ -192,7 +194,7 @@ impl<'a> PublicationScope<'a> {
     pub(crate) fn check_live_parity(&self) -> Result<(), ParityError> {
         match self.check_live()? {
             LiveRegistry::Current => Ok(()),
-            LiveRegistry::Drifted => Err(ParityError),
+            LiveRegistry::Drifted => Err(ParityError::scope(ParityReason::Drift)),
         }
     }
 
@@ -202,16 +204,20 @@ impl<'a> PublicationScope<'a> {
     /// is compared against its sealed scope exactly as before.
     pub(crate) fn check_live(&self) -> Result<LiveRegistry, ParityError> {
         if let Some(parent) = self.ordinary_parent {
-            parent.verify_live().map_err(|_| ParityError)?;
+            parent
+                .verify_live()
+                .map_err(|_| ParityError::scope(ParityReason::Authority))?;
         }
         if let Some(task) = self.ordinary_task {
-            task.verify().map_err(|_| ParityError)?;
+            task.verify().map_err(|_| ParityError::scope(ParityReason::Authority))?;
         }
         if let Some(task) = self.operator_task {
-            task.verify().map_err(|_| ParityError)?;
+            task.verify().map_err(|_| ParityError::scope(ParityReason::Authority))?;
         }
         if let Some(process) = self.operator_process {
-            process.verify().map_err(|_| ParityError)?;
+            process
+                .verify()
+                .map_err(|_| ParityError::scope(ParityReason::Authority))?;
             // A worker serves only the backends its executor registers.
             return self
                 .catalog
@@ -221,10 +227,19 @@ impl<'a> PublicationScope<'a> {
                         .catalog
                         .served_references(self.execution, process.snapshots().publication.allowed()),
                 )
+                .inspect_err(|error| {
+                    tracing::warn!(
+                        tool = error.public_name().unwrap_or(""),
+                        reason = error.reason().as_str(),
+                        "operator worker capability parity failed"
+                    );
+                })
                 .map(|()| LiveRegistry::Current);
         }
         if let Some(process) = self.ordinary_process {
-            process.verify().map_err(|_| ParityError)?;
+            process
+                .verify()
+                .map_err(|_| ParityError::scope(ParityReason::Authority))?;
         }
         self.child_scope().map_or_else(
             // A root publication whose live registry moved on (a skill was

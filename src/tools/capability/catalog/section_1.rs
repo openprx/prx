@@ -314,9 +314,97 @@ pub(crate) enum StaleCapability {
     Unavailable,
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("catalog and execution registry differ")]
-pub(crate) struct ParityError;
+/// Which comparison of a parity check failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParityReason {
+    /// No catalog entry or no live executor for the name.
+    Missing,
+    /// The sealed reference or manifest belongs to another catalog generation.
+    Generation,
+    /// The sealed reference's fingerprint differs from the catalog entry.
+    Fingerprint,
+    /// The entry is unavailable or its live executor is not configured.
+    Unavailable,
+    /// The live descriptor differs from the catalog entry.
+    Descriptor,
+    /// The live dispatch binding differs from the catalog entry.
+    Binding,
+    /// A skill or node entry's dispatch argument no longer matches its root.
+    Argument,
+    /// The scope, manifest or publication authority did not verify.
+    Authority,
+    /// A root publication's live registry moved on.
+    Drift,
+}
+
+impl ParityReason {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Generation => "generation",
+            Self::Fingerprint => "fingerprint",
+            Self::Unavailable => "unavailable",
+            Self::Descriptor => "descriptor",
+            Self::Binding => "binding",
+            Self::Argument => "argument",
+            Self::Authority => "authority",
+            Self::Drift => "drift",
+        }
+    }
+}
+
+/// A parity failure: the first entry that failed (when one is at fault) and
+/// the comparison. It carries names only, never arguments or schema content.
+#[derive(Debug)]
+pub(crate) struct ParityError {
+    public_name: Option<String>,
+    reason: ParityReason,
+}
+
+impl ParityError {
+    /// A failure of the entry or root named `public_name`.
+    pub(crate) fn entry(public_name: &str, reason: ParityReason) -> Self {
+        Self {
+            public_name: Some(public_name.to_owned()),
+            reason,
+        }
+    }
+
+    /// A failure that no single entry is at fault for.
+    pub(crate) const fn scope(reason: ParityReason) -> Self {
+        Self {
+            public_name: None,
+            reason,
+        }
+    }
+
+    pub(crate) fn public_name(&self) -> Option<&str> {
+        self.public_name.as_deref()
+    }
+
+    pub(crate) const fn reason(&self) -> ParityReason {
+        self.reason
+    }
+}
+
+impl std::error::Error for ParityError {}
+
+impl std::fmt::Display for ParityError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.public_name {
+            Some(name) => write!(
+                formatter,
+                "catalog and execution registry differ: tool '{name}' ({})",
+                self.reason.as_str()
+            ),
+            None => write!(
+                formatter,
+                "catalog and execution registry differ ({})",
+                self.reason.as_str()
+            ),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct CapabilityCatalog {
@@ -604,19 +692,34 @@ impl CapabilityCatalog {
         scope: &super::child::VerifiedChildScope,
     ) -> Result<(), ParityError> {
         let (manifest, parent) = scope.gate_inputs();
-        manifest.verify(parent).map_err(|_| ParityError)?;
-        if manifest.catalog_generation != self.generation {
-            return Err(ParityError);
-        }
-        // Full children inherit the complete level surface, including parent
-        // backends this child executor cannot serve. Every served reference
-        // still needs exact descriptor/binding parity; below Full the entire
-        // sealed subset must be executable as before.
-        if manifest.authority.level == crate::security::AutonomyLevel::Full {
-            self.check_published_parity(exec, &self.served_references(exec, &manifest.allowed))
-        } else {
-            self.check_published_parity(exec, &manifest.allowed)
-        }
+        manifest
+            .verify(parent)
+            .map_err(|_| ParityError::scope(ParityReason::Authority))
+            .and_then(|()| {
+                if manifest.catalog_generation == self.generation {
+                    Ok(())
+                } else {
+                    Err(ParityError::scope(ParityReason::Generation))
+                }
+            })
+            .and_then(|()| {
+                // Full children inherit the complete level surface, including parent
+                // backends this child executor cannot serve. Every served reference
+                // still needs exact descriptor/binding parity; below Full the entire
+                // sealed subset must be executable as before.
+                if manifest.authority.level == crate::security::AutonomyLevel::Full {
+                    self.check_published_parity(exec, &self.served_references(exec, &manifest.allowed))
+                } else {
+                    self.check_published_parity(exec, &manifest.allowed)
+                }
+            })
+            .inspect_err(|error| {
+                tracing::warn!(
+                    tool = error.public_name().unwrap_or(""),
+                    reason = error.reason().as_str(),
+                    "child capability parity failed"
+                );
+            })
     }
 
     /// Whether `exec` registers the backend that runs `entry`. A worker's
@@ -664,24 +767,32 @@ impl CapabilityCatalog {
                 .by_id
                 .get(&reference.id)
                 .and_then(|index| self.entries.get(*index))
-                .ok_or(ParityError)?;
-            if reference.generation != self.generation
-                || reference.fingerprint != entry.fingerprint
-                || matches!(entry.exposure, Exposure::Unavailable { .. })
-            {
-                return Err(ParityError);
+                .ok_or_else(|| ParityError::entry(reference.id.as_str(), ParityReason::Missing))?;
+            let fail = |reason| ParityError::entry(&entry.public_name, reason);
+            if reference.generation != self.generation {
+                return Err(fail(ParityReason::Generation));
+            }
+            if reference.fingerprint != entry.fingerprint {
+                return Err(fail(ParityReason::Fingerprint));
+            }
+            if matches!(entry.exposure, Exposure::Unavailable { .. }) {
+                return Err(fail(ParityReason::Unavailable));
             }
             let current_binding = match &entry.target {
                 ExecutionTarget::Tool(name) => {
                     let (exact, binding) = exec
                         .current_descriptor_with_binding(name, entry.binding_digest.is_some())
-                        .ok_or(ParityError)?;
+                        .ok_or_else(|| fail(ParityReason::Missing))?;
                     verify_child_descriptor(entry, &exact)?;
                     binding
                 }
                 ExecutionTarget::Skill { name, .. } | ExecutionTarget::Node { id: name, .. } => {
-                    let root_entry = self.entry_for_public_name(&entry.root).ok_or(ParityError)?;
-                    let root = exec.current_descriptor(&entry.root).ok_or(ParityError)?;
+                    let root_entry = self
+                        .entry_for_public_name(&entry.root)
+                        .ok_or_else(|| ParityError::entry(&entry.root, ParityReason::Missing))?;
+                    let root = exec
+                        .current_descriptor(&entry.root)
+                        .ok_or_else(|| ParityError::entry(&entry.root, ParityReason::Missing))?;
                     verify_child_descriptor(root_entry, &root)?;
                     let argument = if matches!(entry.target, ExecutionTarget::Skill { .. }) {
                         "name"
@@ -692,18 +803,18 @@ impl CapabilityCatalog {
                         || entry.schema.pointer(&format!("/properties/{argument}/const"))
                             != Some(&Value::String(name.clone()))
                     {
-                        return Err(ParityError);
+                        return Err(fail(ParityReason::Argument));
                     }
                     exec.current_binding_digest(&entry.root, name)
                 }
-                ExecutionTarget::Hook => return Err(ParityError),
+                ExecutionTarget::Hook => return Err(fail(ParityReason::Unavailable)),
             };
             if let Some(expected) = entry.binding_digest {
                 if current_binding != Some(expected) {
-                    return Err(ParityError);
+                    return Err(fail(ParityReason::Binding));
                 }
             } else if !matches!(entry.target, ExecutionTarget::Tool(_)) {
-                return Err(ParityError);
+                return Err(fail(ParityReason::Binding));
             }
         }
         Ok(())
@@ -718,22 +829,37 @@ impl CapabilityCatalog {
                 .iter()
                 .any(|item| item.backend_name == root.as_str() && item.spec.shared_binding_digest().is_snapshot())
             {
-                bindings.insert(root.as_str(), exec.current_binding_snapshot(root).ok_or(ParityError)?);
+                bindings.insert(
+                    root.as_str(),
+                    exec.current_binding_snapshot(root)
+                        .ok_or_else(|| ParityError::entry(root, ParityReason::Binding))?,
+                );
             }
         }
         for descriptor in &live {
             if !descriptor.configured {
                 continue;
             }
-            let index = *self.by_name.get(descriptor.spec.name.as_str()).ok_or(ParityError)?;
-            let slot = live_by_index.get_mut(index).ok_or(ParityError)?;
+            let live_name = descriptor.spec.name.as_str();
+            let fail = |reason| ParityError::entry(live_name, reason);
+            let index = *self
+                .by_name
+                .get(live_name)
+                .ok_or_else(|| fail(ParityReason::Missing))?;
+            let slot = live_by_index
+                .get_mut(index)
+                .ok_or_else(|| fail(ParityReason::Missing))?;
             if slot.replace(descriptor).is_some() {
-                return Err(ParityError);
+                return Err(fail(ParityReason::Descriptor));
             }
-            let entry = self.entries.get(index).ok_or(ParityError)?;
-            if entry.root != descriptor.backend_name
-                || descriptor.spec.fingerprint() != entry.fingerprint
-                || entry.binding_digest.is_some()
+            let entry = self.entries.get(index).ok_or_else(|| fail(ParityReason::Missing))?;
+            if entry.root != descriptor.backend_name {
+                return Err(fail(ParityReason::Descriptor));
+            }
+            if descriptor.spec.fingerprint() != entry.fingerprint {
+                return Err(fail(ParityReason::Fingerprint));
+            }
+            if entry.binding_digest.is_some()
                     && descriptor.spec.shared_binding_digest().or_else_live(|| {
                         bindings
                             .get(entry.root.as_str())
@@ -741,7 +867,7 @@ impl CapabilityCatalog {
                             .copied()
                     }) != entry.binding_digest
             {
-                return Err(ParityError);
+                return Err(fail(ParityReason::Binding));
             }
         }
         let live_for = |name: &str| {
@@ -750,28 +876,32 @@ impl CapabilityCatalog {
                 .and_then(|index| live_by_index.get(*index))
                 .copied()
                 .flatten()
-                .ok_or(ParityError)
+                .ok_or_else(|| ParityError::entry(name, ParityReason::Missing))
         };
         for entry in &self.entries {
             if matches!(entry.exposure, Exposure::Unavailable { .. }) {
                 continue;
             }
+            let fail = |reason| ParityError::entry(&entry.public_name, reason);
             if let ExecutionTarget::Tool(name) = &entry.target {
                 let exact = live_for(name)?;
-                if exact.backend_name != entry.root || exact.spec.fingerprint() != entry.fingerprint {
-                    return Err(ParityError);
+                if exact.backend_name != entry.root {
+                    return Err(fail(ParityReason::Descriptor));
+                }
+                if exact.spec.fingerprint() != entry.fingerprint {
+                    return Err(fail(ParityReason::Fingerprint));
                 }
             } else {
                 let current = live_for(&entry.root)?;
                 if !current.configured {
-                    return Err(ParityError);
+                    return Err(fail(ParityReason::Unavailable));
                 }
                 // A synthetic target must bind the exact dispatch argument
                 // accepted by the root contract, not only its root name.
                 let binding = match &entry.target {
                     ExecutionTarget::Skill { name, .. } => ("name", name.as_str()),
                     ExecutionTarget::Node { id, .. } => ("node", id.as_str()),
-                    ExecutionTarget::Hook | ExecutionTarget::Tool(_) => return Err(ParityError),
+                    ExecutionTarget::Hook | ExecutionTarget::Tool(_) => return Err(fail(ParityReason::Descriptor)),
                 };
                 if current
                     .spec
@@ -780,14 +910,17 @@ impl CapabilityCatalog {
                     .is_none()
                     || entry.schema.pointer(&format!("/properties/{}/const", binding.0))
                         != Some(&Value::String(binding.1.to_string()))
-                    || current.spec.shared_named_binding(binding.1).or_else_live(|| {
-                        bindings
-                            .get(entry.root.as_str())
-                            .and_then(|snapshot| snapshot.get(binding.1))
-                            .copied()
-                    }) != entry.binding_digest
                 {
-                    return Err(ParityError);
+                    return Err(fail(ParityReason::Argument));
+                }
+                if current.spec.shared_named_binding(binding.1).or_else_live(|| {
+                    bindings
+                        .get(entry.root.as_str())
+                        .and_then(|snapshot| snapshot.get(binding.1))
+                        .copied()
+                }) != entry.binding_digest
+                {
+                    return Err(fail(ParityReason::Binding));
                 }
             }
         }
@@ -803,7 +936,7 @@ fn verify_child_descriptor(entry: &CapabilityEntry, current: &ToolDescriptor) ->
         || crate::tools::schema::SchemaCleanr::validate(&current.parameters).is_err()
         || tool_spec_fingerprint(&current.public_name, &current.description, &current.parameters) != entry.fingerprint
     {
-        return Err(ParityError);
+        return Err(ParityError::entry(&entry.public_name, ParityReason::Descriptor));
     }
     Ok(())
 }
