@@ -873,6 +873,8 @@ impl SessionsSpawnTool {
         } else {
             None
         };
+        let parent_operation_id = crate::memory::write_provenance::installed()
+            .and_then(|provenance| provenance.operation_id().map(str::to_owned));
         let source_receipt = record_spawn_request_event(
             Some(&memory_fabric),
             spawn_scope_for_event.clone(),
@@ -883,6 +885,7 @@ impl SessionsSpawnTool {
             SpawnRecordCodes {
                 child_delegation: child_delegation.map(ChildDelegation::record_code).as_deref(),
                 child_level,
+                parent_operation_id: parent_operation_id.as_deref(),
             },
         )
         .await?;

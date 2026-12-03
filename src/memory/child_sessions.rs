@@ -72,6 +72,10 @@ pub struct ChildSessionRecord {
     pub session_key: String,
     pub parent_session: String,
     pub parent_run: String,
+    /// The parent tool-call operation id that spawned or continued this child
+    /// session; absent when started outside a model tool call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_operation_id: Option<String>,
     pub agent: String,
     pub mode: String,
     pub provider: String,

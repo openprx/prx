@@ -42,6 +42,8 @@ pub(super) struct SpawnRecordCodes<'a> {
     pub(super) child_delegation: Option<&'a str>,
     /// The level the child runs at.
     pub(super) child_level: crate::security::AutonomyLevel,
+    /// Parent tool-call operation id when spawned from a model tool call.
+    pub(super) parent_operation_id: Option<&'a str>,
 }
 
 pub(super) async fn record_spawn_request_event(
@@ -83,8 +85,15 @@ pub(super) async fn record_spawn_request_event(
         .parent_session_key
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("child parent session missing"))?;
-    let mut runs = super::continuation::current().map_or_else(Vec::new, |seed| seed.record.runs);
+    let continuation = super::continuation::current();
+    let mut runs = continuation
+        .as_ref()
+        .map_or_else(Vec::new, |seed| seed.record.runs.clone());
     runs.push(run.to_owned());
+    let parent_operation_id = codes
+        .parent_operation_id
+        .map(str::to_owned)
+        .or_else(|| continuation.and_then(|seed| seed.record.parent_operation_id));
     let record = serde_json::to_value(crate::memory::child_sessions::ChildSessionRecord {
         workspace: fabric.workspace_id().to_owned(),
         owner: scope
@@ -97,6 +106,7 @@ pub(super) async fn record_spawn_request_event(
             .parent_run_id
             .clone()
             .ok_or_else(|| anyhow::anyhow!("child parent run missing"))?,
+        parent_operation_id,
         agent: scope.agent_id.clone().unwrap_or_else(|| "main".into()),
         mode: mode.to_owned(),
         provider: provider_name.into_owned(),
