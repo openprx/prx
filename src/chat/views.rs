@@ -82,9 +82,7 @@ pub(super) fn build_active_session_attach_projection(
 ) -> ActiveSessionAttachProjection {
     ActiveSessionAttachProjection {
         view: build_active_session_view(seq, meta, tail_lines, ring_lines, truncated, 0),
-        breadcrumb: format!(
-            "Attached session #{seq} (child session; input starts or queues a turn). Type /detach or press Esc to stop."
-        ),
+        breadcrumb: format!("Viewing #{seq}. Esc returns to the main chat."),
     }
 }
 
@@ -156,11 +154,11 @@ pub(super) fn scroll_active_session_view(
     redraw_tx: &mpsc::Sender<()>,
     lines: usize,
     up: bool,
+    visible_rows: usize,
 ) {
     let Some(current) = mirror.lock().active_session_view.clone() else {
         return;
     };
-    let visible_rows = usize::from(tui::ACTIVE_SESSION_VIEW_DESIRED_ROWS);
     let view = if up {
         current.scrolled_up(lines, visible_rows)
     } else {

@@ -1200,35 +1200,26 @@ pub(super) fn run_tui_unified_loop(
                         fullscreen_scroll.jump_bottom();
                         let _ = redraw_tx.try_send(());
                     }
-                    tui::KeyDispatch::ScrollSessionUp => {
-                        scroll_active_session_view(&mirror, chat_dispatcher, &redraw_tx, 1, true);
-                    }
-                    tui::KeyDispatch::ScrollSessionDown => {
-                        scroll_active_session_view(&mirror, chat_dispatcher, &redraw_tx, 1, false);
-                    }
-                    tui::KeyDispatch::PageSessionUp => {
-                        scroll_active_session_view(
-                            &mirror,
-                            chat_dispatcher,
-                            &redraw_tx,
-                            usize::from(tui::ACTIVE_SESSION_VIEW_DESIRED_ROWS),
-                            true,
-                        );
-                    }
-                    tui::KeyDispatch::PageSessionDown => {
-                        scroll_active_session_view(
-                            &mirror,
-                            chat_dispatcher,
-                            &redraw_tx,
-                            usize::from(tui::ACTIVE_SESSION_VIEW_DESIRED_ROWS),
-                            false,
-                        );
-                    }
-                    tui::KeyDispatch::SessionHome => {
-                        scroll_active_session_view(&mirror, chat_dispatcher, &redraw_tx, usize::MAX, true);
-                    }
-                    tui::KeyDispatch::SessionEnd => {
-                        scroll_active_session_view(&mirror, chat_dispatcher, &redraw_tx, usize::MAX, false);
+                    session_key @ (tui::KeyDispatch::ScrollSessionUp
+                    | tui::KeyDispatch::ScrollSessionDown
+                    | tui::KeyDispatch::PageSessionUp
+                    | tui::KeyDispatch::PageSessionDown
+                    | tui::KeyDispatch::SessionHome
+                    | tui::KeyDispatch::SessionEnd) => {
+                        // Scroll by the rows the viewport really shows (a page is
+                        // one row less), not by a fixed ten.
+                        let size = terminal.size().map_or((80, 24), |s| (s.width, s.height));
+                        let rows =
+                            render_source.with_view(|view| tui::fullscreen_session_view_rows(view, size.0, size.1));
+                        let (lines, up) = match session_key {
+                            tui::KeyDispatch::ScrollSessionUp => (1, true),
+                            tui::KeyDispatch::ScrollSessionDown => (1, false),
+                            tui::KeyDispatch::PageSessionUp => (rows.saturating_sub(1).max(1), true),
+                            tui::KeyDispatch::PageSessionDown => (rows.saturating_sub(1).max(1), false),
+                            tui::KeyDispatch::SessionHome => (usize::MAX, true),
+                            _ => (usize::MAX, false),
+                        };
+                        scroll_active_session_view(&mirror, chat_dispatcher, &redraw_tx, lines, up, rows);
                     }
                     tui::KeyDispatch::ForceRedraw => {
                         force_full_repaint = true;

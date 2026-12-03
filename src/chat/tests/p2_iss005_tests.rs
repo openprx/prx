@@ -39,7 +39,7 @@ fn attach_projection_keeps_replay_content_out_of_main_history() {
         1,
         "attach writes exactly one main-history breadcrumb"
     );
-    assert!(projection.breadcrumb.contains("Attached session #7"));
+    assert!(projection.breadcrumb.contains("Viewing #7"));
     assert!(
         !projection.breadcrumb.contains("historical answer") && !projection.breadcrumb.contains("live delta"),
         "main-history breadcrumb must not replay child output: {}",

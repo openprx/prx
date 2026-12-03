@@ -1260,10 +1260,15 @@ Retry with a compatible model: /provider {shown} <model>",
                                         }
                                     }
                                     #[cfg(feature = "terminal-tui")]
-                                    if let Some(breadcrumb) = attach_breadcrumb_for_transition(
-                                        was_following_before_attach,
-                                        &active_projection,
-                                    ) {
+                                    // A switch made with Enter, Left/Right or Esc is
+                                    // shown by the `Viewing` row, not by a transcript
+                                    // line; only a typed `/attach` gets one.
+                                    if !crate::chat::input_queue::is_synthetic_ui_command(&msg)
+                                        && let Some(breadcrumb) = attach_breadcrumb_for_transition(
+                                            was_following_before_attach,
+                                            &active_projection,
+                                        )
+                                    {
                                         emit_chat_output(breadcrumb);
                                     }
                                     #[cfg(not(feature = "terminal-tui"))]
@@ -1333,7 +1338,9 @@ Retry with a compatible model: /provider {shown} <model>",
                                         let _ = tx.try_send(());
                                     }
                                 }
-                                emit_chat_output("Detached. Input routes to main chat again.");
+                                if !crate::chat::input_queue::is_synthetic_ui_command(&msg) {
+                                    emit_chat_output("Back in the main chat.");
+                                }
                             } else {
                                 emit_chat_output("Not currently following any session.");
                             }

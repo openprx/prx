@@ -50,8 +50,8 @@ pub use input::{ReverseSearchState, TuiInput};
 pub use keys::{InputOutcome, KeyDispatch, dispatch_global_key, open_task_panel};
 pub use layout::{
     ACTIVE_SESSION_VIEW_DESIRED_ROWS, BOTTOM_CHROME_MAX_HEIGHT, BOTTOM_CHROME_MIN_HEIGHT, BottomChromeView,
-    FullscreenTranscriptScroll, TranscriptSelection, fullscreen_bottom_chrome_height, fullscreen_transcript_page_rows,
-    fullscreen_transcript_scroll_available, toggle_reasoning_at_fullscreen_point,
+    FullscreenTranscriptScroll, TranscriptSelection, fullscreen_bottom_chrome_height, fullscreen_session_view_rows,
+    fullscreen_transcript_page_rows, fullscreen_transcript_scroll_available, toggle_reasoning_at_fullscreen_point,
 };
 #[cfg(test)]
 use parking_lot::Mutex;

@@ -426,6 +426,28 @@ pub fn fullscreen_transcript_page_rows<V: BottomChromeView + ?Sized>(state: &V, 
     )
 }
 
+/// Body rows of the focused viewport (the Ctrl+O transcript, a child session) at
+/// this terminal size: its panel without the header row, or the fixed default
+/// when the view is drawn as the main transcript.
+pub fn fullscreen_session_view_rows<V: BottomChromeView + ?Sized>(
+    state: &V,
+    total_width: u16,
+    total_height: u16,
+) -> usize {
+    let chrome_height = fullscreen_bottom_chrome_height_for_width(state, total_width).min(total_height);
+    let panel_height = super::task_panel::task_panel_rows(state, total_height, chrome_height).total();
+    let content_area = Rect {
+        x: 0,
+        y: 0,
+        width: total_width,
+        height: total_height.saturating_sub(chrome_height.saturating_add(panel_height)),
+    };
+    fullscreen_content_areas(content_area, state).1.map_or_else(
+        || usize::from(ACTIVE_SESSION_VIEW_DESIRED_ROWS),
+        |area| usize::from(area.height.saturating_sub(1)).max(1),
+    )
+}
+
 pub fn fullscreen_transcript_scroll_available<V: BottomChromeView + ?Sized>(state: &V) -> bool {
     state.input().is_empty()
         && state.switcher().is_none()
