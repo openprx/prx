@@ -75,18 +75,28 @@ pub(crate) enum ProvenanceGap {
     HandoffRowUnmatched,
     /// A run of durable messages has no admissible assignment of rows.
     TurnUnmatched,
-    /// Uniqueness is not proven: two or more admissible assignments, an
-    /// exhausted search budget, or a candidate pool that may be truncated.
+    /// Uniqueness is not proven: two or more admissible assignments.
     TurnAmbiguous,
+    /// The content search used its step budget before uniqueness was proven.
+    SearchBudget,
+    /// The candidate pool may be truncated (row cap reached and the recorded
+    /// rows did not verify, a read that stopped early, or an unprovable page).
+    PoolUnproven,
+    /// A message with a recorded event id resolved to another row, or a kept
+    /// message recorded several ids.
+    RecordedMismatch,
 }
 
 impl ProvenanceGap {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::NoSessionKey,
         Self::NonTranscriptSource,
         Self::HandoffRowUnmatched,
         Self::TurnUnmatched,
         Self::TurnAmbiguous,
+        Self::SearchBudget,
+        Self::PoolUnproven,
+        Self::RecordedMismatch,
     ];
 
     /// The provenance status recorded for this gap.
@@ -97,6 +107,9 @@ impl ProvenanceGap {
             Self::HandoffRowUnmatched => "unavailable:handoff_row_unmatched",
             Self::TurnUnmatched => "unavailable:turn_unmatched",
             Self::TurnAmbiguous => "unavailable:turn_ambiguous",
+            Self::SearchBudget => "unavailable:search_budget",
+            Self::PoolUnproven => "unavailable:pool_unproven",
+            Self::RecordedMismatch => "unavailable:recorded_mismatch",
         }
     }
 }
@@ -581,7 +594,7 @@ pub(crate) async fn load_pool_within(
                 pool.finish();
                 Ok(pool)
             }
-            PoolRead::Stopped(_) | PoolRead::Capped(_) | PoolRead::Unproven => Err(ProvenanceGap::TurnAmbiguous),
+            PoolRead::Stopped(_) | PoolRead::Capped(_) | PoolRead::Unproven => Err(ProvenanceGap::PoolUnproven),
         },
     )
 }
@@ -755,7 +768,7 @@ pub(crate) fn match_segment_within<'e>(
             }
             steps = steps.saturating_add(1);
             if steps > budget {
-                return Err(ProvenanceGap::TurnAmbiguous);
+                return Err(ProvenanceGap::SearchBudget);
             }
             if !shape.admits(depth, row_index, pool, &chosen, &taken) {
                 continue;
@@ -1021,6 +1034,24 @@ pub(crate) async fn resolve_recorded_rows(
     Ok(verify_pins(&pool, &plan, &joint_refs, segment_start))
 }
 
+/// The rows of a finished, complete pool that `joint`'s recorded ids pin
+/// ([`PinPlan`]), verified by [`verify_pins`]. `None` when the history cannot
+/// be pinned (a durable message without exactly one recorded id, a handoff
+/// other than one at index 0, a segment over the lookup limit) or a pin does
+/// not verify; the caller then runs the content search.
+fn verify_recorded_pins(
+    pool: &CandidatePool,
+    joint: &[&ChatMessage],
+    recorded: &[&[String]],
+) -> Option<Vec<(i64, String)>> {
+    let plan = PinPlan::of(joint, recorded)?;
+    let segment_start = usize::from(plan.handoff.is_some());
+    if joint.len().saturating_sub(segment_start) > crate::tools::transcript_history_lookup::MAX_REFERENCED_EVENTS {
+        return None;
+    }
+    verify_pins(pool, &plan, joint, segment_start)
+}
+
 /// P4-P7 over the rows read.
 fn verify_pins(
     pool: &CandidatePool,
@@ -1127,9 +1158,11 @@ pub(crate) async fn resolve_compaction_event_provenance_detailed(
 ///
 /// `source_recorded` gives the stored event ids of each source message, index
 /// for index (empty slice: none known). A source message with recorded ids
-/// must resolve to one of them, or the source is refused. When the pool read
-/// reaches [`POOL_MAX_ROWS`], the recorded ids of source and kept messages
-/// pin the rows instead ([`resolve_pinned`]).
+/// must resolve to one of them, or the source is refused. The recorded ids of
+/// source and kept messages pin the rows first ([`verify_recorded_pins`] on a
+/// complete pool, [`resolve_pinned`] when the read reaches [`POOL_MAX_ROWS`]);
+/// on a complete pool a pin that does not verify falls back to the content
+/// search.
 pub(crate) async fn resolve_provenance_with_kept(
     mem: &dyn Memory,
     principal: MemoryPrincipal,
@@ -1215,10 +1248,19 @@ pub(crate) async fn resolve_provenance_within(
     let forms = SourceForms::new(&joint_messages).with_attachments(attachments);
     let mut matched = match page_pool(mem, &principal, &forms, pool_max_rows, None, |_| false).await? {
         PoolRead::Complete(mut pool) => {
+            // The finished pool: echo and mailbox continuations are removed and
+            // adoption runs fixed before any row is verified.
             pool.finish();
-            match resolve_in_pool(&joint_messages, pool) {
-                Ok(matched) => matched,
-                Err(gap) => return Ok(ProvenanceResolution::Unavailable(gap)),
+            // Recorded ids first: when every durable message carries exactly one
+            // recorded id and those rows verify (P4-P7), they are the answer,
+            // however many identical rows the log holds. A pin that does not
+            // verify falls back to the content search, never to a guess.
+            match verify_recorded_pins(&pool, &joint_messages, &joint_recorded) {
+                Some(matched) => matched,
+                None => match resolve_in_pool(&joint_messages, pool) {
+                    Ok(matched) => matched,
+                    Err(gap) => return Ok(ProvenanceResolution::Unavailable(gap)),
+                },
             }
         }
         // The pool is unproven complete: the recorded rows are the only proof.
@@ -1235,11 +1277,11 @@ pub(crate) async fn resolve_provenance_within(
             .await?
             {
                 Some(matched) => matched,
-                None => return Ok(ProvenanceResolution::Unavailable(ProvenanceGap::TurnAmbiguous)),
+                None => return Ok(ProvenanceResolution::Unavailable(ProvenanceGap::PoolUnproven)),
             }
         }
         PoolRead::Stopped(_) | PoolRead::Unproven => {
-            return Ok(ProvenanceResolution::Unavailable(ProvenanceGap::TurnAmbiguous));
+            return Ok(ProvenanceResolution::Unavailable(ProvenanceGap::PoolUnproven));
         }
     };
     // One row per message in history order: the source's rows lead.
@@ -1253,19 +1295,19 @@ pub(crate) async fn resolve_provenance_within(
             continue;
         }
         let [expected] = recorded.as_slice() else {
-            return Ok(ProvenanceResolution::Unavailable(ProvenanceGap::TurnAmbiguous));
+            return Ok(ProvenanceResolution::Unavailable(ProvenanceGap::RecordedMismatch));
         };
         let Some((_, claimed)) = matched.get(source_count.saturating_add(offset)) else {
             return Ok(ProvenanceResolution::Unavailable(ProvenanceGap::TurnUnmatched));
         };
         if claimed != expected {
-            return Ok(ProvenanceResolution::Unavailable(ProvenanceGap::TurnAmbiguous));
+            return Ok(ProvenanceResolution::Unavailable(ProvenanceGap::RecordedMismatch));
         }
     }
     // Every source message with recorded event ids must have resolved to one of
     // them: a different admissible row is a doubt, not an answer.
     if !matches_recorded(&matched, joint_recorded.get(..source_count).unwrap_or_default()) {
-        return Ok(ProvenanceResolution::Unavailable(ProvenanceGap::TurnAmbiguous));
+        return Ok(ProvenanceResolution::Unavailable(ProvenanceGap::RecordedMismatch));
     }
     matched.truncate(source_count);
 
@@ -1308,10 +1350,17 @@ pub(crate) async fn attach_compaction_event_provenance(
     )
     .await
     {
-        // The cold window alone is ambiguous: resolve it together with the
-        // kept acknowledged messages, each of which claims its own row. Only a
-        // unique joint assignment is exact; anything else stays ambiguous.
-        Ok(ProvenanceResolution::Unavailable(ProvenanceGap::TurnAmbiguous)) if !kept_acknowledged.is_empty() => {
+        // The cold window alone is not proven unique: resolve it together with
+        // the kept acknowledged messages, each of which claims its own row.
+        // Only a unique joint assignment is exact; otherwise the joint result's
+        // own gap is recorded (its read error as `read_error`). The retry runs
+        // for every gap that was reported as `turn_ambiguous` before the split.
+        Ok(ProvenanceResolution::Unavailable(
+            ProvenanceGap::TurnAmbiguous
+            | ProvenanceGap::SearchBudget
+            | ProvenanceGap::PoolUnproven
+            | ProvenanceGap::RecordedMismatch,
+        )) if !kept_acknowledged.is_empty() => {
             match resolve_provenance_with_kept(
                 &*audit.memory,
                 audit.memory_principal(),
@@ -1329,18 +1378,7 @@ pub(crate) async fn attach_compaction_event_provenance(
                     );
                     Ok(ProvenanceResolution::Exact(provenance))
                 }
-                Ok(ProvenanceResolution::Unavailable(_)) => {
-                    Ok(ProvenanceResolution::Unavailable(ProvenanceGap::TurnAmbiguous))
-                }
-                Err(error) => {
-                    let (error_len, error_sha256) = crate::agent::diagnostics::error_log_digest(&error);
-                    tracing::debug!(
-                        error_len,
-                        error_sha256,
-                        "failed to resolve compaction provenance jointly with the kept messages"
-                    );
-                    Ok(ProvenanceResolution::Unavailable(ProvenanceGap::TurnAmbiguous))
-                }
+                joint => joint,
             }
         }
         other => other,

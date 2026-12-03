@@ -1151,8 +1151,19 @@ current session, and returns every referenced event in note order or an
 incomplete-reference error.
 
 Provenance of the folded messages is checked against the event ids the history
-recorded for them. A folded message that has recorded ids must resolve to one of
-them; any other admissible row refuses the switch as ambiguous. When the session
+recorded for them. When every folded and kept message (other than a leading
+handoff) has exactly one recorded id, those rows are verified first, with the
+same checks as the pinned read below; if they verify, the provenance is exact
+however many identical rows the log holds (repeated short replies, rows of
+rewound or lost turns). A history without one recorded id per message, or whose
+pins do not verify, falls back to matching the rows by content. A folded
+message that has recorded ids must resolve to one of them; any other admissible
+row refuses the switch. The refusal statuses are `unavailable:turn_ambiguous`
+(two admissible assignments), `unavailable:search_budget` (the content search
+used its step budget), `unavailable:pool_unproven` (the pool read could not be
+proven complete and the pins did not verify) and
+`unavailable:recorded_mismatch` (a message resolved to another row than the one
+it recorded). When the session
 has more own rows than the 20,000-row pool read can cover, the provenance falls
 back to a pinned read: if every folded and kept message has exactly one
 recorded id, the rows are read newest to oldest until each pinned row (and the
