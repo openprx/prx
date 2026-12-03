@@ -308,14 +308,20 @@ fn trim_blank_rows_before_closing_fence(lines: &[String]) -> String {
 fn push_live_turn_rows<'a, V: BottomChromeView + ?Sized>(lines: &mut Vec<Line<'a>>, state: &'a V) {
     if let Some(view) = state.active_session_view().filter(|view| view.kind == "agent") {
         if !view.lines.is_empty() {
-            push_assistant_rendered_lines(
-                lines,
-                render_streaming_assistant_markdown_lines(
-                    &trim_blank_rows_before_closing_fence(&view.lines),
-                    state.ascii_fallback(),
-                ),
-                state.ascii_fallback(),
-            );
+            let text = trim_blank_rows_before_closing_fence(&view.lines);
+            // The stream cursor marks output still arriving: only while the
+            // child runs, not once its turn ended or for a finished child.
+            let running = state
+                .sessions_entries()
+                .iter()
+                .find(|entry| entry.seq == view.seq)
+                .is_some_and(|entry| entry.status == "running");
+            let rendered = if running {
+                render_streaming_assistant_markdown_lines(&text, state.ascii_fallback())
+            } else {
+                render_assistant_markdown_lines(&text)
+            };
+            push_assistant_rendered_lines(lines, rendered, state.ascii_fallback());
         }
         return;
     }
