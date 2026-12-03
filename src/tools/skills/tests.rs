@@ -650,7 +650,7 @@ fn offered_actions(tool: &SkillsManageTool) -> Vec<String> {
 fn lifecycle_actions_offered_match_the_policy_owner_split() {
     let workspace = TempDir::new().unwrap();
     let legacy = [
-        "create", "install", "update", "enable", "disable", "validate", "sync", "remove",
+        "create", "install", "update", "enable", "disable", "validate", "repair", "sync", "remove",
     ];
     let plain = SkillsManageTool::new(
         workspace.path().to_path_buf(),
@@ -1298,6 +1298,7 @@ async fn isolated_lifecycle_callers_cannot_write_the_shared_workspace() {
         "enable",
         "disable",
         "validate",
+        "repair",
         "sync",
         "remove",
         "lifecycle_publish",

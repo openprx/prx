@@ -109,6 +109,23 @@
       "if": {
         "properties": {
           "action": {
+            "const": "repair"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "name"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
             "const": "remove"
           }
         },
@@ -125,7 +142,7 @@
   ],
   "properties": {
     "action": {
-      "description": "Skill action: 'create' writes a new instruction skill, 'install' adds one from a source, 'update' refreshes an installed one, 'enable' and 'disable' toggle one, 'validate' checks one, 'sync' synchronizes the community skill repositories, 'remove' deletes one",
+      "description": "Skill action: 'create' writes a new instruction skill, 'install' adds one from a source, 'update' refreshes an installed one, 'enable' and 'disable' toggle one, 'validate' checks one, 'repair' fixes a skill that does not load, 'sync' synchronizes the community skill repositories, 'remove' deletes one",
       "enum": [
         "create",
         "install",
@@ -133,6 +150,7 @@
         "enable",
         "disable",
         "validate",
+        "repair",
         "sync",
         "remove"
       ],
@@ -149,7 +167,7 @@
       "type": "string"
     },
     "name": {
-      "description": "Workspace skill name; required for 'create', 'update', 'enable', 'disable', 'validate' and 'remove'",
+      "description": "Workspace skill name; required for 'create', 'update', 'enable', 'disable', 'validate', 'repair' and 'remove'",
       "minLength": 1,
       "type": "string"
     },

@@ -394,7 +394,7 @@ async fn assert_stale_after_change(state_value: usize) {
     assert_stale_between(0, state_value).await;
 }
 /// Publish at `build_state`, then admit at `admit_state`. Equal states keep the
-/// registry generation stable, so only the per-tool checks can refuse the call.
+/// per-tool digest stable, so only the per-tool checks can refuse the call.
 async fn assert_stale_between(build_state: usize, admit_state: usize) {
     let fixture = fixture();
     let state = Arc::new(AtomicUsize::new(build_state));
@@ -458,8 +458,10 @@ fn mutable_service(fixture: &Fixture, state: &Arc<AtomicUsize>) -> ToolExecution
     )
 }
 
-/// Two dispatches of one published turn. The backend owns its state and the
-/// service is never told, so the second dispatch must see the drift.
+/// Dispatches of one published turn. The backend owns its state and the
+/// service is never told: adding an unrelated sibling tool leaves the
+/// published tool fresh, while mutating the published tool itself makes the
+/// next dispatch see the drift.
 #[tokio::test]
 async fn backend_state_change_between_dispatches_is_stale() {
     let fixture = fixture();
@@ -471,12 +473,19 @@ async fn backend_state_change_between_dispatches_is_stale() {
         service.execute(call(), context.clone(), None).await.status,
         ToolExecutionStatus::Succeeded
     );
+    // Sibling-tool addition leaves `project_tool`'s own definition unchanged.
     state.store(2, Ordering::SeqCst);
+    assert_eq!(
+        service.execute(call(), context.clone(), None).await.status,
+        ToolExecutionStatus::Succeeded
+    );
+    // Changing `project_tool`'s own schema invalidates it on the next dispatch.
+    state.store(1, Ordering::SeqCst);
     assert_eq!(
         service.execute(call(), context, None).await.status,
         ToolExecutionStatus::StaleCapability
     );
-    assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 2);
 }
 
 /// Control for the test above: with no backend change, the same surface is
@@ -503,9 +512,24 @@ async fn unchanged_backend_admits_repeated_dispatches() {
     assert_eq!(fixture.calls.load(Ordering::SeqCst), 2);
 }
 
+/// Adding a sibling tool mid-turn leaves an unchanged published tool fresh
+/// because turn freshness is checked per tool rather than per registry.
 #[tokio::test]
-async fn registry_generation_change_mid_turn_is_stale() {
-    assert_stale_after_change(2).await;
+async fn sibling_tool_addition_mid_turn_keeps_unchanged_tool_fresh() {
+    let fixture = fixture();
+    let state = Arc::new(AtomicUsize::new(0));
+    let service = mutable_service(&fixture, &state);
+    let context = surface_context(&service, &crate::config::ToolTieringConfig::default(), false, true);
+    state.store(2, Ordering::SeqCst);
+    let outcome = service
+        .execute(
+            ToolExecutionCommand::new("project_tool", serde_json::json!({})),
+            context,
+            None,
+        )
+        .await;
+    assert_eq!(outcome.status, ToolExecutionStatus::Succeeded);
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 1);
 }
 #[tokio::test]
 async fn unavailable_tool_is_refused() {
