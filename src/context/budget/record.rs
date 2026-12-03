@@ -1,7 +1,7 @@
 //! The request records of the budget: what was estimated for a request, and
 //! what the provider reported for it. Sizes and counts only.
 
-use super::anchor::{Calibration, LocalPlan, Probe, ReportedRequest, RequestBudget, UsageAnchors};
+use super::anchor::{Calibration, Fallback, LocalPlan, Probe, ReportedRequest, RequestBudget, UsageAnchors};
 use super::{ContextBudgetSnapshot, check_request_window, request_tool_tokens};
 use crate::agent::budget_inputs::{capped_reply_reserve, keep_recent_token_budget};
 use crate::agent::turn_context::RequestToolMeasurement;
@@ -136,13 +136,23 @@ impl RequestBudget {
 
 /// The `budget` object of the compiled-request record.
 fn budget_json(budget: &RequestBudget, window: super::WindowCheck) -> serde_json::Value {
+    let mut ratio_milli = budget.ratio_milli;
     let (anchor_request, reported_input_tokens, anchor_planned_tokens, fallback) = match budget.calibration {
-        Calibration::Anchored(anchored) => (
-            serde_json::json!(anchored.anchor_request),
-            serde_json::json!(anchored.reported_input_tokens),
-            serde_json::json!(anchored.planned_tokens),
-            serde_json::Value::Null,
-        ),
+        Calibration::Anchored(anchored) => {
+            // The anchor stays on record; its ratio was not applied.
+            let fallback = if anchored.is_outgrown_by(budget.plan.total()) {
+                ratio_milli = Some(1000);
+                serde_json::json!(Fallback::AnchorOutgrown.label())
+            } else {
+                serde_json::Value::Null
+            };
+            (
+                serde_json::json!(anchored.anchor_request),
+                serde_json::json!(anchored.reported_input_tokens),
+                serde_json::json!(anchored.planned_tokens),
+                fallback,
+            )
+        }
         Calibration::Heuristic(reason) => (
             serde_json::json!("none"),
             serde_json::Value::Null,
@@ -155,7 +165,7 @@ fn budget_json(budget: &RequestBudget, window: super::WindowCheck) -> serde_json
         "anchor_request": anchor_request,
         "reported_input_tokens": reported_input_tokens,
         "anchor_planned_tokens": anchor_planned_tokens,
-        "ratio": ratio_json(budget.ratio_milli),
+        "ratio": ratio_json(ratio_milli),
         "fallback": fallback,
         "local_estimate_tokens": budget.plan.total(),
         "local_history_tokens": budget.plan.history_tokens,

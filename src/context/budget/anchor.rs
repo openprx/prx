@@ -98,6 +98,10 @@ pub(crate) enum Fallback {
     /// The provider rejected a request for its size, which the anchor had
     /// judged to fit.
     Overflowed,
+    /// An anchor is in force, but the request is more than
+    /// [`ANCHOR_OUTGROWN_FACTOR`] times the anchor's request, so its ratio
+    /// was not applied.
+    AnchorOutgrown,
 }
 
 impl Fallback {
@@ -115,6 +119,7 @@ impl Fallback {
             Self::ModelChanged => "model_changed",
             Self::ServedByFallback => "served_by_fallback",
             Self::Overflowed => "overflowed",
+            Self::AnchorOutgrown => "anchor_outgrown",
         }
     }
 }
