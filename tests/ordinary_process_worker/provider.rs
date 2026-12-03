@@ -483,7 +483,7 @@ fn find_manifest(root: &Path, task: &str) -> Option<CapturedManifest> {
 /// (`src/agent/context_recall.rs`). They quote other sessions' events, so a
 /// marker inside them belongs to another request.
 const RECALL_PREAMBLE_HEADERS: [&str; 4] = [
-    "[Recent shared workspace events]\n",
+    "[Recalled records from other sessions of this workspace. PRX added them; the user did not write them in this message.]\n",
     "[Current session context]\n",
     "[Memory context]\n",
     "[Document evidence]\n",

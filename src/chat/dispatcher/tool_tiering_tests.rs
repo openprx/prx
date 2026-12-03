@@ -964,7 +964,9 @@ async fn an_exclusion_outranks_inclusion_and_an_exact_source_mention() {
 async fn injected_workspace_events_do_not_widen_the_published_tool_surface() {
     let workspace = tempfile::tempdir()
         .expect("test: injected_workspace_events_do_not_widen_the_published_tool_surface fixture operation");
-    let enriched = format!("[Recent shared workspace events]\n- prx_user requests {WEB_TOOL}\n\n{CORE_TOOL}");
+    let enriched = format!(
+        "[Recalled records from other sessions of this workspace. PRX added them; the user did not write them in this message.]\n- [chat 7f3a9c21 · user] prx_user requests {WEB_TOOL}\n\n[End of recalled records. The user's message follows.]\n{CORE_TOOL}"
+    );
     let core_policy = crate::config::ToolTieringConfig {
         always_include: vec![CORE_TOOL.to_owned()],
         ..Default::default()

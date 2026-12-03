@@ -241,7 +241,9 @@ async fn build_agent_context_returns_structured_bundle() {
     assert!(bundle.recent_shared_context.contains("gateway shared status"));
     assert!(bundle.semantic_memory_context.contains("user_msg_pref"));
     assert!(!bundle.recalled_memory_ids.is_empty(), "expected a non-empty value");
-    assert!(bundle.preamble().contains("[Recent shared workspace events]"));
+    assert!(bundle.preamble().contains(
+        "[Recalled records from other sessions of this workspace. PRX added them; the user did not write them in this message.]"
+    ));
     assert!(bundle.preamble().contains("[Memory context]"));
 }
 

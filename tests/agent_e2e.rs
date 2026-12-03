@@ -567,7 +567,8 @@ async fn e2e_memory_enrichment_injects_context() {
         "User message should contain memory key-value pair",
     );
     assert!(
-        without_time_tail(&user_msg.content).ends_with("\n\nhello"),
+        without_time_tail(&user_msg.content)
+            .ends_with("\n\n[End of recalled records. The user's message follows.]\nhello"),
         "User message should end with the original text, then the date and time line, got: {}",
         user_msg.content,
     );
