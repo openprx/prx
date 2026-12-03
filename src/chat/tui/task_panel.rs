@@ -127,7 +127,9 @@ fn panel_plan<V: BottomChromeView + ?Sized>(state: &V, max_height: u16) -> Optio
         return None;
     }
     if let Some(switcher) = state.switcher() {
-        return Some(Plan::new(switcher.len(), FOCUSED_MAX_ROWS, max_height));
+        let mut entries = switcher.entries.clone();
+        append_new_tasks(&mut entries, state.sessions_entries());
+        return Some(Plan::new(entries.len(), FOCUSED_MAX_ROWS, max_height));
     }
     let passive = passive_task_entries(state.sessions_entries()).len();
     if passive == 0 || state.pending_tool_approval().is_some() || state.active_session_view().is_some() {
@@ -163,6 +165,20 @@ pub(super) fn task_panel_rows<V: BottomChromeView + ?Sized>(
         return none;
     }
     PanelRows { blank, block }
+}
+
+/// Append the tasks of `live` the focused list does not hold yet, oldest
+/// first, so the rows already listed keep their place. Returns whether the
+/// list grew.
+pub(super) fn append_new_tasks(entries: &mut Vec<SwitcherEntry>, live: &[SwitcherEntry]) -> bool {
+    let mut new: Vec<&SwitcherEntry> = live
+        .iter()
+        .filter(|entry| is_task(entry) && !entries.iter().any(|known| known.seq == entry.seq))
+        .collect();
+    new.sort_by_key(|entry| entry.created_at);
+    let grew = !new.is_empty();
+    entries.extend(new.into_iter().cloned());
+    grew
 }
 
 fn live_entry<'a>(live: &'a [SwitcherEntry], entry: &'a SwitcherEntry) -> &'a SwitcherEntry {
@@ -273,18 +289,21 @@ pub(super) fn render_task_panel<V: BottomChromeView + ?Sized>(frame: &mut Frame,
     let ascii = state.ascii_fallback();
     let width = usize::from(area.width);
     let live = state.sessions_entries();
-    let (entries, selected, focused): (Vec<SwitcherEntry>, usize, bool) = match state.switcher() {
-        Some(switcher) => (
-            switcher
+    let (entries, selected, focused): (Vec<SwitcherEntry>, usize, bool) = state.switcher().map_or_else(
+        || (passive_task_entries(live), usize::MAX, false),
+        |switcher| {
+            // Rows keep their set and order; state, marker and time are read
+            // from the live session data every frame, matched by task id.
+            let mut entries: Vec<SwitcherEntry> = switcher
                 .entries
                 .iter()
                 .map(|entry| live_entry(live, entry).clone())
-                .collect(),
-            switcher.selected,
-            true,
-        ),
-        None => (passive_task_entries(live), usize::MAX, false),
-    };
+                .collect();
+            append_new_tasks(&mut entries, live);
+            let selected = switcher.selected.min(entries.len().saturating_sub(1));
+            (entries, selected, true)
+        },
+    );
     let running = entries.iter().filter(|entry| entry.status == "running").count();
     let done = entries.iter().filter(|entry| entry.is_terminal()).count();
     let hint = match (focused, ascii) {

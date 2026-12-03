@@ -685,10 +685,13 @@ pub(super) fn dispatch_switcher_key(key: KeyEvent, state: &mut TuiState) -> KeyD
     let up = key.code == KeyCode::Up || (ctrl && key.code == KeyCode::Char('p'));
     let down = key.code == KeyCode::Down || (ctrl && key.code == KeyCode::Char('n'));
     if up || down {
+        // Tasks started since the list was focused join it at the end.
+        if let Some(switcher) = state.switcher.as_mut() {
+            super::task_panel::append_new_tasks(&mut switcher.entries, &state.sessions_cache);
+        }
         let at_first_row = state.switcher.as_ref().is_some_and(|s| s.selected == 0);
-        // Up on the first row of the panel over running tasks hands the focus
-        // back to the input.
-        if up && at_first_row && !super::task_panel::passive_task_entries(&state.sessions_cache).is_empty() {
+        // Up on the first row hands the focus back to the input.
+        if up && at_first_row {
             state.switcher = None;
             return KeyDispatch::SwitcherClosed;
         }
