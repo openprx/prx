@@ -55,7 +55,13 @@ pub(in crate::memory::sqlite) const MAX_SERIALIZED_FACTS: usize =
 // 40 KiB covers those strings, two 32-byte JSON digests, and structural keys.
 // Each byte field expands by at most 4x; reserve equal pending/completion budgets.
 const MAX_FACTS: usize = (MAX_SERIALIZED_FACTS - 40 * 1024) / 8;
-const MAX_RECORD: usize = 1_048_576;
+/// Bound of one E3 evidence record: every persisted column of an event, each
+/// framed with 9 bytes. The event-budget columns are at most
+/// `MAX_RECOVERY_EVENT_BYTES` (checked at append); the reserve covers the
+/// framing and the few system columns outside that budget (row id, scope id),
+/// for up to 64 columns of at most `MAX_ID_BYTES` each.
+const MAX_RECORD: usize = crate::memory::ingress_recovery::MAX_RECOVERY_EVENT_BYTES
+    + 64 * (9 + crate::memory::ingress_recovery::MAX_ID_BYTES);
 
 /// Key material could not be loaded or trusted. Only this class is memoized
 /// per handle; schema and database failures stay retryable.
