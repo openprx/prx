@@ -20,7 +20,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 pub(super) fn prompt_indicator(
     focus: crate::chat::sessions::FocusTarget,
     ascii: bool,
-    session_kind: Option<&str>,
+    _session_kind: Option<&str>,
 ) -> (Span<'static>, usize) {
     match focus {
         crate::chat::sessions::FocusTarget::Main => {
@@ -28,16 +28,11 @@ pub(super) fn prompt_indicator(
             let span = Span::styled(marker, Style::default().fg(Color::Cyan).add_modifier(Modifier::DIM));
             (span, 2)
         }
-        crate::chat::sessions::FocusTarget::Session { seq } => {
-            let arrow = if ascii { ">" } else { "\u{25B8}" }; // ▸
-            let kind = session_kind
-                .map(str::trim)
-                .filter(|kind| !kind.is_empty())
-                .unwrap_or(crate::chat::sessions::model::ManagedKind::Agent.as_str());
-            let label = format!("{kind} #{seq} {arrow} ");
-            let width = UnicodeWidthStr::width(label.as_str());
-            let span = Span::styled(label, Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD));
-            (span, width)
+        crate::chat::sessions::FocusTarget::Session { .. } => {
+            // The `Viewing` row names the task; the prompt is the main chat's.
+            let marker = if ascii { "> " } else { "\u{203A} " };
+            let span = Span::styled(marker, Style::default().fg(Color::Cyan).add_modifier(Modifier::DIM));
+            (span, 2)
         }
         crate::chat::sessions::FocusTarget::Transcript => {
             let arrow = if ascii { ">" } else { "\u{25B8}" }; // ▸
