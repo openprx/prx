@@ -709,6 +709,14 @@ twice. A refused ratio leaves the request on the local estimate, unchanged,
 and is recorded with its reason (`ratio_out_of_band`). The constants are in
 `src/context/budget/anchor.rs`.
 
+The ratio applies only while the local count of the request being planned is
+at most twice `P0` (`ANCHOR_OUTGROWN_FACTOR`). A larger request has outgrown
+the anchor: a ratio measured on a small request is dominated by fixed framing
+the local estimator does not see, so the request is planned from its local
+count plus the 2% margin (`apply(L) = L + margin`) and its compiled row records
+`fallback: anchor_outgrown` with `ratio` 1.0. A smaller request keeps the
+ratio, and the next reported request becomes the anchor as usual.
+
 The trim after the tool results compares the tool surface of the round, so a run
 of a shared session does not use the anchor of another run whose tool surface
 differs; it falls back to the local estimate.
@@ -857,7 +865,7 @@ messages finally prepared):
 | `reported_input_tokens` | provider, of the anchor's request |
 | `anchor_planned_tokens` | local, of the anchor's request |
 | `ratio` | three decimals; the ratio in force, or the last one refused |
-| `fallback` | why no anchor was used: `first_request`, `no_usage`, `system_prompt_changed`, `tool_surface_changed`, `ratio_out_of_band`, `too_small`, `heuristic_source`, `model_changed`, `served_by_fallback`, `overflowed` |
+| `fallback` | why no anchor was used: `first_request`, `no_usage`, `system_prompt_changed`, `tool_surface_changed`, `ratio_out_of_band`, `too_small`, `heuristic_source`, `model_changed`, `served_by_fallback`, `overflowed`; `anchor_outgrown` when an anchor is in force but the request is more than twice its size, so the ratio was not applied (the anchor fields stay filled) |
 | `local_estimate_tokens`, `local_history_tokens`, `local_tool_tokens` | local |
 | `anchored_estimate_tokens` | calibrated, history plus tools; `null` without an anchor |
 | `window.window_tokens`, `window.input_window_tokens` | configuration (window, window less the capped reply reserve) |
