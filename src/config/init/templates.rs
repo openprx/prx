@@ -439,7 +439,7 @@ pub(super) fn identity_template(spec: Spec) -> String {
 # format = "openprx"                  # openprx | aieos
 
 [auth]
-# import_codex_auth = false
+# OAuth credentials are stored via `prx auth login --provider openai-codex` (or `prx init --interactive`)
 
 # Static identity bindings
 # [[identity_bindings]]

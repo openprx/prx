@@ -154,7 +154,7 @@ on load; they are not live switches.
 | `[mcp]` | `servers = {}`; `workspace_servers = "off"` (`http_only` or `stdio` to widen). A server: `transport = "stdio"`; `command`/`url` unset; `args = []`; `env = {}`; `headers = {}`; `startup_timeout_ms = 10000`; `request_timeout_ms` unset (an MCP tool call has no deadline; a set value also bounds tool listing, resources and subscriptions, which use 30000 while it is unset); `tool_name_prefix = "mcp"`; `allow_tools`/`deny_tools = []`; `working_dir` unset |
 | `[mcp_server]` | `bind = "127.0.0.1:16831"`; `require_auth = true`; `exposed_tools` the read-only set (`memory_search`, `memory_recall`, `memory_get`, `document_search`, `document_get_chunk`, `sessions_list`, `sessions_history`); `allowed_origins = ["claude.ai", "openai.com", "localhost"]`; `rate_limit_rps = 10`; `rate_limit_authenticated = false`; JWT fields unset; `jwt_jwks_cache_ttl_secs = 300`; `jwt_algorithms = ["RS256"]` |
 | `[a2a]` | Messaging is disabled by default (`messaging_enabled = false`). `bind = "127.0.0.1:16832"`, `trust_domain = "prx.local"`. Run `prx a2a init` before enabling messaging. The dedicated listener always requires pinned mutual TLS, including on loopback. `[a2a.peers.<name>]` has `spiffe_id`, `fingerprints` (one or two full SHA-256 certificate fingerprints), `address` (`host:port`), `owner`, `sessions` and `agents` (default `["*"]`). Legacy discovery/card fields retain their existing behavior. |
-| `[auth]` | `codex_auth_json_auto_import = false`; `codex_auth_json_path` the platform Codex `auth.json` |
+| `[auth]` | Reserved for authentication settings; OAuth credentials are stored via `prx init --interactive` or `prx auth login` |
 | `[secrets]` | `encrypt = true` |
 | `[browser]` | `allowed_domains = []` (`web_fetch`); `computer_use.api_key` unset (retained for secret handling; browser automation tools are gone) |
 | `[http_request]` | `max_response_size = 1000000`; `timeout_secs` unset (no total deadline; connecting is limited to 10 s) |
@@ -268,9 +268,8 @@ prx init --interactive
 prx config show
 ```
 
-Codex CLI `auth.json` import is off unless you set
-`[auth] codex_auth_json_auto_import = true`. Sign in with
-`prx auth login --provider openai-codex` instead of reusing a Codex client id.
+Sign in to OpenAI Codex with `prx init --interactive` or
+`prx auth login --provider openai-codex` (Sign in with ChatGPT loopback PKCE).
 Anthropic setup-tokens are not accepted; use a Console API key. Max, Ultra,
 and Team plans include monthly API credits:
 <https://support.claude.com/en/articles/17154008>.

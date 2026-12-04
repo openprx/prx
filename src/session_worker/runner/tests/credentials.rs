@@ -23,8 +23,6 @@ fn root_config(temp: &Path) -> Config {
     config.reliability.fallback_providers = Vec::new();
     config.reliability.provider_retries = 0;
     config.reliability.provider_backoff_ms = 0;
-    config.auth.codex_auth_json_auto_import = false;
-    config.auth.codex_auth_json_path = temp.join("no-codex-auth.json");
     config
 }
 

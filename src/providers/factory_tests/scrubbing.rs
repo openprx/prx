@@ -196,8 +196,6 @@ fn byo_isolated_options(temp: &TempDir) -> ProviderRuntimeOptions {
         auth_profile_override: None,
         openprx_dir: Some(temp.path().to_path_buf()),
         secrets_encrypt: false,
-        codex_auth_json_path: Some(temp.path().join("absent-codex-auth.json")),
-        codex_auth_json_auto_import: false,
         reasoning_enabled: None,
         codex_stream_idle_timeout_secs: None,
         codex_reasoning_effort: None,

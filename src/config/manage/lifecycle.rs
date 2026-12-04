@@ -439,7 +439,6 @@ mod tests {
 default_provider = "openai"
 default_model = "prx-deleted-model"
 [auth]
-codex_auth_json_auto_import = false
 [model_settings."openai/prx-deleted-model"]
 level = "high"
 "#,

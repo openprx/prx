@@ -114,12 +114,7 @@ struct ResponsesContent {
 impl OpenAiCodexProvider {
     pub fn new(options: &ProviderRuntimeOptions) -> Self {
         let state_dir = options.openprx_dir.clone().unwrap_or_else(default_openprx_dir);
-        let auth = AuthService::new_with_codex_import(
-            &state_dir,
-            options.secrets_encrypt,
-            options.codex_auth_json_path.clone(),
-            options.codex_auth_json_auto_import,
-        );
+        let auth = AuthService::new(&state_dir, options.secrets_encrypt);
 
         Self {
             auth,

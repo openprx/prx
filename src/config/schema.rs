@@ -1,7 +1,6 @@
 mod codex_effort;
 pub use codex_effort::InvalidCodexReasoningEffort;
 
-use crate::auth::codex_auth::default_codex_auth_json_path;
 use crate::config::files::{build_split_tables, read_merged_toml_with_gate};
 use crate::security::AutonomyLevel;
 use anyhow::{Context, Result};
@@ -248,7 +247,7 @@ pub struct Config {
     #[serde(default)]
     pub a2a: A2aConfig,
 
-    /// Auth profile and external credential import settings (`[auth]`).
+    /// Authentication settings (`[auth]`).
     #[serde(default)]
     pub auth: AuthConfig,
 

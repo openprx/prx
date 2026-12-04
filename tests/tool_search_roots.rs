@@ -36,7 +36,6 @@ fn config(
         api_url: Some(probe.endpoint().to_owned()),
         ..Config::default()
     };
-    config.auth.codex_auth_json_auto_import = false;
     config.skills.open_skills_dir = Some(
         config
             .workspace_dir

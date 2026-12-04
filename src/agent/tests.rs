@@ -551,8 +551,6 @@ async fn default_causal_embedded_turn_runs_delegate_child_and_confirms_cleanup()
     let child_probe = CredentialProbe::start_replying("delegate child complete").await;
     let child_provider = child_probe.custom_provider();
     let mut config = default_causal_runtime_config(workspace.path());
-    config.auth.codex_auth_json_auto_import = false;
-    config.auth.codex_auth_json_path = workspace.path().join("no-codex-auth.json");
     config.providers.models.push(serde_json::from_value(serde_json::json!({
         "provider": child_provider,
         "model": PROBE_MODEL,
@@ -667,8 +665,6 @@ async fn default_causal_embedded_turn_runs_sealed_spawn_child_and_confirms_clean
     config.default_provider = Some(provider_name.clone());
     config.default_model = Some(PROBE_MODEL.to_owned());
     config.reliability.provider_retries = 0;
-    config.auth.codex_auth_json_auto_import = false;
-    config.auth.codex_auth_json_path = workspace.path().join("no-codex-auth.json");
     config.providers.models.push(serde_json::from_value(serde_json::json!({
         "provider": provider_name,
         "model": PROBE_MODEL,

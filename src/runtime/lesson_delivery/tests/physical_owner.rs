@@ -127,7 +127,6 @@ async fn wrong_actual_owner_refuses_before_wire_with_real_spent_liability_and_ta
         default_model: Some(PROBE_MODEL.into()),
         ..Config::default()
     };
-    config.auth.codex_auth_json_auto_import = false;
     config.autonomy.max_cost_per_day_cents = Some(1000);
     config.cost.prices.insert(
         format!("{PROVIDER}/{PROBE_MODEL}"),

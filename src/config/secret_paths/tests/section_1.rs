@@ -580,8 +580,6 @@
     fn isolated_provider_options(dir: &std::path::Path) -> crate::providers::ProviderRuntimeOptions {
         crate::providers::ProviderRuntimeOptions {
             openprx_dir: Some(dir.to_path_buf()),
-            codex_auth_json_path: Some(dir.join("absent-codex-auth.json")),
-            codex_auth_json_auto_import: false,
             ..crate::providers::ProviderRuntimeOptions::default()
         }
     }

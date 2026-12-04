@@ -384,7 +384,6 @@ pub fn write_config(
         api_key: Some("prx-test-credential".to_owned()),
         ..openprx::config::Config::default()
     };
-    config.auth.codex_auth_json_auto_import = false;
     "none".clone_into(&mut config.memory.embedding_provider);
     config.reliability.provider_retries = 0;
     config.reliability.fallback_providers.clear();

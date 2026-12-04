@@ -167,7 +167,6 @@ fn start_repl(root: &std::path::Path, provider: &str) -> (Repl, std::path::PathB
     config.default_provider = Some(provider.to_string());
     config.default_model = Some(MODEL.to_string());
     config.api_key = Some("prx-test-credential".to_string());
-    config.auth.codex_auth_json_auto_import = false;
     config.memory.embedding_provider = "none".to_string();
     config.reliability.provider_retries = 0;
     config.reliability.fallback_providers.clear();

@@ -381,8 +381,6 @@ mod tests {
         let temp = tempfile::TempDir::new().expect("test: temp dir");
         let options = ProviderRuntimeOptions {
             openprx_dir: Some(temp.path().to_path_buf()),
-            codex_auth_json_path: Some(temp.path().join("no-codex-auth.json")),
-            codex_auth_json_auto_import: false,
             ..ProviderRuntimeOptions::default()
         };
         assert!(
@@ -433,8 +431,6 @@ mod tests {
         let temp = tempfile::TempDir::new().expect("test: temp dir");
         let options = ProviderRuntimeOptions {
             openprx_dir: Some(temp.path().to_path_buf()),
-            codex_auth_json_path: Some(temp.path().join("no-codex-auth.json")),
-            codex_auth_json_auto_import: false,
             ..ProviderRuntimeOptions::default()
         };
         let names: Vec<String> = list_providers()

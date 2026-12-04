@@ -64,7 +64,6 @@ fn config(workspace: &std::path::Path, probe: &WireProbe, advice: bool, native: 
         api_url: Some(probe.endpoint().to_owned()),
         ..Config::default()
     };
-    config.auth.codex_auth_json_auto_import = false;
     config.skills.open_skills_dir = Some(
         config
             .workspace_dir

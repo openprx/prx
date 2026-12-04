@@ -1413,7 +1413,6 @@ mod tests {
         root.default_provider = Some("litellm".to_string());
         root.api_key = Some(ROOT_SENTINEL.to_string());
         root.api_url = Some(probe.base_url());
-        root.auth.codex_auth_json_path = tmp.path().join("no-codex-auth.json");
         root.providers.models.push(
             serde_json::from_value(serde_json::json!({
                 "provider": "litellm",

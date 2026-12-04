@@ -13,8 +13,6 @@ const ROTATION_SENTINEL: &str = "C0-ROTATION-SENTINEL";
 fn isolated_options(temp: &tempfile::TempDir) -> ProviderRuntimeOptions {
     ProviderRuntimeOptions {
         openprx_dir: Some(temp.path().to_path_buf()),
-        codex_auth_json_path: Some(temp.path().join("no-codex-auth.json")),
-        codex_auth_json_auto_import: false,
         ..ProviderRuntimeOptions::default()
     }
 }

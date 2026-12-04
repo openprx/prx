@@ -50,10 +50,9 @@ Gemini uses an API key (`GEMINI_API_KEY` or `GOOGLE_API_KEY`). Gemini CLI
 OAuth is not loaded.
 
 OpenAI Codex uses [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
-loopback PKCE (`prx auth login --provider openai-codex`). Device code is not
-part of that flow. If the callback is missed, paste it with
-`prx auth paste-redirect --provider openai-codex`. Importing `~/.codex/auth.json`
-is off unless `[auth] codex_auth_json_auto_import = true`.
+loopback PKCE (`prx init --interactive` or `prx auth login --provider openai-codex`). Device code is not
+part of that flow. If the callback is missed, paste it during the interactive wizard or with
+`prx auth paste-redirect --provider openai-codex`. External Codex CLI `auth.json` files are not imported.
 
 OpenRouter PKCE is `prx auth login --provider openrouter`. On a headless
 machine, add `--device-code` and paste the code the browser shows.

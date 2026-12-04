@@ -239,7 +239,6 @@ mod tests {
         };
         config.reliability.provider_retries = 0;
         config.reliability.provider_backoff_ms = 0;
-        config.auth.codex_auth_json_auto_import = false;
         config.providers.models.push(
             serde_json::from_value(serde_json::json!({
                 "provider": provider, "model": PROBE_MODEL, "operations": ["chat"], "native_tools": false

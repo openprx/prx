@@ -285,8 +285,6 @@ pub(super) fn template(root: &Path, loopback: &Loopback) -> Config {
     config.reliability.provider_retries = 0;
     config.reliability.provider_backoff_ms = 0;
     config.reliability.scheduler_retries = 0;
-    config.auth.codex_auth_json_auto_import = false;
-    config.auth.codex_auth_json_path = root.join("no-codex-auth.json");
     config.memory.backend = "sqlite".to_string();
     let provider = loopback.provider();
     config.cost.prices.insert(

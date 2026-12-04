@@ -129,8 +129,6 @@ fn isolated_provider_runtime_options(temp: &TempDir) -> providers::ProviderRunti
     providers::ProviderRuntimeOptions {
         openprx_dir: Some(temp.path().to_path_buf()),
         secrets_encrypt: false,
-        codex_auth_json_path: Some(temp.path().join("absent-codex-auth.json")),
-        codex_auth_json_auto_import: false,
         ..providers::ProviderRuntimeOptions::default()
     }
 }

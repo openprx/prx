@@ -739,18 +739,9 @@ async fn process_config_dir_keeps_the_first_published_directory() {
     assert_eq!(observed, Some(PathBuf::from("/tmp/openprx-first")));
 }
 
-/// INT-2B CONSOLE-OBS-2 (D-056 DC-3), RED before: the default
-/// `auth.codex_auth_json_path` was the absolute home path, which a save
-/// wrote into `identity.toml` and the raw file API served. After: the
-/// default is stored as `~/.codex/auth.json` and expanded when read.
 #[test]
-async fn the_default_codex_auth_path_is_stored_home_relative() {
+async fn default_config_never_embeds_external_codex_auth_path() {
     let stored = Config::default().to_stored_toml_string().expect("test: stored form");
-    assert!(
-        stored.contains("codex_auth_json_path = \"~/.codex/auth.json\""),
-        "{stored}"
-    );
-    if let Some(home) = directories::UserDirs::new().map(|dirs| dirs.home_dir().display().to_string()) {
-        assert!(!stored.contains(&format!("{home}/.codex")), "{stored}");
-    }
+    assert!(!stored.contains("codex_auth_json"), "{stored}");
+    assert!(!stored.contains(".codex/auth.json"), "{stored}");
 }

@@ -188,8 +188,6 @@ impl ScriptedStoreModel {
         config.reliability.provider_retries = 0;
         config.reliability.provider_backoff_ms = 0;
         config.reliability.scheduler_retries = 0;
-        config.auth.codex_auth_json_auto_import = false;
-        config.auth.codex_auth_json_path = root.join("no-codex-auth.json");
         std::fs::create_dir_all(&config.workspace_dir).expect("test: create the workspace");
         config
     }

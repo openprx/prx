@@ -71,12 +71,7 @@ pub(super) fn default_openprx_state_dir() -> PathBuf {
 }
 
 pub(super) fn openai_codex_auth_profile_available_for_state_dir(state_dir: &std::path::Path) -> bool {
-    let auth = crate::auth::AuthService::new_with_codex_import(
-        state_dir,
-        false,
-        Some(crate::auth::codex_auth::default_codex_auth_json_path()),
-        true,
-    );
+    let auth = crate::auth::AuthService::new(state_dir, false);
 
     auth.get_provider_bearer_token("openai-codex", None)
         .ok()

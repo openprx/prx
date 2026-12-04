@@ -151,6 +151,11 @@ pub async fn run_quick_setup(
     let report = spec.generate_customized(&target, force, Some(&customize), None).await?;
     report.print();
     report.into_result()?;
+    if provider.is_some_and(|name| canonical_provider_name(name) == "openai-codex") {
+        println!("Sign in with ChatGPT for OpenAI Codex with:");
+        println!("  prx auth login --provider openai-codex");
+        println!("Or run `prx init --interactive` to complete OAuth sign-in during setup.");
+    }
     if provider.is_some_and(|name| canonical_provider_name(name) == "xai")
         && credential_override.is_none_or(|key| key.trim().is_empty())
     {

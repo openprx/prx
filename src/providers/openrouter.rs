@@ -986,7 +986,6 @@ mod tests {
         config.default_provider = Some("openrouter".into());
         config.default_model = Some("anthropic/claude-sonnet-5".into());
         config.api_key = Some("prx-test-credential".into());
-        config.auth.codex_auth_json_auto_import = false;
         config.autonomy.level = crate::security::AutonomyLevel::ReadOnly;
         let memory = Arc::new(crate::memory::SqliteMemory::new(workspace.path())?);
         let mut agent = Agent::builder()

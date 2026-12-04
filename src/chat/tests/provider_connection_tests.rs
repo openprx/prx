@@ -20,8 +20,6 @@ fn isolated_config(temp: &tempfile::TempDir) -> Config {
     config.reliability.api_keys = vec![ROTATION_SENTINEL.to_string()];
     config.reliability.provider_retries = 0;
     config.reliability.provider_backoff_ms = 0;
-    config.auth.codex_auth_json_auto_import = false;
-    config.auth.codex_auth_json_path = temp.path().join("no-codex-auth.json");
     config
 }
 

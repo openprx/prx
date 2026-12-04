@@ -619,7 +619,11 @@ async fn retired_model_load_keeps_selection_and_logs_published_replacement() {
     let _serial = crate::config::secret_paths::fixture::LOG_CALLSITE_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("config.toml");
-    std::fs::write(&path, "default_temperature = 0.7\ndefault_provider = \"openai\"\ndefault_model = \"gpt-4o\"\n[auth]\ncodex_auth_json_auto_import = false\n").unwrap();
+    std::fs::write(
+        &path,
+        "default_temperature = 0.7\ndefault_provider = \"openai\"\ndefault_model = \"gpt-4o\"\n[auth]\n",
+    )
+    .unwrap();
     let (config, logs) = capture_logs(|| Config::load_from_path(&path, dir.path().join("workspace")));
     assert_eq!(config.unwrap().default_model.as_deref(), Some("gpt-4o"));
     assert!(

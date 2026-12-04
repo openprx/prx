@@ -19,6 +19,20 @@ pub(super) fn print_bullet(text: &str) {
     println!("  {} {}", style("›").cyan(), text);
 }
 
+fn openai_codex_saved(config: &Config) -> bool {
+    let auth = crate::auth::AuthService::from_config(config);
+    auth.get_profile("openai-codex", None)
+        .ok()
+        .flatten()
+        .is_some_and(|profile| {
+            profile.kind == crate::auth::profiles::AuthProfileKind::OAuth
+                && profile
+                    .token_set
+                    .as_ref()
+                    .is_some_and(|tokens| !tokens.access_token.trim().is_empty())
+        })
+}
+
 fn xai_subscription_saved(config: &Config) -> bool {
     let auth = crate::auth::AuthService::from_config(config);
     auth.get_profile("xai", None).ok().flatten().is_some_and(|profile| {
@@ -153,11 +167,18 @@ pub(super) fn print_summary(config: &Config) {
     let provider = crate::providers::selection::default_provider(config);
     if config.api_key.is_none() && !provider_supports_keyless_local_usage(provider) {
         if provider == "openai-codex" {
-            println!(
-                "    {} Authenticate OpenAI Codex:",
-                style(format!("{step}.")).cyan().bold()
-            );
-            println!("       {}", style("prx auth login --provider openai-codex").yellow());
+            if openai_codex_saved(config) {
+                println!(
+                    "    {} OpenAI Codex (Sign in with ChatGPT) is saved.",
+                    style(format!("{step}.")).cyan().bold()
+                );
+            } else {
+                println!(
+                    "    {} Authenticate OpenAI Codex:",
+                    style(format!("{step}.")).cyan().bold()
+                );
+                println!("       {}", style("prx auth login --provider openai-codex").yellow());
+            }
         } else if matches!(provider, "xai" | "grok") {
             if xai_subscription_saved(config) {
                 println!(

@@ -987,22 +987,11 @@ default_temperature = 0.7
 }
 
 #[test]
-async fn auth_config_defaults_disable_codex_import() {
-    let auth = AuthConfig::default();
-    assert!(!auth.codex_auth_json_auto_import);
-    assert!(!auth.codex_auth_json_path.as_os_str().is_empty());
-}
-
-#[test]
 async fn auth_config_serde_roundtrip() {
-    let auth = AuthConfig {
-        codex_auth_json_auto_import: false,
-        codex_auth_json_path: PathBuf::from("/tmp/custom-auth.json"),
-    };
+    let auth = AuthConfig::default();
     let toml_str = toml::to_string(&auth).unwrap();
     let parsed: AuthConfig = toml::from_str(&toml_str).unwrap();
-    assert!(!parsed.codex_auth_json_auto_import);
-    assert_eq!(parsed.codex_auth_json_path, PathBuf::from("/tmp/custom-auth.json"));
+    assert_eq!(parsed, AuthConfig::default());
 }
 
 #[test]

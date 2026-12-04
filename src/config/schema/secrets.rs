@@ -1,8 +1,4 @@
-use super::{Deserialize, JsonSchema, PathBuf, Serialize, default_codex_auth_json_path, default_true};
-
-const fn default_false() -> bool {
-    false
-}
+use super::{Deserialize, JsonSchema, Serialize, default_true};
 
 // ── Secrets (encrypted credential store) ────────────────────────
 
@@ -20,24 +16,10 @@ impl Default for SecretsConfig {
     }
 }
 
-/// Authentication and external credential import configuration (`[auth]` section).
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-pub struct AuthConfig {
-    /// Automatically import `openai-codex` OAuth credentials from Codex CLI auth.json.
-    /// Off unless the operator opts in. Imported Codex CLI tokens are not refreshed
-    /// with Codex's client id; run `prx auth login --provider openai-codex`.
-    #[serde(default = "default_false")]
-    pub codex_auth_json_auto_import: bool,
-    /// Source path for Codex CLI auth.json import.
-    #[serde(default = "default_codex_auth_json_path")]
-    pub codex_auth_json_path: PathBuf,
-}
-
-impl Default for AuthConfig {
-    fn default() -> Self {
-        Self {
-            codex_auth_json_auto_import: false,
-            codex_auth_json_path: default_codex_auth_json_path(),
-        }
-    }
-}
+/// Authentication configuration (`[auth]` section).
+///
+/// OAuth credentials (for example OpenAI Codex via Sign in with ChatGPT) are
+/// obtained through interactive OAuth (`prx init --interactive` or
+/// `prx auth login`) and stored in the encrypted auth profile store.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AuthConfig {}

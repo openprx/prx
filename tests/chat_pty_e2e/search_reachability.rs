@@ -35,7 +35,6 @@ async fn drive(input: &str, advice: bool, skill: bool, native: bool, deadline: T
         api_url: Some(probe.endpoint().to_owned()),
         ..openprx::config::Config::default()
     };
-    config.auth.codex_auth_json_auto_import = false;
     config.skills.open_skills_dir = Some(
         config
             .workspace_dir

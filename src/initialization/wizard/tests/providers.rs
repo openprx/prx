@@ -67,6 +67,16 @@ fn onboarding_credential_hints_name_only_what_the_daemon_reads() {
     assert!(hint.contains("GEMINI_API_KEY"), "{hint}");
     assert!(hint.contains("`api_key` in config.toml"), "{hint}");
 
+    let codex_hint = credential_setup_hint("openai-codex");
+    assert!(
+        codex_hint.contains("prx auth login --provider openai-codex"),
+        "{codex_hint}"
+    );
+    assert!(
+        !codex_hint.contains("auth.json") && !codex_hint.contains("api_key"),
+        "{codex_hint}"
+    );
+
     // No production text of the wizard suggests exporting a variable the
     // daemon does not read (the needles are split so this test does not
     // match itself).

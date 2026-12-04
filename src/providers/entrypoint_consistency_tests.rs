@@ -42,8 +42,6 @@ fn cross_dialect_config(temp: &tempfile::TempDir) -> Config {
     let mut config = Config::default();
     config.workspace_dir = temp.path().to_path_buf();
     config.config_path = temp.path().join("config.toml");
-    config.auth.codex_auth_json_auto_import = false;
-    config.auth.codex_auth_json_path = temp.path().join("no-codex-auth.json");
     config.secrets.encrypt = false;
     configure_cross_dialect(&mut config, provider);
     config
@@ -124,8 +122,6 @@ async fn chat_and_cli_keep_fallback_admission_after_primary_429() {
     config.config_path = temp.path().join("config.toml");
     config.default_provider = Some(primary_name.clone());
     config.default_model = Some(PROBE_MODEL.to_string());
-    config.auth.codex_auth_json_auto_import = false;
-    config.auth.codex_auth_json_path = temp.path().join("no-codex-auth.json");
     config.reliability.provider_retries = 0;
     config.reliability.provider_backoff_ms = 0;
     config.reliability.fallback_providers = vec![unpriced_name.clone(), tool_less_name.clone()];
@@ -212,8 +208,6 @@ async fn broken_route_is_retained_as_the_same_refusal_on_every_surface() {
     config.config_path = temp.path().join("config.toml");
     config.default_provider = Some(primary.clone());
     config.default_model = Some(PROBE_MODEL.to_string());
-    config.auth.codex_auth_json_auto_import = false;
-    config.auth.codex_auth_json_path = temp.path().join("no-codex-auth.json");
     config.reliability.provider_retries = 0;
     config.model_routes.push(crate::config::ModelRouteConfig {
         settings: Default::default(),

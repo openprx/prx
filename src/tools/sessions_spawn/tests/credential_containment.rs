@@ -56,8 +56,6 @@ fn containment_tool(
         fallback_api_key.map(str::to_string),
         providers::ProviderRuntimeOptions {
             openprx_dir: Some(temp.path().to_path_buf()),
-            codex_auth_json_path: Some(temp.path().join("no-codex-auth.json")),
-            codex_auth_json_auto_import: false,
             ..providers::ProviderRuntimeOptions::default()
         },
         crate::config::SessionsSpawnConfig::default(),
@@ -84,8 +82,6 @@ async fn admitted_named_agent_spawn_refuses_a_cross_dialect_fallback_before_tran
     let mut config = crate::config::Config::default();
     config.workspace_dir = temp.path().to_path_buf();
     config.config_path = temp.path().join("config.toml");
-    config.auth.codex_auth_json_auto_import = false;
-    config.auth.codex_auth_json_path = temp.path().join("no-codex-auth.json");
     config.secrets.encrypt = false;
     crate::providers::entrypoint_consistency_tests::configure_cross_dialect(&mut config, &agent_provider);
     let catalog = providers::selection::catalog_for(&config);
@@ -716,8 +712,6 @@ async fn f1_wire_a_respelled_gateway_child_reaches_only_the_root_url() {
         &gateway_config,
         &providers::ProviderRuntimeOptions {
             openprx_dir: Some(temp.path().to_path_buf()),
-            codex_auth_json_path: Some(temp.path().join("no-codex-auth.json")),
-            codex_auth_json_auto_import: false,
             ..providers::ProviderRuntimeOptions::default()
         },
     )

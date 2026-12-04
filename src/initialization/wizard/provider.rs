@@ -262,6 +262,10 @@ pub(super) async fn setup_provider(
                 .allow_empty(true)
                 .interact_text()?
         }
+    } else if canonical_provider_name(provider_name) == "openai-codex" {
+        let (stored, discovered) = prompt_openai_codex_credential(state_dir).await?;
+        discovery_key = discovered;
+        stored
     } else if canonical_provider_name(provider_name) == "xai" {
         let (stored, discovered) = prompt_xai_credential(state_dir).await?;
         discovery_key = discovered;
@@ -555,6 +559,114 @@ pub(super) fn quick_summary_provider_line(config: &Config) -> String {
     )
 }
 
+async fn prompt_openai_codex_credential(state_dir: &Path) -> Result<(String, Option<String>)> {
+    let choices = [
+        "Sign in with ChatGPT now (browser OAuth PKCE)",
+        "Sign in later (run `prx auth login --provider openai-codex`)",
+    ];
+    println!();
+    print_bullet("OpenAI Codex uses compliant Sign in with ChatGPT OAuth (no API key).");
+    let index = Select::new()
+        .with_prompt("  How should OpenAI Codex authenticate?")
+        .items(&choices)
+        .default(0)
+        .interact()?;
+    if index == 0 {
+        Ok(finish_openai_codex_sign_in(state_dir).await)
+    } else {
+        print_bullet(&format!(
+            "Skipped for now. Later, {}.",
+            style(credential_setup_hint("openai-codex")).yellow()
+        ));
+        Ok((String::new(), None))
+    }
+}
+
+async fn finish_openai_codex_sign_in(state_dir: &Path) -> (String, Option<String>) {
+    match sign_in_openai_codex(state_dir).await {
+        Ok(Some(access_token)) => {
+            println!(
+                "  {} OpenAI Codex (Sign in with ChatGPT) saved",
+                style("✓").green().bold()
+            );
+            (String::new(), Some(access_token))
+        }
+        Ok(None) => {
+            print_bullet("Skipped for now. Finish later with `prx auth login --provider openai-codex`.");
+            (String::new(), None)
+        }
+        Err(error) => {
+            print_bullet(&format!("Sign-in did not finish ({error})."));
+            print_bullet("Finish later with `prx auth login --provider openai-codex`.");
+            (String::new(), None)
+        }
+    }
+}
+
+async fn sign_in_openai_codex(state_dir: &Path) -> Result<Option<String>> {
+    std::fs::create_dir_all(state_dir)?;
+    let encrypt = crate::config::Config::load_from_path(&state_dir.join("config.toml"), state_dir.join("workspace"))
+        .map(|config| config.secrets.encrypt)
+        .unwrap_or(true);
+    let auth = crate::auth::AuthService::new(state_dir, encrypt);
+    let client = crate::prx_http_client();
+    let host_id = crate::auth::openai_oauth::load_or_create_host_id(state_dir)?;
+    let saved_client_id = auth.get_profile("openai-codex", Some("default"))?.and_then(|profile| {
+        profile
+            .metadata
+            .get(crate::auth::openai_oauth::OPENAI_CLIENT_ID_METADATA)
+            .cloned()
+    });
+    let pkce = crate::auth::openai_oauth::generate_pkce_state();
+    let client_id_sent = saved_client_id
+        .as_deref()
+        .filter(|value| value.starts_with("oaiapp_"))
+        .unwrap_or(crate::auth::openai_oauth::OPENAI_OAUTH_DYNAMIC_CLIENT_ID)
+        .to_string();
+    let authorize_url =
+        crate::auth::openai_oauth::build_authorize_url(&pkce, &host_id, saved_client_id.as_deref(), None);
+
+    println!("  Open this URL in your browser and approve access:");
+    println!("  {authorize_url}");
+    println!();
+    println!(
+        "  Waiting for callback at {} ...",
+        crate::auth::openai_oauth::OPENAI_OAUTH_REDIRECT_URI
+    );
+
+    let callback =
+        match crate::auth::openai_oauth::receive_loopback_code(&pkce.state, std::time::Duration::from_mins(3)).await {
+            Ok(callback) => callback,
+            Err(error) => {
+                print_bullet(&format!("Loopback callback did not arrive ({error})."));
+                let pasted: String = Input::new()
+                    .with_prompt("  Paste the redirected callback URL (or press Enter to finish later)")
+                    .allow_empty(true)
+                    .interact_text()?;
+                if pasted.trim().is_empty() {
+                    return Ok(None);
+                }
+                pasted
+            }
+        };
+
+    let code = crate::auth::openai_oauth::parse_code_from_redirect(&callback, Some(&pkce.state))?;
+    let issued = crate::auth::openai_oauth::issued_client_id_from_callback(&callback)
+        .or_else(|| client_id_sent.starts_with("oaiapp_").then(|| client_id_sent.clone()));
+    let Some(exchange_client_id) = issued else {
+        anyhow::bail!(
+            "Sign in with ChatGPT did not return an issued oaiapp_ client id. Run `prx auth login --provider openai-codex` again."
+        );
+    };
+    let token_set =
+        crate::auth::openai_oauth::exchange_code_for_tokens(&client, &code, &pkce, &exchange_client_id).await?;
+    let account_id =
+        crate::auth::openai_oauth::extract_account_id(&token_set.access_token, token_set.id_token.as_deref());
+    let access = token_set.access_token.clone();
+    auth.store_openai_siwc_tokens("default", token_set, account_id, &exchange_client_id, true)?;
+    Ok(Some(access))
+}
+
 async fn prompt_xai_credential(state_dir: &Path) -> Result<(String, Option<String>)> {
     let choices = [
         "Grok subscription — browser sign-in (SuperGrok / X Premium)",
@@ -661,6 +773,9 @@ pub(super) fn daemon_credential_env_var(name: &str) -> Option<&'static str> {
 /// only a variable the daemon reads, and always the supported mechanism
 /// (`api_key` in config.toml or `prx auth paste-token`).
 pub(super) fn credential_setup_hint(name: &str) -> String {
+    if canonical_provider_name(name) == "openai-codex" {
+        return "run `prx auth login --provider openai-codex`".to_string();
+    }
     if canonical_provider_name(name) == "xai" {
         let provider = canonical_provider_name(name);
         return format!(
