@@ -169,7 +169,7 @@ pub(super) fn setup_project_context() -> Result<ProjectContext> {
         _ => Input::new()
             .with_prompt("  Custom communication style")
             .default(
-                "Be warm, natural, and clear. Use occasional relevant emojis (1-2 max) and avoid robotic phrasing.".into(),
+                "Be candid, sincere, concise, and lightly humorous. Distill results clearly and use 0-2 natural emojis only when they help tone.".into(),
             )
             .interact_text()?,
     };

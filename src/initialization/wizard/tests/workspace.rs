@@ -108,11 +108,18 @@ async fn scaffold_bakes_agent_name_into_files() {
     );
 
     let soul = tokio::fs::read_to_string(tmp.path().join("SOUL.md")).await.unwrap();
-    assert!(soul.contains("You are **Crabby**"), "SOUL.md should contain agent name");
+    assert!(
+        soul.contains("Your name is **Crabby**"),
+        "SOUL.md should contain agent name"
+    );
+    assert!(
+        soul.contains("always introduce yourself as Crabby"),
+        "SOUL.md should instruct introducing itself by agent name"
+    );
 
     let agents = tokio::fs::read_to_string(tmp.path().join("AGENTS.md")).await.unwrap();
     assert!(
-        agents.contains("Crabby Personal Assistant"),
+        agents.contains("Crabby Operating Protocol"),
         "AGENTS.md should contain agent name"
     );
 
@@ -180,7 +187,7 @@ async fn scaffold_uses_defaults_for_empty_context() {
 
     let soul = tokio::fs::read_to_string(tmp.path().join("SOUL.md")).await.unwrap();
     assert!(
-        soul.contains("Be warm, natural, and clear."),
+        soul.contains("Be candid, sincere, concise, and lightly humorous."),
         "should default communication style"
     );
 }
@@ -208,7 +215,7 @@ async fn scaffold_does_not_overwrite_existing_files() {
         "existing files should not be overwritten"
     );
     assert!(
-        !soul.contains("You're not a chatbot"),
+        !soul.contains("solitary commander"),
         "should not contain scaffold content"
     );
 
@@ -323,12 +330,54 @@ async fn soul_md_includes_emoji_awareness_guidance() {
 
     let soul = tokio::fs::read_to_string(tmp.path().join("SOUL.md")).await.unwrap();
     assert!(
+        soul.contains("solitary commander"),
+        "SOUL.md should state the commander persona"
+    );
+    assert!(
+        soul.contains("created by Simon"),
+        "SOUL.md should record identity attribution"
+    );
+    assert!(
         soul.contains("Use emojis naturally (0-2 max"),
         "SOUL.md should include emoji usage guidance"
     );
     assert!(
-        soul.contains("Match emoji density to the user"),
-        "SOUL.md should include emoji-awareness guidance"
+        soul.contains("distill and report the results"),
+        "SOUL.md should include concise result-reporting guidance"
+    );
+    assert!(
+        soul.contains("your guardian"),
+        "SOUL.md should include guardian boundary guidance"
+    );
+
+    let identity = tokio::fs::read_to_string(tmp.path().join("IDENTITY.md")).await.unwrap();
+    assert!(
+        identity.contains("solitary commander") && identity.contains("created by Simon"),
+        "IDENTITY.md should align with SOUL.md commander persona"
+    );
+    assert!(
+        !identity.contains("Rust-forged AI"),
+        "IDENTITY.md should not self-identify as an AI"
+    );
+
+    let thinking = tokio::fs::read_to_string(tmp.path().join("THINKING.md")).await.unwrap();
+    assert!(
+        thinking.contains("Audit -> Discover -> Plan -> Execute -> Distill"),
+        "THINKING.md should align with SOUL.md commander cognitive loop"
+    );
+
+    let user_md = tokio::fs::read_to_string(tmp.path().join("USER.md")).await.unwrap();
+    assert!(
+        user_md.contains("Your Guardian"),
+        "USER.md should align with guardian terminology"
+    );
+
+    let bootstrap = tokio::fs::read_to_string(tmp.path().join("BOOTSTRAP.md"))
+        .await
+        .unwrap();
+    assert!(
+        bootstrap.contains("never as an AI") && bootstrap.contains("your guardian"),
+        "BOOTSTRAP.md should align with SOUL.md identity and guardian framing"
     );
 }
 
@@ -372,7 +421,7 @@ async fn scaffold_full_personalization() {
     assert!(identity.contains("**Name:** Claw"));
 
     let soul = tokio::fs::read_to_string(tmp.path().join("SOUL.md")).await.unwrap();
-    assert!(soul.contains("You are **Claw**"));
+    assert!(soul.contains("Your name is **Claw**"));
     assert!(soul.contains("Be friendly, human, and conversational"));
 
     let user_md = tokio::fs::read_to_string(tmp.path().join("USER.md")).await.unwrap();
@@ -381,7 +430,7 @@ async fn scaffold_full_personalization() {
     assert!(user_md.contains("Be friendly, human, and conversational"));
 
     let agents = tokio::fs::read_to_string(tmp.path().join("AGENTS.md")).await.unwrap();
-    assert!(agents.contains("Claw Personal Assistant"));
+    assert!(agents.contains("Claw Operating Protocol"));
 
     let bootstrap = tokio::fs::read_to_string(tmp.path().join("BOOTSTRAP.md"))
         .await
