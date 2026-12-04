@@ -101,6 +101,7 @@ impl crate::providers::Provider for TaskRoutingProvider {
                 status: crate::llm::route_decision::AttemptStatus::Success,
                 error_class: None,
                 error_message: None,
+                provider_response_id: None,
             }],
             final_provider: "routing".to_string(),
             final_model: model.to_string(),

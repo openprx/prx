@@ -64,7 +64,11 @@ where
     // inherits that absence as well, rather than borrowing a sibling's scope.
     let records = CURRENT.try_with(Clone::clone).unwrap_or_default();
     let settings = super::model_settings::inherited();
-    tokio::spawn(super::model_settings::scope(settings, CURRENT.scope(records, work)))
+    let prompt_cache_key = super::current_prompt_cache_key();
+    tokio::spawn(super::with_prompt_cache_key(
+        prompt_cache_key,
+        super::model_settings::scope(settings, CURRENT.scope(records, work)),
+    ))
 }
 
 #[cfg(test)]

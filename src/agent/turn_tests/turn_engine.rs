@@ -885,6 +885,7 @@ fn success_attempt(seq: u32, provider: &str, model: &str) -> crate::llm::route_d
         status: AttemptStatus::Success,
         error_class: None,
         error_message: None,
+        provider_response_id: None,
     }
 }
 
@@ -900,6 +901,7 @@ fn failed_attempt(seq: u32, provider: &str, model: &str) -> crate::llm::route_de
         status: AttemptStatus::Failed,
         error_class: Some("retryable".to_string()),
         error_message: Some("500 transient".to_string()),
+        provider_response_id: None,
     }
 }
 

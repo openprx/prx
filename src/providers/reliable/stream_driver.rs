@@ -162,6 +162,7 @@ where
                     let mut stream = build_stream(&attempt.provider, &attempt.model, temperature, options.clone());
                     let mut emitted_content = false;
                     let mut success_reported = false;
+                    let mut attempt_response_id: Option<String> = None;
 
                     loop {
                         // Stop as soon as nobody consumes the stream (the turn
@@ -183,6 +184,9 @@ where
                                     rate_limit::record_recovered(&attempt.provider_name);
                                 }
                                 emitted_content = true;
+                                if attempt_response_id.is_none() && content.provider_response_id.is_some() {
+                                    attempt_response_id = content.provider_response_id.clone();
+                                }
                                 if content.is_final {
                                     content.route_attempt = Some(ProviderAttempt {
                                         seq: attempt_seq,
@@ -193,6 +197,7 @@ where
                                         status: AttemptStatus::Success,
                                         error_class: None,
                                         error_message: None,
+                                        provider_response_id: attempt_response_id.clone(),
                                     });
                                     content.served_member = Some(attempt.member_key.to_string());
                                     success_reported = true;
@@ -254,6 +259,7 @@ where
                                     status: AttemptStatus::Failed,
                                     error_class: Some(format!("{class:?}").to_ascii_lowercase()),
                                     error_message: Some(err.to_string()),
+                                    provider_response_id: None,
                                 };
                                 if tx.send(Ok(StreamChunk::route_attempt(failed_attempt))).await.is_err() {
                                     return;
@@ -435,6 +441,7 @@ where
                                 status: AttemptStatus::Success,
                                 error_class: None,
                                 error_message: None,
+                                provider_response_id: attempt_response_id,
                             };
                             let mut chunk = StreamChunk::route_attempt(success);
                             chunk.served_member = Some(attempt.member_key.to_string());
@@ -455,6 +462,7 @@ where
                         status: AttemptStatus::Failed,
                         error_class: Some("empty_stream".to_string()),
                         error_message: Some("provider stream ended before emitting content".to_string()),
+                        provider_response_id: None,
                     };
                     if tx.send(Ok(StreamChunk::route_attempt(empty_attempt))).await.is_err() {
                         return;

@@ -1,5 +1,5 @@
 use crate::auth::discovery::is_claude_code_oauth_setup_token;
-use crate::llm::route_decision::{AttemptStatus, ProviderAttempt, TokenUsage};
+use crate::llm::route_decision::{AttemptStatus, ProviderAttempt, TokenUsage, sanitize_provider_response_id};
 use crate::multimodal;
 use crate::providers::cache_breakpoints::{self, CacheControl};
 use crate::providers::traits::{
@@ -157,6 +157,8 @@ struct SystemBlock {
 
 #[derive(Debug, Deserialize)]
 struct NativeChatResponse {
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default)]
     content: Vec<NativeContentIn>,
     #[serde(default)]
@@ -687,7 +689,7 @@ impl AnthropicProvider {
         request: ProviderChatRequest<'_>,
         model: &str,
         temperature: f64,
-    ) -> anyhow::Result<(ProviderChatResponse, TokenUsage)> {
+    ) -> anyhow::Result<(ProviderChatResponse, TokenUsage, Option<String>)> {
         let credential = self.ensure_fresh_credential()?;
 
         let (system_prompt, mut messages) = Self::convert_messages(request.messages);
@@ -720,7 +722,7 @@ impl AnthropicProvider {
 
         let response = self.apply_auth(req, &credential).send().await?;
 
-        let native_response = if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        let (header_response_id, native_response) = if response.status() == reqwest::StatusCode::UNAUTHORIZED {
             if let Ok(new_credential) = self.try_refresh_after_401() {
                 let retry_req = self
                     .http_client()
@@ -741,7 +743,8 @@ impl AnthropicProvider {
                 if !retry_response.status().is_success() {
                     return Err(super::api_error("Anthropic", retry_response).await);
                 }
-                retry_response.json::<NativeChatResponse>().await?
+                let header_id = super::traits::response_id_from_headers(retry_response.headers());
+                (header_id, retry_response.json::<NativeChatResponse>().await?)
             } else {
                 return Err(super::api_error("Anthropic", response).await);
             }
@@ -749,9 +752,15 @@ impl AnthropicProvider {
             if !response.status().is_success() {
                 return Err(super::api_error("Anthropic", response).await);
             }
-            response.json::<NativeChatResponse>().await?
+            let header_id = super::traits::response_id_from_headers(response.headers());
+            (header_id, response.json::<NativeChatResponse>().await?)
         };
 
+        let response_id = native_response
+            .id
+            .as_deref()
+            .and_then(sanitize_provider_response_id)
+            .or(header_response_id);
         let usage = native_response.usage.map(AnthropicUsage::into_reported);
         let response = Self::parse_native_response(native_response);
         let tokens_used = usage.unwrap_or_else(|| {
@@ -760,7 +769,7 @@ impl AnthropicProvider {
             let accumulator = crate::llm::route_decision::ProviderUsageAccumulator::new();
             accumulator.finish_or_estimate_completion_chars(chars)
         });
-        Ok((response, tokens_used))
+        Ok((response, tokens_used, response_id))
     }
 
     fn http_client(&self) -> Client {
@@ -1051,8 +1060,8 @@ enum DeltaOutcome {
 
 #[derive(Debug, PartialEq, Eq)]
 enum AnthropicEvent {
-    /// `event: message_start` with optional initial usage.
-    MessageStart(AnthropicUsage),
+    /// `event: message_start` with optional initial usage and message ID.
+    MessageStart(AnthropicUsage, Option<String>),
     /// `event: message_delta` with optional cumulative output usage and the
     /// message's `stop_reason`.
     MessageDelta(AnthropicUsage, Option<String>),
@@ -1076,6 +1085,8 @@ struct MessageStartPayload {
 
 #[derive(Debug, Default, Deserialize)]
 struct MessageStartBody {
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default)]
     usage: Option<AnthropicUsage>,
 }
@@ -1179,8 +1190,10 @@ fn parse_anthropic_sse_record(record: &str) -> StreamResult<Option<AnthropicEven
     match event_name {
         "message_start" => {
             let payload: MessageStartPayload = serde_json::from_str(&data_buf).unwrap_or_default();
+            let response_id = payload.message.id.as_deref().and_then(sanitize_provider_response_id);
             Ok(Some(AnthropicEvent::MessageStart(
                 payload.message.usage.unwrap_or_default(),
+                response_id,
             )))
         }
         "message_delta" => {
@@ -1312,7 +1325,7 @@ impl Provider for AnthropicProvider {
     ) -> anyhow::Result<ProviderChatResponse> {
         self.chat_metered(request, model, temperature)
             .await
-            .map(|(response, _)| response)
+            .map(|(response, _, _)| response)
     }
 
     async fn chat_traced(
@@ -1322,7 +1335,7 @@ impl Provider for AnthropicProvider {
         temperature: f64,
     ) -> anyhow::Result<ChatTrace> {
         let started_at = chrono::Utc::now();
-        let (response, tokens_used) = self.chat_metered(request, model, temperature).await?;
+        let (response, tokens_used, provider_response_id) = self.chat_metered(request, model, temperature).await?;
         let finished_at = chrono::Utc::now();
         Ok(ChatTrace {
             response,
@@ -1335,6 +1348,7 @@ impl Provider for AnthropicProvider {
                 status: AttemptStatus::Success,
                 error_class: None,
                 error_message: None,
+                provider_response_id,
             }],
             final_provider: "anthropic".to_string(),
             final_model: model.to_string(),
@@ -1506,6 +1520,8 @@ impl Provider for AnthropicProvider {
                 return;
             }
 
+            let header_response_id = super::traits::response_id_from_headers(response.headers());
+            let mut stream_response_id: Option<String> = None;
             let mut state = AnthropicStreamState::default();
             let mut usage_state = AnthropicUsage::default();
             let mut usage_seen = false;
@@ -1555,7 +1571,10 @@ impl Provider for AnthropicProvider {
                         }
                     };
                     match event {
-                        AnthropicEvent::MessageStart(usage) => {
+                        AnthropicEvent::MessageStart(usage, response_id) => {
+                            if stream_response_id.is_none() && response_id.is_some() {
+                                stream_response_id = response_id;
+                            }
                             if usage.has_any_tokens() {
                                 usage_seen = true;
                                 if usage.input_tokens.is_some() {
@@ -1680,7 +1699,11 @@ impl Provider for AnthropicProvider {
                                     return;
                                 }
                             }
-                            let _ = tx.send(Ok(StreamChunk::final_chunk())).await;
+                            let _ = tx
+                                .send(Ok(StreamChunk::final_chunk().with_provider_response_id(
+                                    stream_response_id.take().or_else(|| header_response_id.clone()),
+                                )))
+                                .await;
                             sent_final = true;
                             break 'outer;
                         }

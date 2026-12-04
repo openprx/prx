@@ -77,7 +77,7 @@ pub(crate) mod tool_schema_refusal_tests;
 pub use attempt_accounting::AccountingTargets;
 pub use traits::{
     ChatMessage, ChatRequest, ChatResponse, ConversationMessage, Provider, ProviderCapabilities,
-    ProviderCapabilityError, ToolCall, ToolResultMessage,
+    ProviderCapabilityError, ToolCall, ToolResultMessage, current_prompt_cache_key, with_prompt_cache_key,
 };
 
 pub(crate) use identity::canonical_auth_profile_provider;

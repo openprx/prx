@@ -586,6 +586,7 @@ mod silent_tests {
                     status,
                     error_class: None,
                     error_message: None,
+                    provider_response_id: None,
                 })
                 .collect(),
             final_provider: "prx_provider".into(),
@@ -593,6 +594,7 @@ mod silent_tests {
             status: ExecutionStatus::FallbackSuccess,
             fallback_reason: None,
             tokens_used: Default::default(),
+            provider_response_id: None,
         }
     }
 

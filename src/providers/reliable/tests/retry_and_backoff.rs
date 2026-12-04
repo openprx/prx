@@ -89,6 +89,7 @@ impl Provider for MeteredMockProvider {
                 status: AttemptStatus::Success,
                 error_class: None,
                 error_message: None,
+                provider_response_id: None,
             }],
             final_provider: "metered-mock".to_string(),
             final_model: model.to_string(),

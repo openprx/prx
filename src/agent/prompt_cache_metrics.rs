@@ -47,6 +47,21 @@ impl Series {
             unkeyed,
         }
     }
+
+    /// Privacy-preserving routing key for upstream prompt-cache affinity.
+    ///
+    /// Returns `None` for unkeyed one-off turns; otherwise returns a 36-char
+    /// deterministic ASCII key (`prx-<32 lowercase hex chars>`, <= OpenAI's
+    /// 64-char limit) derived strictly from the SHA-256 prefix with zero raw
+    /// session, channel, or user PII.
+    #[must_use]
+    pub(crate) fn prompt_cache_key(&self) -> Option<String> {
+        if self.unkeyed {
+            return None;
+        }
+        let prefix = self.key.get(..16)?;
+        Some(format!("prx-{}", hex::encode(prefix)))
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -178,11 +193,14 @@ pub(crate) fn record_round_trip(round: RoundTrip<'_>) {
     let (system_prefix_changed, tools_prefix_changed): (bool, bool) =
         METRICS.lock().record(&round, shown_provider.as_str(), model.as_str());
     let usage_reported: bool = round.usage.source == TokenUsageSource::Reported;
+    let prompt_cache_key_present: bool = round.series.prompt_cache_key().is_some();
     tracing::debug!(target: "openprx::prompt_cache", provider = %shown_provider, %model,
         system_prompt_sha256 = round.system_prompt_sha256, tools_sha256 = round.tools_sha256,
         prompt_tokens = round.usage.prompt_tokens,
         cache_read_input_tokens = round.usage.cache_read_input_tokens,
         cache_creation_input_tokens = round.usage.cache_creation_input_tokens,
+        reasoning_tokens = round.usage.reasoning_tokens,
+        prompt_cache_key_present,
         usage_reported, system_prefix_changed, tools_prefix_changed);
 }
 

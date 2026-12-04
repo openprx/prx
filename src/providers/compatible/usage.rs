@@ -12,6 +12,12 @@ pub(super) struct OpenAiCompatibleUsage {
     total_tokens: Option<u32>,
     #[serde(default)]
     prompt_tokens_details: Option<OpenAiPromptTokenDetails>,
+    #[serde(default)]
+    completion_tokens_details: Option<OpenAiCompletionTokenDetails>,
+    #[serde(default)]
+    output_tokens_details: Option<OpenAiCompletionTokenDetails>,
+    #[serde(default, deserialize_with = "optional_u32_from_any")]
+    reasoning_tokens: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
@@ -22,6 +28,12 @@ struct OpenAiPromptTokenDetails {
     cache_write_tokens: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+struct OpenAiCompletionTokenDetails {
+    #[serde(default, deserialize_with = "optional_u32_from_any")]
+    reasoning_tokens: Option<u32>,
+}
+
 impl OpenAiCompatibleUsage {
     pub(super) fn into_reported(self) -> Option<TokenUsage> {
         let total = self.total_tokens.or_else(|| {
@@ -29,15 +41,23 @@ impl OpenAiCompatibleUsage {
                 .zip(self.completion_tokens)
                 .map(|(p, c)| p.saturating_add(c))
         });
+        let reasoning_tokens = self
+            .completion_tokens_details
+            .and_then(|details| details.reasoning_tokens)
+            .or_else(|| self.output_tokens_details.and_then(|details| details.reasoning_tokens))
+            .or(self.reasoning_tokens);
         if total.is_some() || self.prompt_tokens.zip(self.completion_tokens).is_some() {
-            Some(TokenUsage::reported_with_cache(
-                self.prompt_tokens,
-                self.completion_tokens,
-                total,
-                self.prompt_tokens_details
-                    .and_then(|details| details.cache_write_tokens),
-                self.prompt_tokens_details.and_then(|details| details.cached_tokens),
-            ))
+            Some(
+                TokenUsage::reported_with_cache(
+                    self.prompt_tokens,
+                    self.completion_tokens,
+                    total,
+                    self.prompt_tokens_details
+                        .and_then(|details| details.cache_write_tokens),
+                    self.prompt_tokens_details.and_then(|details| details.cached_tokens),
+                )
+                .with_reasoning_tokens(reasoning_tokens),
+            )
         } else {
             None
         }

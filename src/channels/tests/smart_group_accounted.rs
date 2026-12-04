@@ -536,6 +536,7 @@ fn a_skip_without_a_settled_classifier_outcome_fails_open_into_the_loop() {
         status: crate::llm::route_decision::ExecutionStatus::Success,
         fallback_reason: None,
         tokens_used: Default::default(),
+        provider_response_id: None,
     };
     let gate = |outcome, provider_outcome| AdmittedSmartPreGate {
         outcome,

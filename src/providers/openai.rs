@@ -1,4 +1,4 @@
-use crate::llm::route_decision::{AttemptStatus, ProviderAttempt, TokenUsage};
+use crate::llm::route_decision::{AttemptStatus, ProviderAttempt, TokenUsage, sanitize_provider_response_id};
 use crate::providers::traits::{
     ChatMessage, ChatRequest as ProviderChatRequest, ChatResponse as ProviderChatResponse, ChatTrace, Provider,
     StreamChunk, StreamError, StreamOptions, StreamResult, ToolCall as ProviderToolCall, ToolCallChunk,
@@ -30,6 +30,8 @@ struct ChatRequest {
     model: String,
     messages: Vec<Message>,
     temperature: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -82,6 +84,8 @@ struct NativeChatRequest {
     tools: Option<Vec<NativeToolSpec>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_choice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -140,6 +144,8 @@ struct NativeFunctionCall {
 
 #[derive(Debug, Deserialize)]
 struct NativeChatResponse {
+    #[serde(default)]
+    id: Option<String>,
     choices: Vec<NativeChoice>,
     #[serde(default)]
     usage: Option<OpenAiUsage>,
@@ -153,6 +159,28 @@ struct OpenAiUsage {
     completion_tokens: Option<u32>,
     #[serde(default, deserialize_with = "optional_u32_from_any")]
     total_tokens: Option<u32>,
+    #[serde(default)]
+    prompt_tokens_details: Option<OpenAiPromptTokenDetails>,
+    #[serde(default)]
+    completion_tokens_details: Option<OpenAiCompletionTokenDetails>,
+    #[serde(default)]
+    output_tokens_details: Option<OpenAiCompletionTokenDetails>,
+    #[serde(default, deserialize_with = "optional_u32_from_any")]
+    reasoning_tokens: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+struct OpenAiPromptTokenDetails {
+    #[serde(default, deserialize_with = "optional_u32_from_any")]
+    cached_tokens: Option<u32>,
+    #[serde(default, deserialize_with = "optional_u32_from_any")]
+    cache_write_tokens: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+struct OpenAiCompletionTokenDetails {
+    #[serde(default, deserialize_with = "optional_u32_from_any")]
+    reasoning_tokens: Option<u32>,
 }
 
 impl OpenAiUsage {
@@ -162,8 +190,23 @@ impl OpenAiUsage {
                 .zip(self.completion_tokens)
                 .map(|(p, c)| p.saturating_add(c))
         });
+        let reasoning_tokens = self
+            .completion_tokens_details
+            .and_then(|details| details.reasoning_tokens)
+            .or_else(|| self.output_tokens_details.and_then(|details| details.reasoning_tokens))
+            .or(self.reasoning_tokens);
         if total.is_some() || self.prompt_tokens.zip(self.completion_tokens).is_some() {
-            Some(TokenUsage::reported(self.prompt_tokens, self.completion_tokens, total))
+            Some(
+                TokenUsage::reported_with_cache(
+                    self.prompt_tokens,
+                    self.completion_tokens,
+                    total,
+                    self.prompt_tokens_details
+                        .and_then(|details| details.cache_write_tokens),
+                    self.prompt_tokens_details.and_then(|details| details.cached_tokens),
+                )
+                .with_reasoning_tokens(reasoning_tokens),
+            )
         } else {
             None
         }
@@ -194,6 +237,8 @@ struct StreamingChatRequest {
     tools: Option<Vec<NativeToolSpec>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_choice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<String>,
     stream: bool,
     stream_options: StreamUsageOptions,
 }
@@ -381,7 +426,7 @@ impl OpenAiProvider {
         request: ProviderChatRequest<'_>,
         model: &str,
         temperature: f64,
-    ) -> anyhow::Result<(ProviderChatResponse, TokenUsage)> {
+    ) -> anyhow::Result<(ProviderChatResponse, TokenUsage, Option<String>)> {
         let credential = self.credential.as_ref().ok_or_else(|| {
             anyhow::anyhow!(
                 "OpenAI API key not set. Set `api_key` in config.toml or run `prx auth paste-token --provider openai`."
@@ -389,12 +434,14 @@ impl OpenAiProvider {
         })?;
 
         let tools = self.convert_tools(request.tools)?;
+        let prompt_cache_key = super::current_prompt_cache_key();
         let native_request = NativeChatRequest {
             model: model.to_string(),
             messages: Self::convert_messages(request.messages),
             temperature,
             tool_choice: tools.as_ref().map(|_| "auto".to_string()),
             tools,
+            prompt_cache_key,
         };
 
         let endpoint = format!("{}/chat/completions", self.base_url);
@@ -419,7 +466,13 @@ impl OpenAiProvider {
             return Err(response.api_error("OpenAI").await);
         }
 
+        let header_response_id = response.header_response_id();
         let native_response: NativeChatResponse = response.json().await?;
+        let response_id = native_response
+            .id
+            .as_deref()
+            .and_then(sanitize_provider_response_id)
+            .or(header_response_id);
         let usage = native_response.usage.and_then(OpenAiUsage::into_reported);
         let message = native_response
             .choices
@@ -434,7 +487,7 @@ impl OpenAiProvider {
             let accumulator = crate::llm::route_decision::ProviderUsageAccumulator::new();
             accumulator.finish_or_estimate_completion_chars(chars)
         });
-        Ok((response, tokens_used))
+        Ok((response, tokens_used, response_id))
     }
 
     fn http_client(&self) -> Client {
@@ -482,6 +535,8 @@ impl OpenAiProvider {
 
 #[derive(Debug, Deserialize)]
 struct StreamSseResponse {
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default)]
     choices: Vec<StreamSseChoice>,
     #[serde(default)]
@@ -558,6 +613,7 @@ struct OpenAiSseEvent {
     tool_call_deltas: Vec<StreamSseToolCall>,
     finish_reason: Option<String>,
     usage: Option<TokenUsage>,
+    response_id: Option<String>,
     done_sentinel: bool,
 }
 
@@ -590,10 +646,12 @@ fn parse_openai_sse_line(line: &str) -> StreamResult<Option<OpenAiSseEvent>> {
             error.message,
         ));
     }
+    let response_id = parsed.id.as_deref().and_then(sanitize_provider_response_id);
     let usage = parsed.usage.and_then(OpenAiUsage::into_reported);
     let Some(choice) = parsed.choices.into_iter().next() else {
-        return Ok(usage.map(|usage| OpenAiSseEvent {
-            usage: Some(usage),
+        return Ok((usage.is_some() || response_id.is_some()).then_some(OpenAiSseEvent {
+            usage,
+            response_id,
             ..OpenAiSseEvent::default()
         }));
     };
@@ -601,6 +659,7 @@ fn parse_openai_sse_line(line: &str) -> StreamResult<Option<OpenAiSseEvent>> {
     let mut event = OpenAiSseEvent {
         finish_reason: choice.finish_reason,
         usage,
+        response_id,
         ..OpenAiSseEvent::default()
     };
     event.content = choice.delta.content.filter(|c| !c.is_empty());
@@ -789,6 +848,7 @@ impl Provider for OpenAiProvider {
             model: model.to_string(),
             messages,
             temperature,
+            prompt_cache_key: super::current_prompt_cache_key(),
         };
 
         let response = self
@@ -841,7 +901,7 @@ impl Provider for OpenAiProvider {
     ) -> anyhow::Result<ProviderChatResponse> {
         self.chat_metered(request, model, temperature)
             .await
-            .map(|(response, _)| response)
+            .map(|(response, _, _)| response)
     }
 
     async fn chat_traced(
@@ -851,7 +911,7 @@ impl Provider for OpenAiProvider {
         temperature: f64,
     ) -> anyhow::Result<ChatTrace> {
         let started_at = chrono::Utc::now();
-        let (response, tokens_used) = self.chat_metered(request, model, temperature).await?;
+        let (response, tokens_used, provider_response_id) = self.chat_metered(request, model, temperature).await?;
         let finished_at = chrono::Utc::now();
         Ok(ChatTrace {
             response,
@@ -864,6 +924,7 @@ impl Provider for OpenAiProvider {
                 status: AttemptStatus::Success,
                 error_class: None,
                 error_message: None,
+                provider_response_id,
             }],
             final_provider: "openai".to_string(),
             final_model: model.to_string(),
@@ -907,6 +968,7 @@ impl Provider for OpenAiProvider {
             temperature,
             tool_choice: native_tools.as_ref().map(|_| "auto".to_string()),
             tools: native_tools,
+            prompt_cache_key: super::current_prompt_cache_key(),
         };
 
         let response = self
@@ -1014,6 +1076,7 @@ impl Provider for OpenAiProvider {
             temperature,
             tool_choice: tools.as_ref().map(|_| "auto".to_string()),
             tools,
+            prompt_cache_key: super::current_prompt_cache_key(),
             stream: true,
             stream_options: StreamUsageOptions { include_usage: true },
         };
@@ -1050,6 +1113,8 @@ impl Provider for OpenAiProvider {
                 return;
             }
 
+            let header_response_id = super::traits::response_id_from_headers(response.headers());
+            let mut stream_response_id: Option<String> = None;
             let mut tool_buf: Vec<ToolCallBuffer> = Vec::new();
             let mut usage_seen = false;
             let mut byte_stream = super::liveness::watch(response, STREAM_DECODER_LABEL, super::liveness::Framing::Sse);
@@ -1102,6 +1167,9 @@ impl Provider for OpenAiProvider {
                         }
                     };
                     saw_sse_event = true;
+                    if stream_response_id.is_none() && event.response_id.is_some() {
+                        stream_response_id = event.response_id;
+                    }
 
                     if event.done_sentinel {
                         // Calls still buffered at `[DONE]` never got a
@@ -1134,7 +1202,11 @@ impl Provider for OpenAiProvider {
                             let usage = accumulator.finish_or_estimate_completion_chars(completion_chars);
                             let _ = tx.send(Ok(StreamChunk::usage(usage))).await;
                         }
-                        let _ = tx.send(Ok(StreamChunk::final_chunk())).await;
+                        let _ = tx
+                            .send(Ok(StreamChunk::final_chunk().with_provider_response_id(
+                                stream_response_id.take().or_else(|| header_response_id.clone()),
+                            )))
+                            .await;
                         sent_final = true;
                         break 'outer;
                     }
@@ -1282,7 +1354,11 @@ impl Provider for OpenAiProvider {
                         let usage = accumulator.finish_or_estimate_completion_chars(completion_chars);
                         let _ = tx.send(Ok(StreamChunk::usage(usage))).await;
                     }
-                    let _ = tx.send(Ok(StreamChunk::final_chunk())).await;
+                    let _ = tx
+                        .send(Ok(StreamChunk::final_chunk().with_provider_response_id(
+                            stream_response_id.take().or(header_response_id),
+                        )))
+                        .await;
                     return;
                 }
                 let _ = tx

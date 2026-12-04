@@ -121,6 +121,7 @@ pub(crate) enum Response {
     Accounted {
         status: reqwest::StatusCode,
         retry_after_ms: Option<u64>,
+        response_id: Option<String>,
         body: Vec<u8>,
     },
 }
@@ -136,6 +137,13 @@ impl Response {
         match self {
             Self::Live(r) => super::traits::retry_after_ms_from_headers(r.headers()),
             Self::Accounted { retry_after_ms, .. } => *retry_after_ms,
+        }
+    }
+    /// Sanitized upstream request/response ID from HTTP headers, if present.
+    pub(crate) fn header_response_id(&self) -> Option<String> {
+        match self {
+            Self::Live(r) => super::traits::response_id_from_headers(r.headers()),
+            Self::Accounted { response_id, .. } => response_id.clone(),
         }
     }
     pub(crate) async fn text(self) -> anyhow::Result<String> {
@@ -177,6 +185,7 @@ impl Response {
                 status,
                 retry_after_ms,
                 body,
+                ..
             } => {
                 let message = format!(
                     "{provider} API error ({status}): {}",
@@ -240,6 +249,7 @@ pub(crate) async fn send_json<T: Serialize + ?Sized>(
             .map_err(reqwest::Error::without_url)?;
         let status = response.status();
         let retry_after_ms = super::traits::retry_after_ms_from_headers(response.headers());
+        let response_id = super::traits::response_id_from_headers(response.headers());
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await? {
             receipt
@@ -247,11 +257,11 @@ pub(crate) async fn send_json<T: Serialize + ?Sized>(
                 .map_err(|e| e.context(AccountingRefusal))?;
             body.extend_from_slice(&chunk);
         }
-        Ok::<_, anyhow::Error>((status, retry_after_ms, body, receipt))
+        Ok::<_, anyhow::Error>((status, retry_after_ms, response_id, body, receipt))
     })
     .await
     .map_err(|_| AccountingRefusal)??;
-    let (status, retry_after_ms, body, receipt) = response;
+    let (status, retry_after_ms, response_id, body, receipt) = response;
     // Parse accounting independently of semantic response decoding. A malformed
     // choice/data object must not discard otherwise reported billable usage.
     if let Some(usage) = reported_usage(&body, kind) {
@@ -260,35 +270,62 @@ pub(crate) async fn send_json<T: Serialize + ?Sized>(
     Ok(Response::Accounted {
         status,
         retry_after_ms,
+        response_id,
         body,
     })
 }
 fn reported_usage(body: &[u8], kind: PhysicalKind) -> Option<TokenUsage> {
     let json: serde_json::Value = serde_json::from_slice(body).ok()?;
-    let usage = json.get("usage")?;
-    let number = |name: &str| {
-        usage
+    let u32_field = |object: &serde_json::Value, name: &str| {
+        object
             .get(name)
             .and_then(serde_json::Value::as_u64)
             .and_then(|v| u32::try_from(v).ok())
     };
-    let prompt = number("prompt_tokens").or_else(|| number("input_tokens"))?;
+    if let Some(usage) = json.get("usage") {
+        let prompt = u32_field(usage, "prompt_tokens").or_else(|| u32_field(usage, "input_tokens"))?;
+        let completion = match kind {
+            PhysicalKind::Embedding => Some(0),
+            PhysicalKind::Chat => u32_field(usage, "completion_tokens").or_else(|| u32_field(usage, "output_tokens")),
+        }?;
+        let cached = usage
+            .get("prompt_tokens_details")
+            .or_else(|| usage.get("input_tokens_details"))
+            .and_then(|v| u32_field(v, "cached_tokens"));
+        let reasoning = usage
+            .get("completion_tokens_details")
+            .and_then(|v| u32_field(v, "reasoning_tokens"))
+            .or_else(|| {
+                usage
+                    .get("output_tokens_details")
+                    .and_then(|v| u32_field(v, "reasoning_tokens"))
+            })
+            .or_else(|| u32_field(usage, "reasoning_tokens"));
+        return Some(TokenUsage {
+            prompt_tokens: Some(prompt),
+            completion_tokens: Some(completion),
+            total_tokens: u32_field(usage, "total_tokens").or_else(|| prompt.checked_add(completion)),
+            cache_creation_input_tokens: u32_field(usage, "cache_creation_input_tokens"),
+            cache_read_input_tokens: u32_field(usage, "cache_read_input_tokens").or(cached),
+            reasoning_tokens: reasoning,
+            source: TokenUsageSource::Reported,
+        });
+    }
+    let metadata = json
+        .get("usageMetadata")
+        .or_else(|| json.get("response").and_then(|inner| inner.get("usageMetadata")))?;
+    let prompt = u32_field(metadata, "promptTokenCount")?;
     let completion = match kind {
         PhysicalKind::Embedding => Some(0),
-        PhysicalKind::Chat => number("completion_tokens").or_else(|| number("output_tokens")),
+        PhysicalKind::Chat => u32_field(metadata, "candidatesTokenCount"),
     }?;
-    let cached = usage
-        .get("prompt_tokens_details")
-        .or_else(|| usage.get("input_tokens_details"))
-        .and_then(|v| v.get("cached_tokens"))
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|v| u32::try_from(v).ok());
     Some(TokenUsage {
         prompt_tokens: Some(prompt),
         completion_tokens: Some(completion),
-        total_tokens: number("total_tokens").or_else(|| prompt.checked_add(completion)),
-        cache_creation_input_tokens: number("cache_creation_input_tokens"),
-        cache_read_input_tokens: number("cache_read_input_tokens").or(cached),
+        total_tokens: u32_field(metadata, "totalTokenCount").or_else(|| prompt.checked_add(completion)),
+        cache_creation_input_tokens: None,
+        cache_read_input_tokens: u32_field(metadata, "cachedContentTokenCount"),
+        reasoning_tokens: u32_field(metadata, "thoughtsTokenCount"),
         source: TokenUsageSource::Reported,
     })
 }

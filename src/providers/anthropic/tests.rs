@@ -957,7 +957,7 @@ fn anthropic_sse_usage_events_parse_reported_tokens() {
     );
 
     let start_usage = match parse_anthropic_sse_record(start).unwrap().expect("message_start event") {
-        AnthropicEvent::MessageStart(usage) => usage,
+        AnthropicEvent::MessageStart(usage, _) => usage,
         other => panic!("expected message_start usage, got {other:?}"),
     };
     let delta_usage = match parse_anthropic_sse_record(delta).unwrap().expect("message_delta event") {

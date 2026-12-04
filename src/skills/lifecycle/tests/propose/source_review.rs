@@ -301,6 +301,7 @@ mod from_trace {
             status: AttemptStatus::Success,
             error_class: None,
             error_message: None,
+            provider_response_id: None,
         }
     }
 

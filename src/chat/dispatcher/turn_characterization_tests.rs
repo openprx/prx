@@ -153,6 +153,7 @@ impl FixtureProvider {
                 status: AttemptStatus::Success,
                 error_class: None,
                 error_message: None,
+                provider_response_id: None,
             }],
             final_provider: FIXTURE_PROVIDER.to_string(),
             final_model: FIXTURE_MODEL.to_string(),

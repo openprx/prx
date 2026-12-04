@@ -18,7 +18,7 @@ use wire::{
 #[cfg(test)]
 use wire::{ResponsesResponse, extract_think_tags, strip_think_tags};
 
-use crate::llm::route_decision::{AttemptStatus, ProviderAttempt, TokenUsage};
+use crate::llm::route_decision::{AttemptStatus, ProviderAttempt, TokenUsage, sanitize_provider_response_id};
 use crate::multimodal;
 use crate::providers::traits::{
     ChatMessage, ChatRequest as ProviderChatRequest, ChatResponse as ProviderChatResponse, ChatTrace, Provider,
@@ -995,7 +995,7 @@ impl OpenAiCompatibleProvider {
         request: ProviderChatRequest<'_>,
         model: &str,
         temperature: f64,
-    ) -> anyhow::Result<(ProviderChatResponse, TokenUsage)> {
+    ) -> anyhow::Result<(ProviderChatResponse, TokenUsage, Option<String>)> {
         let credential = self.outbound_credential()?;
 
         let tools = self.convert_tool_specs(model, request.tools)?;
@@ -1066,6 +1066,7 @@ impl OpenAiCompatibleProvider {
                         reasoning_content: None,
                     },
                     accumulator.finish(),
+                    None,
                 ));
             }
 
@@ -1083,6 +1084,7 @@ impl OpenAiCompatibleProvider {
                                 reasoning_content: None,
                             },
                             accumulator.finish(),
+                            None,
                         )
                     })
                     .map_err(|responses_err| {
@@ -1105,7 +1107,13 @@ impl OpenAiCompatibleProvider {
             return Err(super::with_retry_after(upstream, retry_after_ms));
         }
 
+        let header_response_id = response.header_response_id();
         let native_response: ApiChatResponse = response.parse_native().await?;
+        let response_id = native_response
+            .id
+            .as_deref()
+            .and_then(sanitize_provider_response_id)
+            .or(header_response_id);
         let usage = native_response.usage.and_then(OpenAiCompatibleUsage::into_reported);
         let message = native_response
             .choices
@@ -1121,7 +1129,7 @@ impl OpenAiCompatibleProvider {
             let accumulator = crate::llm::route_decision::ProviderUsageAccumulator::new();
             accumulator.finish_or_estimate_completion_chars(chars)
         });
-        Ok((response, tokens_used))
+        Ok((response, tokens_used, response_id))
     }
 
     fn is_native_tool_schema_unsupported(status: reqwest::StatusCode, error: &str) -> bool {
@@ -1549,7 +1557,7 @@ impl Provider for OpenAiCompatibleProvider {
     ) -> anyhow::Result<ProviderChatResponse> {
         self.chat_metered(request, model, temperature)
             .await
-            .map(|(response, _)| response)
+            .map(|(response, _, _)| response)
     }
 
     async fn chat_traced(
@@ -1559,7 +1567,7 @@ impl Provider for OpenAiCompatibleProvider {
         temperature: f64,
     ) -> anyhow::Result<ChatTrace> {
         let started_at = chrono::Utc::now();
-        let (response, tokens_used) = self.chat_metered(request, model, temperature).await?;
+        let (response, tokens_used, provider_response_id) = self.chat_metered(request, model, temperature).await?;
         let finished_at = chrono::Utc::now();
         Ok(ChatTrace {
             response,
@@ -1572,6 +1580,7 @@ impl Provider for OpenAiCompatibleProvider {
                 status: AttemptStatus::Success,
                 error_class: None,
                 error_message: None,
+                provider_response_id,
             }],
             final_provider: self.name.clone(),
             final_model: model.to_string(),

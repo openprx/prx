@@ -19,12 +19,14 @@ fn outcome(model: &str) -> ProviderExecutionOutcome {
             status: AttemptStatus::Success,
             error_class: None,
             error_message: None,
+            provider_response_id: None,
         }],
         final_provider: "prx-provider".to_owned(),
         final_model: model.to_owned(),
         status: ExecutionStatus::Success,
         fallback_reason: None,
         tokens_used: TokenUsage::default(),
+        provider_response_id: None,
     }
 }
 

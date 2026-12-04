@@ -27,6 +27,8 @@ pub(super) struct Message {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct ApiChatResponse {
+    #[serde(default)]
+    pub(super) id: Option<String>,
     pub(super) choices: Vec<Choice>,
     #[serde(default)]
     pub(super) usage: Option<OpenAiCompatibleUsage>,
@@ -284,6 +286,8 @@ pub(super) struct ResponsesContent {
 #[derive(Debug, Deserialize)]
 pub(super) struct StreamChunkResponse {
     #[serde(default)]
+    pub(super) id: Option<String>,
+    #[serde(default)]
     pub(super) choices: Vec<StreamChoice>,
     #[serde(default)]
     pub(super) usage: Option<OpenAiCompatibleUsage>,
@@ -373,6 +377,8 @@ pub(super) struct SseEvent {
     pub(super) finish_reason: Option<String>,
     /// Provider-reported usage, usually delivered on a final usage-only chunk.
     pub(super) usage: Option<TokenUsage>,
+    /// Sanitized upstream provider response ID (`id` field of the SSE payload).
+    pub(super) response_id: Option<String>,
     /// `true` when the chunk was the `[DONE]` sentinel.
     pub(super) done_sentinel: bool,
 }
@@ -386,6 +392,7 @@ impl SseEvent {
             && self.tool_call_deltas.is_empty()
             && self.finish_reason.is_none()
             && self.usage.is_none()
+            && self.response_id.is_none()
             && !self.done_sentinel
     }
 }

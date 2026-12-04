@@ -302,6 +302,7 @@ fn build_attempt(
         status,
         error_class,
         error_message,
+        provider_response_id: None,
     }
 }
 
@@ -1244,15 +1245,23 @@ impl Provider for ReliableProvider {
                                 if rate_limited_seen {
                                     rate_limit::record_recovered(provider_name);
                                 }
+                                let provider_response_id = trace
+                                    .attempts
+                                    .iter()
+                                    .rev()
+                                    .find(|a| a.status == AttemptStatus::Success)
+                                    .and_then(|a| a.provider_response_id.clone());
                                 seq = seq.saturating_add(1);
-                                attempts.push(build_attempt(
+                                let mut succeeded = build_attempt(
                                     seq,
                                     provider_name,
                                     current_model,
                                     attempt_started_at,
                                     chrono::Utc::now(),
                                     None,
-                                ));
+                                );
+                                succeeded.provider_response_id = provider_response_id;
+                                attempts.push(succeeded);
                                 return Ok(ChatTrace {
                                     response: trace.response,
                                     attempts,

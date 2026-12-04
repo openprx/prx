@@ -1851,6 +1851,7 @@ fn a_retained_success_does_not_make_a_later_outage_served() {
         status: AttemptStatus::Success,
         error_class: None,
         error_message: None,
+        provider_response_id: None,
     };
     let loop_trace = ToolLoopTrace {
         final_provider: Some("ollama".to_string()),

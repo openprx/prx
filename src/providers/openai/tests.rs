@@ -84,6 +84,7 @@ fn request_serializes_with_system_message() {
             },
         ],
         temperature: 0.7,
+        prompt_cache_key: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     assert!(json.contains("\"role\":\"system\""));
@@ -100,6 +101,7 @@ fn request_serializes_without_system() {
             content: "hello".to_string(),
         }],
         temperature: 0.0,
+        prompt_cache_key: None,
     };
     let json = serde_json::to_string(&req).unwrap();
     assert!(!json.contains("system"));

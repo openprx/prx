@@ -1,4 +1,4 @@
-use crate::llm::route_decision::{AttemptStatus, ProviderAttempt, TokenUsage};
+use crate::llm::route_decision::{AttemptStatus, ProviderAttempt, TokenUsage, sanitize_provider_response_id};
 use crate::providers::cache_breakpoints::{self, CacheControl};
 use crate::providers::traits::{
     ChatMessage, ChatRequest as ProviderChatRequest, ChatResponse as ProviderChatResponse, ChatTrace, Provider,
@@ -23,6 +23,8 @@ struct ChatRequest {
     model: String,
     messages: Vec<Message>,
     temperature: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -58,6 +60,8 @@ struct NativeChatRequest {
     tools: Option<Vec<NativeToolSpec>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_choice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -124,6 +128,8 @@ struct NativeFunctionCall {
 
 #[derive(Debug, Deserialize)]
 struct NativeChatResponse {
+    #[serde(default)]
+    id: Option<String>,
     choices: Vec<NativeChoice>,
     #[serde(default)]
     usage: Option<OpenRouterUsage>,
@@ -135,6 +141,12 @@ struct OpenRouterUsage {
     completion_tokens: Option<u32>,
     total_tokens: Option<u32>,
     prompt_tokens_details: Option<PromptTokenDetails>,
+    #[serde(default)]
+    completion_tokens_details: Option<CompletionTokenDetails>,
+    #[serde(default)]
+    output_tokens_details: Option<CompletionTokenDetails>,
+    #[serde(default)]
+    reasoning_tokens: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -143,8 +155,19 @@ struct PromptTokenDetails {
     cache_write_tokens: Option<u32>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct CompletionTokenDetails {
+    #[serde(default)]
+    reasoning_tokens: Option<u32>,
+}
+
 impl OpenRouterUsage {
     fn into_tokens(self) -> TokenUsage {
+        let reasoning_tokens = self
+            .completion_tokens_details
+            .and_then(|details| details.reasoning_tokens)
+            .or_else(|| self.output_tokens_details.and_then(|details| details.reasoning_tokens))
+            .or(self.reasoning_tokens);
         TokenUsage::reported_with_cache(
             self.prompt_tokens,
             self.completion_tokens,
@@ -158,6 +181,7 @@ impl OpenRouterUsage {
                 .and_then(|details| details.cache_write_tokens),
             self.prompt_tokens_details.and_then(|details| details.cached_tokens),
         )
+        .with_reasoning_tokens(reasoning_tokens)
     }
 }
 
@@ -428,7 +452,7 @@ impl OpenRouterProvider {
         request: ProviderChatRequest<'_>,
         model: &str,
         temperature: f64,
-    ) -> anyhow::Result<(ProviderChatResponse, TokenUsage)> {
+    ) -> anyhow::Result<(ProviderChatResponse, TokenUsage, Option<String>)> {
         let credential = self.credential.as_ref().ok_or_else(|| {
             anyhow::anyhow!("OpenRouter API key not set. Set `api_key` in config.toml or run `prx auth paste-token --provider openrouter`.")
         })?;
@@ -442,6 +466,7 @@ impl OpenRouterProvider {
             usage: None,
             tool_choice: tools.as_ref().map(|_| "auto".to_string()),
             tools,
+            prompt_cache_key: super::current_prompt_cache_key(),
         };
 
         let response = self
@@ -462,7 +487,13 @@ impl OpenRouterProvider {
             return Err(super::api_error("OpenRouter", response).await);
         }
 
+        let header_response_id = super::traits::response_id_from_headers(response.headers());
         let native_response: NativeChatResponse = response.json().await?;
+        let response_id = native_response
+            .id
+            .as_deref()
+            .and_then(sanitize_provider_response_id)
+            .or(header_response_id);
         let message = native_response
             .choices
             .into_iter()
@@ -473,7 +504,7 @@ impl OpenRouterProvider {
             .usage
             .map(OpenRouterUsage::into_tokens)
             .unwrap_or_default();
-        Ok((Self::parse_native_response(message), tokens))
+        Ok((Self::parse_native_response(message), tokens, response_id))
     }
 
     fn http_client(&self) -> Client {
@@ -542,6 +573,7 @@ impl Provider for OpenRouterProvider {
             model: model.to_string(),
             messages,
             temperature,
+            prompt_cache_key: super::current_prompt_cache_key(),
         };
 
         let response = self
@@ -594,6 +626,7 @@ impl Provider for OpenRouterProvider {
             model: model.to_string(),
             messages: api_messages,
             temperature,
+            prompt_cache_key: super::current_prompt_cache_key(),
         };
 
         let response = self
@@ -632,7 +665,7 @@ impl Provider for OpenRouterProvider {
     ) -> anyhow::Result<ProviderChatResponse> {
         self.chat_metered(request, model, temperature)
             .await
-            .map(|(response, _)| response)
+            .map(|(response, _, _)| response)
     }
 
     async fn chat_traced(
@@ -642,7 +675,7 @@ impl Provider for OpenRouterProvider {
         temperature: f64,
     ) -> anyhow::Result<ChatTrace> {
         let started_at = chrono::Utc::now();
-        let (response, tokens_used) = self.chat_metered(request, model, temperature).await?;
+        let (response, tokens_used, provider_response_id) = self.chat_metered(request, model, temperature).await?;
         Ok(ChatTrace {
             response,
             attempts: vec![ProviderAttempt {
@@ -654,6 +687,7 @@ impl Provider for OpenRouterProvider {
                 status: AttemptStatus::Success,
                 error_class: None,
                 error_message: None,
+                provider_response_id,
             }],
             final_provider: "openrouter".to_string(),
             final_model: model.to_string(),
@@ -742,6 +776,7 @@ impl Provider for OpenRouterProvider {
             usage: Some(UsageRequest { include: true }),
             tool_choice: options.tools.as_ref().map(|_| "auto".to_string()),
             tools,
+            prompt_cache_key: super::current_prompt_cache_key(),
         };
         let client = self.http_client();
         let app_headers = self.app_headers();
@@ -1045,6 +1080,7 @@ mod tests {
                 },
             ],
             temperature: 0.5,
+            prompt_cache_key: None,
         };
 
         let json = serde_json::to_string(&request).unwrap();
@@ -1078,6 +1114,7 @@ mod tests {
                 })
                 .collect(),
             temperature: 0.0,
+            prompt_cache_key: None,
         };
 
         let json = serde_json::to_string(&request).unwrap();
@@ -1249,6 +1286,7 @@ mod tests {
             usage: Some(UsageRequest { include: true }),
             tools: None,
             tool_choice: None,
+            prompt_cache_key: None,
         };
 
         let json = serde_json::to_value(request).unwrap();

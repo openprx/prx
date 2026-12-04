@@ -100,6 +100,8 @@ pub struct ProviderExecutionOutcome {
     pub status: ExecutionStatus,
     pub fallback_reason: Option<String>,
     pub tokens_used: TokenUsage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_response_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -119,6 +121,8 @@ pub struct ProviderAttempt {
     pub status: AttemptStatus,
     pub error_class: Option<String>,
     pub error_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_response_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -154,8 +158,27 @@ pub struct TokenUsage {
     pub cache_creation_input_tokens: Option<u32>,
     #[serde(default)]
     pub cache_read_input_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u32>,
     #[serde(default)]
     pub source: TokenUsageSource,
+}
+
+const MAX_PROVIDER_RESPONSE_ID_BYTES: usize = 128;
+
+/// Sanitize an upstream provider response or request identifier.
+///
+/// Trims surrounding whitespace, rejects empty values and any byte outside
+/// printable non-whitespace ASCII (`0x21..=0x7E`), and caps length at 128
+/// bytes so logs and persisted runtime events stay clean and payload-free.
+#[must_use]
+pub fn sanitize_provider_response_id(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|byte| (0x21..=0x7E).contains(&byte)) {
+        return None;
+    }
+    let capped = trimmed.get(..MAX_PROVIDER_RESPONSE_ID_BYTES).unwrap_or(trimmed);
+    Some(capped.to_string())
 }
 
 /// Per-provider-call token usage with provider/model attribution and optional
@@ -469,6 +492,7 @@ impl TokenUsage {
             total_tokens,
             cache_creation_input_tokens: None,
             cache_read_input_tokens: None,
+            reasoning_tokens: None,
             source: TokenUsageSource::Reported,
         }
     }
@@ -487,8 +511,15 @@ impl TokenUsage {
             total_tokens,
             cache_creation_input_tokens,
             cache_read_input_tokens,
+            reasoning_tokens: None,
             source: TokenUsageSource::Reported,
         }
+    }
+
+    #[must_use]
+    pub const fn with_reasoning_tokens(mut self, reasoning_tokens: Option<u32>) -> Self {
+        self.reasoning_tokens = reasoning_tokens;
+        self
     }
 
     #[must_use]
@@ -503,6 +534,7 @@ impl TokenUsage {
             total_tokens,
             cache_creation_input_tokens: None,
             cache_read_input_tokens: None,
+            reasoning_tokens: None,
             source: TokenUsageSource::Estimated,
         }
     }
@@ -514,6 +546,7 @@ impl TokenUsage {
             || self.total_tokens.is_some()
             || self.cache_creation_input_tokens.is_some()
             || self.cache_read_input_tokens.is_some()
+            || self.reasoning_tokens.is_some()
     }
 
     #[must_use]
@@ -592,11 +625,13 @@ struct TokenUsageSums {
     total_tokens: u64,
     cache_creation_input_tokens: u64,
     cache_read_input_tokens: u64,
+    reasoning_tokens: u64,
     has_prompt_tokens: bool,
     has_completion_tokens: bool,
     has_total_tokens: bool,
     has_cache_creation_input_tokens: bool,
     has_cache_read_input_tokens: bool,
+    has_reasoning_tokens: bool,
 }
 
 impl TokenUsageSums {
@@ -607,11 +642,13 @@ impl TokenUsageSums {
             total_tokens: 0,
             cache_creation_input_tokens: 0,
             cache_read_input_tokens: 0,
+            reasoning_tokens: 0,
             has_prompt_tokens: false,
             has_completion_tokens: false,
             has_total_tokens: false,
             has_cache_creation_input_tokens: false,
             has_cache_read_input_tokens: false,
+            has_reasoning_tokens: false,
         }
     }
 
@@ -621,6 +658,7 @@ impl TokenUsageSums {
             || self.has_total_tokens
             || self.has_cache_creation_input_tokens
             || self.has_cache_read_input_tokens
+            || self.has_reasoning_tokens
     }
 
     fn add(&mut self, usage: &TokenUsage) {
@@ -643,6 +681,10 @@ impl TokenUsageSums {
         if let Some(tokens) = usage.cache_read_input_tokens {
             self.cache_read_input_tokens = self.cache_read_input_tokens.saturating_add(u64::from(tokens));
             self.has_cache_read_input_tokens = true;
+        }
+        if let Some(tokens) = usage.reasoning_tokens {
+            self.reasoning_tokens = self.reasoning_tokens.saturating_add(u64::from(tokens));
+            self.has_reasoning_tokens = true;
         }
     }
 
@@ -670,6 +712,9 @@ impl TokenUsageSums {
             cache_read_input_tokens: self
                 .has_cache_read_input_tokens
                 .then(|| clamp_u64_to_u32(self.cache_read_input_tokens)),
+            reasoning_tokens: self
+                .has_reasoning_tokens
+                .then(|| clamp_u64_to_u32(self.reasoning_tokens)),
             source,
         }
     }
@@ -941,12 +986,14 @@ impl ProviderExecutionOutcome {
                 status: AttemptStatus::Success,
                 error_class: None,
                 error_message: None,
+                provider_response_id: None,
             }],
             final_provider: decision.selected.provider.clone(),
             final_model: decision.selected.model.clone(),
             status: ExecutionStatus::Success,
             fallback_reason: None,
             tokens_used,
+            provider_response_id: None,
         }
     }
 
@@ -1044,6 +1091,12 @@ impl ProviderExecutionOutcome {
             (ExecutionStatus::Success, None)
         };
 
+        let provider_response_id = attempts
+            .iter()
+            .rev()
+            .find(|attempt| attempt.status == AttemptStatus::Success)
+            .and_then(|attempt| attempt.provider_response_id.clone());
+
         Self {
             prepared_parameters: Vec::new(),
             decision_id: decision.decision_id.clone(),
@@ -1055,6 +1108,7 @@ impl ProviderExecutionOutcome {
             status,
             fallback_reason,
             tokens_used,
+            provider_response_id,
         }
     }
 
@@ -1092,6 +1146,7 @@ impl ProviderExecutionOutcome {
                 status: AttemptStatus::Failed,
                 error_class: Some(error_class.clone()),
                 error_message: Some(error.to_string().chars().take(500).collect()),
+                provider_response_id: None,
             }],
             final_provider: decision.selected.provider.clone(),
             final_model: decision.selected.model.clone(),
@@ -1100,6 +1155,7 @@ impl ProviderExecutionOutcome {
             },
             fallback_reason: Some("provider_error".to_string()),
             tokens_used: TokenUsage::default(),
+            provider_response_id: None,
         }
     }
 }
@@ -1346,6 +1402,7 @@ mod tests {
             status: AttemptStatus::Success,
             error_class: None,
             error_message: None,
+            provider_response_id: None,
         }
     }
 
@@ -1402,6 +1459,7 @@ mod tests {
                     status: AttemptStatus::Failed,
                     error_class: Some("server_error".to_string()),
                     error_message: Some("500".to_string()),
+                    provider_response_id: None,
                 },
                 success_attempt("secondary", "m2"),
             ],
@@ -1431,6 +1489,7 @@ mod tests {
                     status: AttemptStatus::Failed,
                     error_class: Some("rate_limited".to_string()),
                     error_message: Some("429".to_string()),
+                    provider_response_id: None,
                 },
                 success_attempt("primary", "m1"),
             ],

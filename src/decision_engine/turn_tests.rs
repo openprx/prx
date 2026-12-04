@@ -1250,6 +1250,7 @@ impl Provider for MeteredThenEnds {
                 status: crate::llm::route_decision::AttemptStatus::Success,
                 error_class: None,
                 error_message: None,
+                provider_response_id: None,
             }],
             final_provider: "ollama".into(),
             final_model: model.into(),
@@ -1260,6 +1261,7 @@ impl Provider for MeteredThenEnds {
                 total_tokens: Some(750_000),
                 cache_creation_input_tokens: None,
                 cache_read_input_tokens: None,
+                reasoning_tokens: None,
                 source: crate::llm::route_decision::TokenUsageSource::Reported,
             },
         })

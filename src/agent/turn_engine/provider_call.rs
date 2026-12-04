@@ -131,9 +131,11 @@ pub(super) async fn call_provider(
     // The turn waits on its provider until the call returns; a surface that
     // keeps a waiting turn visibly alive reads this mark.
     let provider_call = crate::runtime::provider_activity::begin_call();
+    let prompt_cache_key = cache_series.prompt_cache_key();
     let chat_result = if runtime_adapter.stream_provider {
-        parameter_capture
-            .scope(with_provider_wait_frames(
+        Box::pin(crate::providers::with_prompt_cache_key(
+            prompt_cache_key,
+            parameter_capture.scope(with_provider_wait_frames(
                 &runtime_adapter,
                 // Boxed: the wrappers move only a pointer, not the request's
                 // state machine (debug builds copy each layer on the stack).
@@ -148,27 +150,31 @@ pub(super) async fn call_provider(
                     &runtime_adapter,
                     !round.guarded_delivery,
                 )),
-            ))
-            .await
+            )),
+        ))
+        .await
     } else {
-        let chat_future = parameter_capture.scope(with_provider_wait_frames(
-            &runtime_adapter,
-            // Boxed for the same reason as the streaming call above.
-            Box::pin(crate::runtime::experiment_stage::chat_traced(
-                provider,
-                provider_name,
-                runtime_adapter
-                    .tool_execution_context
-                    .envelope
-                    .run_id
-                    .as_deref()
-                    .unwrap_or(""),
-                ChatRequest {
-                    messages: &round.prepared_messages.messages,
-                    tools: request_tools,
-                },
-                model,
-                temperature,
+        let chat_future = Box::pin(crate::providers::with_prompt_cache_key(
+            prompt_cache_key,
+            parameter_capture.scope(with_provider_wait_frames(
+                &runtime_adapter,
+                // Boxed for the same reason as the streaming call above.
+                Box::pin(crate::runtime::experiment_stage::chat_traced(
+                    provider,
+                    provider_name,
+                    runtime_adapter
+                        .tool_execution_context
+                        .envelope
+                        .run_id
+                        .as_deref()
+                        .unwrap_or(""),
+                    ChatRequest {
+                        messages: &round.prepared_messages.messages,
+                        tools: request_tools,
+                    },
+                    model,
+                    temperature,
+                )),
             )),
         ));
         if let Some(token) = cancellation_token.as_ref() {

@@ -436,6 +436,7 @@ async fn crashed_after_marker(
         fallback_reason: None,
         tokens_used: Default::default(),
         prepared_parameters: Vec::new(),
+        provider_response_id: None,
     });
     let fabric = crate::memory::MemoryFabric::new(Arc::clone(&memory), workspace.path().to_string_lossy());
     crate::agent::terminal::finalize_turn(

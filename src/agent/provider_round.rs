@@ -190,6 +190,7 @@ pub(super) async fn run_streaming_provider_turn(
         let mut usage = ProviderUsageAccumulator::new();
         let mut route_attempts = Vec::new();
         let mut served_member: Option<String> = None;
+        let mut stream_response_id: Option<String> = None;
         let mut emitted_model_output = false;
 
         let stream_result: Result<()> = loop {
@@ -211,6 +212,7 @@ pub(super) async fn run_streaming_provider_turn(
                     tool_calls,
                     route_attempt,
                     served_member: chunk_served_member,
+                    provider_response_id: chunk_response_id,
                     ..
                 })) => {
                     // Any chunk at all — text, reasoning, a tool-call
@@ -224,6 +226,9 @@ pub(super) async fn run_streaming_provider_turn(
                     }
                     if chunk_served_member.is_some() {
                         served_member = chunk_served_member;
+                    }
+                    if stream_response_id.is_none() && chunk_response_id.is_some() {
+                        stream_response_id = chunk_response_id;
                     }
                     if let Some(chunk_usage) = chunk_usage {
                         usage.record(chunk_usage);
@@ -280,7 +285,16 @@ pub(super) async fn run_streaming_provider_turn(
                         status: crate::llm::route_decision::AttemptStatus::Success,
                         error_class: None,
                         error_message: None,
+                        provider_response_id: stream_response_id,
                     });
+                } else if let Some(id) = stream_response_id
+                    && let Some(attempt) = route_attempts
+                        .iter_mut()
+                        .rev()
+                        .find(|attempt| attempt.status == crate::llm::route_decision::AttemptStatus::Success)
+                    && attempt.provider_response_id.is_none()
+                {
+                    attempt.provider_response_id = Some(id);
                 }
                 return Ok(crate::providers::traits::ChatTrace {
                     response: ChatResponse {

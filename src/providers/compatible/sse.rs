@@ -76,10 +76,15 @@ pub(super) fn parse_sse_line(line: &str) -> StreamResult<Option<SseEvent>> {
         ));
     }
 
+    let response_id = chunk
+        .id
+        .as_deref()
+        .and_then(crate::llm::route_decision::sanitize_provider_response_id);
     let usage = chunk.usage.and_then(OpenAiCompatibleUsage::into_reported);
     let Some(choice) = chunk.choices.into_iter().next() else {
-        return Ok(usage.map(|usage| SseEvent {
-            usage: Some(usage),
+        return Ok((usage.is_some() || response_id.is_some()).then_some(SseEvent {
+            usage,
+            response_id,
             ..SseEvent::default()
         }));
     };
@@ -95,6 +100,7 @@ pub(super) fn parse_sse_line(line: &str) -> StreamResult<Option<SseEvent>> {
         tool_call_deltas,
         finish_reason,
         usage,
+        response_id,
         done_sentinel: false,
     };
 
@@ -289,6 +295,8 @@ pub(crate) fn sse_bytes_to_chunks(
             }
         }
 
+        let header_response_id = crate::providers::traits::response_id_from_headers(response.headers());
+        let mut stream_response_id: Option<String> = None;
         let mut bytes_stream = liveness::watch(response, STREAM_DECODER_LABEL, liveness::Framing::Sse);
 
         loop {
@@ -327,6 +335,9 @@ pub(crate) fn sse_bytes_to_chunks(
                         match parse_sse_line(&line) {
                             Ok(Some(event)) => {
                                 saw_sse_event = true;
+                                if stream_response_id.is_none() && event.response_id.is_some() {
+                                    stream_response_id = event.response_id;
+                                }
                                 // `[DONE]` carries no payload; nothing else to emit.
                                 if event.done_sentinel {
                                     saw_done = true;
@@ -519,7 +530,11 @@ pub(crate) fn sse_bytes_to_chunks(
         }
 
         // Send final chunk
-        let _ = tx.send(Ok(StreamChunk::final_chunk())).await;
+        let _ = tx
+            .send(Ok(
+                StreamChunk::final_chunk().with_provider_response_id(stream_response_id.or(header_response_id))
+            ))
+            .await;
     });
 
     // Convert channel receiver to stream

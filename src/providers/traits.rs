@@ -285,6 +285,9 @@ pub struct StreamChunk {
     /// attempt: the unique key of the member that served
     /// (see [`ChatTrace::served_member`]). Never printed or recorded.
     pub served_member: Option<String>,
+    /// Sanitized upstream provider response/request ID captured from the
+    /// stream payload (or HTTP response header fallback).
+    pub provider_response_id: Option<String>,
 }
 
 impl StreamChunk {
@@ -299,6 +302,7 @@ impl StreamChunk {
             tool_calls: Vec::new(),
             route_attempt: None,
             served_member: None,
+            provider_response_id: None,
         }
     }
 
@@ -315,6 +319,7 @@ impl StreamChunk {
             tool_calls: Vec::new(),
             route_attempt: None,
             served_member: None,
+            provider_response_id: None,
         }
     }
 
@@ -333,6 +338,7 @@ impl StreamChunk {
             tool_calls: calls,
             route_attempt: None,
             served_member: None,
+            provider_response_id: None,
         }
     }
 
@@ -347,6 +353,7 @@ impl StreamChunk {
             tool_calls: Vec::new(),
             route_attempt: None,
             served_member: None,
+            provider_response_id: None,
         }
     }
 
@@ -361,6 +368,7 @@ impl StreamChunk {
             tool_calls: Vec::new(),
             route_attempt: None,
             served_member: None,
+            provider_response_id: None,
         }
     }
 
@@ -375,7 +383,15 @@ impl StreamChunk {
             tool_calls: Vec::new(),
             route_attempt: None,
             served_member: None,
+            provider_response_id: None,
         }
+    }
+
+    /// Attach a sanitized upstream provider response ID to this chunk.
+    #[must_use]
+    pub fn with_provider_response_id(mut self, id: Option<String>) -> Self {
+        self.provider_response_id = id;
+        self
     }
 
     pub fn route_attempt(attempt: ProviderAttempt) -> Self {
@@ -509,6 +525,40 @@ pub fn retry_after_ms_from_headers(headers: &reqwest::header::HeaderMap) -> Opti
         return None;
     }
     u64::try_from(std::time::Duration::from_secs_f64(secs).as_millis()).ok()
+}
+
+/// Extract a sanitized upstream request/response identifier from HTTP headers
+/// (`x-request-id` or `request-id`) as a fallback when the response body
+/// carries no response ID.
+#[must_use]
+pub fn response_id_from_headers(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    for name in ["x-request-id", "request-id"] {
+        if let Some(raw) = headers.get(name).and_then(|value| value.to_str().ok())
+            && let Some(id) = crate::llm::route_decision::sanitize_provider_response_id(raw)
+        {
+            return Some(id);
+        }
+    }
+    None
+}
+
+tokio::task_local! {
+    static PROMPT_CACHE_KEY: Option<String>;
+}
+
+/// Scope a privacy-preserving prompt-cache routing key across a provider call
+/// future (and any provider streaming tasks spawned via `parameter_capture::spawn`).
+pub fn with_prompt_cache_key<F: std::future::Future>(
+    key: Option<String>,
+    work: F,
+) -> impl std::future::Future<Output = F::Output> {
+    PROMPT_CACHE_KEY.scope(key, work)
+}
+
+/// Return the current task's prompt-cache routing key, if one is scoped.
+#[must_use]
+pub fn current_prompt_cache_key() -> Option<String> {
+    PROMPT_CACHE_KEY.try_with(Clone::clone).ok().flatten()
 }
 
 /// The one dialect every candidate agrees on, or `Raw` when they disagree.
@@ -776,6 +826,7 @@ pub trait Provider: Send + Sync {
                 status: AttemptStatus::Success,
                 error_class: None,
                 error_message: None,
+                provider_response_id: None,
             }],
             final_provider: "default".to_string(),
             final_model: model.to_string(),
@@ -794,10 +845,21 @@ pub trait Provider: Send + Sync {
         let trace = self
             .chat_traced(request, decision.effective_model(), temperature)
             .await?;
-        Ok((
-            trace.response,
-            ProviderExecutionOutcome::success_for_decision_with_usage(decision, started_at, trace.tokens_used),
-        ))
+        let response_id = trace
+            .attempts
+            .iter()
+            .rev()
+            .find(|attempt| attempt.status == crate::llm::route_decision::AttemptStatus::Success)
+            .and_then(|attempt| attempt.provider_response_id.clone());
+        let mut outcome =
+            ProviderExecutionOutcome::success_for_decision_with_usage(decision, started_at, trace.tokens_used);
+        if let Some(id) = response_id {
+            if let Some(attempt) = outcome.attempts.last_mut() {
+                attempt.provider_response_id = Some(id.clone());
+            }
+            outcome.provider_response_id = Some(id);
+        }
+        Ok((trace.response, outcome))
     }
 
     /// Whether provider supports native tool calls over API.

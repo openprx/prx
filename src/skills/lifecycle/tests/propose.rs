@@ -1062,6 +1062,7 @@ mod managed {
                     total_tokens: None,
                     cache_creation_input_tokens: None,
                     cache_read_input_tokens: None,
+                    reasoning_tokens: None,
                     source: TokenUsageSource::Reported,
                 },
             })

@@ -709,6 +709,7 @@ impl Provider for OneShotProvider {
                 status: AttemptStatus::Success,
                 error_class: None,
                 error_message: None,
+                provider_response_id: None,
             }],
             final_provider: "ollama".into(),
             final_model: model.into(),

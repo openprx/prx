@@ -303,6 +303,7 @@ impl Provider for ModelSpy {
                 status: AttemptStatus::Success,
                 error_class: None,
                 error_message: None,
+                provider_response_id: None,
             }],
             final_provider: self.1.to_owned(),
             final_model: model.to_owned(),

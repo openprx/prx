@@ -958,6 +958,7 @@ impl Provider for OllamaProvider {
                 status: AttemptStatus::Success,
                 error_class: None,
                 error_message: None,
+                provider_response_id: None,
             }],
             final_provider: "ollama".to_string(),
             final_model: model.to_string(),
