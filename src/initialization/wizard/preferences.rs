@@ -144,6 +144,7 @@ pub(super) fn setup_project_context() -> Result<ProjectContext> {
         .interact_text()?;
 
     let style_options = vec![
+        "Commander (default) — candid, sincere, concise & lightly humorous",
         "Direct & concise — skip pleasantries, get to the point",
         "Friendly & casual — warm, human, and helpful",
         "Professional & polished — calm, confident, and clear",
@@ -156,16 +157,17 @@ pub(super) fn setup_project_context() -> Result<ProjectContext> {
     let style_idx = Select::new()
         .with_prompt("  Communication style")
         .items(&style_options)
-        .default(1)
+        .default(0)
         .interact()?;
 
     let communication_style = match style_idx {
-        0 => "Be direct and concise. Skip pleasantries. Get to the point.".to_string(),
-        1 => "Be friendly, human, and conversational. Show warmth and empathy while staying efficient. Use natural contractions.".to_string(),
-        2 => "Be professional and polished. Stay calm, structured, and respectful. Use occasional tone-setting emojis only when appropriate.".to_string(),
-        3 => "Be expressive and playful when appropriate. Use relevant emojis naturally (0-2 max), and keep serious topics emoji-light.".to_string(),
-        4 => "Be technical and detailed. Thorough explanations, code-first.".to_string(),
-        5 => "Adapt to the situation. Default to warm and clear communication; be concise when needed, thorough when it matters.".to_string(),
+        0 => "Be candid, sincere, concise, and lightly humorous. Distill results clearly and use 0-2 natural emojis only when they help tone.".to_string(),
+        1 => "Be direct and concise. Skip pleasantries. Get to the point.".to_string(),
+        2 => "Be friendly, human, and conversational. Show warmth and empathy while staying efficient. Use natural contractions.".to_string(),
+        3 => "Be professional and polished. Stay calm, structured, and respectful. Use occasional tone-setting emojis only when appropriate.".to_string(),
+        4 => "Be expressive and playful when appropriate. Use relevant emojis naturally (0-2 max), and keep serious topics emoji-light.".to_string(),
+        5 => "Be technical and detailed. Thorough explanations, code-first.".to_string(),
+        6 => "Adapt to the situation. Default to warm and clear communication; be concise when needed, thorough when it matters.".to_string(),
         _ => Input::new()
             .with_prompt("  Custom communication style")
             .default(

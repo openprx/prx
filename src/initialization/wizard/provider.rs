@@ -16,16 +16,16 @@ pub(super) async fn setup_provider(
 ) -> Result<(String, String, String, Option<String>)> {
     // ── Tier selection ──
     let tiers = vec![
-        "⭐ Recommended (OpenRouter, Venice, Anthropic, OpenAI, Gemini)",
-        "⚡ Fast inference (Groq, Fireworks, Together AI, NVIDIA NIM)",
-        "🌐 Gateway / proxy (Vercel AI, Cloudflare AI, Amazon Bedrock)",
-        "🔬 Specialized (Moonshot/Kimi, GLM/Zhipu, MiniMax, Qwen/DashScope, Qianfan, Z.AI, Synthetic, OpenCode Zen, Cohere)",
-        "🏠 Local / private (Ollama, llama.cpp server — no API key needed)",
-        "🔧 Custom — bring your own OpenAI-compatible API",
+        "01  Primary Cores (OpenRouter, OpenAI Codex, Anthropic, OpenAI, Gemini, Venice)",
+        "02  High-Velocity Inference (Groq, Fireworks, Together AI, NVIDIA NIM)",
+        "03  Gateway & Mesh (Vercel AI, Cloudflare AI, Astrai, Amazon Bedrock)",
+        "04  Specialized Engines (Kimi, GLM, MiniMax, Qwen, Qianfan, Z.AI, Cohere)",
+        "05  Sovereign Local (Ollama, llama.cpp — zero cloud dependency)",
+        "06  Custom Endpoint (OpenAI-compatible neural bridge)",
     ];
 
     let tier_idx = Select::new()
-        .with_prompt("  Select provider category")
+        .with_prompt("Select neural link category")
         .items(&tiers)
         .default(0)
         .interact()?;
@@ -544,17 +544,17 @@ pub(super) fn setup_provider_line(provider_name: &str) -> String {
 pub(super) fn selected_provider_line(provider_name: &str, model: &str) -> String {
     format!(
         "  {} Provider: {} | Model: {}",
-        style("✓").green().bold(),
+        style("[ok]").green().bold(),
         style(crate::providers::redact_endpoint_userinfo(provider_name)).green(),
         style(model).green()
     )
 }
 
 /// The provider line of the closing quick summary.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn quick_summary_provider_line(config: &Config) -> String {
     format!(
-        "    {} Provider:      {}",
-        style("🤖").cyan(),
+        "    Provider:      {}",
         crate::providers::redact_endpoint_userinfo(crate::providers::selection::default_provider(config))
     )
 }
@@ -626,29 +626,31 @@ async fn sign_in_openai_codex(state_dir: &Path) -> Result<Option<String>> {
     let authorize_url =
         crate::auth::openai_oauth::build_authorize_url(&pkce, &host_id, saved_client_id.as_deref(), None);
 
-    println!("  Open this URL in your browser and approve access:");
-    println!("  {authorize_url}");
-    println!();
-    println!(
-        "  Waiting for callback at {} ...",
-        crate::auth::openai_oauth::OPENAI_OAUTH_REDIRECT_URI
+    super::stage::print_oauth_handoff(
+        "OPENAI CODEX · OAUTH PKCE HANDSHAKE",
+        &authorize_url,
+        crate::auth::openai_oauth::OPENAI_OAUTH_REDIRECT_URI,
     );
 
-    let callback =
-        match crate::auth::openai_oauth::receive_loopback_code(&pkce.state, std::time::Duration::from_mins(3)).await {
-            Ok(callback) => callback,
-            Err(error) => {
-                print_bullet(&format!("Loopback callback did not arrive ({error})."));
-                let pasted: String = Input::new()
-                    .with_prompt("  Paste the redirected callback URL (or press Enter to finish later)")
-                    .allow_empty(true)
-                    .interact_text()?;
-                if pasted.trim().is_empty() {
-                    return Ok(None);
-                }
-                pasted
+    let callback = match super::stage::run_with_pulse(
+        "Awaiting OpenAI loopback handshake on 127.0.0.1:1455",
+        crate::auth::openai_oauth::receive_loopback_code(&pkce.state, std::time::Duration::from_mins(3)),
+    )
+    .await
+    {
+        Ok(callback) => callback,
+        Err(error) => {
+            print_bullet(&format!("Loopback callback did not arrive ({error})."));
+            let pasted: String = Input::new()
+                .with_prompt("Paste the redirected callback URL (or Enter to finish later)")
+                .allow_empty(true)
+                .interact_text()?;
+            if pasted.trim().is_empty() {
+                return Ok(None);
             }
-        };
+            pasted
+        }
+    };
 
     let code = crate::auth::openai_oauth::parse_code_from_redirect(&callback, Some(&pkce.state))?;
     let issued = crate::auth::openai_oauth::issued_client_id_from_callback(&callback)
@@ -658,8 +660,11 @@ async fn sign_in_openai_codex(state_dir: &Path) -> Result<Option<String>> {
             "Sign in with ChatGPT did not return an issued oaiapp_ client id. Run `prx auth login --provider openai-codex` again."
         );
     };
-    let token_set =
-        crate::auth::openai_oauth::exchange_code_for_tokens(&client, &code, &pkce, &exchange_client_id).await?;
+    let token_set = super::stage::run_with_pulse(
+        "Exchanging PKCE code for OAuth session tokens",
+        crate::auth::openai_oauth::exchange_code_for_tokens(&client, &code, &pkce, &exchange_client_id),
+    )
+    .await?;
     let account_id =
         crate::auth::openai_oauth::extract_account_id(&token_set.access_token, token_set.id_token.as_deref());
     let access = token_set.access_token.clone();

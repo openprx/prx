@@ -89,6 +89,7 @@ fn onboarding_credential_hints_name_only_what_the_daemon_reads() {
         include_str!("../preferences.rs"),
         include_str!("../channels.rs"),
         include_str!("../tunnel.rs"),
+        include_str!("../stage.rs"),
         include_str!("../summary.rs"),
         include_str!("../persistence.rs"),
     ];

@@ -19,8 +19,8 @@ use crate::providers::{
 };
 use anyhow::{Context, Result};
 use console::style;
-use dialoguer::{Confirm, Input, Password, Select};
 use serde_json::Value;
+use stage::{Confirm, Input, Password, Select};
 #[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,23 +29,6 @@ use std::time::Duration;
 // ── Project context collected during wizard ──────────────────────
 
 pub use crate::identity::scaffold::ProjectContext;
-
-// ── Banner ───────────────────────────────────────────────────────
-
-const BANNER: &str = r"
-    ⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡
-
-     ██████╗ ██████╗ ███████╗███╗   ██╗██████╗ ██████╗ ██╗  ██╗
-    ██╔═══██╗██╔══██╗██╔════╝████╗  ██║██╔══██╗██╔══██╗╚██╗██╔╝
-    ██║   ██║██████╔╝█████╗  ██╔██╗ ██║██████╔╝██████╔╝ ╚███╔╝
-    ██║   ██║██╔═══╝ ██╔══╝  ██║╚██╗██║██╔═══╝ ██╔══██╗ ██╔██╗
-    ╚██████╔╝██║     ███████╗██║ ╚████║██║     ██║  ██║██╔╝ ██╗
-     ╚═════╝ ╚═╝     ╚══════╝╚═╝  ╚═══╝╚═╝     ╚═╝  ╚═╝╚═╝  ╚═╝
-
-    100% Rust. 100% Agnostic. Your AI, your rules.
-
-    ⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡⚡
-";
 
 const fn has_launchable_channels(channels: &ChannelsConfig) -> bool {
     let ChannelsConfig {
@@ -87,47 +70,43 @@ const fn has_launchable_channels(channels: &ChannelsConfig) -> bool {
 // ── Main wizard entry point ──────────────────────────────────────
 
 pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Result<(Config, bool)> {
-    println!("{}", style(BANNER).cyan().bold());
+    stage::play_awakening(None);
 
-    println!(
-        "  {}",
-        style("Welcome to OpenPRX — the fastest, smallest AI assistant.")
-            .white()
-            .bold()
-    );
-    println!(
-        "  {}",
-        style("This wizard will configure your agent in under 60 seconds.").dim()
-    );
-    println!();
-
-    print_step(1, 9, "Workspace Setup");
+    print_step(1, 9, "Workspace Sanctum");
     let (workspace_dir, config_path) = setup_workspace(config_dir).await?;
     let state_dir = config_path.parent().context("Config path has no parent")?;
+    stage::record_telemetry("CORE", state_dir.display().to_string());
 
-    print_step(2, 9, "AI Provider & API Key");
+    print_step(2, 9, "Neural Link & Auth");
     let (provider, api_key, model, provider_api_url) = setup_provider(&workspace_dir, state_dir).await?;
     let model_settings = choose_model_level(&provider, &model)?;
+    stage::record_telemetry("LINK", crate::providers::redact_endpoint_userinfo(&provider));
+    stage::record_telemetry("MODEL", model.trim().to_string());
 
-    print_step(3, 9, "Channels (How You Talk to OpenPRX)");
+    print_step(3, 9, "Signal Channels");
     let channels_config = setup_channels()?;
 
-    print_step(4, 9, "Tunnel (Expose to Internet)");
+    print_step(4, 9, "Relay Tunnel");
     let tunnel_config = setup_tunnel()?;
+    if !tunnel_config.provider.is_empty() && tunnel_config.provider != "none" {
+        stage::record_telemetry("TUNNEL", tunnel_config.provider.clone());
+    }
 
-    print_step(5, 9, "Tool Mode & Security");
+    print_step(5, 9, "Tool Matrix & Vault");
     let (composio_config, secrets_config) = setup_tool_mode()?;
 
-    print_step(6, 9, "Memory Configuration");
+    print_step(6, 9, "Memory Lattice");
     let memory_config = setup_memory()?;
+    stage::record_telemetry("MEMORY", memory_config.backend.clone());
 
-    print_step(7, 9, "Project Context (Personalize Your Agent)");
+    print_step(7, 9, "Guardian & Identity Imprint");
     let project_ctx = setup_project_context()?;
+    stage::record_telemetry("GUARDIAN", project_ctx.user_name.clone());
 
     print_step(8, 9, "Decision Plane");
     let decision = setup_decision_plane()?;
 
-    print_step(9, 9, "Workspace Files");
+    print_step(9, 9, "Core Synthesis");
 
     let customize = |config: &mut Config| -> Result<()> {
         if !api_key.trim().is_empty() {
@@ -152,22 +131,24 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
         }
     }
     let target = config_path.parent().context("Config path has no parent")?;
-    let report = spec
-        .generate_customized(target, force, Some(&customize), Some(&project_ctx))
-        .await?;
-    report.print();
+    let report = stage::run_with_pulse(
+        "Synthesizing core configuration & identity matrix",
+        spec.generate_customized(target, force, Some(&customize), Some(&project_ctx)),
+    )
+    .await?;
     report.into_result()?;
+    stage::play_synthesis_ignition();
     let mut config = Config::load_from_path(&config_path, workspace_dir.clone())?;
     if let Some((decision, secret)) = decision {
         match secret {
             Some(secret) => {
-                print!(
-                    "{}",
-                    decision
-                        .apply_hosted(config.clone(), secret)
-                        .await
-                        .context("Base configuration committed; decision setup failed")?
-                );
+                let notice = decision
+                    .apply_hosted(config.clone(), secret)
+                    .await
+                    .context("Base configuration committed; decision setup failed")?;
+                if !notice.trim().is_empty() {
+                    stage::print_stage_line(notice.trim());
+                }
             }
             None => {
                 decision
@@ -178,11 +159,13 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
         }
         config = Config::load_from_path(&config_path, workspace_dir.clone())?;
         let status = crate::decision_engine::status::snapshot(&config);
-        println!(
-            "Decision engine: {} (mode {}, backend {})",
-            if status.enabled { "enabled" } else { "disabled" },
-            status.mode,
-            status.backend_kind
+        stage::record_telemetry(
+            "DECISION",
+            format!(
+                "{} ({})",
+                if status.enabled { "active" } else { "standby" },
+                status.backend_kind
+            ),
         );
     }
     persist_workspace_selection(&config_path)
@@ -198,21 +181,12 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
 
     if has_channels {
         let launch: bool = Confirm::new()
-            .with_prompt(format!(
-                "  {} Launch channels now? (connected channels → AI → reply)",
-                style("🚀").cyan()
-            ))
+            .with_prompt("Launch configured channels now? (live neural relay)")
             .default(true)
             .interact()?;
 
         if launch {
-            println!();
-            println!(
-                "  {} {}",
-                style("⚡").cyan(),
-                style("Starting channel server...").white().bold()
-            );
-            println!();
+            stage::print_ok("Engaging channel relay...");
             autostart = true;
         }
     }
@@ -222,14 +196,7 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
 
 /// Interactive repair flow: rerun channel setup only without redoing full onboarding.
 pub async fn run_channels_repair_wizard(config_dir: Option<&str>) -> Result<(Config, bool)> {
-    println!("{}", style(BANNER).cyan().bold());
-    println!(
-        "  {}",
-        style("Channels Repair — update channel tokens and allowlists only")
-            .white()
-            .bold()
-    );
-    println!();
+    stage::play_awakening(Some("Signal Channels Repair — recalibrating channel links."));
 
     let target = crate::config::resolve_init_target_dir(None, config_dir).await?;
     anyhow::ensure!(
@@ -238,40 +205,27 @@ pub async fn run_channels_repair_wizard(config_dir: Option<&str>) -> Result<(Con
     );
     let workspace_dir = crate::config::init_workspace_dir(&target).await?;
     let mut config = Config::load_from_path(&target.join("config.toml"), workspace_dir)?;
+    stage::record_telemetry("CORE", target.display().to_string());
 
-    print_step(1, 1, "Channels (How You Talk to OpenPRX)");
+    print_step(1, 1, "Signal Channels");
     config.channels_config = setup_channels()?;
 
     persistence::persist_onboarding_config(&config, true).await?;
     persist_workspace_selection(&config.config_path).await?;
 
-    println!();
-    println!(
-        "  {} Channel config saved: {}",
-        style("✓").green().bold(),
-        style(config.config_path.display()).green()
-    );
+    stage::print_ok(&format!("Channel config saved: {}", config.config_path.display()));
 
     let has_channels = has_launchable_channels(&config.channels_config);
     let mut autostart = false;
 
     if has_channels {
         let launch: bool = Confirm::new()
-            .with_prompt(format!(
-                "  {} Launch channels now? (connected channels → AI → reply)",
-                style("🚀").cyan()
-            ))
+            .with_prompt("Launch configured channels now? (live neural relay)")
             .default(true)
             .interact()?;
 
         if launch {
-            println!();
-            println!(
-                "  {} {}",
-                style("⚡").cyan(),
-                style("Starting channel server...").white().bold()
-            );
-            println!();
+            stage::print_ok("Engaging channel relay...");
             autostart = true;
         }
     }
@@ -287,12 +241,9 @@ mod workspace;
 pub use workspace::*;
 
 mod provider;
-use provider::{
-    choose_model_level, credential_setup_hint, provider_supports_keyless_local_usage, quick_summary_provider_line,
-    setup_provider,
-};
+use provider::{choose_model_level, credential_setup_hint, provider_supports_keyless_local_usage, setup_provider};
 #[cfg(test)]
-use provider::{keyless_provider_hint, selected_provider_line, setup_provider_line};
+use provider::{keyless_provider_hint, quick_summary_provider_line, selected_provider_line, setup_provider_line};
 
 mod preferences;
 use preferences::{setup_decision_plane, setup_memory, setup_project_context, setup_tool_mode};
@@ -302,6 +253,8 @@ use channels::setup_channels;
 
 mod tunnel;
 use tunnel::setup_tunnel;
+
+mod stage;
 
 mod summary;
 use summary::{print_bullet, print_step, print_summary};

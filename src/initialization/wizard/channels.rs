@@ -56,7 +56,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 ChannelMenuChoice::Telegram => format!(
                     "Telegram   {}",
                     if config.telegram.is_some() {
-                        "✅ connected"
+                        "[connected]"
                     } else {
                         "— connect your bot"
                     }
@@ -64,7 +64,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 ChannelMenuChoice::Discord => format!(
                     "Discord    {}",
                     if config.discord.is_some() {
-                        "✅ connected"
+                        "[connected]"
                     } else {
                         "— connect your bot"
                     }
@@ -72,7 +72,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 ChannelMenuChoice::Slack => format!(
                     "Slack      {}",
                     if config.slack.is_some() {
-                        "✅ connected"
+                        "[connected]"
                     } else {
                         "— connect your bot"
                     }
@@ -80,7 +80,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 ChannelMenuChoice::IMessage => format!(
                     "iMessage   {}",
                     if config.imessage.is_some() {
-                        "✅ configured"
+                        "[configured]"
                     } else {
                         "— macOS only"
                     }
@@ -88,7 +88,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 ChannelMenuChoice::WhatsApp => format!(
                     "WhatsApp   {}",
                     if config.whatsapp.is_some() {
-                        "✅ connected"
+                        "[connected]"
                     } else {
                         "— Business Cloud API"
                     }
@@ -96,7 +96,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 ChannelMenuChoice::Linq => format!(
                     "Linq       {}",
                     if config.linq.is_some() {
-                        "✅ connected"
+                        "[connected]"
                     } else {
                         "— iMessage/RCS/SMS via Linq API"
                     }
@@ -104,7 +104,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 ChannelMenuChoice::Irc => format!(
                     "IRC        {}",
                     if config.irc.is_some() {
-                        "✅ configured"
+                        "[configured]"
                     } else {
                         "— IRC over TLS"
                     }
@@ -112,7 +112,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 ChannelMenuChoice::Webhook => format!(
                     "Webhook    {}",
                     if config.webhook.is_some() {
-                        "✅ configured"
+                        "[configured]"
                     } else {
                         "— HTTP endpoint"
                     }
@@ -120,7 +120,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 ChannelMenuChoice::DingTalk => format!(
                     "DingTalk   {}",
                     if config.dingtalk.is_some() {
-                        "✅ connected"
+                        "[connected]"
                     } else {
                         "— DingTalk Stream Mode"
                     }
@@ -128,7 +128,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 ChannelMenuChoice::QqOfficial => format!(
                     "QQ Official {}",
                     if config.qq.is_some() {
-                        "✅ connected"
+                        "[connected]"
                     } else {
                         "— Tencent QQ Bot"
                     }
@@ -136,7 +136,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 ChannelMenuChoice::LarkFeishu => format!(
                     "Lark/Feishu {}",
                     if config.lark.is_some() {
-                        "✅ connected"
+                        "[connected]"
                     } else {
                         "— Lark/Feishu Bot"
                     }
@@ -197,12 +197,12 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 .join();
                 match thread_result {
                     Ok(Ok((true, bot_name))) => {
-                        println!("\r  {} Connected as @{bot_name}        ", style("✅").green().bold());
+                        println!("\r  {} Connected as @{bot_name}        ", style("[ok]").green().bold());
                     }
                     _ => {
                         println!(
                             "\r  {} Connection failed — check your token and try again",
-                            style("❌").red().bold()
+                            style("[error]").red().bold()
                         );
                         continue;
                     }
@@ -232,7 +232,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 if allowed_users.is_empty() {
                     println!(
                         "  {} No users allowlisted — Telegram inbound messages will be denied until you add your username/user ID or '*'.",
-                        style("⚠").yellow().bold()
+                        style("[warn]").yellow().bold()
                     );
                 }
 
@@ -289,12 +289,12 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 .join();
                 match thread_result {
                     Ok(Ok((true, bot_name))) => {
-                        println!("\r  {} Connected as {bot_name}        ", style("✅").green().bold());
+                        println!("\r  {} Connected as {bot_name}        ", style("[ok]").green().bold());
                     }
                     _ => {
                         println!(
                             "\r  {} Connection failed — check your token and try again",
-                            style("❌").red().bold()
+                            style("[error]").red().bold()
                         );
                         continue;
                     }
@@ -329,7 +329,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 if allowed_users.is_empty() {
                     println!(
                         "  {} No users allowlisted — Discord inbound messages will be denied until you add IDs or '*'.",
-                        style("⚠").yellow().bold()
+                        style("[warn]").yellow().bold()
                     );
                 }
 
@@ -392,15 +392,18 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                     Ok(Ok((true, true, team, _))) => {
                         println!(
                             "\r  {} Connected to workspace: {team}        ",
-                            style("✅").green().bold()
+                            style("[ok]").green().bold()
                         );
                     }
                     Ok(Ok((true, false, _, err))) => {
-                        println!("\r  {} Slack error: {err}", style("❌").red().bold());
+                        println!("\r  {} Slack error: {err}", style("[error]").red().bold());
                         continue;
                     }
                     _ => {
-                        println!("\r  {} Connection failed — check your token", style("❌").red().bold());
+                        println!(
+                            "\r  {} Connection failed — check your token",
+                            style("[error]").red().bold()
+                        );
                         continue;
                     }
                 }
@@ -439,7 +442,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 if allowed_users.is_empty() {
                     println!(
                         "  {} No users allowlisted — Slack inbound messages will be denied until you add IDs or '*'.",
-                        style("⚠").yellow().bold()
+                        style("[warn]").yellow().bold()
                     );
                 }
 
@@ -461,7 +464,10 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 );
 
                 if !cfg!(target_os = "macos") {
-                    println!("  {} iMessage is only available on macOS.", style("⚠").yellow().bold());
+                    println!(
+                        "  {} iMessage is only available on macOS.",
+                        style("[warn]").yellow().bold()
+                    );
                     continue;
                 }
 
@@ -486,7 +492,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 });
                 println!(
                     "  {} iMessage configured (contacts: {})",
-                    style("✅").green().bold(),
+                    style("[ok]").green().bold(),
                     style(&contacts_str).cyan()
                 );
             }
@@ -568,7 +574,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                         read_pool_size: None,
                     });
 
-                    println!("  {} WhatsApp Web configuration saved.", style("✅").green().bold());
+                    println!("  {} WhatsApp Web configuration saved.", style("[ok]").green().bold());
                     continue;
                 }
 
@@ -619,12 +625,12 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 .join();
                 match thread_result {
                     Ok(Ok(true)) => {
-                        println!("\r  {} Connected to WhatsApp API        ", style("✅").green().bold());
+                        println!("\r  {} Connected to WhatsApp API        ", style("[ok]").green().bold());
                     }
                     _ => {
                         println!(
                             "\r  {} Connection failed — check access token and phone number ID",
-                            style("❌").red().bold()
+                            style("[error]").red().bold()
                         );
                         continue;
                     }
@@ -709,10 +715,16 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 .join();
                 match thread_result {
                     Ok(Ok(true)) => {
-                        println!("\r  {} Connected to Linq API              ", style("✅").green().bold());
+                        println!(
+                            "\r  {} Connected to Linq API              ",
+                            style("[ok]").green().bold()
+                        );
                     }
                     _ => {
-                        println!("\r  {} Connection failed — check API token", style("❌").red().bold());
+                        println!(
+                            "\r  {} Connection failed — check API token",
+                            style("[error]").red().bold()
+                        );
                         continue;
                     }
                 }
@@ -815,7 +827,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 };
 
                 if allowed_users.is_empty() {
-                    print_bullet("⚠️  Empty allowlist — only you can interact. Add nicknames above.");
+                    print_bullet("[warn] Empty allowlist — only you can interact. Add nicknames above.");
                 }
 
                 println!();
@@ -843,7 +855,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
 
                 println!(
                     "  {} IRC configured as {}@{}:{}",
-                    style("✅").green().bold(),
+                    style("[ok]").green().bold(),
                     style(&nickname).cyan(),
                     style(&server).cyan(),
                     style(port).cyan()
@@ -900,7 +912,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 });
                 println!(
                     "  {} Webhook on port {}",
-                    style("✅").green().bold(),
+                    style("[ok]").green().bold(),
                     style(&port).cyan()
                 );
             }
@@ -951,13 +963,13 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                     Ok(Ok(true)) => {
                         println!(
                             "\r  {} DingTalk credentials verified        ",
-                            style("✅").green().bold()
+                            style("[ok]").green().bold()
                         );
                     }
                     _ => {
                         println!(
                             "\r  {} Connection failed — check your credentials",
-                            style("❌").red().bold()
+                            style("[error]").red().bold()
                         );
                         continue;
                     }
@@ -1028,16 +1040,22 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 .join();
                 match thread_result {
                     Ok(Ok((true, true))) => {
-                        println!("\r  {} QQ Bot credentials verified        ", style("✅").green().bold());
+                        println!(
+                            "\r  {} QQ Bot credentials verified        ",
+                            style("[ok]").green().bold()
+                        );
                     }
                     Ok(Ok((true, false))) => {
-                        println!("\r  {} Auth error — check your credentials", style("❌").red().bold());
+                        println!(
+                            "\r  {} Auth error — check your credentials",
+                            style("[error]").red().bold()
+                        );
                         continue;
                     }
                     _ => {
                         println!(
                             "\r  {} Connection failed — check your credentials",
-                            style("❌").red().bold()
+                            style("[error]").red().bold()
                         );
                         continue;
                     }
@@ -1086,7 +1104,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 let app_secret = app_secret.trim().to_string();
 
                 if app_secret.is_empty() {
-                    println!("  {} App Secret is required", style("❌").red().bold());
+                    println!("  {} App Secret is required", style("[error]").red().bold());
                     continue;
                 }
 
@@ -1151,13 +1169,13 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                     Ok(Ok(())) => {
                         println!(
                             "\r  {} Lark/Feishu credentials verified        ",
-                            style("✅").green().bold()
+                            style("[ok]").green().bold()
                         );
                     }
                     Ok(Err(reason)) => {
                         println!(
                             "\r  {} Connection failed — check your credentials",
-                            style("❌").red().bold()
+                            style("[error]").red().bold()
                         );
                         println!("    {}", style(reason).dim());
                         continue;
@@ -1165,7 +1183,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                     Err(_) => {
                         println!(
                             "\r  {} Connection failed — check your credentials",
-                            style("❌").red().bold()
+                            style("[error]").red().bold()
                         );
                         continue;
                     }
@@ -1199,7 +1217,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 if receive_mode == LarkReceiveMode::Webhook && verification_token.is_none() {
                     println!(
                         "  {} Verification Token is empty — webhook authenticity checks are reduced.",
-                        style("⚠").yellow().bold()
+                        style("[warn]").yellow().bold()
                     );
                 }
 
@@ -1227,7 +1245,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 if allowed_users.is_empty() {
                     println!(
                         "  {} No users allowlisted — Lark/Feishu inbound messages will be denied until you add Open IDs or '*'.",
-                        style("⚠").yellow().bold()
+                        style("[warn]").yellow().bold()
                     );
                 }
 

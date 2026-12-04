@@ -56,11 +56,7 @@ pub(super) async fn setup_workspace(config_dir: Option<&str>) -> Result<(PathBuf
     let workspace_dir = crate::config::init_workspace_dir(&openprx_dir).await?;
     let config_path = openprx_dir.join("config.toml");
 
-    println!(
-        "  {} Workspace: {}",
-        style("✓").green().bold(),
-        style(workspace_dir.display()).green()
-    );
+    super::stage::print_ok(&format!("Workspace sanctum: {}", workspace_dir.display()));
 
     Ok((workspace_dir, config_path))
 }
