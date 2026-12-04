@@ -41,6 +41,7 @@ const WIZARD_SOURCES: &[(&str, &str)] = &[
         "wizard/persistence.rs",
         include_str!("../src/initialization/wizard/persistence.rs"),
     ),
+    ("wizard/stage.rs", include_str!("../src/initialization/wizard/stage.rs")),
 ];
 
 /// How many lines above a client construction the off-runtime boundary may sit.

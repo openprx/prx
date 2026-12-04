@@ -12,8 +12,6 @@ memory_flush = false
 backend = "sqlite"
 auto_save = false
 embedding_provider = "none"
-[auth]
-codex_auth_json_auto_import = false
 [autonomy]
 level = "full"
 workspace_only = false

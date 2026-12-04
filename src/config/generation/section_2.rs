@@ -32,7 +32,7 @@ mod tests {
             b"]",
         ]
         .concat();
-        const FOR_CHILD_FINGERPRINT: &str = "21fc15ecb5cc85ff69dfdd1283ecb3e372bcd62bbd4c214fc0ecbb1b275c5ea9";
+        const FOR_CHILD_FINGERPRINT: &str = "eee29f260fa39b72ee3270eee2a7e148dee2a2d19f6d6cb0295d7270033263d5";
         assert_eq!(format!("{:x}", sha2::Sha256::digest(&preimage)), FOR_CHILD_FINGERPRINT);
         assert_eq!(generation.source_revision.fingerprint_sha256, FOR_CHILD_FINGERPRINT);
         assert_eq!(generation.id.0, 0);

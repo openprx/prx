@@ -28,7 +28,6 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(c['agent']['compaction'],
                          {'mode': 'switch', 'memory_flush': False, 'max_context_tokens': 64000})
         self.assertEqual(c['memory'], {'backend': 'sqlite', 'auto_save': False, 'embedding_provider': 'none'})
-        self.assertFalse(c['auth']['codex_auth_json_auto_import'])
         self.assertEqual(c['autonomy'], {'level': 'full', 'workspace_only': False,
             'forbidden_paths': [], 'acknowledge_unrestricted_profile': True, 'max_cost_per_day_cents': 100000})
         self.assertEqual(c['cost']['daily_limit_usd'], 1000)
