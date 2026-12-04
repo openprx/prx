@@ -163,6 +163,68 @@ impl CommandSpec {
             format!("{} {}", self.display_name(), self.args_hint)
         }
     }
+
+    #[must_use]
+    pub fn localized_description(self) -> String {
+        let key = match self.name {
+            "/msg" => "chat.cmd.desc.msg",
+            "/help" => "chat.cmd.desc.help",
+            "/clear" => "chat.cmd.desc.clear",
+            "/new" => "chat.cmd.desc.new",
+            "/model" => "chat.cmd.desc.model",
+            "/level" => "chat.cmd.desc.level",
+            "/provider" => "chat.cmd.desc.provider",
+            "/tools" => "chat.cmd.desc.tools",
+            "/memory" => "chat.cmd.desc.memory",
+            "/resume" => "chat.cmd.desc.resume",
+            "/branch" => "chat.cmd.desc.branch",
+            "/rewind" => "chat.cmd.desc.rewind",
+            "/apply" => "chat.cmd.desc.apply",
+            "/cost" => "chat.cmd.desc.cost",
+            "/workers" => "chat.cmd.desc.workers",
+            "/compact" => "chat.cmd.desc.compact",
+            "/export" => "chat.cmd.desc.export",
+            "/copy" => "chat.cmd.desc.copy",
+            "/theme" => "chat.theme.description",
+            "/lang" => "chat.lang.description",
+            "/plan" => "chat.cmd.desc.plan",
+            "/edit" => "chat.cmd.desc.edit",
+            "/auto" => "chat.cmd.desc.auto",
+            "/bg" => "chat.cmd.desc.bg",
+            "/sessions" => "chat.cmd.desc.sessions",
+            "/shell" => "chat.cmd.desc.shell",
+            "/pty" => "chat.cmd.desc.pty",
+            "/transcript" => "chat.cmd.desc.transcript",
+            "/diff" => "chat.cmd.desc.diff",
+            "/attach" => "chat.cmd.desc.attach",
+            "/logs" => "chat.cmd.desc.logs",
+            "/steer" => "chat.cmd.desc.steer",
+            "/kill" => "chat.cmd.desc.kill",
+            "/detach" => "chat.cmd.desc.detach",
+            "/approve" => "chat.cmd.desc.approve",
+            "/deny" => "chat.cmd.desc.deny",
+            "/quit" => "chat.cmd.desc.quit",
+            _ => return self.description.to_string(),
+        };
+        crate::i18n::tr(key)
+    }
+}
+
+impl CommandArgCandidate {
+    #[must_use]
+    pub fn localized_description(self) -> String {
+        let key = match self.value {
+            "md" => "chat.cmd.arg.export_md",
+            "json" => "chat.cmd.arg.export_json",
+            "--cached" => "chat.cmd.arg.diff_cached",
+            "--daemon" => "chat.cmd.arg.daemon_scope",
+            "low" => "chat.cmd.arg.level_low",
+            "medium" => "chat.cmd.arg.level_medium",
+            "high" => "chat.cmd.arg.level_high",
+            _ => return self.description.to_string(),
+        };
+        crate::i18n::tr(key)
+    }
 }
 
 const NO_ARG: CommandArgSpec = CommandArgSpec {
@@ -509,14 +571,13 @@ pub const fn command_specs() -> &'static [CommandSpec] {
 
 #[must_use]
 pub fn help_text() -> String {
-    let mut out = String::from("Available commands:");
+    let mut out = crate::i18n::tr("chat.cmd.help_header");
     for spec in command_specs() {
         out.push('\n');
-        out.push_str(&format!("  {:<24} {}", spec.usage(), spec.description));
+        out.push_str(&format!("  {:<24} {}", spec.usage(), spec.localized_description()));
     }
-    out.push_str(
-        "\n\nHistory view & copy:\n  Home/PageUp or the mouse wheel scroll the in-app transcript; Ctrl+O opens the transcript viewer.\n  Drag across transcript rows to copy the selected text; /copy latest|N copies assistant replies.\n  prx chat --plain or PRX_TUI=0 restores native terminal scrollback.\n  /export md|json writes the full session.",
-    );
+    out.push_str("\n\n");
+    out.push_str(&crate::i18n::tr("chat.cmd.help_history_footer"));
     #[cfg(feature = "terminal-tui")]
     out.push_str(&format!("\n\n{}", crate::chat::tui::key_help_text()));
     out
@@ -541,13 +602,16 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
             input["/tools ".len()..].trim(),
         )),
         "/cost" => CommandResult::HandledWithOutput(format_cost_feedback(ctx.chat_session)),
-        "/workers" => CommandResult::HandledWithOutput("No main provider workers are active.".to_string()),
+        "/workers" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.workers_none")),
         "/model" => CommandResult::HandledWithOutput(format_model_feedback(ctx.model_name)),
-        "/level" => CommandResult::HandledWithOutput("Usage: /level <low|medium|high>".to_owned()),
-        "/provider" => CommandResult::HandledWithOutput(format!(
-            "Current provider: {}",
-            crate::providers::redact_endpoint_userinfo(ctx.provider_name)
-        )),
+        "/level" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.level_usage")),
+        "/provider" => {
+            let provider = crate::providers::redact_endpoint_userinfo(ctx.provider_name);
+            CommandResult::HandledWithOutput(crate::i18n::tr_args(
+                "chat.cmd.provider_current",
+                &[("provider", provider.as_ref())],
+            ))
+        }
         "/resume" => CommandResult::ResumeAction(ResumeCommand::List),
         _ if input.starts_with("/resume ") => {
             let raw = input["/resume ".len()..].trim();
@@ -578,7 +642,7 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
             let raw = input["/apply ".len()..].trim();
             match raw.parse::<usize>() {
                 Ok(index) if index > 0 => CommandResult::ApplyAction(ApplyCommand::Index(index)),
-                _ => CommandResult::HandledWithOutput("Usage: /apply [N]".to_string()),
+                _ => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.apply_usage")),
             }
         }
         _ if input.starts_with("/model ") => {
@@ -587,7 +651,10 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
             // arm is normally unreachable. Kept as a correct fallback for any
             // caller that routes through `dispatch` directly (e.g. tests).
             let new_model = input["/model ".len()..].trim();
-            CommandResult::HandledWithOutput(format!("Switching model to {new_model}…"))
+            CommandResult::HandledWithOutput(crate::i18n::tr_args(
+                "chat.cmd.model_switching",
+                &[("model", new_model)],
+            ))
         }
         _ if input.starts_with("/provider ") => {
             // Bug #3: `/provider <name> [model]` is intercepted in the chat run loop
@@ -598,24 +665,28 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
                 .split_whitespace()
                 .next()
                 .unwrap_or_default();
-            CommandResult::HandledWithOutput(format!(
-                "Switching provider to {}…",
-                crate::providers::redact_endpoint_userinfo(new_provider)
+            let redacted = crate::providers::redact_endpoint_userinfo(new_provider);
+            CommandResult::HandledWithOutput(crate::i18n::tr_args(
+                "chat.cmd.provider_switching",
+                &[("provider", redacted.as_ref())],
             ))
         }
         _ if input.starts_with("/memory ") => {
             let query = input["/memory ".len()..].trim();
             if query.is_empty() {
-                return CommandResult::HandledWithOutput("Usage: /memory <search query>".to_string());
+                return CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.memory_usage"));
             }
             let recalled = ctx.mem.recall(query, 5, None).await.map(|mut entries| {
                 entries.retain(|entry| !crate::memory::is_ramflux_scoped_key(&entry.key));
                 entries
             });
             let out = match recalled {
-                Ok(entries) if entries.is_empty() => format!("No memory entries found for: {query}"),
+                Ok(entries) if entries.is_empty() => crate::i18n::tr_args("chat.cmd.memory_empty", &[("query", query)]),
                 Ok(entries) => {
-                    let mut s = format!("Memory results for \"{query}\":\n");
+                    let mut s = format!(
+                        "{}\n",
+                        crate::i18n::tr_args("chat.cmd.memory_results", &[("query", query)])
+                    );
                     for entry in &entries {
                         let score = entry.score.map(|sc| format!(" ({sc:.2})")).unwrap_or_default();
                         let preview = if entry.content.chars().count() > 80 {
@@ -627,7 +698,10 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
                     }
                     s
                 }
-                Err(e) => format!("Memory search error: {e}"),
+                Err(e) => {
+                    let err = e.to_string();
+                    crate::i18n::tr_args("chat.cmd.memory_error", &[("error", &err)])
+                }
             };
             CommandResult::HandledWithOutput(out)
         }
@@ -635,8 +709,11 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
             let format = input.strip_prefix("/export").unwrap_or_default().trim();
             let format = if format.is_empty() { "md" } else { format };
             let out = match export_session(ctx.chat_session, format) {
-                Ok(path) => format!("Exported to: {path}"),
-                Err(e) => format!("Export failed: {e}"),
+                Ok(path) => crate::i18n::tr_args("chat.cmd.export_done", &[("path", &path)]),
+                Err(e) => {
+                    let err = e.to_string();
+                    crate::i18n::tr_args("chat.cmd.export_failed", &[("error", &err)])
+                }
             };
             CommandResult::HandledWithOutput(out)
         }
@@ -718,7 +795,7 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
                 .map_or(CommandResult::NotACommand, CommandResult::SessionAction)
         }
         _ if input.starts_with('/') => {
-            CommandResult::HandledWithOutput(format!("Unknown command: {input}. Type /help for available commands."))
+            CommandResult::HandledWithOutput(crate::i18n::tr_args("chat.cmd.unknown", &[("input", input)]))
         }
         _ => CommandResult::NotACommand,
     }
@@ -730,29 +807,41 @@ pub(crate) fn format_cost_feedback(chat_session: &session::ChatSession) -> Strin
     let cost = session::format_session_cost(summary);
 
     let cache_detail = if summary.cache_creation_input_tokens > 0 || summary.cache_read_input_tokens > 0 {
-        format!(
-            "\n  Cache write tokens: {}\n  Cache read tokens:  {}",
-            session::format_token_count_compact(summary.cache_creation_input_tokens),
-            session::format_token_count_compact(summary.cache_read_input_tokens)
-        )
+        let write = session::format_token_count_compact(summary.cache_creation_input_tokens);
+        let read = session::format_token_count_compact(summary.cache_read_input_tokens);
+        crate::i18n::tr_args("chat.cmd.cost_cache_detail", &[("write", &write), ("read", &read)])
     } else {
         String::new()
     };
 
-    format!(
-        "Session cost:\n  Turns:        {}\n  Metered turns:     {}\n  Prompt tokens:     {} (incl. cache)\n  Completion tokens: {}\n  Total tokens:      {total_prefix}{}\n  Source split:      real {}, est ~{}\n  Cost:              {cost}{cache_detail}",
-        chat_session.turn_count(),
-        summary.request_count,
-        session::format_token_count_compact(summary.prompt_tokens),
-        session::format_token_count_compact(summary.completion_tokens),
-        session::format_token_count_compact(summary.total_tokens),
-        session::format_token_count_compact(summary.reported_tokens),
-        session::format_token_count_compact(summary.estimated_tokens),
+    let turns = chat_session.turn_count().to_string();
+    let metered = summary.request_count.to_string();
+    let prompt = session::format_token_count_compact(summary.prompt_tokens);
+    let completion = session::format_token_count_compact(summary.completion_tokens);
+    let total = format!(
+        "{total_prefix}{}",
+        session::format_token_count_compact(summary.total_tokens)
+    );
+    let real = session::format_token_count_compact(summary.reported_tokens);
+    let est = session::format_token_count_compact(summary.estimated_tokens);
+    crate::i18n::tr_args(
+        "chat.cmd.cost_report",
+        &[
+            ("turns", &turns),
+            ("metered", &metered),
+            ("prompt", &prompt),
+            ("completion", &completion),
+            ("total", &total),
+            ("real", &real),
+            ("est", &est),
+            ("cost", &cost),
+            ("cache", &cache_detail),
+        ],
     )
 }
 
 fn format_model_feedback(model_name: &str) -> String {
-    format!("Current model: {model_name}\nSwitch live with `/model <name>` (same provider).")
+    crate::i18n::tr_args("chat.cmd.model_current", &[("model", model_name)])
 }
 
 /// Longest summary shown per tool in the compact `/tools` list, in terminal columns.
@@ -834,7 +923,7 @@ fn format_tools_feedback(tools_registry: &[Box<dyn Tool>], name: &str) -> String
             .iter()
             .find(|d| d.public_name == name)
             .map_or_else(
-                || format!("Unknown tool: {name}\nRun /tools for the list."),
+                || crate::i18n::tr_args("chat.cmd.tools_unknown", &[("name", name)]),
                 |descriptor| {
                     format!(
                         "  {:<20} {} [{}: {}]\n",
@@ -853,7 +942,11 @@ fn format_tools_feedback(tools_registry: &[Box<dyn Tool>], name: &str) -> String
         .max()
         .unwrap_or(0)
         .min(TOOL_NAME_PAD_MAX);
-    let mut out = format!("Ready tool capabilities ({}):\n", catalog.descriptors().len());
+    let count = catalog.descriptors().len().to_string();
+    let mut out = format!(
+        "{}\n",
+        crate::i18n::tr_args("chat.cmd.tools_header", &[("count", &count)])
+    );
     for descriptor in catalog.descriptors() {
         let summary = tool_summary(&descriptor.description);
         let gap = pad.saturating_sub(text_columns(&descriptor.public_name)) + 2;
@@ -865,7 +958,8 @@ fn format_tools_feedback(tools_registry: &[Box<dyn Tool>], name: &str) -> String
         }
         out.push('\n');
     }
-    out.push_str("Run /tools <name> for the full description.\n");
+    out.push_str(&crate::i18n::tr("chat.cmd.tools_footer"));
+    out.push('\n');
     out
 }
 
@@ -888,29 +982,32 @@ fn export_session(session: &session::ChatSession, format: &str) -> Result<String
         "json" => export_session_json(session)?,
         _ => {
             let mut md = String::new();
-            md.push_str(&format!(
-                "# {}\n\n",
-                if session.title.is_empty() {
-                    "PRX Chat Export"
-                } else {
-                    &session.title
-                }
+            let title = if session.title.is_empty() {
+                crate::i18n::tr("chat.cmd.export_md_title")
+            } else {
+                session.title.clone()
+            };
+            md.push_str(&format!("# {title}\n\n"));
+            let date = session.created_at.format("%Y-%m-%d %H:%M").to_string();
+            md.push_str(&crate::i18n::tr_args(
+                "chat.cmd.export_md_meta",
+                &[
+                    ("provider", &session.provider),
+                    ("model", &session.model),
+                    ("date", &date),
+                ],
             ));
-            md.push_str(&format!(
-                "**Provider**: {} | **Model**: {} | **Date**: {}\n\n",
-                session.provider,
-                session.model,
-                session.created_at.format("%Y-%m-%d %H:%M")
-            ));
+            md.push_str("\n\n");
             if let Some(usage_line) = format_export_usage_line(session) {
                 md.push_str(&usage_line);
                 md.push_str("\n\n");
             }
             md.push_str("---\n\n");
+            let you_label = crate::i18n::tr("chat.cmd.export_md_you");
             for turn in &session.turns {
                 match turn.role.as_str() {
                     "user" => {
-                        md.push_str(&format!("**You**: {}\n\n", turn.content));
+                        md.push_str(&format!("**{you_label}**: {}\n\n", turn.content));
                     }
                     "assistant" => {
                         md.push_str(&format!("**PRX**: {}\n\n", turn.content));
@@ -1037,11 +1134,12 @@ fn format_export_usage_line(session: &session::ChatSession) -> Option<String> {
     }
     let prefix = if summary.has_estimates() { "~" } else { "" };
     let cost = session::format_session_cost(summary);
-    Some(format!(
-        "**Usage**: {prefix}{} tok (real {}, est ~{}) | **Cost**: {cost}",
-        session::format_token_count_compact(summary.total_tokens),
-        session::format_token_count_compact(summary.reported_tokens),
-        session::format_token_count_compact(summary.estimated_tokens),
+    let total = format!("{prefix}{}", session::format_token_count_compact(summary.total_tokens));
+    let real = session::format_token_count_compact(summary.reported_tokens);
+    let est = session::format_token_count_compact(summary.estimated_tokens);
+    Some(crate::i18n::tr_args(
+        "chat.cmd.export_md_usage",
+        &[("total", &total), ("real", &real), ("est", &est), ("cost", &cost)],
     ))
 }
 

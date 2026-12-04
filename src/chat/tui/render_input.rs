@@ -46,7 +46,7 @@ pub(super) fn prompt_indicator(
         }
         crate::chat::sessions::FocusTarget::Transcript => {
             let arrow = if ascii { ">" } else { "\u{25B8}" }; // ▸
-            let label = format!("transcript {arrow} ");
+            let label = crate::i18n::tr_args("chat.prompt.transcript", &[("arrow", arrow)]);
             let width = UnicodeWidthStr::width(label.as_str());
             let span = Span::styled(
                 label,
@@ -58,7 +58,7 @@ pub(super) fn prompt_indicator(
         }
         crate::chat::sessions::FocusTarget::Approval => {
             let arrow = if ascii { ">" } else { "\u{25B8}" }; // ▸
-            let label = format!("approval {arrow} ");
+            let label = crate::i18n::tr_args("chat.prompt.approval", &[("arrow", arrow)]);
             let width = UnicodeWidthStr::width(label.as_str());
             let span = Span::styled(
                 label,
@@ -70,7 +70,7 @@ pub(super) fn prompt_indicator(
         }
         crate::chat::sessions::FocusTarget::Diff => {
             let arrow = if ascii { ">" } else { "\u{25B8}" }; // ▸
-            let label = format!("diff {arrow} ");
+            let label = crate::i18n::tr_args("chat.prompt.diff", &[("arrow", arrow)]);
             let width = UnicodeWidthStr::width(label.as_str());
             let span = Span::styled(
                 label,
@@ -82,7 +82,8 @@ pub(super) fn prompt_indicator(
         }
         crate::chat::sessions::FocusTarget::Worker { sequence } => {
             let arrow = if ascii { ">" } else { "\u{25B8}" }; // ▸
-            let label = format!("worker w#{sequence} {arrow} ");
+            let seq = sequence.to_string();
+            let label = crate::i18n::tr_args("chat.prompt.worker", &[("seq", &seq), ("arrow", arrow)]);
             let width = UnicodeWidthStr::width(label.as_str());
             let span = Span::styled(
                 label,
@@ -294,46 +295,66 @@ pub(super) fn render_input<V: BottomChromeView + ?Sized>(frame: &mut Frame, area
 /// this list is where they are documented.
 #[must_use]
 pub(crate) fn key_help_text() -> String {
-    let rows: [(&str, &str); 26] = [
-        ("Enter", "send the input"),
-        ("Shift+Enter / Ctrl+J", "newline in the input"),
-        ("\u{2191}/\u{2193} (empty input)", "scroll the transcript"),
-        ("Home/PageUp history", "scroll back through the transcript"),
-        ("End/PageDown", "scroll forward to the newest output"),
-        ("mouse wheel", "scroll the transcript"),
-        ("drag select/copy", "copy transcript rows"),
+    let rows: [(String, &str); 26] = [
+        ("Enter".to_owned(), "chat.keys.action.enter"),
+        ("Shift+Enter / Ctrl+J".to_owned(), "chat.keys.action.newline"),
         (
-            "Ctrl+P / Ctrl+N",
-            "input history: previous / next sent message, with its paste chips (\u{2191}/\u{2193} do not recall history)",
+            crate::i18n::tr("chat.keys.label.arrows_empty"),
+            "chat.keys.action.scroll_transcript",
         ),
-        ("Ctrl+R", "reverse-search submitted input"),
         (
-            "\u{2190}/\u{2192} session (empty input)",
-            "switch to the previous / next child session",
+            crate::i18n::tr("chat.keys.label.home_pageup"),
+            "chat.keys.action.scroll_back",
         ),
-        ("Ctrl+G", "sessions: manage background tasks and child sessions"),
-        ("Ctrl+O", "transcript viewer"),
-        ("Ctrl+T", "expand / compact tool output in the transcript"),
-        ("Ctrl+X Ctrl+E", "edit the input in an external editor"),
-        ("Tab (empty input)", "expand / collapse the last tool row"),
-        ("Shift+Tab (empty input)", "cycle mode: plan, edit, auto"),
-        ("Esc", "interrupt the turn, clear the input, or leave a child view"),
+        ("End/PageDown".to_owned(), "chat.keys.action.scroll_forward"),
         (
-            "Ctrl+C",
-            "interrupt the turn; clear a draft; on an empty input press twice to exit",
+            crate::i18n::tr("chat.keys.label.mouse_wheel"),
+            "chat.keys.action.scroll_transcript",
         ),
-        ("Ctrl+D (empty input)", "exit at once"),
-        ("Ctrl+L", "clear and redraw the screen"),
-        ("@path", "mention a file; @image.png attaches the image"),
-        ("paste an image file path", "attach the image as [Image #N]"),
-        ("Ctrl+V / Alt+V", "attach the image on the clipboard"),
-        ("/copy latest|N", "copy assistant replies"),
-        ("/export md|json", "write the full session"),
-        ("/help", "this list"),
+        (
+            crate::i18n::tr("chat.keys.label.drag_select"),
+            "chat.keys.action.drag_copy",
+        ),
+        ("Ctrl+P / Ctrl+N".to_owned(), "chat.keys.action.input_history"),
+        ("Ctrl+R".to_owned(), "chat.keys.action.reverse_search"),
+        (
+            crate::i18n::tr("chat.keys.label.session_arrows"),
+            "chat.keys.action.switch_session",
+        ),
+        ("Ctrl+G".to_owned(), "chat.keys.action.sessions"),
+        ("Ctrl+O".to_owned(), "chat.keys.action.transcript"),
+        ("Ctrl+T".to_owned(), "chat.keys.action.toggle_tools"),
+        ("Ctrl+X Ctrl+E".to_owned(), "chat.keys.action.external_editor"),
+        (
+            crate::i18n::tr("chat.keys.label.tab_empty"),
+            "chat.keys.action.toggle_last_tool",
+        ),
+        (
+            crate::i18n::tr("chat.keys.label.shift_tab_empty"),
+            "chat.keys.action.cycle_mode",
+        ),
+        ("Esc".to_owned(), "chat.keys.action.esc"),
+        ("Ctrl+C".to_owned(), "chat.keys.action.ctrl_c"),
+        (
+            crate::i18n::tr("chat.keys.label.ctrl_d_empty"),
+            "chat.keys.action.exit_now",
+        ),
+        ("Ctrl+L".to_owned(), "chat.keys.action.redraw"),
+        ("@path".to_owned(), "chat.keys.action.at_path"),
+        (
+            crate::i18n::tr("chat.keys.label.paste_image"),
+            "chat.keys.action.paste_image",
+        ),
+        ("Ctrl+V / Alt+V".to_owned(), "chat.keys.action.clipboard_image"),
+        ("/copy latest|N".to_owned(), "chat.keys.action.copy"),
+        ("/export md|json".to_owned(), "chat.keys.action.export"),
+        ("/help".to_owned(), "chat.keys.action.help"),
     ];
-    let mut out = String::from("Keys:");
-    for (key, action) in rows {
-        out.push_str(&format!("\n  {key:<36} {action}"));
+    let mut out = crate::i18n::tr("chat.keys.header");
+    for (key, action_key) in rows {
+        let action = crate::i18n::tr(action_key);
+        let pad = 36usize.saturating_sub(UnicodeWidthStr::width(key.as_str()));
+        out.push_str(&format!("\n  {key}{} {action}", " ".repeat(pad)));
     }
     out
 }
@@ -392,7 +413,7 @@ pub fn render_approval(
     let approval_text = vec![
         Line::from(vec![
             Span::styled(
-                format!("{marker} Tool: "),
+                crate::i18n::tr_args("chat.approval.tool_label", &[("marker", marker)]),
                 Style::default()
                     .fg(super::status_style::attention())
                     .add_modifier(Modifier::BOLD),
@@ -400,7 +421,10 @@ pub fn render_approval(
             Span::raw(tool_name),
         ]),
         Line::from(vec![
-            Span::styled("Args: ", Style::default().fg(super::status_style::context())),
+            Span::styled(
+                crate::i18n::tr("chat.approval.args_label"),
+                Style::default().fg(super::status_style::context()),
+            ),
             Span::raw(args),
         ]),
         Line::from(""),

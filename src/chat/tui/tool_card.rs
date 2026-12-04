@@ -116,7 +116,13 @@ pub(super) fn key_value_summary(map: &serde_json::Map<String, serde_json::Value>
                 }
                 serde_json::Value::String(text) => one_line_summary(text, TOOL_ARG_VALUE_MAX_CHARS),
                 serde_json::Value::Array(items) => {
-                    format!("{} {}", items.len(), if items.len() == 1 { "item" } else { "items" })
+                    let count = items.len().to_string();
+                    let key = if items.len() == 1 {
+                        "chat.tool.array_item_one"
+                    } else {
+                        "chat.tool.array_item_other"
+                    };
+                    crate::i18n::tr_args(key, &[("count", &count)])
                 }
                 serde_json::Value::Object(_) => "{\u{2026}}".to_owned(),
                 other => other.to_string(),
@@ -319,21 +325,28 @@ pub(super) fn render_reasoning_card<'a>(
 ) {
     let (folded_icon, expanded_icon) = reasoning_card_glyphs(ascii);
     let tokens = estimate_reasoning_tokens(char_count);
-    let token_word = if tokens == 1 { "token" } else { "tokens" };
+    let count = tokens.to_string();
     let header_style = Style::default().fg(Color::DarkGray).add_modifier(Modifier::ITALIC);
 
     if folded {
         // Single-line folded summary — token count only, no noisy key-hint prose.
-        let header = format!("{folded_icon} Thinking ({tokens} {token_word})");
+        let key = if tokens == 1 {
+            "chat.reasoning.thinking_one"
+        } else {
+            "chat.reasoning.thinking_other"
+        };
+        let header = crate::i18n::tr_args(key, &[("icon", folded_icon), ("count", &count)]);
         lines.push(Line::from(Span::styled(header, header_style)));
         return;
     }
 
-    let header = if ascii {
-        format!("{expanded_icon} Thinking ({tokens} {token_word})")
-    } else {
-        format!("{expanded_icon} Thinking ({tokens} {token_word}) - Tab to collapse")
+    let key = match (ascii, tokens == 1) {
+        (true, true) => "chat.reasoning.thinking_one",
+        (true, false) => "chat.reasoning.thinking_other",
+        (false, true) => "chat.reasoning.thinking_expanded_one",
+        (false, false) => "chat.reasoning.thinking_expanded_other",
     };
+    let header = crate::i18n::tr_args(key, &[("icon", expanded_icon), ("count", &count)]);
     lines.push(Line::from(Span::styled(header, header_style)));
 
     let body_style = Style::default().fg(Color::DarkGray).add_modifier(Modifier::ITALIC);

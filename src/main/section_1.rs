@@ -21,7 +21,7 @@ fn parse_workdir(value: &str) -> Result<std::path::PathBuf, String> {
 fn parse_temperature(s: &str) -> std::result::Result<f64, String> {
     let t: f64 = s.parse().map_err(|e| format!("{e}"))?;
     if !(0.0..=2.0).contains(&t) {
-        return Err("temperature must be between 0.0 and 2.0".to_string());
+        return Err(openprx::i18n::tr("cli.error.temperature_range"));
     }
     Ok(t)
 }
@@ -1595,8 +1595,9 @@ enum DefaultCommands {
 /// Parse a snake_case configuration setting (`no_root_combinators`) the way
 /// the configuration file spells it.
 fn parse_setting<T: serde::de::DeserializeOwned>(text: &str) -> std::result::Result<T, String> {
+    let escaped = text.escape_default().to_string();
     serde_json::from_value(serde_json::Value::String(text.trim().to_ascii_lowercase()))
-        .map_err(|_| format!("'{}' is not one of the accepted values", text.escape_default()))
+        .map_err(|_| openprx::i18n::tr_args("cli.error.invalid_setting_value", &[("value", &escaped)]))
 }
 
 #[derive(Subcommand, Debug)]
@@ -1677,7 +1678,8 @@ fn main() -> std::process::ExitCode {
     {
         Ok(runtime) => runtime,
         Err(err) => {
-            eprintln!("Error: {}", openprx::security::redaction::redacted_error_report(&err));
+            let redacted = openprx::security::redaction::redacted_error_report(&err);
+            eprintln!("{}", openprx::i18n::tr_args("cli.error.prefix", &[("error", &redacted)]));
             return std::process::ExitCode::FAILURE;
         }
     };
@@ -1701,7 +1703,8 @@ fn main() -> std::process::ExitCode {
             if code == openprx::chat::ONE_SHOT_REFUSAL_EXIT_CODE {
                 return std::process::ExitCode::from(code);
             }
-            eprintln!("Error: {}", openprx::security::redaction::redacted_error_report(&err));
+            let redacted = openprx::security::redaction::redacted_error_report(&err);
+            eprintln!("{}", openprx::i18n::tr_args("cli.error.prefix", &[("error", &redacted)]));
             std::process::ExitCode::FAILURE
         }
     }

@@ -132,7 +132,7 @@ impl SlashMenuEntry {
         Self {
             label: spec.name.to_string(),
             args_hint: spec.args_hint.to_string(),
-            description: spec.description.to_string(),
+            description: spec.localized_description(),
             insert_text: spec.name.to_string(),
             append_space: true,
         }
@@ -154,9 +154,9 @@ impl SlashMenuEntry {
             label: candidate.path.clone(),
             args_hint: String::new(),
             description: if candidate.is_dir {
-                "directory".to_string()
+                crate::i18n::tr("chat.slash.path_dir")
             } else {
-                "file".to_string()
+                crate::i18n::tr("chat.slash.path_file")
             },
             insert_text: format!("@{}", candidate.path),
             append_space: !candidate.is_dir,
@@ -168,18 +168,28 @@ impl SlashMenuEntry {
 pub fn slash_provider_model_catalog_from_config(config: &crate::config::Config) -> Vec<SlashProviderModelCatalog> {
     let mut catalog: Vec<SlashProviderModelCatalog> = Vec::new();
     if let (Some(provider), Some(model)) = (config.default_provider.as_deref(), config.default_model.as_deref()) {
-        push_model_candidate(&mut catalog, provider, model, "Configured default model");
+        push_model_candidate(
+            &mut catalog,
+            provider,
+            model,
+            crate::i18n::tr("chat.slash.model_default"),
+        );
     }
     for route in &config.model_routes {
         push_model_candidate(
             &mut catalog,
             &route.provider,
             &route.model,
-            format!("Model route hint: {}", route.hint),
+            crate::i18n::tr_args("chat.slash.model_route_hint", &[("hint", &route.hint)]),
         );
     }
     for model in &config.router.models {
-        push_model_candidate(&mut catalog, &model.provider, &model.model_id, "Router model candidate");
+        push_model_candidate(
+            &mut catalog,
+            &model.provider,
+            &model.model_id,
+            crate::i18n::tr("chat.slash.model_router_candidate"),
+        );
     }
     catalog
 }
@@ -342,7 +352,7 @@ pub(super) fn argument_candidate_entries(
 pub(super) fn static_candidate_entries(candidates: &[CommandArgCandidate]) -> Vec<SlashMenuEntry> {
     candidates
         .iter()
-        .map(|candidate| SlashMenuEntry::argument(candidate.value, candidate.description))
+        .map(|candidate| SlashMenuEntry::argument(candidate.value, candidate.localized_description()))
         .collect()
 }
 
@@ -381,16 +391,23 @@ pub(super) fn live_session_candidate_entries(entries: &[crate::chat::sessions::S
 pub(super) fn saved_session_candidate_entries(
     entries: &[crate::chat::session::SavedSessionPickerEntry],
 ) -> Vec<SlashMenuEntry> {
-    let mut out = vec![SlashMenuEntry::argument("last", "Most recently saved session")];
+    let mut out = vec![SlashMenuEntry::argument(
+        "last",
+        crate::i18n::tr("chat.slash.resume_last"),
+    )];
     out.extend(entries.iter().map(|entry| {
         let title = if entry.title.is_empty() {
-            "(untitled)".to_string()
+            crate::i18n::tr("chat.picker.untitled")
         } else {
             entry.title.clone()
         };
+        let count = entry.turn_count.to_string();
         SlashMenuEntry::argument(
             entry.id.clone(),
-            format!("{} turns - {} / {}", entry.turn_count, title, entry.model),
+            crate::i18n::tr_args(
+                "chat.slash.resume_entry",
+                &[("count", &count), ("title", &title), ("model", &entry.model)],
+            ),
         )
     }));
     out
@@ -402,7 +419,7 @@ pub(super) fn provider_candidate_entries() -> Vec<SlashMenuEntry> {
         .map(|provider| {
             let mut description = provider.display_name.to_string();
             if provider.local {
-                description.push_str(" - local");
+                description.push_str(&crate::i18n::tr("chat.slash.provider_local_suffix"));
             }
             SlashMenuEntry::argument(provider.name, description)
         })

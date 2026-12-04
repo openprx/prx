@@ -56,10 +56,24 @@ fn push_rows<'a>(lines: &mut Vec<Line<'a>>, text: &str, rows: impl Iterator<Item
         // trailing newline opens no row) and its characters.
         let chars = text.chars().count();
         let (ellipsis, separator) = if ascii { ("...", "-") } else { ("\u{2026}", "\u{b7}") };
-        let line_word = if hidden == 1 { "line" } else { "lines" };
+        let hidden_str = hidden.to_string();
+        let total_str = total_rows.to_string();
+        let chars_str = chars.to_string();
+        let key = if hidden == 1 {
+            "chat.user.folded_one"
+        } else {
+            "chat.user.folded_other"
+        };
         lines.push(Line::from(Span::styled(
-            format!(
-                "  {ellipsis} {hidden} more {line_word} {separator} {total_rows} lines, {chars} chars total {separator} Ctrl+O for full transcript"
+            crate::i18n::tr_args(
+                key,
+                &[
+                    ("ellipsis", ellipsis),
+                    ("hidden", &hidden_str),
+                    ("sep", separator),
+                    ("total", &total_str),
+                    ("chars", &chars_str),
+                ],
             ),
             Style::default().fg(Color::DarkGray),
         )));
@@ -104,7 +118,7 @@ pub(super) fn user_text_for_display(content: &str) -> Cow<'_, str> {
             let name = std::path::Path::new(payload)
                 .file_name()
                 .map_or_else(|| payload.to_string(), |name| name.to_string_lossy().into_owned());
-            out.push_str(&format!("[image: {name}]"));
+            out.push_str(&crate::i18n::tr_args("chat.user.image_badge", &[("name", &name)]));
         }
         rest = after.get(end.saturating_add(1)..).unwrap_or_default();
     }

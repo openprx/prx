@@ -350,7 +350,7 @@ fn head_form(text: &str, room: usize, ascii: bool) -> String {
     format!("{}{ellipsis}", cut.into_iter().collect::<String>())
 }
 
-fn title_line(running: usize, done: usize, hints: &[&str], width: usize, ascii: bool) -> Line<'static> {
+fn title_line(running: usize, done: usize, hints: &[String], width: usize, ascii: bool) -> Line<'static> {
     let sep = if ascii { "-" } else { "\u{00B7}" };
     let mut left = crate::i18n::tr("chat.tasks.title");
     if running > 0 {
@@ -376,7 +376,7 @@ fn title_line(running: usize, done: usize, hints: &[&str], width: usize, ascii: 
             return Line::from(vec![
                 Span::styled(left, title_style),
                 Span::raw(" ".repeat(gap)),
-                Span::styled((*hint).to_owned(), Style::default().fg(status_style::context())),
+                Span::styled(hint.clone(), Style::default().fg(status_style::context())),
                 Span::raw(" "),
             ]);
         }
@@ -397,7 +397,16 @@ struct Columns {
 
 fn time_text(entry: &SwitcherEntry) -> String {
     match entry.status {
-        "failed" | "cancelled" => format!("{} {}", entry.status, entry.elapsed_label()),
+        "failed" => format!(
+            "{} {}",
+            crate::i18n::tr("chat.session.state_failed"),
+            entry.elapsed_label()
+        ),
+        "cancelled" => format!(
+            "{} {}",
+            crate::i18n::tr("chat.session.state_cancelled"),
+            entry.elapsed_label()
+        ),
         _ => entry.elapsed_label(),
     }
 }
@@ -504,23 +513,23 @@ pub(super) fn render_task_panel<V: BottomChromeView + ?Sized>(
     );
     let running = entries.iter().filter(|entry| !entry.is_terminal()).count();
     let done = entries.iter().filter(|entry| entry.is_terminal()).count();
-    let hints: &[&str] = match (focused, scrolled_up, ascii) {
-        (false, true, false) => &["\u{2193} scroll down"],
-        (false, true, true) => &["Down scroll down"],
-        (false, false, false) => &["\u{2193} select \u{00B7} Enter open"],
-        (false, false, true) => &["Down select | Enter open"],
-        (true, _, false) => &[
-            "\u{2191}\u{2193} move \u{00B7} Enter open \u{00B7} Esc back to input",
-            "\u{2191}\u{2193} move \u{00B7} Enter open \u{00B7} Esc back",
-        ],
-        (true, _, true) => &[
-            "Up/Down move | Enter open | Esc back to input",
-            "Up/Down move | Enter open | Esc back",
+    let sep = if ascii { " | " } else { " \u{00B7} " };
+    let down = if ascii { "Down" } else { "\u{2193}" };
+    let arrows = if ascii { "Up/Down" } else { "\u{2191}\u{2193}" };
+    let hints: Vec<String> = match (focused, scrolled_up) {
+        (false, true) => vec![crate::i18n::tr_args("chat.tasks.hint_scroll_down", &[("down", down)])],
+        (false, false) => vec![crate::i18n::tr_args(
+            "chat.tasks.hint_select_open",
+            &[("down", down), ("sep", sep)],
+        )],
+        (true, _) => vec![
+            crate::i18n::tr_args("chat.tasks.hint_move_open_input", &[("arrows", arrows), ("sep", sep)]),
+            crate::i18n::tr_args("chat.tasks.hint_move_open_back", &[("arrows", arrows), ("sep", sep)]),
         ],
     };
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(usize::from(area.height));
     if plan.title {
-        lines.push(title_line(running, done, hints, width, ascii));
+        lines.push(title_line(running, done, &hints, width, ascii));
     }
     if entries.is_empty() {
         lines.push(Line::from(Span::styled(

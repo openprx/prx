@@ -172,8 +172,18 @@ pub(super) fn active_session_visible_lines(
 }
 
 /// The label of a task's state in the `Viewing` row.
-fn viewing_state_label(status: &str) -> &str {
-    if status == "completed" { "done" } else { status }
+fn viewing_state_label(status: &str) -> String {
+    match status {
+        "completed" => crate::i18n::tr("chat.session.state_done"),
+        "running" => crate::i18n::tr("chat.session.state_running"),
+        "needs-input" => crate::i18n::tr("chat.session.state_needs_input"),
+        "failed" => crate::i18n::tr("chat.session.state_failed"),
+        "cancelled" => crate::i18n::tr("chat.session.state_cancelled"),
+        "cancelling" => crate::i18n::tr("chat.session.state_cancelling"),
+        "awaiting-commit" => crate::i18n::tr("chat.session.state_awaiting_commit"),
+        "ready" => crate::i18n::tr("chat.session.state_ready"),
+        other => other.to_owned(),
+    }
 }
 
 /// The one highlighted row that opens a child view: ` Viewing #<n> <kind> ·
@@ -189,14 +199,14 @@ pub(super) fn viewing_header_text(
     ascii: bool,
 ) -> String {
     let dot = format!(" {} ", if ascii { "|" } else { "\u{00B7}" });
-    let head = format!(" Viewing #{seq} {kind}");
-    let state = entry.map(|entry| viewing_state_label(entry.status).to_owned());
+    let seq_str = seq.to_string();
+    let head = crate::i18n::tr_args("chat.view.viewing_head", &[("seq", &seq_str), ("kind", kind)]);
+    let state = entry.map(|entry| viewing_state_label(entry.status));
     let elapsed = entry.map(crate::chat::sessions::SwitcherEntry::elapsed_label);
-    let switch = if ascii {
-        "Left/Right switch"
-    } else {
-        "\u{2190}\u{2192} switch"
-    };
+    let switch_keys = if ascii { "Left/Right" } else { "\u{2190}\u{2192}" };
+    let switch = crate::i18n::tr_args("chat.view.hint_switch", &[("keys", switch_keys)]);
+    let esc_main = crate::i18n::tr("chat.view.hint_esc_main");
+    let esc_back = crate::i18n::tr("chat.view.hint_esc_back");
     let join = |parts: &[Option<&str>]| -> String {
         let mut text = head.clone();
         for part in parts.iter().flatten() {
@@ -208,11 +218,11 @@ pub(super) fn viewing_header_text(
     let state = state.as_deref();
     let elapsed = elapsed.as_deref();
     let candidates = [
-        join(&[state, elapsed, Some(switch), Some("Esc back to main chat")]),
-        join(&[state, elapsed, Some("Esc back to main chat")]),
-        join(&[state, Some("Esc back to main chat")]),
-        join(&[state, Some("Esc back")]),
-        join(&[Some("Esc back")]),
+        join(&[state, elapsed, Some(switch.as_str()), Some(esc_main.as_str())]),
+        join(&[state, elapsed, Some(esc_main.as_str())]),
+        join(&[state, Some(esc_main.as_str())]),
+        join(&[state, Some(esc_back.as_str())]),
+        join(&[Some(esc_back.as_str())]),
         head.clone(),
     ];
     let max = usize::from(width);
@@ -247,16 +257,21 @@ pub(super) fn render_active_session_view(
     let marker = if ascii { ">" } else { "\u{25B8}" };
     let prefix = if view.kind == crate::chat::sessions::model::ManagedKind::Transcript.as_str() {
         let rule = if ascii { "-" } else { "\u{2500}" };
-        format!("{rule} Transcript (read-only) {rule} ")
+        crate::i18n::tr_args("chat.view.header_transcript", &[("rule", rule)])
     } else if view.kind == crate::chat::sessions::model::ManagedKind::Diff.as_str() {
-        format!("{marker} diff ")
+        crate::i18n::tr_args("chat.view.header_diff", &[("marker", marker)])
     } else if view.kind == crate::chat::sessions::model::ManagedKind::Worker.as_str() {
-        format!("{marker} main chat turn {} ", view.seq)
+        let seq = view.seq.to_string();
+        crate::i18n::tr_args("chat.view.header_worker", &[("marker", marker), ("seq", &seq)])
     } else {
         String::new()
     };
-    let suffix = if view.truncated { " [output truncated]" } else { "" };
-    let fixed_cols = prefix.chars().count().saturating_add(suffix.chars().count());
+    let suffix = if view.truncated {
+        crate::i18n::tr("chat.view.output_truncated")
+    } else {
+        String::new()
+    };
+    let fixed_cols = UnicodeWidthStr::width(prefix.as_str()).saturating_add(UnicodeWidthStr::width(suffix.as_str()));
     let viewing = prefix.is_empty();
     let header = if viewing {
         viewing_header_text(view.seq, &view.kind, entry, area.width, ascii)
@@ -310,21 +325,22 @@ pub(super) fn render_saved_session_picker_row(
         return String::new();
     }
     let title = if entry.title.trim().is_empty() {
-        "(untitled)".to_string()
+        crate::i18n::tr("chat.picker.untitled")
     } else {
         entry.title.clone()
     };
     let title = if entry.is_current {
-        format!("{title} (current)")
+        crate::i18n::tr_args("chat.picker.current_suffix", &[("title", &title)])
     } else {
         title
     };
+    let turns_str = entry.turn_count.to_string();
+    let turns_label = crate::i18n::tr_args("chat.picker.turns_meta", &[("count", &turns_str)]);
     let meta = if narrow {
-        format!("{} turns", entry.turn_count)
+        turns_label
     } else {
         format!(
-            "{} turns | {}/{} | {}",
-            entry.turn_count,
+            "{turns_label} | {}/{} | {}",
             crate::providers::redact_endpoint_userinfo(&entry.provider),
             entry.model,
             entry.updated_at.format("%Y-%m-%d %H:%M")
@@ -582,10 +598,10 @@ pub(super) fn render_slash_menu(frame: &mut Frame, area: Rect, menu: &SlashMenuS
 pub(super) fn render_provider_wait<V: BottomChromeView + ?Sized>(state: &V) -> Option<String> {
     let wait = state.provider_wait()?;
     let left = wait.seconds_left(chrono::Utc::now())?;
-    Some(format!(
-        "waiting: {} {}",
-        wait.label,
-        crate::chat::sessions::model::format_elapsed_compact(left)
+    let elapsed = crate::chat::sessions::model::format_elapsed_compact(left);
+    Some(crate::i18n::tr_args(
+        "chat.status.waiting",
+        &[("label", wait.label), ("elapsed", &elapsed)],
     ))
 }
 
@@ -593,10 +609,15 @@ pub(super) fn render_main_queue_status(status: MainQueueStatus) -> Option<String
     if status.queued == 0 && status.priority == 0 {
         return None;
     }
+    let queued = status.queued.to_string();
     if status.priority > 0 {
-        Some(format!("queue:{} priority:{}", status.queued, status.priority))
+        let priority = status.priority.to_string();
+        Some(crate::i18n::tr_args(
+            "chat.status.queue_priority",
+            &[("queued", &queued), ("priority", &priority)],
+        ))
     } else {
-        Some(format!("queue:{}", status.queued))
+        Some(crate::i18n::tr_args("chat.status.queue", &[("queued", &queued)]))
     }
 }
 

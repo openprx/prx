@@ -111,7 +111,7 @@ pub(crate) fn transcript_plain_rows<V: BottomChromeView + ?Sized>(state: &V, wid
     push_conversation_transcript_lines(&mut lines, state, width.max(1));
     push_live_turn_transcript_lines(&mut lines, state);
     if lines.is_empty() {
-        lines.push(Line::from("(transcript is empty)"));
+        lines.push(Line::from(crate::i18n::tr("chat.transcript.empty_short")));
     }
 
     lines
@@ -421,12 +421,18 @@ pub(super) fn turn_activity<V: BottomChromeView + ?Sized>(state: &V) -> TurnActi
 impl TurnActivity {
     fn label(&self) -> String {
         match self {
-            Self::Thinking => "Thinking".to_owned(),
-            Self::Running(name) => format!("Running {name}"),
-            Self::RunningTools(count) => format!("Running {count} tools"),
-            Self::WaitingForProvider { .. } => "Waiting for provider".to_owned(),
-            Self::WaitingForAgents(1) => "Waiting for 1 agent".to_owned(),
-            Self::WaitingForAgents(count) => format!("Waiting for {count} agents"),
+            Self::Thinking => crate::i18n::tr("chat.activity.thinking"),
+            Self::Running(name) => crate::i18n::tr_args("chat.activity.running_one", &[("tool", name)]),
+            Self::RunningTools(count) => {
+                let count_str = count.to_string();
+                crate::i18n::tr_args("chat.activity.running_many", &[("count", &count_str)])
+            }
+            Self::WaitingForProvider { .. } => crate::i18n::tr("chat.activity.waiting_provider"),
+            Self::WaitingForAgents(1) => crate::i18n::tr("chat.activity.waiting_agents_one"),
+            Self::WaitingForAgents(count) => {
+                let count_str = count.to_string();
+                crate::i18n::tr_args("chat.activity.waiting_agents_other", &[("count", &count_str)])
+            }
         }
     }
 }
@@ -459,9 +465,10 @@ pub(super) fn render_turn_activity_line<'a, V: BottomChromeView + ?Sized>(
         detail.push_str(separator);
     }
     if let TurnActivity::WaitingForProvider { label, seconds_left } = activity {
-        detail.push_str(&format!(
-            "{label} {} left",
-            crate::chat::sessions::model::format_elapsed_compact(*seconds_left)
+        let elapsed = crate::chat::sessions::model::format_elapsed_compact(*seconds_left);
+        detail.push_str(&crate::i18n::tr_args(
+            "chat.activity.wait_left",
+            &[("label", label), ("elapsed", &elapsed)],
         ));
         detail.push_str(separator);
     }
@@ -495,7 +502,12 @@ pub(super) const THINKING_PREVIEW_MAX_CHARS: usize = 96;
 /// `"1234 chars (~309 tok)"` — live thinking counters for the activity line.
 pub(super) fn format_thinking_progress(char_count: usize) -> String {
     let tokens = estimate_reasoning_tokens(char_count);
-    format!("{char_count} chars (~{tokens} tok)")
+    let chars_str = char_count.to_string();
+    let tokens_str = tokens.to_string();
+    crate::i18n::tr_args(
+        "chat.activity.thinking_progress",
+        &[("chars", &chars_str), ("tokens", &tokens_str)],
+    )
 }
 
 /// Rows of the one status line under the input box.

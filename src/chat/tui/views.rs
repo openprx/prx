@@ -26,7 +26,7 @@ pub fn transcript_switcher_entry() -> crate::chat::sessions::SwitcherEntry {
         kind: crate::chat::sessions::model::ManagedKind::Transcript.as_str(),
         origin: "user",
         status: "ready",
-        title: "conversation transcript".to_string(),
+        title: crate::i18n::tr("chat.view.transcript_title"),
         created_at: now,
         updated_at: now,
         token_usage_records: Vec::new(),
@@ -60,11 +60,11 @@ pub(super) fn provider_worker_switcher_entry(row: &ProviderWorkerStatusRow) -> c
     };
     // A readable label only: the turn and what it is doing. Internal worker
     // and task numbers stay in `/workers`.
-    let mut title = String::from("main chat turn");
+    let mut title = crate::i18n::tr("chat.view.main_chat_turn");
     if let Some(tokens) = row.finalized_total_tokens.filter(|tokens| *tokens > 0) {
+        let compact = format_worker_tokens_compact(tokens);
         title.push_str(" · ");
-        title.push_str(&format_worker_tokens_compact(tokens));
-        title.push_str(" tok");
+        title.push_str(&crate::i18n::tr_args("chat.view.tok_suffix", &[("count", &compact)]));
     }
     if row.is_active()
         && let Some(summary) = row.recent_tool_call.as_deref().filter(|summary| !summary.is_empty())
@@ -99,7 +99,8 @@ pub(super) const fn provider_worker_sequence_from_switcher_seq(seq: u64) -> Opti
 
 pub(super) fn switcher_entry_display_id(entry: &crate::chat::sessions::SwitcherEntry) -> String {
     if is_provider_worker_switcher_entry(entry) {
-        format!("turn {}", entry.seq.saturating_sub(PROVIDER_WORKER_SWITCHER_SEQ_BASE))
+        let seq = entry.seq.saturating_sub(PROVIDER_WORKER_SWITCHER_SEQ_BASE).to_string();
+        crate::i18n::tr_args("chat.view.turn_seq", &[("seq", &seq)])
     } else {
         format!("#{}", entry.seq)
     }
@@ -113,12 +114,12 @@ pub(super) fn focus_active_entry_seq(focus: crate::chat::sessions::FocusTarget) 
     })
 }
 
-pub(super) const fn tool_status_name(status: ToolStatus) -> &'static str {
+pub(super) fn tool_status_name(status: ToolStatus) -> String {
     match status {
-        ToolStatus::Running => "running",
-        ToolStatus::Done => "done",
-        ToolStatus::Error => "error",
-        ToolStatus::Cancelled => "cancelled",
+        ToolStatus::Running => crate::i18n::tr("chat.tool.status_running"),
+        ToolStatus::Done => crate::i18n::tr("chat.tool.status_done"),
+        ToolStatus::Error => crate::i18n::tr("chat.tool.status_error"),
+        ToolStatus::Cancelled => crate::i18n::tr("chat.tool.status_cancelled"),
     }
 }
 
@@ -144,7 +145,8 @@ pub(super) fn transcript_lines_from_conversation(conversation: &[ConversationLin
             ConversationLine::User { content } => push_transcript_text(&mut lines, "> ", content),
             ConversationLine::Assistant { content } => push_transcript_text(&mut lines, "\u{23FA} ", content),
             ConversationLine::StreamingAssistant { content } => {
-                push_transcript_text(&mut lines, "\u{23FA} (streaming) ", content);
+                let prefix = crate::i18n::tr("chat.view.streaming_prefix");
+                push_transcript_text(&mut lines, &prefix, content);
             }
             ConversationLine::System { content } if super::render_conversation::is_spawn_boilerplate_text(content) => {}
             ConversationLine::System { content } | ConversationLine::Status { content, .. } => {
@@ -152,9 +154,9 @@ pub(super) fn transcript_lines_from_conversation(conversation: &[ConversationLin
             }
             ConversationLine::Tool { name, success } => {
                 if *success {
-                    lines.push(format!("\u{25CF} {name} \u{00B7} done"));
+                    lines.push(crate::i18n::tr_args("chat.view.tool_done", &[("name", name)]));
                 } else {
-                    lines.push(format!("\u{2717} {name} \u{00B7} failed"));
+                    lines.push(crate::i18n::tr_args("chat.view.tool_failed", &[("name", name)]));
                 }
             }
             ConversationLine::ToolResult {
@@ -194,7 +196,8 @@ pub(super) fn transcript_lines_from_conversation(conversation: &[ConversationLin
                 char_count,
                 folded: _,
             } => {
-                lines.push(format!("\u{2234} thinking \u{00B7} {char_count} chars"));
+                let count = char_count.to_string();
+                lines.push(crate::i18n::tr_args("chat.view.thinking_chars", &[("count", &count)]));
                 for row in content.lines() {
                     lines.push(format!("  {row}"));
                 }
@@ -236,11 +239,11 @@ pub fn latest_provider_worker_tool_summary_from_conversation(
                 } else {
                     args_preview
                 };
-                let summary = format!(
-                    "run {} {}: {}",
-                    tool_name,
-                    tool_status_name(*status),
-                    provider_worker_io_clip(args)
+                let status_label = tool_status_name(*status);
+                let clipped = provider_worker_io_clip(args);
+                let summary = crate::i18n::tr_args(
+                    "chat.view.worker_run_args",
+                    &[("tool", tool_name), ("status", &status_label), ("args", &clipped)],
                 );
                 Some(truncate_chars_with_ellipsis(
                     &summary,
@@ -249,8 +252,13 @@ pub fn latest_provider_worker_tool_summary_from_conversation(
                 ))
             }
             ConversationLine::Tool { name, success } => {
-                let status = if *success { "done" } else { "error" };
-                let summary = format!("run {name} {status}");
+                let status = if *success {
+                    crate::i18n::tr("chat.tool.status_done")
+                } else {
+                    crate::i18n::tr("chat.tool.status_error")
+                };
+                let summary =
+                    crate::i18n::tr_args("chat.view.worker_run_simple", &[("tool", name), ("status", &status)]);
                 Some(truncate_chars_with_ellipsis(
                     &summary,
                     PROVIDER_WORKER_TITLE_TOOL_MAX_CHARS,
@@ -302,11 +310,11 @@ pub fn provider_worker_io_lines_from_conversation(
                 } else {
                     args_preview
                 };
-                let mut head = format!(
-                    "run {} {}: {}",
-                    tool_name,
-                    tool_status_name(*status),
-                    provider_worker_io_clip(args)
+                let status_label = tool_status_name(*status);
+                let clipped = provider_worker_io_clip(args);
+                let mut head = crate::i18n::tr_args(
+                    "chat.view.worker_run_args",
+                    &[("tool", tool_name), ("status", &status_label), ("args", &clipped)],
                 );
                 if let Some(elapsed_ms) = elapsed_ms {
                     head.push_str(&format!(" ({elapsed_ms}ms)"));
@@ -314,28 +322,48 @@ pub fn provider_worker_io_lines_from_conversation(
                 lines.push(head);
                 if let Some(result) = result {
                     for part in result.lines().take(PROVIDER_WORKER_IO_RESULT_LINES) {
-                        lines.push(format!("output: {}", provider_worker_io_clip(part)));
+                        let clipped_part = provider_worker_io_clip(part);
+                        lines.push(crate::i18n::tr_args(
+                            "chat.view.worker_output",
+                            &[("text", &clipped_part)],
+                        ));
                     }
                 } else if matches!(status, ToolStatus::Running) {
-                    lines.push("output: pending".to_string());
+                    lines.push(crate::i18n::tr("chat.view.worker_output_pending"));
                 }
             }
             ConversationLine::Tool { name, success } => {
-                let status = if *success { "done" } else { "error" };
-                lines.push(format!("run {name} {status}"));
+                let status = if *success {
+                    crate::i18n::tr("chat.tool.status_done")
+                } else {
+                    crate::i18n::tr("chat.tool.status_error")
+                };
+                lines.push(crate::i18n::tr_args(
+                    "chat.view.worker_run_simple",
+                    &[("tool", name), ("status", &status)],
+                ));
             }
             ConversationLine::StreamingAssistant { content } => {
                 if !content.trim().is_empty() {
-                    lines.push(format!("assistant streaming: {}", provider_worker_io_clip(content)));
+                    let clipped = provider_worker_io_clip(content);
+                    lines.push(crate::i18n::tr_args(
+                        "chat.view.worker_assistant_streaming",
+                        &[("text", &clipped)],
+                    ));
                 }
             }
             ConversationLine::Assistant { content } => {
                 if !content.trim().is_empty() {
-                    lines.push(format!("assistant: {}", provider_worker_io_clip(content)));
+                    let clipped = provider_worker_io_clip(content);
+                    lines.push(crate::i18n::tr_args(
+                        "chat.view.worker_assistant",
+                        &[("text", &clipped)],
+                    ));
                 }
             }
             ConversationLine::Reasoning { char_count, .. } => {
-                lines.push(format!("thinking: {char_count} chars"));
+                let count = char_count.to_string();
+                lines.push(crate::i18n::tr_args("chat.view.worker_thinking", &[("count", &count)]));
             }
             ConversationLine::User { .. } | ConversationLine::System { .. } | ConversationLine::Status { .. } => {}
         }
@@ -343,9 +371,10 @@ pub fn provider_worker_io_lines_from_conversation(
     if let Some(streaming) = streaming
         && !streaming.accumulated.trim().is_empty()
     {
-        lines.push(format!(
-            "assistant streaming: {}",
-            provider_worker_io_clip(&streaming.accumulated)
+        let clipped = provider_worker_io_clip(&streaming.accumulated);
+        lines.push(crate::i18n::tr_args(
+            "chat.view.worker_assistant_streaming",
+            &[("text", &clipped)],
         ));
     }
     if lines.len() > max_lines {
@@ -383,7 +412,7 @@ pub fn build_transcript_view(
             .as_str()
             .to_string(),
         title: if session_title.trim().is_empty() {
-            "conversation transcript".to_string()
+            crate::i18n::tr("chat.view.transcript_title")
         } else {
             session_title.to_string()
         },
@@ -403,14 +432,14 @@ pub fn build_diff_view(
 ) -> crate::chat::sessions::ActiveSessionView {
     let mut lines = lines;
     if lines.is_empty() {
-        lines.push("(no workspace diff)".to_string());
+        lines.push(crate::i18n::tr("chat.view.no_diff"));
     }
     crate::chat::sessions::ActiveSessionView {
         turns: Vec::new(),
         seq: DIFF_SESSION_SEQ,
         kind: crate::chat::sessions::model::ManagedKind::Diff.as_str().to_string(),
         title: if title.trim().is_empty() {
-            "workspace diff".to_string()
+            crate::i18n::tr("chat.view.diff_title")
         } else {
             title.to_string()
         },

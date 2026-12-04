@@ -86,9 +86,17 @@ const MODEL_MIN_COLUMNS: usize = 10;
 /// The autonomy level as a phrase (`auth:full` read as "authentication").
 fn access_label(level: crate::security::AutonomyLevel) -> String {
     match level {
-        crate::security::AutonomyLevel::ReadOnly => "read-only access".to_string(),
-        crate::security::AutonomyLevel::Supervised => "supervised access".to_string(),
+        crate::security::AutonomyLevel::ReadOnly => crate::i18n::tr("chat.status.readonly_access"),
+        crate::security::AutonomyLevel::Supervised => crate::i18n::tr("chat.status.supervised_access"),
         crate::security::AutonomyLevel::Full => crate::i18n::tr("chat.status.full_access"),
+    }
+}
+
+fn chat_mode_label(mode: crate::agent::turn_contracts::ChatMode) -> String {
+    match mode {
+        crate::agent::turn_contracts::ChatMode::Plan => crate::i18n::tr("chat.mode.plan"),
+        crate::agent::turn_contracts::ChatMode::Edit => crate::i18n::tr("chat.mode.edit"),
+        crate::agent::turn_contracts::ChatMode::Auto => crate::i18n::tr("chat.mode.auto"),
     }
 }
 
@@ -169,17 +177,22 @@ fn ctx_segment(used: Option<usize>, window: Option<usize>, has_history: bool) ->
 fn usage_segments(summary: Option<MainSessionTokenUsageSummary>) -> [Segment; 2] {
     let Some(summary) = summary.filter(|summary| summary.has_usage()) else {
         return [
-            Segment::new("0 tok used", base_color(), Drop::Tokens),
+            Segment::new(
+                crate::i18n::tr_args("chat.status.tok_used", &[("tokens", "0")]),
+                base_color(),
+                Drop::Tokens,
+            ),
             Segment::new("$0.00", base_color(), Drop::Cost),
         ];
     };
     let prefix = if summary.has_estimates() { "~" } else { "" };
-    let tokens = format!(
-        "{prefix}{} tok used",
+    let compact = format!(
+        "{prefix}{}",
         crate::chat::session::format_token_count_compact(summary.total_tokens)
     );
+    let tokens = crate::i18n::tr_args("chat.status.tok_used", &[("tokens", &compact)]);
     let cost = if summary.cost_is_unknown() && summary.subscription_requests == 0 {
-        "cost unknown".to_owned()
+        crate::i18n::tr("chat.status.cost_unknown")
     } else if !summary.cost_is_unknown() && summary.subscription_requests == 0 {
         crate::chat::session::format_cost_usd_short(summary.known_cost_usd)
     } else {
@@ -193,7 +206,7 @@ fn usage_segments(summary: Option<MainSessionTokenUsageSummary>) -> [Segment; 2]
 
 fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
     let mut segments = vec![
-        Segment::new(state.chat_mode().label(), base_color(), Drop::Never).kept(0),
+        Segment::new(chat_mode_label(state.chat_mode()), base_color(), Drop::Never).kept(0),
         Segment::new(access_label(state.autonomy_level()), base_color(), Drop::Never).kept(4),
     ];
     let child_view = state.active_session_view().filter(|view| view.kind == "agent");
@@ -210,16 +223,28 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
     }
     let background = background_task_count(state);
     if background > 0 && child_view.is_none() && !super::task_panel::task_block_shown(state) {
-        let noun = if background == 1 { "task" } else { "tasks" };
+        let count_str = background.to_string();
+        let bg_key = if background == 1 {
+            "chat.status.bg_task_one"
+        } else {
+            "chat.status.bg_task_other"
+        };
         segments.push(
             Segment::new(
-                format!("{background} background {noun}"),
+                crate::i18n::tr_args(bg_key, &[("count", &count_str)]),
                 status_style::active(),
                 Drop::Never,
             )
             .kept(1),
         );
-        segments.push(Segment::new(format!("{MANAGE_KEY} to manage"), base_color(), Drop::Never).kept(2));
+        segments.push(
+            Segment::new(
+                crate::i18n::tr_args("chat.status.manage_hint", &[("key", MANAGE_KEY)]),
+                base_color(),
+                Drop::Never,
+            )
+            .kept(2),
+        );
     }
     if let Some(queue) = render_main_queue_status(state.main_queue_status()) {
         segments.push(Segment::new(queue, status_style::attention(), Drop::Never).kept(3));
@@ -384,12 +409,10 @@ pub(super) fn render_status_bar_line<V: BottomChromeView + ?Sized>(state: &V, wi
 
 /// While the transcript viewer (Ctrl+O) is open the line says how to move in
 /// it and leave it.
-const fn transcript_viewer_hint(ascii: bool) -> &'static str {
-    if ascii {
-        " Transcript | Up/Down PgUp/PgDn Home/End scroll | Esc to close"
-    } else {
-        " Transcript \u{00B7} \u{2191}/\u{2193} PgUp/PgDn Home/End scroll \u{00B7} Esc to close"
-    }
+fn transcript_viewer_hint(ascii: bool) -> String {
+    let sep = if ascii { " | " } else { " \u{00B7} " };
+    let arrows = if ascii { "Up/Down" } else { "\u{2191}/\u{2193}" };
+    crate::i18n::tr_args("chat.status.transcript_hint", &[("sep", sep), ("arrows", arrows)])
 }
 
 pub(super) fn render_status_line<V: BottomChromeView + ?Sized>(frame: &mut Frame, area: Rect, state: &V) {
@@ -402,11 +425,8 @@ pub(super) fn render_status_line<V: BottomChromeView + ?Sized>(frame: &mut Frame
         return;
     }
     if matches!(state.focus(), crate::chat::sessions::FocusTarget::Transcript) {
-        let hint = truncate_chars_with_ellipsis(
-            transcript_viewer_hint(state.ascii_fallback()),
-            area.width,
-            state.ascii_fallback(),
-        );
+        let raw_hint = transcript_viewer_hint(state.ascii_fallback());
+        let hint = truncate_chars_with_ellipsis(&raw_hint, area.width, state.ascii_fallback());
         frame.render_widget(
             Paragraph::new(hint).style(Style::default().fg(status_style::attention())),
             area,

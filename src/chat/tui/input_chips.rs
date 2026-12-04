@@ -90,9 +90,29 @@ pub(super) fn should_fold_paste(text: &str) -> bool {
 pub(super) fn text_chip_placeholder(id: usize, content: &str) -> String {
     let lines = pasted_line_count(content);
     let chars = content.chars().count();
-    let line_word = if lines == 1 { "line" } else { "lines" };
-    let char_word = if chars == 1 { "char" } else { "chars" };
-    format!("[Pasted text #{id}: {lines} {line_word}, {chars} {char_word}]")
+    let id_str = id.to_string();
+    let lines_str = lines.to_string();
+    let chars_str = chars.to_string();
+    let lines_label = crate::i18n::tr_args(
+        if lines == 1 {
+            "chat.tool.lines_one"
+        } else {
+            "chat.tool.lines_other"
+        },
+        &[("count", &lines_str)],
+    );
+    let chars_label = crate::i18n::tr_args(
+        if chars == 1 {
+            "chat.ui.chars_one"
+        } else {
+            "chat.ui.chars_other"
+        },
+        &[("count", &chars_str)],
+    );
+    crate::i18n::tr_args(
+        "chat.input.pasted_chip",
+        &[("id", &id_str), ("lines", &lines_label), ("chars", &chars_label)],
+    )
 }
 
 /// The visible label of image chip `id`, e.g. `[Image #1 shot.png 1024x768]`;

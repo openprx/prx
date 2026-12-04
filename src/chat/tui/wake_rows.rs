@@ -96,8 +96,17 @@ pub(super) fn push_wake_message(lines: &mut Vec<Line<'_>>, content: &str, ascii:
             }
             (head, clock.map(str::to_owned))
         }
-        Some(first) => (format!("message from {sender}{separator}{}", first.trim()), None),
-        None => (format!("message from {sender}"), None),
+        Some(first) => (
+            crate::i18n::tr_args(
+                "chat.wake.message_from_body",
+                &[("sender", &sender), ("sep", separator), ("body", first.trim())],
+            ),
+            None,
+        ),
+        None => (
+            crate::i18n::tr_args("chat.wake.message_from", &[("sender", &sender)]),
+            None,
+        ),
     };
     let mut row = vec![
         Span::styled(
@@ -124,11 +133,14 @@ pub(super) fn push_wake_message(lines: &mut Vec<Line<'_>>, content: &str, ascii:
     let hidden = rest.len().saturating_sub(WAKE_PREVIEW_MAX_LINES);
     if hidden > 0 {
         let ellipsis = if ascii { "..." } else { "\u{2026}" };
+        let count = hidden.to_string();
+        let key = if hidden == 1 {
+            "chat.wake.more_lines_one"
+        } else {
+            "chat.wake.more_lines_other"
+        };
         lines.push(Line::from(Span::styled(
-            format!(
-                "    {ellipsis} +{hidden} {} (Ctrl+O)",
-                if hidden == 1 { "line" } else { "lines" }
-            ),
+            crate::i18n::tr_args(key, &[("ellipsis", ellipsis), ("count", &count)]),
             Style::default().fg(super::status_style::context()),
         )));
     }

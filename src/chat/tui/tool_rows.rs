@@ -158,10 +158,16 @@ fn push_expanded_call(lines: &mut Vec<Line<'_>>, call: &ToolCallView<'_>, width:
     let hidden = total.saturating_sub(EXPANDED_MAX_LINES);
     if hidden > 0 {
         let ellipsis = if ascii { "..." } else { "\u{2026}" };
+        let count = hidden.to_string();
+        let key = if hidden == 1 {
+            "chat.tool.more_lines_full_one"
+        } else {
+            "chat.tool.more_lines_full_other"
+        };
         lines.push(Line::from(Span::styled(
-            format!(
-                "{PREVIEW_INDENT}{ellipsis} +{hidden} {} \u{00B7} Ctrl+O for the full transcript",
-                if hidden == 1 { "line" } else { "lines" }
+            crate::i18n::tr_args(
+                key,
+                &[("indent", PREVIEW_INDENT), ("ellipsis", ellipsis), ("count", &count)],
             ),
             style,
         )));
@@ -381,10 +387,33 @@ pub(super) fn body_lines(result: &str, full: bool) -> Vec<&str> {
 /// `+N −M lines`, a zero side omitted.
 fn change_summary(added: usize, removed: usize) -> String {
     match (added, removed) {
-        (0, 0) => "no change".to_owned(),
-        (added, 0) => format!("+{added} {}", if added == 1 { "line" } else { "lines" }),
-        (0, removed) => format!("\u{2212}{removed} {}", if removed == 1 { "line" } else { "lines" }),
-        (added, removed) => format!("+{added} \u{2212}{removed} lines"),
+        (0, 0) => crate::i18n::tr("chat.tool.change_none"),
+        (added, 0) => {
+            let count = added.to_string();
+            let key = if added == 1 {
+                "chat.tool.change_added_one"
+            } else {
+                "chat.tool.change_added_other"
+            };
+            crate::i18n::tr_args(key, &[("added", &count)])
+        }
+        (0, removed) => {
+            let count = removed.to_string();
+            let key = if removed == 1 {
+                "chat.tool.change_removed_one"
+            } else {
+                "chat.tool.change_removed_other"
+            };
+            crate::i18n::tr_args(key, &[("removed", &count)])
+        }
+        (added, removed) => {
+            let added_str = added.to_string();
+            let removed_str = removed.to_string();
+            crate::i18n::tr_args(
+                "chat.tool.change_both",
+                &[("added", &added_str), ("removed", &removed_str)],
+            )
+        }
     }
 }
 
@@ -405,15 +434,21 @@ fn call_metrics(call: &ToolCallView<'_>) -> Vec<String> {
                 }
             } else {
                 let count = output_lines(result).len();
-                parts.push(format!("{count} {}", if count == 1 { "line" } else { "lines" }));
+                let count_str = count.to_string();
+                let key = if count == 1 {
+                    "chat.tool.lines_one"
+                } else {
+                    "chat.tool.lines_other"
+                };
+                parts.push(crate::i18n::tr_args(key, &[("count", &count_str)]));
             }
         }
-        ToolStatus::Error => parts.push("failed".to_owned()),
-        ToolStatus::Cancelled => parts.push("cancelled".to_owned()),
+        ToolStatus::Error => parts.push(crate::i18n::tr("chat.tool.status_failed")),
+        ToolStatus::Cancelled => parts.push(crate::i18n::tr("chat.tool.status_cancelled")),
         ToolStatus::Running => {}
     }
     if let Some(code) = nonzero_exit_code(result) {
-        parts.push(format!("exit {code}"));
+        parts.push(crate::i18n::tr_args("chat.tool.exit_code", &[("code", code)]));
     }
     if matches!(call.status, ToolStatus::Done) && result.len() > SIZE_SHOWN_ABOVE_BYTES {
         parts.push(format_bytes(result.len()));
@@ -534,9 +569,14 @@ fn push_group_row(lines: &mut Vec<Line<'_>>, group: &[ToolCallView<'_>], width: 
     let head = format!("{} \u{00D7}{}", last.name, group.len());
     let mut metrics = Vec::new();
     if total_ms > 0 {
-        metrics.push(format!("{} total", format_tool_duration(total_ms)));
+        let duration = format_tool_duration(total_ms);
+        metrics.push(crate::i18n::tr_args(
+            "chat.tool.group_total",
+            &[("duration", &duration)],
+        ));
     }
-    metrics.push(format!("last: {}", argument_summary(last, ascii)));
+    let summary = argument_summary(last, ascii);
+    metrics.push(crate::i18n::tr_args("chat.tool.group_last", &[("summary", &summary)]));
     push_fitted_row(lines, dot_span(last.status, ascii), &head, "", metrics, width, ascii);
 }
 
@@ -587,10 +627,16 @@ fn push_preview_rows(lines: &mut Vec<Line<'_>>, body: &[&str], style: Style, wid
     let hidden = body.len().saturating_sub(PREVIEW_MAX_LINES);
     if hidden > 0 {
         let ellipsis = if ascii { "..." } else { "\u{2026}" };
+        let count = hidden.to_string();
+        let key = if hidden == 1 {
+            "chat.tool.more_lines_one"
+        } else {
+            "chat.tool.more_lines_other"
+        };
         lines.push(Line::from(Span::styled(
-            format!(
-                "{PREVIEW_INDENT}{ellipsis} +{hidden} {}",
-                if hidden == 1 { "line" } else { "lines" }
+            crate::i18n::tr_args(
+                key,
+                &[("indent", PREVIEW_INDENT), ("ellipsis", ellipsis), ("count", &count)],
             ),
             Style::default().fg(Color::DarkGray),
         )));
