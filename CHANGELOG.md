@@ -7,10 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.9.0] - 2026-12-03
+## [0.9.0] - 2026-12-04
 
 ### Removed
 
+- External Codex CLI `auth.json` import (`[auth] codex_auth_json_auto_import`
+  and `codex_auth_json_path`) is removed. Sign in to OpenAI Codex using
+  compliant Sign in with ChatGPT loopback PKCE in `prx init --interactive` or
+  `prx auth login --provider openai-codex`.
 - The tool scheduler's shared-resource barriers are removed. Tool calls of
   different sessions run concurrently: a long `shell`, `delegate` or memory
   write in one session no longer makes another session's `shell`,
@@ -234,6 +238,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- End-to-end invocation traceability and KV cache forwarding: `delegate` records
+  full parent lineage (`parent_run_id`, `parent_session_key`,
+  `parent_operation_id`) across delegate events and transcripts; MCP
+  `mcp.request` logs correlate caller `(operation_id, run_id)` without modifying
+  JSON-RPC wire payloads, and cumulative MCP usage counters persist to
+  `<workspace_dir>/memory/mcp-usage.json` (mode `0600`, atomic replacement,
+  symlink refusal with `O_NOFOLLOW | O_NONBLOCK`, 1 MiB read cap, fail-open);
+  providers capture sanitized upstream `provider_response_id` and reasoning or
+  cached token telemetry (including Gemini `cachedContentTokenCount` and
+  `thoughtsTokenCount`) and forward a hashed `prompt_cache_key` (`prx-<32hex>`)
+  on OpenAI and OpenRouter requests.
+- Redesigned interactive `prx init --interactive` wizard with a centered
+  animated terminal stage, zero-emoji layout, and guided OpenAI Codex loopback
+  PKCE OAuth login (including paste-redirect fallback).
+- Unified 5-theme terminal palette (`jade` default deep ink-emerald, `cyber`,
+  `amber`, `crimson`, `mono`) shared by `prx init` and `prx chat`, with live
+  switching (`t` in `prx init --interactive`, `/theme <name>` in `prx chat`),
+  `PRX_THEME` / `PRX_CHAT_THEME` environment overrides, and persistence in
+  `<state_dir>/state/theme`.
+- Complete 15-locale CLI, `prx init`, and `prx chat` TUI internationalization
+  (`ar`, `de`, `en`, `es`, `fr`, `hi`, `id`, `it`, `ja`, `ko`, `pt-BR`, `ru`,
+  `tr`, `zh-CN`, `zh-TW`; 1,070 localized keys per locale) aligned with
+  Ramflux, supporting `--lang <tag>`, `PRX_LANG`, persisted
+  `<state_dir>/state/locale`, BCP 47 system locale detection, the live `l`
+  locale picker in `prx init --interactive`, and `/lang` in `prx chat`.
+- OS-aware 2026 local inference runtimes and loopback port detection: adds
+  first-class local OpenAI-compatible runtime support for `sglang`,
+  `docker-model-runner` (`dmr`, `docker`), `foundry-local` (`foundry`),
+  `lemonade` (`lemonade-server`), `exo`, `omlx`, `vllm-mlx` (`vllm-metal`), and
+  `mlx-lm` (`mlx`) alongside `ollama`, `lmstudio`, `llamacpp`, and `vllm`, with
+  platform-prioritized wizard ordering (prioritizing Apple Silicon MLX runtimes
+  on macOS) and fast 150 ms loopback port detection in `prx init --interactive`.
 - Path-independent workspace identity (`<workspace_dir>/memory/workspace-id`,
   mode `0600`, `ws-<uuid>`): moving or copying a state directory preserves the
   same workspace identity, session continuation (`--continue`), and Main agent
@@ -591,6 +627,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Refresh the embedded model catalog to revision `2026-12-04.1` (260 models
+  across 31 providers; +45 models added, 4 deprecated, and 5 provider defaults
+  upgraded: `openai/gpt-6.2-sol`, `qwen/qwen4-max`, `minimax/MiniMax-M4`,
+  `glm/glm-5.4`, and `zai/glm-5.4`).
+- Align default `prx init` scaffolded workspace templates (`SOUL.md`,
+  `IDENTITY.md`, `AGENTS.md`, `THINKING.md`, `USER.md`, `BOOTSTRAP.md`,
+  `MEMORY.md`, `TOOLS.md`, `HEARTBEAT.md`) with the commander `SOUL.md`
+  identity baseline.
 - ramflux bridge: approval outcomes are reported with `approval.resolved`
   (approved, denied, expired, cancelled, with the reason `host_decision`,
   `deadline` or `request_refused`); a host `expired` decision is no longer
