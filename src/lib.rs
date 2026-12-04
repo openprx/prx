@@ -128,6 +128,7 @@ pub mod gateway;
 pub(crate) mod health;
 pub mod heartbeat;
 pub(crate) mod hooks;
+pub mod i18n;
 pub mod identity;
 pub mod initialization;
 pub mod integrations;

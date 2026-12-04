@@ -15,18 +15,18 @@ pub(super) async fn setup_provider(
     state_dir: &Path,
 ) -> Result<(String, String, String, Option<String>)> {
     // ── Tier selection ──
-    let tiers = vec![
-        "01  Primary Cores (OpenRouter, OpenAI Codex, Anthropic, OpenAI, Gemini, Venice)",
-        "02  High-Velocity Inference (Groq, Fireworks, Together AI, NVIDIA NIM)",
-        "03  Gateway & Mesh (Vercel AI, Cloudflare AI, Astrai, Amazon Bedrock)",
-        "04  Specialized Engines (Kimi, GLM, MiniMax, Qwen, Qianfan, Z.AI, Cohere)",
-        "05  Sovereign Local (Ollama, llama.cpp — zero cloud dependency)",
-        "06  Custom Endpoint (OpenAI-compatible neural bridge)",
+    let tier_keys = [
+        "init.provider.tier.primary",
+        "init.provider.tier.fast",
+        "init.provider.tier.gateway",
+        "init.provider.tier.specialized",
+        "init.provider.tier.local",
+        "init.provider.tier.custom",
     ];
 
     let tier_idx = Select::new()
-        .with_prompt("Select neural link category")
-        .items(&tiers)
+        .with_prompt_key("init.provider.category_prompt")
+        .item_keys(&tier_keys)
         .default(0)
         .interact()?;
 
@@ -134,7 +134,7 @@ pub(super) async fn setup_provider(
     let provider_labels: Vec<&str> = providers.iter().map(|(_, label)| *label).collect();
 
     let provider_idx = Select::new()
-        .with_prompt("  Select your AI provider")
+        .with_prompt_key("init.provider.select_prompt")
         .items(&provider_labels)
         .default(0)
         .interact()?;
@@ -565,15 +565,12 @@ pub(super) fn quick_summary_provider_line(config: &Config) -> String {
 }
 
 async fn prompt_openai_codex_credential(state_dir: &Path) -> Result<(String, Option<String>)> {
-    let choices = [
-        "Sign in with ChatGPT now (browser OAuth PKCE)",
-        "Sign in later (run `prx auth login --provider openai-codex`)",
-    ];
+    let choice_keys = ["init.provider.codex.now", "init.provider.codex.later"];
     println!();
-    print_bullet("OpenAI Codex uses compliant Sign in with ChatGPT OAuth (no API key).");
+    print_bullet(&crate::i18n::tr("init.provider.codex.note"));
     let index = Select::new()
-        .with_prompt("  How should OpenAI Codex authenticate?")
-        .items(&choices)
+        .with_prompt_key("init.provider.codex.prompt")
+        .item_keys(&choice_keys)
         .default(0)
         .interact()?;
     if index == 0 {
@@ -637,8 +634,9 @@ async fn sign_in_openai_codex(state_dir: &Path) -> Result<Option<String>> {
         crate::auth::openai_oauth::OPENAI_OAUTH_REDIRECT_URI,
     );
 
+    let waiting_label = crate::i18n::tr("init.oauth.waiting_codex");
     let callback = match super::stage::run_with_pulse(
-        "Awaiting OpenAI loopback handshake on 127.0.0.1:1455",
+        &waiting_label,
         crate::auth::openai_oauth::receive_loopback_code(&pkce.state, std::time::Duration::from_mins(3)),
     )
     .await
@@ -665,8 +663,9 @@ async fn sign_in_openai_codex(state_dir: &Path) -> Result<Option<String>> {
             "Sign in with ChatGPT did not return an issued oaiapp_ client id. Run `prx auth login --provider openai-codex` again."
         );
     };
+    let exchanging_label = crate::i18n::tr("init.oauth.exchanging_codex");
     let token_set = super::stage::run_with_pulse(
-        "Exchanging PKCE code for OAuth session tokens",
+        &exchanging_label,
         crate::auth::openai_oauth::exchange_code_for_tokens(&client, &code, &pkce, &exchange_client_id),
     )
     .await?;

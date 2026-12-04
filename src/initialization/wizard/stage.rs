@@ -135,7 +135,7 @@ fn interactive_stage_enabled() -> bool {
 struct StageState {
     step_current: u8,
     step_total: u8,
-    step_code: String,
+    step_title_key: Option<&'static str>,
     step_title: String,
     telemetry: Vec<(String, String)>,
     notes: Vec<String>,
@@ -287,14 +287,15 @@ pub(super) fn print_ok(text: &str) {
     let _ = out.flush();
 }
 
-pub(super) fn print_step(current: u8, total: u8, title: &str) {
+pub(super) fn print_step_key(current: u8, total: u8, title_key: &'static str) {
+    let title = crate::i18n::tr(title_key);
     let code = phase_codename(current, total);
     {
         let mut state = STAGE.lock();
         state.step_current = current;
         state.step_total = total;
-        state.step_code = code.to_string();
-        state.step_title = title.to_string();
+        state.step_title_key = Some(title_key);
+        state.step_title = title.clone();
         state.notes.clear();
         state.tick = state.tick.wrapping_add(1);
     }
@@ -328,7 +329,7 @@ pub(super) fn print_step(current: u8, total: u8, title: &str) {
 
 pub(super) fn play_awakening(subtitle_override: Option<&str>) {
     reset_stage();
-    let subtitle = subtitle_override.unwrap_or("A solitary commander awakens in the digital dark.");
+    let subtitle = subtitle_override.map_or_else(|| crate::i18n::tr("init.awakening.subtitle"), ToString::to_string);
     let palette = Palette::active();
 
     if !interactive_stage_enabled() {
@@ -336,7 +337,13 @@ pub(super) fn play_awakening(subtitle_override: Option<&str>) {
         for line in PRX_LOGO {
             println!("  {line}");
         }
-        println!("  OPENPRX v{} · SELF-EVOLVING CORE", env!("CARGO_PKG_VERSION"));
+        println!(
+            "  {}",
+            crate::i18n::tr_args(
+                "init.awakening.banner_compact",
+                &[("version", env!("CARGO_PKG_VERSION"))]
+            )
+        );
         println!("  {subtitle}");
         println!();
         return;
@@ -346,6 +353,11 @@ pub(super) fn play_awakening(subtitle_override: Option<&str>) {
     let Ok(_guard) = RawModeGuard::enter() else {
         return;
     };
+
+    let meta = crate::i18n::tr_args("init.awakening.meta", &[("version", env!("CARGO_PKG_VERSION"))]);
+    let core_val = crate::i18n::tr_args("init.awakening.core_val", &[("version", env!("CARGO_PKG_VERSION"))]);
+    let evolution_val = crate::i18n::tr("init.awakening.evolution_val");
+    let guardian_val = crate::i18n::tr("init.awakening.guardian_val");
 
     let total_frames = 38usize;
     for frame in 0..total_frames {
@@ -368,10 +380,6 @@ pub(super) fn play_awakening(subtitle_override: Option<&str>) {
 
         let _ = queue!(out, Print("\r\n"));
 
-        let meta = format!(
-            "O P E N P R X   v {}   //   S E L F - E V O L V I N G   C O R E",
-            env!("CARGO_PKG_VERSION")
-        );
         let _ = write_centered_colored(&mut out, layout.cols, &meta, palette.steel, false);
 
         let wave = synaptic_wave(36, frame);
@@ -379,13 +387,9 @@ pub(super) fn play_awakening(subtitle_override: Option<&str>) {
         let _ = queue!(out, Print("\r\n"));
 
         let stages = [
-            (
-                12usize,
-                "NEURAL CORE      ",
-                format!("v{} · SOVEREIGN", env!("CARGO_PKG_VERSION")),
-            ),
-            (18usize, "EVOLUTION ENGINE ", "ONLINE · SELF-ADAPTING".to_string()),
-            (24usize, "GUARDIAN LINK    ", "AWAITING ALIGNMENT".to_string()),
+            (12usize, "NEURAL CORE      ", core_val.as_str()),
+            (18usize, "EVOLUTION ENGINE ", evolution_val.as_str()),
+            (24usize, "GUARDIAN LINK    ", guardian_val.as_str()),
         ];
         for (threshold, key, val) in &stages {
             if frame >= *threshold {
@@ -414,7 +418,7 @@ pub(super) fn play_awakening(subtitle_override: Option<&str>) {
 
         let _ = queue!(out, Print("\r\n"));
         if frame >= 28 {
-            let _ = write_centered_colored(&mut out, layout.cols, subtitle, palette.ice, true);
+            let _ = write_centered_colored(&mut out, layout.cols, &subtitle, palette.ice, true);
         } else {
             let _ = queue!(out, Print("\r\n"));
         }
@@ -444,6 +448,10 @@ pub(super) fn play_synthesis_ignition() {
         return;
     };
 
+    let card_title = crate::i18n::tr("init.synthesis.title");
+    let synced_label = crate::i18n::tr("init.synthesis.synced");
+    let queued_label = crate::i18n::tr("init.synthesis.queued");
+
     for lit in 1..=IDENTITY_PROTOCOLS.len() {
         let layout = Layout::current();
         let snapshot = snapshot_state(lit);
@@ -451,19 +459,17 @@ pub(super) fn play_synthesis_ignition() {
         let inner = layout.inner_width();
         let pad = " ".repeat(layout.left_pad);
 
-        let _ = write_card_top(
-            &mut out,
-            &pad,
-            layout.card_width,
-            "CORE SYNTHESIS · IDENTITY MATRIX",
-            palette,
-        );
+        let _ = write_card_top(&mut out, &pad, layout.card_width, &card_title, palette);
         let _ = write_card_blank(&mut out, &pad, inner, palette);
         for (idx, file) in IDENTITY_PROTOCOLS.iter().enumerate() {
             let ready = idx < lit;
             let tag = if ready { "[ok]" } else { "[..]" };
-            let status = if ready { "SYNCED" } else { "QUEUED" };
-            let line_pad = inner.saturating_sub(file.len() + status.len() + 9);
+            let status = if ready {
+                synced_label.as_str()
+            } else {
+                queued_label.as_str()
+            };
+            let line_pad = inner.saturating_sub(measure_text_width(file) + measure_text_width(status) + 9);
             let _ = queue!(
                 out,
                 Print(&pad),
@@ -501,6 +507,8 @@ pub(super) fn print_oauth_handoff(title: &str, url: &str, redirect_uri: &str) {
     let palette = Palette::active();
     let layout = Layout::current();
     let mut out = stdout();
+    let open_msg = crate::i18n::tr("init.oauth.open_url");
+    let listener_msg = crate::i18n::tr_args("init.oauth.listener", &[("uri", redirect_uri)]);
 
     if interactive_stage_enabled() {
         let snapshot = snapshot_state(0);
@@ -509,22 +517,12 @@ pub(super) fn print_oauth_handoff(title: &str, url: &str, redirect_uri: &str) {
         let inner = layout.inner_width();
         let _ = write_card_top(&mut out, &pad, layout.card_width, title, palette);
         let _ = write_card_blank(&mut out, &pad, inner, palette);
-        let _ = write_card_text(
-            &mut out,
-            &pad,
-            inner,
-            "Open the authorization URL below in your browser and approve access.",
-            palette.ice,
-            palette,
-        );
-        let _ = write_card_text(
-            &mut out,
-            &pad,
-            inner,
-            &format!("Callback listener bound to {redirect_uri}"),
-            palette.steel,
-            palette,
-        );
+        for wrapped in wrap_text(&open_msg, inner) {
+            let _ = write_card_text(&mut out, &pad, inner, &wrapped, palette.ice, palette);
+        }
+        for wrapped in wrap_text(&listener_msg, inner) {
+            let _ = write_card_text(&mut out, &pad, inner, &wrapped, palette.steel, palette);
+        }
         let _ = write_card_blank(&mut out, &pad, inner, palette);
         let _ = write_card_bottom(&mut out, &pad, layout.card_width, palette);
         let _ = queue!(
@@ -538,10 +536,10 @@ pub(super) fn print_oauth_handoff(title: &str, url: &str, redirect_uri: &str) {
         );
         let _ = out.flush();
     } else {
-        println!("  Open this URL in your browser and approve access:");
+        println!("  {open_msg}");
         println!("  {url}");
         println!();
-        println!("  Waiting for callback at {redirect_uri} ...");
+        println!("  {listener_msg}");
     }
 }
 
@@ -607,7 +605,9 @@ where
 
 pub(super) struct Select {
     prompt: String,
+    prompt_key: Option<&'static str>,
     items: Vec<String>,
+    item_keys: Option<Vec<&'static str>>,
     default: usize,
 }
 
@@ -615,18 +615,34 @@ impl Select {
     pub(super) const fn new() -> Self {
         Self {
             prompt: String::new(),
+            prompt_key: None,
             items: Vec::new(),
+            item_keys: None,
             default: 0,
         }
     }
 
     pub(super) fn with_prompt<S: Into<String>>(mut self, prompt: S) -> Self {
         self.prompt = prompt.into().trim().to_string();
+        self.prompt_key = None;
+        self
+    }
+
+    pub(super) fn with_prompt_key(mut self, key: &'static str) -> Self {
+        self.prompt = crate::i18n::tr(key);
+        self.prompt_key = Some(key);
         self
     }
 
     pub(super) fn items<T: ToString, I: AsRef<[T]>>(mut self, items: I) -> Self {
         self.items = items.as_ref().iter().map(ToString::to_string).collect();
+        self.item_keys = None;
+        self
+    }
+
+    pub(super) fn item_keys(mut self, keys: &[&'static str]) -> Self {
+        self.items = keys.iter().map(|k| crate::i18n::tr(k)).collect();
+        self.item_keys = Some(keys.to_vec());
         self
     }
 
@@ -650,7 +666,13 @@ impl Select {
             return Ok(idx);
         }
 
-        let chosen = run_live_select(&self.prompt, &self.items, initial)?;
+        let chosen = run_live_select(
+            &self.prompt,
+            self.prompt_key,
+            &self.items,
+            self.item_keys.as_deref(),
+            initial,
+        )?;
         clear_notes();
         Ok(chosen)
     }
@@ -658,6 +680,7 @@ impl Select {
 
 pub(super) struct Confirm {
     prompt: String,
+    prompt_key: Option<&'static str>,
     default: bool,
 }
 
@@ -665,12 +688,20 @@ impl Confirm {
     pub(super) const fn new() -> Self {
         Self {
             prompt: String::new(),
+            prompt_key: None,
             default: false,
         }
     }
 
     pub(super) fn with_prompt<S: Into<String>>(mut self, prompt: S) -> Self {
         self.prompt = prompt.into().trim().to_string();
+        self.prompt_key = None;
+        self
+    }
+
+    pub(super) fn with_prompt_key(mut self, key: &'static str) -> Self {
+        self.prompt = crate::i18n::tr(key);
+        self.prompt_key = Some(key);
         self
     }
 
@@ -689,7 +720,7 @@ impl Confirm {
             return Ok(val);
         }
 
-        let val = run_live_confirm(&self.prompt, self.default)?;
+        let val = run_live_confirm(&self.prompt, self.prompt_key, self.default)?;
         clear_notes();
         Ok(val)
     }
@@ -766,7 +797,108 @@ impl Password {
 
 // ── Live Animated Select & Confirm Loops ─────────────────────────
 
-fn run_live_select(prompt: &str, items: &[String], initial: usize) -> Result<usize> {
+fn run_language_picker(out: &mut Stdout, tick: &mut usize) -> Result<()> {
+    let resolved_sys = crate::i18n::detect_system_locale();
+    let resolved_name = crate::i18n::locale_endonym(resolved_sys);
+    let mut entries: Vec<(crate::i18n::LocaleSelection, String)> = Vec::with_capacity(crate::i18n::SHIPPED.len() + 1);
+    entries.push((
+        crate::i18n::LocaleSelection::FollowSystem,
+        crate::i18n::tr_args("init.lang_picker.follow_system", &[("resolved", &resolved_name)]),
+    ));
+    for meta in crate::i18n::SHIPPED {
+        entries.push((
+            crate::i18n::LocaleSelection::Explicit(meta.id),
+            format!("{:<7} {}", meta.tag, crate::i18n::locale_endonym(meta.id)),
+        ));
+    }
+
+    let mut selected = if crate::i18n::is_follow_system() {
+        0
+    } else {
+        let cur = crate::i18n::active_locale();
+        crate::i18n::SHIPPED
+            .iter()
+            .position(|m| m.id == cur)
+            .map_or(0, |idx| idx + 1)
+    };
+    let mut scroll = 0usize;
+    let labels: Vec<String> = entries.iter().map(|(_, label)| label.clone()).collect();
+
+    loop {
+        let palette = Palette::active();
+        let layout = Layout::current();
+        let visible_cap = MAX_VISIBLE_ITEMS.min(layout.rows.saturating_sub(18).max(4));
+        if selected < scroll {
+            scroll = selected;
+        } else if selected >= scroll + visible_cap {
+            scroll = selected.saturating_add(1).saturating_sub(visible_cap);
+        }
+
+        let mut snapshot = snapshot_state(*tick);
+        snapshot.step_title = crate::i18n::tr("init.lang_picker.title");
+        snapshot.notes.clear();
+        let prompt = crate::i18n::tr("init.lang_picker.prompt");
+        render_select_frame(
+            out,
+            layout,
+            palette,
+            &snapshot,
+            &prompt,
+            &labels,
+            selected,
+            scroll,
+            visible_cap,
+        )?;
+        out.flush()?;
+
+        if event::poll(Duration::from_millis(85))? {
+            if let Event::Key(key) = event::read()? {
+                if key.kind == KeyEventKind::Press {
+                    if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'C')) {
+                        anyhow::bail!("{}", crate::i18n::tr("init.cancelled"));
+                    }
+                    match key.code {
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            selected = if selected == 0 {
+                                labels.len().saturating_sub(1)
+                            } else {
+                                selected - 1
+                            };
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            selected = (selected + 1) % labels.len();
+                        }
+                        KeyCode::Char('t' | 'T') => {
+                            let _ = crate::ui_theme::cycle_active_theme();
+                        }
+                        KeyCode::Home => selected = 0,
+                        KeyCode::End => selected = labels.len().saturating_sub(1),
+                        KeyCode::Enter => {
+                            if let Some((selection, _)) = entries.get(selected) {
+                                crate::i18n::set_locale(*selection);
+                            }
+                            return Ok(());
+                        }
+                        KeyCode::Esc | KeyCode::Char('l' | 'L') => {
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        } else {
+            *tick = tick.wrapping_add(1);
+        }
+    }
+}
+
+fn run_live_select(
+    prompt: &str,
+    prompt_key: Option<&'static str>,
+    items: &[String],
+    item_keys: Option<&[&'static str]>,
+    initial: usize,
+) -> Result<usize> {
     let mut out = stdout();
     let _guard = RawModeGuard::enter()?;
     let mut selected = initial;
@@ -776,6 +908,11 @@ fn run_live_select(prompt: &str, items: &[String], initial: usize) -> Result<usi
     loop {
         let palette = Palette::active();
         let layout = Layout::current();
+        let live_prompt = prompt_key.map_or_else(|| prompt.to_string(), crate::i18n::tr);
+        let live_items: Vec<String> = item_keys.map_or_else(
+            || items.to_vec(),
+            |keys| keys.iter().map(|k| crate::i18n::tr(k)).collect(),
+        );
         let visible_cap = MAX_VISIBLE_ITEMS.min(layout.rows.saturating_sub(18).max(4));
         if selected < scroll {
             scroll = selected;
@@ -789,8 +926,8 @@ fn run_live_select(prompt: &str, items: &[String], initial: usize) -> Result<usi
             layout,
             palette,
             &snapshot,
-            prompt,
-            items,
+            &live_prompt,
+            &live_items,
             selected,
             scroll,
             visible_cap,
@@ -801,34 +938,37 @@ fn run_live_select(prompt: &str, items: &[String], initial: usize) -> Result<usi
             if let Event::Key(key) = event::read()? {
                 if key.kind == KeyEventKind::Press {
                     if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'C')) {
-                        anyhow::bail!("Initialization cancelled by user");
+                        anyhow::bail!("{}", crate::i18n::tr("init.cancelled"));
                     }
                     match key.code {
                         KeyCode::Up | KeyCode::Char('k') => {
                             selected = if selected == 0 {
-                                items.len().saturating_sub(1)
+                                live_items.len().saturating_sub(1)
                             } else {
                                 selected - 1
                             };
                         }
                         KeyCode::Down | KeyCode::Char('j') => {
-                            selected = (selected + 1) % items.len();
+                            selected = (selected + 1) % live_items.len();
                         }
                         KeyCode::Char('t' | 'T') => {
                             let _ = crate::ui_theme::cycle_active_theme();
                         }
+                        KeyCode::Char('l' | 'L') => {
+                            run_language_picker(&mut out, &mut tick)?;
+                        }
                         KeyCode::Home => selected = 0,
-                        KeyCode::End => selected = items.len().saturating_sub(1),
+                        KeyCode::End => selected = live_items.len().saturating_sub(1),
                         KeyCode::PageUp => selected = selected.saturating_sub(visible_cap),
                         KeyCode::PageDown => {
-                            selected = (selected + visible_cap).min(items.len().saturating_sub(1));
+                            selected = (selected + visible_cap).min(live_items.len().saturating_sub(1));
                         }
                         KeyCode::Enter => {
                             STAGE.lock().tick = tick;
                             return Ok(selected);
                         }
                         KeyCode::Esc => {
-                            anyhow::bail!("Initialization cancelled by user");
+                            anyhow::bail!("{}", crate::i18n::tr("init.cancelled"));
                         }
                         _ => {}
                     }
@@ -840,7 +980,7 @@ fn run_live_select(prompt: &str, items: &[String], initial: usize) -> Result<usi
     }
 }
 
-fn run_live_confirm(prompt: &str, default: bool) -> Result<bool> {
+fn run_live_confirm(prompt: &str, prompt_key: Option<&'static str>, default: bool) -> Result<bool> {
     let mut out = stdout();
     let _guard = RawModeGuard::enter()?;
     let mut choice = default;
@@ -849,15 +989,16 @@ fn run_live_confirm(prompt: &str, default: bool) -> Result<bool> {
     loop {
         let palette = Palette::active();
         let layout = Layout::current();
+        let live_prompt = prompt_key.map_or_else(|| prompt.to_string(), crate::i18n::tr);
         let snapshot = snapshot_state(tick);
-        render_confirm_frame(&mut out, layout, palette, &snapshot, prompt, choice)?;
+        render_confirm_frame(&mut out, layout, palette, &snapshot, &live_prompt, choice)?;
         out.flush()?;
 
         if event::poll(Duration::from_millis(85))? {
             if let Event::Key(key) = event::read()? {
                 if key.kind == KeyEventKind::Press {
                     if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c' | 'C')) {
-                        anyhow::bail!("Initialization cancelled by user");
+                        anyhow::bail!("{}", crate::i18n::tr("init.cancelled"));
                     }
                     match key.code {
                         KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down | KeyCode::Tab => {
@@ -865,6 +1006,9 @@ fn run_live_confirm(prompt: &str, default: bool) -> Result<bool> {
                         }
                         KeyCode::Char('t' | 'T') => {
                             let _ = crate::ui_theme::cycle_active_theme();
+                        }
+                        KeyCode::Char('l' | 'L') => {
+                            run_language_picker(&mut out, &mut tick)?;
                         }
                         KeyCode::Char('y' | 'Y') => {
                             STAGE.lock().tick = tick;
@@ -879,7 +1023,7 @@ fn run_live_confirm(prompt: &str, default: bool) -> Result<bool> {
                             return Ok(choice);
                         }
                         KeyCode::Esc => {
-                            anyhow::bail!("Initialization cancelled by user");
+                            anyhow::bail!("{}", crate::i18n::tr("init.cancelled"));
                         }
                         _ => {}
                     }
@@ -905,11 +1049,14 @@ struct StageSnapshot {
 
 fn snapshot_state(tick_offset: usize) -> StageSnapshot {
     let state = STAGE.lock();
+    let step_title = state
+        .step_title_key
+        .map_or_else(|| state.step_title.clone(), crate::i18n::tr);
     StageSnapshot {
         step_current: state.step_current,
         step_total: state.step_total,
-        step_code: state.step_code.clone(),
-        step_title: state.step_title.clone(),
+        step_code: phase_codename(state.step_current, state.step_total),
+        step_title,
         telemetry: state.telemetry.clone(),
         notes: state.notes.clone(),
         tick: state.tick.wrapping_add(tick_offset),
@@ -941,17 +1088,17 @@ fn render_cockpit_header(
     )?;
 
     if compact {
-        let banner = format!("O P E N P R X   v{}  ·  SELF-EVOLVING CORE", env!("CARGO_PKG_VERSION"));
+        let banner = crate::i18n::tr_args(
+            "init.awakening.banner_compact",
+            &[("version", env!("CARGO_PKG_VERSION"))],
+        );
         write_centered_colored(out, layout.cols, &banner, palette.cyan, true)?;
     } else {
         for (idx, row) in PRX_LOGO.iter().enumerate() {
             let color = logo_row_color(idx, palette);
             write_centered_shimmer_row(out, layout.cols, row, color, palette.ice, snap.tick, idx)?;
         }
-        let sub = format!(
-            "OPENPRX v{}  ·  SELF-EVOLVING DIGITAL COMMANDER",
-            env!("CARGO_PKG_VERSION")
-        );
+        let sub = crate::i18n::tr_args("init.awakening.sub", &[("version", env!("CARGO_PKG_VERSION"))]);
         write_centered_colored(out, layout.cols, &sub, palette.steel, false)?;
     }
 
@@ -1020,14 +1167,9 @@ fn render_select_frame(
     write_card_blank(out, &pad, inner, palette)?;
 
     if scroll > 0 {
-        write_card_text(
-            out,
-            &pad,
-            inner,
-            &format!("  ^ {scroll} more above"),
-            palette.slate,
-            palette,
-        )?;
+        let count = scroll.to_string();
+        let msg = crate::i18n::tr_args("init.scroll.above", &[("count", &count)]);
+        write_card_text(out, &pad, inner, &msg, palette.slate, palette)?;
     }
 
     let end = (scroll + visible_cap).min(items.len());
@@ -1081,20 +1223,16 @@ fn render_select_frame(
 
     let below = items.len().saturating_sub(end);
     if below > 0 {
-        write_card_text(
-            out,
-            &pad,
-            inner,
-            &format!("  v {below} more below"),
-            palette.slate,
-            palette,
-        )?;
+        let count = below.to_string();
+        let msg = crate::i18n::tr_args("init.scroll.below", &[("count", &count)]);
+        write_card_text(out, &pad, inner, &msg, palette.slate, palette)?;
     }
 
     write_card_blank(out, &pad, inner, palette)?;
     write_card_bottom(out, &pad, layout.card_width, palette)?;
     let theme_name = crate::ui_theme::active_theme().name();
-    let hint = format!("up/down navigate  ·  Enter confirm  ·  t theme ({theme_name})  ·  Ctrl+C abort");
+    let lang_tag = crate::i18n::active_locale().tag();
+    let hint = crate::i18n::tr_args("init.hint.select", &[("theme", theme_name), ("lang", lang_tag)]);
     write_centered_colored(out, layout.cols, &hint, palette.slate, false)?;
     queue!(out, EndSynchronizedUpdate)?;
     Ok(())
@@ -1136,9 +1274,17 @@ fn render_confirm_frame(
     }
     write_card_blank(out, &pad, inner, palette)?;
 
-    let yes_text = if choice { "[ YES ]" } else { "  yes  " };
-    let no_text = if !choice { "[ NO ]" } else { "  no  " };
-    let toggle_width = measure_text_width(yes_text) + 4 + measure_text_width(no_text);
+    let yes_text = if choice {
+        crate::i18n::tr("init.confirm.yes_active")
+    } else {
+        crate::i18n::tr("init.confirm.yes_idle")
+    };
+    let no_text = if !choice {
+        crate::i18n::tr("init.confirm.no_active")
+    } else {
+        crate::i18n::tr("init.confirm.no_idle")
+    };
+    let toggle_width = measure_text_width(&yes_text) + 4 + measure_text_width(&no_text);
     let left_inner = inner.saturating_sub(toggle_width) / 2;
     let right_inner = inner.saturating_sub(left_inner + toggle_width);
 
@@ -1151,12 +1297,12 @@ fn render_confirm_frame(
         SetBackgroundColor(if choice { palette.ink_bg } else { Color::Reset }),
         SetForegroundColor(if choice { palette.ice } else { palette.steel }),
         SetAttribute(if choice { Attribute::Bold } else { Attribute::Reset }),
-        Print(yes_text),
+        Print(&yes_text),
         ResetColor,
         Print("    "),
         SetForegroundColor(if !choice { palette.amber } else { palette.steel }),
         SetAttribute(if !choice { Attribute::Bold } else { Attribute::Reset }),
-        Print(no_text),
+        Print(&no_text),
         ResetColor,
         Print(" ".repeat(right_inner)),
         SetForegroundColor(palette.slate),
@@ -1168,7 +1314,8 @@ fn render_confirm_frame(
     write_card_blank(out, &pad, inner, palette)?;
     write_card_bottom(out, &pad, layout.card_width, palette)?;
     let theme_name = crate::ui_theme::active_theme().name();
-    let hint = format!("left/right or y/n toggle  ·  Enter confirm  ·  t theme ({theme_name})  ·  Ctrl+C abort");
+    let lang_tag = crate::i18n::active_locale().tag();
+    let hint = crate::i18n::tr_args("init.hint.confirm", &[("theme", theme_name), ("lang", lang_tag)]);
     write_centered_colored(out, layout.cols, &hint, palette.slate, false)?;
     queue!(out, EndSynchronizedUpdate)?;
     Ok(())
@@ -1404,22 +1551,24 @@ impl Theme for CenteredStageTheme {
 
 // ── Low-level Drawing & Typography Helpers ───────────────────────
 
-const fn phase_codename(current: u8, total: u8) -> &'static str {
-    if total == 1 {
-        return "SIGNAL CHANNELS";
-    }
-    match current {
-        1 => "CORE SANCTUM",
-        2 => "NEURAL LINK",
-        3 => "SIGNAL CHANNELS",
-        4 => "RELAY TUNNEL",
-        5 => "TOOL MATRIX",
-        6 => "MEMORY LATTICE",
-        7 => "GUARDIAN IMPRINT",
-        8 => "DECISION PLANE",
-        9 => "CORE SYNTHESIS",
-        _ => "ALIGNMENT",
-    }
+fn phase_codename(current: u8, total: u8) -> String {
+    let key = if total == 1 {
+        "init.phase.signal_channels"
+    } else {
+        match current {
+            1 => "init.phase.core_sanctum",
+            2 => "init.phase.neural_link",
+            3 => "init.phase.signal_channels",
+            4 => "init.phase.relay_tunnel",
+            5 => "init.phase.tool_matrix",
+            6 => "init.phase.memory_lattice",
+            7 => "init.phase.guardian_imprint",
+            8 => "init.phase.decision_plane",
+            9 => "init.phase.core_synthesis",
+            _ => "init.phase.alignment",
+        }
+    };
+    crate::i18n::tr(key)
 }
 
 const fn logo_row_color(row_idx: usize, palette: Palette) -> Color {
@@ -1658,17 +1807,36 @@ fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
     let max_width = max_width.max(12);
     let mut lines = Vec::new();
     let mut current = String::new();
+    let mut cur_w = 0usize;
+
     for word in text.split_whitespace() {
         let word_w = measure_text_width(word);
-        let cur_w = measure_text_width(&current);
-        if current.is_empty() {
-            current.push_str(&truncate_str(word, max_width, "…"));
+        if word_w > max_width {
+            if !current.is_empty() {
+                lines.push(std::mem::take(&mut current));
+                cur_w = 0;
+            }
+            for ch in word.chars() {
+                let mut buf = [0u8; 4];
+                let ch_w = measure_text_width(ch.encode_utf8(&mut buf));
+                if cur_w + ch_w > max_width && !current.is_empty() {
+                    lines.push(std::mem::take(&mut current));
+                    cur_w = 0;
+                }
+                current.push(ch);
+                cur_w += ch_w;
+            }
+        } else if current.is_empty() {
+            current.push_str(word);
+            cur_w = word_w;
         } else if cur_w + 1 + word_w <= max_width {
             current.push(' ');
             current.push_str(word);
+            cur_w += 1 + word_w;
         } else {
-            lines.push(current);
-            current = truncate_str(word, max_width, "…").into_owned();
+            lines.push(std::mem::take(&mut current));
+            current.push_str(word);
+            cur_w = word_w;
         }
     }
     if !current.is_empty() {

@@ -90,6 +90,10 @@ struct Cli {
     #[arg(long, global = true)]
     config_dir: Option<String>,
 
+    /// UI language tag (auto, en, zh-CN, zh-TW, ja, ko, es, fr, de, pt-BR, ru, ar, hi, id, tr, it)
+    #[arg(long, global = true)]
+    lang: Option<String>,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -1656,7 +1660,14 @@ fn main() -> std::process::ExitCode {
     // concurrency gate now that turns, sub-agents and sessions are unbounded —
     // and it fails by deadlock, not rejection: once every slot is held, further
     // `spawn_blocking` calls queue forever with no timeout.
-    let cli = Cli::parse();
+    openprx::i18n::init_from_cli_args(std::env::args_os());
+    let matches = openprx::i18n::localize_clap_command(Cli::command()).get_matches();
+    let cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|err| err.exit());
+    if let Some(ref raw_lang) = cli.lang {
+        if let Some(selection) = openprx::i18n::parse_selection(raw_lang) {
+            openprx::i18n::set_locale(selection);
+        }
+    }
     let max_blocking_threads = resolve_max_blocking_threads(&cli);
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

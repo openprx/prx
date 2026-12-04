@@ -374,7 +374,7 @@ pub fn build_transcript_view(
 ) -> crate::chat::sessions::ActiveSessionView {
     let (mut lines, truncated) = transcript_lines_from_conversation(conversation);
     if lines.is_empty() {
-        lines.push("(transcript is empty - PageUp/Home view history; /help for copy/export)".to_string());
+        lines.push(crate::i18n::tr("chat.transcript.empty"));
     }
     crate::chat::sessions::ActiveSessionView {
         turns: Vec::new(),

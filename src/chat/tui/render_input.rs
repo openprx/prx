@@ -247,7 +247,7 @@ pub(super) fn render_input<V: BottomChromeView + ?Sized>(frame: &mut Frame, area
 
     let input_title = input_ref.reverse_search_title().unwrap_or_else(|| {
         if input_ref.truncated {
-            " Input - max 1 MiB, extra ignored ".to_string()
+            crate::i18n::tr("chat.input.truncated_title")
         } else {
             String::new()
         }
@@ -342,10 +342,7 @@ pub(crate) fn key_help_text() -> String {
 /// scrolled up and new output arrived it says so.
 pub(super) fn render_new_output_notice(frame: &mut Frame, area: Rect, ascii: bool) {
     let sep = if ascii { " | " } else { " \u{00B7} " };
-    let notice = Paragraph::new(format!(
-        " New output below{sep}End jumps to tail{sep}Home top{sep}PageUp/PageDown scroll "
-    ))
-    .style(
+    let notice = Paragraph::new(crate::i18n::tr_args("chat.input.new_output", &[("sep", sep)])).style(
         Style::default()
             .fg(super::status_style::attention())
             .add_modifier(Modifier::BOLD),
@@ -389,6 +386,9 @@ pub fn render_approval(
             .add_modifier(Modifier::BOLD)
     };
     let select_hint = if ascii { "Left/Right" } else { "\u{2190}/\u{2192}" };
+    let approve_word = crate::i18n::tr("chat.approval.approve");
+    let always_word = crate::i18n::tr("chat.approval.always");
+    let deny_word = crate::i18n::tr("chat.approval.deny");
     let approval_text = vec![
         Line::from(vec![
             Span::styled(
@@ -406,36 +406,39 @@ pub fn render_approval(
         Line::from(""),
         Line::from(vec![
             Span::styled(format!("{approve_marker} [y]"), approve_style),
-            Span::raw(" approve  "),
+            Span::raw(format!(" {approve_word}  ")),
             Span::styled(
                 "[a]",
                 Style::default()
                     .fg(super::status_style::success())
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(" always  "),
+            Span::raw(format!(" {always_word}  ")),
             Span::styled(format!("{deny_marker} [n]"), deny_style),
-            Span::raw(" deny  "),
+            Span::raw(format!(" {deny_word}  ")),
             Span::styled(
                 "[Esc]",
                 Style::default()
                     .fg(super::status_style::failure())
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(" deny"),
+            Span::raw(format!(" {deny_word}")),
         ]),
         Line::from(Span::styled(
-            format!("{select_hint} select · Enter confirm"),
+            crate::i18n::tr_args("chat.approval.hint", &[("keys", select_hint)]),
             Style::default().fg(super::status_style::context()),
         )),
     ];
 
-    let selected_label = if selected_approval { "approve" } else { "deny" };
-    let title = if ascii {
-        format!(" Tool Approval - selected: {selected_label} - Left/Right select - Enter confirm ")
+    let selected_label = if selected_approval {
+        approve_word.as_str()
     } else {
-        format!(" Tool Approval - selected: {selected_label} - ←/→ select - Enter confirm ")
+        deny_word.as_str()
     };
+    let title = crate::i18n::tr_args(
+        "chat.approval.title",
+        &[("selected", selected_label), ("keys", select_hint)],
+    );
     let block = Block::default()
         .borders(Borders::ALL)
         .title(title)

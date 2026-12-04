@@ -342,7 +342,7 @@ pub(super) fn render_saved_session_picker(
     let marker = session_active_marker(true, ascii);
     let block = Block::default()
         .borders(Borders::TOP)
-        .title(" Saved chat sessions (/resume) ")
+        .title(crate::i18n::tr("chat.picker.title"))
         .border_style(Style::default().fg(status_style::emerald()));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -353,8 +353,8 @@ pub(super) fn render_saved_session_picker(
     let hint_rows: u16 = 1;
     let list_height = inner.height.saturating_sub(hint_rows) as usize;
     if picker.is_empty() {
-        let empty = Paragraph::new(" No saved chat sessions. Esc to close. ")
-            .style(Style::default().fg(status_style::context()));
+        let empty =
+            Paragraph::new(crate::i18n::tr("chat.picker.empty")).style(Style::default().fg(status_style::context()));
         frame.render_widget(empty, inner);
         return;
     }
@@ -394,9 +394,10 @@ pub(super) fn render_saved_session_picker(
 
     let hidden = total.saturating_sub(end).saturating_add(start);
     let hint = if hidden > 0 {
-        format!(" \u{2191}\u{2193}/Ctrl+N/P move \u{00B7} Enter resume \u{00B7} Esc close \u{00B7} {hidden} more ")
+        let count = hidden.to_string();
+        crate::i18n::tr_args("chat.picker.hint_more", &[("count", &count)])
     } else {
-        " \u{2191}\u{2193}/Ctrl+N/P move \u{00B7} Enter resume \u{00B7} Esc close ".to_string()
+        crate::i18n::tr("chat.picker.hint")
     };
     let hint = if ascii {
         hint.replace('\u{2191}', "Up").replace('\u{2193}', "Down")
@@ -509,7 +510,7 @@ pub(super) fn render_slash_menu_row(
 pub(super) fn render_slash_menu(frame: &mut Frame, area: Rect, menu: &SlashMenuState, ascii: bool) {
     let block = Block::default()
         .borders(Borders::TOP)
-        .title(" Slash commands ")
+        .title(crate::i18n::tr("chat.slash.title"))
         .border_style(Style::default().fg(status_style::emerald()));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -558,9 +559,10 @@ pub(super) fn render_slash_menu(frame: &mut Frame, area: Rect, menu: &SlashMenuS
 
     let hidden = total.saturating_sub(end).saturating_add(start);
     let hint = if hidden > 0 {
-        format!(" \u{2191}\u{2193}/Ctrl+N/P move \u{00B7} Enter/Tab insert \u{00B7} Esc close \u{00B7} {hidden} more ")
+        let count = hidden.to_string();
+        crate::i18n::tr_args("chat.slash.hint_more", &[("count", &count)])
     } else {
-        " \u{2191}\u{2193}/Ctrl+N/P move \u{00B7} Enter/Tab insert \u{00B7} Esc close ".to_string()
+        crate::i18n::tr("chat.slash.hint")
     };
     let hint = if ascii {
         hint.replace('\u{2191}', "Up").replace('\u{2193}', "Down")

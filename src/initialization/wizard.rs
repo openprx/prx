@@ -72,44 +72,45 @@ const fn has_launchable_channels(channels: &ChannelsConfig) -> bool {
 pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Result<(Config, bool)> {
     if let Some(dir) = config_dir {
         crate::ui_theme::init_for_state_dir(Path::new(dir));
+        crate::i18n::init_for_state_dir(Path::new(dir));
     }
     stage::play_awakening(None);
 
-    print_step(1, 9, "Workspace Sanctum");
+    stage::print_step_key(1, 9, "init.step.workspace");
     let (workspace_dir, config_path) = setup_workspace(config_dir).await?;
     let state_dir = config_path.parent().context("Config path has no parent")?;
     stage::record_telemetry("CORE", state_dir.display().to_string());
 
-    print_step(2, 9, "Neural Link & Auth");
+    stage::print_step_key(2, 9, "init.step.provider");
     let (provider, api_key, model, provider_api_url) = setup_provider(&workspace_dir, state_dir).await?;
     let model_settings = choose_model_level(&provider, &model)?;
     stage::record_telemetry("LINK", crate::providers::redact_endpoint_userinfo(&provider));
     stage::record_telemetry("MODEL", model.trim().to_string());
 
-    print_step(3, 9, "Signal Channels");
+    stage::print_step_key(3, 9, "init.step.channels");
     let channels_config = setup_channels()?;
 
-    print_step(4, 9, "Relay Tunnel");
+    stage::print_step_key(4, 9, "init.step.tunnel");
     let tunnel_config = setup_tunnel()?;
     if !tunnel_config.provider.is_empty() && tunnel_config.provider != "none" {
         stage::record_telemetry("TUNNEL", tunnel_config.provider.clone());
     }
 
-    print_step(5, 9, "Tool Matrix & Vault");
+    stage::print_step_key(5, 9, "init.step.tool_mode");
     let (composio_config, secrets_config) = setup_tool_mode()?;
 
-    print_step(6, 9, "Memory Lattice");
+    stage::print_step_key(6, 9, "init.step.memory");
     let memory_config = setup_memory()?;
     stage::record_telemetry("MEMORY", memory_config.backend.clone());
 
-    print_step(7, 9, "Guardian & Identity Imprint");
+    stage::print_step_key(7, 9, "init.step.project_context");
     let project_ctx = setup_project_context()?;
     stage::record_telemetry("GUARDIAN", project_ctx.user_name.clone());
 
-    print_step(8, 9, "Decision Plane");
+    stage::print_step_key(8, 9, "init.step.decision_plane");
     let decision = setup_decision_plane()?;
 
-    print_step(9, 9, "Core Synthesis");
+    stage::print_step_key(9, 9, "init.step.synthesis");
 
     let customize = |config: &mut Config| -> Result<()> {
         if !api_key.trim().is_empty() {
@@ -134,8 +135,9 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
         }
     }
     let target = config_path.parent().context("Config path has no parent")?;
+    let pulse_label = crate::i18n::tr("init.synthesis.pulse");
     let report = stage::run_with_pulse(
-        "Synthesizing core configuration & identity matrix",
+        &pulse_label,
         spec.generate_customized(target, force, Some(&customize), Some(&project_ctx)),
     )
     .await?;
@@ -172,6 +174,7 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
         );
     }
     let _ = crate::ui_theme::save_to_state_dir(state_dir, crate::ui_theme::active_theme());
+    let _ = crate::i18n::save_current_to_state_dir(state_dir);
     persist_workspace_selection(&config_path)
         .await
         .context("Configuration committed; active workspace update failed")?;
@@ -185,12 +188,12 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
 
     if has_channels {
         let launch: bool = Confirm::new()
-            .with_prompt("Launch configured channels now? (live neural relay)")
+            .with_prompt_key("init.channels.launch_prompt")
             .default(true)
             .interact()?;
 
         if launch {
-            stage::print_ok("Engaging channel relay...");
+            stage::print_ok(&crate::i18n::tr("init.channels.engaging"));
             autostart = true;
         }
     }
@@ -200,7 +203,12 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
 
 /// Interactive repair flow: rerun channel setup only without redoing full onboarding.
 pub async fn run_channels_repair_wizard(config_dir: Option<&str>) -> Result<(Config, bool)> {
-    stage::play_awakening(Some("Signal Channels Repair — recalibrating channel links."));
+    if let Some(dir) = config_dir {
+        crate::ui_theme::init_for_state_dir(Path::new(dir));
+        crate::i18n::init_for_state_dir(Path::new(dir));
+    }
+    let repair_subtitle = crate::i18n::tr("init.awakening.channels_repair");
+    stage::play_awakening(Some(&repair_subtitle));
 
     let target = crate::config::resolve_init_target_dir(None, config_dir).await?;
     anyhow::ensure!(
@@ -211,10 +219,12 @@ pub async fn run_channels_repair_wizard(config_dir: Option<&str>) -> Result<(Con
     let mut config = Config::load_from_path(&target.join("config.toml"), workspace_dir)?;
     stage::record_telemetry("CORE", target.display().to_string());
 
-    print_step(1, 1, "Signal Channels");
+    stage::print_step_key(1, 1, "init.step.channels");
     config.channels_config = setup_channels()?;
 
     persistence::persist_onboarding_config(&config, true).await?;
+    let _ = crate::ui_theme::save_to_state_dir(&target, crate::ui_theme::active_theme());
+    let _ = crate::i18n::save_current_to_state_dir(&target);
     persist_workspace_selection(&config.config_path).await?;
 
     stage::print_ok(&format!("Channel config saved: {}", config.config_path.display()));
@@ -224,12 +234,12 @@ pub async fn run_channels_repair_wizard(config_dir: Option<&str>) -> Result<(Con
 
     if has_channels {
         let launch: bool = Confirm::new()
-            .with_prompt("Launch configured channels now? (live neural relay)")
+            .with_prompt_key("init.channels.launch_prompt")
             .default(true)
             .interact()?;
 
         if launch {
-            stage::print_ok("Engaging channel relay...");
+            stage::print_ok(&crate::i18n::tr("init.channels.engaging"));
             autostart = true;
         }
     }
@@ -261,7 +271,7 @@ use tunnel::setup_tunnel;
 mod stage;
 
 mod summary;
-use summary::{print_bullet, print_step, print_summary};
+use summary::{print_bullet, print_summary};
 
 mod persistence;
 #[cfg(test)]

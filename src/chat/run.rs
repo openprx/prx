@@ -164,6 +164,7 @@ async fn run_internal(
     let _tracing_guard = if one_shot.is_none() {
         if let Some(state_dir) = config.config_path.parent() {
             crate::ui_theme::init_for_state_dir(state_dir);
+            crate::i18n::init_for_state_dir(state_dir);
         }
         startup::chat_tracing_guard()
     } else {

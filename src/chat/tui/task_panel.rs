@@ -352,12 +352,20 @@ fn head_form(text: &str, room: usize, ascii: bool) -> String {
 
 fn title_line(running: usize, done: usize, hints: &[&str], width: usize, ascii: bool) -> Line<'static> {
     let sep = if ascii { "-" } else { "\u{00B7}" };
-    let mut left = String::from(" Background tasks");
+    let mut left = crate::i18n::tr("chat.tasks.title");
     if running > 0 {
-        left.push_str(&format!(" {sep} {running} running"));
+        let count = running.to_string();
+        left.push_str(&format!(
+            " {sep} {}",
+            crate::i18n::tr_args("chat.tasks.running", &[("count", &count)])
+        ));
     }
     if done > 0 {
-        left.push_str(&format!(" {sep} {done} done"));
+        let count = done.to_string();
+        left.push_str(&format!(
+            " {sep} {}",
+            crate::i18n::tr_args("chat.tasks.done", &[("count", &count)])
+        ));
     }
     let left_w = column_width(&left);
     let title_style = Style::default().add_modifier(Modifier::BOLD);
@@ -516,7 +524,7 @@ pub(super) fn render_task_panel<V: BottomChromeView + ?Sized>(
     }
     if entries.is_empty() {
         lines.push(Line::from(Span::styled(
-            " No background tasks. Start one with /bg <prompt>. Esc back to chat. ",
+            crate::i18n::tr("chat.tasks.empty"),
             Style::default().fg(status_style::context()),
         )));
         frame.render_widget(Paragraph::new(Text::from(lines)), area);
@@ -560,8 +568,9 @@ pub(super) fn render_task_panel<V: BottomChromeView + ?Sized>(
     let hidden = total.saturating_sub(shown.len());
     if plan.more && hidden > 0 {
         let ellipsis = if ascii { "..." } else { "\u{2026}" };
+        let count = hidden.to_string();
         lines.push(Line::from(Span::styled(
-            format!("  {ellipsis} {hidden} more"),
+            crate::i18n::tr_args("chat.tasks.more", &[("ellipsis", ellipsis), ("count", &count)]),
             Style::default().fg(status_style::context()),
         )));
     }

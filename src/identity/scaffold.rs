@@ -175,13 +175,19 @@ fn ws_soul_template(agent: &str, comm_style: &str) -> String {
 }
 
 fn ws_user_template(agent: &str, user: &str, tz: &str, comm_style: &str) -> String {
+    let active_locale = crate::i18n::active_locale();
+    let language_line = format!(
+        "{} ({})",
+        crate::i18n::locale_endonym(active_locale),
+        active_locale.tag()
+    );
     format!(
         "# USER.md \u{2014} Your Guardian\n\n\
          *This file stays in {agent}'s context every session so you understand your guardian and collaborate seamlessly.*\n\n\
          ## About Your Guardian\n\
          - **Name:** {user}\n\
          - **Timezone:** {tz}\n\
-         - **Languages:** (e.g. Chinese, English)\n\n\
+         - **Languages:** {language_line}\n\n\
          ## Communication Style\n\
          - {comm_style}\n\
          - Keep replies concise, candid, and grounded; distill results first.\n\n\

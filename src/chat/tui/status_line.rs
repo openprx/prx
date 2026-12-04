@@ -84,11 +84,11 @@ impl Segment {
 const MODEL_MIN_COLUMNS: usize = 10;
 
 /// The autonomy level as a phrase (`auth:full` read as "authentication").
-const fn access_label(level: crate::security::AutonomyLevel) -> &'static str {
+fn access_label(level: crate::security::AutonomyLevel) -> String {
     match level {
-        crate::security::AutonomyLevel::ReadOnly => "read-only access",
-        crate::security::AutonomyLevel::Supervised => "supervised access",
-        crate::security::AutonomyLevel::Full => "full access",
+        crate::security::AutonomyLevel::ReadOnly => "read-only access".to_string(),
+        crate::security::AutonomyLevel::Supervised => "supervised access".to_string(),
+        crate::security::AutonomyLevel::Full => crate::i18n::tr("chat.status.full_access"),
     }
 }
 
@@ -225,7 +225,14 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
         segments.push(Segment::new(queue, status_style::attention(), Drop::Never).kept(3));
     }
     if super::tool_rows::tool_output_expanded_now() {
-        segments.push(Segment::new("tools expanded (Ctrl+T)", status_style::attention(), Drop::Never).kept(6));
+        segments.push(
+            Segment::new(
+                crate::i18n::tr("chat.status.tools_expanded"),
+                status_style::attention(),
+                Drop::Never,
+            )
+            .kept(6),
+        );
     }
     if let Some(view) = child_view {
         // The child's `provider / model · level` title, written like the main
@@ -388,7 +395,8 @@ const fn transcript_viewer_hint(ascii: bool) -> &'static str {
 pub(super) fn render_status_line<V: BottomChromeView + ?Sized>(frame: &mut Frame, area: Rect, state: &V) {
     if super::exit_confirm::armed() {
         frame.render_widget(
-            Paragraph::new(" Press Ctrl+C again to exit").style(Style::default().fg(status_style::attention())),
+            Paragraph::new(crate::i18n::tr("chat.status.ctrl_c_exit"))
+                .style(Style::default().fg(status_style::attention())),
             area,
         );
         return;

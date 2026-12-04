@@ -316,6 +316,7 @@ pub(super) fn argument_candidate_entries(
         CommandArgSource::None | CommandArgSource::FreeText => Vec::new(),
         CommandArgSource::Static(candidates) => static_candidate_entries(candidates),
         CommandArgSource::Themes => theme_candidate_entries(),
+        CommandArgSource::Locales => locale_candidate_entries(),
         CommandArgSource::LiveSessions => live_session_candidate_entries(sources.live_sessions),
         CommandArgSource::SavedSessions => saved_session_candidate_entries(sources.saved_sessions),
         CommandArgSource::Providers => provider_candidate_entries(),
@@ -350,6 +351,18 @@ pub(super) fn theme_candidate_entries() -> Vec<SlashMenuEntry> {
         .iter()
         .map(|theme| SlashMenuEntry::argument(theme.name(), theme.description()))
         .collect()
+}
+
+pub(super) fn locale_candidate_entries() -> Vec<SlashMenuEntry> {
+    let mut entries = Vec::with_capacity(crate::i18n::SHIPPED.len() + 1);
+    entries.push(SlashMenuEntry::argument(
+        "auto",
+        crate::i18n::tr("chat.lang.follow_system"),
+    ));
+    for meta in crate::i18n::SHIPPED {
+        entries.push(SlashMenuEntry::argument(meta.tag, crate::i18n::locale_endonym(meta.id)));
+    }
+    entries
 }
 
 pub(super) fn live_session_candidate_entries(entries: &[crate::chat::sessions::SwitcherEntry]) -> Vec<SlashMenuEntry> {

@@ -465,7 +465,7 @@ pub(super) fn render_turn_activity_line<'a, V: BottomChromeView + ?Sized>(
         ));
         detail.push_str(separator);
     }
-    detail.push_str("Esc to interrupt");
+    detail.push_str(&crate::i18n::tr("chat.activity.esc_interrupt"));
     lines.push(Line::from(vec![
         Span::styled(format!("{spinner} "), Style::default().fg(status_style::active())),
         Span::styled(
@@ -713,7 +713,7 @@ pub(super) fn render_fullscreen_transcript<V: BottomChromeView + ?Sized>(
     push_live_turn_transcript_lines(&mut lines, state);
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
-            "(transcript is empty - PageUp/Home view history; /help for copy/export)",
+            crate::i18n::tr("chat.transcript.empty"),
             Style::default().fg(Color::DarkGray),
         )));
     }

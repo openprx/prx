@@ -125,6 +125,8 @@ pub enum CommandArgSource {
     Static(&'static [CommandArgCandidate]),
     /// Theme names accepted by the chat renderer.
     Themes,
+    /// Locale tags accepted by `/lang`.
+    Locales,
     /// Current live child sessions from the session switcher cache.
     LiveSessions,
     /// Persisted chat sessions plus the static `last` selector.
@@ -352,6 +354,15 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         description: "Show or switch terminal color theme live",
         arg: CommandArgSpec {
             source: CommandArgSource::Themes,
+        },
+    },
+    CommandSpec {
+        name: "/lang",
+        aliases: &["/language"],
+        args_hint: "[auto|en|zh-CN|...]",
+        description: "Show or switch terminal display language live",
+        arg: CommandArgSpec {
+            source: CommandArgSource::Locales,
         },
     },
     CommandSpec {
@@ -635,17 +646,63 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
             crate::ui_theme::ThemeId::parse(requested).map_or_else(
                 || {
                     CommandResult::HandledWithOutput(format!(
-                        "Unknown theme: {requested}\n{}",
+                        "{}\n{}",
+                        crate::i18n::tr_args("chat.theme.unknown", &[("input", requested)]),
                         crate::ui_theme::format_theme_list()
                     ))
                 },
                 |theme| {
                     let saved = crate::ui_theme::set_and_persist_theme(theme);
-                    let suffix = if saved { " (saved)" } else { "" };
+                    let suffix = if saved {
+                        crate::i18n::tr("chat.lang.saved_suffix")
+                    } else {
+                        String::new()
+                    };
+                    CommandResult::HandledWithOutput(crate::i18n::tr_args(
+                        "chat.theme.switched",
+                        &[
+                            ("theme", theme.name()),
+                            ("description", theme.description()),
+                            ("saved", &suffix),
+                        ],
+                    ))
+                },
+            )
+        }
+        "/lang" | "/language" => CommandResult::HandledWithOutput(crate::i18n::format_locale_list()),
+        _ if input.starts_with("/lang ") || input.starts_with("/language ") => {
+            let requested = input
+                .strip_prefix("/language")
+                .or_else(|| input.strip_prefix("/lang"))
+                .unwrap_or_default()
+                .trim();
+            crate::i18n::parse_selection(requested).map_or_else(
+                || {
                     CommandResult::HandledWithOutput(format!(
-                        "Theme switched to {} — {}{suffix}",
-                        theme.name(),
-                        theme.description()
+                        "{}\n{}",
+                        crate::i18n::tr_args("chat.lang.unknown", &[("input", requested)]),
+                        crate::i18n::format_locale_list()
+                    ))
+                },
+                |selection| {
+                    let saved = crate::i18n::set_and_persist_locale(selection);
+                    let active = crate::i18n::active_locale();
+                    let name = match selection {
+                        crate::i18n::LocaleSelection::FollowSystem => format!(
+                            "{} ({})",
+                            crate::i18n::tr("chat.lang.follow_system"),
+                            crate::i18n::locale_endonym(active)
+                        ),
+                        crate::i18n::LocaleSelection::Explicit(id) => crate::i18n::locale_endonym(id),
+                    };
+                    let suffix = if saved {
+                        crate::i18n::tr("chat.lang.saved_suffix")
+                    } else {
+                        String::new()
+                    };
+                    CommandResult::HandledWithOutput(crate::i18n::tr_args(
+                        "chat.lang.switched",
+                        &[("locale", active.tag()), ("name", &name), ("saved", &suffix)],
                     ))
                 },
             )
@@ -1193,6 +1250,8 @@ mod mode_tests {
             "/export",
             "/copy",
             "/theme",
+            "/lang",
+            "/language",
             "/clear",
             "/new",
             "/compact",

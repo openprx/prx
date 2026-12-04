@@ -4,10 +4,6 @@ use super::{
 
 // ── Step helpers (routed through centered animated stage) ────────
 
-pub(super) fn print_step(current: u8, total: u8, title: &str) {
-    stage::print_step(current, total, title);
-}
-
 pub(super) fn print_bullet(text: &str) {
     stage::print_bullet(text);
 }
@@ -138,7 +134,10 @@ pub(super) fn print_summary(config: &Config) {
     ];
 
     let mut next_steps: Vec<String> = Vec::new();
-    next_steps.push(format!("{}", style("NEXT PROTOCOLS").white().bold()));
+    next_steps.push(format!(
+        "{}",
+        style(crate::i18n::tr("init.summary.next_protocols")).white().bold()
+    ));
     let mut step = 1u8;
 
     if config.api_key.is_none() && !provider_supports_keyless_local_usage(provider) {
@@ -187,23 +186,26 @@ pub(super) fn print_summary(config: &Config) {
 
     if has_channels {
         next_steps.push(format!(
-            "{} Engage channels: {}",
+            "{} {} {}",
             style(format!("{step:02}.")).color256(79).bold(),
+            crate::i18n::tr("init.summary.engage_channels"),
             style("prx channel start").yellow()
         ));
         step += 1;
     }
 
     next_steps.push(format!(
-        "{} Enter live console: {}",
+        "{} {} {}",
         style(format!("{step:02}.")).color256(79).bold(),
+        crate::i18n::tr("init.summary.enter_console"),
         style("prx chat").color256(79).bold()
     ));
     step += 1;
 
     next_steps.push(format!(
-        "{} Inspect core telemetry: {}",
+        "{} {} {}",
         style(format!("{step:02}.")).color256(79).bold(),
+        crate::i18n::tr("init.summary.inspect_status"),
         style("prx status").dim()
     ));
 
@@ -211,8 +213,8 @@ pub(super) fn print_summary(config: &Config) {
     next_steps.push(format!(
         "{} {}",
         style("[ok]").green().bold(),
-        style("Core online. Ready for command.").white().bold()
+        style(crate::i18n::tr("init.summary.core_online")).white().bold()
     ));
 
-    stage::print_summary_box("PRX // CORE AWAKENED", &rows, &next_steps);
+    stage::print_summary_box(&crate::i18n::tr("init.summary.title"), &rows, &next_steps);
 }
