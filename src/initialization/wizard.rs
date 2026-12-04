@@ -78,14 +78,19 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
 
     stage::print_step_key(1, 9, "init.step.workspace");
     let (workspace_dir, config_path) = setup_workspace(config_dir).await?;
-    let state_dir = config_path.parent().context("Config path has no parent")?;
-    stage::record_telemetry("CORE", state_dir.display().to_string());
+    let state_dir = config_path
+        .parent()
+        .with_context(|| crate::i18n::tr("init.error.config_no_parent"))?;
+    stage::record_telemetry_key("init.telemetry.core", state_dir.display().to_string());
 
     stage::print_step_key(2, 9, "init.step.provider");
     let (provider, api_key, model, provider_api_url) = setup_provider(&workspace_dir, state_dir).await?;
     let model_settings = choose_model_level(&provider, &model)?;
-    stage::record_telemetry("LINK", crate::providers::redact_endpoint_userinfo(&provider));
-    stage::record_telemetry("MODEL", model.trim().to_string());
+    stage::record_telemetry_key(
+        "init.telemetry.link",
+        crate::providers::redact_endpoint_userinfo(&provider),
+    );
+    stage::record_telemetry_key("init.telemetry.model", model.trim().to_string());
 
     stage::print_step_key(3, 9, "init.step.channels");
     let channels_config = setup_channels()?;
@@ -93,7 +98,7 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
     stage::print_step_key(4, 9, "init.step.tunnel");
     let tunnel_config = setup_tunnel()?;
     if !tunnel_config.provider.is_empty() && tunnel_config.provider != "none" {
-        stage::record_telemetry("TUNNEL", tunnel_config.provider.clone());
+        stage::record_telemetry_key("init.telemetry.tunnel", tunnel_config.provider.clone());
     }
 
     stage::print_step_key(5, 9, "init.step.tool_mode");
@@ -101,11 +106,11 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
 
     stage::print_step_key(6, 9, "init.step.memory");
     let memory_config = setup_memory()?;
-    stage::record_telemetry("MEMORY", memory_config.backend.clone());
+    stage::record_telemetry_key("init.telemetry.memory", memory_config.backend.clone());
 
     stage::print_step_key(7, 9, "init.step.project_context");
     let project_ctx = setup_project_context()?;
-    stage::record_telemetry("GUARDIAN", project_ctx.user_name.clone());
+    stage::record_telemetry_key("init.telemetry.guardian", project_ctx.user_name.clone());
 
     stage::print_step_key(8, 9, "init.step.decision_plane");
     let decision = setup_decision_plane()?;
@@ -134,7 +139,9 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
             decision.ensure_hosted_credential_free(&config_path)?;
         }
     }
-    let target = config_path.parent().context("Config path has no parent")?;
+    let target = config_path
+        .parent()
+        .with_context(|| crate::i18n::tr("init.error.config_no_parent"))?;
     let pulse_label = crate::i18n::tr("init.synthesis.pulse");
     let report = stage::run_with_pulse(
         &pulse_label,
@@ -150,7 +157,7 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
                 let notice = decision
                     .apply_hosted(config.clone(), secret)
                     .await
-                    .context("Base configuration committed; decision setup failed")?;
+                    .with_context(|| crate::i18n::tr("init.error.decision_setup_failed"))?;
                 if !notice.trim().is_empty() {
                     stage::print_stage_line(notice.trim());
                 }
@@ -159,25 +166,26 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
                 decision
                     .apply(config.clone())
                     .await
-                    .context("Base configuration committed; decision setup failed")?;
+                    .with_context(|| crate::i18n::tr("init.error.decision_setup_failed"))?;
             }
         }
         config = Config::load_from_path(&config_path, workspace_dir.clone())?;
         let status = crate::decision_engine::status::snapshot(&config);
-        stage::record_telemetry(
-            "DECISION",
-            format!(
-                "{} ({})",
-                if status.enabled { "active" } else { "standby" },
-                status.backend_kind
-            ),
+        let decision_state = if status.enabled {
+            crate::i18n::tr("init.status.active")
+        } else {
+            crate::i18n::tr("init.status.standby")
+        };
+        stage::record_telemetry_key(
+            "init.telemetry.decision",
+            format!("{decision_state} ({})", status.backend_kind),
         );
     }
     let _ = crate::ui_theme::save_to_state_dir(state_dir, crate::ui_theme::active_theme());
     let _ = crate::i18n::save_current_to_state_dir(state_dir);
     persist_workspace_selection(&config_path)
         .await
-        .context("Configuration committed; active workspace update failed")?;
+        .with_context(|| crate::i18n::tr("init.error.active_workspace_update_failed"))?;
 
     // ── Final summary ────────────────────────────────────────────
     print_summary(&config);
@@ -213,11 +221,12 @@ pub async fn run_channels_repair_wizard(config_dir: Option<&str>) -> Result<(Con
     let target = crate::config::resolve_init_target_dir(None, config_dir).await?;
     anyhow::ensure!(
         target.join("config.toml").is_file(),
-        "Channel repair requires an existing configuration; run prx init first"
+        "{}",
+        crate::i18n::tr("init.error.channels_repair_missing_config")
     );
     let workspace_dir = crate::config::init_workspace_dir(&target).await?;
     let mut config = Config::load_from_path(&target.join("config.toml"), workspace_dir)?;
-    stage::record_telemetry("CORE", target.display().to_string());
+    stage::record_telemetry_key("init.telemetry.core", target.display().to_string());
 
     stage::print_step_key(1, 1, "init.step.channels");
     config.channels_config = setup_channels()?;
@@ -227,7 +236,11 @@ pub async fn run_channels_repair_wizard(config_dir: Option<&str>) -> Result<(Con
     let _ = crate::i18n::save_current_to_state_dir(&target);
     persist_workspace_selection(&config.config_path).await?;
 
-    stage::print_ok(&format!("Channel config saved: {}", config.config_path.display()));
+    let config_path_text = config.config_path.display().to_string();
+    stage::print_ok(&crate::i18n::tr_args(
+        "init.channels.config_saved",
+        &[("path", &config_path_text)],
+    ));
 
     let has_channels = has_launchable_channels(&config.channels_config);
     let mut autostart = false;

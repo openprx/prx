@@ -26,7 +26,9 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
     } = &cli.command
     {
         let target = openprx::config::resolve_init_target_dir(dir.as_deref(), cli.config_dir.as_deref()).await?;
-        let target_text = target.to_str().context("Initialization target is not UTF-8")?;
+        let target_text = target
+            .to_str()
+            .with_context(|| openprx::i18n::tr("init.error.target_not_utf8"))?;
         let explicit = api_key.is_some()
             || *from_stdin
             || from_env.is_some()
@@ -37,22 +39,26 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
             || memory.is_some();
         anyhow::ensure!(
             !(*interactive && (*channels_only || explicit || decision_backend.is_some() || *decision_credential_stdin)),
-            "--interactive cannot be combined with quick setup or channel repair flags"
+            "{}",
+            openprx::i18n::tr("init.error.interactive_conflict")
         );
         anyhow::ensure!(
             !(*channels_only
                 && (explicit || spec.is_some() || *force || decision_backend.is_some() || *decision_credential_stdin)),
-            "--channels-only accepts only the target directory"
+            "{}",
+            openprx::i18n::tr("init.error.channels_only_args")
         );
         if *channels_only {
             anyhow::ensure!(
                 target.join("config.toml").is_file(),
-                "Channel repair requires an existing configuration; run prx init first"
+                "{}",
+                openprx::i18n::tr("init.error.channels_repair_missing_config")
             );
         } else {
             anyhow::ensure!(
                 *force || !target.join("config.toml").exists(),
-                "Configuration already exists; use --force to repair and preserve explicit settings"
+                "{}",
+                openprx::i18n::tr("init.error.config_exists")
             );
         }
         let spec = spec.unwrap_or(openprx::config::init::Spec::Minimal);
@@ -66,19 +72,16 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
             enable: *decision_enable,
         });
         if decision.is_some() && (interactive || *channels_only) {
-            bail!("--decision-backend is a quick-setup flag; the interactive wizard asks for the decision backend");
+            bail!("{}", openprx::i18n::tr("init.error.decision_backend_conflict"));
         }
         let hosted = decision
             .as_ref()
             .is_some_and(|decision| openprx::decision_engine_cli::hosted_owner(decision.kind).is_some());
         if hosted && !*decision_credential_stdin {
-            bail!(
-                "a hosted decision backend needs its credential: add --decision-credential-stdin (the value is read \
-                 from standard input and stored as a credential reference), or use `prx decision-engine config set backend.kind`"
-            );
+            bail!("{}", openprx::i18n::tr("init.error.decision_hosted_needs_credential"));
         }
         if *decision_credential_stdin && !hosted {
-            bail!("--decision-credential-stdin applies only to the hosted backends typesafe and openrouter");
+            bail!("{}", openprx::i18n::tr("init.error.decision_credential_hosted_only"));
         }
         let decision_secret = if *decision_credential_stdin {
             manage_cli::secret_from(true, None, &mut std::io::stdin(), &|name: &str| {
@@ -90,7 +93,7 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
         };
         let channels_only = *channels_only;
         if channels_only && (*from_stdin || from_env.is_some()) {
-            bail!("--channels-only does not accept --from-stdin or --from-env");
+            bail!("{}", openprx::i18n::tr("init.error.channels_only_secret_flags"));
         }
         let provider_secret = if *from_stdin {
             Some(crate::runtime::host_bootstrap::provider_key(&mut std::io::stdin())?)
@@ -120,10 +123,10 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
         let memory = memory.clone();
 
         if interactive && channels_only {
-            bail!("Use either --interactive or --channels-only, not both");
+            bail!("{}", openprx::i18n::tr("init.error.interactive_and_channels_only"));
         }
         if channels_only && (api_key.is_some() || provider.is_some() || model.is_some() || memory.is_some()) {
-            bail!("--channels-only does not accept --api-key, --provider, --model, or --memory");
+            bail!("{}", openprx::i18n::tr("init.error.channels_only_quick_flags"));
         }
         let config_dir = Some(target_text);
         let autostart_config = if channels_only {
@@ -144,7 +147,8 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
                         decision_secret
                             .as_ref()
                             .is_some_and(|secret| !secret.expose().trim().is_empty()),
-                        "the decision credential read from standard input is empty; nothing was written"
+                        "{}",
+                        openprx::i18n::tr("init.error.decision_credential_empty")
                     );
                 } else {
                     decision.check()?;
@@ -184,11 +188,8 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
                 crate::runtime::host_bootstrap::store_provider_key(config, &secret)
                     .await
                     .with_context(|| {
-                        format!(
-                            "the provider key was not stored; the configuration files in {} were already written and \
-                             remain (store the key with `prx providers credential set`, or rerun with --force)",
-                            target.display()
-                        )
+                        let dir_text = target.display().to_string();
+                        openprx::i18n::tr_args("init.error.provider_key_not_stored", &[("dir", &dir_text)])
                     })?
             } else {
                 config
@@ -198,18 +199,21 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
                     Some(secret) => decision
                         .apply_hosted(config, secret)
                         .await
-                        .context("Base configuration committed; decision setup failed")?,
+                        .with_context(|| openprx::i18n::tr("init.error.decision_setup_failed"))?,
                     None => decision
                         .apply(config)
                         .await
-                        .context("Base configuration committed; decision setup failed")?,
+                        .with_context(|| openprx::i18n::tr("init.error.decision_setup_failed"))?,
                 };
                 print!("{text}");
-                println!("Decision backend configured ({}).", decision.kind.as_str());
+                println!(
+                    "{}",
+                    openprx::i18n::tr_args("init.status.decision_configured", &[("kind", decision.kind.as_str())])
+                );
             }
             initialization::select_workspace(&target)
                 .await
-                .context("Configuration committed; workspace selection failed")?;
+                .with_context(|| openprx::i18n::tr("init.error.workspace_selection_failed"))?;
             None
         };
         if let Some(config) = autostart_config {
@@ -221,5 +225,5 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
         return Ok(());
     }
 
-    anyhow::bail!("init dispatch received another command")
+    anyhow::bail!("{}", openprx::i18n::tr("init.error.unexpected_command"))
 }

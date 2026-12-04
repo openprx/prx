@@ -137,7 +137,7 @@ struct StageState {
     step_total: u8,
     step_title_key: Option<&'static str>,
     step_title: String,
-    telemetry: Vec<(String, String)>,
+    telemetry: Vec<(Option<&'static str>, String, String)>,
     notes: Vec<String>,
     tick: usize,
 }
@@ -201,13 +201,13 @@ pub(super) fn reset_stage() {
     *STAGE.lock() = StageState::default();
 }
 
-pub(super) fn record_telemetry(label: &str, value: impl Into<String>) {
+pub(super) fn record_telemetry_key(label_key: &'static str, value: impl Into<String>) {
     let value = value.into();
     let mut state = STAGE.lock();
-    if let Some(entry) = state.telemetry.iter_mut().find(|(k, _)| k == label) {
-        entry.1 = value;
+    if let Some(entry) = state.telemetry.iter_mut().find(|(key, _, _)| *key == Some(label_key)) {
+        entry.2 = value;
     } else {
-        state.telemetry.push((label.to_string(), value));
+        state.telemetry.push((Some(label_key), label_key.to_string(), value));
     }
 }
 
@@ -358,6 +358,16 @@ pub(super) fn play_awakening(subtitle_override: Option<&str>) {
     let core_val = crate::i18n::tr_args("init.awakening.core_val", &[("version", env!("CARGO_PKG_VERSION"))]);
     let evolution_val = crate::i18n::tr("init.awakening.evolution_val");
     let guardian_val = crate::i18n::tr("init.awakening.guardian_val");
+    let label_core = crate::i18n::tr("init.awakening.label_core");
+    let label_evolution = crate::i18n::tr("init.awakening.label_evolution");
+    let label_guardian = crate::i18n::tr("init.awakening.label_guardian");
+    let label_col = [label_core.as_str(), label_evolution.as_str(), label_guardian.as_str()]
+        .iter()
+        .map(|s| measure_text_width(s))
+        .max()
+        .unwrap_or(16)
+        .max(16)
+        + 1;
 
     let total_frames = 38usize;
     for frame in 0..total_frames {
@@ -387,16 +397,17 @@ pub(super) fn play_awakening(subtitle_override: Option<&str>) {
         let _ = queue!(out, Print("\r\n"));
 
         let stages = [
-            (12usize, "NEURAL CORE      ", core_val.as_str()),
-            (18usize, "EVOLUTION ENGINE ", evolution_val.as_str()),
-            (24usize, "GUARDIAN LINK    ", guardian_val.as_str()),
+            (12usize, label_core.as_str(), core_val.as_str()),
+            (18usize, label_evolution.as_str(), evolution_val.as_str()),
+            (24usize, label_guardian.as_str(), guardian_val.as_str()),
         ];
         for (threshold, key, val) in &stages {
             if frame >= *threshold {
                 let locked = frame >= threshold + 4;
                 let tag = if locked { "[ok]" } else { "[..]" };
                 let tag_color = if locked { palette.emerald } else { palette.cyan };
-                let line_width = 46usize;
+                let key_pad = " ".repeat(label_col.saturating_sub(measure_text_width(key)));
+                let line_width = (6 + label_col + measure_text_width(val)).max(46);
                 let pad = " ".repeat(layout.cols.saturating_sub(line_width) / 2);
                 let _ = queue!(
                     out,
@@ -406,6 +417,7 @@ pub(super) fn play_awakening(subtitle_override: Option<&str>) {
                     Print("  "),
                     SetForegroundColor(palette.steel),
                     Print(key),
+                    Print(&key_pad),
                     SetForegroundColor(if locked { palette.ice } else { palette.violet }),
                     Print(val),
                     ResetColor,
@@ -622,12 +634,6 @@ impl Select {
         }
     }
 
-    pub(super) fn with_prompt<S: Into<String>>(mut self, prompt: S) -> Self {
-        self.prompt = prompt.into().trim().to_string();
-        self.prompt_key = None;
-        self
-    }
-
     pub(super) fn with_prompt_key(mut self, key: &'static str) -> Self {
         self.prompt = crate::i18n::tr(key);
         self.prompt_key = Some(key);
@@ -653,7 +659,7 @@ impl Select {
 
     pub(super) fn interact(self) -> Result<usize> {
         if self.items.is_empty() {
-            anyhow::bail!("Selection prompt has no options");
+            anyhow::bail!("{}", crate::i18n::tr("init.error.select_empty"));
         }
         let initial = self.default.min(self.items.len().saturating_sub(1));
         if !interactive_stage_enabled() {
@@ -691,12 +697,6 @@ impl Confirm {
             prompt_key: None,
             default: false,
         }
-    }
-
-    pub(super) fn with_prompt<S: Into<String>>(mut self, prompt: S) -> Self {
-        self.prompt = prompt.into().trim().to_string();
-        self.prompt_key = None;
-        self
     }
 
     pub(super) fn with_prompt_key(mut self, key: &'static str) -> Self {
@@ -741,8 +741,8 @@ impl Input {
         }
     }
 
-    pub(super) fn with_prompt<S: Into<String>>(mut self, prompt: S) -> Self {
-        self.prompt = prompt.into().trim().to_string();
+    pub(super) fn with_prompt_key(mut self, key: &'static str) -> Self {
+        self.prompt = crate::i18n::tr(key).trim().to_string();
         self
     }
 
@@ -779,8 +779,8 @@ impl Password {
         Self { prompt: String::new() }
     }
 
-    pub(super) fn with_prompt<S: Into<String>>(mut self, prompt: S) -> Self {
-        self.prompt = prompt.into().trim().to_string();
+    pub(super) fn with_prompt_key(mut self, key: &'static str) -> Self {
+        self.prompt = crate::i18n::tr(key).trim().to_string();
         self
     }
 
@@ -1052,12 +1052,20 @@ fn snapshot_state(tick_offset: usize) -> StageSnapshot {
     let step_title = state
         .step_title_key
         .map_or_else(|| state.step_title.clone(), crate::i18n::tr);
+    let telemetry = state
+        .telemetry
+        .iter()
+        .map(|(key, fallback, value)| {
+            let label = key.map_or_else(|| fallback.clone(), crate::i18n::tr);
+            (label, value.clone())
+        })
+        .collect();
     StageSnapshot {
         step_current: state.step_current,
         step_total: state.step_total,
         step_code: phase_codename(state.step_current, state.step_total),
         step_title,
-        telemetry: state.telemetry.clone(),
+        telemetry,
         notes: state.notes.clone(),
         tick: state.tick.wrapping_add(tick_offset),
     }
@@ -1145,7 +1153,7 @@ fn render_select_frame(
     let pad = " ".repeat(layout.left_pad);
     let inner = layout.inner_width();
     let header_title = if snap.step_title.is_empty() {
-        "PRX ALIGNMENT".to_string()
+        crate::i18n::tr("init.stage.alignment_title")
     } else {
         format!("[{:02}/{:02}] {}", snap.step_current, snap.step_total, snap.step_title)
     };
@@ -1252,7 +1260,7 @@ fn render_confirm_frame(
     let pad = " ".repeat(layout.left_pad);
     let inner = layout.inner_width();
     let header_title = if snap.step_title.is_empty() {
-        "CONFIRMATION".to_string()
+        crate::i18n::tr("init.stage.confirmation_title")
     } else {
         format!("[{:02}/{:02}] {}", snap.step_current, snap.step_total, snap.step_title)
     };
@@ -1323,16 +1331,23 @@ fn render_confirm_frame(
 
 // ── Centered Summary Monolith Helpers ────────────────────────────
 
-pub(super) fn print_summary_box(title: &str, rows: &[(&str, String)], footer_lines: &[String]) {
+pub(super) fn print_summary_box(title: &str, rows: &[(String, String)], footer_lines: &[String]) {
     let palette = Palette::active();
     let layout = Layout::current();
     let mut out = stdout();
+    let label_col = rows
+        .iter()
+        .map(|(k, _)| measure_text_width(k))
+        .max()
+        .unwrap_or(13)
+        .clamp(13, 22);
 
     if !interactive_stage_enabled() {
         println!();
         println!("  === {title} ===");
         for (k, v) in rows {
-            println!("    {k:<14} {v}");
+            let pad_w = label_col.saturating_add(1).saturating_sub(measure_text_width(k));
+            println!("    {k}{} {v}", " ".repeat(pad_w));
         }
         println!();
         for line in footer_lines {
@@ -1350,9 +1365,11 @@ pub(super) fn print_summary_box(title: &str, rows: &[(&str, String)], footer_lin
     let _ = write_card_blank(&mut out, &pad, inner, palette);
     for (key, value) in rows {
         let plain_val = strip_ansi_codes(value);
-        let max_val = inner.saturating_sub(17);
+        let label_clipped = truncate_str(key, label_col, "…");
+        let label_pad = " ".repeat(label_col.saturating_sub(measure_text_width(&label_clipped)));
+        let label = format!("{label_clipped}{label_pad}");
+        let max_val = inner.saturating_sub(label_col + 4);
         let clipped_val = truncate_str(plain_val.trim(), max_val, "…");
-        let label = format!("{key:<13}");
         let used = 1 + measure_text_width(&label) + 1 + measure_text_width(&clipped_val);
         let fill = " ".repeat(inner.saturating_sub(used));
         let _ = queue!(
@@ -1447,9 +1464,9 @@ impl Theme for CenteredStageTheme {
         selection: Option<bool>,
     ) -> fmt::Result {
         let val = match selection {
-            Some(true) => "yes",
-            Some(false) => "no",
-            None => "",
+            Some(true) => crate::i18n::tr("init.confirm.yes_short"),
+            Some(false) => crate::i18n::tr("init.confirm.no_short"),
+            None => String::new(),
         };
         write!(
             f,
@@ -1509,7 +1526,7 @@ impl Theme for CenteredStageTheme {
             self.pad,
             console::style("[ok]").color256(79).bold(),
             console::style(prompt).dim(),
-            console::style("[hidden]").dim()
+            console::style(crate::i18n::tr("init.input.hidden")).dim()
         )
     }
 

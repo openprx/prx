@@ -8,37 +8,40 @@ pub(super) fn setup_tunnel() -> Result<crate::config::TunnelConfig> {
         CloudflareTunnelConfig, CustomTunnelConfig, NgrokTunnelConfig, TailscaleTunnelConfig, TunnelConfig,
     };
 
-    print_bullet("A tunnel exposes your gateway to the internet securely.");
-    print_bullet("Skip this if you only use CLI or local channels.");
+    print_bullet(&crate::i18n::tr("init.tunnel.intro_expose"));
+    print_bullet(&crate::i18n::tr("init.tunnel.intro_skip"));
     println!();
 
-    let options = vec![
-        "Skip — local only (default)",
-        "Cloudflare Tunnel — Zero Trust, free tier",
-        "Tailscale — private tailnet or public Funnel",
-        "ngrok — instant public URLs",
-        "Custom — bring your own (bore, frp, ssh, etc.)",
+    let option_keys = [
+        "init.tunnel.opt.skip",
+        "init.tunnel.opt.cloudflare",
+        "init.tunnel.opt.tailscale",
+        "init.tunnel.opt.ngrok",
+        "init.tunnel.opt.custom",
     ];
 
     let choice = Select::new()
-        .with_prompt("  Select tunnel provider")
-        .items(&options)
+        .with_prompt_key("init.tunnel.select_prompt")
+        .item_keys(&option_keys)
         .default(0)
         .interact()?;
 
     let config = match choice {
         1 => {
             println!();
-            print_bullet("Get your tunnel token from the Cloudflare Zero Trust dashboard.");
-            let tunnel_value: String = Input::new().with_prompt("  Cloudflare tunnel token").interact_text()?;
+            print_bullet(&crate::i18n::tr("init.tunnel.cloudflare.hint"));
+            let tunnel_value: String = Input::new()
+                .with_prompt_key("init.tunnel.cloudflare.token_prompt")
+                .interact_text()?;
             if tunnel_value.trim().is_empty() {
-                println!("  {} Skipped", style("→").dim());
+                println!("  {} {}", style("→").dim(), crate::i18n::tr("init.common.skipped"));
                 TunnelConfig::default()
             } else {
+                let provider_label = style("Cloudflare").green().to_string();
                 println!(
-                    "  {} Tunnel: {}",
+                    "  {} {}",
                     style("✓").green().bold(),
-                    style("Cloudflare").green()
+                    crate::i18n::tr_args("init.tunnel.configured", &[("value", &provider_label)])
                 );
                 TunnelConfig {
                     provider: "cloudflare".into(),
@@ -49,20 +52,21 @@ pub(super) fn setup_tunnel() -> Result<crate::config::TunnelConfig> {
         }
         2 => {
             println!();
-            print_bullet("Tailscale must be installed and authenticated (tailscale up).");
+            print_bullet(&crate::i18n::tr("init.tunnel.tailscale.hint"));
             let funnel = Confirm::new()
-                .with_prompt("  Use Funnel (public internet)? No = tailnet only")
+                .with_prompt_key("init.tunnel.tailscale.funnel_prompt")
                 .default(false)
                 .interact()?;
+            let mode = if funnel {
+                crate::i18n::tr("init.tunnel.tailscale.mode_funnel")
+            } else {
+                crate::i18n::tr("init.tunnel.tailscale.mode_serve")
+            };
+            let value = format!("{} ({mode})", style("Tailscale").green());
             println!(
-                "  {} Tunnel: {} ({})",
+                "  {} {}",
                 style("✓").green().bold(),
-                style("Tailscale").green(),
-                if funnel {
-                    "Funnel — public"
-                } else {
-                    "Serve — tailnet only"
-                }
+                crate::i18n::tr_args("init.tunnel.configured", &[("value", &value)])
             );
             TunnelConfig {
                 provider: "tailscale".into(),
@@ -72,17 +76,24 @@ pub(super) fn setup_tunnel() -> Result<crate::config::TunnelConfig> {
         }
         3 => {
             println!();
-            print_bullet("Get your auth token at https://dashboard.ngrok.com/get-started/your-authtoken");
-            let auth_token: String = Input::new().with_prompt("  ngrok auth token").interact_text()?;
+            print_bullet(&crate::i18n::tr("init.tunnel.ngrok.hint"));
+            let auth_token: String = Input::new()
+                .with_prompt_key("init.tunnel.ngrok.token_prompt")
+                .interact_text()?;
             if auth_token.trim().is_empty() {
-                println!("  {} Skipped", style("→").dim());
+                println!("  {} {}", style("→").dim(), crate::i18n::tr("init.common.skipped"));
                 TunnelConfig::default()
             } else {
                 let domain: String = Input::new()
-                    .with_prompt("  Custom domain (optional, Enter to skip)")
+                    .with_prompt_key("init.tunnel.ngrok.domain_prompt")
                     .allow_empty(true)
                     .interact_text()?;
-                println!("  {} Tunnel: {}", style("✓").green().bold(), style("ngrok").green());
+                let provider_label = style("ngrok").green().to_string();
+                println!(
+                    "  {} {}",
+                    style("✓").green().bold(),
+                    crate::i18n::tr_args("init.tunnel.configured", &[("value", &provider_label)])
+                );
                 TunnelConfig {
                     provider: "ngrok".into(),
                     ngrok: Some(NgrokTunnelConfig {
@@ -95,19 +106,25 @@ pub(super) fn setup_tunnel() -> Result<crate::config::TunnelConfig> {
         }
         4 => {
             println!();
-            print_bullet("Enter the command to start your tunnel.");
-            print_bullet("Use {port} and {host} as placeholders.");
-            print_bullet("Example: bore local {port} --to bore.pub");
-            let cmd: String = Input::new().with_prompt("  Start command").interact_text()?;
+            print_bullet(&crate::i18n::tr("init.tunnel.custom.hint_enter"));
+            print_bullet(&crate::i18n::tr("init.tunnel.custom.hint_placeholders"));
+            print_bullet(&crate::i18n::tr("init.tunnel.custom.hint_example"));
+            let cmd: String = Input::new()
+                .with_prompt_key("init.tunnel.custom.cmd_prompt")
+                .interact_text()?;
             if cmd.trim().is_empty() {
-                println!("  {} Skipped", style("→").dim());
+                println!("  {} {}", style("→").dim(), crate::i18n::tr("init.common.skipped"));
                 TunnelConfig::default()
             } else {
-                println!(
-                    "  {} Tunnel: {} ({})",
-                    style("✓").green().bold(),
-                    style("Custom").green(),
+                let value = format!(
+                    "{} ({})",
+                    style(crate::i18n::tr("init.tunnel.custom.label")).green(),
                     style(&cmd).dim()
+                );
+                println!(
+                    "  {} {}",
+                    style("✓").green().bold(),
+                    crate::i18n::tr_args("init.tunnel.configured", &[("value", &value)])
                 );
                 TunnelConfig {
                     provider: "custom".into(),
@@ -121,10 +138,11 @@ pub(super) fn setup_tunnel() -> Result<crate::config::TunnelConfig> {
             }
         }
         _ => {
+            let value = style(crate::i18n::tr("init.tunnel.none_local")).dim().to_string();
             println!(
-                "  {} Tunnel: {}",
+                "  {} {}",
                 style("✓").green().bold(),
-                style("none (local only)").dim()
+                crate::i18n::tr_args("init.tunnel.configured", &[("value", &value)])
             );
             TunnelConfig::default()
         }

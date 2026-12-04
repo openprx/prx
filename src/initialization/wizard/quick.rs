@@ -93,14 +93,16 @@ pub async fn run_quick_setup(
             // refuse before any file is written when encryption is off.
             anyhow::ensure!(
                 !require_encryption || config.secrets.encrypt,
-                "credential_encryption_required: enable `secrets.encrypt` to store the provider key"
+                "{}",
+                crate::i18n::tr("init.quick.encryption_required")
             );
             config.api_key = Some(key.to_owned());
         }
         if let Some(backend) = memory_backend {
             anyhow::ensure!(
                 matches!(backend, "sqlite" | "lucid" | "markdown" | "none"),
-                "Unknown memory backend: {backend}"
+                "{}",
+                crate::i18n::tr_args("init.quick.unknown_memory_backend", &[("backend", backend)])
             );
             config.memory = memory_config_defaults_for_backend(backend);
         }
@@ -152,17 +154,17 @@ pub async fn run_quick_setup(
     report.print();
     report.into_result()?;
     if provider.is_some_and(|name| canonical_provider_name(name) == "openai-codex") {
-        println!("Sign in with ChatGPT for OpenAI Codex with:");
+        println!("{}", crate::i18n::tr("init.quick.codex_signin_heading"));
         println!("  prx auth login --provider openai-codex");
-        println!("Or run `prx init --interactive` to complete OAuth sign-in during setup.");
+        println!("{}", crate::i18n::tr("init.quick.codex_signin_interactive"));
     }
     if provider.is_some_and(|name| canonical_provider_name(name) == "xai")
         && credential_override.is_none_or(|key| key.trim().is_empty())
     {
-        println!("Sign in to Grok (SuperGrok / X Premium) with:");
+        println!("{}", crate::i18n::tr("init.quick.xai_signin_heading"));
         println!("  prx auth login --provider xai");
         println!("  prx auth login --provider xai --device-code");
-        println!("An xAI API key still works via --from-stdin or `api_key` in config.toml.");
+        println!("{}", crate::i18n::tr("init.quick.xai_api_key_note"));
     }
     let workspace_dir = crate::config::init_workspace_dir(&target).await?;
     Config::load_from_path(&target.join("config.toml"), workspace_dir)

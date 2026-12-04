@@ -69,7 +69,10 @@ impl Spec {
             let config = super::Config::load_from_path(&target_dir.join("config.toml"), workspace_dir)?;
             let plan = decision.apply(config).await?;
             print!("{plan}");
-            println!("Decision backend configured ({}).", decision.kind.as_str());
+            println!(
+                "{}",
+                crate::i18n::tr_args("init.status.decision_configured", &[("kind", decision.kind.as_str())])
+            );
         }
         Ok(())
     }
@@ -91,9 +94,10 @@ impl Spec {
         let config_path = target_dir.join("config.toml");
         let regenerating = config_path.exists();
         if regenerating && !force {
+            let dir_text = target_dir.display().to_string();
             bail!(
-                "Configuration already exists at {}. Use --force to overwrite.",
-                target_dir.display()
+                "{}",
+                crate::i18n::tr_args("init.error.config_exists_at", &[("dir", &dir_text)])
             );
         }
 
@@ -158,8 +162,10 @@ impl Spec {
                 // archive, the reason is printed, and `into_result` exits non-zero
                 // so neither a human nor a script can mistake this for a clean run.
                 Err(error) if regenerating => {
-                    reset_reason = Some(format!(
-                        "the preserved settings do not validate against this build ({error:#})"
+                    let error_text = format!("{error:#}");
+                    reset_reason = Some(crate::i18n::tr_args(
+                        "init.report.reset_reason_validation",
+                        &[("error", &error_text)],
                     ));
                     super::files::plan_mutation(&config_path, &workspace_dir, main_toml, fragments)?
                 }
@@ -192,14 +198,16 @@ impl Spec {
                         .files
                         .iter()
                         .any(|file| file.relative_path == "config.toml" && file.contents.is_some()),
-                "Configuration was created concurrently; nothing was overwritten"
+                "{}",
+                crate::i18n::tr("init.error.concurrent_creation")
             );
             Ok(())
         })
         .await?;
         anyhow::ensure!(
             regenerating || !matches!(committed, super::files::GuardedCommit::Unchanged { .. }),
-            "Configuration was created concurrently; nothing was overwritten"
+            "{}",
+            crate::i18n::tr("init.error.concurrent_creation")
         );
 
         // 5. The mutation is on disk from here on. A failure in the steps that
@@ -210,37 +218,34 @@ impl Spec {
         // `print` still shows what committed and `into_result` still exits
         // non-zero — now naming both the mutation and the error that stopped
         // the run.
+        let target_text = target_dir.display().to_string();
         if let Err(error) = finish_after_commit(target_dir, &workspace_dir, &managed_defaults, identity) {
-            report
-                .notices
-                .insert(0, format!("PRX configuration committed ({spec})", spec = self.name()));
-            report
-                .notices
-                .insert(1, format!("  Config dir: {}", target_dir.display()));
-            report
-                .notices
-                .push("  Config files: config.toml + 13 managed fragments".to_string());
+            report.notices.insert(
+                0,
+                crate::i18n::tr_args("init.report.committed", &[("spec", self.name())]),
+            );
+            report.notices.insert(
+                1,
+                crate::i18n::tr_args("init.report.config_dir", &[("dir", &target_text)]),
+            );
+            report.notices.push(crate::i18n::tr("init.report.config_files"));
             report.record_post_commit_failure(&error);
             return Ok(report);
         }
 
-        report.notices.push(
-            "  Main role: workspace/identities/main (legacy root role files, if any, are retained as backups)".into(),
-        );
+        report.notices.push(crate::i18n::tr("init.report.main_role"));
         // 6. Summary
-        report
-            .notices
-            .insert(0, format!("PRX configuration initialized ({spec})", spec = self.name()));
-        report
-            .notices
-            .insert(1, format!("  Config dir: {}", target_dir.display()));
-        report
-            .notices
-            .push("  Capabilities are always available; activation follows concrete configuration".to_string());
-        report
-            .notices
-            .push("  Config files: config.toml + 13 managed fragments".to_string());
-        report.notices.push("  Workspace .md files scaffolded".to_string());
+        report.notices.insert(
+            0,
+            crate::i18n::tr_args("init.report.initialized", &[("spec", self.name())]),
+        );
+        report.notices.insert(
+            1,
+            crate::i18n::tr_args("init.report.config_dir", &[("dir", &target_text)]),
+        );
+        report.notices.push(crate::i18n::tr("init.report.capabilities"));
+        report.notices.push(crate::i18n::tr("init.report.config_files"));
+        report.notices.push(crate::i18n::tr("init.report.workspace_scaffolded"));
 
         Ok(report)
     }
@@ -338,8 +343,8 @@ impl InitReport {
         if let Some(failure) = self.post_commit_failure {
             return Err(match self.reset {
                 Some(_) => anyhow::anyhow!(
-                    "the configuration was reset to this build's templates (see the warning above) \
-                     and the run then failed: {failure}"
+                    "{}",
+                    crate::i18n::tr_args("init.report.reset_and_failed", &[("failure", &failure)])
                 ),
                 None => anyhow::anyhow!(failure),
             });
@@ -352,17 +357,19 @@ impl InitReport {
         }
         let mut parts = Vec::new();
         if !self.unpreserved.is_empty() {
-            parts.push(format!(
-                "{} setting(s) could not be folded into the regenerated configuration: {}",
-                self.unpreserved.len(),
-                self.unpreserved.join(", ")
+            let count = self.unpreserved.len().to_string();
+            let keys = self.unpreserved.join(", ");
+            parts.push(crate::i18n::tr_args(
+                "init.report.unpreserved_error",
+                &[("count", &count), ("keys", &keys)],
             ));
         }
         if !self.dropped.is_empty() {
-            parts.push(format!(
-                "{} setting(s) this build can no longer represent were reset: {}",
-                self.dropped.len(),
-                self.dropped.join(", ")
+            let count = self.dropped.len().to_string();
+            let keys = self.dropped.join(", ");
+            parts.push(crate::i18n::tr_args(
+                "init.report.dropped_error",
+                &[("count", &count), ("keys", &keys)],
             ));
         }
         Err(anyhow::anyhow!(parts.join("; ")))
@@ -370,52 +377,56 @@ impl InitReport {
 
     fn record_preservation(&mut self, outcome: &PreservationOutcome, archive: Option<&Path>) {
         if let Some(path) = archive {
+            let path_text = path.display().to_string();
             self.notices
-                .push(format!("  Previous configuration archived to {}", path.display()));
+                .push(crate::i18n::tr_args("init.report.archived_to", &[("path", &path_text)]));
         }
         if outcome.kept.is_empty() {
-            self.notices
-                .push("  No explicit settings differed from the regenerated templates".to_string());
+            self.notices.push(crate::i18n::tr("init.report.no_explicit_diff"));
         } else {
-            self.notices.push(format!(
-                "  Preserved {} explicit setting(s): {}",
-                outcome.kept.len(),
-                outcome.kept.iter().cloned().collect::<Vec<_>>().join(", ")
+            let count = outcome.kept.len().to_string();
+            let keys = outcome.kept.iter().cloned().collect::<Vec<_>>().join(", ");
+            self.notices.push(crate::i18n::tr_args(
+                "init.report.preserved_keys",
+                &[("count", &count), ("keys", &keys)],
             ));
         }
         if !outcome.added_defaults.is_empty() {
-            self.notices.push(format!(
-                "  Added {} new default(s) this version ships: {}",
-                outcome.added_defaults.len(),
-                outcome.added_defaults.iter().cloned().collect::<Vec<_>>().join(", ")
+            let count = outcome.added_defaults.len().to_string();
+            let keys = outcome.added_defaults.iter().cloned().collect::<Vec<_>>().join(", ");
+            self.notices.push(crate::i18n::tr_args(
+                "init.report.added_defaults",
+                &[("count", &count), ("keys", &keys)],
             ));
         }
         if !outcome.refreshed.is_empty() {
-            self.notices.push(format!(
-                "  Reset {} unset setting(s) to refreshed defaults: {}",
-                outcome.refreshed.len(),
-                outcome.refreshed.iter().cloned().collect::<Vec<_>>().join(", ")
+            let count = outcome.refreshed.len().to_string();
+            let keys = outcome.refreshed.iter().cloned().collect::<Vec<_>>().join(", ");
+            self.notices.push(crate::i18n::tr_args(
+                "init.report.refreshed_defaults",
+                &[("count", &count), ("keys", &keys)],
             ));
         }
         if !outcome.dropped.is_empty() {
             self.dropped = outcome.dropped.iter().cloned().collect();
-            self.warnings.push(format!(
-                "WARNING: reset {} setting(s) this build can no longer represent: {}",
-                self.dropped.len(),
-                self.dropped.join(", ")
+            let count = self.dropped.len().to_string();
+            let keys = self.dropped.join(", ");
+            self.warnings.push(crate::i18n::tr_args(
+                "init.report.dropped_warning",
+                &[("count", &count), ("keys", &keys)],
             ));
         }
         if !outcome.unfoldable.is_empty() {
             self.unpreserved = outcome.unfoldable.iter().cloned().collect();
-            self.warnings.push(format!(
-                "WARNING: could not fold {} setting(s) into the regenerated templates, so they now hold \
-                 this version's defaults: {}. Copy them back from {}.",
-                self.unpreserved.len(),
-                self.unpreserved.join(", "),
-                archive.map_or_else(
-                    || "the previous configuration (NOT ARCHIVED)".to_string(),
-                    |path| path.display().to_string()
-                )
+            let count = self.unpreserved.len().to_string();
+            let keys = self.unpreserved.join(", ");
+            let archive_text = archive.map_or_else(
+                || crate::i18n::tr("init.report.not_archived_short"),
+                |path| path.display().to_string(),
+            );
+            self.warnings.push(crate::i18n::tr_args(
+                "init.report.unfoldable_warning",
+                &[("count", &count), ("keys", &keys), ("archive", &archive_text)],
             ));
         }
     }
@@ -423,14 +434,12 @@ impl InitReport {
     fn record_reset(&mut self, reason: &str, archive: Option<&Path>) {
         let reason = crate::security::redaction::redact_provider_text(reason);
         let archive = archive.map_or_else(
-            || "NOT ARCHIVED - the previous files were not copied".to_string(),
+            || crate::i18n::tr("init.report.not_archived_long"),
             |path| path.display().to_string(),
         );
-        let message = format!(
-            "WARNING: EVERY EXPLICIT SETTING WAS RESET TO THE SHIPPED TEMPLATES because {reason}. \
-             Your previous configuration is at {archive} - copy the values you still want back into \
-             config.toml or config.d/, then run `prx doctor`. Nothing was lost on disk, but this \
-             installation is now running on defaults."
+        let message = crate::i18n::tr_args(
+            "init.report.reset_warning",
+            &[("reason", &reason), ("archive", &archive)],
         );
         self.warnings.push(message.clone());
         self.reset = Some(message);
@@ -440,9 +449,9 @@ impl InitReport {
     /// committed, keeping everything already recorded about that mutation.
     fn record_post_commit_failure(&mut self, error: &anyhow::Error) {
         let rendered = crate::security::redaction::redact_provider_text(&format!("{error:#}"));
-        self.warnings.push(format!(
-            "ERROR: the configuration above is already written, but this run then failed: {rendered}. \
-             Fix the reported cause and run `prx init --force` again; the archive named above is kept."
+        self.warnings.push(crate::i18n::tr_args(
+            "init.report.post_commit_error",
+            &[("error", &rendered)],
         ));
         self.post_commit_failure = Some(rendered);
     }
@@ -557,12 +566,17 @@ fn render_managed_defaults(main_template: &str, fragment_templates: &[(String, S
 
 fn write_managed_defaults(target_dir: &Path, rendered: &str) -> Result<()> {
     let path = target_dir.join(MANAGED_DEFAULTS_FILE);
-    std::fs::write(&path, rendered).with_context(|| format!("Failed to write {}", path.display()))?;
+    std::fs::write(&path, rendered).with_context(|| {
+        let path_text = path.display().to_string();
+        crate::i18n::tr_args("init.error.write_file", &[("path", &path_text)])
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("Failed to set permissions on {}", path.display()))?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).with_context(|| {
+            let path_text = path.display().to_string();
+            crate::i18n::tr_args("init.error.set_permissions", &[("path", &path_text)])
+        })?;
     }
     Ok(())
 }
@@ -587,8 +601,10 @@ fn archive_previous_config(target_dir: &Path, config_path: &Path) -> Result<Opti
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(0o700))
-            .with_context(|| format!("Failed to restrict config archive {}", archive.display()))?;
+        std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(0o700)).with_context(|| {
+            let path_text = archive.display().to_string();
+            crate::i18n::tr_args("init.error.restrict_archive", &[("path", &path_text)])
+        })?;
     }
 
     let mut sources = vec![config_path.to_path_buf()];
@@ -607,12 +623,17 @@ fn archive_previous_config(target_dir: &Path, config_path: &Path) -> Result<Opti
             continue;
         };
         let destination = archive.join(name);
-        std::fs::copy(&source, &destination).with_context(|| format!("Failed to archive {}", source.display()))?;
+        std::fs::copy(&source, &destination).with_context(|| {
+            let path_text = source.display().to_string();
+            crate::i18n::tr_args("init.error.archive_file", &[("path", &path_text)])
+        })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o600))
-                .with_context(|| format!("Failed to restrict archived {}", destination.display()))?;
+            std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(0o600)).with_context(|| {
+                let path_text = destination.display().to_string();
+                crate::i18n::tr_args("init.error.restrict_archived", &[("path", &path_text)])
+            })?;
         }
     }
     Ok(Some(archive))
@@ -633,11 +654,18 @@ fn create_unique_archive_dir(target_dir: &Path, base: &str) -> Result<PathBuf> {
             Ok(()) => return Ok(candidate),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => {
-                return Err(error).with_context(|| format!("Failed to create config archive {}", candidate.display()));
+                return Err(error).with_context(|| {
+                    let path_text = candidate.display().to_string();
+                    crate::i18n::tr_args("init.error.create_archive", &[("path", &path_text)])
+                });
             }
         }
     }
-    bail!("Failed to find a free config archive directory next to {base} in {MAX_ARCHIVE_NAME_ATTEMPTS} attempts")
+    let attempts = MAX_ARCHIVE_NAME_ATTEMPTS.to_string();
+    bail!(
+        "{}",
+        crate::i18n::tr_args("init.error.no_free_archive", &[("base", base), ("attempts", &attempts)])
+    )
 }
 
 /// Fold the configuration currently on disk into freshly rendered templates.
@@ -719,12 +747,20 @@ fn preserve_normalized_settings(
 }
 
 fn read_toml_document(path: &Path) -> Result<toml::Value> {
-    let raw =
-        std::fs::read_to_string(path).with_context(|| format!("Failed to read configuration {}", path.display()))?;
-    let value = toml::from_str::<toml::Value>(&raw)
-        .with_context(|| format!("Failed to parse configuration {}", path.display()))?;
+    let raw = std::fs::read_to_string(path).with_context(|| {
+        let path_text = path.display().to_string();
+        crate::i18n::tr_args("init.error.read_config", &[("path", &path_text)])
+    })?;
+    let value = toml::from_str::<toml::Value>(&raw).with_context(|| {
+        let path_text = path.display().to_string();
+        crate::i18n::tr_args("init.error.parse_config", &[("path", &path_text)])
+    })?;
     if !value.is_table() {
-        bail!("Configuration root must be a TOML table: {}", path.display());
+        let path_text = path.display().to_string();
+        bail!(
+            "{}",
+            crate::i18n::tr_args("init.error.config_root_table", &[("path", &path_text)])
+        );
     }
     Ok(value)
 }
@@ -1102,16 +1138,33 @@ fn finish_after_commit(
     // The workspace and its memory directory are created owner-only whatever
     // the umask: recovery activation refuses a group-writable ancestor of the
     // memory directory and a memory directory that is not 0700.
-    crate::util::create_private_dir_all(workspace_dir)
-        .with_context(|| format!("Failed to create workspace in {}", target_dir.display()))?;
-    crate::util::create_private_dir_all(&workspace_dir.join("memory"))
-        .with_context(|| format!("Failed to create workspace/memory in {}", target_dir.display()))?;
+    crate::util::create_private_dir_all(workspace_dir).with_context(|| {
+        let dir_text = target_dir.display().to_string();
+        crate::i18n::tr_args("init.error.create_workspace", &[("dir", &dir_text)])
+    })?;
+    crate::util::create_private_dir_all(&workspace_dir.join("memory")).with_context(|| {
+        let dir_text = target_dir.display().to_string();
+        crate::i18n::tr_args(
+            "init.error.create_workspace_subdir",
+            &[("subdir", "memory"), ("dir", &dir_text)],
+        )
+    })?;
     for subdir in &["sessions", "cron", "skills"] {
-        std::fs::create_dir_all(workspace_dir.join(subdir))
-            .with_context(|| format!("Failed to create workspace/{subdir} in {}", target_dir.display()))?;
+        std::fs::create_dir_all(workspace_dir.join(subdir)).with_context(|| {
+            let dir_text = target_dir.display().to_string();
+            crate::i18n::tr_args(
+                "init.error.create_workspace_subdir",
+                &[("subdir", subdir), ("dir", &dir_text)],
+            )
+        })?;
     }
-    crate::util::create_private_dir_all(&workspace_dir.join("state"))
-        .with_context(|| format!("Failed to create workspace/state in {}", target_dir.display()))?;
+    crate::util::create_private_dir_all(&workspace_dir.join("state")).with_context(|| {
+        let dir_text = target_dir.display().to_string();
+        crate::i18n::tr_args(
+            "init.error.create_workspace_subdir",
+            &[("subdir", "state"), ("dir", &dir_text)],
+        )
+    })?;
     match identity {
         Some(ctx) => crate::identity::root::initialize(workspace_dir, ctx)?,
         None => scaffold_workspace_defaults(workspace_dir)?,
@@ -1124,12 +1177,16 @@ fn finish_after_commit(
 #[cfg(unix)]
 fn set_directory_permissions(dir: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
-        .with_context(|| format!("Failed to set permissions on {}", dir.display()))?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).with_context(|| {
+        let path_text = dir.display().to_string();
+        crate::i18n::tr_args("init.error.set_permissions", &[("path", &path_text)])
+    })?;
     let config_d = dir.join("config.d");
     if config_d.exists() {
-        std::fs::set_permissions(&config_d, std::fs::Permissions::from_mode(0o700))
-            .with_context(|| format!("Failed to set permissions on {}", config_d.display()))?;
+        std::fs::set_permissions(&config_d, std::fs::Permissions::from_mode(0o700)).with_context(|| {
+            let path_text = config_d.display().to_string();
+            crate::i18n::tr_args("init.error.set_permissions", &[("path", &path_text)])
+        })?;
     }
     Ok(())
 }

@@ -3,14 +3,12 @@ use super::{Confirm, Context, Input, Path, PathBuf, Result, print_bullet, style}
 pub(super) async fn persist_workspace_selection(config_path: &Path) -> Result<()> {
     let config_dir = config_path
         .parent()
-        .context("Config path must have a parent directory")?;
+        .with_context(|| crate::i18n::tr("init.error.config_must_have_parent"))?;
     crate::config::schema::persist_active_workspace_config_dir(config_dir)
         .await
         .with_context(|| {
-            format!(
-                "Failed to persist active workspace selection for {}",
-                config_dir.display()
-            )
+            let dir = config_dir.display().to_string();
+            crate::i18n::tr_args("init.error.persist_workspace_selection", &[("dir", &dir)])
         })
 }
 
@@ -18,14 +16,12 @@ pub(super) async fn persist_workspace_selection(config_path: &Path) -> Result<()
 pub(super) async fn persist_workspace_selection_at(config_path: &Path, default_config_dir: &Path) -> Result<()> {
     let config_dir = config_path
         .parent()
-        .context("Config path must have a parent directory")?;
+        .with_context(|| crate::i18n::tr("init.error.config_must_have_parent"))?;
     crate::config::schema::persist_active_workspace_config_dir_at(config_dir, default_config_dir)
         .await
         .with_context(|| {
-            format!(
-                "Failed to persist active workspace selection for {}",
-                config_dir.display()
-            )
+            let dir = config_dir.display().to_string();
+            crate::i18n::tr_args("init.error.persist_workspace_selection", &[("dir", &dir)])
         })
 }
 
@@ -35,20 +31,26 @@ pub(super) async fn setup_workspace(config_dir: Option<&str>) -> Result<(PathBuf
     let openprx_dir = if let Some(dir) = config_dir {
         PathBuf::from(dir)
     } else {
-        let home = crate::config::user_home_dir().context("Could not find home directory")?;
+        let home = crate::config::user_home_dir().with_context(|| crate::i18n::tr("init.error.no_home_dir"))?;
         let default_dir = default_user_config_dir(&home);
+        let styled_default = style(default_dir.display()).green().to_string();
 
-        print_bullet(&format!("Default location: {}", style(default_dir.display()).green()));
+        print_bullet(&crate::i18n::tr_args(
+            "init.workspace.default_location",
+            &[("path", &styled_default)],
+        ));
 
         let use_default = Confirm::new()
-            .with_prompt("  Use default workspace location?")
+            .with_prompt_key("init.workspace.use_default_prompt")
             .default(true)
             .interact()?;
 
         if use_default {
             default_dir
         } else {
-            let custom: String = Input::new().with_prompt("  Enter workspace path").interact_text()?;
+            let custom: String = Input::new()
+                .with_prompt_key("init.workspace.enter_path_prompt")
+                .interact_text()?;
             crate::config::expand_home(Path::new(&custom))
         }
     };
@@ -56,7 +58,11 @@ pub(super) async fn setup_workspace(config_dir: Option<&str>) -> Result<(PathBuf
     let workspace_dir = crate::config::init_workspace_dir(&openprx_dir).await?;
     let config_path = openprx_dir.join("config.toml");
 
-    super::stage::print_ok(&format!("Workspace sanctum: {}", workspace_dir.display()));
+    let workspace_text = workspace_dir.display().to_string();
+    super::stage::print_ok(&crate::i18n::tr_args(
+        "init.workspace.sanctum_ok",
+        &[("path", &workspace_text)],
+    ));
 
     Ok((workspace_dir, config_path))
 }
@@ -67,7 +73,7 @@ pub(super) async fn setup_workspace(config_dir: Option<&str>) -> Result<(PathBuf
 ///
 /// When no home directory can be found.
 pub fn quick_setup_config_path(config_dir: Option<&str>) -> Result<PathBuf> {
-    let home = crate::config::user_home_dir().context("Could not find home directory")?;
+    let home = crate::config::user_home_dir().with_context(|| crate::i18n::tr("init.error.no_home_dir"))?;
     Ok(config_dir
         .map_or_else(|| default_user_config_dir(&home), PathBuf::from)
         .join("config.toml"))

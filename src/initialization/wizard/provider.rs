@@ -30,65 +30,53 @@ pub(super) async fn setup_provider(
         .default(0)
         .interact()?;
 
-    let providers: Vec<(&str, &str)> = match tier_idx {
+    let providers: Vec<(&str, &'static str)> = match tier_idx {
         0 => vec![
-            ("openrouter", "OpenRouter — 200+ models, 1 API key (recommended)"),
-            ("venice", "Venice AI — privacy-first (Llama, Opus)"),
-            ("anthropic", "Anthropic — Claude Sonnet & Opus (direct)"),
-            ("openai", "OpenAI — GPT-4o, o1, GPT-5 (direct)"),
-            (
-                "openai-codex",
-                "OpenAI Codex — Sign in with ChatGPT (loopback PKCE, no API key)",
-            ),
-            ("deepseek", "DeepSeek — V3 & R1 (affordable)"),
-            (
-                "mistral",
-                "Mistral — API key (Le Chat Pro includes monthly API credits)",
-            ),
-            ("xai", "xAI — Grok 3 & 4"),
-            ("perplexity", "Perplexity — search-augmented AI"),
-            ("gemini", "Google Gemini — Gemini API key"),
+            ("openrouter", "init.provider.opt.openrouter"),
+            ("venice", "init.provider.opt.venice"),
+            ("anthropic", "init.provider.opt.anthropic"),
+            ("openai", "init.provider.opt.openai"),
+            ("openai-codex", "init.provider.opt.openai_codex"),
+            ("deepseek", "init.provider.opt.deepseek"),
+            ("mistral", "init.provider.opt.mistral"),
+            ("xai", "init.provider.opt.xai"),
+            ("perplexity", "init.provider.opt.perplexity"),
+            ("gemini", "init.provider.opt.gemini"),
         ],
         1 => vec![
-            ("groq", "Groq — ultra-fast LPU inference"),
-            ("fireworks", "Fireworks AI — fast open-source inference"),
-            ("together-ai", "Together AI — open-source model hosting"),
-            ("nvidia", "NVIDIA NIM — DeepSeek, Llama, & more"),
+            ("groq", "init.provider.opt.groq"),
+            ("fireworks", "init.provider.opt.fireworks"),
+            ("together-ai", "init.provider.opt.together_ai"),
+            ("nvidia", "init.provider.opt.nvidia"),
         ],
         2 => vec![
-            ("vercel", "Vercel AI Gateway"),
-            ("cloudflare", "Cloudflare AI Gateway"),
-            (
-                "astrai",
-                "Astrai — compliant AI routing (PII stripping, cost optimization)",
-            ),
-            ("bedrock", "Amazon Bedrock — AWS managed models"),
+            ("vercel", "init.provider.opt.vercel"),
+            ("cloudflare", "init.provider.opt.cloudflare"),
+            ("astrai", "init.provider.opt.astrai"),
+            ("bedrock", "init.provider.opt.bedrock"),
         ],
         3 => vec![
-            ("kimi-code", "Kimi Code — coding-plan API key"),
-            (
-                "qwen-coding",
-                "Bailian Coding Plan — API key (interactive use; cron/webhook/daemon are outside the terms)",
-            ),
-            ("moonshot", "Moonshot — Kimi API (China endpoint)"),
-            ("moonshot-intl", "Moonshot — Kimi API (international endpoint)"),
-            ("glm", "GLM — ChatGLM / Zhipu (international endpoint)"),
-            ("glm-cn", "GLM — ChatGLM / Zhipu (China endpoint)"),
-            ("minimax", "MiniMax — international endpoint (api.minimax.io)"),
-            ("minimax-cn", "MiniMax — China endpoint (api.minimaxi.com)"),
-            ("qwen", "Qwen — DashScope China endpoint"),
-            ("qwen-intl", "Qwen — DashScope international endpoint"),
-            ("qwen-us", "Qwen — DashScope US endpoint"),
-            ("qianfan", "Qianfan — Baidu AI models (China endpoint)"),
-            ("zai", "Z.AI — global coding endpoint"),
-            ("zai-cn", "Z.AI — China coding endpoint (open.bigmodel.cn)"),
-            ("synthetic", "Synthetic — Synthetic AI models"),
-            ("opencode", "OpenCode Zen — code-focused AI"),
-            ("cohere", "Cohere — Command R+ & embeddings"),
+            ("kimi-code", "init.provider.opt.kimi_code"),
+            ("qwen-coding", "init.provider.opt.qwen_coding"),
+            ("moonshot", "init.provider.opt.moonshot"),
+            ("moonshot-intl", "init.provider.opt.moonshot_intl"),
+            ("glm", "init.provider.opt.glm"),
+            ("glm-cn", "init.provider.opt.glm_cn"),
+            ("minimax", "init.provider.opt.minimax"),
+            ("minimax-cn", "init.provider.opt.minimax_cn"),
+            ("qwen", "init.provider.opt.qwen"),
+            ("qwen-intl", "init.provider.opt.qwen_intl"),
+            ("qwen-us", "init.provider.opt.qwen_us"),
+            ("qianfan", "init.provider.opt.qianfan"),
+            ("zai", "init.provider.opt.zai"),
+            ("zai-cn", "init.provider.opt.zai_cn"),
+            ("synthetic", "init.provider.opt.synthetic"),
+            ("opencode", "init.provider.opt.opencode"),
+            ("cohere", "init.provider.opt.cohere"),
         ],
         4 => vec![
-            ("ollama", "Ollama — local models (Llama, Mistral, Phi)"),
-            ("llamacpp", "llama.cpp server — local OpenAI-compatible endpoint"),
+            ("ollama", "init.provider.opt.ollama"),
+            ("llamacpp", "init.provider.opt.llamacpp"),
         ],
         _ => vec![], // Custom — handled below
     };
@@ -98,29 +86,29 @@ pub(super) async fn setup_provider(
         println!();
         println!(
             "  {} {}",
-            style("Custom Provider Setup").white().bold(),
-            style("— any OpenAI-compatible API").dim()
+            style(crate::i18n::tr("init.provider.custom.title")).white().bold(),
+            style(crate::i18n::tr("init.provider.custom.subtitle")).dim()
         );
-        print_bullet("OpenPRX works with ANY API that speaks the OpenAI chat completions format.");
-        print_bullet("Examples: LiteLLM, LocalAI, vLLM, text-generation-webui, LM Studio, etc.");
+        print_bullet(&crate::i18n::tr("init.provider.custom.intro_format"));
+        print_bullet(&crate::i18n::tr("init.provider.custom.intro_examples"));
         println!();
 
         let base_url: String = Input::new()
-            .with_prompt("  API base URL (e.g. http://localhost:1234 or https://my-api.com)")
+            .with_prompt_key("init.provider.custom.url_prompt")
             .interact_text()?;
 
         let base_url = base_url.trim().trim_end_matches('/').to_string();
         if base_url.is_empty() {
-            anyhow::bail!("Custom provider requires a base URL.");
+            anyhow::bail!("{}", crate::i18n::tr("init.provider.custom.url_required"));
         }
 
         let api_key: String = Input::new()
-            .with_prompt("  API key (or Enter to skip if not needed)")
+            .with_prompt_key("init.provider.custom.key_prompt")
             .allow_empty(true)
             .interact_text()?;
 
         let model: String = Input::new()
-            .with_prompt("  Model name (e.g. llama3, gpt-4o, mistral)")
+            .with_prompt_key("init.provider.custom.model_prompt")
             .default("default".into())
             .interact_text()?;
 
@@ -131,36 +119,40 @@ pub(super) async fn setup_provider(
         return Ok((provider_name, api_key, model, None));
     }
 
-    let provider_labels: Vec<&str> = providers.iter().map(|(_, label)| *label).collect();
+    let provider_label_keys: Vec<&'static str> = providers.iter().map(|(_, key)| *key).collect();
 
     let provider_idx = Select::new()
         .with_prompt_key("init.provider.select_prompt")
-        .items(&provider_labels)
+        .item_keys(&provider_label_keys)
         .default(0)
         .interact()?;
 
     let provider_name = providers
         .get(provider_idx)
-        .ok_or_else(|| anyhow::anyhow!("provider selection {provider_idx} is out of range"))?
+        .ok_or_else(|| {
+            let idx = provider_idx.to_string();
+            anyhow::anyhow!(
+                "{}",
+                crate::i18n::tr_args("init.provider.error.selection_out_of_range", &[("index", &idx)])
+            )
+        })?
         .0;
 
     if is_zai_alias(provider_name) {
-        print_bullet(crate::auth::terms::GLM_CODING_PLAN_WARNING);
+        print_bullet(&crate::i18n::tr("init.provider.warning.glm_coding_plan"));
     }
     if matches!(
         provider_name,
         "qwen-coding" | "qwen-coding-intl" | "dashscope-coding" | "dashscope-coding-intl"
     ) {
-        print_bullet(crate::auth::terms::BAILIAN_CODING_PLAN_WARNING);
+        print_bullet(&crate::i18n::tr("init.provider.warning.bailian_coding_plan"));
     }
     if provider_name == "openrouter" {
-        print_bullet(
-            "Or sign in with `prx auth login --provider openrouter`. Add `--device-code` and paste the code on a headless machine.",
-        );
+        print_bullet(&crate::i18n::tr("init.provider.openrouter.oauth_hint"));
     }
     if provider_name == "minimax" || provider_name == "minimax-cn" {
-        print_bullet("MiniMax M Plan uses a console API key. OAuth is experimental.");
-        print_bullet(crate::auth::terms::MINIMAX_OAUTH_WARNING);
+        print_bullet(&crate::i18n::tr("init.provider.minimax.note"));
+        print_bullet(&crate::i18n::tr("init.provider.warning.minimax_oauth"));
     }
 
     // ── API key / endpoint ──
@@ -171,76 +163,81 @@ pub(super) async fn setup_provider(
     let mut discovery_key: Option<String> = None;
     let api_key = if provider_name == "ollama" {
         let use_remote_ollama = Confirm::new()
-            .with_prompt("  Use a remote Ollama endpoint (for example Ollama Cloud)?")
+            .with_prompt_key("init.provider.ollama.remote_prompt")
             .default(false)
             .interact()?;
 
         if use_remote_ollama {
             let raw_url: String = Input::new()
-                .with_prompt("  Remote Ollama endpoint URL")
+                .with_prompt_key("init.provider.ollama.url_prompt")
                 .default("https://ollama.com".into())
                 .interact_text()?;
 
             let normalized_url = raw_url.trim().trim_end_matches('/').to_string();
             if normalized_url.is_empty() {
-                anyhow::bail!("Remote Ollama endpoint URL cannot be empty.");
+                anyhow::bail!("{}", crate::i18n::tr("init.provider.ollama.url_empty"));
             }
 
             provider_api_url = Some(normalized_url.clone());
 
-            print_bullet(&format!(
-                "Remote endpoint configured: {}",
-                style(&normalized_url).color256(79)
+            let styled_url = style(&normalized_url).color256(79).to_string();
+            print_bullet(&crate::i18n::tr_args(
+                "init.provider.ollama.remote_configured",
+                &[("url", &styled_url)],
             ));
-            print_bullet(&format!(
-                "If you use cloud-only models, append {} to the model ID.",
-                style(":cloud").yellow()
+            let styled_suffix = style(":cloud").yellow().to_string();
+            print_bullet(&crate::i18n::tr_args(
+                "init.provider.ollama.cloud_suffix_hint",
+                &[("suffix", &styled_suffix)],
             ));
 
             let key: String = Input::new()
-                .with_prompt("  API key for remote Ollama endpoint (or Enter to skip)")
+                .with_prompt_key("init.provider.ollama.key_prompt")
                 .allow_empty(true)
                 .interact_text()?;
 
             if key.trim().is_empty() {
-                print_bullet(&format!(
-                    "No API key provided. If your endpoint requires one, later {}.",
-                    style(credential_setup_hint(provider_name)).yellow()
+                let styled_hint = style(credential_setup_hint(provider_name)).yellow().to_string();
+                print_bullet(&crate::i18n::tr_args(
+                    "init.provider.ollama.no_key_hint",
+                    &[("hint", &styled_hint)],
                 ));
             }
 
             key
         } else {
-            print_bullet("Using local Ollama at http://localhost:11434 (no API key needed).");
+            print_bullet(&crate::i18n::tr("init.provider.ollama.local_note"));
             String::new()
         }
     } else if matches!(provider_name, "llamacpp" | "llama.cpp") {
         let raw_url: String = Input::new()
-            .with_prompt("  llama.cpp server endpoint URL")
+            .with_prompt_key("init.provider.llamacpp.url_prompt")
             .default("http://localhost:8080/v1".into())
             .interact_text()?;
 
         let normalized_url = raw_url.trim().trim_end_matches('/').to_string();
         if normalized_url.is_empty() {
-            anyhow::bail!("llama.cpp endpoint URL cannot be empty.");
+            anyhow::bail!("{}", crate::i18n::tr("init.provider.llamacpp.url_empty"));
         }
         provider_api_url = Some(normalized_url.clone());
 
-        print_bullet(&format!(
-            "Using llama.cpp server endpoint: {}",
-            style(&normalized_url).color256(79)
+        let styled_url = style(&normalized_url).color256(79).to_string();
+        print_bullet(&crate::i18n::tr_args(
+            "init.provider.llamacpp.configured",
+            &[("url", &styled_url)],
         ));
-        print_bullet("No API key needed unless your llama.cpp server is started with --api-key.");
+        print_bullet(&crate::i18n::tr("init.provider.llamacpp.no_key_note"));
 
         let key: String = Input::new()
-            .with_prompt("  API key for llama.cpp server (or Enter to skip)")
+            .with_prompt_key("init.provider.llamacpp.key_prompt")
             .allow_empty(true)
             .interact_text()?;
 
         if key.trim().is_empty() {
-            print_bullet(&format!(
-                "No API key provided. Only if your server requires authentication, later {}.",
-                style(credential_setup_hint(provider_name)).yellow()
+            let styled_hint = style(credential_setup_hint(provider_name)).yellow().to_string();
+            print_bullet(&crate::i18n::tr_args(
+                "init.provider.llamacpp.no_key_hint",
+                &[("hint", &styled_hint)],
             ));
         }
 
@@ -248,17 +245,21 @@ pub(super) async fn setup_provider(
     } else if canonical_provider_name(provider_name) == "gemini" {
         if std::env::var("GEMINI_API_KEY").is_ok() {
             print_bullet(&format!(
-                "{} GEMINI_API_KEY environment variable detected!",
-                style("✓").green().bold()
+                "{} {}",
+                style("✓").green().bold(),
+                crate::i18n::tr("init.provider.gemini.env_detected")
             ));
             String::new()
         } else {
-            print_bullet("Get your API key at: https://aistudio.google.com/app/apikey");
-            print_bullet(crate::auth::terms::GEMINI_CLI_OAUTH_REMOVED);
+            print_bullet(&crate::i18n::tr_args(
+                "init.provider.get_api_key_at",
+                &[("url", "https://aistudio.google.com/app/apikey")],
+            ));
+            print_bullet(&crate::i18n::tr("init.provider.warning.gemini_cli_oauth_removed"));
             println!();
 
             Input::new()
-                .with_prompt("  Paste your Gemini API key (or press Enter to skip)")
+                .with_prompt_key("init.provider.gemini.key_prompt")
                 .allow_empty(true)
                 .interact_text()?
         }
@@ -276,32 +277,34 @@ pub(super) async fn setup_provider(
         // key has to be pasted here or stored later (ONBOARD-HINT, D-062).
         for variable in ["ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY"] {
             if std::env::var_os(variable).is_some() {
-                print_bullet(&format!(
-                    "{} is set in this shell, but PRX does not read it: paste the key below to use it.",
-                    style(variable).yellow()
+                let styled_var = style(variable).yellow().to_string();
+                print_bullet(&crate::i18n::tr_args(
+                    "init.provider.anthropic.env_ignored",
+                    &[("var", &styled_var)],
                 ));
             }
         }
-        print_bullet(&format!(
-            "Get your API key at: {}",
-            style("https://console.anthropic.com/settings/keys")
-                .color256(79)
-                .underlined()
+        let styled_url = style("https://console.anthropic.com/settings/keys")
+            .color256(79)
+            .underlined()
+            .to_string();
+        print_bullet(&crate::i18n::tr_args(
+            "init.provider.get_api_key_at",
+            &[("url", &styled_url)],
         ));
-        print_bullet(
-            "Max, Ultra, and Team plans include monthly API credits: https://support.claude.com/en/articles/17154008",
-        );
+        print_bullet(&crate::i18n::tr("init.provider.anthropic.credits_note"));
         println!();
 
         let key: String = Input::new()
-            .with_prompt("  Paste your Console API key (or press Enter to skip)")
+            .with_prompt_key("init.provider.anthropic.key_prompt")
             .allow_empty(true)
             .interact_text()?;
 
         if key.is_empty() {
-            print_bullet(&format!(
-                "Skipped. Later, {}.",
-                style(credential_setup_hint(provider_name)).yellow()
+            let styled_hint = style(credential_setup_hint(provider_name)).yellow().to_string();
+            print_bullet(&crate::i18n::tr_args(
+                "init.provider.skipped_later",
+                &[("hint", &styled_hint)],
             ));
         }
 
@@ -347,46 +350,49 @@ pub(super) async fn setup_provider(
         println!();
         if matches!(provider_name, "bedrock" | "aws-bedrock") {
             // Bedrock uses AWS AKSK, not a single API key.
-            print_bullet("Bedrock uses AWS credentials (not a single API key).");
-            print_bullet(&format!(
-                "Set {} and {} environment variables.",
-                style("AWS_ACCESS_KEY_ID").yellow(),
-                style("AWS_SECRET_ACCESS_KEY").yellow(),
+            print_bullet(&crate::i18n::tr("init.provider.bedrock.intro"));
+            let styled_id = style("AWS_ACCESS_KEY_ID").yellow().to_string();
+            let styled_secret = style("AWS_SECRET_ACCESS_KEY").yellow().to_string();
+            print_bullet(&crate::i18n::tr_args(
+                "init.provider.bedrock.env_vars",
+                &[("key_id", &styled_id), ("secret", &styled_secret)],
             ));
-            print_bullet(&format!(
-                "Optionally set {} for the region (default: us-east-1).",
-                style("AWS_REGION").yellow(),
+            let styled_region = style("AWS_REGION").yellow().to_string();
+            print_bullet(&crate::i18n::tr_args(
+                "init.provider.bedrock.region",
+                &[("region", &styled_region)],
             ));
             if !key_url.is_empty() {
-                print_bullet(&format!(
-                    "Manage IAM credentials at: {}",
-                    style(key_url).color256(79).underlined()
+                let styled_url = style(key_url).color256(79).underlined().to_string();
+                print_bullet(&crate::i18n::tr_args(
+                    "init.provider.bedrock.iam_url",
+                    &[("url", &styled_url)],
                 ));
             }
             println!();
             String::new()
         } else {
             if !key_url.is_empty() {
-                print_bullet(&format!(
-                    "Get your API key at: {}",
-                    style(key_url).color256(79).underlined()
+                let styled_url = style(key_url).color256(79).underlined().to_string();
+                print_bullet(&crate::i18n::tr_args(
+                    "init.provider.get_api_key_at",
+                    &[("url", &styled_url)],
                 ));
             }
-            print_bullet(&format!(
-                "You can also add it later: {}.",
-                credential_setup_hint(provider_name)
-            ));
+            let hint = credential_setup_hint(provider_name);
+            print_bullet(&crate::i18n::tr_args("init.provider.add_later", &[("hint", &hint)]));
             println!();
 
             let key: String = Input::new()
-                .with_prompt("  Paste your API key (or press Enter to skip)")
+                .with_prompt_key("init.provider.key_prompt")
                 .allow_empty(true)
                 .interact_text()?;
 
             if key.is_empty() {
-                print_bullet(&format!(
-                    "Skipped. Later, {}.",
-                    style(credential_setup_hint(provider_name)).yellow()
+                let styled_hint = style(credential_setup_hint(provider_name)).yellow().to_string();
+                print_bullet(&crate::i18n::tr_args(
+                    "init.provider.skipped_later",
+                    &[("hint", &styled_hint)],
                 ));
             }
 
@@ -413,9 +419,11 @@ pub(super) async fn setup_provider(
         if can_fetch_without_key || has_api_key {
             if let Some(cached) = load_cached_models_for_provider(workspace_dir, provider_name, MODEL_CACHE_TTL_SECS)? {
                 let shown_count = cached.models.len().min(LIVE_MODEL_MAX_OPTIONS);
-                print_bullet(&format!(
-                    "Found cached models ({shown_count}) updated {} ago.",
-                    humanize_age(cached.age_secs)
+                let count_text = shown_count.to_string();
+                let age_text = humanize_age(cached.age_secs);
+                print_bullet(&crate::i18n::tr_args(
+                    "init.provider.models.cached_found",
+                    &[("count", &count_text), ("age", &age_text)],
                 ));
 
                 live_options = Some(build_model_options(
@@ -426,10 +434,10 @@ pub(super) async fn setup_provider(
             }
 
             let should_fetch_now = Confirm::new()
-                .with_prompt(if live_options.is_some() {
-                    "  Refresh models from provider now?"
+                .with_prompt_key(if live_options.is_some() {
+                    "init.provider.models.refresh_prompt"
                 } else {
-                    "  Fetch latest models from provider now?"
+                    "init.provider.models.fetch_prompt"
                 })
                 .default(live_options.is_none())
                 .interact()?;
@@ -447,39 +455,55 @@ pub(super) async fn setup_provider(
                         shown_count,
                     } => {
                         if shown_count < fetched_count {
-                            print_bullet(&format!("Fetched {fetched_count} models. Showing first {shown_count}."));
+                            let fetched_text = fetched_count.to_string();
+                            let shown_text = shown_count.to_string();
+                            print_bullet(&crate::i18n::tr_args(
+                                "init.provider.models.fetched_truncated",
+                                &[("fetched", &fetched_text), ("shown", &shown_text)],
+                            ));
                         } else {
-                            print_bullet(&format!("Fetched {shown_count} live models."));
+                            let count_text = shown_count.to_string();
+                            print_bullet(&crate::i18n::tr_args(
+                                "init.provider.models.fetched_all",
+                                &[("count", &count_text)],
+                            ));
                         }
                     }
                     WizardModelFetchStatus::Empty => {
-                        print_bullet("Provider returned no models; using curated list.");
+                        print_bullet(&crate::i18n::tr("init.provider.models.empty_fallback"));
                     }
                     WizardModelFetchStatus::Failed { error, stale_age_secs } => {
-                        print_bullet(&format!(
-                            "Live fetch failed ({}); using cached/curated list.",
-                            style(error).yellow()
+                        let styled_err = style(error).yellow().to_string();
+                        print_bullet(&crate::i18n::tr_args(
+                            "init.provider.models.fetch_failed",
+                            &[("error", &styled_err)],
                         ));
                         if let Some(age_secs) = stale_age_secs {
-                            print_bullet(&format!("Loaded stale cache from {} ago.", humanize_age(age_secs)));
+                            let age_text = humanize_age(age_secs);
+                            print_bullet(&crate::i18n::tr_args(
+                                "init.provider.models.stale_cache",
+                                &[("age", &age_text)],
+                            ));
                         }
                     }
                 }
             }
         } else {
-            print_bullet("No API key detected, so using the embedded release catalog.");
-            print_bullet("Tip: add an API key and rerun onboarding to fetch live models.");
+            print_bullet(&crate::i18n::tr("init.provider.models.no_key_catalog"));
+            print_bullet(&crate::i18n::tr("init.provider.models.no_key_tip"));
         }
     }
 
     if let Some(live_model_options) = live_options {
+        let live_count = live_model_options.len().to_string();
+        let curated_count = model_options.len().to_string();
         let source_options = vec![
-            format!("Provider model list ({})", live_model_options.len()),
-            format!("Curated starter list ({})", model_options.len()),
+            crate::i18n::tr_args("init.provider.models.source_live", &[("count", &live_count)]),
+            crate::i18n::tr_args("init.provider.models.source_curated", &[("count", &curated_count)]),
         ];
 
         let source_idx = Select::new()
-            .with_prompt("  Model source")
+            .with_prompt_key("init.provider.models.source_prompt")
             .items(&source_options)
             .default(0)
             .interact()?;
@@ -492,14 +516,14 @@ pub(super) async fn setup_provider(
     if model_options.is_empty() {
         model_options.push((
             default_model_for_provider(provider_name),
-            "Provider default model".to_string(),
+            crate::i18n::tr("init.provider.models.default_label"),
         ));
     }
     prioritize_default_model(provider_name, &mut model_options);
 
     model_options.push((
         CUSTOM_MODEL_SENTINEL.to_string(),
-        "Custom model ID (type manually)".to_string(),
+        crate::i18n::tr("init.provider.models.custom_label"),
     ));
 
     let model_labels: Vec<String> = model_options
@@ -508,19 +532,25 @@ pub(super) async fn setup_provider(
         .collect();
 
     let model_idx = Select::new()
-        .with_prompt("  Select your default model")
+        .with_prompt_key("init.provider.models.select_prompt")
         .items(&model_labels)
         .default(0)
         .interact()?;
 
     let selected_model = model_options
         .get(model_idx)
-        .ok_or_else(|| anyhow::anyhow!("model selection {model_idx} is out of range"))?
+        .ok_or_else(|| {
+            let idx = model_idx.to_string();
+            anyhow::anyhow!(
+                "{}",
+                crate::i18n::tr_args("init.provider.models.selection_out_of_range", &[("index", &idx)])
+            )
+        })?
         .0
         .clone();
     let model = if selected_model == CUSTOM_MODEL_SENTINEL {
         Input::new()
-            .with_prompt("  Enter custom model ID")
+            .with_prompt_key("init.provider.models.custom_prompt")
             .default(default_model_for_provider(provider_name))
             .interact_text()?
     } else {
@@ -547,11 +577,17 @@ pub(super) fn setup_provider_line(provider_name: &str) -> String {
 
 /// The onboarding line confirming the provider and model just selected.
 pub(super) fn selected_provider_line(provider_name: &str, model: &str) -> String {
+    let styled_provider = style(crate::providers::redact_endpoint_userinfo(provider_name))
+        .green()
+        .to_string();
+    let styled_model = style(model).green().to_string();
     format!(
-        "  {} Provider: {} | Model: {}",
+        "  {} {}",
         style("[ok]").green().bold(),
-        style(crate::providers::redact_endpoint_userinfo(provider_name)).green(),
-        style(model).green()
+        crate::i18n::tr_args(
+            "init.provider.selected_line",
+            &[("provider", &styled_provider), ("model", &styled_model)],
+        )
     )
 }
 
@@ -576,9 +612,10 @@ async fn prompt_openai_codex_credential(state_dir: &Path) -> Result<(String, Opt
     if index == 0 {
         Ok(finish_openai_codex_sign_in(state_dir).await)
     } else {
-        print_bullet(&format!(
-            "Skipped for now. Later, {}.",
-            style(credential_setup_hint("openai-codex")).yellow()
+        let styled_hint = style(credential_setup_hint("openai-codex")).yellow().to_string();
+        print_bullet(&crate::i18n::tr_args(
+            "init.provider.skipped_for_now_later",
+            &[("hint", &styled_hint)],
         ));
         Ok((String::new(), None))
     }
@@ -588,18 +625,23 @@ async fn finish_openai_codex_sign_in(state_dir: &Path) -> (String, Option<String
     match sign_in_openai_codex(state_dir).await {
         Ok(Some(access_token)) => {
             println!(
-                "  {} OpenAI Codex (Sign in with ChatGPT) saved",
-                style("✓").green().bold()
+                "  {} {}",
+                style("✓").green().bold(),
+                crate::i18n::tr("init.provider.codex.saved")
             );
             (String::new(), Some(access_token))
         }
         Ok(None) => {
-            print_bullet("Skipped for now. Finish later with `prx auth login --provider openai-codex`.");
+            print_bullet(&crate::i18n::tr("init.provider.codex.skipped"));
             (String::new(), None)
         }
         Err(error) => {
-            print_bullet(&format!("Sign-in did not finish ({error})."));
-            print_bullet("Finish later with `prx auth login --provider openai-codex`.");
+            let err_text = error.to_string();
+            print_bullet(&crate::i18n::tr_args(
+                "init.provider.oauth.did_not_finish",
+                &[("error", &err_text)],
+            ));
+            print_bullet(&crate::i18n::tr("init.provider.codex.finish_later"));
             (String::new(), None)
         }
     }
@@ -629,7 +671,7 @@ async fn sign_in_openai_codex(state_dir: &Path) -> Result<Option<String>> {
         crate::auth::openai_oauth::build_authorize_url(&pkce, &host_id, saved_client_id.as_deref(), None);
 
     super::stage::print_oauth_handoff(
-        "OPENAI CODEX · OAUTH PKCE HANDSHAKE",
+        &crate::i18n::tr("init.provider.codex.oauth_title"),
         &authorize_url,
         crate::auth::openai_oauth::OPENAI_OAUTH_REDIRECT_URI,
     );
@@ -643,9 +685,13 @@ async fn sign_in_openai_codex(state_dir: &Path) -> Result<Option<String>> {
     {
         Ok(callback) => callback,
         Err(error) => {
-            print_bullet(&format!("Loopback callback did not arrive ({error})."));
+            let err_text = error.to_string();
+            print_bullet(&crate::i18n::tr_args(
+                "init.provider.codex.callback_missing",
+                &[("error", &err_text)],
+            ));
             let pasted: String = Input::new()
-                .with_prompt("Paste the redirected callback URL (or Enter to finish later)")
+                .with_prompt_key("init.provider.codex.paste_callback")
                 .allow_empty(true)
                 .interact_text()?;
             if pasted.trim().is_empty() {
@@ -659,9 +705,7 @@ async fn sign_in_openai_codex(state_dir: &Path) -> Result<Option<String>> {
     let issued = crate::auth::openai_oauth::issued_client_id_from_callback(&callback)
         .or_else(|| client_id_sent.starts_with("oaiapp_").then(|| client_id_sent.clone()));
     let Some(exchange_client_id) = issued else {
-        anyhow::bail!(
-            "Sign in with ChatGPT did not return an issued oaiapp_ client id. Run `prx auth login --provider openai-codex` again."
-        );
+        anyhow::bail!("{}", crate::i18n::tr("init.provider.codex.missing_client_id"));
     };
     let exchanging_label = crate::i18n::tr("init.oauth.exchanging_codex");
     let token_set = super::stage::run_with_pulse(
@@ -677,33 +721,38 @@ async fn sign_in_openai_codex(state_dir: &Path) -> Result<Option<String>> {
 }
 
 async fn prompt_xai_credential(state_dir: &Path) -> Result<(String, Option<String>)> {
-    let choices = [
-        "Grok subscription — browser sign-in (SuperGrok / X Premium)",
-        "Grok subscription — device code (SSH / headless)",
-        "xAI API key",
+    let choice_keys = [
+        "init.provider.xai.opt.browser",
+        "init.provider.xai.opt.device_code",
+        "init.provider.xai.opt.api_key",
     ];
     println!();
-    print_bullet("Grok subscribers can sign in without an API key.");
-    print_bullet("An API key from https://console.x.ai still works.");
+    print_bullet(&crate::i18n::tr("init.provider.xai.note_sub"));
+    print_bullet(&crate::i18n::tr("init.provider.xai.note_key"));
     let index = Select::new()
-        .with_prompt("  How should xAI authenticate?")
-        .items(&choices)
+        .with_prompt_key("init.provider.xai.prompt")
+        .item_keys(&choice_keys)
         .default(0)
         .interact()?;
     match index {
         0 => Ok(finish_xai_sign_in(state_dir, false).await),
         1 => Ok(finish_xai_sign_in(state_dir, true).await),
         _ => {
-            print_bullet("Get your API key at: https://console.x.ai");
-            print_bullet(&format!("You can also add it later: {}.", credential_setup_hint("xai")));
+            print_bullet(&crate::i18n::tr_args(
+                "init.provider.get_api_key_at",
+                &[("url", "https://console.x.ai")],
+            ));
+            let hint = credential_setup_hint("xai");
+            print_bullet(&crate::i18n::tr_args("init.provider.add_later", &[("hint", &hint)]));
             let key: String = Input::new()
-                .with_prompt("  Paste your API key (or press Enter to skip)")
+                .with_prompt_key("init.provider.key_prompt")
                 .allow_empty(true)
                 .interact_text()?;
             if key.is_empty() {
-                print_bullet(&format!(
-                    "Skipped. Later, {}.",
-                    style(credential_setup_hint("xai")).yellow()
+                let styled_hint = style(credential_setup_hint("xai")).yellow().to_string();
+                print_bullet(&crate::i18n::tr_args(
+                    "init.provider.skipped_later",
+                    &[("hint", &styled_hint)],
                 ));
             }
             Ok((key, None))
@@ -714,12 +763,20 @@ async fn prompt_xai_credential(state_dir: &Path) -> Result<(String, Option<Strin
 async fn finish_xai_sign_in(state_dir: &Path, device_code: bool) -> (String, Option<String>) {
     match sign_in_xai(state_dir, device_code).await {
         Ok(access_token) => {
-            println!("  {} Grok subscription saved", style("✓").green().bold());
+            println!(
+                "  {} {}",
+                style("✓").green().bold(),
+                crate::i18n::tr("init.provider.xai.saved")
+            );
             (String::new(), Some(access_token))
         }
         Err(error) => {
-            print_bullet(&format!("Sign-in did not finish ({error})."));
-            print_bullet("Finish later with `prx auth login --provider xai`, or add `--device-code` on a remote host.");
+            let err_text = error.to_string();
+            print_bullet(&crate::i18n::tr_args(
+                "init.provider.oauth.did_not_finish",
+                &[("error", &err_text)],
+            ));
+            print_bullet(&crate::i18n::tr("init.provider.xai.finish_later"));
             (String::new(), None)
         }
     }
@@ -733,10 +790,19 @@ async fn sign_in_xai(state_dir: &Path, device_code: bool) -> Result<String> {
     let client = reqwest::Client::new();
     if device_code {
         let device = crate::auth::xai_oauth::start_device_code_flow(&client).await?;
-        println!("  Visit: {}", device.verification_uri);
-        println!("  Code:  {}", device.user_code);
+        println!(
+            "  {}",
+            crate::i18n::tr_args("init.provider.oauth.visit", &[("url", &device.verification_uri)])
+        );
+        println!(
+            "  {}",
+            crate::i18n::tr_args("init.provider.oauth.code", &[("code", &device.user_code)])
+        );
         if let Some(link) = &device.verification_uri_complete {
-            println!("  Fast link: {link}");
+            println!(
+                "  {}",
+                crate::i18n::tr_args("init.provider.oauth.fast_link", &[("url", link)])
+            );
         }
         let tokens = crate::auth::xai_oauth::poll_device_code_tokens(&client, &device).await?;
         let access = tokens.access_token.clone();
@@ -752,7 +818,7 @@ async fn sign_in_xai(state_dir: &Path, device_code: bool) -> Result<String> {
         created_at: chrono::Utc::now().to_rfc3339(),
     };
     crate::auth::xai_oauth::save_pending_login(state_dir, encrypt, &pending)?;
-    println!("  Open this URL and approve access:");
+    println!("  {}", crate::i18n::tr("init.provider.oauth.open_approve"));
     println!("  {}", crate::auth::xai_oauth::build_authorize_url(&pkce));
     let code = crate::auth::xai_oauth::receive_loopback_code(&pkce.state, std::time::Duration::from_secs(180)).await?;
     let tokens = crate::auth::xai_oauth::exchange_code_for_tokens(&client, &code, &pkce.code_verifier).await?;
@@ -783,17 +849,18 @@ pub(super) fn daemon_credential_env_var(name: &str) -> Option<&'static str> {
 /// (`api_key` in config.toml or `prx auth paste-token`).
 pub(super) fn credential_setup_hint(name: &str) -> String {
     if canonical_provider_name(name) == "openai-codex" {
-        return "run `prx auth login --provider openai-codex`".to_string();
+        return crate::i18n::tr("init.provider.hint.codex");
     }
     if canonical_provider_name(name) == "xai" {
         let provider = canonical_provider_name(name);
-        return format!(
-            "run `prx auth login --provider {provider}` or `prx auth login --provider {provider} --device-code`, or set `api_key` in config.toml (or run `prx auth paste-token --provider {provider}`)"
-        );
+        return crate::i18n::tr_args("init.provider.hint.xai", &[("provider", provider)]);
     }
     daemon_credential_env_var(name).map_or_else(
         || keyless_provider_hint(name),
-        |variable| format!("export {variable} for the daemon, or {}", keyless_provider_hint(name)),
+        |variable| {
+            let hint = keyless_provider_hint(name);
+            crate::i18n::tr_args("init.provider.hint.env_or", &[("var", variable), ("hint", &hint)])
+        },
     )
 }
 
@@ -809,9 +876,9 @@ pub(super) fn credential_setup_hint(name: &str) -> String {
 pub(super) fn keyless_provider_hint(name: &str) -> String {
     let provider = match crate::providers::redact_endpoint_userinfo(name) {
         std::borrow::Cow::Borrowed(_) => shell_quoted(name),
-        std::borrow::Cow::Owned(_) => "<your default_provider value from config.toml, quoted>".to_string(),
+        std::borrow::Cow::Owned(_) => crate::i18n::tr("init.provider.hint.quoted_provider_placeholder"),
     };
-    format!("set `api_key` in config.toml (or run `prx auth paste-token --provider {provider}`)")
+    crate::i18n::tr_args("init.provider.hint.keyless", &[("provider", &provider)])
 }
 
 /// `value` as one shell word: unchanged when it holds only characters no
@@ -844,18 +911,23 @@ pub(super) fn choose_model_level(
         return Ok(Default::default());
     }
     let levels = ["low", "medium", "high"];
+    let level_keys = [
+        "init.provider.level.low",
+        "init.provider.level.medium",
+        "init.provider.level.high",
+    ];
     let default = levels
         .iter()
         .position(|level| row.default_level.as_deref() == Some(*level))
         .unwrap_or(1);
     let choice = Select::new()
-        .with_prompt("Model level")
-        .items(levels)
+        .with_prompt_key("init.provider.level.prompt")
+        .item_keys(&level_keys)
         .default(default)
         .interact()?;
     let level = levels
         .get(choice)
-        .ok_or_else(|| anyhow::anyhow!("invalid model level selection"))?;
+        .ok_or_else(|| anyhow::anyhow!("{}", crate::i18n::tr("init.provider.level.invalid")))?;
     let settings = crate::config::model_settings::ModelSettings {
         level: Some((*level).to_owned()),
         ..Default::default()

@@ -68,67 +68,86 @@ pub(super) fn print_summary(config: &Config) {
 
     let auth_state = if provider == "openai-codex" {
         if openai_codex_saved(config) {
-            "Sign in with ChatGPT (OAuth saved)".to_string()
+            crate::i18n::tr("init.summary.auth.codex_saved")
         } else {
-            "pending (`prx auth login --provider openai-codex`)".to_string()
+            crate::i18n::tr("init.summary.auth.codex_pending")
         }
     } else if matches!(provider, "xai" | "grok") && xai_subscription_saved(config) {
-        "Grok subscription (OAuth saved)".to_string()
+        crate::i18n::tr("init.summary.auth.xai_saved")
     } else if config.api_key.is_some() {
-        "configured".to_string()
+        crate::i18n::tr("init.summary.auth.configured")
     } else if provider_supports_keyless_local_usage(provider) {
-        "local keyless".to_string()
+        crate::i18n::tr("init.summary.auth.local_keyless")
     } else {
-        "not set (configure via env or `prx auth`)".to_string()
+        crate::i18n::tr("init.summary.auth.not_set")
     };
 
     let tunnel_state = if config.tunnel.provider == "none" || config.tunnel.provider.is_empty() {
-        "local only".to_string()
+        crate::i18n::tr("init.summary.tunnel.local_only")
     } else {
         config.tunnel.provider.clone()
     };
 
-    let rows: Vec<(&str, String)> = vec![
-        ("CONFIG", config.config_path.display().to_string()),
-        ("NEURAL LINK", redacted_provider.into_owned()),
+    let auto_save_label = if config.memory.auto_save {
+        crate::i18n::tr("init.common.on")
+    } else {
+        crate::i18n::tr("init.common.off")
+    };
+    let rows: Vec<(String, String)> = vec![
         (
-            "MODEL",
-            config.default_model.as_deref().unwrap_or("(default)").to_string(),
+            crate::i18n::tr("init.summary.row.config"),
+            config.config_path.display().to_string(),
         ),
-        ("AUTH", auth_state),
-        ("AUTONOMY", format!("{:?}", config.autonomy.level)),
         (
-            "MEMORY",
-            format!(
-                "{} (auto-save: {})",
-                config.memory.backend,
-                if config.memory.auto_save { "on" } else { "off" }
+            crate::i18n::tr("init.summary.row.neural_link"),
+            redacted_provider.into_owned(),
+        ),
+        (
+            crate::i18n::tr("init.summary.row.model"),
+            config
+                .default_model
+                .as_deref()
+                .map_or_else(|| crate::i18n::tr("init.summary.model_default"), ToString::to_string),
+        ),
+        (crate::i18n::tr("init.summary.row.auth"), auth_state),
+        (
+            crate::i18n::tr("init.summary.row.autonomy"),
+            format!("{:?}", config.autonomy.level),
+        ),
+        (
+            crate::i18n::tr("init.summary.row.memory"),
+            crate::i18n::tr_args(
+                "init.summary.memory_value",
+                &[("backend", &config.memory.backend), ("auto_save", &auto_save_label)],
             ),
         ),
-        ("CHANNELS", channels.join(", ")),
-        ("TUNNEL", tunnel_state),
         (
-            "TOOL MATRIX",
+            crate::i18n::tr("init.summary.row.channels"),
+            channels.join(&crate::i18n::tr("format.list")),
+        ),
+        (crate::i18n::tr("init.summary.row.tunnel"), tunnel_state),
+        (
+            crate::i18n::tr("init.summary.row.tool_matrix"),
             if config.composio.configured() {
-                "Composio OAuth active".to_string()
+                crate::i18n::tr("init.summary.tool_matrix.composio")
             } else {
-                "sovereign (local)".to_string()
+                crate::i18n::tr("init.summary.tool_matrix.sovereign")
             },
         ),
         (
-            "SECRETS",
+            crate::i18n::tr("init.summary.row.secrets"),
             if config.secrets.encrypt {
-                "encrypted vault".to_string()
+                crate::i18n::tr("init.summary.secrets.encrypted")
             } else {
-                "plaintext".to_string()
+                crate::i18n::tr("init.summary.secrets.plaintext")
             },
         ),
         (
-            "GATEWAY",
+            crate::i18n::tr("init.summary.row.gateway"),
             if config.gateway.require_pairing {
-                "pairing required".to_string()
+                crate::i18n::tr("init.summary.gateway.pairing_required")
             } else {
-                "pairing disabled".to_string()
+                crate::i18n::tr("init.summary.gateway.pairing_disabled")
             },
         ),
     ];
@@ -144,40 +163,46 @@ pub(super) fn print_summary(config: &Config) {
         if provider == "openai-codex" {
             if openai_codex_saved(config) {
                 next_steps.push(format!(
-                    "{} OpenAI Codex (Sign in with ChatGPT) linked.",
-                    style(format!("{step:02}.")).color256(79).bold()
+                    "{} {}",
+                    style(format!("{step:02}.")).color256(79).bold(),
+                    crate::i18n::tr("init.summary.next.codex_linked")
                 ));
             } else {
                 next_steps.push(format!(
-                    "{} Link OpenAI Codex: {}",
+                    "{} {} {}",
                     style(format!("{step:02}.")).color256(79).bold(),
+                    crate::i18n::tr("init.summary.next.codex_link"),
                     style("prx auth login --provider openai-codex").yellow()
                 ));
             }
         } else if matches!(provider, "xai" | "grok") {
             if xai_subscription_saved(config) {
                 next_steps.push(format!(
-                    "{} Grok subscription linked (`prx models` to switch model).",
-                    style(format!("{step:02}.")).color256(79).bold()
+                    "{} {}",
+                    style(format!("{step:02}.")).color256(79).bold(),
+                    crate::i18n::tr("init.summary.next.grok_linked")
                 ));
             } else {
                 next_steps.push(format!(
-                    "{} Link Grok: {}  |  {}",
+                    "{} {} {}  |  {}",
                     style(format!("{step:02}.")).color256(79).bold(),
+                    crate::i18n::tr("init.summary.next.grok_link"),
                     style("prx auth login --provider xai").yellow(),
                     style(credential_setup_hint(provider)).dim()
                 ));
             }
         } else if provider == "anthropic" {
             next_steps.push(format!(
-                "{} Configure Anthropic auth: {}",
+                "{} {} {}",
                 style(format!("{step:02}.")).color256(79).bold(),
+                crate::i18n::tr("init.summary.next.anthropic_auth"),
                 style(credential_setup_hint(provider)).yellow()
             ));
         } else {
             next_steps.push(format!(
-                "{} Configure provider key: {}",
+                "{} {} {}",
                 style(format!("{step:02}.")).color256(79).bold(),
+                crate::i18n::tr("init.summary.next.provider_key"),
                 style(credential_setup_hint(provider)).yellow()
             ));
         }

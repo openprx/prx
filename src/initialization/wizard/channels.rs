@@ -14,8 +14,8 @@ use super::{
 // timeouts would require making `setup_channels` async, which is a separate concern from keeping
 // the blocking client off the worker.
 pub(super) fn setup_channels() -> Result<ChannelsConfig> {
-    print_bullet("Channels let you talk to OpenPRX from anywhere.");
-    print_bullet("CLI is always available. Connect more channels now.");
+    print_bullet(&crate::i18n::tr("init.channels.intro_talk"));
+    print_bullet(&crate::i18n::tr("init.channels.intro_cli"));
     println!();
 
     let mut config = ChannelsConfig::default();
@@ -50,103 +50,106 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
     ];
 
     loop {
+        let connected = crate::i18n::tr("init.channels.status.connected");
+        let configured = crate::i18n::tr("init.channels.status.configured");
+        let connect_bot = crate::i18n::tr("init.channels.desc.connect_bot");
         let options: Vec<String> = menu_choices
             .iter()
             .map(|choice| match choice {
                 ChannelMenuChoice::Telegram => format!(
                     "Telegram   {}",
                     if config.telegram.is_some() {
-                        "[connected]"
+                        connected.as_str()
                     } else {
-                        "— connect your bot"
+                        connect_bot.as_str()
                     }
                 ),
                 ChannelMenuChoice::Discord => format!(
                     "Discord    {}",
                     if config.discord.is_some() {
-                        "[connected]"
+                        connected.as_str()
                     } else {
-                        "— connect your bot"
+                        connect_bot.as_str()
                     }
                 ),
                 ChannelMenuChoice::Slack => format!(
                     "Slack      {}",
                     if config.slack.is_some() {
-                        "[connected]"
+                        connected.as_str()
                     } else {
-                        "— connect your bot"
+                        connect_bot.as_str()
                     }
                 ),
                 ChannelMenuChoice::IMessage => format!(
                     "iMessage   {}",
                     if config.imessage.is_some() {
-                        "[configured]"
+                        configured.clone()
                     } else {
-                        "— macOS only"
+                        crate::i18n::tr("init.channels.desc.macos_only")
                     }
                 ),
                 ChannelMenuChoice::WhatsApp => format!(
                     "WhatsApp   {}",
                     if config.whatsapp.is_some() {
-                        "[connected]"
+                        connected.clone()
                     } else {
-                        "— Business Cloud API"
+                        crate::i18n::tr("init.channels.desc.whatsapp")
                     }
                 ),
                 ChannelMenuChoice::Linq => format!(
                     "Linq       {}",
                     if config.linq.is_some() {
-                        "[connected]"
+                        connected.clone()
                     } else {
-                        "— iMessage/RCS/SMS via Linq API"
+                        crate::i18n::tr("init.channels.desc.linq")
                     }
                 ),
                 ChannelMenuChoice::Irc => format!(
                     "IRC        {}",
                     if config.irc.is_some() {
-                        "[configured]"
+                        configured.clone()
                     } else {
-                        "— IRC over TLS"
+                        crate::i18n::tr("init.channels.desc.irc")
                     }
                 ),
                 ChannelMenuChoice::Webhook => format!(
                     "Webhook    {}",
                     if config.webhook.is_some() {
-                        "[configured]"
+                        configured.clone()
                     } else {
-                        "— HTTP endpoint"
+                        crate::i18n::tr("init.channels.desc.webhook")
                     }
                 ),
                 ChannelMenuChoice::DingTalk => format!(
                     "DingTalk   {}",
                     if config.dingtalk.is_some() {
-                        "[connected]"
+                        connected.clone()
                     } else {
-                        "— DingTalk Stream Mode"
+                        crate::i18n::tr("init.channels.desc.dingtalk")
                     }
                 ),
                 ChannelMenuChoice::QqOfficial => format!(
                     "QQ Official {}",
                     if config.qq.is_some() {
-                        "[connected]"
+                        connected.clone()
                     } else {
-                        "— Tencent QQ Bot"
+                        crate::i18n::tr("init.channels.desc.qq")
                     }
                 ),
                 ChannelMenuChoice::LarkFeishu => format!(
                     "Lark/Feishu {}",
                     if config.lark.is_some() {
-                        "[connected]"
+                        connected.clone()
                     } else {
-                        "— Lark/Feishu Bot"
+                        crate::i18n::tr("init.channels.desc.lark")
                     }
                 ),
-                ChannelMenuChoice::Done => "Done — finish setup".to_string(),
+                ChannelMenuChoice::Done => crate::i18n::tr("init.channels.menu.done"),
             })
             .collect();
 
         let selection = Select::new()
-            .with_prompt("  Connect a channel (or Done to continue)")
+            .with_prompt_key("init.channels.menu.prompt")
             .items(&options)
             .default(options.len() - 1)
             .interact()?;
@@ -159,26 +162,30 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 println!();
                 println!(
                     "  {} {}",
-                    style("Telegram Setup").white().bold(),
-                    style("— talk to OpenPRX from Telegram").dim()
+                    style(crate::i18n::tr("init.channels.telegram.title")).white().bold(),
+                    style(crate::i18n::tr("init.channels.telegram.subtitle")).dim()
                 );
-                print_bullet("1. Open Telegram and message @BotFather");
-                print_bullet("2. Send /newbot and follow the prompts");
-                print_bullet("3. Copy the bot token and paste it below");
+                print_bullet(&crate::i18n::tr("init.channels.telegram.step1"));
+                print_bullet(&crate::i18n::tr("init.channels.telegram.step2"));
+                print_bullet(&crate::i18n::tr("init.channels.telegram.step3"));
                 println!();
 
                 let token: String = Input::new()
-                    .with_prompt("  Bot token (from @BotFather)")
+                    .with_prompt_key("init.channels.telegram.token_prompt")
                     .interact_text()?;
 
                 if token.trim().is_empty() {
-                    println!("  {} Skipped", style("→").dim());
+                    println!("  {} {}", style("→").dim(), crate::i18n::tr("init.common.skipped"));
                     continue;
                 }
 
                 // Test connection (run entirely in separate thread — reqwest::blocking Response
                 // must be used and dropped there to avoid "Cannot drop a runtime" panic)
-                print!("  {} Testing connection... ", style("⏳").dim());
+                print!(
+                    "  {} {} ",
+                    style("⏳").dim(),
+                    crate::i18n::tr("init.channels.testing_connection")
+                );
                 let token_clone = token.clone();
                 let thread_result = std::thread::spawn(move || {
                     let client = reqwest::blocking::Client::new();
@@ -197,25 +204,28 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 .join();
                 match thread_result {
                     Ok(Ok((true, bot_name))) => {
-                        println!("\r  {} Connected as @{bot_name}        ", style("[ok]").green().bold());
+                        println!(
+                            "\r  {} {}        ",
+                            style("[ok]").green().bold(),
+                            crate::i18n::tr_args("init.channels.telegram.connected", &[("bot", &bot_name)])
+                        );
                     }
                     _ => {
                         println!(
-                            "\r  {} Connection failed — check your token and try again",
-                            style("[error]").red().bold()
+                            "\r  {} {}",
+                            style("[error]").red().bold(),
+                            crate::i18n::tr("init.channels.connection_failed_token_retry")
                         );
                         continue;
                     }
                 }
 
-                print_bullet("Allowlist your own Telegram identity first (recommended for secure + fast setup).");
-                print_bullet("Use your @username without '@' (example: argenis), or your numeric Telegram user ID.");
-                print_bullet("Use '*' only for temporary open testing.");
+                print_bullet(&crate::i18n::tr("init.channels.telegram.allowlist_note1"));
+                print_bullet(&crate::i18n::tr("init.channels.telegram.allowlist_note2"));
+                print_bullet(&crate::i18n::tr("init.channels.use_star_testing"));
 
                 let users_str: String = Input::new()
-                    .with_prompt(
-                        "  Allowed Telegram identities (comma-separated: username without '@' and/or numeric user ID, '*' for all)",
-                    )
+                    .with_prompt_key("init.channels.telegram.allowlist_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
@@ -231,8 +241,9 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
 
                 if allowed_users.is_empty() {
                     println!(
-                        "  {} No users allowlisted — Telegram inbound messages will be denied until you add your username/user ID or '*'.",
-                        style("[warn]").yellow().bold()
+                        "  {} {}",
+                        style("[warn]").yellow().bold(),
+                        crate::i18n::tr("init.channels.telegram.allowlist_empty_warn")
                     );
                 }
 
@@ -251,24 +262,30 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 println!();
                 println!(
                     "  {} {}",
-                    style("Discord Setup").white().bold(),
-                    style("— talk to OpenPRX from Discord").dim()
+                    style(crate::i18n::tr("init.channels.discord.title")).white().bold(),
+                    style(crate::i18n::tr("init.channels.discord.subtitle")).dim()
                 );
-                print_bullet("1. Go to https://discord.com/developers/applications");
-                print_bullet("2. Create a New Application → Bot → Copy token");
-                print_bullet("3. Enable MESSAGE CONTENT intent under Bot settings");
-                print_bullet("4. Invite bot to your server with messages permission");
+                print_bullet(&crate::i18n::tr("init.channels.discord.step1"));
+                print_bullet(&crate::i18n::tr("init.channels.discord.step2"));
+                print_bullet(&crate::i18n::tr("init.channels.discord.step3"));
+                print_bullet(&crate::i18n::tr("init.channels.discord.step4"));
                 println!();
 
-                let token: String = Input::new().with_prompt("  Bot token").interact_text()?;
+                let token: String = Input::new()
+                    .with_prompt_key("init.channels.discord.token_prompt")
+                    .interact_text()?;
 
                 if token.trim().is_empty() {
-                    println!("  {} Skipped", style("→").dim());
+                    println!("  {} {}", style("→").dim(), crate::i18n::tr("init.common.skipped"));
                     continue;
                 }
 
                 // Test connection (run entirely in separate thread — Response must be used/dropped there)
-                print!("  {} Testing connection... ", style("⏳").dim());
+                print!(
+                    "  {} {} ",
+                    style("⏳").dim(),
+                    crate::i18n::tr("init.channels.testing_connection")
+                );
                 let token_clone = token.clone();
                 let thread_result = std::thread::spawn(move || {
                     let client = reqwest::blocking::Client::new();
@@ -289,30 +306,33 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 .join();
                 match thread_result {
                     Ok(Ok((true, bot_name))) => {
-                        println!("\r  {} Connected as {bot_name}        ", style("[ok]").green().bold());
+                        println!(
+                            "\r  {} {}        ",
+                            style("[ok]").green().bold(),
+                            crate::i18n::tr_args("init.channels.discord.connected", &[("bot", &bot_name)])
+                        );
                     }
                     _ => {
                         println!(
-                            "\r  {} Connection failed — check your token and try again",
-                            style("[error]").red().bold()
+                            "\r  {} {}",
+                            style("[error]").red().bold(),
+                            crate::i18n::tr("init.channels.connection_failed_token_retry")
                         );
                         continue;
                     }
                 }
 
                 let guild: String = Input::new()
-                    .with_prompt("  Server (guild) ID (optional, Enter to skip)")
+                    .with_prompt_key("init.channels.discord.guild_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
-                print_bullet("Allowlist your own Discord user ID first (recommended).");
-                print_bullet(
-                    "Get it in Discord: Settings -> Advanced -> Developer Mode (ON), then right-click your profile -> Copy User ID.",
-                );
-                print_bullet("Use '*' only for temporary open testing.");
+                print_bullet(&crate::i18n::tr("init.channels.discord.allowlist_note1"));
+                print_bullet(&crate::i18n::tr("init.channels.discord.allowlist_note2"));
+                print_bullet(&crate::i18n::tr("init.channels.use_star_testing"));
 
                 let allowed_users_str: String = Input::new()
-                    .with_prompt("  Allowed Discord user IDs (comma-separated, recommended: your own ID, '*' for all)")
+                    .with_prompt_key("init.channels.discord.allowlist_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
@@ -328,8 +348,9 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
 
                 if allowed_users.is_empty() {
                     println!(
-                        "  {} No users allowlisted — Discord inbound messages will be denied until you add IDs or '*'.",
-                        style("[warn]").yellow().bold()
+                        "  {} {}",
+                        style("[warn]").yellow().bold(),
+                        crate::i18n::tr("init.channels.discord.allowlist_empty_warn")
                     );
                 }
 
@@ -347,23 +368,29 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 println!();
                 println!(
                     "  {} {}",
-                    style("Slack Setup").white().bold(),
-                    style("— talk to OpenPRX from Slack").dim()
+                    style(crate::i18n::tr("init.channels.slack.title")).white().bold(),
+                    style(crate::i18n::tr("init.channels.slack.subtitle")).dim()
                 );
-                print_bullet("1. Go to https://api.slack.com/apps → Create New App");
-                print_bullet("2. Add Bot Token Scopes: chat:write, channels:history");
-                print_bullet("3. Install to workspace and copy the Bot Token");
+                print_bullet(&crate::i18n::tr("init.channels.slack.step1"));
+                print_bullet(&crate::i18n::tr("init.channels.slack.step2"));
+                print_bullet(&crate::i18n::tr("init.channels.slack.step3"));
                 println!();
 
-                let token: String = Input::new().with_prompt("  Bot token (xoxb-...)").interact_text()?;
+                let token: String = Input::new()
+                    .with_prompt_key("init.channels.slack.token_prompt")
+                    .interact_text()?;
 
                 if token.trim().is_empty() {
-                    println!("  {} Skipped", style("→").dim());
+                    println!("  {} {}", style("→").dim(), crate::i18n::tr("init.common.skipped"));
                     continue;
                 }
 
                 // Test connection (run entirely in separate thread — Response must be used/dropped there)
-                print!("  {} Testing connection... ", style("⏳").dim());
+                print!(
+                    "  {} {} ",
+                    style("⏳").dim(),
+                    crate::i18n::tr("init.channels.testing_connection")
+                );
                 let token_clone = token.clone();
                 let thread_result = std::thread::spawn(move || {
                     let client = reqwest::blocking::Client::new();
@@ -391,41 +418,45 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 match thread_result {
                     Ok(Ok((true, true, team, _))) => {
                         println!(
-                            "\r  {} Connected to workspace: {team}        ",
-                            style("[ok]").green().bold()
+                            "\r  {} {}        ",
+                            style("[ok]").green().bold(),
+                            crate::i18n::tr_args("init.channels.slack.connected", &[("team", &team)])
                         );
                     }
                     Ok(Ok((true, false, _, err))) => {
-                        println!("\r  {} Slack error: {err}", style("[error]").red().bold());
+                        println!(
+                            "\r  {} {}",
+                            style("[error]").red().bold(),
+                            crate::i18n::tr_args("init.channels.slack.api_error", &[("error", &err)])
+                        );
                         continue;
                     }
                     _ => {
                         println!(
-                            "\r  {} Connection failed — check your token",
-                            style("[error]").red().bold()
+                            "\r  {} {}",
+                            style("[error]").red().bold(),
+                            crate::i18n::tr("init.channels.connection_failed_token")
                         );
                         continue;
                     }
                 }
 
                 let app_token: String = Input::new()
-                    .with_prompt("  App token (xapp-..., optional, Enter to skip)")
+                    .with_prompt_key("init.channels.slack.app_token_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
                 let channel: String = Input::new()
-                    .with_prompt("  Default channel ID (optional, Enter to skip)")
+                    .with_prompt_key("init.channels.slack.channel_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
-                print_bullet("Allowlist your own Slack member ID first (recommended).");
-                print_bullet("Member IDs usually start with 'U' (open your Slack profile -> More -> Copy member ID).");
-                print_bullet("Use '*' only for temporary open testing.");
+                print_bullet(&crate::i18n::tr("init.channels.slack.allowlist_note1"));
+                print_bullet(&crate::i18n::tr("init.channels.slack.allowlist_note2"));
+                print_bullet(&crate::i18n::tr("init.channels.use_star_testing"));
 
                 let allowed_users_str: String = Input::new()
-                    .with_prompt(
-                        "  Allowed Slack user IDs (comma-separated, recommended: your own member ID, '*' for all)",
-                    )
+                    .with_prompt_key("init.channels.slack.allowlist_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
@@ -441,8 +472,9 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
 
                 if allowed_users.is_empty() {
                     println!(
-                        "  {} No users allowlisted — Slack inbound messages will be denied until you add IDs or '*'.",
-                        style("[warn]").yellow().bold()
+                        "  {} {}",
+                        style("[warn]").yellow().bold(),
+                        crate::i18n::tr("init.channels.slack.allowlist_empty_warn")
                     );
                 }
 
@@ -459,24 +491,25 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 println!();
                 println!(
                     "  {} {}",
-                    style("iMessage Setup").white().bold(),
-                    style("— macOS only, reads from Messages.app").dim()
+                    style(crate::i18n::tr("init.channels.imessage.title")).white().bold(),
+                    style(crate::i18n::tr("init.channels.imessage.subtitle")).dim()
                 );
 
                 if !cfg!(target_os = "macos") {
                     println!(
-                        "  {} iMessage is only available on macOS.",
-                        style("[warn]").yellow().bold()
+                        "  {} {}",
+                        style("[warn]").yellow().bold(),
+                        crate::i18n::tr("init.channels.imessage.macos_only_warn")
                     );
                     continue;
                 }
 
-                print_bullet("OpenPRX reads your iMessage database and replies via AppleScript.");
-                print_bullet("You need to grant Full Disk Access to your terminal in System Settings.");
+                print_bullet(&crate::i18n::tr("init.channels.imessage.note1"));
+                print_bullet(&crate::i18n::tr("init.channels.imessage.note2"));
                 println!();
 
                 let contacts_str: String = Input::new()
-                    .with_prompt("  Allowed contacts (comma-separated phone/email, or * for all)")
+                    .with_prompt_key("init.channels.imessage.contacts_prompt")
                     .default("*".into())
                     .interact_text()?;
 
@@ -490,46 +523,54 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                     allowed_contacts,
                     mention_only: false,
                 });
+                let styled_contacts = style(&contacts_str).color256(79).to_string();
                 println!(
-                    "  {} iMessage configured (contacts: {})",
+                    "  {} {}",
                     style("[ok]").green().bold(),
-                    style(&contacts_str).color256(79)
+                    crate::i18n::tr_args("init.channels.imessage.configured", &[("contacts", &styled_contacts)])
                 );
             }
             ChannelMenuChoice::WhatsApp => {
                 // ── WhatsApp ──
                 println!();
-                println!("  {}", style("WhatsApp Setup").white().bold());
+                println!(
+                    "  {}",
+                    style(crate::i18n::tr("init.channels.whatsapp.title")).white().bold()
+                );
 
-                let mode_options = vec![
-                    "WhatsApp Web (QR / pair-code, no Meta Business API)",
-                    "WhatsApp Business Cloud API (webhook)",
-                ];
+                let mode_keys = ["init.channels.whatsapp.mode_web", "init.channels.whatsapp.mode_cloud"];
                 let mode_idx = Select::new()
-                    .with_prompt("  Choose WhatsApp mode")
-                    .items(&mode_options)
+                    .with_prompt_key("init.channels.whatsapp.mode_prompt")
+                    .item_keys(&mode_keys)
                     .default(0)
                     .interact()?;
 
                 if mode_idx == 0 {
-                    println!("  {}", style("Mode: WhatsApp Web").dim());
-                    print_bullet("1. Build with --features whatsapp-web");
-                    print_bullet("2. Start channel/daemon and scan QR in WhatsApp > Linked Devices");
-                    print_bullet("3. Keep session_path persistent so relogin is not required");
+                    println!(
+                        "  {}",
+                        style(crate::i18n::tr("init.channels.whatsapp.mode_label_web")).dim()
+                    );
+                    print_bullet(&crate::i18n::tr("init.channels.whatsapp.web_step1"));
+                    print_bullet(&crate::i18n::tr("init.channels.whatsapp.web_step2"));
+                    print_bullet(&crate::i18n::tr("init.channels.whatsapp.web_step3"));
                     println!();
 
                     let session_path: String = Input::new()
-                        .with_prompt("  Session database path")
+                        .with_prompt_key("init.channels.whatsapp.session_path_prompt")
                         .default("~/.openprx/state/whatsapp-web/session.db".into())
                         .interact_text()?;
 
                     if session_path.trim().is_empty() {
-                        println!("  {} Skipped — session path required", style("→").dim());
+                        println!(
+                            "  {} {}",
+                            style("→").dim(),
+                            crate::i18n::tr("init.channels.whatsapp.skipped_session_path")
+                        );
                         continue;
                     }
 
                     let pair_phone: String = Input::new()
-                        .with_prompt("  Pair phone (optional, digits only; leave empty to use QR flow)")
+                        .with_prompt_key("init.channels.whatsapp.pair_phone_prompt")
                         .allow_empty(true)
                         .interact_text()?;
 
@@ -537,13 +578,13 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                         String::new()
                     } else {
                         Input::new()
-                            .with_prompt("  Custom pair code (optional, leave empty for auto-generated)")
+                            .with_prompt_key("init.channels.whatsapp.pair_code_prompt")
                             .allow_empty(true)
                             .interact_text()?
                     };
 
                     let users_str: String = Input::new()
-                        .with_prompt("  Allowed phone numbers (comma-separated +1234567890, or * for all)")
+                        .with_prompt_key("init.channels.whatsapp.phones_prompt")
                         .default("*".into())
                         .interact_text()?;
 
@@ -574,42 +615,57 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                         read_pool_size: None,
                     });
 
-                    println!("  {} WhatsApp Web configuration saved.", style("[ok]").green().bold());
+                    println!(
+                        "  {} {}",
+                        style("[ok]").green().bold(),
+                        crate::i18n::tr("init.channels.whatsapp.web_saved")
+                    );
                     continue;
                 }
 
-                println!("  {} {}", style("Mode:").dim(), style("Business Cloud API").dim());
-                print_bullet("1. Go to developers.facebook.com and create a WhatsApp app");
-                print_bullet("2. Add the WhatsApp product and get your phone number ID");
-                print_bullet("3. Generate a temporary access token (System User)");
-                print_bullet("4. Configure webhook URL to: https://your-domain/whatsapp");
+                println!(
+                    "  {}",
+                    style(crate::i18n::tr("init.channels.whatsapp.mode_label_cloud")).dim()
+                );
+                print_bullet(&crate::i18n::tr("init.channels.whatsapp.cloud_step1"));
+                print_bullet(&crate::i18n::tr("init.channels.whatsapp.cloud_step2"));
+                print_bullet(&crate::i18n::tr("init.channels.whatsapp.cloud_step3"));
+                print_bullet(&crate::i18n::tr("init.channels.whatsapp.cloud_step4"));
                 println!();
 
                 let access_token: String = Input::new()
-                    .with_prompt("  Access token (from Meta Developers)")
+                    .with_prompt_key("init.channels.whatsapp.access_token_prompt")
                     .interact_text()?;
 
                 if access_token.trim().is_empty() {
-                    println!("  {} Skipped", style("→").dim());
+                    println!("  {} {}", style("→").dim(), crate::i18n::tr("init.common.skipped"));
                     continue;
                 }
 
                 let phone_number_id: String = Input::new()
-                    .with_prompt("  Phone number ID (from WhatsApp app settings)")
+                    .with_prompt_key("init.channels.whatsapp.phone_id_prompt")
                     .interact_text()?;
 
                 if phone_number_id.trim().is_empty() {
-                    println!("  {} Skipped — phone number ID required", style("→").dim());
+                    println!(
+                        "  {} {}",
+                        style("→").dim(),
+                        crate::i18n::tr("init.channels.whatsapp.skipped_phone_id")
+                    );
                     continue;
                 }
 
                 let verify_token: String = Input::new()
-                    .with_prompt("  Webhook verify token (create your own)")
+                    .with_prompt_key("init.channels.whatsapp.verify_token_prompt")
                     .default("openprx-whatsapp-verify".into())
                     .interact_text()?;
 
                 // Test connection (run entirely in separate thread — Response must be used/dropped there)
-                print!("  {} Testing connection... ", style("⏳").dim());
+                print!(
+                    "  {} {} ",
+                    style("⏳").dim(),
+                    crate::i18n::tr("init.channels.testing_connection")
+                );
                 let phone_number_id_clone = phone_number_id.clone();
                 let access_token_clone = access_token.clone();
                 let thread_result = std::thread::spawn(move || {
@@ -625,19 +681,24 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 .join();
                 match thread_result {
                     Ok(Ok(true)) => {
-                        println!("\r  {} Connected to WhatsApp API        ", style("[ok]").green().bold());
+                        println!(
+                            "\r  {} {}        ",
+                            style("[ok]").green().bold(),
+                            crate::i18n::tr("init.channels.whatsapp.connected")
+                        );
                     }
                     _ => {
                         println!(
-                            "\r  {} Connection failed — check access token and phone number ID",
-                            style("[error]").red().bold()
+                            "\r  {} {}",
+                            style("[error]").red().bold(),
+                            crate::i18n::tr("init.channels.whatsapp.connection_failed")
                         );
                         continue;
                     }
                 }
 
                 let users_str: String = Input::new()
-                    .with_prompt("  Allowed phone numbers (comma-separated +1234567890, or * for all)")
+                    .with_prompt_key("init.channels.whatsapp.phones_prompt")
                     .default("*".into())
                     .interact_text()?;
 
@@ -673,34 +734,42 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 println!();
                 println!(
                     "  {} {}",
-                    style("Linq Setup").white().bold(),
-                    style("— iMessage/RCS/SMS via Linq API").dim()
+                    style(crate::i18n::tr("init.channels.linq.title")).white().bold(),
+                    style(crate::i18n::tr("init.channels.desc.linq")).dim()
                 );
-                print_bullet("1. Sign up at linqapp.com and get your Partner API token");
-                print_bullet("2. Note your Linq phone number (E.164 format)");
-                print_bullet("3. Configure webhook URL to: https://your-domain/linq");
+                print_bullet(&crate::i18n::tr("init.channels.linq.step1"));
+                print_bullet(&crate::i18n::tr("init.channels.linq.step2"));
+                print_bullet(&crate::i18n::tr("init.channels.linq.step3"));
                 println!();
 
                 let api_token: String = Input::new()
-                    .with_prompt("  API token (Linq Partner API token)")
+                    .with_prompt_key("init.channels.linq.token_prompt")
                     .interact_text()?;
 
                 if api_token.trim().is_empty() {
-                    println!("  {} Skipped", style("→").dim());
+                    println!("  {} {}", style("→").dim(), crate::i18n::tr("init.common.skipped"));
                     continue;
                 }
 
                 let from_phone: String = Input::new()
-                    .with_prompt("  From phone number (E.164 format, e.g. +12223334444)")
+                    .with_prompt_key("init.channels.linq.from_phone_prompt")
                     .interact_text()?;
 
                 if from_phone.trim().is_empty() {
-                    println!("  {} Skipped — phone number required", style("→").dim());
+                    println!(
+                        "  {} {}",
+                        style("→").dim(),
+                        crate::i18n::tr("init.channels.linq.skipped_phone")
+                    );
                     continue;
                 }
 
                 // Test connection
-                print!("  {} Testing connection... ", style("⏳").dim());
+                print!(
+                    "  {} {} ",
+                    style("⏳").dim(),
+                    crate::i18n::tr("init.channels.testing_connection")
+                );
                 let api_token_clone = api_token.clone();
                 let thread_result = std::thread::spawn(move || {
                     let client = reqwest::blocking::Client::new();
@@ -716,21 +785,23 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 match thread_result {
                     Ok(Ok(true)) => {
                         println!(
-                            "\r  {} Connected to Linq API              ",
-                            style("[ok]").green().bold()
+                            "\r  {} {}              ",
+                            style("[ok]").green().bold(),
+                            crate::i18n::tr("init.channels.linq.connected")
                         );
                     }
                     _ => {
                         println!(
-                            "\r  {} Connection failed — check API token",
-                            style("[error]").red().bold()
+                            "\r  {} {}",
+                            style("[error]").red().bold(),
+                            crate::i18n::tr("init.channels.linq.connection_failed")
                         );
                         continue;
                     }
                 }
 
                 let users_str: String = Input::new()
-                    .with_prompt("  Allowed sender numbers (comma-separated +1234567890, or * for all)")
+                    .with_prompt_key("init.channels.linq.senders_prompt")
                     .default("*".into())
                     .interact_text()?;
 
@@ -741,7 +812,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 };
 
                 let signing_secret: String = Input::new()
-                    .with_prompt("  Webhook signing secret (optional, press Enter to skip)")
+                    .with_prompt_key("init.channels.linq.signing_secret_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
@@ -762,39 +833,51 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 println!();
                 println!(
                     "  {} {}",
-                    style("IRC Setup").white().bold(),
-                    style("— IRC over TLS").dim()
+                    style(crate::i18n::tr("init.channels.irc.title")).white().bold(),
+                    style(crate::i18n::tr("init.channels.desc.irc")).dim()
                 );
-                print_bullet("IRC connects over TLS to any IRC server");
-                print_bullet("Supports SASL PLAIN and NickServ authentication");
+                print_bullet(&crate::i18n::tr("init.channels.irc.note1"));
+                print_bullet(&crate::i18n::tr("init.channels.irc.note2"));
                 println!();
 
-                let server: String = Input::new().with_prompt("  IRC server (hostname)").interact_text()?;
+                let server: String = Input::new()
+                    .with_prompt_key("init.channels.irc.server_prompt")
+                    .interact_text()?;
 
                 if server.trim().is_empty() {
-                    println!("  {} Skipped", style("→").dim());
+                    println!("  {} {}", style("→").dim(), crate::i18n::tr("init.common.skipped"));
                     continue;
                 }
 
                 let port_str: String = Input::new()
-                    .with_prompt("  Port")
+                    .with_prompt_key("init.channels.port_prompt")
                     .default("6697".into())
                     .interact_text()?;
 
                 let port: u16 = port_str.trim().parse().unwrap_or_else(|_| {
-                    println!("  {} Invalid port, using 6697", style("→").dim());
+                    println!(
+                        "  {} {}",
+                        style("→").dim(),
+                        crate::i18n::tr("init.channels.irc.invalid_port")
+                    );
                     6697
                 });
 
-                let nickname: String = Input::new().with_prompt("  Bot nickname").interact_text()?;
+                let nickname: String = Input::new()
+                    .with_prompt_key("init.channels.irc.nick_prompt")
+                    .interact_text()?;
 
                 if nickname.trim().is_empty() {
-                    println!("  {} Skipped — nickname required", style("→").dim());
+                    println!(
+                        "  {} {}",
+                        style("→").dim(),
+                        crate::i18n::tr("init.channels.irc.skipped_nick")
+                    );
                     continue;
                 }
 
                 let channels_str: String = Input::new()
-                    .with_prompt("  Channels to join (comma-separated: #channel1,#channel2)")
+                    .with_prompt_key("init.channels.irc.channels_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
@@ -808,11 +891,11 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                         .collect()
                 };
 
-                print_bullet("Allowlist nicknames that can interact with the bot (case-insensitive).");
-                print_bullet("Use '*' to allow anyone (not recommended for production).");
+                print_bullet(&crate::i18n::tr("init.channels.irc.allowlist_note1"));
+                print_bullet(&crate::i18n::tr("init.channels.irc.allowlist_note2"));
 
                 let users_str: String = Input::new()
-                    .with_prompt("  Allowed nicknames (comma-separated, or * for all)")
+                    .with_prompt_key("init.channels.irc.allowlist_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
@@ -827,38 +910,46 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 };
 
                 if allowed_users.is_empty() {
-                    print_bullet("[warn] Empty allowlist — only you can interact. Add nicknames above.");
+                    print_bullet(&crate::i18n::tr("init.channels.irc.allowlist_empty_warn"));
                 }
 
                 println!();
-                print_bullet("Optional authentication (press Enter to skip each):");
+                print_bullet(&crate::i18n::tr("init.channels.irc.optional_auth"));
 
                 let server_password: String = Input::new()
-                    .with_prompt("  Server password (for bouncers like ZNC, leave empty if none)")
+                    .with_prompt_key("init.channels.irc.server_pass_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
                 let nickserv_password: String = Input::new()
-                    .with_prompt("  NickServ password (leave empty if none)")
+                    .with_prompt_key("init.channels.irc.nickserv_pass_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
                 let sasl_password: String = Input::new()
-                    .with_prompt("  SASL PLAIN password (leave empty if none)")
+                    .with_prompt_key("init.channels.irc.sasl_pass_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
                 let verify_tls: bool = Confirm::new()
-                    .with_prompt("  Verify TLS certificate?")
+                    .with_prompt_key("init.channels.irc.verify_tls_prompt")
                     .default(true)
                     .interact()?;
 
+                let styled_nick = style(&nickname).color256(79).to_string();
+                let styled_server = style(&server).color256(79).to_string();
+                let styled_port = style(port).color256(79).to_string();
                 println!(
-                    "  {} IRC configured as {}@{}:{}",
+                    "  {} {}",
                     style("[ok]").green().bold(),
-                    style(&nickname).color256(79),
-                    style(&server).color256(79),
-                    style(port).color256(79)
+                    crate::i18n::tr_args(
+                        "init.channels.irc.configured",
+                        &[
+                            ("nick", &styled_nick),
+                            ("server", &styled_server),
+                            ("port", &styled_port)
+                        ],
+                    )
                 );
 
                 config.irc = Some(IrcConfig {
@@ -892,17 +983,17 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 println!();
                 println!(
                     "  {} {}",
-                    style("Webhook Setup").white().bold(),
-                    style("— HTTP endpoint for custom integrations").dim()
+                    style(crate::i18n::tr("init.channels.webhook.title")).white().bold(),
+                    style(crate::i18n::tr("init.channels.webhook.subtitle")).dim()
                 );
 
                 let port: String = Input::new()
-                    .with_prompt("  Port")
+                    .with_prompt_key("init.channels.port_prompt")
                     .default("8080".into())
                     .interact_text()?;
 
                 let secret: String = Input::new()
-                    .with_prompt("  Secret (optional, Enter to skip)")
+                    .with_prompt_key("init.channels.webhook.secret_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
@@ -910,10 +1001,11 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                     port: port.parse().unwrap_or(8080),
                     secret: if secret.is_empty() { None } else { Some(secret) },
                 });
+                let styled_port = style(&port).color256(79).to_string();
                 println!(
-                    "  {} Webhook on port {}",
+                    "  {} {}",
                     style("[ok]").green().bold(),
-                    style(&port).color256(79)
+                    crate::i18n::tr_args("init.channels.webhook.configured", &[("port", &styled_port)])
                 );
             }
             ChannelMenuChoice::DingTalk => {
@@ -921,28 +1013,34 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 println!();
                 println!(
                     "  {} {}",
-                    style("DingTalk Setup").white().bold(),
-                    style("— DingTalk Stream Mode").dim()
+                    style(crate::i18n::tr("init.channels.dingtalk.title")).white().bold(),
+                    style(crate::i18n::tr("init.channels.desc.dingtalk")).dim()
                 );
-                print_bullet("1. Go to DingTalk developer console (open.dingtalk.com)");
-                print_bullet("2. Create an app and enable the Stream Mode bot");
-                print_bullet("3. Copy the Client ID (AppKey) and Client Secret (AppSecret)");
+                print_bullet(&crate::i18n::tr("init.channels.dingtalk.step1"));
+                print_bullet(&crate::i18n::tr("init.channels.dingtalk.step2"));
+                print_bullet(&crate::i18n::tr("init.channels.dingtalk.step3"));
                 println!();
 
-                let client_id: String = Input::new().with_prompt("  Client ID (AppKey)").interact_text()?;
+                let client_id: String = Input::new()
+                    .with_prompt_key("init.channels.dingtalk.client_id_prompt")
+                    .interact_text()?;
 
                 if client_id.trim().is_empty() {
-                    println!("  {} Skipped", style("→").dim());
+                    println!("  {} {}", style("→").dim(), crate::i18n::tr("init.common.skipped"));
                     continue;
                 }
 
                 let client_secret: String = Input::new()
-                    .with_prompt("  Client Secret (AppSecret)")
+                    .with_prompt_key("init.channels.dingtalk.client_secret_prompt")
                     .interact_text()?;
 
                 // Test connection (run entirely in a separate thread — reqwest::blocking enters and
                 // drops its own runtime, which must not happen on a Tokio worker)
-                print!("  {} Testing connection... ", style("⏳").dim());
+                print!(
+                    "  {} {} ",
+                    style("⏳").dim(),
+                    crate::i18n::tr("init.channels.testing_connection")
+                );
                 let probe_client_id = client_id.clone();
                 let probe_client_secret = client_secret.clone();
                 let thread_result = std::thread::spawn(move || {
@@ -962,21 +1060,23 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 match thread_result {
                     Ok(Ok(true)) => {
                         println!(
-                            "\r  {} DingTalk credentials verified        ",
-                            style("[ok]").green().bold()
+                            "\r  {} {}        ",
+                            style("[ok]").green().bold(),
+                            crate::i18n::tr("init.channels.dingtalk.verified")
                         );
                     }
                     _ => {
                         println!(
-                            "\r  {} Connection failed — check your credentials",
-                            style("[error]").red().bold()
+                            "\r  {} {}",
+                            style("[error]").red().bold(),
+                            crate::i18n::tr("init.channels.connection_failed_credentials")
                         );
                         continue;
                     }
                 }
 
                 let users_str: String = Input::new()
-                    .with_prompt("  Allowed staff IDs (comma-separated, '*' for all)")
+                    .with_prompt_key("init.channels.dingtalk.staff_ids_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
@@ -998,26 +1098,34 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 println!();
                 println!(
                     "  {} {}",
-                    style("QQ Official Setup").white().bold(),
-                    style("— Tencent QQ Bot SDK").dim()
+                    style(crate::i18n::tr("init.channels.qq.title")).white().bold(),
+                    style(crate::i18n::tr("init.channels.qq.subtitle")).dim()
                 );
-                print_bullet("1. Go to QQ Bot developer console (q.qq.com)");
-                print_bullet("2. Create a bot application");
-                print_bullet("3. Copy the App ID and App Secret");
+                print_bullet(&crate::i18n::tr("init.channels.qq.step1"));
+                print_bullet(&crate::i18n::tr("init.channels.qq.step2"));
+                print_bullet(&crate::i18n::tr("init.channels.qq.step3"));
                 println!();
 
-                let app_id: String = Input::new().with_prompt("  App ID").interact_text()?;
+                let app_id: String = Input::new()
+                    .with_prompt_key("init.channels.app_id_prompt")
+                    .interact_text()?;
 
                 if app_id.trim().is_empty() {
-                    println!("  {} Skipped", style("→").dim());
+                    println!("  {} {}", style("→").dim(), crate::i18n::tr("init.common.skipped"));
                     continue;
                 }
 
-                let app_secret: String = Input::new().with_prompt("  App Secret").interact_text()?;
+                let app_secret: String = Input::new()
+                    .with_prompt_key("init.channels.app_secret_prompt")
+                    .interact_text()?;
 
                 // Test connection (run entirely in a separate thread — reqwest::blocking enters and
                 // drops its own runtime, which must not happen on a Tokio worker)
-                print!("  {} Testing connection... ", style("⏳").dim());
+                print!(
+                    "  {} {} ",
+                    style("⏳").dim(),
+                    crate::i18n::tr("init.channels.testing_connection")
+                );
                 let probe_app_id = app_id.clone();
                 let probe_app_secret = app_secret.clone();
                 let thread_result = std::thread::spawn(move || {
@@ -1041,28 +1149,31 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 match thread_result {
                     Ok(Ok((true, true))) => {
                         println!(
-                            "\r  {} QQ Bot credentials verified        ",
-                            style("[ok]").green().bold()
+                            "\r  {} {}        ",
+                            style("[ok]").green().bold(),
+                            crate::i18n::tr("init.channels.qq.verified")
                         );
                     }
                     Ok(Ok((true, false))) => {
                         println!(
-                            "\r  {} Auth error — check your credentials",
-                            style("[error]").red().bold()
+                            "\r  {} {}",
+                            style("[error]").red().bold(),
+                            crate::i18n::tr("init.channels.qq.auth_error")
                         );
                         continue;
                     }
                     _ => {
                         println!(
-                            "\r  {} Connection failed — check your credentials",
-                            style("[error]").red().bold()
+                            "\r  {} {}",
+                            style("[error]").red().bold(),
+                            crate::i18n::tr("init.channels.connection_failed_credentials")
                         );
                         continue;
                     }
                 }
 
                 let users_str: String = Input::new()
-                    .with_prompt("  Allowed user IDs (comma-separated, '*' for all)")
+                    .with_prompt_key("init.channels.qq.users_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
@@ -1084,39 +1195,52 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 println!();
                 println!(
                     "  {} {}",
-                    style("Lark/Feishu Setup").white().bold(),
-                    style("— talk to OpenPRX from Lark or Feishu").dim()
+                    style(crate::i18n::tr("init.channels.lark.title")).white().bold(),
+                    style(crate::i18n::tr("init.channels.lark.subtitle")).dim()
                 );
-                print_bullet("1. Go to Lark/Feishu Open Platform (open.larksuite.com / open.feishu.cn)");
-                print_bullet("2. Create an app and enable 'Bot' capability");
-                print_bullet("3. Copy the App ID and App Secret");
+                print_bullet(&crate::i18n::tr("init.channels.lark.step1"));
+                print_bullet(&crate::i18n::tr("init.channels.lark.step2"));
+                print_bullet(&crate::i18n::tr("init.channels.lark.step3"));
                 println!();
 
-                let app_id: String = Input::new().with_prompt("  App ID").interact_text()?;
+                let app_id: String = Input::new()
+                    .with_prompt_key("init.channels.app_id_prompt")
+                    .interact_text()?;
                 let app_id = app_id.trim().to_string();
 
                 if app_id.trim().is_empty() {
-                    println!("  {} Skipped", style("→").dim());
+                    println!("  {} {}", style("→").dim(), crate::i18n::tr("init.common.skipped"));
                     continue;
                 }
 
-                let app_secret: String = Input::new().with_prompt("  App Secret").interact_text()?;
+                let app_secret: String = Input::new()
+                    .with_prompt_key("init.channels.app_secret_prompt")
+                    .interact_text()?;
                 let app_secret = app_secret.trim().to_string();
 
                 if app_secret.is_empty() {
-                    println!("  {} App Secret is required", style("[error]").red().bold());
+                    println!(
+                        "  {} {}",
+                        style("[error]").red().bold(),
+                        crate::i18n::tr("init.channels.lark.app_secret_required")
+                    );
                     continue;
                 }
 
+                let region_keys = ["init.channels.lark.region_feishu", "init.channels.lark.region_lark"];
                 let use_feishu = Select::new()
-                    .with_prompt("  Region")
-                    .items(["Feishu (CN)", "Lark (International)"])
+                    .with_prompt_key("init.channels.lark.region_prompt")
+                    .item_keys(&region_keys)
                     .default(0)
                     .interact()?
                     == 0;
 
                 // Test connection (run entirely in separate thread — Response must be used/dropped there)
-                print!("  {} Testing connection... ", style("⏳").dim());
+                print!(
+                    "  {} {} ",
+                    style("⏳").dim(),
+                    crate::i18n::tr("init.channels.testing_connection")
+                );
                 let base_url = if use_feishu {
                     "https://open.feishu.cn/open-apis"
                 } else {
@@ -1168,33 +1292,34 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 match thread_result {
                     Ok(Ok(())) => {
                         println!(
-                            "\r  {} Lark/Feishu credentials verified        ",
-                            style("[ok]").green().bold()
+                            "\r  {} {}        ",
+                            style("[ok]").green().bold(),
+                            crate::i18n::tr("init.channels.lark.verified")
                         );
                     }
                     Ok(Err(reason)) => {
                         println!(
-                            "\r  {} Connection failed — check your credentials",
-                            style("[error]").red().bold()
+                            "\r  {} {}",
+                            style("[error]").red().bold(),
+                            crate::i18n::tr("init.channels.connection_failed_credentials")
                         );
                         println!("    {}", style(reason).dim());
                         continue;
                     }
                     Err(_) => {
                         println!(
-                            "\r  {} Connection failed — check your credentials",
-                            style("[error]").red().bold()
+                            "\r  {} {}",
+                            style("[error]").red().bold(),
+                            crate::i18n::tr("init.channels.connection_failed_credentials")
                         );
                         continue;
                     }
                 }
 
+                let receive_mode_keys = ["init.channels.lark.mode_ws", "init.channels.lark.mode_webhook"];
                 let receive_mode_choice = Select::new()
-                    .with_prompt("  Receive Mode")
-                    .items([
-                        "WebSocket (recommended, no public IP needed)",
-                        "Webhook (requires public HTTPS endpoint)",
-                    ])
+                    .with_prompt_key("init.channels.lark.receive_mode_prompt")
+                    .item_keys(&receive_mode_keys)
                     .default(0)
                     .interact()?;
 
@@ -1206,7 +1331,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
 
                 let verification_token = if receive_mode == LarkReceiveMode::Webhook {
                     let token: String = Input::new()
-                        .with_prompt("  Verification Token (optional, for Webhook mode)")
+                        .with_prompt_key("init.channels.lark.verify_token_prompt")
                         .allow_empty(true)
                         .interact_text()?;
                     if token.is_empty() { None } else { Some(token) }
@@ -1216,14 +1341,15 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
 
                 if receive_mode == LarkReceiveMode::Webhook && verification_token.is_none() {
                     println!(
-                        "  {} Verification Token is empty — webhook authenticity checks are reduced.",
-                        style("[warn]").yellow().bold()
+                        "  {} {}",
+                        style("[warn]").yellow().bold(),
+                        crate::i18n::tr("init.channels.lark.verify_token_empty_warn")
                     );
                 }
 
                 let port = if receive_mode == LarkReceiveMode::Webhook {
                     let p: String = Input::new()
-                        .with_prompt("  Webhook Port")
+                        .with_prompt_key("init.channels.lark.webhook_port_prompt")
                         .default("8080".into())
                         .interact_text()?;
                     Some(p.parse().unwrap_or(8080))
@@ -1232,7 +1358,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 };
 
                 let users_str: String = Input::new()
-                    .with_prompt("  Allowed user Open IDs (comma-separated, '*' for all)")
+                    .with_prompt_key("init.channels.lark.users_prompt")
                     .allow_empty(true)
                     .interact_text()?;
 
@@ -1244,8 +1370,9 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
 
                 if allowed_users.is_empty() {
                     println!(
-                        "  {} No users allowlisted — Lark/Feishu inbound messages will be denied until you add Open IDs or '*'.",
-                        style("[warn]").yellow().bold()
+                        "  {} {}",
+                        style("[warn]").yellow().bold(),
+                        crate::i18n::tr("init.channels.lark.allowlist_empty_warn")
                     );
                 }
 
@@ -1305,10 +1432,11 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
         active.push("Lark");
     }
 
+    let channels_list = style(active.join(&crate::i18n::tr("format.list"))).green().to_string();
     println!(
-        "  {} Channels: {}",
+        "  {} {}",
         style("✓").green().bold(),
-        style(active.join(", ")).green()
+        crate::i18n::tr_args("init.channels.summary", &[("channels", &channels_list)])
     );
 
     Ok(config)
