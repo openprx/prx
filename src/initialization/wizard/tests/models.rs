@@ -7,15 +7,15 @@ use super::*;
 #[test]
 fn default_model_for_provider_uses_latest_defaults() {
     assert_eq!(default_model_for_provider("openrouter"), "anthropic/claude-sonnet-5");
-    assert_eq!(default_model_for_provider("openai"), "gpt-5.6-sol");
+    assert_eq!(default_model_for_provider("openai"), "gpt-6.2-sol");
     assert_eq!(default_model_for_provider("openai-codex"), "gpt-6.2-sol");
     assert_eq!(default_model_for_provider("anthropic"), "claude-sonnet-5");
-    assert_eq!(default_model_for_provider("qwen"), "qwen3.7-plus");
-    assert_eq!(default_model_for_provider("qwen-intl"), "qwen3.7-plus");
+    assert_eq!(default_model_for_provider("qwen"), "qwen4-max");
+    assert_eq!(default_model_for_provider("qwen-intl"), "qwen4-max");
     assert_eq!(default_model_for_provider("qwen-code"), "qwen3-coder-plus");
-    assert_eq!(default_model_for_provider("glm-cn"), "glm-5");
-    assert_eq!(default_model_for_provider("minimax-cn"), "MiniMax-M3");
-    assert_eq!(default_model_for_provider("zai-cn"), "glm-5");
+    assert_eq!(default_model_for_provider("glm-cn"), "glm-5.4");
+    assert_eq!(default_model_for_provider("minimax-cn"), "MiniMax-M4");
+    assert_eq!(default_model_for_provider("zai-cn"), "glm-5.4");
     assert_eq!(default_model_for_provider("gemini"), "gemini-3.8-flash");
     assert_eq!(default_model_for_provider("google"), "gemini-3.8-flash");
     assert_eq!(default_model_for_provider("kimi-code"), "k3");
@@ -382,7 +382,7 @@ fn catalog_provider_aliases_share_the_same_release_rows() {
 fn catalog_and_live_options_preselect_the_release_default() {
     for (provider, expected) in [
         ("anthropic", "claude-sonnet-5"),
-        ("openai", "gpt-5.6-sol"),
+        ("openai", "gpt-6.2-sol"),
         ("gemini", "gemini-3.8-flash"),
         ("xai", "grok-4.20-0309-reasoning"),
         ("mistral", "mistral-medium-latest"),

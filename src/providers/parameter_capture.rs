@@ -353,7 +353,7 @@ mod tests {
         );
         assert_eq!(
             decoded.prepared_parameters.first().unwrap().catalog_revision,
-            "2026-11-29.1"
+            "2026-12-04.1"
         );
         assert!(!payload.contains("prx private request"));
         assert!(!payload.contains("messages"));

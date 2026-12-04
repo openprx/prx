@@ -76,20 +76,20 @@ Models with no declared parameters preserve the adapter's base request.
 Anthropic effort alone does not enable thinking, and Ollama's boolean `think`
 setting remains adapter-owned.
 
-## Embedded release catalog baseline (2026-11-29)
+## Embedded release catalog baseline (2026-12-04)
 
 | PRX provider | Curated default / current IDs | Endpoint and authoritative source | Live discovery |
 |---|---|---|---|
 | `kimi-code` | `k3`; `k3-256k`; `k3.1-pro`; `k3.1-pro-highspeed`; `kimi-for-coding`; `kimi-for-coding-highspeed` | `https://api.kimi.com/coding/v1`; [Kimi Code models](https://www.kimi.com/code/docs/en/kimi-code/models.html) | `GET /models`, bearer token |
-| `openai` | `gpt-5.6-sol` (default); `gpt-5.6` (deprecated); `gpt-6.1-sol`; `gpt-6-astra` | `https://api.openai.com/v1`; [OpenAI models](https://developers.openai.com/api/docs/models) | `GET /models`, bearer token |
+| `openai` | `gpt-6.2-sol` (default); `gpt-6.2-sol-pro`; `gpt-6.2-astra`; `gpt-6.2-astra-pro`; `gpt-5.6-sol`; `gpt-5.6` and `gpt-5.2-codex` (deprecated); `gpt-6.1-sol`; `gpt-6-astra` | `https://api.openai.com/v1`; [OpenAI models](https://developers.openai.com/api/docs/models) | `GET /models`, bearer token |
 | `openai-codex` | `gpt-6.2-sol` (default); `gpt-6.2-astra`; `gpt-6.1-sol`; `gpt-6.1-terra`; `gpt-6-astra`; `gpt-6-luna`; `gpt-5.2-codex` and `gpt-5-codex` (retired) | Responses API; [Codex models](https://learn.chatgpt.com/docs/models); [deprecations](https://developers.openai.com/api/docs/deprecations) | OAuth catalog is service-managed |
-| `anthropic` | `claude-sonnet-5`; `claude-sonnet-5-5`; `claude-opus-5-5`; `claude-haiku-4-5-20251001` | `https://api.anthropic.com`; [Claude models](https://platform.claude.com/docs/en/about-claude/models/overview) | Anthropic models API, `x-api-key` |
-| `gemini` | `gemini-3.8-flash` (default); `gemini-3.5-flash` (deprecated); `gemini-4-argon`; `gemini-3.1-pro-preview`; `gemini-3.1-flash-lite` | Google Generative Language API; [Gemini models](https://ai.google.dev/gemini-api/docs/models) | `v1beta/models?key=...` |
-| `qwen` | `qwen3.7-plus`; `qwen3.8-max`; `qwen3.7-max`; `qwen3.6-flash` | China `dashscope.aliyuncs.com`, international `dashscope-intl.aliyuncs.com`, US `dashscope-us.aliyuncs.com`; [Model Studio models](https://help.aliyun.com/en/model-studio/models) | regional `GET /compatible-mode/v1/models` |
-| `openrouter` | dynamic `vendor/model` IDs; catalog rows include the `:free` ids `nvidia/nemotron-3-ultra-550b-a55b:free`, `recursive/flint-v1.0:free`, `liquid/lfm-3-1.7b:free`, `nvidia/nemotron-3.5-lightning:free`, `nvidia/nemotron-3.5-super-vl:free` and `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free` | `https://openrouter.ai/api/v1`; [model catalog](https://openrouter.ai/docs/guides/overview/models) | public `GET /models`; response `model` identifies router-selected model |
+| `anthropic` | `claude-sonnet-5`; `claude-fable-5-2`; `claude-fable-5-1`; `claude-sonnet-5-5`; `claude-opus-5-5`; `claude-haiku-4-5-20251001` | `https://api.anthropic.com`; [Claude models](https://platform.claude.com/docs/en/about-claude/models/overview) | Anthropic models API, `x-api-key` |
+| `gemini` | `gemini-3.8-flash` (default); `gemini-4-carbon`; `gemini-4-neon`; `gemini-4-hydrogen`; `gemini-4-argon` and `gemini-3.5-flash` (deprecated); `gemini-3.1-pro-preview`; `gemini-3.1-flash-lite` | Google Generative Language API; [Gemini models](https://ai.google.dev/gemini-api/docs/models) | `v1beta/models?key=...` |
+| `qwen` | `qwen4-max` (default); `qwen4-35b-a3b`; `qwen3.7-plus`; `qwen3.8-max`; `qwen3.7-max`; `qwen3.6-flash` | China `dashscope.aliyuncs.com`, international `dashscope-intl.aliyuncs.com`, US `dashscope-us.aliyuncs.com`; [Model Studio models](https://help.aliyun.com/en/model-studio/models) | regional `GET /compatible-mode/v1/models` |
+| `openrouter` | dynamic `vendor/model` IDs; catalog rows include `openrouter/auto`, `openrouter/auto-code`, late-2026 frontier models, and `:free` ids including `recursive/flint-v1.1:free`, `scaledown/toolcall:free`, `baidu/ernie-5.5-flash-preview:free`, and `particle-ai/particle-1:free` | `https://openrouter.ai/api/v1`; [model catalog](https://openrouter.ai/docs/guides/overview/models) | public `GET /models`; response `model` identifies router-selected model |
 | `xai` | `grok-4.20-0309-reasoning` (catalog id `xai/grok-4.20`); `grok-4.20-0309-non-reasoning` (catalog id `xai/grok-4.20-non-reasoning-latest`); `grok-4.7` | `https://api.x.ai/v1`; [xAI models](https://docs.x.ai/developers/models) | `GET /models`, API key or Grok subscription OAuth bearer |
-| `glm` / `zai` | `glm-5` (default); `glm-5.3`; `glm-5.2` | global `api.z.ai`, China `open.bigmodel.cn`; [GLM-5](https://docs.z.ai/guides/llm/glm-5), [GLM-5.2](https://docs.bigmodel.cn/cn/guide/models/text/glm-5.2) | regional `GET /models` |
-| `bedrock` | `anthropic.claude-sonnet-5`; `anthropic.claude-opus-4-8`; Haiku 4.5 regional ID | AWS Converse; [model/API compatibility](https://docs.aws.amazon.com/bedrock/latest/userguide/models-api-compatibility.html) | AWS regional catalog; invocation uses Converse/ConverseStream |
+| `glm` / `zai` | `glm-5.4` (default); `glm-5.3`; `glm-5.2`; `glm-5` | global `api.z.ai`, China `open.bigmodel.cn`; [GLM-5](https://docs.z.ai/guides/llm/glm-5), [GLM-5.2](https://docs.bigmodel.cn/cn/guide/models/text/glm-5.2) | regional `GET /models` |
+| `bedrock` | `anthropic.claude-sonnet-5`; `anthropic.claude-fable-5-2`; `anthropic.claude-opus-4-8`; Haiku 4.5 regional ID | AWS Converse; [model/API compatibility](https://docs.aws.amazon.com/bedrock/latest/userguide/models-api-compatibility.html) | AWS regional catalog; invocation uses Converse/ConverseStream |
 | `copilot` | `gpt-5.4`; `gpt-5.3-codex`; `claude-sonnet-4.6` | GitHub Copilot service; [supported models](https://docs.github.com/en/copilot/reference/ai-models/supported-models) | login disabled; see Login methods |
 | `ollama` | installed model tags | default `http://localhost:11434`; [list models](https://docs.ollama.com/api/tags) | unauthenticated `GET /api/tags` locally |
 | `llamacpp` | server-loaded model ID | default `http://localhost:8080/v1`; [llama.cpp server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) | `GET /v1/models`; capabilities depend on template/server flags |
@@ -1447,6 +1447,40 @@ links in this file use `developers.openai.com`.
 | `zai/glm-5.3-flashx` | [Z.ai model tariffs](https://docs.z.ai/guides/overview/pricing) |
 | `zai/glm-5.2` | [Z.ai model tariffs](https://docs.z.ai/guides/overview/pricing) |
 | `zai/glm-5.1` | [Z.ai model tariffs](https://docs.z.ai/guides/overview/pricing) |
+| `openai/gpt-6.2-astra` | [OpenAI model tariff](https://developers.openai.com/api/docs/pricing) |
+| `openai/gpt-6.2-astra-pro` | [OpenAI model tariff](https://developers.openai.com/api/docs/pricing) |
+| `openai/gpt-6.2-sol` | [OpenAI model tariff](https://developers.openai.com/api/docs/pricing) |
+| `openai/gpt-6.2-sol-pro` | [OpenAI model tariff](https://developers.openai.com/api/docs/pricing) |
+| `anthropic/claude-fable-5-2` | [Anthropic model and prompt-cache tariffs](https://platform.claude.com/docs/en/about-claude/pricing) |
+| `gemini/gemini-4-carbon` | [Gemini API paid-tier tariffs](https://ai.google.dev/gemini-api/docs/pricing) |
+| `gemini/gemini-4-neon` | [Gemini API paid-tier tariffs](https://ai.google.dev/gemini-api/docs/pricing) |
+| `gemini/gemini-4-hydrogen` | [Gemini API paid-tier tariffs](https://ai.google.dev/gemini-api/docs/pricing) |
+| `qwen/qwen4-max` | [Model Studio Singapore list price](https://www.alibabacloud.com/help/en/model-studio/model-pricing) |
+| `qwen/qwen4-35b-a3b` | [Model Studio Singapore list price](https://www.alibabacloud.com/help/en/model-studio/model-pricing) |
+| `minimax/MiniMax-M4` | [MiniMax token tariff](https://platform.minimax.io/docs/pricing/overview) |
+| `glm/glm-5.4` | [Z.ai model tariffs](https://docs.z.ai/guides/overview/pricing) |
+| `zai/glm-5.4` | [Z.ai model tariffs](https://docs.z.ai/guides/overview/pricing) |
+| `openrouter/openai/gpt-6.2-astra` | [OpenRouter model tariff](https://openrouter.ai/openai/gpt-6.2-astra) |
+| `openrouter/openai/gpt-6.2-astra-pro` | [OpenRouter model tariff](https://openrouter.ai/openai/gpt-6.2-astra-pro) |
+| `openrouter/openai/gpt-6.2-sol` | [OpenRouter model tariff](https://openrouter.ai/openai/gpt-6.2-sol) |
+| `openrouter/openai/gpt-6.2-sol-pro` | [OpenRouter model tariff](https://openrouter.ai/openai/gpt-6.2-sol-pro) |
+| `openrouter/anthropic/claude-fable-5.2` | [OpenRouter model tariff](https://openrouter.ai/anthropic/claude-fable-5.2) |
+| `openrouter/google/gemini-4-carbon` | [OpenRouter model tariff](https://openrouter.ai/google/gemini-4-carbon) |
+| `openrouter/google/gemini-4-neon` | [OpenRouter model tariff](https://openrouter.ai/google/gemini-4-neon) |
+| `openrouter/google/gemini-4-hydrogen` | [OpenRouter model tariff](https://openrouter.ai/google/gemini-4-hydrogen) |
+| `openrouter/qwen/qwen4-max` | [OpenRouter model tariff](https://openrouter.ai/qwen/qwen4-max) |
+| `openrouter/qwen/qwen4-35b-a3b` | [OpenRouter model tariff](https://openrouter.ai/qwen/qwen4-35b-a3b) |
+| `openrouter/minimax/minimax-m4` | [OpenRouter model tariff](https://openrouter.ai/minimax/minimax-m4) |
+| `openrouter/z-ai/glm-5.4` | [OpenRouter model tariff](https://openrouter.ai/z-ai/glm-5.4) |
+| `openrouter/stepfun/step-5` | [OpenRouter model tariff](https://openrouter.ai/stepfun/step-5) |
+| `openrouter/amazon/ergo-1.0` | [OpenRouter model tariff](https://openrouter.ai/amazon/ergo-1.0) |
+| `openrouter/tencent/hy4` | [OpenRouter model tariff](https://openrouter.ai/tencent/hy4) |
+| `openrouter/tencent/hy4-flash` | [OpenRouter model tariff](https://openrouter.ai/tencent/hy4-flash) |
+| `openrouter/meta/muse-ember` | [OpenRouter model tariff](https://openrouter.ai/meta/muse-ember) |
+| `openrouter/recursive/flint-v1.1:free` | [OpenRouter models endpoint, zero price](https://openrouter.ai/api/v1/models) |
+| `openrouter/scaledown/toolcall:free` | [OpenRouter models endpoint, zero price](https://openrouter.ai/api/v1/models) |
+| `openrouter/baidu/ernie-5.5-flash-preview:free` | [OpenRouter models endpoint, zero price](https://openrouter.ai/api/v1/models) |
+| `openrouter/particle-ai/particle-1:free` | [OpenRouter models endpoint, zero price](https://openrouter.ai/api/v1/models) |
 | `ollama/*` | [Documented Ollama zero rule](#ollama-zero-cost-rule) |
 <!-- catalog-tariff-citations:end -->
 

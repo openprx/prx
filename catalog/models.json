@@ -1,8 +1,8 @@
 {
   "$schema": "./models.schema.json",
   "schema_version": "1.0",
-  "revision": "2026-11-29.1",
-  "published_at": "2026-11-29T00:00:00Z",
+  "revision": "2026-12-04.1",
+  "published_at": "2026-12-04T00:00:00Z",
   "providers": {
     "anthropic": {
       "default_model": "anthropic/claude-sonnet-5",
@@ -41,7 +41,7 @@
       "display_name": "Gemini"
     },
     "glm": {
-      "default_model": "glm/glm-5",
+      "default_model": "glm/glm-5.4",
       "display_name": "GLM"
     },
     "groq": {
@@ -65,7 +65,7 @@
       "display_name": "llama.cpp"
     },
     "minimax": {
-      "default_model": "minimax/MiniMax-M3",
+      "default_model": "minimax/MiniMax-M4",
       "display_name": "Minimax"
     },
     "mistral": {
@@ -85,7 +85,7 @@
       "display_name": "Ollama"
     },
     "openai": {
-      "default_model": "openai/gpt-5.6-sol",
+      "default_model": "openai/gpt-6.2-sol",
       "display_name": "OpenAI"
     },
     "openai-codex": {
@@ -101,7 +101,7 @@
       "display_name": "Perplexity"
     },
     "qwen": {
-      "default_model": "qwen/qwen3.7-plus",
+      "default_model": "qwen/qwen4-max",
       "display_name": "Qwen"
     },
     "qwen-code": {
@@ -125,7 +125,7 @@
       "display_name": "xAI"
     },
     "zai": {
-      "default_model": "zai/glm-5",
+      "default_model": "zai/glm-5.4",
       "display_name": "Z.AI"
     }
   },
@@ -2604,7 +2604,10 @@
       "display_name": "Gemini 4 Argon",
       "aliases": [],
       "lifecycle": {
-        "status": "active"
+        "status": "deprecated",
+        "deprecated_at": "2026-12-04T00:00:00Z",
+        "retire_at": "2026-12-15T00:00:00Z",
+        "replacement": "gemini/gemini-4-carbon"
       },
       "operations": [
         "chat"
@@ -3786,13 +3789,12 @@
       "provider": "mistral",
       "api_model": "mistral-large-latest",
       "display_name": "Mistral Large 3 (deprecated)",
-      "aliases": [
-        "mistral-large-2512"
-      ],
+      "aliases": [],
       "lifecycle": {
         "status": "deprecated",
         "deprecated_at": "2026-10-31T00:00:00Z",
-        "retire_at": "2027-04-30T00:00:00Z"
+        "retire_at": "2027-04-30T00:00:00Z",
+        "replacement": "mistral/mistral-large-2512"
       },
       "operations": [
         "chat"
@@ -4834,7 +4836,9 @@
       "display_name": "GPT-5.2 Codex (agentic coding)",
       "aliases": [],
       "lifecycle": {
-        "status": "active"
+        "status": "deprecated",
+        "deprecated_at": "2026-12-04T00:00:00Z",
+        "replacement": "openai/gpt-6.2-sol"
       },
       "operations": [
         "chat"
@@ -6742,7 +6746,10 @@
       "display_name": "Gemini 4 Argon",
       "aliases": [],
       "lifecycle": {
-        "status": "active"
+        "status": "deprecated",
+        "deprecated_at": "2026-12-04T00:00:00Z",
+        "retire_at": "2026-12-15T00:00:00Z",
+        "replacement": "openrouter/google/gemini-4-carbon"
       },
       "operations": [
         "chat"
@@ -7032,7 +7039,9 @@
       "display_name": "Recursive Flint (free)",
       "aliases": [],
       "lifecycle": {
-        "status": "active"
+        "status": "deprecated",
+        "deprecated_at": "2026-12-04T00:00:00Z",
+        "replacement": "openrouter/recursive/flint-v1.1:free"
       },
       "operations": [
         "chat"
@@ -9421,6 +9430,2406 @@
         "high": {
           "reasoning_effort": "xhigh"
         }
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "openai/gpt-6.2-astra",
+      "provider": "openai",
+      "api_model": "gpt-6.2-astra",
+      "display_name": "GPT-6.2 Astra",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1050000,
+        "max_output_tokens": 128000
+      },
+      "parameters": {
+        "temperature": {
+          "kind": "unsupported"
+        },
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium"
+        },
+        "verbosity": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "medium"
+        },
+        "max_output_tokens": {
+          "kind": "range",
+          "min": 1,
+          "max": 128000
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low",
+          "verbosity": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 8,
+        "output": 40,
+        "cache_write": 0,
+        "cache_read": 0.4,
+        "tiers": [
+          {
+            "above_input_tokens": 272000,
+            "input": 16,
+            "output": 60,
+            "cache_write": 0,
+            "cache_read": 0.8
+          }
+        ]
+      }
+    },
+    {
+      "id": "openai/gpt-6.2-astra-pro",
+      "provider": "openai",
+      "api_model": "gpt-6.2-astra-pro",
+      "display_name": "GPT-6.2 Astra Pro",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1050000,
+        "max_output_tokens": 128000
+      },
+      "parameters": {
+        "temperature": {
+          "kind": "unsupported"
+        },
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium"
+        },
+        "verbosity": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "medium"
+        },
+        "max_output_tokens": {
+          "kind": "range",
+          "min": 1,
+          "max": 128000
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low",
+          "verbosity": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 8,
+        "output": 40,
+        "cache_write": 0,
+        "cache_read": 0.4,
+        "tiers": [
+          {
+            "above_input_tokens": 272000,
+            "input": 16,
+            "output": 60,
+            "cache_write": 0,
+            "cache_read": 0.8
+          }
+        ]
+      }
+    },
+    {
+      "id": "openai/gpt-6.2-sol",
+      "provider": "openai",
+      "api_model": "gpt-6.2-sol",
+      "display_name": "GPT-6.2 Sol",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1050000,
+        "max_output_tokens": 128000
+      },
+      "parameters": {
+        "temperature": {
+          "kind": "unsupported"
+        },
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium"
+        },
+        "verbosity": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "medium"
+        },
+        "max_output_tokens": {
+          "kind": "range",
+          "min": 1,
+          "max": 128000
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low",
+          "verbosity": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 2,
+        "output": 10,
+        "cache_write": 0,
+        "cache_read": 0.1,
+        "tiers": [
+          {
+            "above_input_tokens": 272000,
+            "input": 4,
+            "output": 15,
+            "cache_write": 0,
+            "cache_read": 0.2
+          }
+        ]
+      }
+    },
+    {
+      "id": "openai/gpt-6.2-sol-pro",
+      "provider": "openai",
+      "api_model": "gpt-6.2-sol-pro",
+      "display_name": "GPT-6.2 Sol Pro",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1050000,
+        "max_output_tokens": 128000
+      },
+      "parameters": {
+        "temperature": {
+          "kind": "unsupported"
+        },
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium"
+        },
+        "verbosity": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "medium"
+        },
+        "max_output_tokens": {
+          "kind": "range",
+          "min": 1,
+          "max": 128000
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low",
+          "verbosity": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 2,
+        "output": 10,
+        "cache_write": 0,
+        "cache_read": 0.1,
+        "tiers": [
+          {
+            "above_input_tokens": 272000,
+            "input": 4,
+            "output": 15,
+            "cache_write": 0,
+            "cache_read": 0.2
+          }
+        ]
+      }
+    },
+    {
+      "id": "anthropic/claude-fable-5-2",
+      "provider": "anthropic",
+      "api_model": "claude-fable-5-2",
+      "display_name": "Claude Fable 5.2",
+      "aliases": [
+        "claude-fable-5.2"
+      ],
+      "lifecycle": {
+        "status": "active",
+        "retire_at": "2027-11-09T00:00:00Z"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1000000,
+        "max_output_tokens": 128000
+      },
+      "parameters": {
+        "max_output_tokens": {
+          "kind": "range",
+          "min": 1,
+          "max": 128000,
+          "default": 4096
+        },
+        "temperature": {
+          "kind": "unsupported"
+        },
+        "top_p": {
+          "kind": "unsupported"
+        },
+        "thinking_budget": {
+          "kind": "unsupported"
+        },
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "max"
+          ],
+          "default": "high"
+        }
+      },
+      "levels": {
+        "low": {
+          "max_output_tokens": 2048,
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "max_output_tokens": 4096,
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "max_output_tokens": 8192,
+          "reasoning_effort": "high"
+        }
+      },
+      "default_level": "high",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 8,
+        "output": 40,
+        "cache_write": 10,
+        "cache_read": 0.2
+      }
+    },
+    {
+      "id": "bedrock/anthropic.claude-fable-5-2",
+      "provider": "bedrock",
+      "api_model": "anthropic.claude-fable-5-2",
+      "display_name": "Claude Fable 5.2",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1000000,
+        "max_output_tokens": 128000
+      },
+      "parameters": {
+        "max_output_tokens": {
+          "kind": "range",
+          "min": 1,
+          "max": 128000,
+          "default": 4096
+        },
+        "temperature": {
+          "kind": "unsupported"
+        },
+        "top_p": {
+          "kind": "unsupported"
+        },
+        "thinking_budget": {
+          "kind": "unsupported"
+        },
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "max"
+          ],
+          "default": "medium"
+        }
+      },
+      "levels": {
+        "low": {
+          "max_output_tokens": 2048,
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "max_output_tokens": 4096,
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "max_output_tokens": 8192,
+          "reasoning_effort": "high"
+        }
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "gemini/gemini-4-carbon",
+      "provider": "gemini",
+      "api_model": "gemini-4-carbon",
+      "display_name": "Gemini 4 Carbon",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 1048576
+      },
+      "parameters": {
+        "max_output_tokens": {
+          "kind": "range",
+          "min": 1,
+          "max": 1048576,
+          "default": 8192
+        },
+        "temperature": {
+          "kind": "range",
+          "min": 0,
+          "max": 2,
+          "default": 0.7
+        },
+        "top_p": {
+          "kind": "range",
+          "min": 0,
+          "max": 1
+        }
+      },
+      "levels": {
+        "low": {
+          "max_output_tokens": 4096
+        },
+        "medium": {
+          "max_output_tokens": 8192
+        },
+        "high": {
+          "max_output_tokens": 8192
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 2,
+        "output": 10,
+        "cache_write": 0,
+        "cache_read": 0.1
+      }
+    },
+    {
+      "id": "gemini/gemini-4-neon",
+      "provider": "gemini",
+      "api_model": "gemini-4-neon",
+      "display_name": "Gemini 4 Neon",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 1048576
+      },
+      "parameters": {
+        "max_output_tokens": {
+          "kind": "range",
+          "min": 1,
+          "max": 1048576,
+          "default": 8192
+        },
+        "temperature": {
+          "kind": "range",
+          "min": 0,
+          "max": 2,
+          "default": 0.7
+        },
+        "top_p": {
+          "kind": "range",
+          "min": 0,
+          "max": 1
+        },
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "default": "medium"
+        }
+      },
+      "levels": {
+        "low": {
+          "max_output_tokens": 4096,
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "max_output_tokens": 8192,
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "max_output_tokens": 8192,
+          "reasoning_effort": "high"
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 3,
+        "output": 15,
+        "cache_write": 0,
+        "cache_read": 0.15
+      }
+    },
+    {
+      "id": "gemini/gemini-4-hydrogen",
+      "provider": "gemini",
+      "api_model": "gemini-4-hydrogen",
+      "display_name": "Gemini 4 Hydrogen",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 1048576
+      },
+      "parameters": {
+        "max_output_tokens": {
+          "kind": "range",
+          "min": 1,
+          "max": 1048576,
+          "default": 8192
+        },
+        "temperature": {
+          "kind": "range",
+          "min": 0,
+          "max": 2,
+          "default": 0.7
+        },
+        "top_p": {
+          "kind": "range",
+          "min": 0,
+          "max": 1
+        }
+      },
+      "levels": {
+        "low": {
+          "max_output_tokens": 4096
+        },
+        "medium": {
+          "max_output_tokens": 8192
+        },
+        "high": {
+          "max_output_tokens": 8192
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 1.5,
+        "output": 7.5,
+        "cache_write": 0,
+        "cache_read": 0.075
+      }
+    },
+    {
+      "id": "qwen/qwen4-max",
+      "provider": "qwen",
+      "api_model": "qwen4-max",
+      "display_name": "Qwen4 Max",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1000000,
+        "max_output_tokens": 131072
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 1.42,
+        "output": 4.27,
+        "cache_write": 0,
+        "cache_read": 0.07125
+      }
+    },
+    {
+      "id": "qwen/qwen4-35b-a3b",
+      "provider": "qwen",
+      "api_model": "qwen4-35b-a3b",
+      "display_name": "Qwen4 35B A3B",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 65536
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0.06,
+        "output": 0.36,
+        "cache_write": 0,
+        "cache_read": 0.003
+      }
+    },
+    {
+      "id": "minimax/MiniMax-M4",
+      "provider": "minimax",
+      "api_model": "MiniMax-M4",
+      "display_name": "MiniMax M4",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1000000,
+        "max_output_tokens": 524288
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0.8,
+        "output": 3.1,
+        "cache_write": 0,
+        "cache_read": 0.05
+      }
+    },
+    {
+      "id": "glm/glm-5.4",
+      "provider": "glm",
+      "api_model": "glm-5.4",
+      "display_name": "GLM-5.4",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 943718
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "default": "max"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "high"
+        },
+        "high": {
+          "reasoning_effort": "max"
+        }
+      },
+      "default_level": "high",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 1.4,
+        "output": 4.4,
+        "cache_write": 0,
+        "cache_read": 0.26
+      }
+    },
+    {
+      "id": "zai/glm-5.4",
+      "provider": "zai",
+      "api_model": "glm-5.4",
+      "display_name": "GLM-5.4",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 943718
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "default": "max"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "high"
+        },
+        "high": {
+          "reasoning_effort": "max"
+        }
+      },
+      "default_level": "high",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 1.4,
+        "output": 4.4,
+        "cache_write": 0,
+        "cache_read": 0.26
+      }
+    },
+    {
+      "id": "mistral/mistral-large-2512",
+      "provider": "mistral",
+      "api_model": "mistral-large-2512",
+      "display_name": "Mistral Large 2512",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "mistral/mistral-small-4",
+      "provider": "mistral",
+      "api_model": "mistral-small-4",
+      "display_name": "Mistral Small 4 (Apache 2.0)",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 262144
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "openrouter/openrouter/auto",
+      "provider": "openrouter",
+      "api_model": "openrouter/auto",
+      "display_name": "Auto Router",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 2000000
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "openrouter/openrouter/auto-code",
+      "provider": "openrouter",
+      "api_model": "openrouter/auto-code",
+      "display_name": "Auto Code",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 2000000,
+        "max_output_tokens": 128000
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "openrouter/openai/gpt-6.2-astra",
+      "provider": "openrouter",
+      "api_model": "openai/gpt-6.2-astra",
+      "display_name": "GPT-6.2 Astra",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1050000,
+        "max_output_tokens": 128000
+      },
+      "parameters": {
+        "temperature": {
+          "kind": "unsupported"
+        },
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium"
+        },
+        "verbosity": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "medium"
+        },
+        "max_output_tokens": {
+          "kind": "range",
+          "min": 1,
+          "max": 128000
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low",
+          "verbosity": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 8,
+        "output": 40,
+        "cache_write": 10,
+        "cache_read": 0.4,
+        "tiers": [
+          {
+            "above_input_tokens": 272000,
+            "input": 16,
+            "output": 60,
+            "cache_write": 20,
+            "cache_read": 0.8
+          }
+        ]
+      }
+    },
+    {
+      "id": "openrouter/openai/gpt-6.2-astra-pro",
+      "provider": "openrouter",
+      "api_model": "openai/gpt-6.2-astra-pro",
+      "display_name": "GPT-6.2 Astra Pro",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1050000,
+        "max_output_tokens": 128000
+      },
+      "parameters": {
+        "temperature": {
+          "kind": "unsupported"
+        },
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium"
+        },
+        "verbosity": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "medium"
+        },
+        "max_output_tokens": {
+          "kind": "range",
+          "min": 1,
+          "max": 128000
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low",
+          "verbosity": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 8,
+        "output": 40,
+        "cache_write": 10,
+        "cache_read": 0.4,
+        "tiers": [
+          {
+            "above_input_tokens": 272000,
+            "input": 16,
+            "output": 60,
+            "cache_write": 20,
+            "cache_read": 0.8
+          }
+        ]
+      }
+    },
+    {
+      "id": "openrouter/openai/gpt-6.2-sol",
+      "provider": "openrouter",
+      "api_model": "openai/gpt-6.2-sol",
+      "display_name": "GPT-6.2 Sol",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1050000,
+        "max_output_tokens": 128000
+      },
+      "parameters": {
+        "temperature": {
+          "kind": "unsupported"
+        },
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium"
+        },
+        "verbosity": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "medium"
+        },
+        "max_output_tokens": {
+          "kind": "range",
+          "min": 1,
+          "max": 128000
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low",
+          "verbosity": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 2,
+        "output": 10,
+        "cache_write": 2.5,
+        "cache_read": 0.1,
+        "tiers": [
+          {
+            "above_input_tokens": 272000,
+            "input": 4,
+            "output": 15,
+            "cache_write": 5,
+            "cache_read": 0.2
+          }
+        ]
+      }
+    },
+    {
+      "id": "openrouter/openai/gpt-6.2-sol-pro",
+      "provider": "openrouter",
+      "api_model": "openai/gpt-6.2-sol-pro",
+      "display_name": "GPT-6.2 Sol Pro",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1050000,
+        "max_output_tokens": 128000
+      },
+      "parameters": {
+        "temperature": {
+          "kind": "unsupported"
+        },
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "medium"
+        },
+        "verbosity": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "medium"
+        },
+        "max_output_tokens": {
+          "kind": "range",
+          "min": 1,
+          "max": 128000
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low",
+          "verbosity": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 2,
+        "output": 10,
+        "cache_write": 2.5,
+        "cache_read": 0.1,
+        "tiers": [
+          {
+            "above_input_tokens": 272000,
+            "input": 4,
+            "output": 15,
+            "cache_write": 5,
+            "cache_read": 0.2
+          }
+        ]
+      }
+    },
+    {
+      "id": "openrouter/anthropic/claude-fable-5.2",
+      "provider": "openrouter",
+      "api_model": "anthropic/claude-fable-5.2",
+      "display_name": "Claude Fable 5.2",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1000000,
+        "max_output_tokens": 128000
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "high"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "high"
+        }
+      },
+      "default_level": "high",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 8,
+        "output": 40,
+        "cache_write": 10,
+        "cache_read": 0.2
+      }
+    },
+    {
+      "id": "openrouter/google/gemini-4-carbon",
+      "provider": "openrouter",
+      "api_model": "google/gemini-4-carbon",
+      "display_name": "Gemini 4 Carbon",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 943718
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "medium"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "high"
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 4,
+        "output": 20,
+        "cache_write": 0.375,
+        "cache_read": 0.2
+      }
+    },
+    {
+      "id": "openrouter/google/gemini-4-neon",
+      "provider": "openrouter",
+      "api_model": "google/gemini-4-neon",
+      "display_name": "Gemini 4 Neon",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 943718
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "default": "medium"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "high"
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 3,
+        "output": 15,
+        "cache_write": 0.083333,
+        "cache_read": 0.15
+      }
+    },
+    {
+      "id": "openrouter/google/gemini-4-hydrogen",
+      "provider": "openrouter",
+      "api_model": "google/gemini-4-hydrogen",
+      "display_name": "Gemini 4 Hydrogen",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 943718
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "default": "medium"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "high"
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 1.5,
+        "output": 7.5,
+        "cache_write": 0.083333,
+        "cache_read": 0.075
+      }
+    },
+    {
+      "id": "openrouter/qwen/qwen4-max",
+      "provider": "openrouter",
+      "api_model": "qwen/qwen4-max",
+      "display_name": "Qwen4 Max",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1000000,
+        "max_output_tokens": 131072
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "none",
+            "low",
+            "high",
+            "xhigh"
+          ],
+          "default": "high"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "high"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 1.425,
+        "output": 4.275,
+        "cache_write": 1.78125,
+        "cache_read": 0.07125
+      }
+    },
+    {
+      "id": "openrouter/qwen/qwen4-35b-a3b",
+      "provider": "openrouter",
+      "api_model": "qwen/qwen4-35b-a3b",
+      "display_name": "Qwen4 35B A3B",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 65536
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "none",
+            "low",
+            "high",
+            "xhigh"
+          ],
+          "default": "high"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "high"
+        },
+        "high": {
+          "reasoning_effort": "xhigh"
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0.06,
+        "output": 0.36,
+        "cache_write": 0,
+        "cache_read": 0.003
+      }
+    },
+    {
+      "id": "openrouter/minimax/minimax-m4",
+      "provider": "openrouter",
+      "api_model": "minimax/minimax-m4",
+      "display_name": "MiniMax M4",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1000000,
+        "max_output_tokens": 524288
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "max"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "max"
+        }
+      },
+      "default_level": "high",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0.8,
+        "output": 3.1,
+        "cache_write": 0,
+        "cache_read": 0.05
+      }
+    },
+    {
+      "id": "openrouter/z-ai/glm-5.4",
+      "provider": "openrouter",
+      "api_model": "z-ai/glm-5.4",
+      "display_name": "GLM-5.4",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 943718
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "high",
+            "max"
+          ],
+          "default": "max"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "high"
+        },
+        "high": {
+          "reasoning_effort": "max"
+        }
+      },
+      "default_level": "high",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 1.4,
+        "output": 4.4,
+        "cache_write": 0,
+        "cache_read": 0.26
+      }
+    },
+    {
+      "id": "openrouter/stepfun/step-5",
+      "provider": "openrouter",
+      "api_model": "stepfun/step-5",
+      "display_name": "StepFun Step 5",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 943718
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "max"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "max"
+        }
+      },
+      "default_level": "high",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 1,
+        "output": 2.7,
+        "cache_write": 0,
+        "cache_read": 0.1
+      }
+    },
+    {
+      "id": "openrouter/amazon/ergo-1.0",
+      "provider": "openrouter",
+      "api_model": "amazon/ergo-1.0",
+      "display_name": "Amazon Ergo 1.0",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": false,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 131072
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 1,
+        "output": 3,
+        "cache_write": 0,
+        "cache_read": 0.03
+      }
+    },
+    {
+      "id": "openrouter/tencent/hy4",
+      "provider": "openrouter",
+      "api_model": "tencent/hy4",
+      "display_name": "Tencent Hy4",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 65536
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "none",
+            "low",
+            "high"
+          ],
+          "default": "high"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "high"
+        },
+        "high": {
+          "reasoning_effort": "high"
+        }
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0.417,
+        "output": 1.2505,
+        "cache_write": 0,
+        "cache_read": 0.021
+      }
+    },
+    {
+      "id": "openrouter/tencent/hy4-flash",
+      "provider": "openrouter",
+      "api_model": "tencent/hy4-flash",
+      "display_name": "Tencent Hy4 Flash",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 65536
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0.07,
+        "output": 0.281,
+        "cache_write": 0,
+        "cache_read": 0.003
+      }
+    },
+    {
+      "id": "openrouter/meta/muse-ember",
+      "provider": "openrouter",
+      "api_model": "meta/muse-ember",
+      "display_name": "Meta Muse Ember",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 524288
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "max"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "max"
+        }
+      },
+      "default_level": "high",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0.1,
+        "output": 0.5,
+        "cache_write": 0,
+        "cache_read": 0.004
+      }
+    },
+    {
+      "id": "openrouter/recursive/flint-v1.1:free",
+      "provider": "openrouter",
+      "api_model": "recursive/flint-v1.1:free",
+      "display_name": "Recursive Flint 1.1 (free)",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": false,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 262144,
+        "max_output_tokens": 235929
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0,
+        "output": 0,
+        "cache_write": 0,
+        "cache_read": 0
+      }
+    },
+    {
+      "id": "openrouter/scaledown/toolcall:free",
+      "provider": "openrouter",
+      "api_model": "scaledown/toolcall:free",
+      "display_name": "ScaleDown Toolcall (free)",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": false,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1000000,
+        "max_output_tokens": 900000
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0,
+        "output": 0,
+        "cache_write": 0,
+        "cache_read": 0
+      }
+    },
+    {
+      "id": "openrouter/baidu/ernie-5.5-flash-preview:free",
+      "provider": "openrouter",
+      "api_model": "baidu/ernie-5.5-flash-preview:free",
+      "display_name": "Baidu ERNIE 5.5 Flash Preview (free)",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": false,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1024000,
+        "max_output_tokens": 921600
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "none",
+            "low",
+            "medium",
+            "high"
+          ],
+          "default": "high"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "high"
+        }
+      },
+      "default_level": "high",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0,
+        "output": 0,
+        "cache_write": 0,
+        "cache_read": 0
+      }
+    },
+    {
+      "id": "openrouter/particle-ai/particle-1:free",
+      "provider": "openrouter",
+      "api_model": "particle-ai/particle-1:free",
+      "display_name": "Particle AI Particle-1 (free)",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576,
+        "max_output_tokens": 943718
+      },
+      "parameters": {
+        "reasoning_effort": {
+          "kind": "levels",
+          "levels": [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "high"
+        }
+      },
+      "levels": {
+        "low": {
+          "reasoning_effort": "low"
+        },
+        "medium": {
+          "reasoning_effort": "medium"
+        },
+        "high": {
+          "reasoning_effort": "high"
+        }
+      },
+      "default_level": "high",
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0,
+        "output": 0,
+        "cache_write": 0,
+        "cache_read": 0
+      }
+    },
+    {
+      "id": "ollama/qwen4:35b-a3b",
+      "provider": "ollama",
+      "api_model": "qwen4:35b-a3b",
+      "display_name": "Qwen4 35B A3B",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576
+      },
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0.0,
+        "output": 0.0,
+        "cache_write": 0.0,
+        "cache_read": 0.0
+      },
+      "parameters": {
+        "temperature": {
+          "kind": "range",
+          "min": 0,
+          "max": 2,
+          "default": 0.7
+        },
+        "top_p": {
+          "kind": "range",
+          "min": 0,
+          "max": 1
+        },
+        "seed": {
+          "kind": "range",
+          "min": 0,
+          "max": 2147483647
+        }
+      },
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "ollama/glm-5.4:cloud",
+      "provider": "ollama",
+      "api_model": "glm-5.4:cloud",
+      "display_name": "GLM-5.4 Cloud",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {},
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0.0,
+        "output": 0.0,
+        "cache_write": 0.0,
+        "cache_read": 0.0
+      },
+      "parameters": {
+        "temperature": {
+          "kind": "range",
+          "min": 0,
+          "max": 2,
+          "default": 0.7
+        },
+        "top_p": {
+          "kind": "range",
+          "min": 0,
+          "max": 1
+        },
+        "seed": {
+          "kind": "range",
+          "min": 0,
+          "max": 2147483647
+        }
+      },
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "ollama/minimax-m4:cloud",
+      "provider": "ollama",
+      "api_model": "minimax-m4:cloud",
+      "display_name": "MiniMax M4 Cloud",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {},
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0.0,
+        "output": 0.0,
+        "cache_write": 0.0,
+        "cache_read": 0.0
+      },
+      "parameters": {
+        "temperature": {
+          "kind": "range",
+          "min": 0,
+          "max": 2,
+          "default": 0.7
+        },
+        "top_p": {
+          "kind": "range",
+          "min": 0,
+          "max": 1
+        },
+        "seed": {
+          "kind": "range",
+          "min": 0,
+          "max": 2147483647
+        }
+      },
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "ollama/deepseek-v4",
+      "provider": "ollama",
+      "api_model": "deepseek-v4",
+      "display_name": "DeepSeek V4",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": false,
+        "streaming": true
+      },
+      "limits": {},
+      "pricing": {
+        "unit": "usd_per_1m_tokens",
+        "input": 0.0,
+        "output": 0.0,
+        "cache_write": 0.0,
+        "cache_read": 0.0
+      },
+      "parameters": {
+        "temperature": {
+          "kind": "range",
+          "min": 0,
+          "max": 2,
+          "default": 0.7
+        },
+        "top_p": {
+          "kind": "range",
+          "min": 0,
+          "max": 1
+        },
+        "seed": {
+          "kind": "range",
+          "min": 0,
+          "max": 2147483647
+        }
+      },
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "llamacpp/Qwen/Qwen4-35B-A3B-GGUF",
+      "provider": "llamacpp",
+      "api_model": "Qwen/Qwen4-35B-A3B-GGUF",
+      "display_name": "Qwen4 35B A3B GGUF (multimodal, 1M context)",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
+      },
+      "default_level": "medium"
+    },
+    {
+      "id": "llamacpp/zai-org/GLM-5.4-GGUF",
+      "provider": "llamacpp",
+      "api_model": "zai-org/GLM-5.4-GGUF",
+      "display_name": "GLM-5.4 GGUF (flagship open-weight)",
+      "aliases": [],
+      "lifecycle": {
+        "status": "active"
+      },
+      "operations": [
+        "chat"
+      ],
+      "features": {
+        "native_tools": true,
+        "vision_input": true,
+        "streaming": true
+      },
+      "limits": {
+        "context_window": 1048576
+      },
+      "parameters": {},
+      "levels": {
+        "low": {},
+        "medium": {},
+        "high": {}
       },
       "default_level": "medium"
     }
