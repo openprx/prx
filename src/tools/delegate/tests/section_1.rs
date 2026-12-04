@@ -665,6 +665,9 @@
             source_message_event_id: Some("msg-a".to_string()),
             config_generation_id: Some(17),
             config_source_revision: Some("revision-17".to_string()),
+            parent_run_id: Some("run-parent".to_string()),
+            parent_session_key: Some("chat:terminal:local-user:parent-1".to_string()),
+            parent_operation_id: Some("op-parent-1".to_string()),
         };
         let event_scope = delegate_event_scope("/tmp/ws", "run-delegate", "tester", Some(&scope));
 
@@ -675,6 +678,21 @@
             Some("delegate:telegram:chat-1:alice")
         );
         assert_eq!(event_scope.run_id.as_deref(), Some("run-delegate"));
+        assert_eq!(
+            event_scope.parent_run_id.as_deref(),
+            Some("run-parent"),
+            "delegate_event_scope should propagate parent_run_id"
+        );
+        assert_eq!(
+            event_scope.parent_session_key.as_deref(),
+            Some("chat:terminal:local-user:parent-1"),
+            "delegate_event_scope should propagate parent_session_key"
+        );
+        assert_eq!(
+            scope.parent_operation_id.as_deref(),
+            Some("op-parent-1"),
+            "DelegateScope should retain parent_operation_id"
+        );
         assert_eq!(event_scope.config_generation_id, Some(17));
         assert_eq!(event_scope.config_source_revision.as_deref(), Some("revision-17"));
         assert_eq!(event_scope.agent_id.as_deref(), Some("tester"));
@@ -709,6 +727,9 @@
             source_message_event_id: None,
             config_generation_id: Some(1),
             config_source_revision: Some("rev-1".to_string()),
+            parent_run_id: None,
+            parent_session_key: None,
+            parent_operation_id: None,
         };
         let mut shared = delegate_event_scope(&ws, "run-main", "tester", Some(&parent));
         shared.source = MessageEventSource::Channel;

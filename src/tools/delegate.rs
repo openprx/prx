@@ -573,6 +573,15 @@ impl Tool for DelegateTool {
             &mut event_scope,
             caller.as_ref(),
         )?;
+        let parent_run_id = event_scope
+            .parent_run_id
+            .as_deref()
+            .or_else(|| scope.as_ref().and_then(|scope| scope.parent_run_id.as_deref()));
+        let parent_session_key = event_scope
+            .parent_session_key
+            .as_deref()
+            .or_else(|| scope.as_ref().and_then(|scope| scope.parent_session_key.as_deref()));
+        let parent_operation_id = scope.as_ref().and_then(|scope| scope.parent_operation_id.as_deref());
         // Box the measured owned input-recording future at its construction boundary.
         // The parent retains cancellation ownership and awaits it in the same position.
         let source_receipt = boxed_delegate_field(|| {
@@ -587,7 +596,10 @@ impl Tool for DelegateTool {
                         "provider": display_provider,
                         "model": effective_model,
                         "agentic": agent_config.agentic,
-                        "has_context": !context.is_empty()
+                        "has_context": !context.is_empty(),
+                        "parent_run_id": parent_run_id,
+                        "parent_session_key": parent_session_key,
+                        "parent_operation_id": parent_operation_id
                     })
                     .to_string(),
                 ),
@@ -607,6 +619,9 @@ impl Tool for DelegateTool {
                 "owner_id": scope.as_ref().and_then(|scope| scope.owner_id.clone()),
                 "topic_id": scope.as_ref().and_then(|scope| scope.topic_id.clone()),
                 "parent_task_id": scope.as_ref().and_then(|scope| scope.task_id.clone()),
+                "parent_run_id": parent_run_id,
+                "parent_session_key": parent_session_key,
+                "parent_operation_id": parent_operation_id,
                 "source_message_event_id": scope.as_ref().and_then(|scope| scope.source_message_event_id.clone())
             }),
         )

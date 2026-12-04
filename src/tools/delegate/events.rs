@@ -82,23 +82,27 @@ pub(super) async fn record_delegate_terminal_task_event(
     } else {
         "delegate.task.failed"
     };
-    record_delegate_task_event(
-        fabric,
-        scope,
-        event_type,
-        json!({
-            "success": success,
-            "error": error,
-            "output_preview": output_preview,
-            "agent": agent_name,
-            "provider": provider,
-            "model": model,
-            "agentic": agentic,
-            "owner_id": delegate_scope.and_then(|scope| scope.owner_id.clone()),
-            "topic_id": delegate_scope.and_then(|scope| scope.topic_id.clone()),
-            "parent_task_id": delegate_scope.and_then(|scope| scope.task_id.clone()),
-            "source_message_event_id": delegate_scope.and_then(|scope| scope.source_message_event_id.clone())
-        }),
-    )
-    .await;
+    let payload = json!({
+        "success": success,
+        "error": error,
+        "output_preview": output_preview,
+        "agent": agent_name,
+        "provider": provider,
+        "model": model,
+        "agentic": agentic,
+        "owner_id": delegate_scope.and_then(|scope| scope.owner_id.as_deref()),
+        "topic_id": delegate_scope.and_then(|scope| scope.topic_id.as_deref()),
+        "parent_task_id": delegate_scope.and_then(|scope| scope.task_id.as_deref()),
+        "parent_run_id": scope
+            .parent_run_id
+            .as_deref()
+            .or_else(|| delegate_scope.and_then(|scope| scope.parent_run_id.as_deref())),
+        "parent_session_key": scope
+            .parent_session_key
+            .as_deref()
+            .or_else(|| delegate_scope.and_then(|scope| scope.parent_session_key.as_deref())),
+        "parent_operation_id": delegate_scope.and_then(|scope| scope.parent_operation_id.as_deref()),
+        "source_message_event_id": delegate_scope.and_then(|scope| scope.source_message_event_id.as_deref())
+    });
+    record_delegate_task_event(fabric, scope, event_type, payload).await;
 }

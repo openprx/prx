@@ -13,6 +13,9 @@ pub(super) struct DelegateScope {
     pub(super) source_message_event_id: Option<String>,
     pub(super) config_generation_id: Option<u64>,
     pub(super) config_source_revision: Option<String>,
+    pub(super) parent_run_id: Option<String>,
+    pub(super) parent_session_key: Option<String>,
+    pub(super) parent_operation_id: Option<String>,
 }
 
 impl DelegateScope {
@@ -27,6 +30,12 @@ impl DelegateScope {
             source_message_event_id: context.envelope.source_message_event_id.clone(),
             config_generation_id: context.envelope.config_generation_id,
             config_source_revision: context.envelope.config_source_revision.clone(),
+            parent_run_id: context.envelope.run_id.clone().filter(|v| !v.trim().is_empty()),
+            parent_session_key: (!context.envelope.session_key.trim().is_empty())
+                .then(|| context.envelope.session_key.clone()),
+            parent_operation_id: crate::memory::write_provenance::installed()
+                .and_then(|p| p.operation_id().map(str::to_owned))
+                .filter(|v| !v.trim().is_empty()),
         }
     }
 }
@@ -103,6 +112,27 @@ pub(super) fn parse_delegate_scope(args: &serde_json::Value) -> Option<DelegateS
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string),
+        parent_run_id: scope
+            .get("parent_run_id")
+            .or_else(|| scope.get("run_id"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+        parent_session_key: scope
+            .get("parent_session_key")
+            .or_else(|| scope.get("session_key"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+        parent_operation_id: scope
+            .get("parent_operation_id")
+            .or_else(|| scope.get("operation_id"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
     })
 }
 
@@ -136,6 +166,12 @@ pub(super) fn delegate_event_scope(
         }
         if let Some(source_message_event_id) = &scope.source_message_event_id {
             envelope = envelope.with_source_message_event_id(source_message_event_id.clone());
+        }
+        if let Some(parent_run_id) = &scope.parent_run_id {
+            envelope = envelope.with_parent_run_id(parent_run_id.clone());
+        }
+        if let Some(parent_session_key) = &scope.parent_session_key {
+            envelope.parent_session_key = Some(parent_session_key.clone());
         }
         envelope.config_generation_id = scope.config_generation_id;
         envelope.config_source_revision = scope.config_source_revision.clone();
