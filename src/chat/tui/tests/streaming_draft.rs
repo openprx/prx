@@ -263,7 +263,10 @@ fn assistant_marker_is_filled_neutral_and_separated_from_tool_output() {
             .is_some_and(|row| line_to_plain(row).starts_with("\u{23FA} done"))
     );
     let marker_style = sink.get(2).and_then(|row| row.spans.first()).map(|span| span.style);
-    assert_eq!(marker_style.and_then(|style| style.fg), Some(Color::DarkGray));
+    assert_eq!(
+        marker_style.and_then(|style| style.fg),
+        Some(super::super::status_style::context())
+    );
     assert!(marker_style.is_some_and(|style| !style.add_modifier.contains(Modifier::BOLD)));
 }
 

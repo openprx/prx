@@ -5,7 +5,7 @@
 //! raw `[message from <sender>]` form, and the `Ctrl+O` transcript viewer
 //! shows it unchanged.
 
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 /// The opening of a message another session or a scheduler delivered.
@@ -100,11 +100,17 @@ pub(super) fn push_wake_message(lines: &mut Vec<Line<'_>>, content: &str, ascii:
         None => (format!("message from {sender}"), None),
     };
     let mut row = vec![
-        Span::styled(format!("{} ", system_glyph(ascii)), Style::default().fg(Color::Magenta)),
+        Span::styled(
+            format!("{} ", system_glyph(ascii)),
+            Style::default().fg(super::status_style::emerald()),
+        ),
         Span::styled(head, Style::default().add_modifier(Modifier::DIM)),
     ];
     if let Some(clock) = trailing {
-        row.push(Span::styled(format!("  {clock}"), Style::default().fg(Color::DarkGray)));
+        row.push(Span::styled(
+            format!("  {clock}"),
+            Style::default().fg(super::status_style::context()),
+        ));
     }
     lines.push(Line::from(row));
     let rest: Vec<&str> = body_lines.collect();
@@ -112,7 +118,7 @@ pub(super) fn push_wake_message(lines: &mut Vec<Line<'_>>, content: &str, ascii:
     for text in rest.iter().take(WAKE_PREVIEW_MAX_LINES) {
         lines.push(Line::from(Span::styled(
             format!("    {pipe}{}", text.trim_end()),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(super::status_style::context()),
         )));
     }
     let hidden = rest.len().saturating_sub(WAKE_PREVIEW_MAX_LINES);
@@ -123,7 +129,7 @@ pub(super) fn push_wake_message(lines: &mut Vec<Line<'_>>, content: &str, ascii:
                 "    {ellipsis} +{hidden} {} (Ctrl+O)",
                 if hidden == 1 { "line" } else { "lines" }
             ),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(super::status_style::context()),
         )));
     }
     lines.push(Line::from(""));

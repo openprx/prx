@@ -146,12 +146,12 @@ pub(super) fn print_summary(config: &Config) {
             if openai_codex_saved(config) {
                 next_steps.push(format!(
                     "{} OpenAI Codex (Sign in with ChatGPT) linked.",
-                    style(format!("{step:02}.")).cyan().bold()
+                    style(format!("{step:02}.")).color256(79).bold()
                 ));
             } else {
                 next_steps.push(format!(
                     "{} Link OpenAI Codex: {}",
-                    style(format!("{step:02}.")).cyan().bold(),
+                    style(format!("{step:02}.")).color256(79).bold(),
                     style("prx auth login --provider openai-codex").yellow()
                 ));
             }
@@ -159,12 +159,12 @@ pub(super) fn print_summary(config: &Config) {
             if xai_subscription_saved(config) {
                 next_steps.push(format!(
                     "{} Grok subscription linked (`prx models` to switch model).",
-                    style(format!("{step:02}.")).cyan().bold()
+                    style(format!("{step:02}.")).color256(79).bold()
                 ));
             } else {
                 next_steps.push(format!(
                     "{} Link Grok: {}  |  {}",
-                    style(format!("{step:02}.")).cyan().bold(),
+                    style(format!("{step:02}.")).color256(79).bold(),
                     style("prx auth login --provider xai").yellow(),
                     style(credential_setup_hint(provider)).dim()
                 ));
@@ -172,13 +172,13 @@ pub(super) fn print_summary(config: &Config) {
         } else if provider == "anthropic" {
             next_steps.push(format!(
                 "{} Configure Anthropic auth: {}",
-                style(format!("{step:02}.")).cyan().bold(),
+                style(format!("{step:02}.")).color256(79).bold(),
                 style(credential_setup_hint(provider)).yellow()
             ));
         } else {
             next_steps.push(format!(
                 "{} Configure provider key: {}",
-                style(format!("{step:02}.")).cyan().bold(),
+                style(format!("{step:02}.")).color256(79).bold(),
                 style(credential_setup_hint(provider)).yellow()
             ));
         }
@@ -188,7 +188,7 @@ pub(super) fn print_summary(config: &Config) {
     if has_channels {
         next_steps.push(format!(
             "{} Engage channels: {}",
-            style(format!("{step:02}.")).cyan().bold(),
+            style(format!("{step:02}.")).color256(79).bold(),
             style("prx channel start").yellow()
         ));
         step += 1;
@@ -196,14 +196,14 @@ pub(super) fn print_summary(config: &Config) {
 
     next_steps.push(format!(
         "{} Enter live console: {}",
-        style(format!("{step:02}.")).cyan().bold(),
-        style("prx chat").cyan().bold()
+        style(format!("{step:02}.")).color256(79).bold(),
+        style("prx chat").color256(79).bold()
     ));
     step += 1;
 
     next_steps.push(format!(
         "{} Inspect core telemetry: {}",
-        style(format!("{step:02}.")).cyan().bold(),
+        style(format!("{step:02}.")).color256(79).bold(),
         style("prx status").dim()
     ));
 

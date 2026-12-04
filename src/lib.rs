@@ -155,6 +155,7 @@ pub mod skills;
 pub(crate) mod tokens;
 pub mod tools;
 pub mod tunnel;
+pub mod ui_theme;
 pub(crate) mod util;
 pub mod webhook;
 pub(crate) mod xin;

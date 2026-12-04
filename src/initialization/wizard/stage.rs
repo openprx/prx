@@ -17,7 +17,7 @@ use crossterm::{
     cursor::{Hide, MoveTo, Show},
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     queue,
-    style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor},
+    style::{Attribute, Color, Print, ResetColor, SetAttribute, SetBackgroundColor, SetForegroundColor},
     terminal::{
         self, BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, disable_raw_mode, enable_raw_mode,
     },
@@ -70,6 +70,7 @@ struct Palette {
     azure: Color,
     violet: Color,
     emerald: Color,
+    ink_bg: Color,
     slate: Color,
     steel: Color,
     ice: Color,
@@ -78,23 +79,27 @@ struct Palette {
 
 impl Palette {
     fn active() -> Self {
+        let p = crate::ui_theme::active_palette();
+        let to_rgb = |(r, g, b): crate::ui_theme::Rgb| Color::Rgb { r, g, b };
         if supports_truecolor() {
             Self {
-                cyan: Color::Rgb { r: 76, g: 229, b: 255 },
-                azure: Color::Rgb { r: 96, g: 168, b: 255 },
-                violet: Color::Rgb { r: 158, g: 118, b: 255 },
-                emerald: Color::Rgb { r: 78, g: 242, b: 178 },
-                slate: Color::Rgb { r: 82, g: 98, b: 120 },
-                steel: Color::Rgb { r: 146, g: 166, b: 192 },
-                ice: Color::Rgb { r: 236, g: 245, b: 255 },
-                amber: Color::Rgb { r: 255, g: 198, b: 92 },
+                cyan: to_rgb(p.accent),
+                azure: to_rgb(p.accent_mid),
+                violet: to_rgb(p.accent_deep),
+                emerald: to_rgb(p.success),
+                ink_bg: to_rgb(p.select_bg),
+                slate: to_rgb(p.rail),
+                steel: to_rgb(p.muted),
+                ice: to_rgb(p.text),
+                amber: to_rgb(p.attention),
             }
         } else {
             Self {
-                cyan: Color::Cyan,
-                azure: Color::Blue,
-                violet: Color::Magenta,
+                cyan: Color::AnsiValue(p.ansi256_accent),
+                azure: Color::AnsiValue(p.ansi256_mid),
+                violet: Color::AnsiValue(p.ansi256_mid),
                 emerald: Color::Green,
+                ink_bg: Color::AnsiValue(p.ansi256_mid),
                 slate: Color::DarkGrey,
                 steel: Color::Grey,
                 ice: Color::White,
@@ -762,7 +767,6 @@ impl Password {
 // ── Live Animated Select & Confirm Loops ─────────────────────────
 
 fn run_live_select(prompt: &str, items: &[String], initial: usize) -> Result<usize> {
-    let palette = Palette::active();
     let mut out = stdout();
     let _guard = RawModeGuard::enter()?;
     let mut selected = initial;
@@ -770,6 +774,7 @@ fn run_live_select(prompt: &str, items: &[String], initial: usize) -> Result<usi
     let mut tick = STAGE.lock().tick;
 
     loop {
+        let palette = Palette::active();
         let layout = Layout::current();
         let visible_cap = MAX_VISIBLE_ITEMS.min(layout.rows.saturating_sub(18).max(4));
         if selected < scroll {
@@ -809,6 +814,9 @@ fn run_live_select(prompt: &str, items: &[String], initial: usize) -> Result<usi
                         KeyCode::Down | KeyCode::Char('j') => {
                             selected = (selected + 1) % items.len();
                         }
+                        KeyCode::Char('t' | 'T') => {
+                            let _ = crate::ui_theme::cycle_active_theme();
+                        }
                         KeyCode::Home => selected = 0,
                         KeyCode::End => selected = items.len().saturating_sub(1),
                         KeyCode::PageUp => selected = selected.saturating_sub(visible_cap),
@@ -833,13 +841,13 @@ fn run_live_select(prompt: &str, items: &[String], initial: usize) -> Result<usi
 }
 
 fn run_live_confirm(prompt: &str, default: bool) -> Result<bool> {
-    let palette = Palette::active();
     let mut out = stdout();
     let _guard = RawModeGuard::enter()?;
     let mut choice = default;
     let mut tick = STAGE.lock().tick;
 
     loop {
+        let palette = Palette::active();
         let layout = Layout::current();
         let snapshot = snapshot_state(tick);
         render_confirm_frame(&mut out, layout, palette, &snapshot, prompt, choice)?;
@@ -854,6 +862,9 @@ fn run_live_confirm(prompt: &str, default: bool) -> Result<bool> {
                     match key.code {
                         KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down | KeyCode::Tab => {
                             choice = !choice;
+                        }
+                        KeyCode::Char('t' | 'T') => {
+                            let _ = crate::ui_theme::cycle_active_theme();
                         }
                         KeyCode::Char('y' | 'Y') => {
                             STAGE.lock().tick = tick;
@@ -1037,6 +1048,7 @@ fn render_select_frame(
                 Print(&pad),
                 SetForegroundColor(palette.slate),
                 Print("│ "),
+                SetBackgroundColor(palette.ink_bg),
                 SetForegroundColor(palette.cyan),
                 SetAttribute(Attribute::Bold),
                 Print(" > "),
@@ -1081,13 +1093,9 @@ fn render_select_frame(
 
     write_card_blank(out, &pad, inner, palette)?;
     write_card_bottom(out, &pad, layout.card_width, palette)?;
-    write_centered_colored(
-        out,
-        layout.cols,
-        "up/down navigate  ·  Enter confirm  ·  Ctrl+C abort",
-        palette.slate,
-        false,
-    )?;
+    let theme_name = crate::ui_theme::active_theme().name();
+    let hint = format!("up/down navigate  ·  Enter confirm  ·  t theme ({theme_name})  ·  Ctrl+C abort");
+    write_centered_colored(out, layout.cols, &hint, palette.slate, false)?;
     queue!(out, EndSynchronizedUpdate)?;
     Ok(())
 }
@@ -1140,7 +1148,8 @@ fn render_confirm_frame(
         SetForegroundColor(palette.slate),
         Print("│ "),
         Print(" ".repeat(left_inner)),
-        SetForegroundColor(if choice { palette.emerald } else { palette.steel }),
+        SetBackgroundColor(if choice { palette.ink_bg } else { Color::Reset }),
+        SetForegroundColor(if choice { palette.ice } else { palette.steel }),
         SetAttribute(if choice { Attribute::Bold } else { Attribute::Reset }),
         Print(yes_text),
         ResetColor,
@@ -1158,13 +1167,9 @@ fn render_confirm_frame(
 
     write_card_blank(out, &pad, inner, palette)?;
     write_card_bottom(out, &pad, layout.card_width, palette)?;
-    write_centered_colored(
-        out,
-        layout.cols,
-        "left/right or y/n toggle  ·  Enter confirm  ·  Ctrl+C abort",
-        palette.slate,
-        false,
-    )?;
+    let theme_name = crate::ui_theme::active_theme().name();
+    let hint = format!("left/right or y/n toggle  ·  Enter confirm  ·  t theme ({theme_name})  ·  Ctrl+C abort");
+    write_centered_colored(out, layout.cols, &hint, palette.slate, false)?;
     queue!(out, EndSynchronizedUpdate)?;
     Ok(())
 }
@@ -1257,7 +1262,7 @@ impl Theme for CenteredStageTheme {
             f,
             "{}{} {}:",
             self.pad,
-            console::style(">").cyan().bold(),
+            console::style(">").color256(79).bold(),
             console::style(prompt).white().bold()
         )
     }
@@ -1282,7 +1287,7 @@ impl Theme for CenteredStageTheme {
             f,
             "{}{} {} {} ",
             self.pad,
-            console::style(">").cyan().bold(),
+            console::style(">").color256(79).bold(),
             console::style(prompt).white().bold(),
             console::style(hint).dim()
         )
@@ -1303,9 +1308,9 @@ impl Theme for CenteredStageTheme {
             f,
             "{}{} {} {}",
             self.pad,
-            console::style("[ok]").green().bold(),
+            console::style("[ok]").color256(79).bold(),
             console::style(prompt).dim(),
-            console::style(val).cyan()
+            console::style(val).color256(36)
         )
     }
 
@@ -1315,7 +1320,7 @@ impl Theme for CenteredStageTheme {
                 f,
                 "{}{} {} {}: ",
                 self.pad,
-                console::style(">").cyan().bold(),
+                console::style(">").color256(79).bold(),
                 console::style(prompt).white().bold(),
                 console::style(format!("[{default}]")).dim()
             ),
@@ -1323,7 +1328,7 @@ impl Theme for CenteredStageTheme {
                 f,
                 "{}{} {}: ",
                 self.pad,
-                console::style(">").cyan().bold(),
+                console::style(">").color256(79).bold(),
                 console::style(prompt).white().bold()
             ),
         }
@@ -1334,9 +1339,9 @@ impl Theme for CenteredStageTheme {
             f,
             "{}{} {} {}",
             self.pad,
-            console::style("[ok]").green().bold(),
+            console::style("[ok]").color256(79).bold(),
             console::style(prompt).dim(),
-            console::style(sel).cyan()
+            console::style(sel).color256(36)
         )
     }
 
@@ -1345,7 +1350,7 @@ impl Theme for CenteredStageTheme {
             f,
             "{}{} {}: ",
             self.pad,
-            console::style(">").magenta().bold(),
+            console::style(">").color256(36).bold(),
             console::style(prompt).white().bold()
         )
     }
@@ -1355,7 +1360,7 @@ impl Theme for CenteredStageTheme {
             f,
             "{}{} {} {}",
             self.pad,
-            console::style("[ok]").green().bold(),
+            console::style("[ok]").color256(79).bold(),
             console::style(prompt).dim(),
             console::style("[hidden]").dim()
         )
@@ -1366,7 +1371,7 @@ impl Theme for CenteredStageTheme {
             f,
             "{}{} {}",
             self.pad,
-            console::style(">").cyan().bold(),
+            console::style(">").color256(79).bold(),
             console::style(prompt).white().bold()
         )
     }
@@ -1376,9 +1381,9 @@ impl Theme for CenteredStageTheme {
             f,
             "{}{} {} {}",
             self.pad,
-            console::style("[ok]").green().bold(),
+            console::style("[ok]").color256(79).bold(),
             console::style(prompt).dim(),
-            console::style(sel).cyan()
+            console::style(sel).color256(36)
         )
     }
 
@@ -1388,7 +1393,7 @@ impl Theme for CenteredStageTheme {
                 f,
                 "{}{} {}",
                 self.pad,
-                console::style(">").cyan().bold(),
+                console::style(">").color256(79).bold(),
                 console::style(text).white().bold()
             )
         } else {

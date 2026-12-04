@@ -224,11 +224,11 @@ pub(super) fn viewing_header_text(
     format!("{text}{}", " ".repeat(pad))
 }
 
-/// Style of the `Viewing` row: bold on the same grey bar as the selected task row.
+/// Style of the `Viewing` row: bold on the same deep ink-green bar as the selected task row.
 pub(super) fn viewing_header_style() -> Style {
     Style::default()
-        .fg(Color::White)
-        .bg(Color::DarkGray)
+        .fg(status_style::jade_white())
+        .bg(status_style::ink_bg())
         .add_modifier(Modifier::BOLD)
 }
 
@@ -272,7 +272,9 @@ pub(super) fn render_active_session_view(
     let header_style = if viewing {
         viewing_header_style()
     } else {
-        Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(status_style::emerald())
+            .add_modifier(Modifier::BOLD)
     };
     lines.push(Line::from(Span::styled(header, header_style)));
 
@@ -283,7 +285,7 @@ pub(super) fn render_active_session_view(
             Style::default().fg(
                 if view.kind == crate::chat::sessions::model::ManagedKind::Worker.as_str() {
                     if matches!(line.as_str(), "completion: ready" | "completion: pending") {
-                        status_style::ATTENTION
+                        status_style::attention()
                     } else {
                         line.strip_prefix("state: ")
                             .map_or(Color::White, status_style::session_color)
@@ -341,7 +343,7 @@ pub(super) fn render_saved_session_picker(
     let block = Block::default()
         .borders(Borders::TOP)
         .title(" Saved chat sessions (/resume) ")
-        .border_style(Style::default().fg(Color::Green));
+        .border_style(Style::default().fg(status_style::emerald()));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 {
@@ -351,8 +353,8 @@ pub(super) fn render_saved_session_picker(
     let hint_rows: u16 = 1;
     let list_height = inner.height.saturating_sub(hint_rows) as usize;
     if picker.is_empty() {
-        let empty =
-            Paragraph::new(" No saved chat sessions. Esc to close. ").style(Style::default().fg(Color::DarkGray));
+        let empty = Paragraph::new(" No saved chat sessions. Esc to close. ")
+            .style(Style::default().fg(status_style::context()));
         frame.render_widget(empty, inner);
         return;
     }
@@ -379,13 +381,13 @@ pub(super) fn render_saved_session_picker(
         let body = render_saved_session_picker_row(entry, narrow, inner.width.saturating_sub(2), ascii);
         let style = if is_selected {
             Style::default()
-                .fg(Color::White)
-                .bg(Color::Green)
+                .fg(status_style::jade_white())
+                .bg(status_style::ink_bg())
                 .add_modifier(Modifier::BOLD)
         } else if entry.is_current {
-            Style::default().fg(Color::Cyan)
+            Style::default().fg(status_style::active())
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(status_style::jade_white())
         };
         lines.push(Line::from(Span::styled(format!("{head}{body}"), style)));
     }
@@ -401,7 +403,10 @@ pub(super) fn render_saved_session_picker(
     } else {
         hint
     };
-    lines.push(Line::from(Span::styled(hint, Style::default().fg(Color::DarkGray))));
+    lines.push(Line::from(Span::styled(
+        hint,
+        Style::default().fg(status_style::context()),
+    )));
 
     frame.render_widget(Paragraph::new(Text::from(lines)), inner);
 }
@@ -409,19 +414,21 @@ pub(super) fn render_saved_session_picker(
 pub(super) fn slash_menu_command_spans(entry: &SlashMenuEntry, filter: &str, selected: bool) -> Vec<Span<'static>> {
     let style = if selected {
         Style::default()
-            .fg(Color::White)
-            .bg(Color::Magenta)
+            .fg(status_style::jade_white())
+            .bg(status_style::ink_bg())
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+        Style::default().fg(status_style::active()).add_modifier(Modifier::BOLD)
     };
     let highlight = if selected {
         Style::default()
-            .fg(Color::Black)
-            .bg(Color::White)
+            .fg(status_style::ink_dark())
+            .bg(status_style::active())
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(status_style::attention())
+            .add_modifier(Modifier::BOLD)
     };
     let filter = filter.trim_start_matches('/').to_ascii_lowercase();
     let name = entry.label.clone();
@@ -461,11 +468,11 @@ pub(super) fn render_slash_menu_row(
 ) -> Line<'static> {
     let base_style = if selected {
         Style::default()
-            .fg(Color::White)
-            .bg(Color::Magenta)
+            .fg(status_style::jade_white())
+            .bg(status_style::ink_bg())
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::White)
+        Style::default().fg(status_style::jade_white())
     };
     if max_width == 0 {
         return Line::default();
@@ -503,7 +510,7 @@ pub(super) fn render_slash_menu(frame: &mut Frame, area: Rect, menu: &SlashMenuS
     let block = Block::default()
         .borders(Borders::TOP)
         .title(" Slash commands ")
-        .border_style(Style::default().fg(Color::Magenta));
+        .border_style(Style::default().fg(status_style::emerald()));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 {
@@ -537,9 +544,12 @@ pub(super) fn render_slash_menu(frame: &mut Frame, area: Rect, menu: &SlashMenuS
             "  ".to_string()
         };
         let head_style = if selected {
-            Style::default().fg(Color::White).bg(Color::Magenta)
+            Style::default()
+                .fg(status_style::jade_white())
+                .bg(status_style::ink_bg())
+                .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(status_style::jade_white())
         };
         row_spans.push(Span::styled(head, head_style));
         row_spans.extend(render_slash_menu_row(entry, &menu.filter, selected, inner.width.saturating_sub(2)).spans);
@@ -557,7 +567,10 @@ pub(super) fn render_slash_menu(frame: &mut Frame, area: Rect, menu: &SlashMenuS
     } else {
         hint
     };
-    lines.push(Line::from(Span::styled(hint, Style::default().fg(Color::DarkGray))));
+    lines.push(Line::from(Span::styled(
+        hint,
+        Style::default().fg(status_style::context()),
+    )));
 
     frame.render_widget(Paragraph::new(Text::from(lines)), inner);
 }

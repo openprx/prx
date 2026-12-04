@@ -190,7 +190,7 @@ pub(super) async fn setup_provider(
 
             print_bullet(&format!(
                 "Remote endpoint configured: {}",
-                style(&normalized_url).cyan()
+                style(&normalized_url).color256(79)
             ));
             print_bullet(&format!(
                 "If you use cloud-only models, append {} to the model ID.",
@@ -228,7 +228,7 @@ pub(super) async fn setup_provider(
 
         print_bullet(&format!(
             "Using llama.cpp server endpoint: {}",
-            style(&normalized_url).cyan()
+            style(&normalized_url).color256(79)
         ));
         print_bullet("No API key needed unless your llama.cpp server is started with --api-key.");
 
@@ -284,7 +284,9 @@ pub(super) async fn setup_provider(
         }
         print_bullet(&format!(
             "Get your API key at: {}",
-            style("https://console.anthropic.com/settings/keys").cyan().underlined()
+            style("https://console.anthropic.com/settings/keys")
+                .color256(79)
+                .underlined()
         ));
         print_bullet(
             "Max, Ultra, and Team plans include monthly API credits: https://support.claude.com/en/articles/17154008",
@@ -358,14 +360,17 @@ pub(super) async fn setup_provider(
             if !key_url.is_empty() {
                 print_bullet(&format!(
                     "Manage IAM credentials at: {}",
-                    style(key_url).cyan().underlined()
+                    style(key_url).color256(79).underlined()
                 ));
             }
             println!();
             String::new()
         } else {
             if !key_url.is_empty() {
-                print_bullet(&format!("Get your API key at: {}", style(key_url).cyan().underlined()));
+                print_bullet(&format!(
+                    "Get your API key at: {}",
+                    style(key_url).color256(79).underlined()
+                ));
             }
             print_bullet(&format!(
                 "You can also add it later: {}.",

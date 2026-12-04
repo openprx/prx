@@ -70,6 +70,9 @@ const fn has_launchable_channels(channels: &ChannelsConfig) -> bool {
 // ── Main wizard entry point ──────────────────────────────────────
 
 pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Result<(Config, bool)> {
+    if let Some(dir) = config_dir {
+        crate::ui_theme::init_for_state_dir(Path::new(dir));
+    }
     stage::play_awakening(None);
 
     print_step(1, 9, "Workspace Sanctum");
@@ -168,6 +171,7 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
             ),
         );
     }
+    let _ = crate::ui_theme::save_to_state_dir(state_dir, crate::ui_theme::active_theme());
     persist_workspace_selection(&config_path)
         .await
         .context("Configuration committed; active workspace update failed")?;

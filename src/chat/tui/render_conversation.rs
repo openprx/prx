@@ -467,12 +467,15 @@ pub(super) fn render_turn_activity_line<'a, V: BottomChromeView + ?Sized>(
     }
     detail.push_str("Esc to interrupt");
     lines.push(Line::from(vec![
-        Span::styled(format!("{spinner} "), Style::default().fg(Color::Cyan)),
+        Span::styled(format!("{spinner} "), Style::default().fg(status_style::active())),
         Span::styled(
             activity.label(),
-            Style::default().fg(status_style::ACTIVE).add_modifier(Modifier::BOLD),
+            Style::default().fg(status_style::active()).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!(" \u{00B7} {detail}"), Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            format!(" \u{00B7} {detail}"),
+            Style::default().fg(status_style::context()),
+        ),
     ]));
     if let Some(preview) = thinking.and_then(StreamingDraft::reasoning_preview) {
         lines.push(Line::from(Span::styled(
@@ -767,7 +770,7 @@ pub(super) fn render_fullscreen_transcript<V: BottomChromeView + ?Sized>(
     frame.render_widget(paragraph, area);
     if let Some(selection) = selection {
         let top_scroll = usize::from(top_scroll);
-        let highlight = Style::default().bg(Color::DarkGray);
+        let highlight = Style::default().bg(status_style::ink_tint());
         for screen_row in 0..area.height {
             let rendered_row = top_scroll.saturating_add(usize::from(screen_row));
             if let Some((start, end)) = selection.columns_for_row(rendered_row, usize::from(area.width)) {
@@ -954,8 +957,8 @@ where
 {
     // Assistant prose has its own glyph, distinct from a done tool row (●).
     let marker = if ascii { "*" } else { "\u{23FA}" }; // ⏺
-    let marker_style = Style::default().fg(Color::DarkGray);
-    let continuation_style = Style::default().fg(Color::DarkGray);
+    let marker_style = Style::default().fg(status_style::context());
+    let continuation_style = Style::default().fg(status_style::context());
     let mut any = false;
     for (idx, line) in rendered.into_iter().enumerate() {
         any = true;
@@ -988,7 +991,8 @@ pub(super) fn cached_finalized_assistant_markdown_lines(content: &str) -> Arc<Ve
 
 pub(super) fn render_streaming_assistant_markdown_lines(content: &str, ascii: bool) -> Vec<Line<'static>> {
     let cursor = if ascii { "_" } else { "\u{258C}" }; // ▌
-    let mut lines = if content.len() > STREAMING_MARKDOWN_HIGHLIGHT_MAX_BYTES {
+    let large_plain = content.len() > STREAMING_MARKDOWN_HIGHLIGHT_MAX_BYTES;
+    let mut lines = if large_plain {
         content
             .split('\n')
             .map(|line| Line::from(line.to_string()))
@@ -996,10 +1000,15 @@ pub(super) fn render_streaming_assistant_markdown_lines(content: &str, ascii: bo
     } else {
         render_assistant_markdown_lines(content)
     };
-    if let Some(last) = lines.last_mut() {
-        last.spans.push(Span::raw(cursor.to_string()));
+    let cursor_span = if large_plain {
+        Span::raw(cursor.to_string())
     } else {
-        lines.push(Line::from(cursor.to_string()));
+        Span::styled(cursor.to_string(), Style::default().fg(status_style::active()))
+    };
+    if let Some(last) = lines.last_mut() {
+        last.spans.push(cursor_span);
+    } else {
+        lines.push(Line::from(cursor_span));
     }
     lines
 }

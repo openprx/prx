@@ -348,8 +348,8 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     CommandSpec {
         name: "/theme",
         aliases: &[],
-        args_hint: "",
-        description: "Show available chat themes",
+        args_hint: "[jade|cyber|amber|crimson|mono]",
+        description: "Show or switch terminal color theme live",
         arg: CommandArgSpec {
             source: CommandArgSource::Themes,
         },
@@ -629,9 +629,27 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
             };
             CommandResult::HandledWithOutput(out)
         }
-        "/theme" => CommandResult::HandledWithOutput(
-            "Available themes: dark (default), light, monokai\nSet via: PRX_CHAT_THEME=monokai prx chat".to_string(),
-        ),
+        "/theme" => CommandResult::HandledWithOutput(crate::ui_theme::format_theme_list()),
+        _ if input.starts_with("/theme ") => {
+            let requested = input.strip_prefix("/theme").unwrap_or_default().trim();
+            crate::ui_theme::ThemeId::parse(requested).map_or_else(
+                || {
+                    CommandResult::HandledWithOutput(format!(
+                        "Unknown theme: {requested}\n{}",
+                        crate::ui_theme::format_theme_list()
+                    ))
+                },
+                |theme| {
+                    let saved = crate::ui_theme::set_and_persist_theme(theme);
+                    let suffix = if saved { " (saved)" } else { "" };
+                    CommandResult::HandledWithOutput(format!(
+                        "Theme switched to {} — {}{suffix}",
+                        theme.name(),
+                        theme.description()
+                    ))
+                },
+            )
+        }
         // Session runtime commands (/bg, /sessions, /kill, …). MUST come before
         // the generic unknown-slash fallback so they are not swallowed as
         // "unknown command". Parsing only here; execution happens in the chat

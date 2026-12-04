@@ -19,7 +19,7 @@ use crate::chat::sessions::SwitcherEntry;
 use crate::chat::sessions::model::ManagedKind;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::Paragraph;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -368,7 +368,7 @@ fn title_line(running: usize, done: usize, hints: &[&str], width: usize, ascii: 
             return Line::from(vec![
                 Span::styled(left, title_style),
                 Span::raw(" ".repeat(gap)),
-                Span::styled((*hint).to_owned(), Style::default().fg(Color::DarkGray)),
+                Span::styled((*hint).to_owned(), Style::default().fg(status_style::context())),
                 Span::raw(" "),
             ]);
         }
@@ -424,15 +424,18 @@ fn task_row(
     let color = status_style::session_color(entry.status);
     let mut base = Style::default().fg(color);
     let mut plain = if entry.is_terminal() {
-        Style::default().fg(Color::Gray)
+        Style::default().fg(status_style::muted_text())
     } else {
         Style::default()
     };
-    let mut dim = Style::default().fg(Color::DarkGray);
+    let mut dim = Style::default().fg(status_style::context());
     if selected {
-        base = base.bg(Color::DarkGray).add_modifier(Modifier::BOLD);
-        plain = plain.bg(Color::DarkGray).add_modifier(Modifier::BOLD);
-        dim = dim.fg(Color::White).bg(Color::DarkGray);
+        base = base.bg(status_style::ink_bg()).add_modifier(Modifier::BOLD);
+        plain = plain
+            .fg(status_style::jade_white())
+            .bg(status_style::ink_bg())
+            .add_modifier(Modifier::BOLD);
+        dim = dim.fg(status_style::jade_white()).bg(status_style::ink_bg());
     }
     if head_w.saturating_add(time_w).saturating_add(1) > width {
         // No room for the columns: the head alone, cut on a character boundary.
@@ -514,7 +517,7 @@ pub(super) fn render_task_panel<V: BottomChromeView + ?Sized>(
     if entries.is_empty() {
         lines.push(Line::from(Span::styled(
             " No background tasks. Start one with /bg <prompt>. Esc back to chat. ",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(status_style::context()),
         )));
         frame.render_widget(Paragraph::new(Text::from(lines)), area);
         return;
@@ -559,7 +562,7 @@ pub(super) fn render_task_panel<V: BottomChromeView + ?Sized>(
         let ellipsis = if ascii { "..." } else { "\u{2026}" };
         lines.push(Line::from(Span::styled(
             format!("  {ellipsis} {hidden} more"),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(status_style::context()),
         )));
     }
     frame.render_widget(Paragraph::new(Text::from(lines)), area);

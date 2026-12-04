@@ -346,9 +346,9 @@ pub(super) fn static_candidate_entries(candidates: &[CommandArgCandidate]) -> Ve
 }
 
 pub(super) fn theme_candidate_entries() -> Vec<SlashMenuEntry> {
-    ["dark", "light", "monokai"]
-        .into_iter()
-        .map(|name| SlashMenuEntry::argument(name, "Chat color theme"))
+    crate::ui_theme::ThemeId::ALL
+        .iter()
+        .map(|theme| SlashMenuEntry::argument(theme.name(), theme.description()))
         .collect()
 }
 

@@ -162,6 +162,9 @@ async fn run_internal(
 ) -> Result<Option<one_shot::OneShotReply>> {
     // A one-shot keeps tracing on stderr (`CliCommand::ChatMessage`), not chat.log.
     let _tracing_guard = if one_shot.is_none() {
+        if let Some(state_dir) = config.config_path.parent() {
+            crate::ui_theme::init_for_state_dir(state_dir);
+        }
         startup::chat_tracing_guard()
     } else {
         None

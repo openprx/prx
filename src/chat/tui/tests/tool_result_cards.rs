@@ -185,7 +185,7 @@ fn render_folded_tool_card_shows_status_and_glyph() {
         !rendered.contains("Running ") && !rendered.contains("Ran "),
         "the row carries no verb: {rendered}"
     );
-    assert_eq!(span_fg(&lines, 0, 0), Some(Color::Cyan));
+    assert_eq!(span_fg(&lines, 0, 0), Some(super::super::status_style::active()));
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn render_folded_tool_card_done_shows_compact_row_and_last_call_preview() {
         line_to_plain(lines.get(3).expect("test: preview line")),
         "    \u{2502} c"
     );
-    assert_eq!(span_fg(&lines, 0, 0), Some(Color::Green));
+    assert_eq!(span_fg(&lines, 0, 0), Some(super::super::status_style::success()));
     assert_eq!(span_fg(&lines, 1, 0), Some(Color::DarkGray));
 }
 
@@ -309,7 +309,7 @@ fn render_folded_tool_card_error_shows_reason_and_red_marker() {
         "failed row carries the duration and the failed marker: {header}"
     );
     assert!(!header.contains("Failed "), "the Failed verb is gone: {header}");
-    assert_eq!(span_fg(&lines, 0, 0), Some(Color::Red));
+    assert_eq!(span_fg(&lines, 0, 0), Some(super::super::status_style::failure()));
     assert_eq!(lines.len(), 3, "failed row + two error preview rows");
     assert_eq!(
         line_to_plain(lines.get(1).expect("error preview first line")),
@@ -321,7 +321,11 @@ fn render_folded_tool_card_error_shows_reason_and_red_marker() {
         "    \u{2502} stack trace",
         "folded error cards should preview follow-up error lines"
     );
-    assert_eq!(span_fg(&lines, 1, 1), Some(Color::Red), "error text is red");
+    assert_eq!(
+        span_fg(&lines, 1, 1),
+        Some(super::super::status_style::failure()),
+        "error text is failure color"
+    );
 }
 
 #[test]
@@ -452,9 +456,14 @@ fn render_tool_row_glyphs_and_colors_per_status() {
     // ● done (green), ✗ failed (red), ! cancelled (yellow), spinner while
     // running (cyan); ASCII keeps one plain glyph per state.
     for (status, glyph, ascii_glyph, color) in [
-        (ToolStatus::Done, "\u{25CF}", "o", Color::Green),
-        (ToolStatus::Error, "\u{2717}", "x", Color::Red),
-        (ToolStatus::Cancelled, "!", "!", Color::Yellow),
+        (ToolStatus::Done, "\u{25CF}", "o", super::super::status_style::success()),
+        (
+            ToolStatus::Error,
+            "\u{2717}",
+            "x",
+            super::super::status_style::failure(),
+        ),
+        (ToolStatus::Cancelled, "!", "!", super::super::status_style::attention()),
     ] {
         for (ascii, expected) in [(false, glyph), (true, ascii_glyph)] {
             let lines = tool_rows_of("shell", "{}", Some("result"), status, Some(4), true, (120, ascii));
@@ -478,7 +487,7 @@ fn render_tool_row_glyphs_and_colors_per_status() {
             frames.iter().any(|frame| head.starts_with(&format!("{frame} shell"))),
             "running ascii={ascii}: {head}"
         );
-        assert_eq!(span_fg(&lines, 0, 0), Some(Color::Cyan));
+        assert_eq!(span_fg(&lines, 0, 0), Some(super::super::status_style::active()));
     }
 }
 
@@ -486,10 +495,10 @@ fn render_tool_row_glyphs_and_colors_per_status() {
 fn execution_status_colors_match_in_folded_and_expanded_rows() {
     for folded in [true, false] {
         for (status, color) in [
-            (ToolStatus::Running, Color::Cyan),
-            (ToolStatus::Done, Color::Green),
-            (ToolStatus::Error, Color::Red),
-            (ToolStatus::Cancelled, Color::Yellow),
+            (ToolStatus::Running, super::super::status_style::active()),
+            (ToolStatus::Done, super::super::status_style::success()),
+            (ToolStatus::Error, super::super::status_style::failure()),
+            (ToolStatus::Cancelled, super::super::status_style::attention()),
         ] {
             let lines = tool_rows_of("shell", "{}", Some("result"), status, Some(4), folded, (120, false));
             assert_eq!(span_fg(&lines, 0, 0), Some(color), "{status:?} folded={folded}");
@@ -628,18 +637,18 @@ fn typed_status_notices_are_colored_but_ordinary_prose_is_not_classified() {
     let cancelled = ConversationLine::system_notice("(cancelled)".into());
     let mut lines = Vec::new();
     render_conversation_line(&mut lines, &cancelled, false);
-    assert_eq!(span_fg(&lines, 0, 0), Some(Color::Yellow));
+    assert_eq!(span_fg(&lines, 0, 0), Some(super::super::status_style::attention()));
     assert!(matches!(
         ConversationLine::system_notice("Error: quoted fixture prose".into()),
         ConversationLine::System { .. }
     ));
     for (label, color) in [
-        ("running", Color::Cyan),
-        ("completed", Color::Green),
-        ("failed", Color::Red),
-        ("cancelled", Color::Yellow),
-        ("needs-input", Color::Yellow),
-        ("awaiting-commit", Color::Yellow),
+        ("running", super::super::status_style::active()),
+        ("completed", super::super::status_style::success()),
+        ("failed", super::super::status_style::failure()),
+        ("cancelled", super::super::status_style::attention()),
+        ("needs-input", super::super::status_style::attention()),
+        ("awaiting-commit", super::super::status_style::attention()),
     ] {
         assert_eq!(super::super::status_style::session_color(label), color);
     }

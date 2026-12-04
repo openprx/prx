@@ -29,7 +29,9 @@ pub(super) const MANAGE_KEY: &str = "Ctrl+G";
 const CTX_ATTENTION_PCT: u64 = 85;
 
 /// Base colour of the line.
-const BASE: Color = Color::Gray;
+fn base_color() -> Color {
+    status_style::muted_text()
+}
 
 /// Whether a segment is always shown or fills remaining width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,12 +147,18 @@ fn ctx_segment(used: Option<usize>, window: Option<usize>, has_history: bool) ->
                 .min(100)
         });
     pct.map_or_else(
-        || Segment::new(if has_history { "ctx:\u{2013}" } else { "ctx:0%" }, BASE, Drop::Never),
+        || {
+            Segment::new(
+                if has_history { "ctx:\u{2013}" } else { "ctx:0%" },
+                base_color(),
+                Drop::Never,
+            )
+        },
         |pct| {
             let color = if pct >= CTX_ATTENTION_PCT {
-                status_style::ATTENTION
+                status_style::attention()
             } else {
-                BASE
+                base_color()
             };
             Segment::new(format!("ctx:{pct}%"), color, Drop::Never)
         },
@@ -161,8 +169,8 @@ fn ctx_segment(used: Option<usize>, window: Option<usize>, has_history: bool) ->
 fn usage_segments(summary: Option<MainSessionTokenUsageSummary>) -> [Segment; 2] {
     let Some(summary) = summary.filter(|summary| summary.has_usage()) else {
         return [
-            Segment::new("0 tok used", BASE, Drop::Tokens),
-            Segment::new("$0.00", BASE, Drop::Cost),
+            Segment::new("0 tok used", base_color(), Drop::Tokens),
+            Segment::new("$0.00", base_color(), Drop::Cost),
         ];
     };
     let prefix = if summary.has_estimates() { "~" } else { "" };
@@ -178,15 +186,15 @@ fn usage_segments(summary: Option<MainSessionTokenUsageSummary>) -> [Segment; 2]
         crate::chat::session::format_session_cost(summary)
     };
     [
-        Segment::new(tokens, BASE, Drop::Tokens),
-        Segment::new(cost, BASE, Drop::Cost),
+        Segment::new(tokens, base_color(), Drop::Tokens),
+        Segment::new(cost, base_color(), Drop::Cost),
     ]
 }
 
 fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
     let mut segments = vec![
-        Segment::new(state.chat_mode().label(), BASE, Drop::Never).kept(0),
-        Segment::new(access_label(state.autonomy_level()), BASE, Drop::Never).kept(4),
+        Segment::new(state.chat_mode().label(), base_color(), Drop::Never).kept(0),
+        Segment::new(access_label(state.autonomy_level()), base_color(), Drop::Never).kept(4),
     ];
     let child_view = state.active_session_view().filter(|view| view.kind == "agent");
     if child_view.is_none() {
@@ -206,18 +214,18 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
         segments.push(
             Segment::new(
                 format!("{background} background {noun}"),
-                status_style::ACTIVE,
+                status_style::active(),
                 Drop::Never,
             )
             .kept(1),
         );
-        segments.push(Segment::new(format!("{MANAGE_KEY} to manage"), BASE, Drop::Never).kept(2));
+        segments.push(Segment::new(format!("{MANAGE_KEY} to manage"), base_color(), Drop::Never).kept(2));
     }
     if let Some(queue) = render_main_queue_status(state.main_queue_status()) {
-        segments.push(Segment::new(queue, status_style::ATTENTION, Drop::Never).kept(3));
+        segments.push(Segment::new(queue, status_style::attention(), Drop::Never).kept(3));
     }
     if super::tool_rows::tool_output_expanded_now() {
-        segments.push(Segment::new("tools expanded (Ctrl+T)", status_style::ATTENTION, Drop::Never).kept(6));
+        segments.push(Segment::new("tools expanded (Ctrl+T)", status_style::attention(), Drop::Never).kept(6));
     }
     if let Some(view) = child_view {
         // The child's `provider / model · level` title, written like the main
@@ -229,7 +237,7 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
             .unwrap_or(view.title.as_str())
             .replace(" / ", "/");
         if !model.trim().is_empty() {
-            segments.push(Segment::new(model, BASE, Drop::Model));
+            segments.push(Segment::new(model, base_color(), Drop::Model));
         }
         let usage = state
             .sessions_entries()
@@ -244,7 +252,7 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
                 crate::providers::redact_endpoint_userinfo(state.provider()),
                 state.model()
             ),
-            BASE,
+            base_color(),
             Drop::Model,
         ));
         segments.extend(usage_segments(Some(state.token_usage_summary())));
@@ -354,13 +362,13 @@ pub(super) fn render_status_bar_line<V: BottomChromeView + ?Sized>(state: &V, wi
         // Last resort: the kept segments alone are too wide; one truncated span.
         return Line::from(Span::styled(
             render_status_bar_text(state, width),
-            Style::default().fg(BASE),
+            Style::default().fg(base_color()),
         ));
     }
-    let mut spans = vec![Span::styled(" ", Style::default().fg(BASE))];
+    let mut spans = vec![Span::styled(" ", Style::default().fg(base_color()))];
     for (idx, segment) in segments.into_iter().enumerate() {
         if idx > 0 {
-            spans.push(Span::styled(sep, Style::default().fg(Color::DarkGray)));
+            spans.push(Span::styled(sep, Style::default().fg(status_style::context())));
         }
         spans.push(Span::styled(segment.text, Style::default().fg(segment.color)));
     }
@@ -380,7 +388,7 @@ const fn transcript_viewer_hint(ascii: bool) -> &'static str {
 pub(super) fn render_status_line<V: BottomChromeView + ?Sized>(frame: &mut Frame, area: Rect, state: &V) {
     if super::exit_confirm::armed() {
         frame.render_widget(
-            Paragraph::new(" Press Ctrl+C again to exit").style(Style::default().fg(status_style::ATTENTION)),
+            Paragraph::new(" Press Ctrl+C again to exit").style(Style::default().fg(status_style::attention())),
             area,
         );
         return;
@@ -392,7 +400,7 @@ pub(super) fn render_status_line<V: BottomChromeView + ?Sized>(frame: &mut Frame
             state.ascii_fallback(),
         );
         frame.render_widget(
-            Paragraph::new(hint).style(Style::default().fg(status_style::ATTENTION)),
+            Paragraph::new(hint).style(Style::default().fg(status_style::attention())),
             area,
         );
         return;

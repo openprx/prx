@@ -1,7 +1,7 @@
 use super::layout::BottomChromeView;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -25,41 +25,71 @@ pub(super) fn prompt_indicator(
     match focus {
         crate::chat::sessions::FocusTarget::Main => {
             let marker = if ascii { "> " } else { "› " };
-            let span = Span::styled(marker, Style::default().fg(Color::Cyan).add_modifier(Modifier::DIM));
+            let span = Span::styled(
+                marker,
+                Style::default()
+                    .fg(super::status_style::active())
+                    .add_modifier(Modifier::BOLD),
+            );
             (span, 2)
         }
         crate::chat::sessions::FocusTarget::Session { .. } => {
             // The `Viewing` row names the task; the prompt is the main chat's.
             let marker = if ascii { "> " } else { "\u{203A} " };
-            let span = Span::styled(marker, Style::default().fg(Color::Cyan).add_modifier(Modifier::DIM));
+            let span = Span::styled(
+                marker,
+                Style::default()
+                    .fg(super::status_style::active())
+                    .add_modifier(Modifier::BOLD),
+            );
             (span, 2)
         }
         crate::chat::sessions::FocusTarget::Transcript => {
             let arrow = if ascii { ">" } else { "\u{25B8}" }; // ▸
             let label = format!("transcript {arrow} ");
             let width = UnicodeWidthStr::width(label.as_str());
-            let span = Span::styled(label, Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD));
+            let span = Span::styled(
+                label,
+                Style::default()
+                    .fg(super::status_style::emerald())
+                    .add_modifier(Modifier::BOLD),
+            );
             (span, width)
         }
         crate::chat::sessions::FocusTarget::Approval => {
             let arrow = if ascii { ">" } else { "\u{25B8}" }; // ▸
             let label = format!("approval {arrow} ");
             let width = UnicodeWidthStr::width(label.as_str());
-            let span = Span::styled(label, Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD));
+            let span = Span::styled(
+                label,
+                Style::default()
+                    .fg(super::status_style::attention())
+                    .add_modifier(Modifier::BOLD),
+            );
             (span, width)
         }
         crate::chat::sessions::FocusTarget::Diff => {
             let arrow = if ascii { ">" } else { "\u{25B8}" }; // ▸
             let label = format!("diff {arrow} ");
             let width = UnicodeWidthStr::width(label.as_str());
-            let span = Span::styled(label, Style::default().fg(Color::Green).add_modifier(Modifier::BOLD));
+            let span = Span::styled(
+                label,
+                Style::default()
+                    .fg(super::status_style::success())
+                    .add_modifier(Modifier::BOLD),
+            );
             (span, width)
         }
         crate::chat::sessions::FocusTarget::Worker { sequence } => {
             let arrow = if ascii { ">" } else { "\u{25B8}" }; // ▸
             let label = format!("worker w#{sequence} {arrow} ");
             let width = UnicodeWidthStr::width(label.as_str());
-            let span = Span::styled(label, Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD));
+            let span = Span::styled(
+                label,
+                Style::default()
+                    .fg(super::status_style::emerald())
+                    .add_modifier(Modifier::BOLD),
+            );
             (span, width)
         }
     }
@@ -177,7 +207,10 @@ pub(super) fn render_input<V: BottomChromeView + ?Sized>(frame: &mut Frame, area
     // prompt is dim grey and the terminal cursor is hidden.
     let list_focused = state.switcher().is_some();
     let prompt_span = if list_focused {
-        Span::styled(prompt_span.content.clone(), Style::default().fg(Color::Indexed(8)))
+        Span::styled(
+            prompt_span.content.clone(),
+            Style::default().fg(super::status_style::context()),
+        )
     } else {
         prompt_span
     };
@@ -224,9 +257,9 @@ pub(super) fn render_input<V: BottomChromeView + ?Sized>(frame: &mut Frame, area
             Block::default()
                 .borders(Borders::TOP)
                 .title(input_title.as_str())
-                .border_style(Style::default().fg(Color::DarkGray)),
+                .border_style(Style::default().fg(super::status_style::context())),
         )
-        .style(Style::default().fg(Color::White));
+        .style(Style::default().fg(super::status_style::jade_white()));
     frame.render_widget(input, area);
 
     // Place the terminal cursor at the visual cursor location inside the box.
@@ -312,7 +345,11 @@ pub(super) fn render_new_output_notice(frame: &mut Frame, area: Rect, ascii: boo
     let notice = Paragraph::new(format!(
         " New output below{sep}End jumps to tail{sep}Home top{sep}PageUp/PageDown scroll "
     ))
-    .style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD));
+    .style(
+        Style::default()
+            .fg(super::status_style::attention())
+            .add_modifier(Modifier::BOLD),
+    );
     frame.render_widget(notice, area);
 }
 
@@ -333,18 +370,22 @@ pub fn render_approval(
     let deny_marker = if selected_approval { " " } else { marker };
     let approve_style = if selected_approval {
         Style::default()
-            .fg(Color::Black)
-            .bg(Color::Green)
+            .fg(super::status_style::ink_dark())
+            .bg(super::status_style::active())
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(super::status_style::success())
+            .add_modifier(Modifier::BOLD)
     };
     let deny_style = if selected_approval {
-        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(super::status_style::failure())
+            .add_modifier(Modifier::BOLD)
     } else {
         Style::default()
-            .fg(Color::Black)
-            .bg(Color::Red)
+            .fg(super::status_style::jade_white())
+            .bg(super::status_style::failure())
             .add_modifier(Modifier::BOLD)
     };
     let select_hint = if ascii { "Left/Right" } else { "\u{2190}/\u{2192}" };
@@ -352,28 +393,40 @@ pub fn render_approval(
         Line::from(vec![
             Span::styled(
                 format!("{marker} Tool: "),
-                Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(super::status_style::attention())
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::raw(tool_name),
         ]),
         Line::from(vec![
-            Span::styled("Args: ", Style::default().fg(Color::DarkGray)),
+            Span::styled("Args: ", Style::default().fg(super::status_style::context())),
             Span::raw(args),
         ]),
         Line::from(""),
         Line::from(vec![
             Span::styled(format!("{approve_marker} [y]"), approve_style),
             Span::raw(" approve  "),
-            Span::styled("[a]", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "[a]",
+                Style::default()
+                    .fg(super::status_style::success())
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::raw(" always  "),
             Span::styled(format!("{deny_marker} [n]"), deny_style),
             Span::raw(" deny  "),
-            Span::styled("[Esc]", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "[Esc]",
+                Style::default()
+                    .fg(super::status_style::failure())
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::raw(" deny"),
         ]),
         Line::from(Span::styled(
             format!("{select_hint} select · Enter confirm"),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(super::status_style::context()),
         )),
     ];
 
@@ -386,7 +439,7 @@ pub fn render_approval(
     let block = Block::default()
         .borders(Borders::ALL)
         .title(title)
-        .border_style(Style::default().fg(Color::Yellow));
+        .border_style(Style::default().fg(super::status_style::attention()));
 
     let paragraph = Paragraph::new(approval_text).block(block).wrap(Wrap { trim: false });
     frame.render_widget(paragraph, area);

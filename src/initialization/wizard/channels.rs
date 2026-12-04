@@ -493,7 +493,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 println!(
                     "  {} iMessage configured (contacts: {})",
                     style("[ok]").green().bold(),
-                    style(&contacts_str).cyan()
+                    style(&contacts_str).color256(79)
                 );
             }
             ChannelMenuChoice::WhatsApp => {
@@ -856,9 +856,9 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 println!(
                     "  {} IRC configured as {}@{}:{}",
                     style("[ok]").green().bold(),
-                    style(&nickname).cyan(),
-                    style(&server).cyan(),
-                    style(port).cyan()
+                    style(&nickname).color256(79),
+                    style(&server).color256(79),
+                    style(port).color256(79)
                 );
 
                 config.irc = Some(IrcConfig {
@@ -913,7 +913,7 @@ pub(super) fn setup_channels() -> Result<ChannelsConfig> {
                 println!(
                     "  {} Webhook on port {}",
                     style("[ok]").green().bold(),
-                    style(&port).cyan()
+                    style(&port).color256(79)
                 );
             }
             ChannelMenuChoice::DingTalk => {

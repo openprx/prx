@@ -212,12 +212,12 @@ fn argument_summary(call: &ToolCallView<'_>, ascii: bool) -> String {
     }
 }
 
-const fn status_dot(status: ToolStatus, ascii: bool) -> (&'static str, Color) {
+fn status_dot(status: ToolStatus, ascii: bool) -> (&'static str, Color) {
     match status {
-        ToolStatus::Done => (if ascii { "o" } else { "\u{25CF}" }, status_style::SUCCESS),
-        ToolStatus::Error => (if ascii { "x" } else { "\u{2717}" }, status_style::FAILURE),
-        ToolStatus::Cancelled => ("!", status_style::ATTENTION),
-        ToolStatus::Running => ("", status_style::ACTIVE),
+        ToolStatus::Done => (if ascii { "o" } else { "\u{25CF}" }, status_style::success()),
+        ToolStatus::Error => (if ascii { "x" } else { "\u{2717}" }, status_style::failure()),
+        ToolStatus::Cancelled => ("!", status_style::attention()),
+        ToolStatus::Running => ("", status_style::active()),
     }
 }
 
@@ -519,7 +519,7 @@ fn push_single_call(lines: &mut Vec<Line<'_>>, call: &ToolCallView<'_>, last_of_
     match call.status {
         ToolStatus::Error | ToolStatus::Cancelled => {
             let body = output_lines(call.result.unwrap_or(""));
-            push_preview_rows(lines, &body, Style::default().fg(status_style::FAILURE), width, ascii);
+            push_preview_rows(lines, &body, Style::default().fg(status_style::failure()), width, ascii);
         }
         ToolStatus::Done if last_of_turn => push_output_preview(lines, call, width, ascii),
         ToolStatus::Done | ToolStatus::Running => {}
