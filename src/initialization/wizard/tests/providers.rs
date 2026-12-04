@@ -168,10 +168,163 @@ fn provider_credential_env_var_known_providers() {
 
 #[test]
 fn provider_supports_keyless_local_usage_for_local_providers() {
-    assert!(provider_supports_keyless_local_usage("ollama"));
-    assert!(provider_supports_keyless_local_usage("llamacpp"));
-    assert!(provider_supports_keyless_local_usage("llama.cpp"));
+    for local in [
+        "ollama",
+        "llamacpp",
+        "llama.cpp",
+        "lmstudio",
+        "lm-studio",
+        "vllm",
+        "v-llm",
+        "sglang",
+        "docker-model-runner",
+        "dmr",
+        "docker",
+        "foundry-local",
+        "foundry",
+        "lemonade",
+        "lemonade-server",
+        "exo",
+        "omlx",
+        "vllm-mlx",
+        "vllm-metal",
+        "mlx-lm",
+        "mlx",
+    ] {
+        assert!(
+            provider_supports_keyless_local_usage(local),
+            "expected '{local}' to support keyless local usage"
+        );
+    }
     assert!(!provider_supports_keyless_local_usage("openai"));
+}
+
+#[test]
+fn local_runtime_options_for_os_filters_and_orders_per_platform() {
+    use super::super::provider::{local_runtime_options_for_os, local_runtime_setup_meta};
+
+    let macos = local_runtime_options_for_os("macos");
+    let macos_ids: Vec<&str> = macos.iter().map(|(id, _)| *id).collect();
+    assert_eq!(
+        macos_ids,
+        vec![
+            "ollama",
+            "omlx",
+            "vllm-mlx",
+            "mlx-lm",
+            "lmstudio",
+            "llamacpp",
+            "docker-model-runner",
+            "exo",
+            "foundry-local",
+            "lemonade",
+            "vllm",
+            "sglang",
+        ],
+        "macOS Tier 5 order should surface Apple Silicon MLX runtimes first after Ollama"
+    );
+    assert!(macos.contains(&("vllm", "init.provider.opt.vllm_macos")));
+    assert!(macos.contains(&("sglang", "init.provider.opt.sglang_macos")));
+
+    let linux = local_runtime_options_for_os("linux");
+    let linux_ids: Vec<&str> = linux.iter().map(|(id, _)| *id).collect();
+    assert_eq!(
+        linux_ids,
+        vec![
+            "ollama",
+            "vllm",
+            "sglang",
+            "llamacpp",
+            "lmstudio",
+            "docker-model-runner",
+            "lemonade",
+            "foundry-local",
+            "exo",
+        ],
+        "Linux Tier 5 should expose native server engines and hide macOS-only MLX runtimes"
+    );
+    for macos_only in ["omlx", "vllm-mlx", "mlx-lm"] {
+        assert!(!linux_ids.contains(&macos_only), "Linux must hide {macos_only}");
+    }
+    assert!(linux.contains(&("vllm", "init.provider.opt.vllm")));
+    assert!(linux.contains(&("sglang", "init.provider.opt.sglang")));
+
+    let windows = local_runtime_options_for_os("windows");
+    let windows_ids: Vec<&str> = windows.iter().map(|(id, _)| *id).collect();
+    assert_eq!(
+        windows_ids,
+        vec![
+            "ollama",
+            "lmstudio",
+            "llamacpp",
+            "foundry-local",
+            "lemonade",
+            "docker-model-runner",
+            "exo",
+            "vllm",
+            "sglang",
+        ],
+        "Windows Tier 5 should expose Windows-native runtimes and WSL2/Docker vLLM/SGLang"
+    );
+    for macos_only in ["omlx", "vllm-mlx", "mlx-lm"] {
+        assert!(!windows_ids.contains(&macos_only), "Windows must hide {macos_only}");
+    }
+    assert!(windows.contains(&("vllm", "init.provider.opt.vllm_windows")));
+    assert!(windows.contains(&("sglang", "init.provider.opt.sglang_windows")));
+
+    let fallback = local_runtime_options_for_os("freebsd");
+    let fallback_ids: Vec<&str> = fallback.iter().map(|(id, _)| *id).collect();
+    for macos_only in ["omlx", "vllm-mlx", "mlx-lm"] {
+        assert!(
+            !fallback_ids.contains(&macos_only),
+            "Fallback OS must hide {macos_only}"
+        );
+    }
+    assert!(fallback_ids.contains(&"ollama"));
+    assert!(fallback_ids.contains(&"llamacpp"));
+
+    // Every runtime listed for any OS must construct without a key, support live
+    // unauthenticated model discovery, accept HF repo model IDs, and honour a
+    // custom api_url override.
+    for (id, label_key) in macos.iter().chain(linux.iter()).chain(windows.iter()) {
+        assert!(
+            !crate::i18n::tr(label_key).trim().is_empty(),
+            "missing i18n label for {label_key}"
+        );
+        assert!(
+            crate::providers::create_provider(id, None).is_ok(),
+            "local runtime '{id}' must construct without an API key"
+        );
+        assert!(
+            supports_live_model_fetch(id),
+            "local runtime '{id}' must support live model discovery"
+        );
+        assert!(
+            allows_unauthenticated_model_fetch(id),
+            "local runtime '{id}' must allow unauthenticated model discovery"
+        );
+        assert!(
+            crate::providers::honoured_base_url(id, Some("http://127.0.0.1:19999/v1")).is_some(),
+            "local runtime '{id}' must honour custom api_url"
+        );
+        if *id != "ollama" {
+            assert_eq!(
+                resolve_live_models_endpoint(id, Some("http://127.0.0.1:19999/v1")).as_deref(),
+                Some("http://127.0.0.1:19999/v1/models"),
+                "local runtime '{id}' must resolve live /models from custom api_url"
+            );
+            assert!(
+                crate::providers::validate_provider_model(id, "mlx-community/Qwen3-8B-4bit").is_ok(),
+                "local runtime '{id}' must accept Hugging Face org/model IDs"
+            );
+            if *id != "llamacpp" {
+                assert!(
+                    local_runtime_setup_meta(id).is_some(),
+                    "local runtime '{id}' must have Tier 5 endpoint setup metadata"
+                );
+            }
+        }
+    }
 }
 
 #[test]

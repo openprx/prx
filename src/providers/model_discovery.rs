@@ -4,7 +4,9 @@ use crate::auth::{profiles::AuthProfilesStore, select_profile_id};
 use crate::config::Config;
 use crate::providers::catalog::discovery::{self, DiscoveredModel};
 use crate::providers::{
-    canonical_china_provider_name, is_huggingface_alias, is_litellm_alias, is_qwen_oauth_alias, is_vllm_alias,
+    canonical_china_provider_name, is_docker_model_runner_alias, is_exo_alias, is_foundry_local_alias,
+    is_huggingface_alias, is_lemonade_alias, is_litellm_alias, is_llamacpp_alias, is_lmstudio_alias, is_mlx_lm_alias,
+    is_omlx_alias, is_qwen_oauth_alias, is_sglang_alias, is_vllm_alias, is_vllm_mlx_alias,
 };
 use anyhow::{Context, Result, bail};
 use console::style;
@@ -27,6 +29,36 @@ pub(crate) fn canonical_provider_name(provider_name: &str) -> &str {
     if is_vllm_alias(provider_name) {
         return "vllm";
     }
+    if is_lmstudio_alias(provider_name) {
+        return "lmstudio";
+    }
+    if is_llamacpp_alias(provider_name) {
+        return "llamacpp";
+    }
+    if is_sglang_alias(provider_name) {
+        return "sglang";
+    }
+    if is_docker_model_runner_alias(provider_name) {
+        return "docker-model-runner";
+    }
+    if is_foundry_local_alias(provider_name) {
+        return "foundry-local";
+    }
+    if is_lemonade_alias(provider_name) {
+        return "lemonade";
+    }
+    if is_exo_alias(provider_name) {
+        return "exo";
+    }
+    if is_omlx_alias(provider_name) {
+        return "omlx";
+    }
+    if is_vllm_mlx_alias(provider_name) {
+        return "vllm-mlx";
+    }
+    if is_mlx_lm_alias(provider_name) {
+        return "mlx-lm";
+    }
     if is_huggingface_alias(provider_name) {
         return "huggingface";
     }
@@ -42,7 +74,6 @@ pub(crate) fn canonical_provider_name(provider_name: &str) -> &str {
         "kimi_coding" | "kimi_for_coding" => "kimi-code",
         "nvidia-nim" | "build.nvidia.com" => "nvidia",
         "aws-bedrock" => "bedrock",
-        "llama.cpp" => "llamacpp",
         _ => provider_name,
     }
 }
@@ -50,7 +81,24 @@ pub(crate) fn canonical_provider_name(provider_name: &str) -> &str {
 pub(crate) fn allows_unauthenticated_model_fetch(provider_name: &str) -> bool {
     matches!(
         canonical_provider_name(provider_name),
-        "openrouter" | "ollama" | "llamacpp" | "litellm" | "vllm" | "compatible" | "venice" | "astrai" | "nvidia"
+        "openrouter"
+            | "ollama"
+            | "llamacpp"
+            | "lmstudio"
+            | "litellm"
+            | "vllm"
+            | "sglang"
+            | "docker-model-runner"
+            | "foundry-local"
+            | "lemonade"
+            | "exo"
+            | "omlx"
+            | "vllm-mlx"
+            | "mlx-lm"
+            | "compatible"
+            | "venice"
+            | "astrai"
+            | "nvidia"
     )
 }
 
@@ -206,9 +254,18 @@ pub(crate) fn supports_live_model_fetch(provider_name: &str) -> bool {
             | "gemini"
             | "ollama"
             | "llamacpp"
+            | "lmstudio"
             | "kimi-code"
             | "litellm"
             | "vllm"
+            | "sglang"
+            | "docker-model-runner"
+            | "foundry-local"
+            | "lemonade"
+            | "exo"
+            | "omlx"
+            | "vllm-mlx"
+            | "mlx-lm"
             | "huggingface"
             | "compatible"
             | "astrai"
@@ -247,9 +304,18 @@ pub(crate) fn models_endpoint_for_provider(provider_name: &str) -> Option<&'stat
             "nvidia" => Some("https://integrate.api.nvidia.com/v1/models"),
             "astrai" => Some("https://as-trai.com/v1/models"),
             "llamacpp" => Some("http://localhost:8080/v1/models"),
+            "lmstudio" => Some("http://localhost:1234/v1/models"),
             "kimi-code" => Some("https://api.kimi.com/coding/v1/models"),
             "litellm" => Some("http://localhost:4000/v1/models"),
             "vllm" => Some("http://localhost:8000/v1/models"),
+            "sglang" => Some("http://localhost:30000/v1/models"),
+            "docker-model-runner" => Some("http://localhost:12434/engines/v1/models"),
+            "foundry-local" => Some("http://localhost:5272/v1/models"),
+            "lemonade" => Some("http://localhost:13305/api/v1/models"),
+            "exo" => Some("http://localhost:8000/v1/models"),
+            "omlx" => Some("http://localhost:8000/v1/models"),
+            "vllm-mlx" => Some("http://localhost:8000/v1/models"),
+            "mlx-lm" => Some("http://localhost:8080/v1/models"),
             "huggingface" => Some("https://router.huggingface.co/v1/models"),
             _ => None,
         },

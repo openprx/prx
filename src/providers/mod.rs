@@ -592,35 +592,24 @@ fn create_provider_with_url_and_options(
                 .with_parameter_provider(name),
         )),
         "copilot" | "github-copilot" => Ok(Box::new(copilot::CopilotProvider::new(key))),
-        "lmstudio" | "lm-studio" => {
-            let lm_studio_key = key
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or("lm-studio");
-            Ok(Box::new(
-                OpenAiCompatibleProvider::new(
-                    "LM Studio",
-                    "http://localhost:1234/v1",
-                    Some(lm_studio_key),
-                    AuthStyle::Bearer,
-                )
-                .with_declared_tool_dialects(name, options),
-            ))
-        }
-        "llamacpp" | "llama.cpp" => {
-            let base_url = api_url
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or("http://localhost:8080/v1");
-            let llama_cpp_key = key
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or("llama.cpp");
-            Ok(Box::new(
-                OpenAiCompatibleProvider::new("llama.cpp", base_url, Some(llama_cpp_key), AuthStyle::Bearer)
-                    .with_declared_tool_dialects(name, options),
-            ))
-        }
+        name if is_lmstudio_alias(name) => Ok(build_local_openai_compat_provider(
+            "LM Studio",
+            LMSTUDIO_DEFAULT_BASE_URL,
+            "lm-studio",
+            api_url,
+            key,
+            name,
+            options,
+        )),
+        name if is_llamacpp_alias(name) => Ok(build_local_openai_compat_provider(
+            "llama.cpp",
+            LLAMACPP_DEFAULT_BASE_URL,
+            "llama.cpp",
+            api_url,
+            key,
+            name,
+            options,
+        )),
         name if is_litellm_alias(name) => {
             let base = api_url
                 .map(str::trim)
@@ -631,16 +620,87 @@ fn create_provider_with_url_and_options(
                     .with_declared_tool_dialects(name, options),
             ))
         }
-        name if is_vllm_alias(name) => {
-            let base = api_url
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or("http://localhost:8000/v1");
-            Ok(Box::new(
-                OpenAiCompatibleProvider::new("vLLM", base, key, AuthStyle::Bearer)
-                    .with_declared_tool_dialects(name, options),
-            ))
-        }
+        name if is_vllm_alias(name) => Ok(build_local_openai_compat_provider(
+            "vLLM",
+            VLLM_DEFAULT_BASE_URL,
+            "vllm",
+            api_url,
+            key,
+            name,
+            options,
+        )),
+        name if is_sglang_alias(name) => Ok(build_local_openai_compat_provider(
+            "SGLang",
+            SGLANG_DEFAULT_BASE_URL,
+            "sglang",
+            api_url,
+            key,
+            name,
+            options,
+        )),
+        name if is_docker_model_runner_alias(name) => Ok(build_local_openai_compat_provider(
+            "Docker Model Runner",
+            DOCKER_MODEL_RUNNER_DEFAULT_BASE_URL,
+            "docker-model-runner",
+            api_url,
+            key,
+            name,
+            options,
+        )),
+        name if is_foundry_local_alias(name) => Ok(build_local_openai_compat_provider(
+            "Microsoft Foundry Local",
+            FOUNDRY_LOCAL_DEFAULT_BASE_URL,
+            "foundry-local",
+            api_url,
+            key,
+            name,
+            options,
+        )),
+        name if is_lemonade_alias(name) => Ok(build_local_openai_compat_provider(
+            "Lemonade",
+            LEMONADE_DEFAULT_BASE_URL,
+            "lemonade",
+            api_url,
+            key,
+            name,
+            options,
+        )),
+        name if is_exo_alias(name) => Ok(build_local_openai_compat_provider(
+            "exo",
+            EXO_DEFAULT_BASE_URL,
+            "exo",
+            api_url,
+            key,
+            name,
+            options,
+        )),
+        name if is_omlx_alias(name) => Ok(build_local_openai_compat_provider(
+            "oMLX",
+            OMLX_DEFAULT_BASE_URL,
+            "omlx",
+            api_url,
+            key,
+            name,
+            options,
+        )),
+        name if is_vllm_mlx_alias(name) => Ok(build_local_openai_compat_provider(
+            "vLLM-MLX",
+            VLLM_MLX_DEFAULT_BASE_URL,
+            "vllm-mlx",
+            api_url,
+            key,
+            name,
+            options,
+        )),
+        name if is_mlx_lm_alias(name) => Ok(build_local_openai_compat_provider(
+            "mlx-lm",
+            MLX_LM_DEFAULT_BASE_URL,
+            "mlx-lm",
+            api_url,
+            key,
+            name,
+            options,
+        )),
         name if is_huggingface_alias(name) => Ok(Box::new(
             OpenAiCompatibleProvider::new(
                 "Hugging Face",
@@ -680,6 +740,32 @@ fn create_provider_with_url_and_options(
             redact_endpoint_userinfo(name)
         ),
     }
+}
+
+/// Build an OpenAI-compatible local inference runtime provider that honours a
+/// custom `api_url` override and supplies a non-empty placeholder Bearer token
+/// when no explicit API key is configured.
+fn build_local_openai_compat_provider(
+    display_name: &str,
+    default_url: &str,
+    default_key: &str,
+    api_url: Option<&str>,
+    key: Option<&str>,
+    name: &str,
+    options: &ProviderRuntimeOptions,
+) -> Box<dyn Provider> {
+    let base_url = api_url
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(default_url);
+    let resolved_key = key
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(default_key);
+    Box::new(
+        OpenAiCompatibleProvider::new(display_name, base_url, Some(resolved_key), AuthStyle::Bearer)
+            .with_declared_tool_dialects(name, options),
+    )
 }
 
 /// FIX-P2-14: collect extra rotation API keys for the primary provider.

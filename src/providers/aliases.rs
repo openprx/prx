@@ -13,6 +13,17 @@ pub(super) const QWEN_CODING_CN_BASE_URL: &str = "https://coding.dashscope.aliyu
 pub(super) const QWEN_CODING_INTL_BASE_URL: &str = "https://coding-intl.dashscope.aliyuncs.com/v1";
 pub(super) const ZAI_GLOBAL_BASE_URL: &str = "https://api.z.ai/api/coding/paas/v4";
 pub(super) const ZAI_CN_BASE_URL: &str = "https://open.bigmodel.cn/api/coding/paas/v4";
+pub(crate) const LMSTUDIO_DEFAULT_BASE_URL: &str = "http://localhost:1234/v1";
+pub(crate) const LLAMACPP_DEFAULT_BASE_URL: &str = "http://localhost:8080/v1";
+pub(crate) const VLLM_DEFAULT_BASE_URL: &str = "http://localhost:8000/v1";
+pub(crate) const SGLANG_DEFAULT_BASE_URL: &str = "http://localhost:30000/v1";
+pub(crate) const DOCKER_MODEL_RUNNER_DEFAULT_BASE_URL: &str = "http://localhost:12434/engines/v1";
+pub(crate) const FOUNDRY_LOCAL_DEFAULT_BASE_URL: &str = "http://localhost:5272/v1";
+pub(crate) const LEMONADE_DEFAULT_BASE_URL: &str = "http://localhost:13305/api/v1";
+pub(crate) const EXO_DEFAULT_BASE_URL: &str = "http://localhost:8000/v1";
+pub(crate) const OMLX_DEFAULT_BASE_URL: &str = "http://localhost:8000/v1";
+pub(crate) const VLLM_MLX_DEFAULT_BASE_URL: &str = "http://localhost:8000/v1";
+pub(crate) const MLX_LM_DEFAULT_BASE_URL: &str = "http://localhost:8080/v1";
 
 pub(crate) fn is_minimax_intl_alias(name: &str) -> bool {
     matches!(
@@ -125,6 +136,60 @@ pub(crate) fn is_vllm_alias(name: &str) -> bool {
     matches!(name, "vllm" | "v-llm")
 }
 
+pub(crate) fn is_lmstudio_alias(name: &str) -> bool {
+    matches!(name, "lmstudio" | "lm-studio")
+}
+
+pub(crate) fn is_llamacpp_alias(name: &str) -> bool {
+    matches!(name, "llamacpp" | "llama.cpp")
+}
+
+pub(crate) fn is_sglang_alias(name: &str) -> bool {
+    matches!(name, "sglang")
+}
+
+pub(crate) fn is_docker_model_runner_alias(name: &str) -> bool {
+    matches!(name, "docker-model-runner" | "dmr" | "docker")
+}
+
+pub(crate) fn is_foundry_local_alias(name: &str) -> bool {
+    matches!(name, "foundry-local" | "foundry")
+}
+
+pub(crate) fn is_lemonade_alias(name: &str) -> bool {
+    matches!(name, "lemonade" | "lemonade-server")
+}
+
+pub(crate) fn is_exo_alias(name: &str) -> bool {
+    matches!(name, "exo")
+}
+
+pub(crate) fn is_omlx_alias(name: &str) -> bool {
+    matches!(name, "omlx")
+}
+
+pub(crate) fn is_vllm_mlx_alias(name: &str) -> bool {
+    matches!(name, "vllm-mlx" | "vllm-metal")
+}
+
+pub(crate) fn is_mlx_lm_alias(name: &str) -> bool {
+    matches!(name, "mlx-lm" | "mlx")
+}
+
+pub(crate) fn is_local_openai_compat_alias(name: &str) -> bool {
+    is_lmstudio_alias(name)
+        || is_llamacpp_alias(name)
+        || is_vllm_alias(name)
+        || is_sglang_alias(name)
+        || is_docker_model_runner_alias(name)
+        || is_foundry_local_alias(name)
+        || is_lemonade_alias(name)
+        || is_exo_alias(name)
+        || is_omlx_alias(name)
+        || is_vllm_mlx_alias(name)
+        || is_mlx_lm_alias(name)
+}
+
 pub(crate) fn is_kimi_code_alias(name: &str) -> bool {
     matches!(name, "kimi-code" | "kimi_coding" | "kimi_for_coding")
 }
@@ -132,19 +197,19 @@ pub(crate) fn is_kimi_code_alias(name: &str) -> bool {
 /// The base URL provider construction addresses for the catalog provider
 /// spelled `name` when its connection carries `api_url`: `Some` for the
 /// adapters that honour a configured endpoint (`openai`, `ollama`,
-/// llama.cpp, the Qwen OAuth aliases, LiteLLM, vLLM, and Kimi Code when the
-/// URL passes [`kimi_code_base_url`](super::kimi_code_base_url)), `None` for
-/// the ones that always use their own fixed endpoint. Everything that sends this
-/// provider's key somewhere other than a generation — the live connection
-/// test, `prx models refresh` — takes its host from here, so it addresses
-/// exactly the host the provider itself does (D-095 M-1, D-078 T-7).
+/// local OpenAI-compatible runtimes, the Qwen OAuth aliases, LiteLLM, and
+/// Kimi Code when the URL passes [`kimi_code_base_url`](super::kimi_code_base_url)),
+/// `None` for the ones that always use their own fixed endpoint. Everything
+/// that sends this provider's key somewhere other than a generation — the live
+/// connection test, `prx models refresh` — takes its host from here, so it
+/// addresses exactly the host the provider itself does (D-095 M-1, D-078 T-7).
 pub(crate) fn honoured_base_url<'a>(name: &str, api_url: Option<&'a str>) -> Option<&'a str> {
     let api_url = api_url.map(str::trim).filter(|url| !url.is_empty())?;
     let name = name.trim().to_ascii_lowercase();
-    let honours = matches!(name.as_str(), "openai" | "ollama" | "llamacpp" | "llama.cpp")
+    let honours = matches!(name.as_str(), "openai" | "ollama")
+        || is_local_openai_compat_alias(&name)
         || is_qwen_oauth_alias(&name)
         || is_litellm_alias(&name)
-        || is_vllm_alias(&name)
         || (is_kimi_code_alias(&name) && super::kimi_code_base_url(Some(api_url)).is_ok());
     honours.then_some(api_url)
 }

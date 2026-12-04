@@ -74,12 +74,26 @@ pub(super) async fn setup_provider(
             ("opencode", "init.provider.opt.opencode"),
             ("cohere", "init.provider.opt.cohere"),
         ],
-        4 => vec![
-            ("ollama", "init.provider.opt.ollama"),
-            ("llamacpp", "init.provider.opt.llamacpp"),
-        ],
+        4 => local_runtime_options_for_os(std::env::consts::OS),
         _ => vec![], // Custom — handled below
     };
+
+    if tier_idx == 4 {
+        print_bullet(&crate::i18n::tr("init.provider.local.subtitle"));
+        let detected = detect_running_local_ports(std::env::consts::OS).await;
+        if !detected.is_empty() {
+            let ports = detected
+                .iter()
+                .map(|(port, label)| format!("{label} (:{port})"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let styled_ports = style(&ports).green().to_string();
+            print_bullet(&crate::i18n::tr_args(
+                "init.provider.local.detected_ports",
+                &[("ports", &styled_ports)],
+            ));
+        }
+    }
 
     // ── Custom / BYOP flow ──
     if providers.is_empty() {
@@ -237,6 +251,45 @@ pub(super) async fn setup_provider(
             let styled_hint = style(credential_setup_hint(provider_name)).yellow().to_string();
             print_bullet(&crate::i18n::tr_args(
                 "init.provider.llamacpp.no_key_hint",
+                &[("hint", &styled_hint)],
+            ));
+        }
+
+        key
+    } else if let Some((runtime_label, default_url)) = local_runtime_setup_meta(provider_name) {
+        let raw_url: String = Input::new()
+            .with_prompt_key("init.provider.local.url_prompt")
+            .default(default_url.into())
+            .interact_text()?;
+
+        let normalized_url = raw_url.trim().trim_end_matches('/').to_string();
+        if normalized_url.is_empty() {
+            anyhow::bail!(
+                "{}",
+                crate::i18n::tr_args("init.provider.local.url_empty", &[("runtime", runtime_label)])
+            );
+        }
+        provider_api_url = Some(normalized_url.clone());
+
+        let styled_url = style(&normalized_url).color256(79).to_string();
+        print_bullet(&crate::i18n::tr_args(
+            "init.provider.local.configured",
+            &[("runtime", runtime_label), ("url", &styled_url)],
+        ));
+        print_bullet(&crate::i18n::tr_args(
+            "init.provider.local.no_key_note",
+            &[("runtime", runtime_label)],
+        ));
+
+        let key: String = Input::new()
+            .with_prompt_key("init.provider.local.key_prompt")
+            .allow_empty(true)
+            .interact_text()?;
+
+        if key.trim().is_empty() {
+            let styled_hint = style(credential_setup_hint(provider_name)).yellow().to_string();
+            print_bullet(&crate::i18n::tr_args(
+                "init.provider.local.no_key_hint",
                 &[("hint", &styled_hint)],
             ));
         }
@@ -895,8 +948,172 @@ pub(super) fn shell_quoted(value: &str) -> String {
     }
 }
 
+/// Local inference runtime options for Tier 5, ordered and filtered for `os`
+/// (`std::env::consts::OS`).
+pub(super) fn local_runtime_options_for_os(os: &str) -> Vec<(&'static str, &'static str)> {
+    match os {
+        "macos" => vec![
+            ("ollama", "init.provider.opt.ollama"),
+            ("omlx", "init.provider.opt.omlx"),
+            ("vllm-mlx", "init.provider.opt.vllm_mlx"),
+            ("mlx-lm", "init.provider.opt.mlx_lm"),
+            ("lmstudio", "init.provider.opt.lmstudio"),
+            ("llamacpp", "init.provider.opt.llamacpp"),
+            ("docker-model-runner", "init.provider.opt.docker_model_runner"),
+            ("exo", "init.provider.opt.exo"),
+            ("foundry-local", "init.provider.opt.foundry_local"),
+            ("lemonade", "init.provider.opt.lemonade"),
+            ("vllm", "init.provider.opt.vllm_macos"),
+            ("sglang", "init.provider.opt.sglang_macos"),
+        ],
+        "linux" => vec![
+            ("ollama", "init.provider.opt.ollama"),
+            ("vllm", "init.provider.opt.vllm"),
+            ("sglang", "init.provider.opt.sglang"),
+            ("llamacpp", "init.provider.opt.llamacpp"),
+            ("lmstudio", "init.provider.opt.lmstudio"),
+            ("docker-model-runner", "init.provider.opt.docker_model_runner"),
+            ("lemonade", "init.provider.opt.lemonade"),
+            ("foundry-local", "init.provider.opt.foundry_local"),
+            ("exo", "init.provider.opt.exo"),
+        ],
+        "windows" => vec![
+            ("ollama", "init.provider.opt.ollama"),
+            ("lmstudio", "init.provider.opt.lmstudio"),
+            ("llamacpp", "init.provider.opt.llamacpp"),
+            ("foundry-local", "init.provider.opt.foundry_local"),
+            ("lemonade", "init.provider.opt.lemonade"),
+            ("docker-model-runner", "init.provider.opt.docker_model_runner"),
+            ("exo", "init.provider.opt.exo"),
+            ("vllm", "init.provider.opt.vllm_windows"),
+            ("sglang", "init.provider.opt.sglang_windows"),
+        ],
+        _ => vec![
+            ("ollama", "init.provider.opt.ollama"),
+            ("llamacpp", "init.provider.opt.llamacpp"),
+            ("lmstudio", "init.provider.opt.lmstudio"),
+            ("docker-model-runner", "init.provider.opt.docker_model_runner"),
+            ("foundry-local", "init.provider.opt.foundry_local"),
+            ("lemonade", "init.provider.opt.lemonade"),
+            ("exo", "init.provider.opt.exo"),
+            ("vllm", "init.provider.opt.vllm"),
+            ("sglang", "init.provider.opt.sglang"),
+        ],
+    }
+}
+
+/// Display name and canonical default base URL for OpenAI-compatible local
+/// runtimes configured via the generic Tier 5 local runtime endpoint flow.
+pub(super) fn local_runtime_setup_meta(provider_name: &str) -> Option<(&'static str, &'static str)> {
+    match canonical_provider_name(provider_name) {
+        "lmstudio" => Some(("LM Studio", crate::providers::LMSTUDIO_DEFAULT_BASE_URL)),
+        "vllm" => Some(("vLLM", crate::providers::VLLM_DEFAULT_BASE_URL)),
+        "sglang" => Some(("SGLang", crate::providers::SGLANG_DEFAULT_BASE_URL)),
+        "docker-model-runner" => Some((
+            "Docker Model Runner",
+            crate::providers::DOCKER_MODEL_RUNNER_DEFAULT_BASE_URL,
+        )),
+        "foundry-local" => Some((
+            "Microsoft Foundry Local",
+            crate::providers::FOUNDRY_LOCAL_DEFAULT_BASE_URL,
+        )),
+        "lemonade" => Some(("Lemonade", crate::providers::LEMONADE_DEFAULT_BASE_URL)),
+        "exo" => Some(("exo", crate::providers::EXO_DEFAULT_BASE_URL)),
+        "omlx" => Some(("oMLX", crate::providers::OMLX_DEFAULT_BASE_URL)),
+        "vllm-mlx" => Some(("vLLM-MLX", crate::providers::VLLM_MLX_DEFAULT_BASE_URL)),
+        "mlx-lm" => Some(("mlx-lm", crate::providers::MLX_LM_DEFAULT_BASE_URL)),
+        _ => None,
+    }
+}
+
+fn local_port_labels_for_os(os: &str) -> [(u16, &'static str); 8] {
+    if os == "macos" {
+        [
+            (11434, "Ollama"),
+            (8000, "oMLX / vLLM-MLX / exo / vLLM"),
+            (8080, "llama.cpp / mlx-lm"),
+            (1234, "LM Studio"),
+            (12434, "Docker Model Runner"),
+            (5272, "Foundry Local"),
+            (13305, "Lemonade"),
+            (30000, "SGLang"),
+        ]
+    } else {
+        [
+            (11434, "Ollama"),
+            (8000, "vLLM / exo"),
+            (30000, "SGLang"),
+            (8080, "llama.cpp"),
+            (1234, "LM Studio"),
+            (12434, "Docker Model Runner"),
+            (5272, "Foundry Local"),
+            (13305, "Lemonade"),
+        ]
+    }
+}
+
+async fn probe_loopback_port(port: u16) -> bool {
+    tokio::time::timeout(
+        std::time::Duration::from_millis(150),
+        tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
+    )
+    .await
+    .is_ok_and(|connect| connect.is_ok())
+}
+
+async fn detect_running_local_ports(os: &str) -> Vec<(u16, &'static str)> {
+    let entries = local_port_labels_for_os(os);
+    let [
+        (p0, l0),
+        (p1, l1),
+        (p2, l2),
+        (p3, l3),
+        (p4, l4),
+        (p5, l5),
+        (p6, l6),
+        (p7, l7),
+    ] = entries;
+    let (r0, r1, r2, r3, r4, r5, r6, r7) = tokio::join!(
+        probe_loopback_port(p0),
+        probe_loopback_port(p1),
+        probe_loopback_port(p2),
+        probe_loopback_port(p3),
+        probe_loopback_port(p4),
+        probe_loopback_port(p5),
+        probe_loopback_port(p6),
+        probe_loopback_port(p7),
+    );
+    [
+        (p0, l0, r0),
+        (p1, l1, r1),
+        (p2, l2, r2),
+        (p3, l3, r3),
+        (p4, l4, r4),
+        (p5, l5, r5),
+        (p6, l6, r6),
+        (p7, l7, r7),
+    ]
+    .into_iter()
+    .filter_map(|(port, label, open)| open.then_some((port, label)))
+    .collect()
+}
+
 pub(super) fn provider_supports_keyless_local_usage(provider_name: &str) -> bool {
-    matches!(canonical_provider_name(provider_name), "ollama" | "llamacpp")
+    matches!(
+        canonical_provider_name(provider_name),
+        "ollama"
+            | "llamacpp"
+            | "lmstudio"
+            | "vllm"
+            | "sglang"
+            | "docker-model-runner"
+            | "foundry-local"
+            | "lemonade"
+            | "exo"
+            | "omlx"
+            | "vllm-mlx"
+            | "mlx-lm"
+    )
 }
 
 pub(super) fn choose_model_level(

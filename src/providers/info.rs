@@ -159,10 +159,22 @@ pub fn provider_matches_model_prefix(provider_name: &str, model: &str) -> bool {
 }
 
 /// Providers that serve whatever model the operator loaded into them, named by
-/// its Hugging Face `org/model` repository (`llama-server -hf …`). The
-/// organisation says nothing about which provider serves it
-/// (`google/gemma-…-GGUF` is a llama.cpp repository).
-pub(super) const SELF_HOSTED_MODEL_SERVERS: &[&str] = &["llamacpp"];
+/// its Hugging Face `org/model` repository (`llama-server -hf …`, MLX, vLLM,
+/// SGLang, LM Studio, Docker Model Runner, etc.). The organisation says nothing
+/// about which provider serves it (`google/gemma-…-GGUF` is a local repository).
+pub(super) const SELF_HOSTED_MODEL_SERVERS: &[&str] = &[
+    "llamacpp",
+    "lmstudio",
+    "vllm",
+    "sglang",
+    "docker-model-runner",
+    "foundry-local",
+    "lemonade",
+    "exo",
+    "omlx",
+    "vllm-mlx",
+    "mlx-lm",
+];
 
 /// Whether `provider_name` is a self-hosted model server (llama.cpp),
 /// under its name or an alias.
@@ -605,6 +617,62 @@ pub fn list_providers() -> Vec<ProviderInfo> {
             name: "vllm",
             display_name: "vLLM",
             aliases: &["v-llm"],
+            local: true,
+            accepts_any_model: false,
+        },
+        ProviderInfo {
+            name: "sglang",
+            display_name: "SGLang",
+            aliases: &[],
+            local: true,
+            accepts_any_model: false,
+        },
+        ProviderInfo {
+            name: "docker-model-runner",
+            display_name: "Docker Model Runner",
+            aliases: &["dmr", "docker"],
+            local: true,
+            accepts_any_model: false,
+        },
+        ProviderInfo {
+            name: "foundry-local",
+            display_name: "Microsoft Foundry Local",
+            aliases: &["foundry"],
+            local: true,
+            accepts_any_model: false,
+        },
+        ProviderInfo {
+            name: "lemonade",
+            display_name: "Lemonade",
+            aliases: &["lemonade-server"],
+            local: true,
+            accepts_any_model: false,
+        },
+        ProviderInfo {
+            name: "exo",
+            display_name: "exo",
+            aliases: &[],
+            local: true,
+            accepts_any_model: false,
+        },
+        ProviderInfo {
+            name: "omlx",
+            display_name: "oMLX (macOS MLX)",
+            aliases: &[],
+            local: true,
+            accepts_any_model: false,
+        },
+        ProviderInfo {
+            name: "vllm-mlx",
+            display_name: "vLLM-MLX (macOS MLX)",
+            aliases: &["vllm-metal"],
+            local: true,
+            accepts_any_model: false,
+        },
+        ProviderInfo {
+            name: "mlx-lm",
+            display_name: "mlx-lm (macOS MLX)",
+            aliases: &["mlx"],
             local: true,
             accepts_any_model: false,
         },
