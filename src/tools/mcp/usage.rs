@@ -1,5 +1,5 @@
 //! Process-wide MCP usage: one payload-free log line per MCP request and
-//! in-memory counters per server, method and tool.
+//! durable counters per server, method and tool.
 //!
 //! The transport wrapper (`usage_transport.rs`) reports every request it sees
 //! here. Each request is closed by its response, its cancellation or the end
@@ -13,16 +13,19 @@
 //! - Memory is bounded without a cap: method keys are the methods rmcp knows
 //!   plus `other`, tool keys are the names the server listed plus `unlisted`,
 //!   and the pending map holds only live requests.
-//! - The counters live for the process; they start at zero after a restart.
+//! - Once a workspace is attached (`attach_workspace`), counters persist
+//!   across restarts in `<workspace_dir>/memory/mcp-usage.json`.
 
 use super::input_required::InputRequiredSignal;
 use super::tasks::TaskSignal;
+use super::usage_persist::{self, PERSIST_VERSION, PersistedServerUsage, PersistedUsage};
 use chrono::{DateTime, SecondsFormat, Utc};
 use parking_lot::Mutex;
 use rmcp::model::RequestId;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
@@ -121,15 +124,33 @@ pub(super) struct Outgoing<'a> {
 }
 
 /// Calls, one count per class, total duration and last use.
-#[derive(Debug, Default)]
-struct Stats {
-    calls: u64,
+#[derive(Debug, Default, Clone)]
+pub(super) struct Stats {
+    pub(super) calls: u64,
     classes: [u64; 7],
-    total_ms: u64,
-    last_used_at: Option<DateTime<Utc>>,
+    pub(super) total_ms: u64,
+    pub(super) last_used_at: Option<DateTime<Utc>>,
 }
 
 impl Stats {
+    pub(super) const fn from_counts(
+        calls: u64,
+        classes: [u64; 7],
+        total_ms: u64,
+        last_used_at: Option<DateTime<Utc>>,
+    ) -> Self {
+        Self {
+            calls,
+            classes,
+            total_ms,
+            last_used_at,
+        }
+    }
+
+    pub(super) fn class_count(&self, class: Class) -> u64 {
+        self.classes.get(class.index()).copied().unwrap_or_default()
+    }
+
     fn add(&mut self, class: Class, duration_ms: u64, at: DateTime<Utc>) {
         self.calls = self.calls.saturating_add(1);
         if let Some(count) = self.classes.get_mut(class.index()) {
@@ -139,12 +160,23 @@ impl Stats {
         self.last_used_at = Some(self.last_used_at.map_or(at, |last| last.max(at)));
     }
 
+    fn merge(&mut self, other: &Self) {
+        self.calls = self.calls.saturating_add(other.calls);
+        for (dst, src) in self.classes.iter_mut().zip(other.classes.iter()) {
+            *dst = dst.saturating_add(*src);
+        }
+        self.total_ms = self.total_ms.saturating_add(other.total_ms);
+        self.last_used_at = match (self.last_used_at, other.last_used_at) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+    }
+
     fn to_json(&self) -> Value {
         let mut object = Map::new();
         object.insert("calls".to_owned(), json!(self.calls));
         for class in Class::ALL {
-            let count = self.classes.get(class.index()).copied().unwrap_or_default();
-            object.insert(class.as_str().to_owned(), json!(count));
+            object.insert(class.as_str().to_owned(), json!(self.class_count(class)));
         }
         object.insert("total_ms".to_owned(), json!(self.total_ms));
         object.insert("last_used_at".to_owned(), json!(self.last_used_at.map(rfc3339)));
@@ -153,21 +185,93 @@ impl Stats {
 }
 
 /// The counters of one configured server, keyed by its exact name.
-#[derive(Debug, Default)]
-struct ServerUsage {
-    connects: u64,
-    last_protocol: Option<String>,
-    last_session: Option<String>,
-    listen_opens: u64,
-    late_responses: u64,
-    background_polls: u64,
-    notifications_in: BTreeMap<String, u64>,
-    methods: BTreeMap<String, Stats>,
-    tools: BTreeMap<String, Stats>,
-    unlisted: Stats,
+#[derive(Debug, Default, Clone)]
+pub(super) struct ServerUsage {
+    pub(super) connects: u64,
+    pub(super) last_protocol: Option<String>,
+    pub(super) last_session: Option<String>,
+    pub(super) listen_opens: u64,
+    pub(super) late_responses: u64,
+    pub(super) background_polls: u64,
+    pub(super) notifications_in: BTreeMap<String, u64>,
+    pub(super) methods: BTreeMap<String, Stats>,
+    pub(super) tools: BTreeMap<String, Stats>,
+    pub(super) unlisted: Stats,
     /// Every tool name this server has listed; a call to another name is
     /// counted under `unlisted`.
-    listed: BTreeSet<String>,
+    pub(super) listed: BTreeSet<String>,
+}
+
+impl ServerUsage {
+    fn merge(&mut self, other: Self) {
+        self.connects = self.connects.saturating_add(other.connects);
+        if self.last_protocol.is_none() {
+            self.last_protocol = other.last_protocol;
+        }
+        if self.last_session.is_none() {
+            self.last_session = other.last_session;
+        }
+        self.listen_opens = self.listen_opens.saturating_add(other.listen_opens);
+        self.late_responses = self.late_responses.saturating_add(other.late_responses);
+        self.background_polls = self.background_polls.saturating_add(other.background_polls);
+        for (method, count) in other.notifications_in {
+            let entry = self.notifications_in.entry(method).or_default();
+            *entry = entry.saturating_add(count);
+        }
+        for (method, stats) in other.methods {
+            self.methods.entry(method).or_default().merge(&stats);
+        }
+        for (tool, stats) in other.tools {
+            self.tools.entry(tool).or_default().merge(&stats);
+        }
+        self.unlisted.merge(&other.unlisted);
+        self.listed.extend(other.listed);
+    }
+}
+
+/// Caller provenance captured on the task issuing an MCP request, carried
+/// across rmcp's spawned service task to [`request_out`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RequestProvenance {
+    operation_id: Option<String>,
+    run_id: Option<String>,
+}
+
+impl RequestProvenance {
+    fn current() -> Option<Self> {
+        let provenance = crate::memory::write_provenance::installed()?;
+        Some(Self {
+            operation_id: provenance.operation_id().map(str::to_owned),
+            run_id: Some(provenance.run_id().to_owned()),
+        })
+    }
+}
+
+/// Queued caller provenance waiting for rmcp's spawned service loop to send
+/// the matching request over [`super::usage_transport::ObservedTransport`].
+struct QueuedProvenance {
+    ticket: u64,
+    server: String,
+    method: &'static str,
+    tool: Option<String>,
+    consume_once: bool,
+    provenance: RequestProvenance,
+}
+
+/// RAII guard that binds the caller's `(operation_id, run_id)` provenance to
+/// an outgoing MCP request across rmcp's channel boundary and removes any
+/// unconsumed entry if the request ends before reaching the transport.
+pub(super) struct CallTraceGuard {
+    ticket: Option<u64>,
+}
+
+impl Drop for CallTraceGuard {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.ticket.take() {
+            let mut registry = REGISTRY.lock();
+            registry.pending_traces.retain(|entry| entry.ticket != ticket);
+        }
+    }
 }
 
 /// One live request.
@@ -179,6 +283,8 @@ struct Pending {
     dir: Dir,
     started: Instant,
     started_at: DateTime<Utc>,
+    operation_id: Option<String>,
+    run_id: Option<String>,
 }
 
 /// One live connection.
@@ -198,19 +304,38 @@ impl Connection {
 
 struct Registry {
     since: DateTime<Utc>,
+    attached_path: Option<PathBuf>,
+    revision: u64,
     next_connection: u64,
+    next_trace_ticket: u64,
     connections: HashMap<u64, Connection>,
     servers: BTreeMap<String, ServerUsage>,
+    pending_traces: VecDeque<QueuedProvenance>,
 }
 
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| {
     Mutex::new(Registry {
         since: Utc::now(),
+        attached_path: None,
+        revision: 0,
         next_connection: 0,
+        next_trace_ticket: 0,
         connections: HashMap::new(),
         servers: BTreeMap::new(),
+        pending_traces: VecDeque::new(),
     })
 });
+
+#[derive(Default)]
+struct PersistCursor {
+    path: Option<PathBuf>,
+    revision: u64,
+}
+
+/// Serializes disk saves outside [`REGISTRY`]. Lock ordering is strictly
+/// `PERSIST_STATE` -> `REGISTRY` (never the reverse), and `REGISTRY` is always
+/// dropped before any filesystem I/O.
+static PERSIST_STATE: LazyLock<Mutex<PersistCursor>> = LazyLock::new(|| Mutex::new(PersistCursor::default()));
 
 /// A closed request, logged after the registry lock is released.
 struct Closed {
@@ -288,6 +413,8 @@ fn log_closed(closed: &Closed) {
         dir = closed.pending.dir.as_str(),
         listen_id = or_dash(listen_id.as_deref()),
         tool = %tool.as_ref().map_or_else(|| "-".to_owned(), |tool| format!("{tool:?}")),
+        operation_id = or_dash(closed.pending.operation_id.as_deref()),
+        run_id = or_dash(closed.pending.run_id.as_deref()),
         session = or_dash(closed.session.as_deref()),
         protocol = or_dash(closed.protocol.as_deref()),
         started_at = %rfc3339(closed.pending.started_at),
@@ -316,8 +443,57 @@ impl Connection {
 }
 
 impl Registry {
+    const fn mark_dirty(&mut self) {
+        self.revision = self.revision.saturating_add(1);
+    }
+
     fn server(&mut self, name: &str) -> &mut ServerUsage {
         self.servers.entry(name.to_owned()).or_default()
+    }
+
+    fn take_provenance(&mut self, server: &str, method: &str, tool: Option<&str>) -> Option<RequestProvenance> {
+        let position = self
+            .pending_traces
+            .iter()
+            .position(|entry| entry.server == server && entry.method == method && entry.tool.as_deref() == tool)?;
+        if self
+            .pending_traces
+            .get(position)
+            .is_some_and(|entry| entry.consume_once)
+        {
+            self.pending_traces.remove(position).map(|entry| entry.provenance)
+        } else {
+            self.pending_traces.get(position).map(|entry| entry.provenance.clone())
+        }
+    }
+
+    fn persisted_snapshot(&self) -> Option<(PathBuf, u64, PersistedUsage)> {
+        let path = self.attached_path.clone()?;
+        let servers = self
+            .servers
+            .iter()
+            .map(|(name, usage)| (name.clone(), PersistedServerUsage::from_usage(usage)))
+            .collect();
+        Some((
+            path,
+            self.revision,
+            PersistedUsage {
+                version: PERSIST_VERSION,
+                since: self.since,
+                servers,
+            },
+        ))
+    }
+
+    fn apply_persisted(&mut self, persisted: PersistedUsage) {
+        if self.servers.is_empty() {
+            self.since = persisted.since;
+        } else {
+            self.since = self.since.min(persisted.since);
+        }
+        for (name, usage) in persisted.servers {
+            self.servers.entry(name).or_default().merge(usage.into_usage());
+        }
     }
 
     /// Close `pending` of `connection` with `class` and count it.
@@ -347,6 +523,7 @@ impl Registry {
                 usage.unlisted.add(class, duration_ms, now);
             }
         }
+        self.mark_dirty();
         Closed {
             server: facts.server,
             pending,
@@ -380,6 +557,97 @@ impl Registry {
     }
 }
 
+fn persist_current() {
+    let mut cursor = PERSIST_STATE.lock();
+    let snapshot = {
+        let registry = REGISTRY.lock();
+        let Some(path) = registry.attached_path.as_ref() else {
+            return;
+        };
+        if cursor.path.as_deref() == Some(path.as_path()) && cursor.revision >= registry.revision {
+            return;
+        }
+        registry.persisted_snapshot()
+    };
+    if let Some((path, revision, data)) = snapshot
+        && usage_persist::write_usage(&path, &data)
+    {
+        cursor.path = Some(path);
+        cursor.revision = revision;
+    }
+}
+
+/// Attach `<workspace_dir>/memory/mcp-usage.json` as the durable backing store
+/// for MCP usage counters.
+///
+/// Idempotent when called repeatedly for the same workspace path. When
+/// switching to a different workspace path (for example across isolated test
+/// workspaces), replaces the in-memory server counters with the newly attached
+/// workspace's persisted snapshot so workspaces never pollute each other.
+pub(super) fn attach_workspace(workspace_dir: &Path) {
+    if workspace_dir.as_os_str().is_empty() {
+        return;
+    }
+    let path = usage_persist::usage_file_path(workspace_dir);
+    {
+        let registry = REGISTRY.lock();
+        if registry.attached_path.as_ref() == Some(&path) {
+            return;
+        }
+    }
+    let loaded = usage_persist::read_usage(&path);
+    let mut registry = REGISTRY.lock();
+    if registry.attached_path.as_ref() == Some(&path) {
+        return;
+    }
+    let switching = registry.attached_path.is_some();
+    registry.attached_path = Some(path);
+    if switching {
+        registry.servers.clear();
+        registry.since = Utc::now();
+    }
+    if let Some(persisted) = loaded {
+        registry.apply_persisted(persisted);
+    }
+}
+
+fn push_trace(server: &str, method: &'static str, tool: Option<&str>, consume_once: bool) -> CallTraceGuard {
+    let Some(provenance) = RequestProvenance::current() else {
+        return CallTraceGuard { ticket: None };
+    };
+    let mut registry = REGISTRY.lock();
+    let ticket = registry.next_trace_ticket;
+    registry.next_trace_ticket = ticket.wrapping_add(1);
+    registry.pending_traces.push_back(QueuedProvenance {
+        ticket,
+        server: server.to_owned(),
+        method,
+        tool: tool.map(str::to_owned),
+        consume_once,
+        provenance,
+    });
+    CallTraceGuard { ticket: Some(ticket) }
+}
+
+/// Carry the current task's `(operation_id, run_id)` provenance across rmcp's
+/// spawned service loop for one `tools/call` on `server` / `tool`.
+pub(super) fn scope_tool_call(server: &str, tool: &str) -> CallTraceGuard {
+    push_trace(server, "tools/call", Some(tool), true)
+}
+
+/// Carry the current task's `(operation_id, run_id)` provenance across rmcp's
+/// spawned service loop for one single-request MCP method on `server`.
+pub(super) fn scope_request(server: &str, method: &'static str) -> CallTraceGuard {
+    push_trace(server, method, None, true)
+}
+
+/// Carry the current task's `(operation_id, run_id)` provenance across rmcp's
+/// spawned service loop for a paginated MCP listing (`tools/list`,
+/// `resources/list`, `resources/templates/list`) on `server`.
+pub(super) fn scope_paginated_request(server: &str, method: &'static str) -> CallTraceGuard {
+    push_trace(server, method, None, false)
+}
+
 fn log_all(closed: &[Closed]) {
     for closed in closed {
         log_closed(closed);
@@ -410,6 +678,9 @@ pub(super) fn open_connection(server: &str, session: Option<SessionCell>) -> u64
 pub(super) fn close_connection(connection: u64) {
     let closed = REGISTRY.lock().drop_connection(connection);
     log_all(&closed);
+    if !closed.is_empty() {
+        persist_current();
+    }
 }
 
 /// A request left PRX. A `subscriptions/listen` also logs `mcp.listen.open`.
@@ -417,6 +688,20 @@ pub(super) fn request_out(connection: u64, request: &Outgoing<'_>) {
     let started_at = Utc::now();
     let listen_line = {
         let mut registry = REGISTRY.lock();
+        let Some(server) = registry
+            .connections
+            .get(&connection)
+            .map(|conn| Arc::clone(&conn.server))
+        else {
+            return;
+        };
+        let provenance = registry
+            .take_provenance(&server, request.method, request.tool)
+            .or_else(RequestProvenance::current);
+        let (operation_id, run_id) = match provenance {
+            Some(provenance) => (provenance.operation_id, provenance.run_id),
+            None => (None, None),
+        };
         let Some(conn) = registry.connections.get_mut(&connection) else {
             return;
         };
@@ -430,12 +715,15 @@ pub(super) fn request_out(connection: u64, request: &Outgoing<'_>) {
                 dir: Dir::Out,
                 started: Instant::now(),
                 started_at,
+                operation_id,
+                run_id,
             },
         );
         if request.listen {
             let line = (Arc::clone(&conn.server), conn.session_hash(), conn.protocol.clone());
             let usage = registry.server(&line.0);
             usage.listen_opens = usage.listen_opens.saturating_add(1);
+            registry.mark_dirty();
             Some(line)
         } else {
             None
@@ -451,34 +739,52 @@ pub(super) fn request_out(connection: u64, request: &Outgoing<'_>) {
             started_at = %rfc3339(started_at),
             "mcp.listen.open"
         );
+        persist_current();
+    }
+}
+
+fn close_out_locked(
+    registry: &mut Registry,
+    connection: u64,
+    id: &RequestId,
+    class: Class,
+    reason: Option<Reason>,
+    late: bool,
+) -> (Option<Closed>, bool) {
+    let Some(conn) = registry.connections.get_mut(&connection) else {
+        return (None, false);
+    };
+    match conn.out.remove(id) {
+        Some(pending) => {
+            let facts = conn.facts();
+            (Some(registry.count(facts, id.clone(), pending, class, reason)), true)
+        }
+        None => {
+            if late {
+                let server = Arc::clone(&conn.server);
+                let usage = registry.server(&server);
+                usage.late_responses = usage.late_responses.saturating_add(1);
+                registry.mark_dirty();
+                (None, true)
+            } else {
+                (None, false)
+            }
+        }
     }
 }
 
 /// Close an outbound request `id` with `class`; an id that is not pending is
 /// a late response (`late` true) or ignored.
 fn close_out(connection: u64, id: &RequestId, class: Class, reason: Option<Reason>, late: bool) {
-    let closed = {
+    let (closed, dirty) = {
         let mut registry = REGISTRY.lock();
-        let Some(conn) = registry.connections.get_mut(&connection) else {
-            return;
-        };
-        match conn.out.remove(id) {
-            Some(pending) => {
-                let facts = conn.facts();
-                Some(registry.count(facts, id.clone(), pending, class, reason))
-            }
-            None => {
-                if late {
-                    let server = Arc::clone(&conn.server);
-                    let usage = registry.server(&server);
-                    usage.late_responses = usage.late_responses.saturating_add(1);
-                }
-                None
-            }
-        }
+        close_out_locked(&mut registry, connection, id, class, reason, late)
     };
     if let Some(closed) = closed {
         log_closed(&closed);
+    }
+    if dirty {
+        persist_current();
     }
 }
 
@@ -501,7 +807,7 @@ pub(super) fn response_in(
     listed: Option<Vec<String>>,
     protocol: Option<String>,
 ) {
-    {
+    let (closed, dirty) = {
         let mut registry = REGISTRY.lock();
         let Some(conn) = registry.connections.get_mut(&connection) else {
             return;
@@ -509,12 +815,26 @@ pub(super) fn response_in(
         if let Some(protocol) = protocol {
             conn.protocol = Some(protocol);
         }
+        let mut listed_dirty = false;
         if let Some(listed) = listed {
             let server = Arc::clone(&conn.server);
-            registry.server(&server).listed.extend(listed);
+            let usage = registry.server(&server);
+            let before = usage.listed.len();
+            usage.listed.extend(listed);
+            if usage.listed.len() != before {
+                listed_dirty = true;
+                registry.mark_dirty();
+            }
         }
+        let (closed, close_dirty) = close_out_locked(&mut registry, connection, id, class, None, true);
+        (closed, listed_dirty || close_dirty)
+    };
+    if let Some(closed) = closed {
+        log_closed(&closed);
     }
-    close_out(connection, id, class, None, true);
+    if dirty {
+        persist_current();
+    }
 }
 
 /// The server sent a request to PRX (elicitation, ping, ...).
@@ -531,6 +851,8 @@ pub(super) fn request_in(connection: u64, id: &RequestId, method: &str, known: b
                 dir: Dir::In,
                 started: Instant::now(),
                 started_at: Utc::now(),
+                operation_id: None,
+                run_id: None,
             },
         );
     }
@@ -551,6 +873,7 @@ pub(super) fn reply_out(connection: u64, id: &RequestId, class: Class) {
     };
     if let Some(closed) = closed {
         log_closed(&closed);
+        persist_current();
     }
 }
 
@@ -578,6 +901,7 @@ pub(super) fn notification_in(connection: u64, method: Option<&str>, cancelled: 
             .entry(method.unwrap_or(OTHER).to_owned())
             .or_default();
         *count = count.saturating_add(1);
+        registry.mark_dirty();
         let closed = target.and_then(|(id, pending)| registry.close(connection, id, pending, Class::Cancelled));
         (closed, server)
     };
@@ -591,6 +915,7 @@ pub(super) fn notification_in(connection: u64, method: Option<&str>, cancelled: 
     if let Some(closed) = closed {
         log_closed(&closed);
     }
+    persist_current();
 }
 
 /// A connection finished its start; logs `mcp.connect` and counts it.
@@ -606,6 +931,7 @@ pub(super) fn connected(connection: u64, transport: &str, protocol: &str, era: &
         usage.connects = usage.connects.saturating_add(1);
         usage.last_protocol = Some(protocol.to_owned());
         usage.last_session.clone_from(&session);
+        registry.mark_dirty();
         (server, session)
     };
     tracing::info!(
@@ -619,14 +945,19 @@ pub(super) fn connected(connection: u64, transport: &str, protocol: &str, era: &
         connect_ms = millis(connect),
         "mcp.connect"
     );
+    persist_current();
 }
 
 /// The background task watcher polled a task of `server` (`tasks/get`
 /// without a turn or call behind it).
 pub(super) fn note_background_poll(server: &str) {
-    let mut registry = REGISTRY.lock();
-    let usage = registry.server(server);
-    usage.background_polls = usage.background_polls.saturating_add(1);
+    {
+        let mut registry = REGISTRY.lock();
+        let usage = registry.server(server);
+        usage.background_polls = usage.background_polls.saturating_add(1);
+        registry.mark_dirty();
+    }
+    persist_current();
 }
 
 /// The class of a finished model tool call, from what the call returned.
@@ -731,7 +1062,7 @@ fn with_tasks(name: &str, mut value: Value) -> Value {
 }
 
 /// The `usage` object of `mcp_call {"action":"status"}`: `since` and every
-/// server that has had a connection since the process started.
+/// server with recorded usage (persisted plus current process).
 pub(super) fn snapshot() -> Value {
     let (since, servers) = {
         let registry = REGISTRY.lock();
@@ -753,9 +1084,10 @@ pub(super) fn snapshot() -> Value {
 }
 
 impl super::McpTool {
-    /// The usage counters of one server, the same object as under
-    /// `usage.servers.<name>` of `mcp_call {"action":"status"}`, or `None`
-    /// when the server has had no connection since the process started.
+    /// The cumulative usage counters of one server (persisted plus current
+    /// process), the same object as under `usage.servers.<name>` of
+    /// `mcp_call {"action":"status"}`, or `None` when the server has no
+    /// recorded usage yet.
     #[must_use]
     pub fn server_usage(name: &str) -> Option<Value> {
         let value = {

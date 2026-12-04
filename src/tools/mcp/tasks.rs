@@ -416,6 +416,7 @@ impl McpTool {
         if let Some(guard) = guard {
             guard.peer = Some(attached.peer().clone());
         }
+        let _trace = (!watcher).then(|| super::usage::scope_request(server, "tasks/get"));
         let result = request(
             &attached,
             server,
@@ -529,6 +530,7 @@ impl McpTool {
             // no read-only check.
             "cancel" => {
                 let attached = self.attach_peer(server).await?;
+                let _trace = super::usage::scope_request(server, "tasks/cancel");
                 request(
                     &attached,
                     server,

@@ -258,7 +258,7 @@ pub fn workspace_server_notes(
     workspace_dir: &Path,
     level: crate::security::AutonomyLevel,
 ) -> Vec<String> {
-    McpTool::new(
+    McpTool::new_detached(
         Arc::new(SecurityPolicy {
             autonomy: level,
             ..SecurityPolicy::default()
@@ -354,6 +354,11 @@ fn register_mcp_child(server_name: &str, transport: &TokioChildProcess) -> crate
 
 impl McpTool {
     pub fn new(security: Arc<SecurityPolicy>, base_config: McpConfig, workspace_dir: PathBuf) -> Self {
+        usage::attach_workspace(&workspace_dir);
+        Self::new_detached(security, base_config, workspace_dir)
+    }
+
+    fn new_detached(security: Arc<SecurityPolicy>, base_config: McpConfig, workspace_dir: PathBuf) -> Self {
         let state = RuntimeState {
             mcp_state_epoch: 0,
             effective_config: base_config.clone(),
@@ -1006,6 +1011,7 @@ impl McpTool {
         // is dropped like on a failed listing: its service task closes the
         // child's stdin and kills the child if it does not exit.
         let request_timeout = Duration::from_millis(server.bounded_request_timeout_ms());
+        let _trace = usage::scope_paginated_request(server_name, "tools/list");
         let list = tokio::time::timeout(request_timeout, client.peer().list_all_tools_with_cache_hint())
             .await
             .map_err(|_| {
@@ -1141,6 +1147,7 @@ impl McpTool {
         }
         let client = &active_session.client;
 
+        let _trace = usage::scope_tool_call(server_name, tool_name);
         let result = match within(
             request_timeout,
             client.call_tool_once(Self::call_tool_params(tool_name, arguments)),
@@ -1845,6 +1852,7 @@ mod task_watch;
 pub(crate) use task_watch::watched_total as live_background_task_count;
 mod tasks;
 mod usage;
+mod usage_persist;
 mod usage_transport;
 mod workspace_overlay;
 

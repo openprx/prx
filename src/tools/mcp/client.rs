@@ -197,6 +197,7 @@ impl McpTool {
         };
         *era = Some(learnt);
 
+        let _trace = usage::scope_tool_call(server_name, tool_name);
         let outcome = within(
             request_timeout,
             client.call_tool_once(Self::call_tool_params(tool_name, arguments)),

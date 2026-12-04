@@ -209,7 +209,7 @@ async fn list_resources(
     server: &str,
     request_timeout: Duration,
 ) -> anyhow::Result<String> {
-    let (resources, templates) = match tokio::time::timeout(request_timeout, list_items(&attached.peer)).await {
+    let (resources, templates) = match tokio::time::timeout(request_timeout, list_items(server, &attached.peer)).await {
         Ok(Ok(items)) => items,
         Ok(Err(error)) => {
             reset_after_failure(attached, &error).await;
@@ -241,6 +241,7 @@ async fn read_resource(
     uri: &str,
     request_timeout: Duration,
 ) -> anyhow::Result<String> {
+    let _trace = super::usage::scope_request(server, "resources/read");
     let request = attached.peer.read_resource_once(ReadResourceRequestParams::new(uri));
     let response = match tokio::time::timeout(request_timeout, request).await {
         Ok(Ok(response)) => response,
@@ -288,9 +289,18 @@ pub(super) fn declares_resources(peer: &Peer<RoleClient>) -> bool {
 }
 
 /// One page-complete listing of resources and templates.
-async fn list_items(peer: &Peer<RoleClient>) -> Result<(Vec<Resource>, Vec<ResourceTemplate>), ServiceError> {
-    let resources = peer.list_all_resources_with_cache_hint().await?.items;
-    let templates = peer.list_all_resource_templates_with_cache_hint().await?.items;
+async fn list_items(
+    server: &str,
+    peer: &Peer<RoleClient>,
+) -> Result<(Vec<Resource>, Vec<ResourceTemplate>), ServiceError> {
+    let resources = {
+        let _trace = super::usage::scope_paginated_request(server, "resources/list");
+        peer.list_all_resources_with_cache_hint().await?.items
+    };
+    let templates = {
+        let _trace = super::usage::scope_paginated_request(server, "resources/templates/list");
+        peer.list_all_resource_templates_with_cache_hint().await?.items
+    };
     Ok((resources, templates))
 }
 

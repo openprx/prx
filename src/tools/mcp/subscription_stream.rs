@@ -75,6 +75,7 @@ pub(super) async fn open(tool: &McpTool, server: &str, uri: &str) -> Result<Subs
     let filter = SubscriptionFilter::builder()
         .resource_subscriptions(vec![uri.to_string()])
         .build();
+    let _trace = super::usage::scope_request(server, "subscriptions/listen");
     let subscription = match tokio::time::timeout(Duration::from_millis(timeout_ms), peer.listen(filter)).await {
         Ok(Ok(subscription)) => subscription,
         Ok(Err(error)) => {

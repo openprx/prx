@@ -262,6 +262,7 @@ impl McpTool {
             return;
         };
         let timeout = Duration::from_millis(config.bounded_request_timeout_ms());
+        let _trace = super::usage::scope_paginated_request(server, "resources/list");
         match tokio::time::timeout(timeout, peer.list_all_resources_with_cache_hint()).await {
             Ok(Ok(list)) => {
                 let count = list.items.len();
@@ -297,6 +298,7 @@ impl McpTool {
         let listed = match self.live_peer(server).await {
             Some(peer) => {
                 let timeout = Duration::from_millis(config.bounded_request_timeout_ms());
+                let _trace = super::usage::scope_paginated_request(server, "tools/list");
                 match tokio::time::timeout(timeout, peer.list_all_tools_with_cache_hint()).await {
                     Ok(Ok(list)) => Ok((tools_map(list.items), list.ttl_ms, None)),
                     Ok(Err(error)) => Err(anyhow::Error::from(error)),

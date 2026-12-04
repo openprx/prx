@@ -994,8 +994,13 @@ for line in sys.stdin:
     config.servers.insert("stateful_a".into(), server.clone());
     config.servers.insert("stateful_b".into(), server.clone());
     let launch = tempfile::TempDir::new().expect("test: temp dir");
-    let tool = McpTool::new(Arc::new(SecurityPolicy::default()), config, std::env::temp_dir())
-        .with_launch_root(launch.path().to_path_buf());
+    let workspace = tempfile::TempDir::new().expect("test: temp dir");
+    let tool = McpTool::new(
+        Arc::new(SecurityPolicy::default()),
+        config,
+        workspace.path().to_path_buf(),
+    )
+    .with_launch_root(launch.path().to_path_buf());
 
     for expected in 1..=1_000 {
         let (increment_a, increment_b) = tokio::join!(

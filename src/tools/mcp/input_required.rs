@@ -310,6 +310,7 @@ impl McpTool {
                 if let Some(request_state) = request_state {
                     params = params.with_request_state(request_state);
                 }
+                let _trace = super::usage::scope_tool_call(server, tool);
                 let sent = send(
                     &attached,
                     server,
@@ -345,6 +346,7 @@ impl McpTool {
                     }
                 };
                 let keys = input_responses.keys().cloned().collect::<Vec<_>>();
+                let _trace = super::usage::scope_request(server, "tasks/update");
                 let sent = send(
                     &attached,
                     server,
@@ -378,6 +380,7 @@ impl McpTool {
                 if let Some(request_state) = request_state {
                     params = params.with_request_state(request_state);
                 }
+                let _trace = super::usage::scope_request(server, "resources/read");
                 match send(
                     &attached,
                     server,

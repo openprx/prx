@@ -198,6 +198,7 @@ pub(super) async fn acquire(
     // here. A timeout closes the new connection like a failed listing does,
     // and the slot stays empty.
     let request_timeout = std::time::Duration::from_millis(server.bounded_request_timeout_ms());
+    let _trace = super::usage::scope_paginated_request(server_name, "tools/list");
     let listed = match tokio::time::timeout(request_timeout, client.peer().list_all_tools_with_cache_hint()).await {
         Ok(Ok(list)) => (list.items, list.ttl_ms),
         Ok(Err(error)) => {
