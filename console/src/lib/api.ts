@@ -18,18 +18,38 @@ export function signOut() {
   location.replace("/sign-in");
 }
 type ApiPath = `/api/${string}`;
-type Method = "GET" | "POST" | "PUT" | "DELETE";
+type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export function get<T>(path: ApiPath, signal?: AbortSignal): Promise<T> {
   return request<T>("GET", path, undefined, signal);
 }
-export function post<T>(path: ApiPath, body?: unknown, signal?: AbortSignal): Promise<T> {
-  return request<T>("POST", path, body, signal);
+export function post<T>(
+  path: ApiPath,
+  body?: unknown,
+  signal?: AbortSignal,
+  headers?: WriteHeaders,
+): Promise<T> {
+  return request<T>("POST", path, body, signal, headers);
 }
-export function put<T>(path: ApiPath, body: unknown, signal?: AbortSignal): Promise<T> {
-  return request<T>("PUT", path, body, signal);
+export function put<T>(
+  path: ApiPath,
+  body: unknown,
+  signal?: AbortSignal,
+  headers?: WriteHeaders,
+): Promise<T> {
+  return request<T>("PUT", path, body, signal, headers);
 }
-export function del<T>(path: ApiPath, signal?: AbortSignal): Promise<T> {
-  return request<T>("DELETE", path, undefined, signal);
+export function patch<T>(path: ApiPath, body: unknown, signal?: AbortSignal): Promise<T> {
+  return request<T>("PATCH", path, body, signal);
+}
+type WriteHeaders = { "If-Match"?: string; "Idempotency-Key"?: string };
+export function del<T>(
+  path: ApiPath,
+  signal?: AbortSignal,
+  options?: WriteHeaders | { provider: string; model: string },
+): Promise<T> {
+  return options && "model" in options
+    ? request<T>("DELETE", path, options, signal)
+    : request<T>("DELETE", path, undefined, signal, options);
 }
 function mutationAllowed(method: Method, path: string): boolean {
   const segment = "[^/]+";
@@ -37,6 +57,16 @@ function mutationAllowed(method: Method, path: string): boolean {
     return (
       path === "/api/sessions" ||
       path === "/api/prompts" ||
+      [
+        "/api/providers",
+        "/api/models",
+        "/api/routes",
+        "/api/memory/search",
+        "/api/memory/recall",
+        "/api/memory/store",
+        "/api/memory/forget",
+      ].includes(path) ||
+      new RegExp(`^/api/(agents/${segment}/purge|providers/${segment}/test)$`).test(path) ||
       new RegExp(
         `^/api/sessions/${segment}/(message|messages/delete|messages/${segment}/delete|runs/${segment}/(cancel|reply/delete))$`,
       ).test(path) ||
@@ -44,10 +74,26 @@ function mutationAllowed(method: Method, path: string): boolean {
       new RegExp(`^/api/jobs/${segment}/cancel$`).test(path)
     );
   if (method === "PUT")
-    return path === "/api/owner-files/write" || new RegExp(`^/api/prompts/${segment}$`).test(path);
+    return (
+      [
+        "/api/owner-files/write",
+        "/api/defaults",
+        "/api/models/settings",
+        "/api/gateway/targeted-agents",
+      ].includes(path) ||
+      new RegExp(
+        `^/api/(prompts/${segment}|agents/${segment}|providers/${segment}/credential)$`,
+      ).test(path)
+    );
+  if (method === "PATCH")
+    return path === "/api/models" || new RegExp(`^/api/(providers|routes)/${segment}$`).test(path);
   if (method === "DELETE")
     return (
       path === "/api/owner-files" ||
+      path === "/api/models" ||
+      new RegExp(
+        `^/api/(agents/${segment}|providers/${segment}(/credential)?|routes/${segment})$`,
+      ).test(path) ||
       new RegExp(`^/api/(prompts/${segment}|sessions/${segment}/agents/${segment}/history)$`).test(
         path,
       )
@@ -59,6 +105,7 @@ async function request<T>(
   path: ApiPath,
   body?: unknown,
   signal?: AbortSignal,
+  writeHeaders?: WriteHeaders,
 ): Promise<T> {
   const url = new URL(path, location.origin);
   if (
@@ -77,6 +124,10 @@ async function request<T>(
     credentials: "same-origin",
     cache: "no-store",
     headers: {
+      ...(writeHeaders?.["If-Match"] ? { "If-Match": writeHeaders["If-Match"] } : {}),
+      ...(writeHeaders?.["Idempotency-Key"]
+        ? { "Idempotency-Key": writeHeaders["Idempotency-Key"] }
+        : {}),
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },

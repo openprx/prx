@@ -152,7 +152,7 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
     ] {
         assert!(api.contains(required), "missing shared mutation guard: {required}");
     }
-    assert!(!api.contains("\"PATCH\""));
+    assert!(api.contains("functionpatch<T>("));
     for (path, source) in sources() {
         for forbidden in [
             "/api/causal/",
@@ -182,6 +182,13 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
                             | "/api/prompts/${encodeURIComponent(slug)}"
                             | "/api/owner-files/read?path=${encodeURIComponent(row.path)}"
                             | "/api/owner-files?path=${encodeURIComponent(row.path)}"
+                            | "/api/agents/${encodeURIComponent(d.name)}"
+                            | "/api/agents/${encodeURIComponent(a.name)}"
+                            | "/api/agents/${encodeURIComponent(a.name)}/purge"
+                            | "/api/providers/${encodeURIComponent(id)}"
+                            | "/api/models/settings?provider=${encodeURIComponent(row.provider)}&model=${encodeURIComponent(row.model)}"
+                            | "/api/routes/${encodeURIComponent(hint)}"
+                            | "/api/routes/${encodeURIComponent(row.hint)}"
                     ),
                     "{path} adds an unreviewed dynamic endpoint: {endpoint}"
                 );
@@ -208,6 +215,17 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
                         | "/api/sessions"
                         | "/api/agents"
                         | "/api/models"
+                        | "/api/models/settings"
+                        | "/api/agents/catalog"
+                        | "/api/gateway/targeted-agents"
+                        | "/api/providers"
+                        | "/api/providers/local/probe"
+                        | "/api/defaults"
+                        | "/api/routes"
+                        | "/api/memory/search"
+                        | "/api/memory/recall"
+                        | "/api/memory/store"
+                        | "/api/memory/forget"
                         | "/api/skills"
                         | "/api/prompts"
                         | "/api/owner-files"

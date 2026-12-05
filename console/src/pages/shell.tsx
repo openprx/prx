@@ -12,12 +12,24 @@ import { signOut } from "../lib/api";
 import { startLive } from "../lib/live";
 import { bootstrap, connection } from "../lib/store";
 import { closeTab, openTab, openTabs, pinned } from "../lib/tabs";
+import { Agents } from "./agents";
 import { Chat } from "./chat";
+import { Memory } from "./memory";
+import { Models } from "./models";
 import { Overview } from "./overview";
 import { Language, Theme } from "./preferences";
 import { Prompts } from "./prompts";
+import { Providers } from "./providers";
 import { groups, pageFor, pages } from "./registry";
+import { Routing } from "./routing";
 export function Shell() {
+  const studios = {
+    "/agents": Agents,
+    "/providers": Providers,
+    "/models": Models,
+    "/routing": Routing,
+    "/memory": Memory,
+  };
   const location = useLocation();
   const navigate = useNavigate();
   const [rail, setRail] = createSignal(false);
@@ -182,7 +194,7 @@ export function Shell() {
                                 {t(pageFor(path)?.label ?? "nav.overview")}
                               </h1>
                               <Show
-                                when={path === "/prompts"}
+                                when={path === "/prompts" || path in studios}
                                 fallback={
                                   <Card>
                                     <h2 class="font-semibold">{t("placeholder.title")}</h2>
@@ -190,7 +202,10 @@ export function Shell() {
                                   </Card>
                                 }
                               >
-                                <Prompts />
+                                {(() => {
+                                  const Studio = studios[path as keyof typeof studios] ?? Prompts;
+                                  return <Studio />;
+                                })()}
                               </Show>
                             </>
                           }

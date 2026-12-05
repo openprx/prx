@@ -27,6 +27,7 @@ mod identity;
 mod xin_jobs;
 pub(in crate::gateway) use identity::verify_startup_identity;
 mod jobs;
+mod local_probe;
 mod logs;
 mod manage;
 mod mcp;
@@ -147,6 +148,7 @@ pub fn router(state: AppState) -> Router<AppState> {
             put(providers::put_credential).delete(providers::delete_credential),
         )
         .route("/providers/{id}/test", post(providers::post_test))
+        .route("/providers/local/probe", get(local_probe::get_local_probe))
         .route(
             "/models",
             get(models::get_models)
