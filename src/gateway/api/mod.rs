@@ -34,7 +34,9 @@ mod memory;
 mod models;
 mod operations_tools;
 mod owner;
+mod owner_files;
 mod plugins;
+mod prompts;
 mod providers;
 mod runtime;
 mod sessions;
@@ -185,6 +187,11 @@ pub fn router(state: AppState) -> Router<AppState> {
     let protected_routes = Router::new().merge(xin_jobs::router(state.clone()))
         .route("/status", get(status::get_status))
         .route("/console/bootstrap", get(console_diy::bootstrap))
+        .route("/prompts", get(prompts::list).post(prompts::create))
+        .route("/prompts/{id}", put(prompts::update).delete(prompts::remove))
+        .route("/owner-files", get(owner_files::list).delete(owner_files::remove))
+        .route("/owner-files/read", get(owner_files::read))
+        .route("/owner-files/write", put(owner_files::write).layer(axum::extract::DefaultBodyLimit::max(13 * 1024 * 1024)))
         .route("/identity",get(identity::get_identity))
         .route("/sessions/approvals", get(sessions::get_session_approvals))
         .route(

@@ -23,11 +23,11 @@ export interface Cost {
   selected: { cost_usd?: number; total_tokens?: number; requests?: number } | null;
 }
 export type Snapshot<T> = { value?: T; error?: unknown; loading: boolean };
-function resource<T>(path: `/api/${string}`) {
+export function resource<T>(path: `/api/${string}`) {
   const [state, set] = createSignal<Snapshot<T>>({ loading: true });
   return {
     state,
-    async refresh(signal: AbortSignal) {
+    async refresh(signal: AbortSignal = new AbortController().signal) {
       try {
         const value = await get<T>(path, signal);
         if (!signal.aborted) set({ value, loading: false });
@@ -43,3 +43,31 @@ export const cost = resource<Cost>("/api/cost?window=today");
 export const [connection, setConnection] = createSignal<"connected" | "reconnecting" | "degraded">(
   "reconnecting",
 );
+
+export interface SessionSummary {
+  session_id: string;
+  sender: string;
+  channel: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  message_count: number;
+  last_message_preview?: string;
+}
+export interface PromptTemplate {
+  slug: string;
+  title: string;
+  description: string;
+  content: string;
+  tags: string[];
+  updated_at: string;
+}
+export const sessions = resource<SessionSummary[]>("/api/sessions");
+export const agents = resource<{ agents: { name: string }[] }>("/api/agents");
+export const skills = resource<{
+  skills: { name: string; description: string; enabled: boolean }[];
+}>("/api/skills");
+export const prompts = resource<PromptTemplate[]>("/api/prompts");
+export const models = resource<{
+  models: { provider: string; model: string; context_window?: number }[];
+}>("/api/models");

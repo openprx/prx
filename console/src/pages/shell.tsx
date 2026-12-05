@@ -12,8 +12,10 @@ import { signOut } from "../lib/api";
 import { startLive } from "../lib/live";
 import { bootstrap, connection } from "../lib/store";
 import { closeTab, openTab, openTabs, pinned } from "../lib/tabs";
+import { Chat } from "./chat";
 import { Overview } from "./overview";
 import { Language, Theme } from "./preferences";
+import { Prompts } from "./prompts";
 import { groups, pageFor, pages } from "./registry";
 export function Shell() {
   const location = useLocation();
@@ -22,7 +24,7 @@ export function Shell() {
   const [drawer, setDrawer] = createSignal(false);
   const [palette, setPalette] = createSignal(false);
   const [query, setQuery] = createSignal("");
-  const active = () => (location.pathname === "/" ? "/overview" : location.pathname);
+  const active = () => pageFor(location.pathname)?.path ?? "/overview";
   createEffect(active, (path) => openTab(path));
   const stop = startLive();
   onCleanup(stop);
@@ -168,24 +170,38 @@ export function Shell() {
                   inert={!shown()}
                   class={`absolute inset-0 overflow-y-auto ${shown() ? "" : "invisible"}`}
                 >
-                  <div class="mx-auto flex max-w-6xl flex-col gap-4 p-4">
-                    <Show
-                      when={path === "/overview"}
-                      fallback={
-                        <>
-                          <h1 class="text-size-page font-semibold">
-                            {t(pageFor(path)?.label ?? "nav.overview")}
-                          </h1>
-                          <Card>
-                            <h2 class="font-semibold">{t("placeholder.title")}</h2>
-                            <p class="text-secondary">{t("placeholder.body")}</p>
-                          </Card>
-                        </>
-                      }
-                    >
-                      <Overview />
-                    </Show>
-                  </div>
+                  <Show
+                    when={path === "/chat"}
+                    fallback={
+                      <div class="mx-auto flex max-w-6xl flex-col gap-4 p-4">
+                        <Show
+                          when={path === "/overview"}
+                          fallback={
+                            <>
+                              <h1 class="text-size-page font-semibold">
+                                {t(pageFor(path)?.label ?? "nav.overview")}
+                              </h1>
+                              <Show
+                                when={path === "/prompts"}
+                                fallback={
+                                  <Card>
+                                    <h2 class="font-semibold">{t("placeholder.title")}</h2>
+                                    <p class="text-secondary">{t("placeholder.body")}</p>
+                                  </Card>
+                                }
+                              >
+                                <Prompts />
+                              </Show>
+                            </>
+                          }
+                        >
+                          <Overview />
+                        </Show>
+                      </div>
+                    }
+                  >
+                    <Chat />
+                  </Show>
                 </section>
               );
             }}

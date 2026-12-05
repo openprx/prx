@@ -76,7 +76,5 @@ export const pages = groups.flatMap((group) =>
   group.pages.map(([id, icon]) => ({ path: `/${id}`, id, icon, label: `nav.${id}` as MessageKey })),
 );
 export function pageFor(path: string) {
-  return (
-    pages.find((page) => page.path === path) ?? (path.startsWith("/chat/") ? pages[0] : undefined)
-  );
+  return pages.find((page) => page.path === (path.startsWith("/chat/") ? "/chat" : path));
 }

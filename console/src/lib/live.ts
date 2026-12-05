@@ -1,4 +1,30 @@
-import { bootstrap, cost, setConnection, status } from "./store";
+import {
+  agents,
+  bootstrap,
+  cost,
+  models,
+  prompts,
+  sessions,
+  setConnection,
+  skills,
+  status,
+} from "./store";
+export type SyncFrame = {
+  type?: string;
+  seq?: number;
+  kind?: string;
+  run_id?: string;
+  session_id?: string;
+  text?: string;
+  [key: string]: unknown;
+};
+const subscribers = new Set<(frame: SyncFrame) => void>();
+export function subscribeSync(fn: (frame: SyncFrame) => void) {
+  subscribers.add(fn);
+  return () => {
+    subscribers.delete(fn);
+  };
+}
 export function startLive() {
   const controller = new AbortController();
   let socket: WebSocket | undefined;
@@ -11,6 +37,11 @@ export function startLive() {
       status.refresh(controller.signal),
       bootstrap.refresh(controller.signal),
       cost.refresh(controller.signal),
+      sessions.refresh(controller.signal),
+      agents.refresh(controller.signal),
+      skills.refresh(controller.signal),
+      prompts.refresh(controller.signal),
+      models.refresh(controller.signal),
     ]);
     running = false;
   };
@@ -27,6 +58,13 @@ export function startLive() {
         const frame = JSON.parse(event.data);
         if (frame.type === "welcome") setConnection("connected");
         if (frame.type === "ping") ws.send(JSON.stringify({ type: "pong" }));
+        for (const subscriber of subscribers) {
+          try {
+            subscriber(frame);
+          } catch (error) {
+            console.error("Sync listener failed", error);
+          }
+        }
         if (typeof frame.seq === "number") ws.send(JSON.stringify({ type: "ack", seq: frame.seq }));
       } catch {
         ws.close();

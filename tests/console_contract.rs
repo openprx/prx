@@ -1,6 +1,6 @@
-//! W0 Solid Console source contracts (defense in depth, not a JS parser).
+//! W1 Solid Console source contracts (defense in depth, not a JS parser).
 //!
-//! The W0 shell is read-only apart from browser-local preferences and login.
+//! W1 permits only documented chat, prompt and owner-file mutations.
 //! Provider/model/routing forms return in W2; transaction/config/hooks and
 //! decision-engine pages return in W3. At those milestones restore the
 //! page-specific contracts from the pre-W0 suite: credential PUT bodies,
@@ -88,7 +88,9 @@ fn browser_storage_contains_only_preferences() {
             assert!(!source.contains(forbidden), "{path} uses {forbidden}");
         }
         for (index, _) in source.match_indices("localStorage.setItem(") {
-            let key = source[index + "localStorage.setItem(".len()..]
+            let key = source
+                .get(index + "localStorage.setItem(".len()..)
+                .expect("test: storage suffix")
                 .split(',')
                 .next()
                 .expect("test: storage key")
@@ -133,7 +135,7 @@ fn only_the_shared_clients_perform_network_io() {
 }
 
 #[test]
-fn api_reads_do_not_enable_mutations_or_cache_authenticated_data() {
+fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
     let api = compact(&read(API));
     assert!(api.contains("functionget<T>("));
     assert_eq!(api.matches("fetch(").count(), 1);
@@ -141,15 +143,16 @@ fn api_reads_do_not_enable_mutations_or_cache_authenticated_data() {
     assert!(api.contains("credentials:\"same-origin\""));
     assert!(api.contains("Authorization:"));
     assert!(api.contains("response.status===401"));
-    for forbidden in [
-        "method:\"POST\"",
-        "method:\"PUT\"",
-        "method:\"PATCH\"",
-        "method:\"DELETE\"",
-        "body:",
+    for required in [
+        "functionpost<T>(",
+        "functionput<T>(",
+        "functiondel<T>(",
+        "mutationAllowed(method,url.pathname)",
+        "redirect:\"error\"",
     ] {
-        assert!(!api.contains(forbidden), "W0 API must not send {forbidden}");
+        assert!(api.contains(required), "missing shared mutation guard: {required}");
     }
+    assert!(!api.contains("\"PATCH\""));
     for (path, source) in sources() {
         for forbidden in [
             "/api/causal/",
@@ -165,9 +168,33 @@ fn api_reads_do_not_enable_mutations_or_cache_authenticated_data() {
                 .any(|line| line.contains("/approvals/") && line.contains("/resume")),
             "{path} references retired resume route"
         );
+        if path != API && path != "console/src/lib/store.ts" {
+            for (index, _) in source.match_indices("`/api/") {
+                let endpoint = source
+                    .get(index + 1..)
+                    .and_then(|tail| tail.split('`').next())
+                    .expect("test: dynamic endpoint");
+                assert!(
+                    matches!(
+                        endpoint,
+                        "/api/sessions/${encodeURIComponent(id)}"
+                            | "/api/jobs/${encodeURIComponent(job.job_id)}/cancel"
+                            | "/api/prompts/${encodeURIComponent(slug)}"
+                            | "/api/owner-files/read?path=${encodeURIComponent(row.path)}"
+                            | "/api/owner-files?path=${encodeURIComponent(row.path)}"
+                    ),
+                    "{path} adds an unreviewed dynamic endpoint: {endpoint}"
+                );
+            }
+        }
         for (index, _) in source.match_indices("\"/api/") {
-            let endpoint = source[index + 1..].split('"').next().expect("test: endpoint");
-            if path == API && endpoint == "/api/" {
+            let endpoint = source
+                .get(index + 1..)
+                .expect("test: endpoint suffix")
+                .split('"')
+                .next()
+                .expect("test: endpoint");
+            if path == API {
                 continue; // Shared client path-prefix validation, not an endpoint.
             }
             assert!(
@@ -178,8 +205,17 @@ fn api_reads_do_not_enable_mutations_or_cache_authenticated_data() {
                         | "/api/console/bootstrap"
                         | "/api/cost?window=today"
                         | "/api/sync/ws"
+                        | "/api/sessions"
+                        | "/api/agents"
+                        | "/api/models"
+                        | "/api/skills"
+                        | "/api/prompts"
+                        | "/api/owner-files"
+                        | "/api/owner-files/write"
+                        | "/api/runtime/tasks"
+                        | "/api/jobs"
                 ),
-                "{path} adds an endpoint outside W0: {endpoint}"
+                "{path} adds an endpoint outside W1: {endpoint}"
             );
         }
     }
