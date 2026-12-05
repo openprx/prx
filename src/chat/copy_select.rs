@@ -136,7 +136,8 @@ pub(super) fn copy_transcript_selection(
     }
     match terminal_proto::copy_to_clipboard(&content) {
         Ok(()) => {
-            tracing::debug!(truncated, "Copied selected transcript rows");
+            let _ = truncated;
+            tracing::debug!("Copied selected transcript rows");
             let _ = redraw_tx.try_send(());
         }
         Err(error) => surface_session_message(chat_dispatcher, Some(redraw_tx), &format!("Copy failed: {error}")),

@@ -22,7 +22,7 @@ const ALLOWED_RAW_CHILD_PROCESS_SPAWNS: &[&str] = &[
     "src/channels/signal_native.rs::listen::.spawn()",
     "src/chat/views.rs::run_git_diff_bounded::.spawn()",
     "src/chat/sessions/shell.rs::spawn_shell_with_origin::.spawn()",
-    "src/chat/terminal_proto.rs::copy_to_tmux_buffer::.spawn()?;",
+    "src/chat/terminal_proto.rs::copy_to_command::.spawn()?;",
     "src/media/mod.rs::run_command_bounded::.spawn()",
     // Test-only (b1): process-mode liveness is only proved against a real
     // child. One is externally SIGKILLed so the parent sees nothing but a
@@ -272,7 +272,7 @@ const ALLOWED_PROCESS_COMMANDS: &[&str] = &[
     "src/chat/external_editor.rs::run_external_editor_command::std::process::Command::new(\"cmd\")",
     "src/chat/external_editor.rs::run_external_editor_command::std::process::Command::new(\"sh\")",
     "src/chat/sessions/shell.rs::spawn_shell_with_origin::let mut cmd = tokio::process::Command::new(\"sh\");",
-    "src/chat/terminal_proto.rs::copy_to_tmux_buffer::let mut child = Command::new(\"tmux\")",
+    "src/chat/terminal_proto.rs::copy_to_command::let mut child = Command::new(program)",
     "src/doctor/mod.rs::check_command_available::match std::process::Command::new(cmd)",
     "src/doctor/mod.rs::disk_available_mb::let output = std::process::Command::new(\"df\").arg(\"-m\").arg(path).output().ok()?;",
     "src/hooks/launch.rs::run_action::let mut cmd = Command::new(&program);",
