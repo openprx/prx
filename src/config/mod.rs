@@ -11,6 +11,7 @@ pub mod manage;
 pub mod mcp_launch;
 pub mod model_settings;
 pub mod plugins;
+pub mod project_identity;
 pub mod schema;
 pub mod secret_paths;
 pub mod skills_lifecycle;

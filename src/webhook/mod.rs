@@ -1458,6 +1458,7 @@ fn validate_event(event: &WebhookEvent) -> Result<()> {
 
 fn is_openpr_payload(payload: &Value) -> bool {
     payload.get("workspace_id").is_some()
+        || payload.get("project_id").is_some()
         || payload.get("issue_id").is_some()
         || payload.get("issue_identifier").is_some()
         || payload.get("comment_id").is_some()
@@ -1470,7 +1471,7 @@ fn map_openpr_event(payload: &Value) -> Result<WebhookEvent> {
         .map(|value| normalize_openpr_event_type(&value))
         .unwrap_or_else(|| "issue.updated".to_string());
 
-    let workspace_id = first_string(payload, &["workspace_id", "project", "project_id"]);
+    let project = first_string(payload, &["project_id", "project"]);
 
     let issue_identifier = first_string(payload, &["issue_identifier", "issue_id"]);
     let comment_id = first_string(payload, &["comment_id"]);
@@ -1505,7 +1506,7 @@ fn map_openpr_event(payload: &Value) -> Result<WebhookEvent> {
     let mut event = WebhookEvent {
         source,
         event_type,
-        project: workspace_id,
+        project,
         external_id,
         external_url,
         title,

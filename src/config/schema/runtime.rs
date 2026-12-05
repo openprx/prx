@@ -14,6 +14,12 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub workdir: Option<std::path::PathBuf>,
 
+    /// Optional explicit project identity override (`proj-...` or `[A-Za-z0-9._:-]`).
+    /// When unset, PRX resolves `project_id` automatically from `.git` common-dir
+    /// or `.prx-project-id` / `<workspace_dir>/state/projects.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+
     /// Extra parent environment names inherited by the generic `shell` tool.
     /// Empty by default. Exact uppercase ASCII names only; no wildcards.
     /// This grants the shell access to their values and takes effect on restart.
@@ -167,6 +173,7 @@ impl Default for RuntimeConfig {
         Self {
             kind: default_runtime_kind(),
             workdir: None,
+            project_id: None,
             shell_env_allowlist: Vec::new(),
             managed_cgroup_root: None,
             docker: DockerRuntimeConfig::default(),

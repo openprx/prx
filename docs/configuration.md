@@ -4006,6 +4006,7 @@ Process workers inherit the effective root through the signed parent configurati
 binding. They restore it after loading disk configuration and before authenticating
 the effective snapshot; a worker cannot replace or discard that signed root.
 The security workspace, memory ACL and audit/experiment roots do not move.
+`runtime.project_id` optionally pins an explicit project identifier (`proj-...` or `[A-Za-z0-9._:-]`), overriding automatic project resolution from the `.git` common directory or `.prx-project-id` marker; `PRX_PROJECT_ID` overrides it per process.
 Docker also requires the directory to satisfy `runtime.docker.allowed_workspace_roots`.
 
 At effective Full autonomy the shell inherits the parent environment except known provider credentials, worker secrets,

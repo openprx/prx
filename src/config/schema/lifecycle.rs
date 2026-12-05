@@ -182,6 +182,9 @@ impl Config {
             .as_deref()
             .map(super::RuntimeConfig::validate_workdir)
             .transpose()?;
+        config.active_project_id = crate::config::project_identity::resolve_for_config(&config, identity_mode)
+            .context("Failed to resolve project identity")?
+            .map(|identity| identity.project_id);
         config.validate()?;
         Ok(config)
     }
@@ -316,6 +319,12 @@ impl Config {
             crate::config::workspace_identity::cross_check(&db_path, &workspace_id)
                 .context("Workspace identity store cross-check failed")?;
             config.workspace_identity = Some(workspace_id);
+            config.active_project_id = crate::config::project_identity::resolve_for_config(
+                &config,
+                crate::config::workspace_identity::ResolveMode::Write,
+            )
+            .context("Failed to resolve project identity")?
+            .map(|identity| identity.project_id);
             config.save().await?;
 
             // Restrict permissions on newly created config file (may contain API keys)
@@ -798,6 +807,11 @@ impl Config {
                     crate::agent::idle::MIN_IDLE_HANG_SECS
                 );
             }
+        }
+
+        if let Some(ref project_id) = self.runtime.project_id {
+            crate::config::project_identity::validate_project_id(project_id)
+                .map_err(|err| anyhow::anyhow!("runtime.project_id is invalid: {err}"))?;
         }
 
         // Scheduler

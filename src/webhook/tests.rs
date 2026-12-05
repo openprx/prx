@@ -207,7 +207,8 @@ async fn same_external_id_in_different_projects_keeps_separate_topics() {
 #[test]
 fn openpr_payload_maps_to_generic_event() {
     let payload = json!({
-        "workspace_id": "openpr",
+        "workspace_id": "ws-umbrella",
+        "project_id": "openpr",
         "issue_identifier": 88,
         "event_type": "issue.closed",
         "title": "Close issue",
@@ -220,7 +221,22 @@ fn openpr_payload_maps_to_generic_event() {
     assert_eq!(mapped.source, "openpr");
     assert_eq!(mapped.external_id, "issue#88");
     assert_eq!(mapped.event_type, "issue.closed");
-    assert_eq!(mapped.project.as_deref(), Some("openpr"));
+    assert_eq!(
+        mapped.project.as_deref(),
+        Some("openpr"),
+        "project_id must not be conflated with workspace_id"
+    );
+
+    let without_project = json!({
+        "workspace_id": "ws-umbrella",
+        "issue_identifier": 89,
+        "event_type": "issue.closed"
+    });
+    let mapped_unscoped = parse_webhook_event(without_project).unwrap();
+    assert_eq!(
+        mapped_unscoped.project, None,
+        "workspace_id alone must not populate event.project"
+    );
 }
 
 #[tokio::test]

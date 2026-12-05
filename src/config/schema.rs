@@ -78,6 +78,10 @@ pub struct Config {
     /// Computed on load, not serialized.
     #[serde(skip)]
     pub workspace_identity: Option<String>,
+    /// Active project identity (`proj-<16hex>`) resolved for `effective_working_dir()`.
+    /// Computed on load, not serialized.
+    #[serde(skip)]
+    pub active_project_id: Option<String>,
     /// Path to config.toml - computed from home, not serialized
     #[serde(skip)]
     pub config_path: PathBuf,
@@ -436,6 +440,7 @@ impl Default for Config {
         Self {
             workspace_dir: openprx_dir.join("workspace"),
             workspace_identity: None,
+            active_project_id: None,
             config_path: openprx_dir.join("config.toml"),
             api_key: None,
             api_url: None,

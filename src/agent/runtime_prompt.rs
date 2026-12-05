@@ -125,6 +125,8 @@ fn build_prompt_at_level(
     } else {
         &[]
     };
+    let builder =
+        builder.with_workspace_project(config.effective_working_dir().to_path_buf(), config.active_project_id());
     crate::channels::build_system_prompt_with_builder(
         builder,
         &config.workspace_dir,
