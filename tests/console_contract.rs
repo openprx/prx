@@ -68,7 +68,12 @@ fn compact(source: &str) -> String {
 #[test]
 fn the_foundation_uses_solid_typescript() {
     let package: serde_json::Value = serde_json::from_str(&read("console/package.json")).expect("test: package JSON");
-    assert!(package["dependencies"]["solid-js"].is_string());
+    assert!(
+        package
+            .get("dependencies")
+            .and_then(|deps| deps.get("solid-js"))
+            .is_some_and(serde_json::Value::is_string)
+    );
     assert!(root().join("console/src/index.tsx").is_file());
     for (path, _) in sources() {
         assert!(!path.ends_with(".svelte"), "legacy component: {path}");

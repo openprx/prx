@@ -109,7 +109,11 @@ mod tests {
             }
             let (_, body) = served.call(Method::GET, "/api/console/bootstrap", None).await;
             let value: serde_json::Value = serde_json::from_str(&body).expect("test: bootstrap JSON");
-            assert_eq!(value["override_active"], true, "bootstrap reflects live override");
+            assert_eq!(
+                value.get("override_active"),
+                Some(&serde_json::Value::Bool(true)),
+                "bootstrap reflects live override"
+            );
         })
         .await
         .expect("test: console deadline");
