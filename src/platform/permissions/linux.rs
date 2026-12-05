@@ -329,18 +329,11 @@ pub(super) fn collect_report() -> OsPermissionsReport {
 
     let has_pkexec = which::which("pkexec").is_ok();
     let sudo_probe = if which::which("sudo").is_ok() {
-        Some(run_probe_command("sudo", &["-n", "true"], PROBE_TIMEOUT))
+        Some(run_probe_command("sudo", &["-n", "true"], PROBE_TIMEOUT).map_err(|err| err.to_string()))
     } else {
         None
     };
-    let sudo_err = sudo_probe
-        .as_ref()
-        .and_then(|res| res.as_ref().err().map(ToString::to_string));
-    let sudo_ref = match (&sudo_probe, &sudo_err) {
-        (Some(Ok(out)), _) => Some(Ok(out)),
-        (_, Some(err)) => Some(Err(err.as_str())),
-        (None, None) => None,
-    };
+    let sudo_ref = sudo_probe.as_ref().map(|res| res.as_ref().map_err(String::as_str));
     let privilege_check = parse_privilege_automation(has_pkexec, sudo_ref);
 
     let autonomous_ready = gui_ready || headless_check.status == PermissionStatus::Granted;

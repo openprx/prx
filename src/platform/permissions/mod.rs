@@ -283,6 +283,7 @@ pub fn open_permission_settings(target: &str) -> Result<&'static str> {
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
+        let _ = uri;
         bail!(
             "opening OS permission settings URIs is unsupported on '{}'",
             std::env::consts::OS
