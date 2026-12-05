@@ -1164,3 +1164,58 @@ fn dispatch_esc_returns_cancelled() {
     assert_eq!(out, KeyDispatch::Cancelled);
     assert!(state.input.is_empty(), "Esc clears the in-flight draft");
 }
+
+#[test]
+fn copy_shortcuts_preserve_interrupt_and_draft() {
+    let _window = exit_window_guard();
+    let mut state = TuiState::new("p", "m");
+    state.start_stream("d");
+    state.input.set_text("draft");
+    for modifiers in [
+        KeyModifiers::SUPER,
+        KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        KeyModifiers::ALT,
+    ] {
+        for ch in ['c', 'C'] {
+            assert_eq!(
+                dispatch_global_key(key_mod(KeyCode::Char(ch), modifiers), &mut state),
+                KeyDispatch::CopySelectionOrLatest,
+                "copy shortcut must not interrupt"
+            );
+            assert_eq!(state.input.text(), "draft", "copy must preserve draft");
+        }
+    }
+    assert_eq!(
+        dispatch_global_key(ctrl_c(), &mut state),
+        KeyDispatch::InterruptTurn,
+        "bare Ctrl+C still interrupts"
+    );
+}
+
+#[test]
+fn task_switcher_aliases_include_shell_only_sessions() {
+    let mut state = TuiState::new("p", "m");
+    let mut shell = entry(1);
+    shell.kind = "shell";
+    state.sessions_cache = vec![shell];
+    assert_eq!(
+        dispatch_global_key(key(KeyCode::Down), &mut state),
+        KeyDispatch::TaskPanelDown,
+        "shell-only sessions support Down navigation"
+    );
+    for shortcut in [
+        key_mod(KeyCode::Char('g'), KeyModifiers::CONTROL),
+        key_mod(KeyCode::Char('g'), KeyModifiers::ALT),
+        key(KeyCode::F(2)),
+    ] {
+        assert!(
+            matches!(dispatch_global_key(shortcut, &mut state), KeyDispatch::SwitcherOpened { entries } if entries.len() == 1 && entries.first().is_some_and(|entry| entry.kind == "shell")),
+            "explicit switcher includes shell"
+        );
+        assert_eq!(
+            dispatch_global_key(shortcut, &mut state),
+            KeyDispatch::SwitcherClosed,
+            "same shortcut closes switcher"
+        );
+    }
+}

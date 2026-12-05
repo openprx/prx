@@ -77,8 +77,7 @@ use super::session_switch::request_diff_apply_approval;
 use super::session_switch::{
     ChatControlEvent, ChatSwitchCtx, PendingChatRewind, PendingDiffApply, RewindApprovalOutcome,
     apply_chat_session_switch, approval_already_pending_message, approval_in_progress, await_metadata_change,
-    record_child_summaries_awaited, resolve_rewind_approval, resume_saved_session_by_id,
-    should_ignore_session_event_after_chat_resume, start_new_chat_session,
+    record_child_summaries_awaited, resolve_rewind_approval, resume_saved_session_by_id, start_new_chat_session,
 };
 #[cfg(feature = "terminal-tui")]
 use super::terminal::TerminalGuard;
@@ -93,7 +92,6 @@ use super::views::collect_workspace_diff;
 #[cfg(feature = "terminal-tui")]
 use super::views::{
     attach_breadcrumb_for_transition, build_active_session_attach_projection, open_diff_view, open_transcript_view,
-    refresh_attached_session_view_from_ring,
 };
 use super::{
     CHAT_CONTROL_CHANNEL_CAPACITY, DOUBLE_CTRLC_WINDOW_MS, INPUT_CHANNEL_CAPACITY, TOOL_EVENT_CHANNEL_CAPACITY,

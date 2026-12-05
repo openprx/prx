@@ -848,6 +848,17 @@
                             tracing::debug!("Redux driver: shutdown.cancelled before turn complete");
                             break;
                         }
+                        maybe_event = session_event_rx.recv(), if session_events_open => {
+                            let Some(event) = maybe_event else { session_events_open = false; continue; };
+                            super::session_glue::handle_session_event(
+                                event, &ignored_session_events, &mut session_rings, &mut chat_sessions,
+                                &chat_dispatcher, sessions_redraw_handle.as_ref(),
+                                #[cfg(feature = "terminal-tui")]
+                                &chat_mirror,
+                                #[cfg(feature = "terminal-tui")]
+                                attached_follow.as_ref(),
+                            ).await;
+                        }
                         msg = input_rx.recv(), if turn_input_open => {
                             let Some(msg) = msg else {
                                 turn_input_open = false;
@@ -875,6 +886,12 @@
                                 &reap_policy,
                                 &tools_registry,
                                 daemon_control,
+                                Some(&mut super::session_glue::ActiveTurnFocusHandle {
+                                    attached_follow: &mut attached_follow,
+                                    attached_follow_seq: &mut attached_follow_seq,
+                                    chat_mirror: &chat_mirror,
+                                    sessions_redraw_handle: sessions_redraw_handle.as_ref(),
+                                }),
                             )
                             .await;
                             if plain_typed_queue {

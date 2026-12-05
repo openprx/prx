@@ -783,6 +783,10 @@ pub(super) fn run_tui_unified_loop(
         log_tui_input_event(&ev);
         match ev {
             Event::Key(key) => {
+                let previous_selection = transcript_selection.take();
+                if previous_selection.is_some() {
+                    let _ = redraw_tx.try_send(());
+                }
                 // Skip key-release events: terminals with
                 // KeyboardEnhancement flags (Kitty et al.) fire both Press
                 // and Release for one physical keystroke. Only Press /
@@ -903,6 +907,15 @@ pub(super) fn run_tui_unified_loop(
                     let _ = redraw_tx.try_send(());
                 }
                 match dispatch {
+                    tui::KeyDispatch::CopySelectionOrLatest => {
+                        if let Some(selection) = previous_selection.filter(|selection| selection.moved()) {
+                            let width = terminal.size().map_or(80, |size| size.width);
+                            copy_transcript_selection(&render_source, selection, width, chat_dispatcher, &redraw_tx);
+                        } else {
+                            super::copy_select::copy_latest_reply(&render_source);
+                        }
+                        let _ = redraw_tx.try_send(());
+                    }
                     tui::KeyDispatch::Submitted(text) => {
                         if switcher_open_before_dispatch {
                             let _ = chat_dispatcher.dispatch_or_log(
@@ -1325,9 +1338,29 @@ pub(super) fn run_tui_unified_loop(
             }
             Event::Mouse(mouse) => {
                 typed_run.clear();
-                if apply_fullscreen_mouse_scroll(mouse.kind, &mut fullscreen_scroll) {
+                let child_view = mirror.lock().focus.is_child_view();
+                if child_view
+                    && matches!(
+                        mouse.kind,
+                        crossterm::event::MouseEventKind::ScrollUp | crossterm::event::MouseEventKind::ScrollDown
+                    )
+                {
+                    transcript_selection = None;
+                    let size = terminal.size().map_or((80, 24), |s| (s.width, s.height));
+                    let rows = render_source.with_view(|view| tui::fullscreen_session_view_rows(view, size.0, size.1));
+                    scroll_active_session_view(
+                        &mirror,
+                        chat_dispatcher,
+                        &redraw_tx,
+                        super::copy_select::MOUSE_WHEEL_TRANSCRIPT_ROWS,
+                        mouse.kind == crossterm::event::MouseEventKind::ScrollUp,
+                        rows,
+                    );
+                } else if apply_fullscreen_mouse_scroll(mouse.kind, &mut fullscreen_scroll) {
                     transcript_selection = None;
                     let _ = redraw_tx.try_send(());
+                } else if child_view {
+                    transcript_selection = None;
                 } else if let Ok(size) = terminal.size() {
                     let point = {
                         render_source.with_view(|view| {
@@ -1389,8 +1422,9 @@ pub(super) fn run_tui_unified_loop(
                     }
                 }
             }
-            _ => {
-                // Focus / other events — ignore for now.
+            Event::FocusLost | Event::FocusGained => {
+                transcript_selection = None;
+                let _ = redraw_tx.try_send(());
             }
         }
     }

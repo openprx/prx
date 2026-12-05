@@ -48,6 +48,10 @@ pub(super) fn is_active_turn_local_command(input: &str) -> bool {
         || is_cost_command(&content)
         || is_workers_command(&content)
         || local_session_command(&content).is_some()
+        || matches!(
+            crate::chat::sessions::parse_session_command(&content),
+            Some(crate::chat::sessions::SessionCommand::Attach { .. } | crate::chat::sessions::SessionCommand::Detach)
+        )
 }
 
 #[cfg(feature = "terminal-tui")]
@@ -139,6 +143,7 @@ pub(super) async fn process_active_turn_input_message(
     reap_policy: &crate::chat::sessions::runtime::ReapPolicy,
     tools_registry: &[Box<dyn Tool>],
     daemon: DaemonControl<'_>,
+    focus: Option<&mut super::session_glue::ActiveTurnFocusHandle<'_>>,
 ) {
     let input = msg.into();
     let msg = &input.message;
@@ -148,6 +153,19 @@ pub(super) async fn process_active_turn_input_message(
         emit_chat_output(&output);
         publish_provider_worker_status(chat_dispatcher, provider_turn_workers);
         dispatch_provider_worker_cancel_signal(chat_dispatcher, signal_cancel);
+        return;
+    }
+    if let Some(focus_handle) = focus
+        && super::session_glue::try_handle_active_turn_focus_command(
+            msg,
+            focus_handle,
+            chat_dispatcher,
+            chat_sessions,
+            session_rings,
+            emit_chat_output,
+        )
+        .await
+    {
         return;
     }
     if let Some(output) = active_turn_local_command_output(
@@ -211,6 +229,7 @@ pub(super) async fn process_active_turn_input_batch<M: Into<crate::runtime::h2_e
     reap_policy: &crate::chat::sessions::runtime::ReapPolicy,
     tools_registry: &[Box<dyn Tool>],
     daemon: DaemonControl<'_>,
+    mut focus: Option<&mut super::session_glue::ActiveTurnFocusHandle<'_>>,
 ) {
     process_active_turn_input_message(
         msg,
@@ -227,6 +246,7 @@ pub(super) async fn process_active_turn_input_batch<M: Into<crate::runtime::h2_e
         reap_policy,
         tools_registry,
         daemon,
+        focus.as_deref_mut(),
     )
     .await;
     while let Ok(msg) = input_rx.try_recv() {
@@ -245,6 +265,7 @@ pub(super) async fn process_active_turn_input_batch<M: Into<crate::runtime::h2_e
             reap_policy,
             tools_registry,
             daemon,
+            focus.as_deref_mut(),
         )
         .await;
     }

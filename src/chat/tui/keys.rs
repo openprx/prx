@@ -65,6 +65,8 @@ pub enum KeyDispatch {
     /// The caller is responsible for firing the `CancellationToken` and
     /// keeping the input loop running so a new prompt can be entered.
     InterruptTurn,
+    /// Copy a selected transcript range or the latest assistant reply.
+    CopySelectionOrLatest,
     /// EOF (`Ctrl+D` on an empty buffer) — the event loop should exit.
     Exit,
     /// v1.1b: the Ctrl+G switcher overlay was opened over the supplied session
@@ -199,7 +201,9 @@ pub(super) fn bottom_chrome_session_entries(
     let active_seq = focus_active_entry_seq(focus);
     let mut shown: Vec<crate::chat::sessions::SwitcherEntry> = entries
         .iter()
-        .filter(|entry| entry.is_transcript() || !entry.is_terminal() || active_seq == Some(entry.seq))
+        .filter(|entry| {
+            entry.is_transcript() || active_seq == Some(entry.seq) || (entry.kind == "agent" && !entry.is_terminal())
+        })
         .cloned()
         .collect();
     // Left/Right cycle in the task block's order.
@@ -377,6 +381,13 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
         // Any other key ends the two-press exit window.
         super::exit_confirm::disarm();
     }
+    if matches!(key.code, KeyCode::Char('c' | 'C'))
+        && (key.modifiers == KeyModifiers::SUPER
+            || key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+            || key.modifiers == KeyModifiers::ALT)
+    {
+        return KeyDispatch::CopySelectionOrLatest;
+    }
     if ctrl_c {
         let idle = state.streaming.is_none() && state.pending_tool_approval.is_none();
         // Idle with an empty input: the first press arms a two-second window
@@ -511,7 +522,7 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
     // hint discoverable so the temporary divergence is not hidden.
     // Never falls through to the input box. Opening an empty switcher is still
     // valid — it shows the "no child TUI sessions" hint with an Esc to close.
-    if key.code == KeyCode::Char('g') && key.modifiers == KeyModifiers::CONTROL {
+    if is_task_switcher_key(key) {
         return open_task_panel(state);
     }
     if key.modifiers == KeyModifiers::NONE && matches!(state.focus, crate::chat::sessions::FocusTarget::Main) {
@@ -539,7 +550,9 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
         && key.modifiers == KeyModifiers::NONE
         && matches!(state.focus, crate::chat::sessions::FocusTarget::Main)
         && state.input.cursor.0.saturating_add(1) >= state.input.lines.len()
-        && !super::task_panel::passive_task_entries(&state.sessions_cache).is_empty()
+        && super::task_panel::session_task_entries(&state.sessions_cache)
+            .iter()
+            .any(|entry| entry.status == "running")
     {
         return KeyDispatch::TaskPanelDown;
     }
@@ -682,6 +695,11 @@ pub fn open_task_panel(state: &mut TuiState) -> KeyDispatch {
     KeyDispatch::SwitcherOpened { entries }
 }
 
+fn is_task_switcher_key(key: KeyEvent) -> bool {
+    (matches!(key.code, KeyCode::Char('g' | 'G')) && matches!(key.modifiers, KeyModifiers::CONTROL | KeyModifiers::ALT))
+        || (key.code == KeyCode::F(2) && key.modifiers == KeyModifiers::NONE)
+}
+
 pub(super) fn dispatch_switcher_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     // Up / Ctrl+P → previous; Down / Ctrl+N → next.
@@ -722,7 +740,7 @@ pub(super) fn dispatch_switcher_key(key: KeyEvent, state: &mut TuiState) -> KeyD
     }
     // Esc → close the switcher (resolve_esc gives CloseSwitcher when open).
     // Ctrl+G → toggle closed. Both just close.
-    if key.code == KeyCode::Esc || (ctrl && key.code == KeyCode::Char('g')) {
+    if key.code == KeyCode::Esc || is_task_switcher_key(key) {
         state.switcher = None;
         return KeyDispatch::SwitcherClosed;
     }

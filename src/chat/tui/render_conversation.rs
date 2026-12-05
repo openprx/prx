@@ -515,7 +515,7 @@ pub(super) const STATUS_LINE_HEIGHT: u16 = 1;
 
 pub(super) fn fullscreen_bottom_chrome_base_height<V: BottomChromeView + ?Sized>(state: &V) -> u16 {
     let visible_input_rows = state.input().lines.len().clamp(1, INPUT_MAX_VISIBLE_ROWS);
-    let input_height = u16::try_from(visible_input_rows.saturating_add(1)).unwrap_or(2);
+    let input_height = u16::try_from(visible_input_rows.saturating_add(2)).unwrap_or(3);
     TRANSCRIPT_CHROME_GAP_HEIGHT
         .saturating_add(input_height)
         .saturating_add(STATUS_LINE_HEIGHT)
@@ -523,7 +523,7 @@ pub(super) fn fullscreen_bottom_chrome_base_height<V: BottomChromeView + ?Sized>
 
 pub(super) fn fullscreen_bottom_chrome_height_for_width<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> u16 {
     let visible_input_rows = input_visual_rows_for_width(state, width).clamp(1, INPUT_MAX_VISIBLE_ROWS);
-    let input_height = u16::try_from(visible_input_rows.saturating_add(1)).unwrap_or(2);
+    let input_height = u16::try_from(visible_input_rows.saturating_add(2)).unwrap_or(3);
     TRANSCRIPT_CHROME_GAP_HEIGHT
         .saturating_add(input_height)
         .saturating_add(STATUS_LINE_HEIGHT)
@@ -542,7 +542,7 @@ pub(super) fn render_fullscreen_bottom_chrome_at<V: BottomChromeView + ?Sized>(
     panel: PanelRows,
 ) {
     let visible_input_rows = input_visual_rows_for_width(state, area.width).clamp(1, INPUT_MAX_VISIBLE_ROWS);
-    let input_height = u16::try_from(visible_input_rows.saturating_add(1)).unwrap_or(2);
+    let input_height = u16::try_from(visible_input_rows.saturating_add(2)).unwrap_or(3);
     let fixed_rows = TRANSCRIPT_CHROME_GAP_HEIGHT
         .saturating_add(input_height)
         .saturating_add(STATUS_LINE_HEIGHT);

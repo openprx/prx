@@ -911,3 +911,211 @@ pub(super) fn local_session_command(input: &str) -> Option<crate::chat::sessions
         _ => None,
     }
 }
+
+#[cfg(feature = "terminal-tui")]
+pub(super) struct ActiveTurnFocusHandle<'a> {
+    pub(super) attached_follow: &'a mut Option<crate::chat::sessions::id::SessionId>,
+    pub(super) attached_follow_seq: &'a mut Option<u64>,
+    pub(super) chat_mirror: &'a std::sync::Arc<parking_lot::Mutex<tui::TuiState>>,
+    pub(super) sessions_redraw_handle: Option<&'a mpsc::Sender<()>>,
+}
+
+#[cfg(feature = "terminal-tui")]
+pub(super) async fn try_handle_active_turn_focus_command(
+    msg: &crate::channels::traits::ChannelMessage,
+    handle: &mut ActiveTurnFocusHandle<'_>,
+    chat_dispatcher: &dispatcher::ChatDispatcher,
+    chat_sessions: &mut crate::chat::sessions::ChatSessionsHandle,
+    session_rings: &std::collections::HashMap<crate::chat::sessions::id::SessionId, crate::chat::sessions::SessionRing>,
+    emit_chat_output: &mut impl FnMut(&str),
+) -> bool {
+    use crate::chat::sessions::{FocusTarget, SessionCommand, id::SessionId, model::ManagedKind};
+    let (_, content) = super::input_queue::classify_input_priority(msg);
+    let Some(action) = crate::chat::sessions::parse_session_command(&content) else {
+        return false;
+    };
+    if !matches!(action, SessionCommand::Attach { .. } | SessionCommand::Detach) {
+        return false;
+    }
+    let synthetic = super::input_queue::is_synthetic_ui_command(msg);
+    if !super::input_queue::is_local_operator_input(msg) && !synthetic {
+        emit_chat_output("This session command requires local terminal operator input.");
+        return true;
+    }
+    let rollback = |handle: &ActiveTurnFocusHandle<'_>| {
+        let focus = crate::chat::sessions::focus::rollback_focus(*handle.attached_follow_seq);
+        handle.chat_mirror.lock().focus = focus;
+        let _ = chat_dispatcher.dispatch_or_log(
+            crate::chat::action::Action::SessionFocusChanged { focus },
+            "chat.active_focus_rollback",
+        );
+        if let Some(tx) = handle.sessions_redraw_handle {
+            let _ = tx.try_send(());
+        }
+    };
+    let (focus, view) = match action {
+        SessionCommand::Attach { seq } => {
+            if matches!(chat_sessions.kind_for_seq(seq).await, Ok(ManagedKind::Pty)) {
+                rollback(handle);
+                emit_chat_output("PTY attachment must wait until the main turn finishes.");
+                return true;
+            }
+            let run = match chat_sessions.resolve_run_id(seq).await {
+                Ok(run) => run,
+                Err(e) => {
+                    rollback(handle);
+                    emit_chat_output(&format!("Attach failed: {e}"));
+                    return true;
+                }
+            };
+            let sid = SessionId::from_run_id(&run);
+            let views = chat_sessions.snapshot().await;
+            let meta = views.iter().find(|view| view.seq == seq);
+            let tail = if meta.is_some_and(|view| view.kind == ManagedKind::Agent) {
+                Vec::new()
+            } else {
+                match chat_sessions.tail(seq, 20).await {
+                    Ok(lines) => lines
+                        .into_iter()
+                        .map(|line| format!("[{}] {}", line.role, line.content))
+                        .collect(),
+                    Err(e) => {
+                        emit_chat_output(&format!("Attach tail failed: {e}"));
+                        Vec::new()
+                    }
+                }
+            };
+            let (lines, truncated) = session_rings.get(&sid).map_or_else(
+                || (Vec::new(), false),
+                |ring| {
+                    (
+                        ring.recent_lines(crate::chat::sessions::event::DEFAULT_RING_CAPACITY),
+                        ring.is_truncated(),
+                    )
+                },
+            );
+            let projection = super::views::build_active_session_attach_projection(seq, meta, tail, lines, truncated);
+            if !synthetic
+                && let Some(breadcrumb) =
+                    super::views::attach_breadcrumb_for_transition(handle.attached_follow.is_some(), &projection)
+            {
+                emit_chat_output(breadcrumb);
+            }
+            *handle.attached_follow = Some(sid);
+            *handle.attached_follow_seq = Some(seq);
+            (FocusTarget::Session { seq }, Some(projection.view))
+        }
+        SessionCommand::Detach => {
+            let was_following = handle.attached_follow.take().is_some();
+            *handle.attached_follow_seq = None;
+            if !synthetic {
+                emit_chat_output(if was_following {
+                    "Back in the main chat."
+                } else {
+                    "Not currently following any session."
+                });
+            }
+            (FocusTarget::Main, None)
+        }
+        _ => return false,
+    };
+    {
+        let mut mirror = handle.chat_mirror.lock();
+        mirror.focus = focus;
+        mirror.active_session_view = view.clone();
+    }
+    let _ = chat_dispatcher.dispatch_or_log(
+        crate::chat::action::Action::SessionFocusChanged { focus },
+        "chat.active_focus_changed",
+    );
+    let _ = chat_dispatcher.dispatch_or_log(
+        crate::chat::action::Action::ActiveSessionViewUpdated { view },
+        "chat.active_focus_view",
+    );
+    if let Some(tx) = handle.sessions_redraw_handle {
+        let _ = tx.try_send(());
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn handle_session_event(
+    event: crate::chat::sessions::SessionEvent,
+    ignored_session_events: &std::collections::HashSet<crate::chat::sessions::id::SessionId>,
+    session_rings: &mut std::collections::HashMap<
+        crate::chat::sessions::id::SessionId,
+        crate::chat::sessions::SessionRing,
+    >,
+    chat_sessions: &mut crate::chat::sessions::ChatSessionsHandle,
+    chat_dispatcher: &dispatcher::ChatDispatcher,
+    sessions_redraw_handle: Option<&mpsc::Sender<()>>,
+    #[cfg(feature = "terminal-tui")] chat_mirror: &std::sync::Arc<parking_lot::Mutex<tui::TuiState>>,
+    #[cfg(feature = "terminal-tui")] attached_follow: Option<&crate::chat::sessions::id::SessionId>,
+) {
+    let sid = event.session_id().clone();
+    if super::session_switch::should_ignore_session_event_after_chat_resume(ignored_session_events, &event) {
+        return;
+    }
+    let ring = session_rings.entry(sid.clone()).or_insert_with(|| {
+        crate::chat::sessions::SessionRing::with_capacity(crate::chat::sessions::event::DEFAULT_RING_CAPACITY)
+    });
+    // A `Truncated` marker carries no output line; it only flags the
+    // ring so `/attach` shows `[output truncated]` for events the
+    // drainer had to drop on a full channel (P1 fix). Delta/ToolCall
+    // append their text as a new ring line.
+    let line = match &event {
+        crate::chat::sessions::SessionEvent::Delta { text, .. } => Some(text.clone()),
+        crate::chat::sessions::SessionEvent::ToolCall { summary, .. } => Some(summary.clone()),
+        crate::chat::sessions::SessionEvent::Truncated { .. } => {
+            ring.mark_truncated();
+            None
+        }
+        // NeedsInput: a background sub-agent suspended awaiting an
+        // operator approval decision. Record a ring line for `/attach`
+        // visibility; the non-intrusive `/approve` hint is surfaced
+        // below (after the seq is resolved). Status flips to
+        // `❓ needs-input` via the registry (already set by the
+        // resolver) on the next status refresh.
+        crate::chat::sessions::SessionEvent::NeedsInput { prompt, .. } => Some(format!("[needs approval] {prompt}")),
+        crate::chat::sessions::SessionEvent::Resumed { .. } => Some("[approval resolved — resuming]".to_string()),
+    };
+    if let Some(line) = line {
+        ring.push(line);
+    }
+    // NeedsInput / Resumed are control signals (not stream output):
+    // surface a non-intrusive operator hint with the session's `#N`
+    // and refresh the status line / switcher so the `❓` glyph and
+    // `needs-input` counter appear immediately, regardless of attach.
+    match &event {
+        crate::chat::sessions::SessionEvent::NeedsInput { prompt, .. } => {
+            let seq = chat_sessions.seq_for_id(&sid).await;
+            let label = seq.map(|n| format!("#{n}")).unwrap_or_else(|| sid.as_str().to_string());
+            surface_session_message(
+                chat_dispatcher,
+                sessions_redraw_handle,
+                &format!(
+                    "session {label} awaiting approval: {prompt} — /approve {} or /deny {} (/attach {} to inspect)",
+                    seq.map(|n| n.to_string()).unwrap_or_else(|| label.clone()),
+                    seq.map(|n| n.to_string()).unwrap_or_else(|| label.clone()),
+                    seq.map(|n| n.to_string()).unwrap_or_else(|| label.clone()),
+                ),
+            );
+        }
+        crate::chat::sessions::SessionEvent::Resumed { .. } => {
+            if let Some(tx) = sessions_redraw_handle {
+                let _ = tx.try_send(());
+            }
+        }
+        _ => {}
+    }
+    #[cfg(feature = "terminal-tui")]
+    if attached_follow == Some(&sid) {
+        super::views::refresh_attached_session_view_from_ring(
+            chat_mirror,
+            chat_dispatcher,
+            sessions_redraw_handle,
+            &sid,
+            ring,
+        );
+    }
+}

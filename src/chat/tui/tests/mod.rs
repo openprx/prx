@@ -4,12 +4,8 @@ use super::*;
 
 static MARKDOWN_CACHE_TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
-/// The two-press exit window is one per process. A test that presses Ctrl+C on
-/// an idle, empty input holds this lock for its whole run and starts with the
-/// window disarmed, so two such tests never see each other's armed state when
-/// the suite runs as threads. (Any other key press elsewhere also disarms the
-/// window; under nextest, which runs one process per test, nothing else can
-/// touch it.)
+/// Start each exit-window test with the window disarmed.
+/// Unit-test windows are isolated per test thread.
 static EXIT_CONFIRM_TEST_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 fn exit_window_guard() -> parking_lot::MutexGuard<'static, ()> {

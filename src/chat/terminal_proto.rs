@@ -295,6 +295,16 @@ fn display_image_iterm2(data: &[u8], name: &str) -> io::Result<()> {
 pub fn copy_to_clipboard(text: &str) -> io::Result<()> {
     let text = without_inert_marker_breaks(text);
     let text = text.as_ref();
+    let commands = native_clipboard_commands(
+        std::env::consts::OS,
+        std::env::var_os("WAYLAND_DISPLAY").is_some(),
+        std::env::var_os("WSL_INTEROP").is_some() || std::env::var_os("WSL_DISTRO_NAME").is_some(),
+    );
+    for (program, args) in commands {
+        if copy_to_command(program, args, text).is_ok() {
+            break;
+        }
+    }
     if let Err(error) = copy_to_tmux_buffer(text) {
         tracing::debug!(error = %crate::agent::diagnostics::error_class(&error), "tmux clipboard handoff failed; falling back to OSC 52");
     }
@@ -326,11 +336,35 @@ fn copy_to_tmux_buffer(text: &str) -> io::Result<()> {
         return Ok(());
     }
 
+    copy_to_command("tmux", &["load-buffer", "-w", "-"], text)
+}
+
+fn native_clipboard_commands(os: &str, wayland: bool, wsl: bool) -> Vec<(&'static str, &'static [&'static str])> {
+    match os {
+        "macos" => vec![("pbcopy", &[])],
+        "windows" => vec![("clip.exe", &[])],
+        "linux" => {
+            let mut commands: Vec<(&str, &[&str])> = Vec::new();
+            if wayland {
+                commands.push(("wl-copy", &[]));
+            }
+            commands.push(("xclip", &["-selection", "clipboard"]));
+            commands.push(("xsel", &["--clipboard", "--input"]));
+            if wsl {
+                commands.push(("clip.exe", &[]));
+            }
+            commands
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn copy_to_command(program: &str, args: &[&str], text: &str) -> io::Result<()> {
     // Stays synchronous on purpose: the whole clipboard path is blocking terminal
     // I/O driven from the TUI event loop. `std::process::Child` does not kill or
     // reap on drop, so every early return has to tear the child down explicitly.
-    let mut child = Command::new("tmux")
-        .args(["load-buffer", "-w", "-"])
+    let mut child = Command::new(program)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -355,7 +389,7 @@ fn copy_to_tmux_buffer(text: &str) -> io::Result<()> {
     if status.success() {
         Ok(())
     } else {
-        Err(io::Error::other("tmux load-buffer -w failed"))
+        Err(io::Error::other("clipboard command failed"))
     }
 }
 
@@ -441,6 +475,33 @@ mod tests {
         assert!(light.user_color.contains("34m"));
         let mono = ChatTheme::by_name("monokai");
         assert!(mono.user_color.contains("38;2;"));
+    }
+
+    #[test]
+    fn native_clipboard_order() {
+        let programs = |os, wayland, wsl| {
+            native_clipboard_commands(os, wayland, wsl)
+                .into_iter()
+                .map(|(program, _)| program)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(programs("macos", false, false), vec!["pbcopy"], "macOS backend");
+        assert_eq!(programs("windows", false, false), vec!["clip.exe"], "Windows backend");
+        assert_eq!(
+            programs("linux", true, true),
+            vec!["wl-copy", "xclip", "xsel", "clip.exe"],
+            "Wayland and WSL fallback order"
+        );
+        assert_eq!(
+            programs("linux", false, false),
+            vec!["xclip", "xsel"],
+            "X11 fallback order"
+        );
+        assert_eq!(
+            without_inert_marker_breaks("[\u{200b}image]"),
+            "[image]",
+            "copy restores marker text"
+        );
     }
 
     #[test]

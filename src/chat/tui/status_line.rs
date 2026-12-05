@@ -23,7 +23,7 @@ use unicode_width::UnicodeWidthStr;
 
 /// The key that opens the session switcher; the line's manage hint names it.
 /// Down on an empty input already scrolls the transcript, so it is not bound.
-pub(super) const MANAGE_KEY: &str = "Ctrl+G";
+pub(super) const MANAGE_KEY: &str = "Alt+G";
 
 /// Context use from this percentage on is shown in the attention colour.
 const CTX_ATTENTION_PCT: u64 = 85;
@@ -120,16 +120,15 @@ fn elide_middle(text: &str, max: usize) -> String {
     format!("{head}\u{2026}{suffix}")
 }
 
-/// Live background work of this chat: the sessions the Ctrl+G list (and
-/// `/sessions`) shows as running (agent, shell and PTY sessions, including
-/// those a background agent started), plus MCP tasks still being watched.
+/// Live non-agent background work: running shell and PTY sessions,
+/// including those an agent started, plus MCP tasks still being watched.
 /// Scheduled jobs are not counted. One number at every width.
 pub(super) fn background_task_count<V: BottomChromeView + ?Sized>(state: &V) -> usize {
     let sessions = state
         .sessions_entries()
         .iter()
         .filter(|entry| {
-            [ManagedKind::Agent, ManagedKind::Shell, ManagedKind::Pty]
+            [ManagedKind::Shell, ManagedKind::Pty]
                 .iter()
                 .any(|kind| entry.kind == kind.as_str())
                 && entry.status == "running"
@@ -209,20 +208,8 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
         Segment::new(chat_mode_label(state.chat_mode()), base_color(), Drop::Never).kept(0),
         Segment::new(access_label(state.autonomy_level()), base_color(), Drop::Never).kept(4),
     ];
-    let child_view = state.active_session_view().filter(|view| view.kind == "agent");
-    if child_view.is_none() {
-        // `ctx:–` only for restored turns not yet measured (a resume before its
-        // first turn). A typed command (`/bg`, `/help`) is echoed as a user
-        // row but is no main turn, so user rows do not count; an assistant
-        // reply exists only after a measured turn or in a restored session.
-        let has_history = state
-            .conversation_lines()
-            .iter()
-            .any(|line| matches!(line, super::ConversationLine::Assistant { .. }));
-        segments.push(ctx_segment(state.context_used_tokens(), state.context_window_tokens(), has_history).kept(5));
-    }
     let background = background_task_count(state);
-    if background > 0 && child_view.is_none() && !super::task_panel::task_block_shown(state) {
+    if background > 0 {
         let count_str = background.to_string();
         let bg_key = if background == 1 {
             "chat.status.bg_task_one"
@@ -245,6 +232,18 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
             )
             .kept(2),
         );
+    }
+    let child_view = state.active_session_view().filter(|view| view.kind == "agent");
+    if child_view.is_none() {
+        // `ctx:–` only for restored turns not yet measured (a resume before its
+        // first turn). A typed command (`/bg`, `/help`) is echoed as a user
+        // row but is no main turn, so user rows do not count; an assistant
+        // reply exists only after a measured turn or in a restored session.
+        let has_history = state
+            .conversation_lines()
+            .iter()
+            .any(|line| matches!(line, super::ConversationLine::Assistant { .. }));
+        segments.push(ctx_segment(state.context_used_tokens(), state.context_window_tokens(), has_history).kept(5));
     }
     if let Some(queue) = render_main_queue_status(state.main_queue_status()) {
         segments.push(Segment::new(queue, status_style::attention(), Drop::Never).kept(3));

@@ -216,7 +216,7 @@ pub(super) fn render_input<V: BottomChromeView + ?Sized>(frame: &mut Frame, area
         prompt_span
     };
     let continuation = " ".repeat(prompt_width);
-    let max_visible_rows = area.height.saturating_sub(1).max(1) as usize;
+    let max_visible_rows = area.height.saturating_sub(2).max(1) as usize;
     let content_width = usize::from(area.width).saturating_sub(prompt_width).max(1);
     let display_lines = input_ref.display_lines();
     let wrapped_rows = wrap_input_rows(&display_lines, content_width);
@@ -256,7 +256,7 @@ pub(super) fn render_input<V: BottomChromeView + ?Sized>(frame: &mut Frame, area
     let input = Paragraph::new(Text::from(rendered_lines))
         .block(
             Block::default()
-                .borders(Borders::TOP)
+                .borders(Borders::TOP | Borders::BOTTOM)
                 .title(input_title.as_str())
                 .border_style(Style::default().fg(super::status_style::context())),
         )
@@ -285,7 +285,7 @@ pub(super) fn render_input<V: BottomChromeView + ?Sized>(frame: &mut Frame, area
         let cx = area.x.saturating_add(prefix_cols).saturating_add(col_offset);
         let cy = area.y.saturating_add(1).saturating_add(row_offset);
         // Only place cursor if it falls within the box bounds.
-        if cx < area.x.saturating_add(area.width) && cy < area.y.saturating_add(area.height) {
+        if cx < area.x.saturating_add(area.width) && cy < area.y.saturating_add(area.height.saturating_sub(1)) {
             frame.set_cursor_position((cx, cy));
         }
     }
@@ -321,7 +321,7 @@ pub(crate) fn key_help_text() -> String {
             crate::i18n::tr("chat.keys.label.session_arrows"),
             "chat.keys.action.switch_session",
         ),
-        ("Ctrl+G".to_owned(), "chat.keys.action.sessions"),
+        ("Ctrl+G / Alt+G / F2".to_owned(), "chat.keys.action.sessions"),
         ("Ctrl+O".to_owned(), "chat.keys.action.transcript"),
         ("Ctrl+T".to_owned(), "chat.keys.action.toggle_tools"),
         ("Ctrl+X Ctrl+E".to_owned(), "chat.keys.action.external_editor"),

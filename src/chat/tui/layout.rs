@@ -261,12 +261,12 @@ impl BottomChromeView for crate::chat::state::UiSnapshot {
 pub(super) const TRANSCRIPT_CHROME_GAP_HEIGHT: u16 = 1;
 
 /// Minimum height (rows) of the pinned fullscreen bottom chrome. Reserves space
-/// for the transcript gap, the input box (border and one row), and the status
+/// for the transcript gap, the input box (two borders and one row), and the status
 /// line.
-pub const BOTTOM_CHROME_MIN_HEIGHT: u16 = 4;
+pub const BOTTOM_CHROME_MIN_HEIGHT: u16 = 5;
 
 /// Hard upper bound on the pinned fullscreen bottom chrome height.
-pub const BOTTOM_CHROME_MAX_HEIGHT: u16 = 24;
+pub const BOTTOM_CHROME_MAX_HEIGHT: u16 = 25;
 
 /// Desired body height for the focused line-session viewport (P2). Header is
 /// additional. The actual render height is capped by the available terminal

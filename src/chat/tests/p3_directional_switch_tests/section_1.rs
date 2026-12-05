@@ -572,6 +572,7 @@ async fn p4a_active_turn_event_pump_preserves_cancel_local_and_enqueue_order() {
         &reap_policy,
         &tools_registry,
         daemon_control,
+        None,
     )
     .await;
 
@@ -677,6 +678,7 @@ async fn dispatch_assignment_during_a_turn(
         &reap_policy,
         &tools_registry,
         daemon_control,
+        None,
     )
     .await;
 
@@ -804,6 +806,7 @@ async fn p4a_active_turn_quit_is_queued_for_delayed_exit() {
         &reap_policy,
         &tools_registry,
         daemon_control,
+        None,
     )
     .await;
 
@@ -1727,4 +1730,98 @@ fn visible_input_pop_preserves_queue_while_provider_worker_active() {
         "blocked visible input must not be marked dispatched"
     );
     assert_eq!(scheduler.status().main_queue_status().queued, 1);
+}
+
+#[tokio::test]
+async fn active_turn_focus_commands_bypass_queue() {
+    let run = crate::tools::sessions_spawn::SubAgentRun {
+        id: "focus-child".into(),
+        task: "child".into(),
+        owner_id: None,
+        topic_id: None,
+        source_message_event_id: None,
+        started_at: chrono::Utc::now(),
+        finished_at: None,
+        status: crate::tools::sessions_spawn::SubAgentStatus::Running,
+        recipient: None,
+        channel_name: None,
+        abort_handle: None,
+        process_control: None,
+        task_control: None,
+        history: Default::default(),
+        steer_tx: None,
+        parent_run_id: None,
+        session_scope_key: String::new(),
+        spawn_depth: 0,
+        delegation: None,
+        token_usage_records: Vec::new(),
+        progress: crate::agent::idle::child_beat(),
+        batch_id: None,
+        agent_partition: None,
+    };
+    let mut sessions =
+        crate::chat::sessions::ChatSessionsHandle::new(std::sync::Arc::new(tokio::sync::RwLock::new(vec![run])));
+    let mut backlog = std::collections::VecDeque::new();
+    let mut scheduler = crate::chat::turn_scheduler::TurnScheduler::new();
+    let task = scheduler.enqueue("main", crate::chat::turn_scheduler::TurnPriority::Normal, 0);
+    scheduler.start_task(task).expect("main starts");
+    let mut workers = crate::chat::turn_worker::ProviderTurnWorkerRegistry::new();
+    let (dispatcher, _rx) = dispatcher::ChatDispatcher::new();
+    let session = session::ChatSession::new("p", "m");
+    let mirror = std::sync::Arc::new(parking_lot::Mutex::new(crate::chat::tui::TuiState::new("p", "m")));
+    let mut follow = None;
+    let mut seq = None;
+    let mut archive = ReapedSessionLogArchive::default();
+    let rings = std::collections::HashMap::new();
+    let policy = crate::chat::sessions::runtime::ReapPolicy::default();
+    let config = Config::default();
+    let daemon = DaemonControl {
+        config: &config,
+        dispatcher: &dispatcher,
+        redraw_tx: None,
+    };
+    for (command, expected) in [("/attach 1", Some(1)), ("/detach", None)] {
+        let mut msg = input_msg(command);
+        msg.sender = SYNTHETIC_UI_COMMAND_SENDER.into();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            process_active_turn_input_message(
+                msg,
+                &mut |_| {},
+                &mut backlog,
+                &mut scheduler,
+                &mut workers,
+                Some(task),
+                &dispatcher,
+                &session,
+                &mut sessions,
+                &rings,
+                &mut archive,
+                &policy,
+                &[],
+                daemon,
+                Some(&mut crate::chat::session_glue::ActiveTurnFocusHandle {
+                    attached_follow: &mut follow,
+                    attached_follow_seq: &mut seq,
+                    chat_mirror: &mirror,
+                    sessions_redraw_handle: None,
+                }),
+            ),
+        )
+        .await
+        .expect("focus command must finish while main is running");
+        assert_eq!(seq, expected, "focus sequence must follow command");
+        assert_eq!(follow.is_some(), expected.is_some(), "routing must follow command");
+        assert_eq!(
+            mirror.lock().focus,
+            crate::chat::sessions::focus::rollback_focus(expected),
+            "mirror must follow command"
+        );
+        assert!(backlog.is_empty(), "focus must not enter backlog");
+        assert_eq!(
+            scheduler.status().main_queue_status().queued,
+            0,
+            "focus must not schedule a turn"
+        );
+    }
 }

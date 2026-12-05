@@ -447,13 +447,16 @@ fn streaming_preview_scroll_keeps_tail_visible() {
 
 #[test]
 fn fullscreen_bottom_chrome_height_expands_with_input_not_streaming() {
-    // Resting state: transcript gap (1) + status (1) + input border (1) +
-    // input row (1) + footer (1) = 5. Streaming is rendered at the
+    // Resting state: transcript gap (1) + status (1) + input borders (2) +
+    // input row (1) = 5. Streaming is rendered at the
     // transcript tail, not in bottom chrome. A long multi-line input adds
     // rows up to the visible cap.
     let mut state = TuiState::new("p", "m");
     let idle = fullscreen_bottom_chrome_height(&state);
-    assert!(idle >= BOTTOM_CHROME_MIN_HEIGHT);
+    assert_eq!(
+        idle, BOTTOM_CHROME_MIN_HEIGHT,
+        "idle chrome reserves both input borders"
+    );
     assert!(idle <= BOTTOM_CHROME_MAX_HEIGHT);
 
     state.start_stream("d-live");
@@ -502,10 +505,15 @@ fn fullscreen_empty_chat_draws_transcript_pane_and_pinned_chrome() {
             .is_some_and(|row| row.contains('\u{203A}')),
         "the input prompt sits directly under the input rule: {rows:?}"
     );
+    assert!(
+        rows.get(rule_row.saturating_add(2))
+            .is_some_and(|row| row.starts_with('\u{2500}')),
+        "the bottom input rule separates the prompt from the status line: {rows:?}"
+    );
     assert_eq!(
         rows.len().saturating_sub(rule_row),
-        3,
-        "rule, prompt and status line are the whole bottom chrome: {rows:?}"
+        4,
+        "two rules, prompt and status line are the whole bottom chrome: {rows:?}"
     );
     assert!(
         !rows.iter().any(|row| row.contains("Input")),

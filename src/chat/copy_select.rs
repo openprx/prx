@@ -136,12 +136,8 @@ pub(super) fn copy_transcript_selection(
     }
     match terminal_proto::copy_to_clipboard(&content) {
         Ok(()) => {
-            let suffix = if truncated { " (truncated to 74 KiB)" } else { "" };
-            surface_session_message(
-                chat_dispatcher,
-                Some(redraw_tx),
-                &format!("Copied selected transcript rows to clipboard{suffix}."),
-            );
+            tracing::debug!(truncated, "Copied selected transcript rows");
+            let _ = redraw_tx.try_send(());
         }
         Err(error) => surface_session_message(chat_dispatcher, Some(redraw_tx), &format!("Copy failed: {error}")),
     }
@@ -166,4 +162,21 @@ pub(super) fn slice_display_columns(input: &str, start: usize, end: usize) -> St
         }
     }
     output
+}
+
+#[cfg(feature = "terminal-tui")]
+pub(super) fn copy_latest_reply(render_source: &RenderSource) {
+    let content = render_source.with_view(|view| {
+        view.conversation_lines().iter().rev().find_map(|line| match line {
+            tui::ConversationLine::Assistant { content } => {
+                Some(truncate_utf8_to_byte_cap(content, COPY_OSC52_MAX_BYTES).0)
+            }
+            _ => None,
+        })
+    });
+    if let Some(content) = content
+        && let Err(error) = terminal_proto::copy_to_clipboard(&content)
+    {
+        tracing::debug!(error = %crate::agent::diagnostics::error_class(&error), "Clipboard copy failed");
+    }
 }

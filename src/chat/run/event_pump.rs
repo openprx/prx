@@ -250,6 +250,12 @@ loop {
                         &reap_policy,
                         &tools_registry,
                         daemon_control,
+                        Some(&mut super::session_glue::ActiveTurnFocusHandle {
+                            attached_follow: &mut attached_follow,
+                            attached_follow_seq: &mut attached_follow_seq,
+                            chat_mirror: &chat_mirror,
+                            sessions_redraw_handle: sessions_redraw_handle.as_ref(),
+                        }),
                     )
                     .await;
                     if plain_typed_queue {
@@ -695,80 +701,14 @@ loop {
                     session_events_open = false;
                     continue;
                 };
-                let sid = event.session_id().clone();
-                if should_ignore_session_event_after_chat_resume(&ignored_session_events, &event) {
-                    continue;
-                }
-                let ring = session_rings
-                    .entry(sid.clone())
-                    .or_insert_with(|| crate::chat::sessions::SessionRing::with_capacity(
-                        crate::chat::sessions::event::DEFAULT_RING_CAPACITY,
-                    ));
-                // A `Truncated` marker carries no output line; it only flags the
-                // ring so `/attach` shows `[output truncated]` for events the
-                // drainer had to drop on a full channel (P1 fix). Delta/ToolCall
-                // append their text as a new ring line.
-                let line = match &event {
-                    crate::chat::sessions::SessionEvent::Delta { text, .. } => Some(text.clone()),
-                    crate::chat::sessions::SessionEvent::ToolCall { summary, .. } => Some(summary.clone()),
-                    crate::chat::sessions::SessionEvent::Truncated { .. } => {
-                        ring.mark_truncated();
-                        None
-                    }
-                    // NeedsInput: a background sub-agent suspended awaiting an
-                    // operator approval decision. Record a ring line for `/attach`
-                    // visibility; the non-intrusive `/approve` hint is surfaced
-                    // below (after the seq is resolved). Status flips to
-                    // `❓ needs-input` via the registry (already set by the
-                    // resolver) on the next status refresh.
-                    crate::chat::sessions::SessionEvent::NeedsInput { prompt, .. } => {
-                        Some(format!("[needs approval] {prompt}"))
-                    }
-                    crate::chat::sessions::SessionEvent::Resumed { .. } => {
-                        Some("[approval resolved — resuming]".to_string())
-                    }
-                };
-                if let Some(line) = line {
-                    ring.push(line);
-                }
-                // NeedsInput / Resumed are control signals (not stream output):
-                // surface a non-intrusive operator hint with the session's `#N`
-                // and refresh the status line / switcher so the `❓` glyph and
-                // `needs-input` counter appear immediately, regardless of attach.
-                match &event {
-                    crate::chat::sessions::SessionEvent::NeedsInput { prompt, .. } => {
-                        let seq = chat_sessions.seq_for_id(&sid).await;
-                        let label = seq
-                            .map(|n| format!("#{n}"))
-                            .unwrap_or_else(|| sid.as_str().to_string());
-                        surface_session_message(
-                            &chat_dispatcher,
-                            sessions_redraw_handle.as_ref(),
-                            &format!(
-                                "session {label} awaiting approval: {prompt} — /approve {} or /deny {} (/attach {} to inspect)",
-                                seq.map(|n| n.to_string()).unwrap_or_else(|| label.clone()),
-                                seq.map(|n| n.to_string()).unwrap_or_else(|| label.clone()),
-                                seq.map(|n| n.to_string()).unwrap_or_else(|| label.clone()),
-                            ),
-                        );
-                    }
-                    crate::chat::sessions::SessionEvent::Resumed { .. } => {
-                        if let Some(tx) = sessions_redraw_handle.as_ref() {
-                            let _ = tx.try_send(());
-                        }
-                    }
-                    _ => {}
-                }
-                #[cfg(feature = "terminal-tui")]
-                if attached_follow.as_ref() == Some(&sid) {
-                    refresh_attached_session_view_from_ring(
-                        &chat_mirror,
-                        &chat_dispatcher,
-                        sessions_redraw_handle.as_ref(),
-                        &sid,
-                        ring,
-                    );
-                }
+                super::session_glue::handle_session_event(
+                    event, &ignored_session_events, &mut session_rings, &mut chat_sessions,
+                    &chat_dispatcher, sessions_redraw_handle.as_ref(),
+                    #[cfg(feature = "terminal-tui")]
+                    &chat_mirror,
+                    #[cfg(feature = "terminal-tui")]
+                    attached_follow.as_ref(),
+                ).await;
                 continue;
             }
         }

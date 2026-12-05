@@ -80,11 +80,13 @@ pub(super) fn session_task_entries(entries: &[SwitcherEntry]) -> Vec<SwitcherEnt
     tasks
 }
 
-/// The list of the passive block: every task of the session while at least one
-/// runs, empty otherwise.
+/// The passive block shows only agents while at least one agent runs.
 pub(super) fn passive_task_entries(entries: &[SwitcherEntry]) -> Vec<SwitcherEntry> {
-    if entries.iter().any(|entry| is_task(entry) && entry.status == "running") {
+    if task_panel_has_running(entries) {
         session_task_entries(entries)
+            .into_iter()
+            .filter(|entry| entry.kind == ManagedKind::Agent.as_str())
+            .collect()
     } else {
         Vec::new()
     }
@@ -92,7 +94,9 @@ pub(super) fn passive_task_entries(entries: &[SwitcherEntry]) -> Vec<SwitcherEnt
 
 /// Whether a background task is running (the passive panel is shown).
 pub fn task_panel_has_running(entries: &[SwitcherEntry]) -> bool {
-    entries.iter().any(|entry| is_task(entry) && entry.status == "running")
+    entries
+        .iter()
+        .any(|entry| entry.kind == ManagedKind::Agent.as_str() && entry.status == "running")
 }
 
 /// Entries the focused list starts with: every task of the session.
@@ -159,12 +163,6 @@ fn panel_plan<V: BottomChromeView + ?Sized>(state: &V, max_height: u16) -> Optio
         return None;
     }
     Some(Plan::new(passive, PASSIVE_MAX_ROWS, max_height))
-}
-
-/// Whether the block is on screen. While it is, the status line leaves out the
-/// background-task segments the block replaces.
-pub(super) fn task_block_shown<V: BottomChromeView + ?Sized>(state: &V) -> bool {
-    panel_plan(state, u16::MAX).is_some()
 }
 
 /// Rows the block takes under the status line, given the frame height and the

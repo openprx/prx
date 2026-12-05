@@ -359,6 +359,11 @@ fn child_sessions_add_no_rows_between_transcript_and_input() {
         "the input rule sits directly above the prompt: {rows:?}"
     );
     assert!(
+        rows.get(input_row.saturating_add(1))
+            .is_some_and(|row| row.contains('\u{2500}')),
+        "the bottom rule sits directly below the prompt: {rows:?}"
+    );
+    assert!(
         rows.last().is_some_and(|row| row.contains("#3")) && !rows.iter().any(|row| row.contains("main chat")),
         "the task block is the last rows of the screen, below the status line: {rows:?}"
     );
@@ -906,4 +911,37 @@ fn transcript_viewer_shows_no_input_row() {
         rows.last().is_some_and(|row| row.contains("Esc to close")),
         "the viewer's own hint row sits at the bottom: {rows:?}"
     );
+}
+
+#[test]
+fn shell_status_is_independent_of_passive_agent_panel() {
+    let mut state = TuiState::new("p", "m");
+    let mut shell = entry(1);
+    shell.kind = "shell";
+    state.sessions_cache = vec![shell];
+    assert!(
+        !crate::chat::tui::task_panel_has_running(&state.sessions_cache),
+        "shell alone must not open passive panel"
+    );
+    for include_agent in [false, true] {
+        if include_agent {
+            state.sessions_cache.push(entry(2));
+        }
+        let line = render_status_bar_text(&state, 160);
+        assert!(
+            line.contains("full access · 1 background task"),
+            "shell indicator follows autonomy: {line}"
+        );
+        let mut scroll = FullscreenTranscriptScroll::default();
+        let rows = fullscreen_rows(&state, 120, 24, &mut scroll);
+        assert!(
+            !rows.iter().any(|row| row.contains("#1 shell")),
+            "passive panel excludes shell: {rows:?}"
+        );
+        assert_eq!(
+            rows.iter().any(|row| row.contains("#2")),
+            include_agent,
+            "agent panel visibility: {rows:?}"
+        );
+    }
 }
