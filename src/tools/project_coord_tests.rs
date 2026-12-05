@@ -402,9 +402,7 @@ async fn synthetic_project_a_and_b_isolation_global_sharing_and_relocation() {
         "moving/renaming Project A directory must preserve its exact project_id"
     );
     let mem_a_restarted = base_mem
-        .with_project_scope(ProjectScopeMode::Project(
-            cfg_a_moved.active_project_id().unwrap().to_string(),
-        ))
+        .with_project_scope(ProjectScopeMode::Project(cfg_a_moved.active_project_id().unwrap()))
         .unwrap();
     let recalled_after_move = mem_a_restarted.recall("alpha rust service", 5, None).await.unwrap();
     assert_eq!(recalled_after_move.len(), 1);
@@ -480,7 +478,7 @@ async fn context_recall_relevance_floor_content_dedup_cjk_fts_and_provenance() {
             source_kind: "tool_output".to_string(),
             source_uri: None,
             title: None,
-            content: format!("handoff_checkpoint_token git worktree list   output   identical"),
+            content: "handoff_checkpoint_token git worktree list   output   identical".to_string(),
             mime_type: Some("text/plain".to_string()),
             visibility: MemoryVisibility::Workspace,
             metadata_json: None,
@@ -533,17 +531,16 @@ async fn context_recall_relevance_floor_content_dedup_cjk_fts_and_provenance() {
         .iter()
         .filter(|r| r.chunk.document_id.starts_with("tool-output:shell:wt-"))
         .count();
-    let spec_chunks: Vec<_> = ranked
+    let spec_chunk_count = ranked
         .iter()
         .filter(|r| r.chunk.document_id == "doc-curated-spec")
-        .collect();
+        .count();
     assert_eq!(
         shell_count, 1,
         "3 identical tool-output:shell runs must collapse to 1 via normalized content_sha256"
     );
     assert_eq!(
-        spec_chunks.len(),
-        2,
+        spec_chunk_count, 2,
         "distinct chunks of the same spec document must NOT be collapsed as duplicates"
     );
     assert_eq!(

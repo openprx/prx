@@ -167,7 +167,7 @@ fn long_unspaced_cjk_user_message_keeps_prompt_attached_to_first_row() {
             row.push_str(cell.symbol());
         }
     }
-    let row0 = rows[0].trim_end();
+    let row0 = rows.first().map_or("", String::as_str).trim_end();
     assert!(
         row0.starts_with("> 1-6\u{ac00}\u{ac01}\u{ac02}"),
         "row 0 must keep '> ' attached to the leading wide sentence instead of stranding '>', got {row0:?}"

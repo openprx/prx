@@ -909,8 +909,8 @@ mod tests {
         let delivered = inbox_b.poll().expect("test: poll inbox B");
         assert_eq!(delivered.len(), 1);
         assert_eq!(
-            delivered[0].text,
-            format!("[message from {session_a_key}/main]\nhandoff from controller alpha")
+            delivered.first().map(|item| item.text.as_str()),
+            Some(format!("[message from {session_a_key}/main]\nhandoff from controller alpha").as_str())
         );
     }
 }

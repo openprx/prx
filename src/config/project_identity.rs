@@ -696,7 +696,7 @@ mod tests {
             workspace_dir: ws.clone(),
             ..Config::default()
         };
-        cfg_main.runtime.workdir = Some(repo_a.clone());
+        cfg_main.runtime.workdir = Some(repo_a);
 
         let mut cfg_wt = Config {
             workspace_dir: ws.clone(),
