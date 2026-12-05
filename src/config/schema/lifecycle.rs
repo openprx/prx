@@ -1019,6 +1019,15 @@ impl Config {
         let defaults =
             toml::Value::try_from(Self::default()).context("Failed to convert default config into TOML value")?;
         omit_default_empty_arrays(&mut value, &defaults);
+        if !self.agent.compaction.max_context_tokens_explicit
+            && let Some(compaction) = value
+                .get_mut("agent")
+                .and_then(toml::Value::as_table_mut)
+                .and_then(|agent| agent.get_mut("compaction"))
+                .and_then(toml::Value::as_table_mut)
+        {
+            compaction.remove("max_context_tokens");
+        }
         crate::config::secret_paths::encrypt_at_rest(&mut value, &store)?;
         Ok(value)
     }

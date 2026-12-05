@@ -35,6 +35,13 @@ max_context = 1000000
 
     let loaded = Config::load_from_path(&config_path, dir.path().join("workspace")).unwrap();
     assert!(!loaded.agent.compaction.max_context_tokens_explicit);
+    let stored = loaded.to_stored_toml_string().unwrap();
+    std::fs::write(&config_path, &stored).unwrap();
+    let reloaded = Config::load_from_path(&config_path, dir.path().join("workspace")).unwrap();
+    assert!(
+        !reloaded.agent.compaction.max_context_tokens_explicit,
+        "saving an implicit compaction config must not persist a hardcoded max_context_tokens override"
+    );
 
     std::fs::write(
         &config_path,
