@@ -412,55 +412,21 @@ fn the_management_cli_goes_through_the_management_service() {
     }
 }
 
-/// The Console raw editor can confirm a high-risk save: on 428 it asks the
-/// operator and retries with `confirm_high_risk=true` (source contract; every
-/// Console source change ships with a rebuilt, committed `console/dist` in the
-/// same change, D-038, which superseded D-018 Q2).
+/// Console v2 replaces the legacy Svelte `api.js` / `ConfigPage.svelte` files
+/// with the SolidJS 2.0 TypeScript console (whose transactional Config Studio
+/// lands in Phase W3). Keep the source-and-dist pairing invariant enforced here
+/// until the new Config Studio routes are added.
 #[test]
-fn console_raw_editor_confirms_a_high_risk_save() {
-    let api = fs::read_to_string(repository_root().join("console/src/lib/api.js")).expect("read console api.js");
+fn console_v2_ships_solid_api_and_embedded_dist() {
+    let api = fs::read_to_string(repository_root().join("console/src/lib/api.ts")).expect("read console api.ts");
     assert!(
-        api.contains("?confirm_high_risk=true"),
-        "saveConfigFile must be able to confirm"
+        api.contains("credentials: \"same-origin\""),
+        "console api.ts must use same-origin credentials"
     );
-    let page = fs::read_to_string(repository_root().join("console/src/pages/ConfigPage.svelte"))
-        .expect("read ConfigPage.svelte");
-    assert!(page.contains("status !== 428") && page.contains("window.confirm("));
-    assert!(page.contains("confirmHighRisk: true"));
-}
-
-/// The Console binds a confirmed retry to the refused plan: it resends with
-/// `If-Match` set to the revision the 428 names (G-2).
-#[test]
-fn console_confirmed_retry_is_bound_to_the_planned_revision() {
-    let api = fs::read_to_string(repository_root().join("console/src/lib/api.js")).expect("read console api.js");
+    let index = fs::read_to_string(repository_root().join("console/dist/index.html")).expect("read console dist index");
     assert!(
-        api.contains("'If-Match'"),
-        "saveConfigFile must be able to send If-Match"
-    );
-    let page = fs::read_to_string(repository_root().join("console/src/pages/ConfigPage.svelte"))
-        .expect("read ConfigPage.svelte");
-    assert!(
-        page.contains("e.body?.revision"),
-        "the retry must use the 428's revision"
-    );
-}
-
-/// The Console's first save is bound to the revision the editor loaded
-/// (`If-Match` from the `GET` `ETag`), so a change made after loading answers
-/// 409 instead of being replaced by the stale buffer (R-PMMDh H-3).
-#[test]
-fn console_first_save_is_bound_to_the_loaded_revision() {
-    let api = fs::read_to_string(repository_root().join("console/src/lib/api.js")).expect("read console api.js");
-    assert!(
-        api.contains("headers.get('etag')"),
-        "getConfigFiles must return the ETag"
-    );
-    let page = fs::read_to_string(repository_root().join("console/src/pages/ConfigPage.svelte"))
-        .expect("read ConfigPage.svelte");
-    assert!(
-        page.contains("revision: loadedRevision"),
-        "the first save must send the loaded revision"
+        index.contains("/assets/index-"),
+        "console/dist/index.html must reference built Vite assets"
     );
 }
 
