@@ -1,5 +1,4 @@
 use crate::auth::AuthService;
-use crate::auth::openai_oauth::extract_account_id;
 use crate::providers::ProviderRuntimeOptions;
 use crate::providers::traits::{
     ChatMessage, ChatRequest as ProviderChatRequest, ChatResponse as ProviderChatResponse, Provider, StreamChunk,
@@ -20,7 +19,7 @@ use std::time::Duration;
 /// streaming path.
 const STREAM_DECODER_LABEL: &str = "OpenAI Codex";
 
-const CODEX_RESPONSES_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
+const CODEX_RESPONSES_URL: &str = "https://api.openai.com/v1/responses";
 const DEFAULT_CODEX_INSTRUCTIONS: &str = "You are OpenPRX, a concise and helpful coding assistant.";
 const DEFAULT_CODEX_STREAM_IDLE_TIMEOUT_SECS: u64 = 45;
 const MAX_CODEX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
@@ -36,7 +35,7 @@ pub struct OpenAiCodexProvider {
 #[derive(Debug, Serialize)]
 struct ResponsesRequest {
     model: String,
-    input: Vec<ResponsesInput>,
+    input: Vec<ResponsesInputItem>,
     instructions: String,
     store: bool,
     stream: bool,
@@ -50,9 +49,25 @@ struct ResponsesRequest {
 }
 
 #[derive(Debug, Serialize)]
-struct ResponsesInput {
-    role: String,
-    content: Vec<ResponsesInputContent>,
+#[serde(untagged)]
+enum ResponsesInputItem {
+    Message {
+        role: String,
+        content: Vec<ResponsesInputContent>,
+    },
+    FunctionCall {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        call_id: String,
+        name: String,
+        arguments: String,
+    },
+    FunctionCallOutput {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        call_id: String,
+        output: String,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -159,15 +174,15 @@ fn normalize_model_id(model: &str) -> &str {
     model.rsplit('/').next().unwrap_or(model)
 }
 
-fn build_responses_input(messages: &[ChatMessage]) -> (String, Vec<ResponsesInput>) {
+fn build_responses_input(messages: &[ChatMessage]) -> (String, Vec<ResponsesInputItem>) {
     let mut system_parts: Vec<&str> = Vec::new();
-    let mut input: Vec<ResponsesInput> = Vec::new();
+    let mut input: Vec<ResponsesInputItem> = Vec::new();
 
     for msg in messages {
         match msg.role.as_str() {
             "system" => system_parts.push(&msg.content),
             "user" => {
-                input.push(ResponsesInput {
+                input.push(ResponsesInputItem::Message {
                     role: "user".to_string(),
                     content: vec![ResponsesInputContent {
                         kind: "input_text".to_string(),
@@ -176,13 +191,51 @@ fn build_responses_input(messages: &[ChatMessage]) -> (String, Vec<ResponsesInpu
                 });
             }
             "assistant" => {
-                input.push(ResponsesInput {
+                if let Ok(value) = serde_json::from_str::<Value>(&msg.content) {
+                    if let Some(tool_calls_value) = value.get("tool_calls") {
+                        if let Ok(parsed_calls) =
+                            serde_json::from_value::<Vec<ProviderToolCall>>(tool_calls_value.clone())
+                        {
+                            if let Some(text) = first_nonempty(value.get("content").and_then(Value::as_str)) {
+                                input.push(ResponsesInputItem::Message {
+                                    role: "assistant".to_string(),
+                                    content: vec![ResponsesInputContent {
+                                        kind: "output_text".to_string(),
+                                        text,
+                                    }],
+                                });
+                            }
+                            for tc in parsed_calls {
+                                input.push(ResponsesInputItem::FunctionCall {
+                                    kind: "function_call",
+                                    call_id: tc.id,
+                                    name: sanitize_codex_tool_name(&tc.name),
+                                    arguments: tc.arguments,
+                                });
+                            }
+                            continue;
+                        }
+                    }
+                }
+                input.push(ResponsesInputItem::Message {
                     role: "assistant".to_string(),
                     content: vec![ResponsesInputContent {
                         kind: "output_text".to_string(),
                         text: msg.content.clone(),
                     }],
                 });
+            }
+            "tool" => {
+                if let Ok(value) = serde_json::from_str::<Value>(&msg.content) {
+                    if let Some(call_id) = first_nonempty(value.get("tool_call_id").and_then(Value::as_str)) {
+                        let output = value.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+                        input.push(ResponsesInputItem::FunctionCallOutput {
+                            kind: "function_call_output",
+                            call_id,
+                            output,
+                        });
+                    }
+                }
             }
             _ => {}
         }
@@ -893,23 +946,10 @@ async fn decode_responses_body(
     decode_responses_payload(&body, content_type.as_deref())
 }
 
-fn codex_account_id(profile: Option<&crate::auth::profiles::AuthProfile>, access_token: &str) -> Option<String> {
-    if let Some(account_id) = profile.and_then(|profile| profile.account_id.clone()) {
-        let trimmed = account_id.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-    let id_token = profile
-        .and_then(|profile| profile.token_set.as_ref())
-        .and_then(|tokens| tokens.id_token.as_deref());
-    extract_account_id(access_token, id_token)
-}
-
 impl OpenAiCodexProvider {
     async fn send_and_decode_full_response(
         &self,
-        input: Vec<ResponsesInput>,
+        input: Vec<ResponsesInputItem>,
         instructions: String,
         model: &str,
         tools: Option<Vec<serde_json::Value>>,
@@ -920,14 +960,6 @@ impl OpenAiCodexProvider {
             .await?
             .ok_or_else(|| {
                 anyhow::anyhow!("OpenAI Codex auth profile not found. Run `prx auth login --provider openai-codex`.")
-            })?;
-        let profile = self
-            .auth
-            .get_profile("openai-codex", self.auth_profile_override.as_deref())?;
-        let account_id = codex_account_id(profile.as_ref(), &access_token).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "OpenAI Codex account id not found in auth profile/token. Run `prx auth login --provider openai-codex` again."
-                )
             })?;
         let normalized_model = normalize_model_id(model);
         let (text, reasoning) = request_options(normalized_model, self.reasoning_effort_override.clone());
@@ -950,9 +982,6 @@ impl OpenAiCodexProvider {
             .client
             .post(CODEX_RESPONSES_URL)
             .header("Authorization", format!("Bearer {access_token}"))
-            .header("chatgpt-account-id", account_id)
-            .header("OpenAI-Beta", "responses=experimental")
-            .header("originator", "pi")
             .header("accept", "text/event-stream")
             .header("accept-encoding", "identity")
             .header("Content-Type", "application/json")
@@ -974,7 +1003,7 @@ impl OpenAiCodexProvider {
 
     async fn send_responses_request(
         &self,
-        input: Vec<ResponsesInput>,
+        input: Vec<ResponsesInputItem>,
         instructions: String,
         model: &str,
     ) -> anyhow::Result<String> {
@@ -986,7 +1015,7 @@ impl OpenAiCodexProvider {
 
     fn stream_responses_request(
         &self,
-        input: Vec<ResponsesInput>,
+        input: Vec<ResponsesInputItem>,
         instructions: String,
         model: &str,
         tools: Option<Vec<serde_json::Value>>,
@@ -1022,25 +1051,6 @@ impl OpenAiCodexProvider {
                     return;
                 }
             };
-            let profile = match auth.get_profile("openai-codex", auth_profile_override.as_deref()) {
-                Ok(profile) => profile,
-                Err(err) => {
-                    let _ = tx.send(Err(StreamError::Provider(err.to_string()))).await;
-                    return;
-                }
-            };
-            let account_id = match codex_account_id(profile.as_ref(), &access_token) {
-                Some(account_id) => account_id,
-                None => {
-                    let _ = tx
-                        .send(Err(StreamError::Provider(
-                            "OpenAI Codex account id not found in auth profile/token. Run `prx auth login --provider openai-codex` again."
-                                .to_string(),
-                        )))
-                        .await;
-                    return;
-                }
-            };
             let normalized_model = normalize_model_id(&model);
             let (text, reasoning) = request_options(normalized_model, reasoning_effort_override.clone());
             let request = ResponsesRequest {
@@ -1063,9 +1073,6 @@ impl OpenAiCodexProvider {
                     client
                         .post(CODEX_RESPONSES_URL)
                         .header("Authorization", format!("Bearer {access_token}"))
-                        .header("chatgpt-account-id", account_id)
-                        .header("OpenAI-Beta", "responses=experimental")
-                        .header("originator", "pi")
                         .header("accept", "text/event-stream")
                         .header("accept-encoding", "identity")
                         .header("Content-Type", "application/json")
@@ -1120,7 +1127,7 @@ impl Provider for OpenAiCodexProvider {
         model: &str,
         _temperature: f64,
     ) -> anyhow::Result<String> {
-        let input = vec![ResponsesInput {
+        let input = vec![ResponsesInputItem::Message {
             role: "user".to_string(),
             content: vec![ResponsesInputContent {
                 kind: "input_text".to_string(),
@@ -1217,7 +1224,7 @@ impl Provider for OpenAiCodexProvider {
         _temperature: f64,
         options: StreamOptions,
     ) -> stream::BoxStream<'static, StreamResult<StreamChunk>> {
-        let input = vec![ResponsesInput {
+        let input = vec![ResponsesInputItem::Message {
             role: "user".to_string(),
             content: vec![ResponsesInputContent {
                 kind: "input_text".to_string(),
@@ -1492,8 +1499,12 @@ data: [DONE]
     fn build_responses_input_ignores_unknown_roles() {
         let messages = vec![
             ChatMessage {
+                role: "custom_unknown".into(),
+                content: "ignored".into(),
+            },
+            ChatMessage {
                 role: "tool".into(),
-                content: "result".into(),
+                content: "unstructured-without-call-id".into(),
             },
             ChatMessage {
                 role: "user".into(),
@@ -1505,6 +1516,52 @@ data: [DONE]
         assert_eq!(input.len(), 1);
         let json = serde_json::to_value(&input[0]).unwrap();
         assert_eq!(json["role"], "user");
+    }
+
+    #[test]
+    fn build_responses_input_serializes_assistant_tool_calls_and_tool_outputs() {
+        let messages = vec![
+            ChatMessage {
+                role: "user".into(),
+                content: "Check branch".into(),
+            },
+            ChatMessage {
+                role: "assistant".into(),
+                content: serde_json::json!({
+                    "content": "Checking now.",
+                    "tool_calls": [
+                        {
+                            "id": "call_abc",
+                            "name": "email.execute",
+                            "arguments": "{\"cmd\":\"git status\"}"
+                        }
+                    ]
+                })
+                .to_string(),
+            },
+            ChatMessage {
+                role: "tool".into(),
+                content: serde_json::json!({
+                    "tool_call_id": "call_abc",
+                    "content": "On branch next"
+                })
+                .to_string(),
+            },
+        ];
+
+        let (_instructions, input) = build_responses_input(&messages);
+        let json: Vec<Value> = input.iter().map(|item| serde_json::to_value(item).unwrap()).collect();
+        assert_eq!(json.len(), 4);
+        assert_eq!(json[0]["role"], "user");
+        assert_eq!(json[1]["role"], "assistant");
+        assert_eq!(json[1]["content"][0]["text"], "Checking now.");
+        assert_eq!(json[2]["type"], "function_call");
+        assert_eq!(json[2]["call_id"], "call_abc");
+        assert_eq!(json[2]["name"], "email_execute");
+        assert_eq!(json[2]["arguments"], "{\"cmd\":\"git status\"}");
+        assert_eq!(json[3]["type"], "function_call_output");
+        assert_eq!(json[3]["call_id"], "call_abc");
+        assert_eq!(json[3]["output"], "On branch next");
     }
 
     #[test]
