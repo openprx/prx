@@ -972,6 +972,45 @@ impl SylvodeStreamClient {
                 continue;
             }
 
+            let content_type = response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            if !content_type.starts_with("text/event-stream") {
+                if content_type.starts_with("application/json")
+                    && let Ok(body_bytes) = response.bytes().await
+                    && let Ok(envelope) = serde_json::from_slice::<serde_json::Value>(
+                        body_bytes.get(..body_bytes.len().min(4096)).unwrap_or(&body_bytes),
+                    )
+                    && let Some(envelope_code) = envelope
+                        .get("code")
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|v| u16::try_from(v).ok())
+                    && (envelope_code == 401 || envelope_code == 403)
+                {
+                    tracing::warn!(
+                        connector_id = %connector_id,
+                        http_status = status_code,
+                        envelope_code,
+                        "sylvode SSE stream rejected auth inside JSON envelope; stopping connector"
+                    );
+                    return Ok(SylvodeStreamStopReason::AuthRejected(envelope_code));
+                }
+                tracing::warn!(
+                    connector_id = %connector_id,
+                    status_code,
+                    retry_delay_ms = current_backoff.as_millis(),
+                    "sylvode SSE stream returned non-event-stream response; scheduling reconnect"
+                );
+                if !sleep_or_cancel(current_backoff, &cancel).await {
+                    return Ok(SylvodeStreamStopReason::Cancelled);
+                }
+                current_backoff = next_backoff(current_backoff, self.backoff.max);
+                continue;
+            }
+
             // Connected cleanly; reset exponential backoff.
             current_backoff = self.backoff.initial;
             tracing::info!(
