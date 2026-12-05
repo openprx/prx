@@ -130,11 +130,15 @@ prx service status
 ```
 
 The generated launchd or systemd user service preserves the installer's
-absolute `PATH` entries. This keeps stdio MCP launchers such as `npx`, `uvx`,
-and `bun` available to daemon-owned channel, gateway, hook, and scheduled
+absolute `PATH` entries and desktop session bindings (`LimitLoadToSessionType`
+`Aqua` and `ProcessType` `Interactive` on macOS; `PassEnvironment` for
+`DISPLAY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DBUS_SESSION_BUS_ADDRESS`
+on Linux). This keeps stdio MCP launchers such as `npx`, `uvx`,
+and `bun` as well as browser and desktop tools available to daemon-owned channel, gateway, hook, and scheduled
 turns just as they are in the interactive CLI. Re-run `prx service install`
 after changing the toolchain location so the service definition captures the
-new path.
+new path. Use `prx permissions status` (see the [CLI reference](cli-reference.md))
+to inspect session readiness at any time.
 
 ### Hand-written units lose the toolchain PATH
 

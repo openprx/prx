@@ -36,6 +36,7 @@ mod models;
 mod operations_tools;
 mod owner;
 mod owner_files;
+mod permissions;
 mod plugins;
 mod prompts;
 mod providers;
@@ -188,6 +189,7 @@ pub fn router(state: AppState) -> Router<AppState> {
 
     let protected_routes = Router::new().merge(xin_jobs::router(state.clone()))
         .route("/status", get(status::get_status))
+        .route("/system/permissions", get(permissions::get_system_permissions))
         .route("/console/bootstrap", get(console_diy::bootstrap))
         .route("/prompts", get(prompts::list).post(prompts::create))
         .route("/prompts/{id}", put(prompts::update).delete(prompts::remove))

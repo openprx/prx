@@ -191,6 +191,7 @@ pub fn diagnose(config: &Config) -> DoctorReport {
     decision_engine::check(config, &mut items);
     provider_circuits::check_provider_circuits(config, &mut items);
     check_daemon_process_path(config, &mut items);
+    check_os_permissions(&mut items);
     check_environment(&mut items);
 
     DoctorReport::new("OpenPRX Doctor", items)
@@ -207,6 +208,57 @@ pub fn diagnose_memory(config: &Config) -> DoctorReport {
     check_memory_diagnostics(config, &mut items);
     check_legacy_fitness_telemetry(config, &mut items);
     DoctorReport::new("OpenPRX Doctor - Memory", items)
+}
+
+/// Passive OS session and capability readiness summary (`PRX-129`).
+/// Strictly non-blocking (`Ok` / `Warn` only) so headless or background hosts
+/// never fail `prx doctor`.
+fn check_os_permissions(items: &mut Vec<DiagItem>) {
+    use crate::platform::permissions::{PermissionStatus, collect_os_permissions_report};
+    let category = "os-permissions";
+    let report = collect_os_permissions_report();
+
+    if report.gui_ready {
+        items.push(DiagItem::ready(
+            category,
+            format!(
+                "interactive GUI session '{}' ready (os={}, arch={})",
+                report.session_kind, report.os, report.arch
+            ),
+        ));
+    } else {
+        items.push(DiagItem::warn(
+            category,
+            format!(
+                "session '{}' is non-graphical (os={}, arch={}); desktop/GUI automation requires an interactive graphical session or virtual display (run `prx permissions status`)",
+                report.session_kind, report.os, report.arch
+            ),
+        ));
+    }
+
+    let denied: Vec<&str> = report
+        .checks
+        .iter()
+        .filter(|check| check.id != "gui_session" && check.status == PermissionStatus::Denied)
+        .map(|check| check.id)
+        .collect();
+    if denied.is_empty() {
+        items.push(DiagItem::healthy(
+            category,
+            format!(
+                "no additional OS capability probes reported explicit denial ({} check(s); inspect via `prx permissions status`)",
+                report.checks.len()
+            ),
+        ));
+    } else {
+        items.push(DiagItem::warn(
+            category,
+            format!(
+                "OS capability check(s) denied: {} — run `prx permissions status` for official OS Settings remediation",
+                denied.join(", ")
+            ),
+        ));
+    }
 }
 
 /// Workspace command hooks (HOOKS-ENV): a `hooks.json` whose commands do

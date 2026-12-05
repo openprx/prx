@@ -114,6 +114,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "sessions_history",
     "session_status",
     "agents_list",
+    "os_permissions_status",
     // Hardware introspection (read board info / memory / registers only).
     "hardware_board_info",
     "hardware_memory_map",

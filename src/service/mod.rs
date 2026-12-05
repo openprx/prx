@@ -656,6 +656,10 @@ fn generate_launchd_plist(
     <key>PATH</key>
     <string>{service_path}</string>
   </dict>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>ProcessType</key>
+  <string>Interactive</string>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
@@ -704,7 +708,7 @@ async fn install_linux_systemd(config: &Config) -> Result<()> {
 
 fn generate_systemd_unit(exe: &Path, config_dir: &Path, service_path: &std::ffi::OsStr) -> String {
     format!(
-        "[Unit]\nDescription=PRX daemon\nAfter=network.target\n\n[Service]\nType=notify\nNotifyAccess=main\nWatchdogSec=30s\nEnvironment={}\nExecStart={} --config-dir {} daemon\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n",
+        "[Unit]\nDescription=PRX daemon\nAfter=network.target\n\n[Service]\nType=notify\nNotifyAccess=main\nWatchdogSec=30s\nEnvironment={}\nPassEnvironment=DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS\nExecStart={} --config-dir {} daemon\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n",
         systemd_quote_value(&format!("PATH={}", service_path.to_string_lossy())),
         systemd_quote_arg(exe),
         systemd_quote_arg(config_dir),
@@ -1437,6 +1441,10 @@ mod tests {
         assert!(unit.contains("NotifyAccess=main"));
         assert!(unit.contains("WatchdogSec=30s"));
         assert!(unit.contains("Environment=\"PATH=/toolchain/bin:/usr/bin:/bin\""));
+        assert!(
+            unit.contains("PassEnvironment=DISPLAY WAYLAND_DISPLAY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS"),
+            "systemd user unit must pass desktop GUI session variables"
+        );
         assert!(unit.contains("ExecStart=\"/usr/local/bin/prx\" --config-dir \"/opt/prx-selected\" daemon"));
         assert!(!unit.contains("Type=simple"));
     }
@@ -1473,6 +1481,14 @@ mod tests {
         assert!(plist.contains("<string>/Users/example/PRX &amp; Config</string>"));
         assert!(plist.contains("<key>EnvironmentVariables</key>"));
         assert!(plist.contains("<string>/Users/example/.nvm/current/bin:/usr/bin:/bin</string>"));
+        assert!(
+            plist.contains("<key>LimitLoadToSessionType</key>\n  <string>Aqua</string>"),
+            "LaunchAgent plist must bind to macOS Aqua GUI session"
+        );
+        assert!(
+            plist.contains("<key>ProcessType</key>\n  <string>Interactive</string>"),
+            "LaunchAgent plist must declare ProcessType=Interactive"
+        );
         assert!(plist.ends_with("</plist>\n"));
     }
 

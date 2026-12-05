@@ -62,6 +62,7 @@ pub mod memory_search;
 pub mod memory_store;
 pub mod message_send;
 pub mod nodes;
+pub mod os_permissions;
 pub mod project_coord;
 pub mod prompt;
 pub mod proxy_config;
@@ -122,6 +123,7 @@ pub use memory_search::MemorySearchTool;
 pub use memory_store::MemoryStoreTool;
 pub use message_send::{DaemonMessageSendTool, MessageSendTool};
 pub use nodes::NodesTool;
+pub use os_permissions::{OS_PERMISSIONS_STATUS_TOOL_NAME, OsPermissionsStatusTool};
 pub use project_coord::ProjectCoordTool;
 pub use proxy_config::ProxyConfigTool;
 pub use pushover::PushoverTool;
@@ -202,6 +204,7 @@ pub const STATIC_PUBLIC_TOOL_NAMES: &[&str] = &[
     "config_reload",
     "proxy_config",
     "agents_list",
+    "os_permissions_status",
     "composio",
     "pushover",
 ];
@@ -580,6 +583,7 @@ pub fn all_tools_with_runtime_ext_and_extensions(
 
     // Vision tools are always available
     tool_arcs.push(Arc::new(ImageInfoTool::new(security.clone())));
+    tool_arcs.push(Arc::new(OsPermissionsStatusTool::new()));
 
     // ── Scheduler tools ──
     // The unified `cron` tool is ALWAYS registered (matching the legacy `schedule`
@@ -775,8 +779,8 @@ mod tests {
 
     #[test]
     fn static_public_tool_inventory_is_complete_unique_and_documented() {
-        // 57 since `project_coord`.
-        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 57);
+        // 58 since `os_permissions_status`.
+        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 58);
         let unique = STATIC_PUBLIC_TOOL_NAMES.iter().copied().collect::<HashSet<_>>();
         assert_eq!(unique.len(), STATIC_PUBLIC_TOOL_NAMES.len());
 

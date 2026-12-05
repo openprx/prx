@@ -141,6 +141,7 @@ pub mod migration;
 pub(crate) mod multimodal;
 pub mod nodes;
 pub mod observability;
+pub mod platform;
 #[cfg(feature = "wasm-plugins")]
 pub mod plugins;
 pub mod providers;
@@ -215,6 +216,22 @@ pub enum ServiceCommands {
     Status,
     /// Uninstall daemon service unit
     Uninstall,
+}
+
+/// OS-level permissions and interactive GUI session subcommands
+#[derive(Subcommand, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum PermissionsCommands {
+    /// Inspect OS session posture and permission readiness
+    Status {
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open the official OS Settings page for a whitelisted permission target
+    Open {
+        /// Target capability (accessibility, screen-recording, full-disk-access, automation, developer-mode)
+        target: String,
+    },
 }
 
 /// Channel management subcommands

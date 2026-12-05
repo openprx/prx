@@ -24,6 +24,9 @@ const ALLOWED_RAW_CHILD_PROCESS_SPAWNS: &[&str] = &[
     "src/chat/sessions/shell.rs::spawn_shell_with_origin::.spawn()",
     "src/chat/terminal_proto.rs::copy_to_command::.spawn()?;",
     "src/media/mod.rs::run_command_bounded::.spawn()",
+    // Read-only cross-OS permission probe and whitelisted static settings opener:
+    // zero shell interpolation, stripped secret env, 64 KiB pipe bound, hard deadline + kill + reap.
+    "src/platform/permissions/mod.rs::run_probe_command::.spawn()",
     // Test-only (b1): process-mode liveness is only proved against a real
     // child. One is externally SIGKILLed so the parent sees nothing but a
     // closed pipe (the OOM-kill shape); the other emits output in instalments
@@ -279,6 +282,9 @@ const ALLOWED_PROCESS_COMMANDS: &[&str] = &[
     "src/media/mod.rs::run_command_bounded::let mut child = tokio::process::Command::new(command)",
     "src/memory/lucid.rs::run_lucid_command_raw::let mut cmd = Command::new(lucid_cmd);",
     "src/nodes/server.rs::execute_shell_command::let mut cmd = Command::new(&parsed_command.program);",
+    // Read-only cross-OS permission probe and whitelisted static settings opener:
+    // fixed OS utilities/URIs only, zero shell interpolation, stripped secrets, bounded output/timeout.
+    "src/platform/permissions/mod.rs::run_probe_command::let mut command = std::process::Command::new(program);",
     // Non-Linux Unix process table: one read-only `ps -ax -o pid=,ppid=,pgid=` to find a shell command's descendants.
     "src/runtime/descendant_groups.rs::process_table::let Ok(output) = std::process::Command::new(\"ps\")",
     "src/runtime/docker.rs::build_command::let mut process = tokio::process::Command::new(\"docker\");",

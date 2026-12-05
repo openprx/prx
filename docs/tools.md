@@ -85,8 +85,18 @@ seen by its next turn without a restart.
 | **WASM Plugins** | `wasm_plugin_call`, `wasm_plugins_status`, `wasm_plugins_manage`, `wasm_plugin_reload`, plus up to 32 aliases when compiled with `wasm-plugins` |
 | **Hooks** | `hooks_status`, `hooks_manage` |
 | **Remote Nodes** | `nodes` (control paired devices — camera, screen, location, run commands) |
-| **Infrastructure** | `gateway`, `config_reload`, `proxy_config`, `agents_list` |
+| **Infrastructure** | `gateway`, `config_reload`, `proxy_config`, `agents_list`, `os_permissions_status` |
 | **Integrations** | `composio` (1000+ OAuth apps), `pushover` (notifications) |
+
+## OS permissions status
+
+`os_permissions_status` takes no arguments and returns the host's read-only
+`OsPermissionsReport` JSON (`os`, `arch`, `session_kind`, `gui_ready`,
+`autonomous_ready`, and `checks`). All checks are passive diagnostics: calling
+the tool never blocks execution and never triggers OS consent prompts. When a
+capability requires interactive OS approval, the corresponding check entry
+provides an actionable `remediation` hint and official static `settings_uri`
+(matching `prx permissions status --json` and `GET /api/system/permissions`).
 
 ## Reply attachments
 

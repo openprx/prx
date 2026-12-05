@@ -28,6 +28,7 @@ pub(crate) fn plan_intercepts_tool(name: &str) -> bool {
             | "sessions_history"
             | "session_status"
             | "agents_list"
+            | "os_permissions_status"
             | "image_info"
             | "hardware_board_info"
             | "hardware_memory_map"

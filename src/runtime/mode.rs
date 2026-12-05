@@ -43,8 +43,8 @@ use crate::{
     service, skills,
 };
 use crate::{
-    handle_approval_command, handle_audit_command, handle_auth_command, handle_memory_command, handle_tasks_command,
-    handle_xin_command,
+    handle_approval_command, handle_audit_command, handle_auth_command, handle_memory_command,
+    handle_permissions_command, handle_tasks_command, handle_xin_command,
 };
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -596,6 +596,7 @@ pub async fn dispatch(command: Commands, config: Config) -> Result<()> {
             println!("{}", openprx::messaging::a2a::cli::run(command, config).await?);
             Ok(())
         }
+        Commands::Permissions { permissions_command } => handle_permissions_command(permissions_command).await,
         Commands::Memory { memory_command } => handle_memory_command(memory_command, &config).await,
 
         Commands::Evolution {

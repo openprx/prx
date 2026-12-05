@@ -125,6 +125,12 @@ async fn async_main(cli: Cli) -> Result<()> {
         None
     };
 
+    // `prx permissions` is an OS-level read-only diagnostic / whitelisted OS
+    // Settings opener: run it without initializing or requiring `config.toml`.
+    if let Commands::Permissions { permissions_command } = &cli.command {
+        return handle_permissions_command(permissions_command.clone()).await;
+    }
+
     // `prx go` — zero-config instant start. No permanent files written.
     if let Commands::Go {
         api_key,
@@ -299,6 +305,29 @@ fn argv_secret_warning(command: &Commands) -> Option<String> {
         "warning: a secret passed with {flag} is visible to other local users in the process list and stays in \
          your shell history; the flag is deprecated. Use {alternative} instead."
     ))
+}
+
+async fn handle_permissions_command(command: PermissionsCommands) -> anyhow::Result<()> {
+    match command {
+        PermissionsCommands::Status { json } => {
+            let report = tokio::task::spawn_blocking(platform::permissions::collect_os_permissions_report)
+                .await
+                .context("OS permissions probe task failed")?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", platform::permissions::format_os_permissions_report(&report));
+            }
+        }
+        PermissionsCommands::Open { target } => {
+            let target_label = target.trim().to_string();
+            let uri = tokio::task::spawn_blocking(move || platform::permissions::open_permission_settings(&target))
+                .await
+                .context("OS permissions settings launcher task failed")??;
+            println!("Opened OS settings for '{target_label}': {uri}");
+        }
+    }
+    Ok(())
 }
 
 /// `prx tasks` — talks to a running process's gateway rather than inspecting

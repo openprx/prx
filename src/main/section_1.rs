@@ -4,9 +4,10 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use dialoguer::{Input, Password};
 use openprx::{
     CHAT_TRACING_RELOAD, ChannelCommands, ChatFmtLayer, Config, CronCommands, EvolutionCommands, FitnessCommands,
-    IntegrationCommands, MigrateCommands, ServiceCommands, SkillCommands, XinCommands, acl, agent, auth, channels,
-    chat, cli_tracing, config, cron, daemon, doctor, evolution_cli, fitness_cli, gateway, handle_xin_command,
-    integrations, memory, migration, providers, runtime, security, service, session_worker, skills,
+    IntegrationCommands, MigrateCommands, PermissionsCommands, ServiceCommands, SkillCommands, XinCommands, acl, agent,
+    auth, channels, chat, cli_tracing, config, cron, daemon, doctor, evolution_cli, fitness_cli, gateway,
+    handle_xin_command, integrations, memory, migration, platform, providers, runtime, security, service,
+    session_worker, skills,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,7 @@ const fn cli_tracing_command(command: &Commands) -> cli_tracing::CliCommand {
         Commands::Gateway { .. } => cli_tracing::CliCommand::Gateway,
         Commands::Daemon { .. } => cli_tracing::CliCommand::Daemon,
         Commands::Service { .. } => cli_tracing::CliCommand::Service,
+        Commands::Permissions { .. } => cli_tracing::CliCommand::Permissions,
         Commands::Doctor { .. } => cli_tracing::CliCommand::Doctor,
         Commands::A2a { .. } => cli_tracing::CliCommand::Status,
         Commands::Status { .. } => cli_tracing::CliCommand::Status,
@@ -619,6 +621,12 @@ Examples:
 
         #[command(subcommand)]
         service_command: ServiceCommands,
+    },
+
+    /// Inspect OS-level permissions, GUI session readiness, and open official OS Settings pages
+    Permissions {
+        #[command(subcommand)]
+        permissions_command: PermissionsCommands,
     },
 
     /// Run diagnostics for daemon/scheduler/channel freshness
