@@ -68,7 +68,7 @@ impl Tool for MemoryRecallTool {
     }
 
     fn description(&self) -> &str {
-        "Retrieve saved facts, preferences, or context from SQLite durable long-term memory by search query. Scoped to the active project + global preferences by default (set cross_project=true to search across all projects with [project:<id>] labels); use memory_get for a known exact key."
+        "Retrieve saved facts, preferences, or context from durable long-term memory by search query. Returns stored content ranked by relevance (scoped to active project + global by default; set cross_project=true for all projects); use memory_get for a known exact key."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {

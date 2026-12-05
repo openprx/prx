@@ -53,14 +53,26 @@ fn is_markdown_path(path: &Path) -> bool {
 }
 
 fn open_exclusive_cas_lock(workspace_root: &Path, target: &Path) -> Result<fs::File, String> {
-    let lock_key = sha256_hex(target.to_string_lossy().as_bytes());
-    let lock_dir = workspace_root.join("state").join("cas-locks");
-    let lock_path = if fs::create_dir_all(&lock_dir).is_ok() {
-        lock_dir.join(format!("{lock_key}.lock"))
+    let canonical_target = target.canonicalize().unwrap_or_else(|_| {
+        target
+            .parent()
+            .and_then(|p| p.canonicalize().ok())
+            .and_then(|p| target.file_name().map(|name| p.join(name)))
+            .unwrap_or_else(|| target.to_path_buf())
+    });
+    let lock_key = sha256_hex(canonical_target.to_string_lossy().as_bytes());
+    let temp_lock_dir = std::env::temp_dir().join("prx-cas-locks");
+    let lock_path = if fs::create_dir_all(&temp_lock_dir).is_ok() {
+        temp_lock_dir.join(format!("{lock_key}.lock"))
     } else {
-        let fallback_parent = target.parent().unwrap_or_else(|| Path::new("."));
-        let short = lock_key.get(..16).unwrap_or(&lock_key);
-        fallback_parent.join(format!(".prx-cas-{short}.lock"))
+        let lock_dir = workspace_root.join("state").join("cas-locks");
+        if fs::create_dir_all(&lock_dir).is_ok() {
+            lock_dir.join(format!("{lock_key}.lock"))
+        } else {
+            let fallback_parent = target.parent().unwrap_or_else(|| Path::new("."));
+            let short = lock_key.get(..16).unwrap_or(&lock_key);
+            fallback_parent.join(format!(".prx-cas-{short}.lock"))
+        }
     };
     let file = OpenOptions::new()
         .read(true)
@@ -251,7 +263,8 @@ where
         let (new_contents, extra) = transform(existing_contents.as_deref())?;
         let new_sha256 = sha256_hex(new_contents.as_bytes());
 
-        let archived_snapshot = if is_markdown_path(target)
+        let archived_snapshot = if read_byte_limit.is_none()
+            && is_markdown_path(target)
             && let (Some(old_text), Some(old_hash)) = (existing_contents.as_deref(), old_sha256.as_deref())
             && old_text != new_contents
         {

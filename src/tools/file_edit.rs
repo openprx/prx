@@ -181,12 +181,20 @@ impl FileEditTool {
         let cas_target = resolved_target.clone();
         let workspace_root = self.security.workspace_dir.clone();
         let experiment = crate::runtime::experiment_stage::current();
+        let experiment_owner = experiment
+            .as_ref()
+            .map(|_| {
+                crate::runtime::turn_cleanup::current_tracker()
+                    .ok_or_else(|| anyhow::anyhow!("file write has no cleanup owner"))
+            })
+            .transpose()?;
         let read_limit = experiment.as_ref().map(|stage| stage.scratch_limit());
         let old_owned = old_string.to_string();
         let new_owned = new_string.to_string();
         let path_label = path.to_string();
         let edit_result = crate::runtime::blocking::spawn_blocking(
-            move || -> Result<super::atomic_file_cas::AtomicCasOutcome<usize>, String> {
+            move || -> anyhow::Result<Result<super::atomic_file_cas::AtomicCasOutcome<usize>, String>> {
+                let mut fatal_error: Option<anyhow::Error> = None;
                 let mut pending_admission = None;
                 let result = super::atomic_file_cas::mutate_file_atomic_cas(
                     &workspace_root,
@@ -213,7 +221,7 @@ impl FileEditTool {
                             ));
                         }
                         let replacements = if replace_all { occurrences } else { 1 };
-                        let resulting_bytes = replacements
+                        let Some(resulting_bytes) = replacements
                             .checked_mul(old_owned.len())
                             .and_then(|removed| contents.len().checked_sub(removed))
                             .and_then(|remaining| {
@@ -221,20 +229,28 @@ impl FileEditTool {
                                     .checked_mul(new_owned.len())
                                     .and_then(|added| remaining.checked_add(added))
                             })
-                            .ok_or_else(|| "file edit size overflow".to_string())?;
-                        let experiment_write = experiment
-                            .map(|stage| {
-                                stage
-                                    .prepare_native_write(&workspace_root, &cas_target, resulting_bytes)
-                                    .map_err(|e| e.to_string())
-                            })
-                            .transpose()?;
-                        if let Some(admission) = experiment_write {
-                            if let Err(err) = admission.check() {
-                                admission.finish();
-                                return Err(err.to_string());
+                        else {
+                            let err = anyhow::anyhow!("file edit size overflow");
+                            let msg = err.to_string();
+                            fatal_error = Some(err);
+                            return Err(msg);
+                        };
+                        if let (Some(stage), Some(owner)) = (experiment.as_ref(), experiment_owner.as_ref()) {
+                            match stage.prepare_native_write_owned(&workspace_root, &cas_target, resulting_bytes, owner)
+                            {
+                                Ok(admission) => {
+                                    if let Err(err) = admission.check() {
+                                        admission.finish();
+                                        return Err(err.to_string());
+                                    }
+                                    pending_admission = Some(admission);
+                                }
+                                Err(err) => {
+                                    let msg = err.to_string();
+                                    fatal_error = Some(err);
+                                    return Err(msg);
+                                }
                             }
-                            pending_admission = Some(admission);
                         }
                         let new_contents = if replace_all {
                             contents.replace(&old_owned, &new_owned)
@@ -247,13 +263,16 @@ impl FileEditTool {
                 if let Some(admission) = pending_admission {
                     admission.finish();
                 }
-                result
+                if let Some(err) = fatal_error {
+                    return Err(err);
+                }
+                Ok(result)
             },
         )
         .await;
 
         match edit_result {
-            Ok(Ok(outcome)) => {
+            Ok(Ok(Ok(outcome))) => {
                 let replacements = outcome.extra;
                 let suffix = if replacements == 1 { "" } else { "s" };
                 let old_text = outcome.old_contents.as_deref().unwrap_or("");
@@ -267,11 +286,12 @@ impl FileEditTool {
                     error: None,
                 })
             }
-            Ok(Err(e)) => Ok(ToolResult {
+            Ok(Ok(Err(e))) => Ok(ToolResult {
                 success: false,
                 output: String::new(),
                 error: Some(e),
             }),
+            Ok(Err(fatal)) => Err(fatal),
             Err(e) => Ok(ToolResult {
                 success: false,
                 output: String::new(),

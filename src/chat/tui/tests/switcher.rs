@@ -245,7 +245,10 @@ fn transcript_plain_rows_follow_rendered_wrapping() {
         content: "abcdefgh".to_string(),
     });
 
-    assert_eq!(transcript_plain_rows(&state, 4), vec!["> ab", "cdef", "gh", ""]);
+    assert_eq!(
+        transcript_plain_rows(&state, 4),
+        vec!["> ab", "  cd", "  ef", "  gh", ""]
+    );
 }
 
 #[test]

@@ -176,6 +176,7 @@ impl FileWriteTool {
         let target = resolved_target.clone();
         let workspace_root = self.security.workspace_dir.clone();
         let data = content.to_string();
+        let read_limit = experiment_write.as_ref().map(|_| u64::MAX);
         let write_result = crate::runtime::blocking::spawn_blocking(
             move || -> Result<super::atomic_file_cas::AtomicCasOutcome<()>, String> {
                 let result = (|| {
@@ -187,7 +188,7 @@ impl FileWriteTool {
                         &target,
                         expected_sha256.as_deref(),
                         false,
-                        None,
+                        read_limit,
                         "write",
                         move |_| Ok((data, ())),
                     )

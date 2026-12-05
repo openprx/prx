@@ -110,7 +110,7 @@ impl Tool for MemoryStoreTool {
     }
 
     fn description(&self) -> &str {
-        "Store a durable fact, preference, or engineering finding in SQLite long-term memory. Scoped to the active project by default (set scope='global' for cross-project user preferences). Supports verification_status ('observation', 'hypothesis', 'verified', 'conflicted', 'deprecated') and repo/worktree/artifact lineage."
+        "Store a fact, preference, or engineering finding in SQLite long-term memory. Scoped to the active project by default (set scope='global' for cross-project user preferences). Supports verification_status and repo/worktree/artifact lineage."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
