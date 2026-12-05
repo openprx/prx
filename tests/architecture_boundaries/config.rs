@@ -413,9 +413,9 @@ fn the_management_cli_goes_through_the_management_service() {
 }
 
 /// Console v2 replaces the legacy Svelte `api.js` / `ConfigPage.svelte` files
-/// with the SolidJS 2.0 TypeScript console (whose transactional Config Studio
-/// lands in Phase W3). Keep the source-and-dist pairing invariant enforced here
-/// until the new Config Studio routes are added.
+/// with the `SolidJS` 2.0 `TypeScript` console (whose transactional Config
+/// Studio lands in Phase W3). Keep the source-and-dist pairing invariant
+/// enforced here until the new Config Studio routes are added.
 #[test]
 fn console_v2_ships_solid_api_and_embedded_dist() {
     let api = fs::read_to_string(repository_root().join("console/src/lib/api.ts")).expect("read console api.ts");
