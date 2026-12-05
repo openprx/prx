@@ -971,6 +971,7 @@ fn gateway_channel_webhook_operation(channel: &str, action: &str) -> String {
 pub struct AppState {
     pub rf_streams: Arc<live_frames::StreamHub>,
     pub rf_approvals: Arc<run_approvals::ApprovalHub>,
+    pub console_diy: Arc<api::console_diy::ConsoleDiyHub>,
     /// Sole configuration generation owner used by every gateway path.
     pub config: crate::config::SharedConfig,
     /// Test fixtures' provider, served by `pin_turn_runtime` when a test

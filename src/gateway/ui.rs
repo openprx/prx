@@ -26,6 +26,10 @@ pub fn router() -> Router<AppState> {
         .route("/assets/{*path}", get(asset_handler))
         .route("/_app/{*path}", get(app_asset_handler))
         .route("/console-assets/skins/{skin_id}/{*path}", get(skin_asset_handler))
+        .route(
+            "/console-assets/ui-plugins/{plugin_id}/{*path}",
+            get(ui_plugin_asset_handler),
+        )
         .fallback(get(spa_fallback_handler))
 }
 
@@ -125,6 +129,41 @@ async fn skin_asset_handler(State(state): State<AppState>, Path((skin_id, path))
     response
 }
 
+const UI_PLUGIN_SANDBOX_CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; form-action 'none'; frame-ancestors 'self'";
+
+async fn ui_plugin_asset_handler(
+    State(state): State<AppState>,
+    Path((plugin_id, path)): Path<(String, String)>,
+) -> Response {
+    if plugin_id.is_empty()
+        || plugin_id.len() > 64
+        || !plugin_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        || !is_safe_asset_path(&path)
+        || !ui_plugin_allowed(&path)
+    {
+        return not_found();
+    }
+    let root = crate::auth::state_dir_from_config(&state.config.load_full());
+    let Some(bytes) = read_asset(&root, &format!("console/plugins/{plugin_id}/{path}")) else {
+        return not_found();
+    };
+    let mut response = asset_response(&path, bytes, CACHE_INDEX);
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(UI_PLUGIN_SANDBOX_CSP),
+    );
+    response
+}
+
+fn ui_plugin_allowed(path: &str) -> bool {
+    matches!(
+        FsPath::new(path).extension().and_then(|value| value.to_str()),
+        Some("html" | "css" | "js" | "mjs" | "svg" | "png" | "webp" | "json")
+    )
+}
+
 fn skin_allowed(path: &str) -> bool {
     matches!(
         FsPath::new(path).extension().and_then(|value| value.to_str()),
@@ -134,7 +173,7 @@ fn skin_allowed(path: &str) -> bool {
 
 // W0 accepts token-only stylesheets, without imports or resource references.
 // Reject comments as well so token validation cannot be bypassed by splitting.
-fn safe_skin_css(bytes: &[u8]) -> bool {
+pub(super) fn safe_skin_css(bytes: &[u8]) -> bool {
     let Ok(css) = std::str::from_utf8(bytes) else {
         return false;
     };
@@ -147,6 +186,8 @@ fn safe_skin_css(bytes: &[u8]) -> bool {
         && !css.contains("image(")
         && !css.contains('\"')
         && !css.contains('\'')
+        && !css.contains("javascript:")
+        && !css.contains("expression(")
 }
 
 fn read_asset(root: &FsPath, relative: &str) -> Option<Vec<u8>> {

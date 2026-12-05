@@ -27,19 +27,19 @@ const MAX_STORE: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct PromptInput {
-    slug: String,
-    title: String,
+    pub(super) slug: String,
+    pub(super) title: String,
     #[serde(default)]
-    description: String,
-    content: String,
+    pub(super) description: String,
+    pub(super) content: String,
     #[serde(default)]
-    tags: Vec<String>,
+    pub(super) tags: Vec<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Prompt {
     #[serde(flatten)]
-    input: PromptInput,
-    updated_at: String,
+    pub(super) input: PromptInput,
+    pub(super) updated_at: String,
 }
 fn valid_slug(s: &str) -> bool {
     !s.is_empty()
@@ -118,6 +118,38 @@ fn persist(path: &FsPath, prompts: &[Prompt]) -> Result<(), ApiError> {
 fn path(state: &AppState) -> std::path::PathBuf {
     crate::auth::state_dir_from_config(&state.config.load_full()).join("console/prompts.json")
 }
+pub(super) fn read_all(state: &AppState) -> Result<Vec<Prompt>, ApiError> {
+    let _lock = LOCK.lock();
+    read(&path(state))
+}
+
+pub(super) fn validate_input(input: &PromptInput) -> Result<(), ApiError> {
+    validate(input)
+}
+
+pub(super) fn upsert_many(state: &AppState, inputs: Vec<PromptInput>) -> Result<usize, ApiError> {
+    for input in &inputs {
+        validate(input)?;
+    }
+    let _lock = LOCK.lock();
+    let p = path(state);
+    let mut prompts = read(&p)?;
+    let now = chrono::Utc::now().to_rfc3339();
+    for input in inputs {
+        let prompt = Prompt {
+            input,
+            updated_at: now.clone(),
+        };
+        if let Some(existing) = prompts.iter_mut().find(|item| item.input.slug == prompt.input.slug) {
+            *existing = prompt;
+        } else {
+            prompts.push(prompt);
+        }
+    }
+    persist(&p, &prompts)?;
+    Ok(prompts.len())
+}
+
 pub(super) async fn list(State(state): State<AppState>) -> Result<Json<Vec<Prompt>>, ApiError> {
     let _lock = LOCK.lock();
     Ok(Json(read(&path(&state))?))

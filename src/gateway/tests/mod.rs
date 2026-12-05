@@ -685,6 +685,7 @@ pub(crate) async fn drive_disabled_engine_webhook_entry(workspace: &std::path::P
     let mut state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: crate::config::new_shared(config),
         provider,
         model: "test-model".into(),
@@ -755,6 +756,7 @@ fn webhook_test_state_at(provider: Arc<dyn Provider>, workspace: std::path::Path
     AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: crate::config::new_shared(config),
         provider,
         model: "test-model".into(),
@@ -1160,6 +1162,7 @@ pub(crate) async fn drive_search_webhook_entry(mut config: Config, input: &str) 
     let mut state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: crate::config::new_shared(config.clone()),
         provider,
         model,

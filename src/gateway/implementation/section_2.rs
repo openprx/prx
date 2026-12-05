@@ -547,6 +547,7 @@ async fn run_gateway_inner(
     let state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: Arc::clone(&shared_config_for_reload),
         #[cfg(test)]
         provider: fixture_provider,

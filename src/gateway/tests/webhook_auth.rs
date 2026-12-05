@@ -12,6 +12,7 @@ async fn webhook_token_hash_rejects_missing_header() {
     let state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: crate::config::new_shared(Config::default()),
         provider,
         model: "test-model".into(),
@@ -68,6 +69,7 @@ async fn webhook_token_hash_rejects_invalid_header() {
     let state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: crate::config::new_shared(Config::default()),
         provider,
         model: "test-model".into(),
@@ -153,6 +155,7 @@ async fn webhook_signature_rejects_missing_header() {
     let state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: crate::config::new_shared(Config::default()),
         provider,
         model: "test-model".into(),
@@ -239,6 +242,7 @@ async fn nextcloud_talk_webhook_returns_not_found_when_not_configured() {
     let state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: crate::config::new_shared(Config::default()),
         provider,
         model: "test-model".into(),
@@ -302,6 +306,7 @@ async fn nextcloud_talk_webhook_rejects_invalid_signature() {
     let state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: crate::config::new_shared(Config::default()),
         provider,
         model: "test-model".into(),

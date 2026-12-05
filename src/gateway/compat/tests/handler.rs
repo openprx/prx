@@ -64,6 +64,7 @@ fn production_mcp_app_state(
     let state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: manager,
         provider,
         model,

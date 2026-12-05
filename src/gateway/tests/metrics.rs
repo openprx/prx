@@ -11,6 +11,7 @@ async fn metrics_endpoint_renders_prometheus_output() {
     let state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: crate::config::new_shared(Config::default()),
         provider: Arc::new(MockProvider::default()),
         model: "test-model".into(),
@@ -70,6 +71,7 @@ async fn s2_5_p1c_metrics_endpoint_exposes_chat_when_observer_noop() {
     let state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: crate::config::new_shared(Config::default()),
         provider: Arc::new(MockProvider::default()),
         model: "test-model".into(),

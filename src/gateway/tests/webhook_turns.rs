@@ -411,6 +411,7 @@ async fn webhook_autosave_stores_distinct_keys_per_request() {
     let mut state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: crate::config::new_shared(config),
         provider,
         model: "test-model".into(),
@@ -494,6 +495,7 @@ async fn webhook_autosave_skips_group_reply_target() {
     let mut state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: crate::config::new_shared(config),
         provider,
         model: "test-model".into(),
@@ -594,6 +596,7 @@ async fn webhook_autosave_excludes_live_input_from_prompt() {
     let mut state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: crate::config::new_shared(config),
         provider,
         model: "test-model".into(),

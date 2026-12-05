@@ -313,6 +313,7 @@ mod tests {
         AppState {
             rf_streams: Default::default(),
             rf_approvals: Default::default(),
+            console_diy: Default::default(),
             config,
             provider,
             model,

@@ -514,6 +514,7 @@ pub(super) fn authz_test_state(config: Config) -> AppState {
     AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: crate::config::new_shared(config),
         provider: Arc::new(MockProvider::default()),
         model: "test-model".into(),
@@ -640,6 +641,7 @@ async fn metrics_endpoint_returns_hint_when_prometheus_is_disabled() {
     let state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
+        console_diy: Default::default(),
         config: crate::config::new_shared(Config::default()),
         provider: Arc::new(MockProvider::default()),
         model: "test-model".into(),

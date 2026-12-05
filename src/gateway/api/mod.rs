@@ -18,7 +18,7 @@ mod causal;
 mod channels;
 mod chat_sessions;
 mod config;
-mod console_diy;
+pub(in crate::gateway) mod console_diy;
 mod cost;
 mod cron_jobs;
 mod decision_engine;
@@ -191,6 +191,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/status", get(status::get_status))
         .route("/system/permissions", get(permissions::get_system_permissions))
         .route("/console/bootstrap", get(console_diy::bootstrap))
+        .merge(console_diy::router())
         .route("/prompts", get(prompts::list).post(prompts::create))
         .route("/prompts/{id}", put(prompts::update).delete(prompts::remove))
         .route("/owner-files", get(owner_files::list).delete(owner_files::remove))
