@@ -40,7 +40,11 @@ export function Theme() {
         <For each={diySkins()}>
           {(s) => {
             const builtinKey = BUILTIN_SKIN_KEYS[s.id];
-            return <option value={s.id}>{builtinKey ? t(builtinKey) : s.name}</option>;
+            return (
+              <option value={s.id} selected={s.id === skin()}>
+                {builtinKey ? t(builtinKey) : s.name}
+              </option>
+            );
           }}
         </For>
       </select>

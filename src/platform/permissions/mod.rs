@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 const MAX_PROBE_OUTPUT_BYTES: usize = 64 * 1024;
 const PROBE_POLL_INTERVAL: Duration = Duration::from_millis(15);
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(250);
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const OPEN_SETTINGS_TIMEOUT: Duration = Duration::from_secs(5);
 
 const PROBE_STRIPPED_SECRET_ENV: &[&str] = &[

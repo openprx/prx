@@ -20,6 +20,7 @@ pub const MACOS_AUTOMATION_URI: &str = "x-apple.systempreferences:com.apple.pref
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 #[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FdaProbeOutcome {
     Readable,
