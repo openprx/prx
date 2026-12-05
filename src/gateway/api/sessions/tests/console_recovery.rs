@@ -144,3 +144,26 @@ async fn console_reply_interrupted_before_projection_is_restored_once_after_rest
         })
         .await;
 }
+
+#[tokio::test]
+async fn approval_inbox_uses_path_independent_workspace_identity() {
+    let driver = crate::agent::agent::native_decision_fixture::Driver::start_answer()
+        .await
+        .expect("test: decision fixture");
+    let endpoint = driver.endpoint().to_owned();
+    driver.run(async move {
+        let tmp = tempfile::tempdir().expect("test: workspace");
+        let mut config = Config::default();
+        console_provider_fixture_config(&mut config, tmp.path(), "test-model", &endpoint);
+        config.workspace_identity = Some(format!("ws-{}", uuid::Uuid::new_v4()));
+        assert_ne!(config.workspace_id(), tmp.path().to_string_lossy());
+        let mut state = test_app_state_with_config(config, Arc::new(CapturingProvider::default()));
+        state.mem = Arc::new(crate::memory::SqliteMemory::new(tmp.path()).expect("test: sqlite"));
+        let response = get_session_approvals(
+            axum::extract::State(state),
+            axum::extract::Query(ApprovalInboxQuery { limit: None, cursor: None }),
+            axum::Extension(super::super::super::ApiPrincipal::for_tests()),
+        ).await;
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+    }).await;
+}

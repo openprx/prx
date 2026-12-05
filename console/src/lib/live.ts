@@ -86,3 +86,37 @@ export function startLive() {
     socket?.close();
   };
 }
+
+export function subscribeLogs(
+  onLine: (line: string) => void,
+  onStatus: (status: "connecting" | "connected" | "disconnected") => void,
+): () => void {
+  let stopped = false;
+  let socket: WebSocket | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const connect = () => {
+    if (stopped) return;
+    onStatus("connecting");
+    const ws = new WebSocket(
+      `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/api/logs/stream`,
+    );
+    socket = ws;
+    ws.onopen = () => {
+      if (!stopped) onStatus("connected");
+    };
+    ws.onmessage = (event) => {
+      if (!stopped && typeof event.data === "string") onLine(event.data);
+    };
+    ws.onclose = () => {
+      if (stopped) return;
+      onStatus("disconnected");
+      retry = setTimeout(connect, 5000);
+    };
+  };
+  connect();
+  return () => {
+    stopped = true;
+    clearTimeout(retry);
+    socket?.close();
+  };
+}

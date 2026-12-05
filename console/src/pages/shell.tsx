@@ -13,15 +13,31 @@ import { startLive } from "../lib/live";
 import { bootstrap, connection } from "../lib/store";
 import { closeTab, openTab, openTabs, pinned } from "../lib/tabs";
 import { Agents } from "./agents";
+import { Approvals } from "./approvals";
+import { Changes } from "./changes";
+import { Channels } from "./channels";
 import { Chat } from "./chat";
+import { Config } from "./config";
+import { Cost } from "./cost";
+import { DecisionEngine } from "./decision-engine";
+import { Hooks } from "./hooks";
+import { Logs } from "./logs";
+import { Mcp } from "./mcp";
 import { Memory } from "./memory";
 import { Models } from "./models";
 import { Overview } from "./overview";
+import { Plugins } from "./plugins";
 import { Language, Theme } from "./preferences";
 import { Prompts } from "./prompts";
 import { Providers } from "./providers";
 import { groups, pageFor, pages } from "./registry";
 import { Routing } from "./routing";
+import { Runtime } from "./runtime";
+import { Schedules } from "./schedules";
+import { Sessions } from "./sessions";
+import { Skills } from "./skills";
+import { Terminals } from "./terminals";
+import { Xin } from "./xin";
 export function Shell() {
   const studios = {
     "/agents": Agents,
@@ -29,6 +45,22 @@ export function Shell() {
     "/models": Models,
     "/routing": Routing,
     "/memory": Memory,
+    "/sessions": Sessions,
+    "/terminals": Terminals,
+    "/channels": Channels,
+    "/runtime": Runtime,
+    "/approvals": Approvals,
+    "/xin": Xin,
+    "/schedules": Schedules,
+    "/hooks": Hooks,
+    "/decision-engine": DecisionEngine,
+    "/skills": Skills,
+    "/plugins": Plugins,
+    "/mcp": Mcp,
+    "/config": Config,
+    "/changes": Changes,
+    "/cost": Cost,
+    "/logs": Logs,
   };
   const location = useLocation();
   const navigate = useNavigate();

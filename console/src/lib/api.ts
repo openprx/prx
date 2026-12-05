@@ -2,6 +2,7 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     public reason?: string,
+    public details?: Record<string, unknown>,
   ) {
     super(`HTTP ${status}`);
   }
@@ -21,6 +22,13 @@ type ApiPath = `/api/${string}`;
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 export function get<T>(path: ApiPath, signal?: AbortSignal): Promise<T> {
   return request<T>("GET", path, undefined, signal);
+}
+export async function getWithHeaders<T>(
+  path: ApiPath,
+  signal?: AbortSignal,
+): Promise<{ data: T; headers: Headers }> {
+  const response = await requestResponse("GET", path, undefined, signal);
+  return { data: (await response.json()) as T, headers: response.headers };
 }
 export function post<T>(
   path: ApiPath,
@@ -65,12 +73,31 @@ function mutationAllowed(method: Method, path: string): boolean {
         "/api/memory/recall",
         "/api/memory/store",
         "/api/memory/forget",
+        "/api/config/plans",
+        "/api/config/apply",
+        "/api/config/reload",
+        "/api/config/rollback",
+        "/api/xin/goals",
+        "/api/xin/tasks",
+        "/api/cron/jobs",
+        "/api/hooks",
+        "/api/skills/install",
+        "/api/skills/lifecycle/rollback",
+        "/api/plugins/refresh",
+        "/api/plugins/install",
+        "/api/plugins/update",
       ].includes(path) ||
       new RegExp(`^/api/(agents/${segment}/purge|providers/${segment}/test)$`).test(path) ||
       new RegExp(
         `^/api/sessions/${segment}/(message|messages/delete|messages/${segment}/delete|runs/${segment}/(cancel|reply/delete))$`,
       ).test(path) ||
-      new RegExp(`^/api/runtime/tasks/${segment}/message$`).test(path) ||
+      new RegExp(`^/api/runtime/tasks/${segment}/(message|kill)$`).test(path) ||
+      new RegExp(
+        `^/api/(chat-sessions/${segment}/assign|channels/${segment}/send|sessions/${segment}/approvals/${segment})$`,
+      ).test(path) ||
+      new RegExp(
+        `^/api/(xin/(goals|tasks)/${segment}/(pause|resume|cancel|run)|xin/steps/${segment}/(retry|skip)|cron/jobs/${segment}/(pause|resume|run)|skills/lifecycle/proposals/${segment}/cancel|plugins/${segment}/(reload|enable|disable))$`,
+      ).test(path) ||
       new RegExp(`^/api/jobs/${segment}/cancel$`).test(path)
     );
   if (method === "PUT")
@@ -80,15 +107,24 @@ function mutationAllowed(method: Method, path: string): boolean {
         "/api/defaults",
         "/api/models/settings",
         "/api/gateway/targeted-agents",
+        "/api/config/secrets",
+        "/api/decision-engine/credential",
       ].includes(path) ||
       new RegExp(
-        `^/api/(prompts/${segment}|agents/${segment}|providers/${segment}/credential)$`,
+        `^/api/(prompts/${segment}|agents/${segment}|providers/${segment}/credential|config/files/${segment}|hooks/${segment})$`,
       ).test(path)
     );
   if (method === "PATCH")
-    return path === "/api/models" || new RegExp(`^/api/(providers|routes)/${segment}$`).test(path);
+    return (
+      new RegExp(`^/api/skills/${segment}/toggle$`).test(path) ||
+      path === "/api/models" ||
+      new RegExp(`^/api/(providers|routes)/${segment}$`).test(path)
+    );
   if (method === "DELETE")
     return (
+      new RegExp(
+        `^/api/(chat-sessions/${segment}|sessions/${segment}/approvals/${segment}|xin/(goals|tasks)/${segment}|cron/jobs/${segment}|hooks/${segment}|skills/${segment}|plugins/${segment})$`,
+      ).test(path) ||
       path === "/api/owner-files" ||
       path === "/api/models" ||
       new RegExp(
@@ -107,6 +143,16 @@ async function request<T>(
   signal?: AbortSignal,
   writeHeaders?: WriteHeaders,
 ): Promise<T> {
+  const response = await requestResponse(method, path, body, signal, writeHeaders);
+  return (response.status === 204 ? undefined : await response.json()) as T;
+}
+async function requestResponse(
+  method: Method,
+  path: ApiPath,
+  body?: unknown,
+  signal?: AbortSignal,
+  writeHeaders?: WriteHeaders,
+): Promise<Response> {
   const url = new URL(path, location.origin);
   if (
     !path.startsWith("/api/") ||
@@ -141,7 +187,15 @@ async function request<T>(
         : typeof body?.error === "string"
           ? body.error
           : undefined;
-    throw new ApiError(response.status, reason);
+    const details =
+      response.status === 428 || response.status === 409
+        ? Object.fromEntries(
+            ["plan", "revision", "required", "current_revision", "undoes", "risk_reasons"]
+              .filter((key) => body && Object.hasOwn(body, key))
+              .map((key) => [key, body[key]]),
+          )
+        : undefined;
+    throw new ApiError(response.status, reason, details);
   }
-  return (response.status === 204 ? undefined : await response.json()) as T;
+  return response;
 }

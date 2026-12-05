@@ -126,8 +126,8 @@ fn only_the_shared_clients_perform_network_io() {
         assert!(!source.contains("XMLHttpRequest"), "{path} bypasses shared API client");
     }
     let live = read(LIVE);
-    assert_eq!(live.matches("new WebSocket").count(), 1);
-    assert!(live.contains("location.host") && live.contains("/api/sync/ws"));
+    assert_eq!(live.matches("new WebSocket").count(), 2);
+    assert!(live.contains("location.host") && live.contains("/api/sync/ws") && live.contains("/api/logs/stream"));
     assert!(!live.contains("Authorization") && !live.contains("getToken"));
     for cleanup in ["clearInterval(", "clearTimeout(", ".abort()", ".close()"] {
         assert!(live.contains(cleanup), "live client missing {cleanup}");
@@ -189,6 +189,35 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
                             | "/api/models/settings?provider=${encodeURIComponent(row.provider)}&model=${encodeURIComponent(row.model)}"
                             | "/api/routes/${encodeURIComponent(hint)}"
                             | "/api/routes/${encodeURIComponent(row.hint)}"
+                            | "/api/channels/${encodeURIComponent(name)}/send"
+                            | "/api/chat-sessions/${encodeURIComponent(id)}"
+                            | "/api/chat-sessions/${encodeURIComponent(id)}/assign"
+                            | "/api/chat-sessions/results?after_seq=${after}"
+                            | "/api/config/files/${encodeURIComponent(p.change.file)}"
+                            | "/api/cost?window=${next}"
+                            | "/api/cron/jobs/${encodeURIComponent(id)}/${action}"
+                            | "/api/cron/jobs/${encodeURIComponent(job.id)}"
+                            | "/api/cron/jobs/${encodeURIComponent(job.id)}/runs"
+                            | "/api/hooks/${encodeURIComponent(row.id)}"
+                            | "/api/plugins/${encodeURIComponent(name)}/${action}"
+                            | "/api/plugins/${encodeURIComponent(p.name)}"
+                            | "/api/runtime/tasks/${encodeURIComponent(id)}/kill?cascade=false"
+                            | "/api/runtime/tasks/${encodeURIComponent(id)}/message"
+                            | "/api/sessions/${encodeURIComponent(id)}/messages"
+                            | "/api/sessions/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/delete"
+                            | "/api/sessions/${encodeURIComponent(row.session_id)}/approvals/${encodeURIComponent(id)}"
+                            | "/api/sessions/approvals?cursor=${encodeURIComponent(after)}"
+                            | "/api/sessions?limit=50&offset=${start}"
+                            | "/api/sessions?search=${encodeURIComponent(row.session_id)}"
+                            | "/api/skills/${encodeURIComponent(s.name)}"
+                            | "/api/skills/${encodeURIComponent(s.name)}/toggle"
+                            | "/api/skills/discover?query=${encodeURIComponent(query)}"
+                            | "/api/skills/lifecycle/proposals/${encodeURIComponent(p.proposal_id)}/cancel"
+                            | "/api/xin/${kind}/${encodeURIComponent(id)}"
+                            | "/api/xin/${kind}/${encodeURIComponent(id)}/${action}"
+                            | "/api/xin/goals/${encodeURIComponent(id)}/steps"
+                            | "/api/xin/steps/${encodeURIComponent(step.id)}/retry"
+                            | "/api/xin/steps/${encodeURIComponent(step.id)}/skip"
                     ),
                     "{path} adds an unreviewed dynamic endpoint: {endpoint}"
                 );
@@ -212,6 +241,7 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
                         | "/api/console/bootstrap"
                         | "/api/cost?window=today"
                         | "/api/sync/ws"
+                        | "/api/logs/stream"
                         | "/api/sessions"
                         | "/api/agents"
                         | "/api/models"
@@ -232,8 +262,39 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
                         | "/api/owner-files/write"
                         | "/api/runtime/tasks"
                         | "/api/jobs"
+                        | "/api/channels/status"
+                        | "/api/chat-sessions"
+                        | "/api/config/apply"
+                        | "/api/config/apply?confirm_high_risk=true"
+                        | "/api/config/files"
+                        | "/api/config/history"
+                        | "/api/config/plans"
+                        | "/api/config/reload"
+                        | "/api/config/rollback"
+                        | "/api/config/secrets"
+                        | "/api/cron/jobs"
+                        | "/api/cron/status"
+                        | "/api/decision-engine/analyses"
+                        | "/api/decision-engine/backends"
+                        | "/api/decision-engine/credential"
+                        | "/api/decision-engine/outcomes"
+                        | "/api/decision-engine/status"
+                        | "/api/hooks"
+                        | "/api/mcp/servers"
+                        | "/api/plugins"
+                        | "/api/plugins/install"
+                        | "/api/plugins/refresh"
+                        | "/api/plugins/update"
+                        | "/api/runtime/pools"
+                        | "/api/sessions/approvals"
+                        | "/api/skills/install"
+                        | "/api/skills/lifecycle/proposals"
+                        | "/api/skills/lifecycle/rollback"
+                        | "/api/skills/lifecycle/status"
+                        | "/api/xin/goals"
+                        | "/api/xin/tasks"
                 ),
-                "{path} adds an endpoint outside W1: {endpoint}"
+                "{path} adds an endpoint outside W3: {endpoint}"
             );
         }
     }

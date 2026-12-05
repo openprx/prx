@@ -1710,12 +1710,7 @@ async fn call_approval_action(
         .run(Box::pin(async {
             let service = runtime.publication_slot.publish(&runtime, &state).await?;
             let mut envelope = RuntimeEnvelope::console(
-                runtime
-                    .config_generation
-                    .effective
-                    .workspace_dir
-                    .to_string_lossy()
-                    .as_ref(),
+                runtime.config_generation.effective.workspace_id(),
                 &session,
             );
             envelope.owner_id = Some(principal.owner_id.clone());
