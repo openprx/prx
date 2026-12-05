@@ -104,7 +104,7 @@ impl ModeRunner for ChatRunner {
             return me.run_session(shutdown).await;
         }
         let interactive = me.message.is_none();
-        let host = openprx::XinChatHost::start(&me.config, interactive);
+        let host = openprx::XinChatHost::start(&me.config, false);
         let result = me.run_session(shutdown).await;
         if let Some(host) = host {
             // Every exit path of the session returns here: stop dispatching,

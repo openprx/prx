@@ -311,7 +311,7 @@ pub(in crate::chat) async fn resume_session_with_recovery(
 
 pub(super) fn initial_conversation(
     chat_session: &session::ChatSession,
-    config: &Config,
+    _config: &Config,
     provider_name: &str,
     model_name: &str,
 ) -> (String, u64, String, Vec<super::ChatMessage>) {
@@ -336,13 +336,7 @@ pub(super) fn initial_conversation(
     // The previous multi-line "PRX Chat — ... \n Type /help for commands"
     // hint has moved to the persistent footer instead. `chat_session` is no
     // longer queried for the banner but stays in scope for downstream use.
-    let envelope = crate::chat::chat_runtime_envelope(&config.workspace_id(), &chat_session_key);
-    let banner = format!(
-        "{}\nMailbox session={} owner={} agent=main",
-        startup_banner(provider_name, model_name),
-        chat_session_key,
-        envelope.resolved_owner_id()
-    );
+    let banner = startup_banner(provider_name, model_name);
 
     // ── Conversation history ─────────────────────────────────────
     let history = provider_view_for_session(chat_session, None);
@@ -546,9 +540,7 @@ pub(super) async fn terminal_input(
                 // consistent UI ledger for the Redux path plus test assertions); in Pure mode
                 // this is the single reducer-owned entry point.
                 let _ = chat_dispatcher.dispatch_or_log(
-                    crate::chat::action::Action::SystemMessageAdded {
-                        text: format!("{banner} \u{00B7} session {}", ui_startup.session_id),
-                    },
+                    crate::chat::action::Action::SystemMessageAdded { text: banner.clone() },
                     "chat.banner",
                 );
 

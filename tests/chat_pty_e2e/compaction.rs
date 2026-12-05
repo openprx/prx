@@ -100,51 +100,19 @@ fn last_reply(guard: &HarnessGuard) -> String {
         .unwrap_or_default()
 }
 
-/// The id `· session chat-<32 letters>` names in `screen` once all whitespace
-/// is removed, so a banner the terminal wrapped onto several rows (a long
-/// workspace path in its `owner=` field) still reads as one line.
-fn banner_session_id(screen: &str) -> Option<String> {
-    const MARKER: &str = "\u{00B7}session";
-    let compact: String = screen.split_whitespace().collect();
-    let start = compact.find(MARKER)? + MARKER.len();
-    let id: String = compact.get(start..)?.chars().take("chat-".len() + 32).collect();
-    let letters = id.strip_prefix("chat-")?;
-    (letters.len() == 32 && letters.chars().all(|c| c.is_ascii_lowercase())).then_some(id)
-}
-
-/// Wait until the start banner on the screen names the chat session, however
-/// the terminal wrapped it, and return that id.
-fn wait_for_start_banner(session: &mut TrackedSession) -> String {
-    session.enter_phase("wait[start banner session id]");
-    let limit = PHASE_CAP.min(session.deadline.remaining());
-    let started = Instant::now();
-    let mut buf = [0u8; 4096];
-    let mut pending = String::new();
-    loop {
-        if let Some(id) = banner_session_id(&session.screen.contents()) {
-            return id;
-        }
-        assert!(
-            started.elapsed() < limit,
-            "the start banner never named the session. Screen:\n{}",
-            session.screen.contents()
-        );
-        match session.try_read(&mut buf) {
-            Ok(0) => panic!(
-                "PTY hit EOF before the start banner. Screen:\n{}",
-                session.screen.contents()
-            ),
-            Ok(n) => {
-                session.record(&buf[..n]);
-                ack_all_dsr_with_pending(session, &buf[..n], &mut pending);
-            }
-            // The poll interval of the harness's own PTY waits.
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(error) => panic!("PTY read error before the start banner: {error}"),
-        }
-    }
+/// Wait until the minimal start banner (`prx <version> · provider/model`) is
+/// drawn on screen without internal mailbox/Xin startup clutter.
+fn wait_for_start_banner(session: &mut TrackedSession) {
+    session.enter_phase("wait[start banner]");
+    let screen = screen_text(&read_until_with_dsr(session, MODEL, PHASE_CAP));
+    assert!(
+        !screen.contains("Mailbox session="),
+        "start banner must not print internal mailbox metadata: {screen}"
+    );
+    assert!(
+        !screen.contains("Xin: scheduling in this session"),
+        "start banner must not print Xin startup notice: {screen}"
+    );
 }
 
 /// Wait until the `/compact` sent right before this call has been submitted and
@@ -211,7 +179,7 @@ fn switch_compaction_and_recall() {
     let guard = new_harness_guard().expect("isolated chat paths");
     let (server, mut session) = start(&guard, RECALL_WINDOW_TOKENS, SWITCH_FILLERS);
     let deadline = session.session().deadline;
-    let banner_id = wait_for_start_banner(session.session());
+    wait_for_start_banner(session.session());
     turn(&guard, &mut session, PLANT, 1);
     turn(&guard, &mut session, &read_line(0), 2);
     assert_eq!(last_reply(&guard), read_done(0), "tool turn 0 completed");
@@ -282,7 +250,6 @@ fn switch_compaction_and_recall() {
         !over_hard_limit_after_handoff(&workspace(&guard)),
         "the window fits handoff, tail and tool schemas"
     );
-    assert_eq!(banner_id, id, "the start banner shows the session id `{id}`");
     assert!(
         screen_text(&sessions).contains("current chat session"),
         "/sessions names the current chat session first"
