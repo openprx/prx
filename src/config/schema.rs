@@ -385,6 +385,7 @@ redacted_debug! {
     WhatsAppConfig => "channels_config.whatsapp",
     SignalConfig => "channels_config.signal",
     MemoryWebhookConfig => "webhook",
+    SylvodeConnectorConfig => "webhook.sylvode",
     CloudflareTunnelConfig => "tunnel.cloudflare",
     NgrokTunnelConfig => "tunnel.ngrok",
     CustomTunnelConfig => "tunnel.custom",

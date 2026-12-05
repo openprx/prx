@@ -1,3 +1,5 @@
+pub mod sylvode_stream;
+
 use crate::config::Config;
 use crate::memory::filter::{MemorySafetyFilter, SourceMetadata};
 use crate::memory::{MemoryBackendKind, classify_memory_backend, effective_memory_backend_name};

@@ -1530,6 +1530,35 @@ pending/committed/failed state and atomically commits the topic, participant,
 eligible memory, and memory-fabric outbox row. Failed or expired pending attempts
 can be retried with the same idempotency identity.
 
+### Native Sylvode SSE Connector (`[webhook.sylvode]`)
+
+PRX includes a native Server-Sent Events (SSE) connector for Sylvode bot streams
+(`sylvode.bot_event.v1`) and user OAuth delegated streams
+(`sylvode.delegated_event.v2`):
+
+```toml
+[webhook.sylvode]
+enabled = true
+connector_id = "prx-main"
+base_url = "https://sylvode.example.com"
+mode = "bot" # or "oauth" (/api/v1/oauth/events/stream?spec=v2)
+mcp_surface = "mcp_http"
+ca_cert_path = "/etc/ssl/sylvode-ca.pem"
+types = ["task.assigned", "approval.requested"]
+project_key = "PRX"
+
+[webhook.sylvode.project_routes]
+PRX = "proj-prx-local"
+```
+
+Authentication uses `Authorization: Bearer <token>` and optional
+`X-Sylvode-Mcp-Surface` headers (tokens are never placed in query parameters).
+Resumption cursors (`Last-Event-ID`) and a bounded 2,048-entry deduplication
+ring are persisted atomically to `<workspace_dir>/state/sylvode-cursors.json`
+under an exclusive `fs2` file lock. HTTP `429`/`503` `Retry-After` responses are
+honored, `sv.control` `resync_required` clears the stored cursor before
+reconnecting, and `revoked`/`reauth` stop the stream cleanly.
+
 ## Removed Configuration Keys
 
 prx does not cap how much work runs at once and does not impose timeouts on
@@ -2419,6 +2448,11 @@ A workspace `mcp.json` may set `headers` for a new HTTP server it defines. Those
 values are plaintext in that file, as the workspace author wrote them, and are not
 encrypted. For a server that `config.toml` defines, workspace `headers` are ignored
 with the usual notice.
+
+An HTTP MCP server can also set `ca_cert_path` in `config.toml` to trust a custom
+PEM-encoded CA certificate bundle (up to 2 MiB) in addition to the default root
+store. Changing `ca_cert_path` invalidates the cached HTTP session key and opens
+a fresh TLS connection.
 
 ### MCP server launch environment
 

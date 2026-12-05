@@ -1339,10 +1339,16 @@ bot_token = "***"
     /// Schema slots whose name looks like a credential but that hold none.
     /// Each carries the reason; the guard below fails when one disappears
     /// from the schema, so the list cannot go stale.
-    const NOT_SECRET: &[(&str, &str)] = &[(
-        "nodes.server.tls_key",
-        "a filesystem path to the PEM file (like nodes.server.tls_cert), not the key material",
-    )];
+    const NOT_SECRET: &[(&str, &str)] = &[
+        (
+            "nodes.server.tls_key",
+            "a filesystem path to the PEM file (like nodes.server.tls_cert), not the key material",
+        ),
+        (
+            "webhook.sylvode.project_key",
+            "a public Sylvode project board key filter (for example 'PRX'), not a secret",
+        ),
+    ];
 
     /// Registry completeness (R-PMMA F5, D-018 Q6): every string slot of the
     /// `Config` schema whose name looks like a credential is registered or
@@ -1494,6 +1500,7 @@ bot_token = "***"
             // The decision backend endpoint (`[causal_tree.backend]`, :27, was
             // deleted with its table in P2-R24).
             "https://[redacted]@127.0.0.1:28/v1",
+            "https://[redacted]@127.0.0.1:29",
         ] {
             assert!(rendered.contains(endpoint), "{endpoint} is missing from: {rendered}");
         }

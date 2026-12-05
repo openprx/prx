@@ -577,6 +577,10 @@ pub static ENDPOINT_PATHS: &[EndpointPath] = &[
         &[Key("mcp"), Key("servers"), AnyKey, Key("url")],
     ),
     recipient_url(
+        "webhook.sylvode.base_url",
+        &[Key("webhook"), Key("sylvode"), Key("base_url")],
+    ),
+    recipient_url(
         "nodes.nodes[].endpoint",
         &[Key("nodes"), Key("nodes"), AnyIndex, Key("endpoint")],
     ),
@@ -1802,6 +1806,9 @@ ws_url = "ws://wa:userinfo-sentinel-whatsapp@127.0.0.1:26"
 
 [decision_engine.backend]
 endpoint = "https://decider:userinfo-sentinel-engine@127.0.0.1:28/v1"
+
+[webhook.sylvode]
+base_url = "https://sv:userinfo-sentinel-sylvode@127.0.0.1:29"
 "#;
 
     /// `toml` (a partial configuration) overlaid onto the default tree, as a

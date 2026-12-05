@@ -253,6 +253,7 @@ output = 1.0
             "channels_config.whatsapp" => d(channels.whatsapp.as_ref()?),
             "channels_config.signal" => d(channels.signal.as_ref()?),
             "webhook" => d(&c.webhook),
+            "webhook.sylvode" => d(&c.webhook.sylvode),
             "tunnel.cloudflare" => d(c.tunnel.cloudflare.as_ref()?),
             "tunnel.ngrok" => d(c.tunnel.ngrok.as_ref()?),
             "tunnel.custom" => d(c.tunnel.custom.as_ref()?),

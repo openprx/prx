@@ -19,6 +19,7 @@ use tokio::process::Command;
 
 use self::client::{McpToolDetail, discovered_tool_meta};
 use self::http_session::HttpSessions;
+pub(crate) use self::http_session::read_ca_cert_pem_bytes;
 use self::lifecycle::McpEra;
 use self::result::render_call_response;
 #[cfg(test)]
@@ -63,11 +64,18 @@ type McpClient = rmcp::service::RunningService<rmcp::RoleClient, rmcp::model::Cl
 ///   stalls on a reused connection whose body was not drained).
 ///
 /// `full` is the registry's level: at Full the resolver refuses only
-/// unspecified and multicast addresses.
-fn mcp_http_client(full: bool) -> anyhow::Result<reqwest013::Client> {
-    let builder = reqwest013::Client::builder()
+/// unspecified and multicast addresses. When `ca_cert_path` is provided,
+/// every PEM root certificate in that bundle is trusted in addition to the
+/// default roots.
+fn mcp_http_client(full: bool, ca_cert_path: Option<&str>) -> anyhow::Result<reqwest013::Client> {
+    let mut builder = reqwest013::Client::builder()
         .pool_max_idle_per_host(0)
         .redirect(reqwest013::redirect::Policy::none());
+    if let Some(path) = ca_cert_path.map(str::trim).filter(|path| !path.is_empty()) {
+        for cert in http_session::load_ca_certificates(path)? {
+            builder = builder.add_root_certificate(cert);
+        }
+    }
     let builder = if full {
         builder.dns_resolver(FullLevelResolver)
     } else {
@@ -337,6 +345,7 @@ fn same_launch(a: &McpServerConfig, b: &McpServerConfig) -> bool {
         && a.url == b.url
         && a.env == b.env
         && a.headers == b.headers
+        && a.ca_cert_path == b.ca_cert_path
         && a.startup_timeout_ms == b.startup_timeout_ms
         && a.working_dir == b.working_dir
 }

@@ -28,10 +28,81 @@ use sha2::Digest;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+/// Maximum size (in bytes) of a custom PEM CA certificate bundle read from disk.
+pub(crate) const MAX_CA_CERT_BUNDLE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Read a PEM CA certificate bundle from `raw_path` with a 2 MiB size ceiling
+/// and symlink-safe canonical opening (`O_NOFOLLOW | O_NONBLOCK` on Unix).
+///
+/// Error messages never include raw file contents.
+pub(crate) fn read_ca_cert_pem_bytes(raw_path: &str) -> anyhow::Result<Vec<u8>> {
+    use std::io::Read as _;
+
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("CA certificate path must not be empty");
+    }
+
+    let canonical = std::fs::canonicalize(trimmed)
+        .map_err(|error| anyhow::anyhow!("failed to resolve CA certificate bundle '{trimmed}': {error}"))?;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(&canonical)
+        .map_err(|error| anyhow::anyhow!("failed to open CA certificate bundle '{trimmed}': {error}"))?;
+
+    let metadata = file
+        .metadata()
+        .map_err(|error| anyhow::anyhow!("failed to inspect CA certificate bundle '{trimmed}': {error}"))?;
+    if !metadata.is_file() {
+        anyhow::bail!("CA certificate bundle '{trimmed}' must be a regular file");
+    }
+    if metadata.len() > u64::try_from(MAX_CA_CERT_BUNDLE_BYTES).unwrap_or(u64::MAX) {
+        anyhow::bail!("CA certificate bundle '{trimmed}' exceeds maximum size of {MAX_CA_CERT_BUNDLE_BYTES} bytes");
+    }
+
+    let max_read = u64::try_from(MAX_CA_CERT_BUNDLE_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut bytes = Vec::new();
+    file.take(max_read)
+        .read_to_end(&mut bytes)
+        .map_err(|error| anyhow::anyhow!("failed to read CA certificate bundle '{trimmed}': {error}"))?;
+    if bytes.is_empty() {
+        anyhow::bail!("CA certificate bundle '{trimmed}' is empty");
+    }
+    if bytes.len() > MAX_CA_CERT_BUNDLE_BYTES {
+        anyhow::bail!("CA certificate bundle '{trimmed}' exceeds maximum size of {MAX_CA_CERT_BUNDLE_BYTES} bytes");
+    }
+    Ok(bytes)
+}
+
+/// Load one or more PEM-encoded root CA certificates for `reqwest013`.
+///
+/// Returns an error without leaking file contents if the file is unreadable,
+/// oversized, malformed, or contains no PEM certificate blocks.
+pub(super) fn load_ca_certificates(raw_path: &str) -> anyhow::Result<Vec<reqwest013::Certificate>> {
+    let trimmed = raw_path.trim();
+    let pem_bytes = read_ca_cert_pem_bytes(trimmed)?;
+    let certs = reqwest013::Certificate::from_pem_bundle(&pem_bytes).map_err(|_| {
+        anyhow::anyhow!("CA certificate bundle '{trimmed}' is not valid PEM (certificate contents omitted)")
+    })?;
+    if certs.is_empty() {
+        anyhow::bail!("CA certificate bundle '{trimmed}' contains no PEM certificates");
+    }
+    Ok(certs)
+}
+
 /// One live connection to an HTTP MCP server.
 pub(super) struct HttpSession {
     pub(super) url: String,
-    pub(super) headers_digest: [u8; 32],
+    pub(super) config_digest: [u8; 32],
     /// The autonomy level the client was built for; part of the reuse key.
     pub(super) full: bool,
     /// The protocol era the server answered with on connect; kept for the
@@ -65,15 +136,27 @@ async fn close_session(session: HttpSession) {
     close_shared(session.client).await;
 }
 
-/// The digest of the configured headers over their name-sorted pairs. Each
-/// part is length-prefixed, so no two header sets share a digest input.
-pub(super) fn headers_digest(headers: &BTreeMap<String, String>) -> [u8; 32] {
+/// The digest of the configured headers and optional custom CA certificate path
+/// used as the HTTP session reuse key. Each part is length-prefixed so changing
+/// either any header or `ca_cert_path` opens a fresh TLS session.
+pub(super) fn headers_digest(headers: &BTreeMap<String, String>, ca_cert_path: Option<&str>) -> [u8; 32] {
     let mut hasher = sha2::Sha256::new();
-    hasher.update(b"prx.mcp.http-headers.v1\0");
+    hasher.update(b"prx.mcp.http-headers.v2\0");
     for (name, value) in headers {
         for part in [name.as_str(), value.as_str()] {
             hasher.update(u64::try_from(part.len()).unwrap_or(u64::MAX).to_be_bytes());
             hasher.update(part.as_bytes());
+        }
+    }
+    hasher.update(b"\0ca_cert_path\0");
+    match ca_cert_path.map(str::trim).filter(|path| !path.is_empty()) {
+        Some(path) => {
+            hasher.update([1_u8]);
+            hasher.update(u64::try_from(path.len()).unwrap_or(u64::MAX).to_be_bytes());
+            hasher.update(path.as_bytes());
+        }
+        None => {
+            hasher.update([0_u8]);
         }
     }
     hasher.finalize().into()
@@ -175,11 +258,16 @@ pub(super) async fn acquire(
     era: Option<McpEra>,
     stale: &StaleSet,
 ) -> anyhow::Result<(Arc<McpClient>, McpEra, Option<(Vec<Tool>, Option<u64>)>)> {
-    let digest = headers_digest(&server.headers);
+    let ca_cert_path = server
+        .ca_cert_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty());
+    let digest = headers_digest(&server.headers, ca_cert_path);
     let mut guard = slot.lock().await;
     if let Some(session) = guard.as_ref()
         && session.url == url
-        && session.headers_digest == digest
+        && session.config_digest == digest
         && session.full == full
         && !session.client.is_closed()
         && !session.client.is_transport_closed()
@@ -190,10 +278,17 @@ pub(super) async fn acquire(
         close_session(stale_session).await;
     }
     let headers = transport_headers(server_name, &server.headers)?;
-    let (client, learnt) =
-        McpTool::connect_http_retrying(server_name, url, headers, server.startup_timeout_ms, full, era)
-            .await
-            .map_err(|error| with_authorization_hint(server_name, !server.headers.is_empty(), error))?;
+    let (client, learnt) = McpTool::connect_http_retrying(
+        server_name,
+        url,
+        headers,
+        server.startup_timeout_ms,
+        full,
+        era,
+        ca_cert_path,
+    )
+    .await
+    .map_err(|error| with_authorization_hint(server_name, !server.headers.is_empty(), error))?;
     // Bounded by the request timeout: discovery holds the lifecycle write lock
     // here. A timeout closes the new connection like a failed listing does,
     // and the slot stays empty.
@@ -221,7 +316,7 @@ pub(super) async fn acquire(
     let client = Arc::new(client);
     *guard = Some(HttpSession {
         url: url.to_string(),
-        headers_digest: digest,
+        config_digest: digest,
         full,
         era: learnt,
         client: Arc::clone(&client),
@@ -297,4 +392,105 @@ fn is_http_status_answer(error: &ServiceError) -> bool {
         source = current.source();
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn generate_test_ca_pem(cn: &str) -> String {
+        let mut params = rcgen::CertificateParams::new(vec![cn.to_string()]).expect("test: certificate params");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let key_pair = rcgen::KeyPair::generate().expect("test: key pair");
+        let cert = params.self_signed(&key_pair).expect("test: self-signed cert");
+        cert.pem()
+    }
+
+    #[test]
+    fn ca_cert_bundle_loads_valid_pem_and_builds_http_client() {
+        let dir = tempfile::TempDir::new().expect("test: temp dir");
+        let ca_path = dir.path().join("custom-ca.pem");
+        let bundle = format!(
+            "{}\n{}",
+            generate_test_ca_pem("prx-ca-one.local"),
+            generate_test_ca_pem("prx-ca-two.local")
+        );
+        std::fs::write(&ca_path, bundle).expect("test: write valid PEM bundle");
+
+        let ca_path_str = ca_path.to_str().expect("test: utf-8 path");
+        let certs = load_ca_certificates(ca_path_str).expect("test: load valid PEM bundle");
+        assert_eq!(certs.len(), 2, "expected both PEM root certificates to load");
+
+        let client = super::super::mcp_http_client(true, Some(ca_path_str))
+            .expect("test: build MCP HTTP client with custom PEM CA");
+        drop(client);
+    }
+
+    #[test]
+    fn ca_cert_bundle_rejects_invalid_missing_and_oversized_files_without_leaking_contents() {
+        let dir = tempfile::TempDir::new().expect("test: temp dir");
+
+        let missing = dir.path().join("does-not-exist.pem");
+        let missing_err =
+            load_ca_certificates(missing.to_str().expect("test: path")).expect_err("test: missing CA file must fail");
+        assert!(
+            missing_err
+                .to_string()
+                .contains("failed to resolve CA certificate bundle"),
+            "unexpected missing-file error: {missing_err}"
+        );
+
+        let sentinel = "SENTINEL_PRIVATE_PAYLOAD_DO_NOT_ECHO";
+        let invalid = dir.path().join("invalid.pem");
+        std::fs::write(&invalid, format!("not a pem certificate {sentinel}\n")).expect("test: write invalid PEM");
+        let invalid_err =
+            load_ca_certificates(invalid.to_str().expect("test: path")).expect_err("test: invalid PEM file must fail");
+        let rendered = format!("{invalid_err:#}");
+        assert!(
+            !rendered.contains(sentinel),
+            "invalid PEM error must never leak raw file contents: {rendered}"
+        );
+
+        let empty = dir.path().join("empty.pem");
+        std::fs::write(&empty, "").expect("test: write empty file");
+        let empty_err =
+            load_ca_certificates(empty.to_str().expect("test: path")).expect_err("test: empty CA file must fail");
+        assert!(
+            empty_err.to_string().contains("is empty"),
+            "unexpected empty-file error: {empty_err}"
+        );
+
+        let oversized = dir.path().join("oversized.pem");
+        std::fs::write(&oversized, vec![b'A'; MAX_CA_CERT_BUNDLE_BYTES + 1]).expect("test: write oversized file");
+        let oversized_err = load_ca_certificates(oversized.to_str().expect("test: path"))
+            .expect_err("test: oversized CA file must fail");
+        assert!(
+            oversized_err.to_string().contains("exceeds maximum size"),
+            "unexpected oversized-file error: {oversized_err}"
+        );
+    }
+
+    #[test]
+    fn ca_cert_path_changes_session_reuse_digest() {
+        let mut headers = BTreeMap::new();
+        headers.insert("Authorization".to_string(), "Bearer test-token".to_string());
+
+        let none_digest = headers_digest(&headers, None);
+        let blank_digest = headers_digest(&headers, Some("   "));
+        let ca_a_digest = headers_digest(&headers, Some("/etc/ssl/ca-a.pem"));
+        let ca_b_digest = headers_digest(&headers, Some("/etc/ssl/ca-b.pem"));
+
+        assert_eq!(
+            none_digest, blank_digest,
+            "blank ca_cert_path should normalize identically to None"
+        );
+        assert_ne!(
+            none_digest, ca_a_digest,
+            "setting ca_cert_path must invalidate an existing session key"
+        );
+        assert_ne!(
+            ca_a_digest, ca_b_digest,
+            "changing ca_cert_path must produce a distinct session reuse digest"
+        );
+    }
 }

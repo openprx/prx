@@ -156,6 +156,9 @@ pub struct MemoryWebhookConfig {
     /// Optional HMAC-SHA256 signing secret for `X-Webhook-Signature` verification.
     #[serde(default)]
     pub signing_secret: Option<String>,
+    /// Native Sylvode SSE event stream connector configuration (`[webhook.sylvode]`).
+    #[serde(default, skip_serializing_if = "super::SylvodeConnectorConfig::is_default")]
+    pub sylvode: super::SylvodeConnectorConfig,
 }
 
 pub(super) fn default_memory_webhook_bind() -> String {
@@ -168,6 +171,7 @@ impl Default for MemoryWebhookConfig {
             bind: default_memory_webhook_bind(),
             token: None,
             signing_secret: None,
+            sylvode: super::SylvodeConnectorConfig::default(),
         }
     }
 }

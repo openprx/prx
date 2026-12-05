@@ -492,6 +492,10 @@ pub struct McpServerConfig {
     /// HTTP request headers sent to this server, e.g. `Authorization`; values are secrets, encrypted at rest
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
+    /// Optional path to a PEM-encoded CA certificate bundle trusted in addition to
+    /// the default root store when connecting to an HTTP MCP server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_cert_path: Option<String>,
 }
 
 pub(super) const fn default_mcp_startup_timeout_ms() -> u64 {
@@ -530,7 +534,90 @@ impl Default for McpServerConfig {
             deny_tools: Vec::new(),
             working_dir: None,
             headers: BTreeMap::new(),
+            ca_cert_path: None,
         }
+    }
+}
+
+// ── Native Sylvode SSE Connector ─────────────────────────────────
+
+/// Stream endpoint mode for the native Sylvode SSE connector (`[webhook.sylvode]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SylvodeStreamMode {
+    /// Bot SSE stream (`GET /api/v1/bot/events/stream`, `sylvode.bot_event.v1`).
+    #[default]
+    Bot,
+    /// User OAuth delegated stream (`GET /api/v1/oauth/events/stream?spec=v2`, `sylvode.delegated_event.v2`).
+    #[serde(rename = "oauth")]
+    OAuth,
+}
+
+/// Native Sylvode SSE connector configuration (`[webhook.sylvode]` section).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SylvodeConnectorConfig {
+    /// Enable the native Sylvode SSE stream connector (default: false).
+    #[serde(default)]
+    pub enabled: bool,
+    /// Stable connector identifier used to namespace durable cursor and dedup state.
+    #[serde(default = "default_sylvode_connector_id")]
+    pub connector_id: String,
+    /// Base URL of the Sylvode server (for example `https://sylvode.example.com`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// Stream mode: `bot` (`/api/v1/bot/events/stream`) or `oauth` (`/api/v1/oauth/events/stream?spec=v2`).
+    #[serde(default)]
+    pub mode: SylvodeStreamMode,
+    /// Surface header value sent in `X-Sylvode-Mcp-Surface` (default: `"mcp_http"`).
+    #[serde(default = "default_sylvode_mcp_surface")]
+    pub mcp_surface: String,
+    /// Optional path to a PEM-encoded CA certificate bundle trusted for TLS connections to Sylvode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_cert_path: Option<String>,
+    /// Optional event types filter sent as `types=<csv>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<String>,
+    /// Optional Sylvode project UUID filter sent as `project_id=<uuid>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// Optional Sylvode project key filter sent as `project_key=<KEY>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
+    /// Map from Sylvode `project.key` (for example `"PRX"`) to local PRX `project_id`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_routes: BTreeMap<String, String>,
+}
+
+pub(super) fn default_sylvode_connector_id() -> String {
+    "default".into()
+}
+
+pub(super) fn default_sylvode_mcp_surface() -> String {
+    "mcp_http".into()
+}
+
+impl Default for SylvodeConnectorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            connector_id: default_sylvode_connector_id(),
+            base_url: None,
+            mode: SylvodeStreamMode::Bot,
+            mcp_surface: default_sylvode_mcp_surface(),
+            ca_cert_path: None,
+            types: Vec::new(),
+            project_id: None,
+            project_key: None,
+            project_routes: BTreeMap::new(),
+        }
+    }
+}
+
+impl SylvodeConnectorConfig {
+    /// Whether this configuration equals [`Self::default`].
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 

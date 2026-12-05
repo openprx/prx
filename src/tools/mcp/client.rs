@@ -88,10 +88,11 @@ impl McpTool {
         startup_timeout_ms: u64,
         full: bool,
         era: Option<McpEra>,
+        ca_cert_path: Option<&str>,
     ) -> anyhow::Result<(McpClient, McpEra)> {
         let session = usage::session_cell();
         let transport = StreamableHttpClientTransport::with_client(
-            ObservedHttpClient::new(mcp_http_client(full)?, std::sync::Arc::clone(&session)),
+            ObservedHttpClient::new(mcp_http_client(full, ca_cert_path)?, std::sync::Arc::clone(&session)),
             StreamableHttpClientTransportConfig::with_uri(url).custom_headers(headers),
         );
         let startup_timeout = Duration::from_millis(startup_timeout_ms);
@@ -107,11 +108,22 @@ impl McpTool {
         startup_timeout_ms: u64,
         full: bool,
         era: Option<McpEra>,
+        ca_cert_path: Option<&str>,
     ) -> anyhow::Result<(McpClient, McpEra)> {
         let mut era = era;
         let mut attempt: u8 = 0;
         loop {
-            match Self::connect_http(server_name, url, headers.clone(), startup_timeout_ms, full, era).await {
+            match Self::connect_http(
+                server_name,
+                url,
+                headers.clone(),
+                startup_timeout_ms,
+                full,
+                era,
+                ca_cert_path,
+            )
+            .await
+            {
                 Ok(connected) => return Ok(connected),
                 Err(error) => {
                     let Some(next) = lifecycle::next_attempt_era(attempt, era, &error) else {
