@@ -19,7 +19,9 @@ export function Language() {
     <select
       aria-label={t("language")}
       value={locale()}
-      onChange={(e) => setLocale(e.currentTarget.value)}
+      onChange={(e) => {
+        void setLocale(e.currentTarget.value);
+      }}
     >
       <For each={locales}>{(l) => <option value={l.code}>{l.label}</option>}</For>
     </select>

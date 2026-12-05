@@ -130,12 +130,15 @@ export function Sessions() {
             {(row) => (
               <div class="border-b border-line pb-3 break-all">
                 <p class="font-medium">
-                  {row.sender} · {row.channel} · {label(row.status)}
+                  <bdi>{row.sender}</bdi> · <bdi>{row.channel}</bdi> · {label(row.status)}
                 </p>
                 <p class="text-secondary text-sm">
-                  {row.session_id} · {row.message_count} · {row.updated_at}
+                  <bdi>{row.session_id}</bdi> · <bdi>{row.message_count}</bdi> ·{" "}
+                  <bdi>{row.updated_at}</bdi>
                 </p>
-                <p>{row.last_message_preview}</p>
+                <p>
+                  <bdi>{row.last_message_preview}</bdi>
+                </p>
                 <div class="flex flex-wrap gap-2">
                   <Button
                     variant="secondary"
@@ -170,7 +173,9 @@ export function Sessions() {
         </Card>
         <Card class="flex flex-col gap-3">
           <h2>{label("preview")}</h2>
-          <p class="break-all text-secondary">{selected()}</p>
+          <p class="break-all text-secondary">
+            <bdi>{selected()}</bdi>
+          </p>
           <Show when={previewBusy()}>
             <LoadingState />
           </Show>
@@ -178,9 +183,11 @@ export function Sessions() {
             {(message) => (
               <div class="border-b border-line pb-2">
                 <p class="text-secondary">
-                  {message.role} · {message.timestamp}
+                  <bdi>{message.role}</bdi> · <bdi>{message.timestamp}</bdi>
                 </p>
-                <p class="whitespace-pre-wrap break-all">{message.content}</p>
+                <p class="whitespace-pre-wrap break-all" dir="auto">
+                  {message.content}
+                </p>
                 <Show
                   when={selectedChannel() === "rf" && message.role === "user" && message.message_id}
                 >

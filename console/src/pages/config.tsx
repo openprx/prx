@@ -126,7 +126,9 @@ export function Config() {
       </Show>
       <Show when={notice()}>
         <Card>
-          <pre class="whitespace-pre-wrap break-words">{JSON.stringify(notice(), null, 2)}</pre>
+          <pre dir="ltr" class="whitespace-pre-wrap break-words">
+            {JSON.stringify(notice(), null, 2)}
+          </pre>
         </Card>
       </Show>
       <Card class="flex flex-col gap-3">
@@ -149,7 +151,7 @@ export function Config() {
           </Button>
         </div>
         <p class="break-all text-secondary">
-          {label("revision")}: {revision() || "—"}
+          {label("revision")}: <bdi>{revision() || "—"}</bdi>
         </p>
         <div class="flex flex-wrap gap-2">
           <For each={files()}>
@@ -159,7 +161,7 @@ export function Config() {
                 disabled={busy()}
                 onClick={() => choose(file)}
               >
-                {file.path}
+                <bdi>{file.path}</bdi>
               </Button>
             )}
           </For>
@@ -173,6 +175,7 @@ export function Config() {
               <label>
                 {label("toml")}
                 <textarea
+                  dir="ltr"
                   class="prx-input w-full font-mono"
                   rows={16}
                   value={draft()}
@@ -203,12 +206,14 @@ export function Config() {
           {(p) => (
             <div class="flex flex-col gap-2">
               <h3 class="font-semibold">
-                {label("preview")} · {p().plan.risk}
+                {label("preview")} · <bdi>{p().plan.risk}</bdi>
               </h3>
-              <pre class="overflow-auto whitespace-pre-wrap break-words">{p().plan.plan}</pre>
+              <pre dir="ltr" class="overflow-auto whitespace-pre-wrap break-words">
+                {p().plan.plan}
+              </pre>
               <details>
                 <summary>{label("details")}</summary>
-                <pre class="whitespace-pre-wrap break-words">
+                <pre dir="ltr" class="whitespace-pre-wrap break-words">
                   {JSON.stringify(
                     {
                       changes: p().plan.changes,

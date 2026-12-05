@@ -100,10 +100,11 @@ export function Runtime() {
             <div class="border-b border-line pb-2 flex flex-wrap justify-between gap-2">
               <div class="break-all">
                 <p>
-                  {job.label} · {job.status}
+                  <bdi>{job.label}</bdi> · <bdi>{job.status}</bdi>
                 </p>
                 <p class="text-secondary">
-                  {job.job_id} · {job.work_id} · {job.elapsed_ms} ms
+                  <bdi>{job.job_id}</bdi> · <bdi>{job.work_id}</bdi> ·{" "}
+                  <bdi>{job.elapsed_ms} ms</bdi>
                 </p>
               </div>
               <Button
@@ -123,10 +124,11 @@ export function Runtime() {
           {(row) => (
             <div class="border-b border-line pb-2">
               <p>
-                {row.name} · {row.kind} · {row.state}
+                <bdi>{row.name}</bdi> · <bdi>{row.kind}</bdi> · <bdi>{row.state}</bdi>
               </p>
               <p class="text-secondary break-all">
-                {row.id} · {label("parent")}: {row.parent ?? "—"} · {row.elapsed_secs}s
+                <bdi>{row.id}</bdi> · {label("parent")}: <bdi>{row.parent ?? "—"}</bdi> ·{" "}
+                <bdi>{row.elapsed_secs}s</bdi>
               </p>
               <div class="flex gap-2">
                 <Button disabled={busy() || !row.steerable} onClick={() => setTarget(row.id)}>
@@ -162,7 +164,7 @@ export function Runtime() {
             }}
           >
             <h2>
-              {label("steer")} · {target()}
+              {label("steer")} · <bdi>{target()}</bdi>
             </h2>
             <label>
               {label("message")}
@@ -185,9 +187,9 @@ export function Runtime() {
           {(row) => (
             <div>
               <p>
-                {row.name} · {row.kind}
+                <bdi>{row.name}</bdi> · <bdi>{row.kind}</bdi>
               </p>
-              <pre class="whitespace-pre-wrap break-all">
+              <pre dir="ltr" class="whitespace-pre-wrap break-all">
                 {JSON.stringify(row.metrics, null, 2)}
               </pre>
             </div>

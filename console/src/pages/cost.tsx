@@ -2,7 +2,7 @@ import { createSignal, For, onCleanup, Show } from "solid-js";
 import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
 import { EmptyState, LoadingState } from "../components/ui/state";
-import { locale, type MessageKey, t } from "../i18n";
+import { formatCurrency, formatNumber, type MessageKey, t } from "../i18n";
 import { describeError } from "../i18n/errors";
 import { get } from "../lib/api";
 
@@ -27,13 +27,8 @@ type Report = {
 const windows = ["today", "month", "all"] as const;
 type Window = (typeof windows)[number];
 const label = (key: string) => t(`cost.${key}` as MessageKey);
-const money = (value: number) =>
-  new Intl.NumberFormat(locale(), {
-    style: "currency",
-    currency: "USD",
-    maximumFractionDigits: 6,
-  }).format(value);
-const count = (value: number) => new Intl.NumberFormat(locale()).format(value);
+const money = (value: number) => formatCurrency(value, "USD");
+const count = (value: number) => formatNumber(value);
 function Bar(props: { value: number; total: number; name: string }) {
   return (
     <svg
@@ -108,7 +103,7 @@ export function Cost() {
         {(r) => (
           <>
             <p class="text-secondary">
-              {label("asOf")}: {r().as_of_utc}
+              {label("asOf")}: <bdi>{r().as_of_utc}</bdi>
             </p>
             <div class="grid gap-3 md:grid-cols-3">
               <Card>

@@ -73,20 +73,20 @@ export function Plugins() {
         {(p) => (
           <Card class="grid gap-2">
             <h2>
-              {p.name} · {p.version}
+              <bdi>{p.name}</bdi> · <bdi>{p.version}</bdi>
             </h2>
-            <p>{p.description}</p>
+            <p dir="auto">{p.description}</p>
             <p>
-              {l("status")}: {JSON.stringify(p.status)}
+              {l("status")}: <bdi>{JSON.stringify(p.status)}</bdi>
             </p>
             <p>
-              {l("capabilities")}: {p.capabilities.join(", ")}
+              {l("capabilities")}: <bdi>{p.capabilities.join(", ")}</bdi>
             </p>
             <p>
-              {l("requiredPermissions")}: {p.permissions_required.join(", ")}
+              {l("requiredPermissions")}: <bdi>{p.permissions_required.join(", ")}</bdi>
             </p>
             <p>
-              {l("grantedPermissions")}: {p.permissions_granted.join(", ")}
+              {l("grantedPermissions")}: <bdi>{p.permissions_granted.join(", ")}</bdi>
             </p>
             <div class="flex flex-wrap gap-2">
               <For each={["reload", "enable", "disable"] as const}>

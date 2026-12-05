@@ -94,9 +94,12 @@ export function Terminals() {
         <For each={rows()} fallback={<EmptyState />}>
           {(row) => (
             <Card class="flex flex-col gap-2">
-              <h2>{row.label}</h2>
+              <h2>
+                <bdi>{row.label}</bdi>
+              </h2>
               <p class="break-all text-secondary">
-                {row.session_id} · {row.pid ?? "—"} · {row.liveness}
+                <bdi>{row.session_id}</bdi> · <bdi>{row.pid ?? "—"}</bdi> ·{" "}
+                <bdi>{row.liveness}</bdi>
               </p>
               <p>
                 {label("queued")}: {row.queued} · {label("accepted")}: {row.accepted} ·{" "}
@@ -130,7 +133,7 @@ export function Terminals() {
             }}
           >
             <h2>
-              {label("assign")} · {target()}
+              {label("assign")} · <bdi>{target()}</bdi>
             </h2>
             <label>
               {label("prompt")}
@@ -153,9 +156,11 @@ export function Terminals() {
           {(row) => (
             <div class="border-b border-line pb-2">
               <p>
-                {row.session_label} · {row.status}
+                <bdi>{row.session_label}</bdi> · <bdi>{row.status}</bdi>
               </p>
-              <p class="whitespace-pre-wrap break-all">{row.summary}</p>
+              <p class="whitespace-pre-wrap break-all" dir="auto">
+                {row.summary}
+              </p>
             </div>
           )}
         </For>

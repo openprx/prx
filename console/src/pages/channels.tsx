@@ -60,11 +60,15 @@ export function Channels() {
         <For each={rows()} fallback={<EmptyState />}>
           {(row) => (
             <Card>
-              <h2 class="font-semibold">{row.name}</h2>
+              <h2 class="font-semibold">
+                <bdi>{row.name}</bdi>
+              </h2>
               <p>
-                {row.type} · {label("configured")}
+                <bdi>{row.type}</bdi> · {label("configured")}
               </p>
-              <p>{row.status}</p>
+              <p>
+                <bdi>{row.status}</bdi>
+              </p>
             </Card>
           )}
         </For>

@@ -6,7 +6,7 @@ import { Card } from "../components/ui/card";
 import { Input } from "../components/ui/input";
 import { Modal } from "../components/ui/modal";
 import { EmptyState, ErrorState, LoadingState } from "../components/ui/state";
-import { locale, t } from "../i18n";
+import { formatDateTime, t } from "../i18n";
 import { ApiError, del, post, put } from "../lib/api";
 import { prompts } from "../lib/store";
 
@@ -165,13 +165,7 @@ export function Prompts() {
                   </For>
                 </div>
                 <p class="text-size-caption text-secondary">
-                  {t("prompts.updated")}:{" "}
-                  <bdi>
-                    {new Intl.DateTimeFormat(locale(), {
-                      dateStyle: "medium",
-                      timeStyle: "short",
-                    }).format(new Date(item.updated_at))}
-                  </bdi>
+                  {t("prompts.updated")}: <bdi>{formatDateTime(item.updated_at)}</bdi>
                 </p>
                 <div class="flex flex-wrap gap-2">
                   <Button onClick={() => navigate("/chat", { state: { promptSlug: item.slug } })}>

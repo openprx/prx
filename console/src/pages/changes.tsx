@@ -96,7 +96,9 @@ export function Changes() {
       </Show>
       <Show when={notice()}>
         <Card>
-          <pre class="whitespace-pre-wrap break-words">{JSON.stringify(notice(), null, 2)}</pre>
+          <pre dir="ltr" class="whitespace-pre-wrap break-words">
+            {JSON.stringify(notice(), null, 2)}
+          </pre>
         </Card>
       </Show>
       <Show when={preview()}>
@@ -104,17 +106,21 @@ export function Changes() {
           <Card class="flex flex-col gap-3">
             <h2 class="font-semibold">{label("preview")}</h2>
             <p>{label("warning")}</p>
-            <pre class="whitespace-pre-wrap break-words">{p().data.plan}</pre>
+            <pre dir="ltr" class="whitespace-pre-wrap break-words">
+              {p().data.plan}
+            </pre>
             <details>
               <summary>{label("original")}</summary>
-              <pre class="whitespace-pre-wrap break-words">{p().data.undoes}</pre>
+              <pre dir="ltr" class="whitespace-pre-wrap break-words">
+                {p().data.undoes}
+              </pre>
             </details>
-            <pre class="whitespace-pre-wrap break-words">
+            <pre dir="ltr" class="whitespace-pre-wrap break-words">
               {JSON.stringify(p().data.risk_reasons, null, 2)}
             </pre>
             <Show when={p().data.required !== "confirm"}>
               <p role="alert">
-                {label("extraRisk")} ({p().data.required})
+                {label("extraRisk")} (<bdi>{p().data.required}</bdi>)
               </p>
             </Show>
             <div class="flex gap-2">
@@ -136,7 +142,7 @@ export function Changes() {
         {(h) => (
           <>
             <p class="break-all text-secondary">
-              {label("revision")}: {h().revision ?? "—"}
+              {label("revision")}: <bdi>{h().revision ?? "—"}</bdi>
             </p>
             <Show when={!h().records.length}>
               <EmptyState />
@@ -144,24 +150,28 @@ export function Changes() {
             <For each={h().records}>
               {(row) => (
                 <Card class="flex flex-col gap-2">
-                  <h3 class="break-all font-semibold">{row.id}</h3>
+                  <h3 class="break-all font-semibold">
+                    <bdi>{row.id}</bdi>
+                  </h3>
                   <p>
-                    {row.created_at} · {row.actor} · {row.status}
+                    <bdi>{row.created_at}</bdi> · <bdi>{row.actor}</bdi> · <bdi>{row.status}</bdi>
                   </p>
                   <Show when={row.restores}>
                     <p>
-                      {label("restores")}: {row.restores}
+                      {label("restores")}: <bdi>{row.restores}</bdi>
                     </p>
                   </Show>
                   <Show when={row.reason}>
-                    <p>{row.reason}</p>
+                    <p dir="auto">{row.reason}</p>
                   </Show>
                   <Show when={row.restart_required.length}>
                     <p>
-                      {label("restart")}: {row.restart_required.join(", ")}
+                      {label("restart")}: <bdi>{row.restart_required.join(", ")}</bdi>
                     </p>
                   </Show>
-                  <pre class="whitespace-pre-wrap break-words">{row.plan}</pre>
+                  <pre dir="ltr" class="whitespace-pre-wrap break-words">
+                    {row.plan}
+                  </pre>
                   <Button
                     class="self-start"
                     variant="secondary"

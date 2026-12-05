@@ -96,19 +96,21 @@ export function Approvals() {
         {(row) => (
           <Card class="flex flex-col gap-2">
             <h2>
-              {row.tool ?? t("common.unknown")} · {row.effect}
+              <bdi>{row.tool ?? t("common.unknown")}</bdi> · <bdi>{row.effect}</bdi>
             </h2>
             <p class="break-all">
-              {row.session_id} · {row.call_id || row.decision_id}
+              <bdi>{row.session_id}</bdi> · <bdi>{row.call_id || row.decision_id}</bdi>
             </p>
-            <p class="break-all text-secondary">{row.call_digest}</p>
+            <p class="break-all text-secondary">
+              <bdi>{row.call_digest}</bdi>
+            </p>
             <p>
-              {label("expires")}: {row.pending_expires_at}
+              {label("expires")}: <bdi>{row.pending_expires_at}</bdi>
             </p>
             <Show
               when={row.arguments_redacted}
               fallback={
-                <pre class="whitespace-pre-wrap break-all">
+                <pre dir="ltr" class="whitespace-pre-wrap break-all">
                   {JSON.stringify(row.arguments, null, 2)}
                 </pre>
               }

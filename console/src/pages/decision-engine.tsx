@@ -61,7 +61,9 @@ export function DecisionEngine() {
         {(s) => (
           <Card>
             <h2 class="font-semibold">{l(s.title)}</h2>
-            <pre class="whitespace-pre-wrap break-all">{JSON.stringify(s.value, null, 2)}</pre>
+            <pre dir="ltr" class="whitespace-pre-wrap break-all">
+              {JSON.stringify(s.value, null, 2)}
+            </pre>
           </Card>
         )}
       </For>

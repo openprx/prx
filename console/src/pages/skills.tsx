@@ -103,10 +103,12 @@ export function Skills() {
           {(s) => (
             <Card class="grid gap-2">
               <h2>
-                {s.name} · {l(s.enabled ? "active" : "paused")}
+                <bdi>{s.name}</bdi> · {l(s.enabled ? "active" : "paused")}
               </h2>
-              <p>{s.description}</p>
-              <p class="break-all">{s.location}</p>
+              <p dir="auto">{s.description}</p>
+              <p class="break-all">
+                <bdi>{s.location}</bdi>
+              </p>
               <div class="flex gap-2">
                 <Button
                   disabled={busy()}
@@ -169,10 +171,14 @@ export function Skills() {
           {(r) => (
             <Card class="grid gap-2">
               <h2>
-                {r.owner}/{r.name}
+                <bdi>
+                  {r.owner}/{r.name}
+                </bdi>
               </h2>
-              <p>{r.description}</p>
-              <p class="break-all">{r.url}</p>
+              <p dir="auto">{r.description}</p>
+              <p class="break-all">
+                <bdi>{r.url}</bdi>
+              </p>
               <p>
                 {l("license")}: {r.has_license ? l("yes") : l("no")}
               </p>
@@ -188,16 +194,20 @@ export function Skills() {
           <Button disabled={busy()} onClick={() => void run(lifecycle)}>
             {l("refresh")}
           </Button>
-          <pre class="whitespace-pre-wrap break-all">{JSON.stringify(status(), null, 2)}</pre>
+          <pre dir="ltr" class="whitespace-pre-wrap break-all">
+            {JSON.stringify(status(), null, 2)}
+          </pre>
         </Card>
         <For each={proposals()} fallback={<EmptyState />}>
           {(p) => (
             <Card class="grid gap-2">
               <h2>
-                {p.skill_id} · {p.status}
+                <bdi>{p.skill_id}</bdi> · <bdi>{p.status}</bdi>
               </h2>
-              <p>{p.proposal_id}</p>
-              <p>{p.status_reason || p.blocked_by}</p>
+              <p class="break-all">
+                <bdi>{p.proposal_id}</bdi>
+              </p>
+              <p dir="auto">{p.status_reason || p.blocked_by}</p>
               <Button
                 disabled={busy()}
                 onClick={() => {

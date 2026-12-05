@@ -157,15 +157,22 @@ export function Logs() {
         </Show>
         <div
           ref={buffer}
+          dir="ltr"
           class="h-[32rem] overflow-auto rounded border border-current/20 p-3 font-mono text-sm"
           role="log"
           aria-live="off"
         >
           <Show when={!filtered().length}>
-            <p class="text-secondary">{label("empty")}</p>
+            <p dir="auto" class="text-secondary">
+              {label("empty")}
+            </p>
           </Show>
           <For each={filtered()}>
-            {(line) => <div class="whitespace-pre-wrap break-all">{line}</div>}
+            {(line) => (
+              <div class="whitespace-pre-wrap break-all">
+                <bdi>{line}</bdi>
+              </div>
+            )}
           </For>
         </div>
       </Card>

@@ -338,3 +338,30 @@ fn server_text_is_not_rendered_as_html() {
     }
     assert!(root().join(ICON).is_file(), "DOM icon renderer must be checked");
 }
+
+#[test]
+fn all_fifteen_console_locales_match_english_keys() {
+    const LOCALES: [&str; 15] = [
+        "en", "zh-CN", "zh-TW", "ja", "ko", "es", "fr", "de", "pt-BR", "ru", "ar", "hi", "id", "it", "tr",
+    ];
+    let en_raw = read("locales/console/en.json");
+    let en_json: serde_json::Value = serde_json::from_str(&en_raw).expect("test: en.json JSON");
+    let en_map = en_json.as_object().expect("test: en.json must be a JSON object");
+    assert!(!en_map.is_empty(), "en.json must not be empty");
+    let expected_keys: BTreeSet<&str> = en_map.keys().map(String::as_str).collect();
+
+    for tag in LOCALES {
+        let rel = format!("locales/console/{tag}.json");
+        let raw = read(&rel);
+        let json: serde_json::Value = serde_json::from_str(&raw).unwrap_or_else(|error| panic!("parse {rel}: {error}"));
+        let map = json
+            .as_object()
+            .unwrap_or_else(|| panic!("{rel} must be a JSON object"));
+        let actual_keys: BTreeSet<&str> = map.keys().map(String::as_str).collect();
+        assert_eq!(actual_keys, expected_keys, "{rel} key set diverges from en.json");
+        for (key, value) in map {
+            let text = value.as_str().unwrap_or_else(|| panic!("{rel}:{key} must be a string"));
+            assert!(!text.trim().is_empty(), "{rel}:{key} must not be empty");
+        }
+    }
+}

@@ -64,14 +64,18 @@ export function Mcp() {
         {(s) => (
           <Card class="grid gap-2">
             <h2 class="font-semibold">
-              {s.name} · {s.status}
+              <bdi>{s.name}</bdi> · <bdi>{s.status}</bdi>
             </h2>
-            <p class="break-all">{s.url}</p>
+            <p class="break-all">
+              <bdi>{s.url}</bdi>
+            </p>
             <p>
-              {l("lastRefresh")}: {s.last_refresh_at ?? "—"}
+              {l("lastRefresh")}: <bdi>{s.last_refresh_at ?? "—"}</bdi>
             </p>
             <Show when={s.last_error}>
-              <p role="alert">{s.last_error}</p>
+              <p role="alert" dir="auto">
+                {s.last_error}
+              </p>
             </Show>
             <h3>
               {l("tools")} · {s.tools.length}
@@ -79,13 +83,17 @@ export function Mcp() {
             <For each={s.tools}>
               {(tool) => (
                 <details>
-                  <summary>{tool.title ?? tool.name}</summary>
-                  <p>{tool.name}</p>
-                  <p>{tool.description}</p>
+                  <summary>
+                    <bdi>{tool.title ?? tool.name}</bdi>
+                  </summary>
+                  <p>
+                    <bdi>{tool.name}</bdi>
+                  </p>
+                  <p dir="auto">{tool.description}</p>
                   <p>
                     {l("outputSchema")}: {tool.has_output_schema ? l("yes") : l("no")}
                   </p>
-                  <pre class="whitespace-pre-wrap break-all">
+                  <pre dir="ltr" class="whitespace-pre-wrap break-all">
                     {JSON.stringify(tool.annotations, null, 2)}
                   </pre>
                 </details>
@@ -94,7 +102,9 @@ export function Mcp() {
             <Show when={s.usage}>
               <details>
                 <summary>{l("usage")}</summary>
-                <pre class="whitespace-pre-wrap break-all">{JSON.stringify(s.usage, null, 2)}</pre>
+                <pre dir="ltr" class="whitespace-pre-wrap break-all">
+                  {JSON.stringify(s.usage, null, 2)}
+                </pre>
               </details>
             </Show>
           </Card>

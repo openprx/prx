@@ -151,7 +151,7 @@ export function Xin() {
               {(row) => (
                 <div class="grid gap-2 border-b pb-2">
                   <h3>
-                    {row.name} · {row.status}
+                    <bdi>{row.name}</bdi> · <bdi>{row.status}</bdi>
                   </h3>
                   <Show when={kind === "goals"}>
                     <p>
@@ -190,16 +190,16 @@ export function Xin() {
         {(d) => (
           <Card>
             <h2>
-              {l("steps")} · {d().id}
+              {l("steps")} · <bdi>{d().id}</bdi>
             </h2>
             <For each={d().steps} fallback={<EmptyState />}>
               {(step) => (
                 <div class="grid gap-2 border-b pb-2">
                   <h3>
-                    {step.key} · {step.name} · {step.status}
+                    <bdi>{step.key}</bdi> · <bdi>{step.name}</bdi> · <bdi>{step.status}</bdi>
                   </h3>
                   <p>
-                    {l("dependencies")}: {step.depends_on.join(", ") || "—"}
+                    {l("dependencies")}: <bdi>{step.depends_on.join(", ") || "—"}</bdi>
                   </p>
                   <Show when={step.blocked}>
                     <p>{l("blocked")}</p>

@@ -121,13 +121,15 @@ export function Schedules() {
       <For each={jobs()} fallback={<EmptyState />}>
         {(job) => (
           <Card class="grid gap-2">
-            <h2>{job.name || job.id}</h2>
+            <h2>
+              <bdi>{job.name || job.id}</bdi>
+            </h2>
             <p>
-              {job.schedule} ·{" "}
+              <bdi>{job.schedule}</bdi> ·{" "}
               {job.terminal_state ? l("terminal") : job.enabled ? l("active") : l("paused")}
             </p>
             <p>
-              {l("nextRun")}: {job.next_run_at}
+              {l("nextRun")}: <bdi>{job.next_run_at}</bdi>
             </p>
             <div class="flex flex-wrap gap-2">
               <Button
@@ -180,15 +182,18 @@ export function Schedules() {
         {(h) => (
           <Card>
             <h2>
-              {l("history")} · {h().id}
+              {l("history")} · <bdi>{h().id}</bdi>
             </h2>
             <For each={h().data.runs} fallback={<EmptyState />}>
               {(r) => (
                 <details>
                   <summary>
-                    {r.started_at} · {r.status} · {r.duration_ms} ms
+                    <bdi>{r.started_at}</bdi> · <bdi>{r.status}</bdi> ·{" "}
+                    <bdi>{r.duration_ms} ms</bdi>
                   </summary>
-                  <pre class="whitespace-pre-wrap break-all">{r.output}</pre>
+                  <pre dir="ltr" class="whitespace-pre-wrap break-all">
+                    {r.output}
+                  </pre>
                 </details>
               )}
             </For>

@@ -102,9 +102,11 @@ export function Hooks() {
         {(row) => (
           <Card class="grid gap-2">
             <h2>
-              {row.event} · {row.id}
+              <bdi>{row.event}</bdi> · <bdi>{row.id}</bdi>
             </h2>
-            <p>{row.command || row.url}</p>
+            <p class="break-all">
+              <bdi>{row.command || row.url}</bdi>
+            </p>
             <form
               class="flex flex-wrap items-end gap-2"
               onSubmit={(e) => {

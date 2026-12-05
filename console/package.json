@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "check": "biome check . && tsc --noEmit",
+    "i18n:gen": "node scripts/gen-i18n-keys.mjs",
+    "i18n:check": "node scripts/gen-i18n-keys.mjs --check",
+    "check": "bun run i18n:check && biome check . && tsc --noEmit",
     "format": "biome format --write ."
   },
   "dependencies": {
