@@ -18,6 +18,7 @@ mod causal;
 mod channels;
 mod chat_sessions;
 mod config;
+mod console_diy;
 mod cost;
 mod cron_jobs;
 mod decision_engine;
@@ -183,6 +184,7 @@ pub fn router(state: AppState) -> Router<AppState> {
 
     let protected_routes = Router::new().merge(xin_jobs::router(state.clone()))
         .route("/status", get(status::get_status))
+        .route("/console/bootstrap", get(console_diy::bootstrap))
         .route("/identity",get(identity::get_identity))
         .route("/sessions/approvals", get(sessions::get_session_approvals))
         .route(

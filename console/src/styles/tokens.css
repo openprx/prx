@@ -1,0 +1,81 @@
+/* PRX semantic palette. Skin accents are independent of surface contrast. */
+@theme inline {
+  --color-*: initial;
+  --color-bg: var(--prx-bg);
+  --color-nav: var(--prx-nav);
+  --color-card: var(--prx-card);
+  --color-input: var(--prx-input);
+  --color-input-border: var(--prx-input-border);
+  --color-line: var(--prx-line);
+  --color-selected: var(--prx-selected);
+  --color-primary: var(--prx-text);
+  --color-secondary: var(--prx-muted);
+  --color-accent: var(--prx-accent);
+  --color-success: var(--prx-success);
+  --color-warning: var(--prx-warning);
+  --color-danger: var(--prx-danger);
+  --radius-button: 0.5rem;
+  --radius-input: 0.5rem;
+  --radius-card: 0.75rem;
+  --radius-chip: 1rem;
+  --text-size-caption: 0.75rem;
+  --text-size-page: 1.625rem;
+  --text-size-section: 1.125rem;
+}
+:root {
+  color-scheme: light;
+  --prx-bg: #f3f6f6;
+  --prx-nav: #e8eeee;
+  --prx-card: #ffffff;
+  --prx-input: #ffffff;
+  --prx-input-border: #849398;
+  --prx-line: #cbd5d7;
+  --prx-text: #18272c;
+  --prx-muted: #506168;
+  --prx-success: #176442;
+  --prx-warning: #85510b;
+  --prx-danger: #ad253c;
+  --prx-accent: #087752;
+  --prx-accent-ink: #ffffff;
+  --prx-selected: color-mix(in srgb, var(--prx-accent) 12%, var(--prx-bg));
+}
+:root[data-mode="dark"] {
+  color-scheme: dark;
+  --prx-bg: #10191e;
+  --prx-nav: #172329;
+  --prx-card: #1c292f;
+  --prx-input: #131f25;
+  --prx-input-border: #71848c;
+  --prx-line: #3b4c54;
+  --prx-text: #edf4f5;
+  --prx-muted: #aebfc5;
+  --prx-success: #78dfa7;
+  --prx-warning: #ffce78;
+  --prx-danger: #ff9eae;
+  --prx-accent: #60e0aa;
+  --prx-accent-ink: #10221a;
+}
+:root[data-skin="cyber"] {
+  --prx-accent: #325ac5;
+}
+:root[data-skin="amber"] {
+  --prx-accent: #87530b;
+}
+:root[data-skin="crimson"] {
+  --prx-accent: #b52f52;
+}
+:root[data-skin="mono"] {
+  --prx-accent: #41494d;
+}
+:root[data-mode="dark"][data-skin="cyber"] {
+  --prx-accent: #8db7ff;
+}
+:root[data-mode="dark"][data-skin="amber"] {
+  --prx-accent: #ffd080;
+}
+:root[data-mode="dark"][data-skin="crimson"] {
+  --prx-accent: #ffa0b6;
+}
+:root[data-mode="dark"][data-skin="mono"] {
+  --prx-accent: #e1e6e8;
+}

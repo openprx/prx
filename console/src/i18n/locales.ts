@@ -1,0 +1,21 @@
+export const locales = [
+  "en",
+  "zh-CN",
+  "zh-TW",
+  "ja",
+  "ko",
+  "es",
+  "fr",
+  "de",
+  "pt-BR",
+  "ru",
+  "ar",
+  "hi",
+  "id",
+  "it",
+  "tr",
+].map((code) => ({
+  code,
+  dir: code === "ar" ? "rtl" : "ltr",
+  label: new Intl.DisplayNames([code], { type: "language" }).of(code) ?? code,
+}));

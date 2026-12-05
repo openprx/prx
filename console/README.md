@@ -1,22 +1,7 @@
-# PRX Web Console
+# PRX Web Console v2
 
-Svelte 5 SPA for the PRX gateway API.
+W0 is a SolidJS 2, TypeScript, Tailwind CSS 4 and Kobalte foundation. The overview reads gateway status, workspace cost and identity. All other workspace pages are placeholders.
 
-## Development
+Run `bun install`, `bun run check` and `bun run build`. `bun run dev` serves the frontend with `/api` proxied to the local gateway on port 8080. The production output is embedded by PRX from `dist/`.
 
-```bash
-bun install
-bun run dev
-```
-
-## Build
-
-```bash
-bun run build
-```
-
-Build output is written to `dist/`.
-
-## Environment
-
-- `VITE_API_URL` (optional): backend base URL (default: `http://localhost:8080`)
+The shell keeps open panels mounted, with Chat and Overview pinned. Theme and locale preferences are browser-local; authentication uses the gateway's same-origin cookie. No management mutations are implemented in W0.
