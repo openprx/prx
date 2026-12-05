@@ -2,6 +2,7 @@ use super::input::TuiInput;
 use super::keys::{InputOutcome, KeyDispatch};
 use super::{AtPathCandidate, SlashModelCandidate, SlashProviderModelCatalog};
 use crate::chat::commands::{CommandArgCandidate, CommandArgSource, CommandSpec, command_specs};
+use crate::providers::{ProviderId, catalog::ReleaseCatalog};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,6 +191,22 @@ pub fn slash_provider_model_catalog_from_config(config: &crate::config::Config) 
             &model.model_id,
             crate::i18n::tr("chat.slash.model_router_candidate"),
         );
+    }
+    if let Ok(release) = ReleaseCatalog::embedded_ref() {
+        // Keep configured aliases as separate entries, but enrich them with the same release models.
+        let mut providers: Vec<_> = catalog.iter().map(|entry| entry.provider.clone()).collect();
+        providers.extend(release.providers.keys().cloned());
+        for provider in providers {
+            let mut models = release.listed_models(&provider);
+            models.sort_by_key(|model| !model.is_active());
+            for model in models {
+                let mut description = model.display_name.clone();
+                if !model.is_active() && !description.to_ascii_lowercase().contains("deprecated") {
+                    description.push_str(" (deprecated)");
+                }
+                push_model_candidate(&mut catalog, &provider, &model.api_model, description);
+            }
+        }
     }
     catalog
 }
@@ -434,6 +451,13 @@ pub(super) fn model_candidate_entries(catalog: &[SlashProviderModelCatalog], pro
     catalog
         .iter()
         .find(|entry| entry.provider.eq_ignore_ascii_case(provider))
+        .or_else(|| {
+            let identity = ProviderId::of(provider);
+            let canonical = identity.catalog_name()?;
+            catalog
+                .iter()
+                .find(|entry| entry.provider.eq_ignore_ascii_case(canonical))
+        })
         .map_or_else(Vec::new, |entry| {
             entry
                 .models

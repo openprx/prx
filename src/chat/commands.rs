@@ -603,7 +603,7 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
         )),
         "/cost" => CommandResult::HandledWithOutput(format_cost_feedback(ctx.chat_session)),
         "/workers" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.workers_none")),
-        "/model" => CommandResult::HandledWithOutput(format_model_feedback(ctx.model_name)),
+        "/model" => CommandResult::HandledWithOutput(format_model_feedback(ctx.provider_name, ctx.model_name)),
         "/level" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.level_usage")),
         "/provider" => {
             let provider = crate::providers::redact_endpoint_userinfo(ctx.provider_name);
@@ -840,8 +840,18 @@ pub(crate) fn format_cost_feedback(chat_session: &session::ChatSession) -> Strin
     )
 }
 
-fn format_model_feedback(model_name: &str) -> String {
-    crate::i18n::tr_args("chat.cmd.model_current", &[("model", model_name)])
+fn format_model_feedback(provider_name: &str, model_name: &str) -> String {
+    let mut feedback = crate::i18n::tr_args("chat.cmd.model_current", &[("model", model_name)]);
+    if let Ok(release) = crate::providers::catalog::ReleaseCatalog::embedded_ref() {
+        let mut models = release.listed_models(provider_name);
+        models.sort_by_key(|model| !model.is_active());
+        if !models.is_empty() {
+            let names = models.iter().map(|model| model.api_model.as_str()).collect::<Vec<_>>();
+            let provider = crate::providers::redact_endpoint_userinfo(provider_name);
+            feedback.push_str(&format!("\nAvailable ({provider}): {}", names.join(", ")));
+        }
+    }
+    feedback
 }
 
 /// Longest summary shown per tool in the compact `/tools` list, in terminal columns.
@@ -1422,6 +1432,29 @@ mod mode_tests {
         // BUG-07: bare `/model` now advertises the live-switch command.
         assert!(text.contains("/model <name>"));
         assert_system_message_added(text, "Current model: kimi-code");
+    }
+
+    #[tokio::test]
+    async fn slash_model_lists_release_catalog_models() {
+        let memory = NoneMemory::new();
+        let tools: Vec<Box<dyn Tool>> = Vec::new();
+        let session = crate::chat::session::ChatSession::new("openai-codex", "gpt-6.2-sol");
+        let ctx = CommandContext {
+            model_name: "gpt-6.2-sol",
+            provider_name: "openai-codex",
+            chat_session: &session,
+            tools_registry: &tools,
+            mem: &memory,
+        };
+        let text = command_output(super::dispatch("/model", &ctx).await);
+        let current = crate::i18n::tr_args("chat.cmd.model_current", &[("model", ctx.model_name)]);
+        assert_eq!(
+            text,
+            format!(
+                "{current}\nAvailable (openai-codex): gpt-6.2-sol, o4-mini, gpt-6.2-astra, gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna, gpt-5.3-codex, gpt-5.1"
+            ),
+            "current feedback and release order must be preserved"
+        );
     }
 
     /// Bug #3: the `dispatch` fallback for `/provider <name>` must no longer tell

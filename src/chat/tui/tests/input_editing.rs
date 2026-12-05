@@ -789,6 +789,63 @@ fn slash_menu_model_arg_uses_current_provider_models() {
 }
 
 #[test]
+fn slash_menu_model_release_catalog_candidates() {
+    let config = crate::config::Config {
+        default_provider: Some("openai-codex".into()),
+        default_model: Some("gpt-6.2-sol".into()),
+        model_routes: Vec::new(),
+        router: Default::default(),
+        ..Default::default()
+    };
+    let catalog = slash_provider_model_catalog_from_config(&config);
+    let models = &catalog
+        .iter()
+        .find(|entry| entry.provider == "openai-codex")
+        .expect("catalog provider")
+        .models;
+    let expected = [
+        "gpt-6.2-sol",
+        "o4-mini",
+        "gpt-6.2-astra",
+        "gpt-6-astra",
+        "gpt-6.1-sol",
+        "gpt-6.1-terra",
+        "gpt-6-luna",
+        "gpt-5.3-codex",
+        "gpt-5.1",
+    ];
+    assert_eq!(
+        models.iter().map(|model| model.name.as_str()).collect::<Vec<_>>(),
+        expected,
+        "configured default must remain first, with active then deprecated release models and no retired rows"
+    );
+    assert_eq!(
+        models.first().map(|model| model.description.clone()),
+        Some(crate::i18n::tr("chat.slash.model_default")),
+        "configured description must win"
+    );
+    for command in ["/model ", "/provider codex "] {
+        let mut state = TuiState::new("openai-codex", "gpt-6.2-sol");
+        state.provider_model_catalog = catalog.clone();
+        for ch in command.chars() {
+            assert_eq!(
+                dispatch_global_key(key(KeyCode::Char(ch)), &mut state),
+                KeyDispatch::Consumed
+            );
+        }
+        let menu = state.slash_menu.as_ref().expect("release model menu");
+        assert_eq!(
+            menu.entries
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>(),
+            expected,
+            "release models must appear for {command}"
+        );
+    }
+}
+
+#[test]
 fn slash_menu_enter_with_a_typed_argument_runs_the_input_as_typed() {
     let mut state = TuiState::new("p", "m");
     for ch in "/export j".chars() {
