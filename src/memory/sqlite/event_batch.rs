@@ -27,6 +27,7 @@ impl SqliteMemory {
             }
         };
         let pool = self.pool.clone();
+        let event_project_id = self.effective_read_scope().0;
         let key_root = self.db_path.parent().map(std::path::Path::to_path_buf);
         let result =
             crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<Vec<anyhow::Result<MessageEvent>>> {
@@ -54,7 +55,7 @@ impl SqliteMemory {
                         }
                     }
                     tx.execute_batch("SAVEPOINT message_event_batch_item;")?;
-                    match Self::append_event_row(&tx, input, false) {
+                    match Self::append_event_row_with_project(&tx, input, false, event_project_id.as_deref()) {
                         Ok((event, _)) => {
                             tx.execute_batch("RELEASE message_event_batch_item;")?;
                             results.push(Ok(event));

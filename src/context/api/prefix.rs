@@ -67,6 +67,8 @@ pub(crate) async fn session_prefix(input: SessionPrefixInput<'_>) -> String {
     // Delegate children share one session key per chat sender, so a frozen row
     // would show the index of the first delegate call to every later one. They
     // render the index fresh and neither read nor record a prefix row.
+    let scoped_memory = crate::memory::project_scope::apply_project_id(memory, envelope.project_id.as_deref());
+    let memory = &scoped_memory;
     if envelope.source == RuntimeSource::Delegate {
         return delegate_prefix(memory, envelope, compact).await;
     }

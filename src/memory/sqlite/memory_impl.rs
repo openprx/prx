@@ -116,12 +116,33 @@ impl SqliteMemory {
     /// autosaved copies of their values go together or not at all.
     pub(super) async fn forget_unscoped_report(&self, key: &str) -> anyhow::Result<crate::memory::ForgetReport> {
         let pool = self.pool.clone();
-        let key = key.to_string();
+        let logical_key = key.to_string();
+        let active_pid = self.effective_write_project_id(key);
         let db_path = self.db_path.clone();
 
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<crate::memory::ForgetReport> {
             let conn = pool.write();
             let tx = begin_immediate(&conn)?;
+            let key = if let Some(ref pid) = active_pid {
+                let candidate = super::project_defects::physical_memory_key(&logical_key, Some(pid));
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM memories WHERE key = ?1)",
+                    params![&candidate],
+                    |row| row.get(0),
+                )?;
+                if exists {
+                    candidate
+                } else {
+                    let global_exists: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM memories WHERE key = ?1 AND project_id IS NULL)",
+                        params![&logical_key],
+                        |row| row.get(0),
+                    )?;
+                    if global_exists { logical_key.clone() } else { candidate }
+                }
+            } else {
+                logical_key.clone()
+            };
             let probes = super::derived_sweep::memory_probes(
                 &tx,
                 "SELECT workspace_id, owner_id, key, created_at FROM memories WHERE key = ?1",
@@ -227,6 +248,40 @@ impl Memory for SqliteMemory {
         let mut view = self.clone();
         view.write_provenance = Some(std::sync::Arc::new(provenance));
         Ok(std::sync::Arc::new(view))
+    }
+
+    fn with_project_scope(
+        &self,
+        scope: crate::memory::project_scope::ProjectScopeMode,
+    ) -> Option<std::sync::Arc<dyn Memory>> {
+        let mut view = self.clone();
+        let resolved_scope = match scope {
+            crate::memory::project_scope::ProjectScopeMode::CrossProject {
+                active_project_id: None,
+            } => crate::memory::project_scope::ProjectScopeMode::CrossProject {
+                active_project_id: self.effective_read_scope().0,
+            },
+            other => other,
+        };
+        view.project_scope_mode = Some(resolved_scope);
+        Some(std::sync::Arc::new(view))
+    }
+
+    fn with_write_lineage(
+        &self,
+        lineage: crate::memory::project_scope::MemoryWriteLineage,
+    ) -> Option<std::sync::Arc<dyn Memory>> {
+        let mut view = self.clone();
+        view.write_lineage = Some(std::sync::Arc::new(lineage));
+        Some(std::sync::Arc::new(view))
+    }
+
+    fn active_project_id(&self) -> Option<String> {
+        self.effective_read_scope().0
+    }
+
+    fn project_defect_store(&self) -> Option<&dyn crate::memory::project_scope::ProjectDefectStore> {
+        Some(self)
     }
 
     fn name(&self) -> &str {
@@ -469,25 +524,27 @@ impl Memory for SqliteMemory {
     async fn list_key_prefix(&self, prefix: &str, limit: usize) -> anyhow::Result<Vec<MemoryEntry>> {
         let pool = self.pool.clone();
         let prefix = prefix.to_string();
+        let (active_pid, cross_project) = self.effective_read_scope();
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<Vec<MemoryEntry>> {
             let reader = pool.read()?;
             let conn = reader.connection()?;
-            let pattern = format!(
-                "{}%",
-                prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
-            );
-            let mut stmt = conn.prepare(
-                "SELECT id, key, content, category, created_at, session_id, useful_count FROM memories
-                 WHERE key LIKE ?1 ESCAPE '\\' ORDER BY created_at ASC LIMIT ?2",
-            )?;
-            let rows = stmt.query_map(rusqlite::params![pattern, limit], |row| {
+            let escaped = prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+            let pattern = format!("{escaped}%");
+            let row_mapper = |row: &rusqlite::Row<'_>| -> rusqlite::Result<MemoryEntry> {
+                let raw_key: String = row.get(1)?;
+                let raw_content: String = row.get(2)?;
+                let row_pid: Option<String> = row.get(11)?;
                 Ok(MemoryEntry {
                     origin: crate::memory::traits::MemoryEntryOrigin::Stored,
                     source_event_id: None,
                     id: row.get(0)?,
-                    key: row.get(1)?,
-                    content: row.get(2)?,
+                    key: super::project_defects::strip_project_key_prefix(&raw_key, row_pid.as_deref()),
+                    content: super::project_defects::format_cross_project_content(
+                        raw_content,
+                        row_pid.as_deref(),
+                        cross_project,
+                    ),
                     category: Self::str_to_category(&row.get::<_, String>(3)?),
                     timestamp: row.get(4)?,
                     session_id: row.get(5)?,
@@ -495,13 +552,53 @@ impl Memory for SqliteMemory {
                     tags: None,
                     access_count: None,
                     useful_count: row.get(6)?,
-                    source: None,
-                    source_confidence: None,
-                    verification_status: None,
-                    lifecycle_state: None,
+                    source: row.get(7)?,
+                    source_confidence: row.get(8)?,
+                    verification_status: row
+                        .get::<_, Option<String>>(9)?
+                        .as_deref()
+                        .and_then(crate::memory::traits::VerificationStatus::from_db),
+                    lifecycle_state: row
+                        .get::<_, Option<String>>(10)?
+                        .as_deref()
+                        .and_then(crate::memory::traits::LifecycleState::from_db),
                     compressed_from: None,
                 })
-            })?;
+            };
+
+            let reserved_prefix = prefix.starts_with("chat_session:")
+                || prefix.starts_with("rf:")
+                || prefix.starts_with("self/")
+                || prefix.starts_with("router/")
+                || prefix.starts_with("proj:");
+            if !cross_project
+                && !reserved_prefix
+                && let Some(ref pid) = active_pid
+            {
+                let proj_escaped = pid.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+                let proj_pattern = format!("proj:{proj_escaped}:{escaped}%");
+                let mut stmt = conn.prepare(
+                    "SELECT id, key, content, category, created_at, session_id, useful_count,
+                            source, source_confidence, verification_status, lifecycle_state, project_id
+                     FROM memories
+                     WHERE ((key LIKE ?1 ESCAPE '\\' AND project_id IS NULL)
+                            OR (key LIKE ?2 ESCAPE '\\' AND project_id = ?3))
+                       AND COALESCE(lifecycle_state, 'active') = 'active'
+                     ORDER BY created_at ASC LIMIT ?4",
+                )?;
+                let rows = stmt.query_map(rusqlite::params![pattern, proj_pattern, pid, limit], row_mapper)?;
+                return rows.collect::<rusqlite::Result<Vec<_>>>().map_err(anyhow::Error::from);
+            }
+
+            let mut stmt = conn.prepare(
+                "SELECT id, key, content, category, created_at, session_id, useful_count,
+                        source, source_confidence, verification_status, lifecycle_state, project_id
+                 FROM memories
+                 WHERE key LIKE ?1 ESCAPE '\\'
+                   AND COALESCE(lifecycle_state, 'active') = 'active'
+                 ORDER BY created_at ASC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![pattern, limit], row_mapper)?;
             rows.collect::<rusqlite::Result<Vec<_>>>().map_err(anyhow::Error::from)
         })
         .await?
@@ -534,6 +631,7 @@ impl Memory for SqliteMemory {
             return Ok(Vec::new());
         }
         let pool = self.pool.clone();
+        let (active_pid, cross_project) = self.effective_read_scope();
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<Vec<MemoryEntry>> {
             let reader = pool.read()?;
@@ -543,10 +641,22 @@ impl Memory for SqliteMemory {
                 Some(&partition),
                 super::events::numbered_placeholders(3),
             );
-            let limit_marker = 3 + partition_values.len();
+            let mut next_marker = 3 + partition_values.len();
+            let project_sql = if !cross_project && active_pid.is_some() {
+                let m = next_marker;
+                next_marker += 1;
+                format!(" AND (project_id = ?{m} OR project_id IS NULL)")
+            } else {
+                String::new()
+            };
+            let limit_marker = next_marker;
             let sql = format!(
-                "SELECT id, key, content, category, created_at, session_id, useful_count FROM memories
-                 WHERE category = 'core' AND sensitivity = 'normal' AND (workspace_id IS ?1 OR workspace_id IS NULL) AND owner_id = ?2{partition_sql}
+                "SELECT id, key, content, category, created_at, session_id, useful_count,
+                        source, source_confidence, verification_status, lifecycle_state, project_id
+                 FROM memories
+                 WHERE category = 'core' AND sensitivity = 'normal'
+                   AND COALESCE(lifecycle_state, 'active') = 'active'
+                   AND (workspace_id IS ?1 OR workspace_id IS NULL) AND owner_id = ?2{partition_sql}{project_sql}
                  ORDER BY update_seq DESC LIMIT ?{limit_marker}"
             );
             let mut values: Vec<rusqlite::types::Value> = vec![
@@ -554,15 +664,25 @@ impl Memory for SqliteMemory {
                 rusqlite::types::Value::from(owner),
             ];
             values.extend(partition_values.into_iter().map(rusqlite::types::Value::from));
+            if !cross_project && let Some(ref pid) = active_pid {
+                values.push(rusqlite::types::Value::from(pid.clone()));
+            }
             values.push(rusqlite::types::Value::from(limit));
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
+                let raw_key: String = row.get(1)?;
+                let raw_content: String = row.get(2)?;
+                let row_pid: Option<String> = row.get(11)?;
                 Ok(MemoryEntry {
                     origin: crate::memory::traits::MemoryEntryOrigin::Stored,
                     source_event_id: None,
                     id: row.get(0)?,
-                    key: row.get(1)?,
-                    content: row.get(2)?,
+                    key: super::project_defects::strip_project_key_prefix(&raw_key, row_pid.as_deref()),
+                    content: super::project_defects::format_cross_project_content(
+                        raw_content,
+                        row_pid.as_deref(),
+                        cross_project,
+                    ),
                     category: Self::str_to_category(&row.get::<_, String>(3)?),
                     timestamp: row.get(4)?,
                     session_id: row.get(5)?,
@@ -570,10 +690,16 @@ impl Memory for SqliteMemory {
                     tags: None,
                     access_count: None,
                     useful_count: row.get(6)?,
-                    source: None,
-                    source_confidence: None,
-                    verification_status: None,
-                    lifecycle_state: None,
+                    source: row.get(7)?,
+                    source_confidence: row.get(8)?,
+                    verification_status: row
+                        .get::<_, Option<String>>(9)?
+                        .as_deref()
+                        .and_then(crate::memory::traits::VerificationStatus::from_db),
+                    lifecycle_state: row
+                        .get::<_, Option<String>>(10)?
+                        .as_deref()
+                        .and_then(crate::memory::traits::LifecycleState::from_db),
                     compressed_from: None,
                 })
             })?;
@@ -869,6 +995,7 @@ impl Memory for SqliteMemory {
             .map(str::to_string)
             .or_else(|| Some(format!("legacy:{session_key}")));
         let preview = Self::conversation_preview(&content);
+        let (turn_project_id, _) = self.effective_read_scope();
         let named = matches!(
             agent_partition.map(|partition| &partition.key),
             Some(crate::memory::PartitionKey::Named { .. })
@@ -883,15 +1010,17 @@ impl Memory for SqliteMemory {
                     channel,
                     sender,
                     owner_id,
+                    project_id,
                     created_at,
                     updated_at,
                     message_count,
                     last_message_preview
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?5, 1, ?6)
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, 1, ?7)
                  ON CONFLICT(session_key) DO UPDATE SET
                     channel = excluded.channel,
                     sender = excluded.sender,
                     owner_id = COALESCE(excluded.owner_id, sessions.owner_id),
+                    project_id = COALESCE(excluded.project_id, sessions.project_id),
                     updated_at = excluded.updated_at,
                     message_count = COALESCE(sessions.message_count, 0) + 1,
                     last_message_preview = excluded.last_message_preview",
@@ -900,6 +1029,7 @@ impl Memory for SqliteMemory {
                     &channel,
                     &sender,
                     owner_id.as_deref(),
+                    turn_project_id.as_deref(),
                     &timestamp,
                     &preview
                 ],
@@ -921,11 +1051,12 @@ impl Memory for SqliteMemory {
                 None
             };
             tx.execute(
-                "INSERT INTO conversation_turns (session_key, owner_id, role, content, timestamp, message_id, ma_scope_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO conversation_turns (session_key, owner_id, project_id, role, content, timestamp, message_id, ma_scope_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     &session_key,
                     owner_id.as_deref(),
+                    turn_project_id.as_deref(),
                     &role,
                     &content,
                     &timestamp,

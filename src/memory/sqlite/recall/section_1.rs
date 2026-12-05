@@ -69,6 +69,7 @@ pub(super) struct VectorCandidateQuery {
     candidate_cap: usize,
 }
 
+#[cfg(test)]
 pub(super) fn vector_candidate_query(
     provider: &str,
     model: &str,
@@ -78,12 +79,38 @@ pub(super) fn vector_candidate_query(
     session_id: Option<&str>,
     configured_candidate_cap: usize,
 ) -> VectorCandidateQuery {
+    vector_candidate_query_scoped(
+        provider,
+        model,
+        dimensions,
+        limit,
+        category,
+        session_id,
+        configured_candidate_cap,
+        None,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn vector_candidate_query_scoped(
+    provider: &str,
+    model: &str,
+    dimensions: usize,
+    limit: usize,
+    category: Option<&str>,
+    session_id: Option<&str>,
+    configured_candidate_cap: usize,
+    active_project_id: Option<&str>,
+    cross_project: bool,
+) -> VectorCandidateQuery {
     let mut sql = format!(
         "SELECT id, embedding FROM memories
                    WHERE embedding IS NOT NULL
                      AND embedding_provider = ?1
                      AND embedding_model = ?2
                      AND embedding_dimensions = ?3
+                     AND COALESCE(lifecycle_state, 'active') = 'active'
                      AND {}",
         not_a_session_snapshot("")
     );
@@ -102,6 +129,11 @@ pub(super) fn vector_candidate_query(
     if let Some(session_id) = session_id {
         let _ = write!(sql, " AND session_id = ?{idx}");
         params.push(Box::new(session_id.to_string()));
+        idx += 1;
+    }
+    if !cross_project && let Some(pid) = active_project_id {
+        let _ = write!(sql, " AND (project_id = ?{idx} OR project_id IS NULL)");
+        params.push(Box::new(pid.to_string()));
         idx += 1;
     }
     let candidate_cap = vector_candidate_cap(limit, configured_candidate_cap);
@@ -338,7 +370,10 @@ impl SqliteMemory {
             let cache_hash = prepared.as_ref().map(|item| item.hash.clone());
 
             let pool = self.pool.clone();
-            let key = key.to_string();
+            let effective_project_id = self.effective_write_project_id(key);
+            let logical_key = key.to_string();
+            let key = super::project_defects::physical_memory_key(key, effective_project_id.as_deref());
+            let write_lineage = self.write_lineage.clone();
             let content = content.to_string();
             let sid = session_id.map(String::from);
             let write_ctx = context.cloned();
@@ -367,10 +402,10 @@ impl SqliteMemory {
                 // risk scan and the topic full-text search grow with the
                 // content, and a large message must not hold the one writer
                 // that session history commits wait for.
-                let derived = write_ctx.as_ref().map(|_| {
+                 let derived = write_ctx.as_ref().map(|_| {
                     let candidates = pool
                         .read()
-                        .and_then(|reader| topic_candidates_for_row(reader.connection()?, &key, &content))
+                        .and_then(|reader| topic_candidates_for_row(reader.connection()?, &logical_key, &content))
                         .unwrap_or_else(|error| {
                             tracing::warn!(error = %crate::agent::diagnostics::error_class(&error), "memory topic candidate search failed");
                             Vec::new()
@@ -566,6 +601,12 @@ impl SqliteMemory {
                     {
                         delete_orphan_topic(&tx, previous)?;
                     }
+                    if let (Some(tid), Some(pid)) = (topic_id.as_deref(), effective_project_id.as_deref()) {
+                        tx.execute(
+                            "UPDATE topics SET project_id = COALESCE(project_id, ?1) WHERE id = ?2",
+                            params![pid, tid],
+                        )?;
+                    }
                 } else {
                     let coalesce = super::agent_migration::scope_coalesce_set("memories");
                     let scope_guard = super::agent_migration::scope_conflict_guard("memories", false);
@@ -694,6 +735,39 @@ impl SqliteMemory {
                         }
                         .into());
                     }
+                }
+                if effective_project_id.is_some() || write_lineage.is_some() {
+                    let lineage = write_lineage.as_deref();
+                    let v_status = lineage.and_then(|l| l.verification_status.as_ref().map(|v| v.as_str()));
+                    let l_state = lineage.and_then(|l| l.lifecycle_state.as_ref().map(|s| s.as_str()));
+                    let s_conf = lineage.and_then(|l| l.source_confidence);
+                    let r_sha = lineage.and_then(|l| l.repo_sha.as_deref());
+                    let wt_path = lineage.and_then(|l| l.worktree_path.as_deref());
+                    let art_path = lineage.and_then(|l| l.artifact_path.as_deref());
+                    let sup_by = lineage.and_then(|l| l.superseded_by.as_deref());
+                    tx.execute(
+                        "UPDATE memories
+                         SET project_id = COALESCE(?1, project_id),
+                             verification_status = COALESCE(?2, verification_status),
+                             lifecycle_state = COALESCE(?3, lifecycle_state, 'active'),
+                             source_confidence = COALESCE(?4, source_confidence),
+                             repo_sha = COALESCE(?5, repo_sha),
+                             worktree_path = COALESCE(?6, worktree_path),
+                             artifact_path = COALESCE(?7, artifact_path),
+                             superseded_by = COALESCE(?8, superseded_by)
+                         WHERE key = ?9",
+                        params![
+                            effective_project_id,
+                            v_status,
+                            l_state,
+                            s_conf,
+                            r_sha,
+                            wt_path,
+                            art_path,
+                            sup_by,
+                            &key,
+                        ],
+                    )?;
                 }
                 if let (Some(hash), Some(bytes)) = (cache_hash, cache_bytes) {
                     Self::insert_embedding_cache(
@@ -1010,7 +1084,13 @@ impl SqliteMemory {
     }
 
     /// FTS5 BM25 keyword search
-    fn fts5_search(conn: &Connection, query: &str, limit: usize) -> anyhow::Result<Vec<(String, f32)>> {
+    fn fts5_search(
+        conn: &Connection,
+        query: &str,
+        limit: usize,
+        active_project_id: Option<&str>,
+        cross_project: bool,
+    ) -> anyhow::Result<Vec<(String, f32)>> {
         // Escape FTS5 special chars and build query
         let fts_query: String = crate::memory::topic::build_safe_fts_query(query);
 
@@ -1018,11 +1098,18 @@ impl SqliteMemory {
             return Ok(Vec::new());
         }
 
+        let project_clause = if !cross_project && active_project_id.is_some() {
+            " AND (m.project_id = ?3 OR m.project_id IS NULL)"
+        } else {
+            ""
+        };
         let sql = format!(
             "SELECT m.id, bm25(memories_fts) as score
                    FROM memories_fts f
                    JOIN memories m ON m.rowid = f.rowid
-                   WHERE memories_fts MATCH ?1 AND {}
+                   WHERE memories_fts MATCH ?1
+                     AND COALESCE(m.lifecycle_state, 'active') = 'active'
+                     AND {}{project_clause}
                    ORDER BY score
                    LIMIT ?2",
             not_a_session_snapshot("m.")
@@ -1031,18 +1118,25 @@ impl SqliteMemory {
         let mut stmt = conn.prepare(&sql)?;
         #[allow(clippy::cast_possible_wrap)]
         let limit_i64 = limit as i64;
-
-        let rows = stmt.query_map(params![fts_query, limit_i64], |row| {
+        let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(String, f32)> {
             let id: String = row.get(0)?;
             let score: f64 = row.get(1)?;
             // BM25 returns negative scores (lower = better), negate for ranking
             #[allow(clippy::cast_possible_truncation)]
             Ok((id, (-score) as f32))
-        })?;
+        };
 
         let mut results = Vec::new();
-        for row in rows {
-            results.push(row?);
+        if !cross_project && let Some(pid) = active_project_id {
+            let rows = stmt.query_map(params![fts_query, limit_i64, pid], map_row)?;
+            for row in rows {
+                results.push(row?);
+            }
+        } else {
+            let rows = stmt.query_map(params![fts_query, limit_i64], map_row)?;
+            for row in rows {
+                results.push(row?);
+            }
         }
         Ok(results)
     }
@@ -1086,6 +1180,8 @@ impl SqliteMemory {
     /// `candidate_cap` is the configured `[memory] vector_candidate_cap`. Hitting it is
     /// a real recall regression — an old-but-relevant memory is never scored —
     /// so it is reported once per process at `warn`, not at `debug`.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn vector_search(
         conn: &Connection,
         query_embedding: &[f32],
@@ -1097,11 +1193,50 @@ impl SqliteMemory {
         session_id: Option<&str>,
         candidate_cap: usize,
     ) -> anyhow::Result<Vec<(String, f32)>> {
+        Self::vector_search_scoped(
+            conn,
+            query_embedding,
+            provider,
+            model,
+            dimensions,
+            limit,
+            category,
+            session_id,
+            candidate_cap,
+            None,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn vector_search_scoped(
+        conn: &Connection,
+        query_embedding: &[f32],
+        provider: &str,
+        model: &str,
+        dimensions: usize,
+        limit: usize,
+        category: Option<&str>,
+        session_id: Option<&str>,
+        candidate_cap: usize,
+        active_project_id: Option<&str>,
+        cross_project: bool,
+    ) -> anyhow::Result<Vec<(String, f32)>> {
         let VectorCandidateQuery {
             sql,
             params,
             candidate_cap,
-        } = vector_candidate_query(provider, model, dimensions, limit, category, session_id, candidate_cap);
+        } = vector_candidate_query_scoped(
+            provider,
+            model,
+            dimensions,
+            limit,
+            category,
+            session_id,
+            candidate_cap,
+            active_project_id,
+            cross_project,
+        );
 
         let mut stmt = conn.prepare(&sql)?;
         let params_ref: Vec<&dyn rusqlite::types::ToSql> = params.iter().map(AsRef::as_ref).collect();

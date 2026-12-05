@@ -19,6 +19,41 @@ use super::{SQLITE_DIALECT, SqliteMemory};
 /// `document_chunks.ma_scope_id` qualified by the `c` alias of the search joins.
 const CHUNK_SCOPE_COLUMN: &str = "c.ma_scope_id";
 
+/// Minimum cosine similarity required for non-tool document chunks in vector fallback.
+const MIN_DOCUMENT_VECTOR_SCORE: f32 = 0.35;
+
+/// Higher minimum cosine similarity required for noisy `tool_output` chunks in vector fallback.
+const MIN_TOOL_OUTPUT_VECTOR_SCORE: f32 = 0.45;
+
+#[must_use]
+pub(crate) fn is_tool_output_document(source_kind: Option<&str>, document_id: &str) -> bool {
+    source_kind == Some("tool_output") || document_id.starts_with("tool-output:")
+}
+
+#[must_use]
+pub(crate) fn normalized_document_chunk_fingerprint(content: &str) -> String {
+    let normalized = content.split_whitespace().collect::<Vec<_>>().join(" ");
+    SqliteMemory::content_sha256_hex(&normalized)
+}
+
+fn adjust_document_source_score(raw_score: f32, source_kind: Option<&str>, document_id: &str) -> f32 {
+    if is_tool_output_document(source_kind, document_id) {
+        raw_score * 0.65
+    } else if matches!(
+        source_kind,
+        Some("user_document" | "project_checkpoint" | "markdown" | "spec")
+    ) {
+        raw_score.mul_add(1.25, 0.15)
+    } else {
+        raw_score
+    }
+}
+
+fn normalize_bm25_score(raw_bm25: f32) -> f32 {
+    let magnitude = (-raw_bm25).max(0.05);
+    magnitude / (1.0 + magnitude)
+}
+
 impl SqliteMemory {
     fn document_owner_for_principal(principal: &MemoryPrincipal) -> Option<String> {
         // C03 / V02-R4: an owner-isolated principal's channel/sender pair is the
@@ -136,6 +171,7 @@ impl SqliteMemory {
 
             let pool = self.pool.clone();
             let input = input.clone();
+            let doc_project_id = self.effective_read_scope().0;
             let expected_salt = salt_scope.clone();
             let embedding_provider = embedding_provider.clone();
             let embedding_model = embedding_model.clone();
@@ -181,9 +217,9 @@ impl SqliteMemory {
                         "INSERT INTO documents (
                     document_id, workspace_id, owner_id, topic_id, task_id, source_message_event_id,
                     source_kind, source_uri, title, content_sha256, mime_type, visibility,
-                    metadata_json, chunk_count, created_at, updated_at, ma_scope_id
+                    metadata_json, chunk_count, created_at, updated_at, ma_scope_id, project_id
                  )
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, ?16, ?17)
                  ON CONFLICT(document_id) DO UPDATE SET
                     workspace_id = excluded.workspace_id,
                     owner_id = excluded.owner_id,
@@ -199,6 +235,7 @@ impl SqliteMemory {
                     metadata_json = excluded.metadata_json,
                     chunk_count = excluded.chunk_count,
                     updated_at = excluded.updated_at,
+                    project_id = COALESCE(excluded.project_id, documents.project_id),
                     {coalesce}{scope_guard}"
                     ),
                     params![
@@ -218,6 +255,7 @@ impl SqliteMemory {
                         i64::try_from(chunk_count).unwrap_or(i64::MAX),
                         now,
                         bound_scope,
+                        doc_project_id,
                     ],
                 )?;
                 if changed == 0 {
@@ -255,10 +293,11 @@ impl SqliteMemory {
                         chunk_id, document_id, workspace_id, owner_id, topic_id, task_id,
                         chunk_index, heading, content, content_sha256, embedding,
                         embedding_provider, embedding_model, embedding_dimensions,
-                        source_anchor, token_estimate, created_at, ma_scope_id
+                        source_anchor, token_estimate, created_at, ma_scope_id, project_id
                      )
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                             (SELECT ma_scope_id FROM documents WHERE document_id = ?2))",
+                             (SELECT ma_scope_id FROM documents WHERE document_id = ?2),
+                             (SELECT project_id FROM documents WHERE document_id = ?2))",
                         params![
                             chunk_id,
                             document_id,
@@ -382,12 +421,19 @@ impl SqliteMemory {
         let principal = principal.clone();
         let owner_id = Self::document_owner_for_principal(&principal);
         let visibility_guard = Self::document_visibility_guard(&principal);
+        let (active_project_id, cross_project) = self.effective_read_scope();
         // MA-01h: the partition binds after `?4`.
         let (partition_sql, partition_values) = super::events::partition_conjunct(
             CHUNK_SCOPE_COLUMN,
             principal.agent_partition.as_ref(),
             super::events::numbered_placeholders(5),
         );
+        let proj_marker = 5 + partition_values.len();
+        let project_sql = if !cross_project && active_project_id.is_some() {
+            format!(" AND (c.project_id = ?{proj_marker} OR c.project_id IS NULL)")
+        } else {
+            String::new()
+        };
         crate::runtime::blocking::spawn_blocking(
             move || -> anyhow::Result<Vec<crate::memory::traits::DecisionDocumentHit>> {
                 let conn = Self::open_rehearsal_reader(&db_path, deadline)?;
@@ -399,7 +445,7 @@ impl SqliteMemory {
                  WHERE document_chunks_fts MATCH ?1
                    AND c.workspace_id = ?2 AND d.workspace_id = ?2
                    AND (d.visibility IN ('global', 'workspace'){visibility_guard}
-                        OR (?3 IS NOT NULL AND c.owner_id = ?3)){partition_sql}
+                        OR (?3 IS NOT NULL AND c.owner_id = ?3)){partition_sql}{project_sql}
                    AND length(CAST(c.chunk_id AS BLOB)) <= 128
                    AND length(CAST(c.document_id AS BLOB)) <= 128
                    AND length(CAST(c.content AS BLOB)) <= 4096
@@ -413,6 +459,9 @@ impl SqliteMemory {
                     Value::from(i64::from(limit)),
                 ];
                 values.extend(partition_values.into_iter().map(Value::from));
+                if !cross_project && let Some(ref pid) = active_project_id {
+                    values.push(Value::from(pid.clone()));
+                }
                 let rows = stmt.query_map(params_from_iter(values), |row| {
                     Ok(crate::memory::traits::DecisionDocumentHit {
                         chunk_id: row.get(0)?,
@@ -472,19 +521,34 @@ impl SqliteMemory {
             principal.agent_partition.as_ref(),
             super::events::numbered_placeholders(6),
         );
+        let (active_project_id, cross_project) = self.effective_read_scope();
+        let kw_proj_marker = 5 + keyword_partition_values.len();
+        let keyword_project_sql = if !cross_project && active_project_id.is_some() {
+            format!(" AND (c.project_id = ?{kw_proj_marker} OR c.project_id IS NULL)")
+        } else {
+            String::new()
+        };
+        let vec_proj_marker = 6 + vector_partition_values.len();
+        let vector_project_sql = if !cross_project && active_project_id.is_some() {
+            format!(" AND (c.project_id = ?{vec_proj_marker} OR c.project_id IS NULL)")
+        } else {
+            String::new()
+        };
 
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<Vec<DocumentSearchResult>> {
             let reader = pool.read()?;
             let conn = reader.connection()?;
             let fts_query = crate::memory::topic::build_safe_fts_query(&query);
-            let mut results = Vec::new();
-            let mut seen = std::collections::HashSet::new();
+            let candidate_limit = limit.saturating_mul(3).max(limit);
+            let mut candidates: Vec<DocumentSearchResult> = Vec::new();
+            let mut seen_chunks = std::collections::HashSet::new();
             if !fts_query.is_empty() {
                 let mut stmt = conn.prepare(&format!(
                     "SELECT c.id, c.chunk_id, c.document_id, c.workspace_id, c.owner_id, c.topic_id, c.task_id,
                             c.chunk_index, c.heading, c.content, c.content_sha256, c.source_anchor,
                             c.token_estimate, c.created_at, bm25(document_chunks_fts) AS score,
-                            d.source_kind AS source_kind, d.source_message_event_id AS source_message_event_id
+                            d.source_kind AS source_kind, d.source_message_event_id AS source_message_event_id,
+                            COALESCE(c.project_id, d.project_id) AS project_id
                      FROM document_chunks_fts f
                      JOIN document_chunks c ON c.rowid = f.rowid
                      JOIN documents d ON d.document_id = c.document_id
@@ -493,7 +557,7 @@ impl SqliteMemory {
                        AND (
                            d.visibility IN ('global', 'workspace'){visibility_guard}
                            OR (?3 IS NOT NULL AND c.owner_id = ?3)
-                       ){keyword_partition_sql}
+                       ){keyword_partition_sql}{keyword_project_sql}
                      ORDER BY score ASC
                      LIMIT ?4",
                 ))?;
@@ -501,25 +565,121 @@ impl SqliteMemory {
                     Value::from(fts_query),
                     Value::from(principal.workspace_id.clone()),
                     Value::from(owner_id.clone()),
-                    Value::from(limit),
+                    Value::from(candidate_limit),
                 ];
-                values.extend(keyword_partition_values.into_iter().map(Value::from));
+                values.extend(keyword_partition_values.clone().into_iter().map(Value::from));
+                if !cross_project && let Some(ref pid) = active_project_id {
+                    values.push(Value::from(pid.clone()));
+                }
                 let rows = stmt.query_map(params_from_iter(values), |row| {
                     let chunk = Self::document_chunk_from_row(row)?;
-                    let score: f32 = row.get(14)?;
+                    let raw_bm25: f32 = row.get(14)?;
                     let source_kind: Option<String> = row.get(15)?;
                     let source_message_event_id: Option<String> = row.get(16)?;
+                    let project_id: Option<String> = row.get(17)?;
+                    let score = adjust_document_source_score(
+                        normalize_bm25_score(raw_bm25),
+                        source_kind.as_deref(),
+                        &chunk.document_id,
+                    );
                     Ok(DocumentSearchResult {
                         chunk,
                         score,
                         source_kind,
                         source_message_event_id,
+                        project_id,
                     })
                 })?;
                 for row in rows {
                     let result = row?;
-                    seen.insert(result.chunk.chunk_id.clone());
-                    results.push(result);
+                    seen_chunks.insert(result.chunk.chunk_id.clone());
+                    candidates.push(result);
+                }
+            }
+
+            // CJK mid-run substring supplement when unicode61 prefix FTS finds fewer than `limit` hits.
+            if crate::memory::topic::contains_cjk(&query)
+                && candidates.len() < usize::try_from(limit).unwrap_or(usize::MAX)
+            {
+                let cjk_terms: Vec<String> = crate::memory::topic::extract_search_terms(&query)
+                    .into_iter()
+                    .filter(|t| crate::memory::topic::contains_cjk(t))
+                    .take(6)
+                    .map(|t| format!("%{}%", t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")))
+                    .collect();
+                if !cjk_terms.is_empty() {
+                    let base_idx =
+                        4 + keyword_partition_values.len() + usize::from(!cross_project && active_project_id.is_some());
+                    let like_clauses: Vec<String> = (0..cjk_terms.len())
+                        .map(|i| {
+                            let m = base_idx + i;
+                            format!("(c.content LIKE ?{m} ESCAPE '\\' OR COALESCE(d.title, '') LIKE ?{m} ESCAPE '\\')")
+                        })
+                        .collect();
+                    let like_where = like_clauses.join(" OR ");
+                    let mut stmt = conn.prepare(&format!(
+                        "SELECT c.id, c.chunk_id, c.document_id, c.workspace_id, c.owner_id, c.topic_id, c.task_id,
+                                c.chunk_index, c.heading, c.content, c.content_sha256, c.source_anchor,
+                                c.token_estimate, c.created_at,
+                                d.source_kind AS source_kind, d.source_message_event_id AS source_message_event_id,
+                                COALESCE(c.project_id, d.project_id) AS project_id
+                         FROM document_chunks c
+                         JOIN documents d ON d.document_id = c.document_id
+                         WHERE c.workspace_id = ?1
+                           AND (
+                               d.visibility IN ('global', 'workspace'){visibility_guard}
+                               OR (?2 IS NOT NULL AND c.owner_id = ?2)
+                           )
+                           AND ({like_where}){like_partition_sql}{like_project_sql}
+                         ORDER BY c.id DESC
+                         LIMIT ?3",
+                        like_partition_sql = super::events::partition_conjunct(
+                            CHUNK_SCOPE_COLUMN,
+                            principal.agent_partition.as_ref(),
+                            super::events::numbered_placeholders(4),
+                        )
+                        .0,
+                        like_project_sql = if !cross_project && active_project_id.is_some() {
+                            format!(
+                                " AND (c.project_id = ?{} OR c.project_id IS NULL)",
+                                4 + keyword_partition_values.len()
+                            )
+                        } else {
+                            String::new()
+                        },
+                    ))?;
+                    let mut values = vec![
+                        Value::from(principal.workspace_id.clone()),
+                        Value::from(owner_id.clone()),
+                        Value::from(candidate_limit),
+                    ];
+                    values.extend(keyword_partition_values.into_iter().map(Value::from));
+                    if !cross_project && let Some(ref pid) = active_project_id {
+                        values.push(Value::from(pid.clone()));
+                    }
+                    for pat in cjk_terms {
+                        values.push(Value::from(pat));
+                    }
+                    let rows = stmt.query_map(params_from_iter(values), |row| {
+                        let chunk = Self::document_chunk_from_row(row)?;
+                        let source_kind: Option<String> = row.get(14)?;
+                        let source_message_event_id: Option<String> = row.get(15)?;
+                        let project_id: Option<String> = row.get(16)?;
+                        let score = adjust_document_source_score(0.55, source_kind.as_deref(), &chunk.document_id);
+                        Ok(DocumentSearchResult {
+                            chunk,
+                            score,
+                            source_kind,
+                            source_message_event_id,
+                            project_id,
+                        })
+                    })?;
+                    for row in rows {
+                        let result = row?;
+                        if seen_chunks.insert(result.chunk.chunk_id.clone()) {
+                            candidates.push(result);
+                        }
+                    }
                 }
             }
 
@@ -527,7 +687,9 @@ impl SqliteMemory {
                 let mut stmt = conn.prepare(&format!(
                     "SELECT c.id, c.chunk_id, c.document_id, c.workspace_id, c.owner_id, c.topic_id, c.task_id,
                             c.chunk_index, c.heading, c.content, c.content_sha256, c.source_anchor,
-                            c.token_estimate, c.created_at, c.embedding, d.source_kind AS source_kind, d.source_message_event_id AS source_message_event_id
+                            c.token_estimate, c.created_at, c.embedding, d.source_kind AS source_kind,
+                            d.source_message_event_id AS source_message_event_id,
+                            COALESCE(c.project_id, d.project_id) AS project_id
                      FROM document_chunks c
                      JOIN documents d ON d.document_id = c.document_id
                      WHERE c.embedding IS NOT NULL
@@ -538,7 +700,7 @@ impl SqliteMemory {
                        AND (
                            d.visibility IN ('global', 'workspace'){visibility_guard}
                            OR (?5 IS NOT NULL AND c.owner_id = ?5)
-                       ){vector_partition_sql}",
+                       ){vector_partition_sql}{vector_project_sql}",
                 ))?;
                 let mut values = vec![
                     Value::from(embedding_provider),
@@ -548,20 +710,20 @@ impl SqliteMemory {
                     Value::from(owner_id),
                 ];
                 values.extend(vector_partition_values.into_iter().map(Value::from));
-                let rows = stmt.query_map(
-                    params_from_iter(values),
-                    |row| {
-                        let chunk = Self::document_chunk_from_row(row)?;
-                        let embedding_blob: Vec<u8> = row.get(14)?;
-                        let source_kind: Option<String> = row.get(15)?;
-                        let source_message_event_id: Option<String> = row.get(16)?;
-                        Ok((chunk, embedding_blob, source_kind, source_message_event_id))
-                    },
-                )?;
-                let mut vector_results = Vec::new();
+                if !cross_project && let Some(ref pid) = active_project_id {
+                    values.push(Value::from(pid.clone()));
+                }
+                let rows = stmt.query_map(params_from_iter(values), |row| {
+                    let chunk = Self::document_chunk_from_row(row)?;
+                    let embedding_blob: Vec<u8> = row.get(14)?;
+                    let source_kind: Option<String> = row.get(15)?;
+                    let source_message_event_id: Option<String> = row.get(16)?;
+                    let project_id: Option<String> = row.get(17)?;
+                    Ok((chunk, embedding_blob, source_kind, source_message_event_id, project_id))
+                })?;
                 for row in rows {
-                    let (chunk, embedding_blob, source_kind, source_message_event_id) = row?;
-                    if seen.contains(&chunk.chunk_id) {
+                    let (chunk, embedding_blob, source_kind, source_message_event_id, project_id) = row?;
+                    if seen_chunks.contains(&chunk.chunk_id) {
                         continue;
                     }
                     let embedding = vector::bytes_to_vec(&embedding_blob);
@@ -574,24 +736,55 @@ impl SqliteMemory {
                         );
                         continue;
                     }
-                    let score = vector::cosine_similarity(&query_embedding, &embedding);
-                    if score > 0.0 {
-                        vector_results.push(DocumentSearchResult {
+                    let raw_cosine = vector::cosine_similarity(&query_embedding, &embedding);
+                    let min_floor = if is_tool_output_document(source_kind.as_deref(), &chunk.document_id) {
+                        MIN_TOOL_OUTPUT_VECTOR_SCORE
+                    } else {
+                        MIN_DOCUMENT_VECTOR_SCORE
+                    };
+                    if raw_cosine >= min_floor {
+                        let score =
+                            adjust_document_source_score(raw_cosine, source_kind.as_deref(), &chunk.document_id);
+                        seen_chunks.insert(chunk.chunk_id.clone());
+                        candidates.push(DocumentSearchResult {
                             chunk,
                             score,
                             source_kind,
                             source_message_event_id,
+                            project_id,
                         });
                     }
                 }
-                vector_results.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
-                for result in vector_results {
-                    if results.len() >= usize::try_from(limit).unwrap_or(usize::MAX) {
-                        break;
-                    }
-                    seen.insert(result.chunk.chunk_id.clone());
-                    results.push(result);
+            }
+
+            candidates.sort_by(|a, b| {
+                b.score
+                    .partial_cmp(&a.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.chunk.chunk_id.cmp(&b.chunk.chunk_id))
+            });
+
+            let target_len = usize::try_from(limit).unwrap_or(usize::MAX);
+            let mut results = Vec::with_capacity(candidates.len().min(target_len));
+            let mut seen_fingerprints: std::collections::HashSet<(Option<String>, bool, String)> =
+                std::collections::HashSet::new();
+            for mut candidate in candidates {
+                if results.len() >= target_len {
+                    break;
                 }
+                let is_untrusted = candidate.source_kind.as_deref() == Some("untrusted_external");
+                let norm_fp = normalized_document_chunk_fingerprint(&candidate.chunk.content);
+                if !seen_fingerprints.insert((candidate.project_id.clone(), is_untrusted, norm_fp)) {
+                    continue;
+                }
+                if cross_project {
+                    candidate.chunk.content = super::project_defects::format_cross_project_content(
+                        candidate.chunk.content,
+                        candidate.project_id.as_deref(),
+                        true,
+                    );
+                }
+                results.push(candidate);
             }
 
             Ok(results)

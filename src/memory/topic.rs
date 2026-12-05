@@ -541,10 +541,10 @@ pub fn infer_project(content: &str) -> Option<String> {
     if lower.contains("openpr") || lower.contains("governance") {
         return Some("openpr".to_string());
     }
-    if lower.contains("lc") || lower.contains("lottery") {
+    if lower.contains("lottery") {
         return Some("lc".to_string());
     }
-    if lower.contains("sm") || lower.contains("questionnaire") || lower.contains("psychometric") {
+    if lower.contains("questionnaire") || lower.contains("psychometric") {
         return Some("sm".to_string());
     }
     None
@@ -570,12 +570,123 @@ fn extract_external_ref_with_patterns(
         .map(|m| m.as_str().trim().to_lowercase()))
 }
 
+const UNSPACED_SCRIPT_RANGES: &[(u32, u32)] = &[
+    (0x0e00, 0x0eff),   // Thai, Lao
+    (0x1000, 0x109f),   // Myanmar
+    (0x1780, 0x17ff),   // Khmer
+    (0x3040, 0x30ff),   // Hiragana, Katakana
+    (0x3400, 0x4dbf),   // CJK unified ideographs extension A
+    (0x4e00, 0x9fff),   // CJK unified ideographs
+    (0xac00, 0xd7af),   // Hangul syllables
+    (0xf900, 0xfaff),   // CJK compatibility ideographs
+    (0x20000, 0x2fa1f), // CJK unified ideographs supplementary planes
+];
+
+#[must_use]
+pub(crate) fn is_cjk_char(ch: char) -> bool {
+    let code = u32::from(ch);
+    UNSPACED_SCRIPT_RANGES
+        .iter()
+        .any(|(first, last)| (*first..=*last).contains(&code))
+}
+
+#[must_use]
+pub(crate) fn contains_cjk(text: &str) -> bool {
+    text.chars().any(is_cjk_char)
+}
+
+enum FtsQueryTerm {
+    Exact(String),
+    Prefix(String),
+}
+
+fn collect_mixed_fts_terms(query: &str, deduplicate: bool) -> Vec<FtsQueryTerm> {
+    if !contains_cjk(query) {
+        let mut seen = HashSet::new();
+        return query
+            .split_whitespace()
+            .map(sanitize_fts_token)
+            .filter(|token| token.chars().count() >= 3 && (!deduplicate || seen.insert(token.to_ascii_lowercase())))
+            .map(FtsQueryTerm::Exact)
+            .collect();
+    }
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut cjk_run = String::new();
+    let mut other_run = String::new();
+
+    let flush_other = |buf: &mut String, out: &mut Vec<FtsQueryTerm>, seen: &mut HashSet<String>| {
+        if buf.is_empty() {
+            return;
+        }
+        for raw in buf.split_whitespace() {
+            let token = sanitize_fts_token(raw);
+            if token.chars().count() >= 3 && seen.insert(token.to_ascii_lowercase()) {
+                out.push(FtsQueryTerm::Exact(token));
+            }
+        }
+        buf.clear();
+    };
+
+    let flush_cjk = |buf: &mut String, out: &mut Vec<FtsQueryTerm>, seen: &mut HashSet<String>| {
+        if buf.is_empty() {
+            return;
+        }
+        let chars: Vec<char> = buf.chars().collect();
+        buf.clear();
+        if chars.len() < 2 {
+            return;
+        }
+        if chars.len() <= 6 {
+            let full: String = chars.iter().collect();
+            if seen.insert(full.clone()) {
+                out.push(FtsQueryTerm::Prefix(full));
+            }
+        }
+        if chars.len() > 2 {
+            for pair in chars.windows(2).take(12) {
+                let bg: String = pair.iter().collect();
+                if seen.insert(bg.clone()) {
+                    out.push(FtsQueryTerm::Prefix(bg));
+                }
+            }
+        }
+    };
+
+    for ch in query.chars() {
+        if is_cjk_char(ch) {
+            flush_other(&mut other_run, &mut out, &mut seen);
+            cjk_run.push(ch);
+        } else {
+            flush_cjk(&mut cjk_run, &mut out, &mut seen);
+            other_run.push(ch);
+        }
+    }
+    flush_cjk(&mut cjk_run, &mut out, &mut seen);
+    flush_other(&mut other_run, &mut out, &mut seen);
+    out
+}
+
+/// Extract deduplicated search terms (ASCII words `>= 3` chars and CJK runs/bigrams `>= 2` chars)
+/// for `LIKE` supplements and fallbacks.
+#[must_use]
+pub(crate) fn extract_search_terms(query: &str) -> Vec<String> {
+    collect_mixed_fts_terms(query, true)
+        .into_iter()
+        .map(|term| match term {
+            FtsQueryTerm::Exact(s) | FtsQueryTerm::Prefix(s) => s,
+        })
+        .collect()
+}
+
 pub(crate) fn build_safe_fts_query(query: &str) -> String {
-    query
-        .split_whitespace()
-        .map(sanitize_fts_token)
-        .filter(|token| token.chars().count() >= 3)
-        .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
+    collect_mixed_fts_terms(query, contains_cjk(query))
+        .into_iter()
+        .map(|term| match term {
+            FtsQueryTerm::Exact(token) => format!("\"{}\"", token.replace('"', "\"\"")),
+            FtsQueryTerm::Prefix(token) => format!("\"{}\"*", token.replace('"', "\"\"")),
+        })
         .collect::<Vec<_>>()
         .join(" OR ")
 }
@@ -583,12 +694,12 @@ pub(crate) fn build_safe_fts_query(query: &str) -> String {
 /// [`build_safe_fts_query`] with each term once, in first-seen order. Terms
 /// that differ only in ASCII case are one FTS5 term (unicode61 folds case).
 fn build_distinct_fts_query(query: &str) -> String {
-    let mut seen = HashSet::new();
-    query
-        .split_whitespace()
-        .map(sanitize_fts_token)
-        .filter(|token| token.chars().count() >= 3 && seen.insert(token.to_ascii_lowercase()))
-        .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
+    collect_mixed_fts_terms(query, true)
+        .into_iter()
+        .map(|term| match term {
+            FtsQueryTerm::Exact(token) => format!("\"{}\"", token.replace('"', "\"\"")),
+            FtsQueryTerm::Prefix(token) => format!("\"{}\"*", token.replace('"', "\"\"")),
+        })
         .collect::<Vec<_>>()
         .join(" OR ")
 }
@@ -956,6 +1067,11 @@ mod tests {
         assert_eq!(infer_project("psychometric questionnaire sm"), Some("sm".to_string()));
         assert_eq!(infer_project("openprx prx vano"), Some("prx".to_string()));
         assert_eq!(infer_project("unknown project"), None);
+        assert_eq!(
+            infer_project("welcome to a small smart calculation"),
+            None,
+            "unanchored 'lc'/'sm' substrings in English words must not misclassify projects"
+        );
     }
 
     #[test]

@@ -29,6 +29,7 @@ pub struct RuntimeEnvelope {
     /// or tool principal rebuilt from this envelope.
     pub owner_isolated: bool,
     pub topic_id: Option<String>,
+    pub project_id: Option<String>,
     pub task_id: Option<String>,
     pub source_message_event_id: Option<String>,
     pub run_id: Option<String>,
@@ -122,6 +123,7 @@ impl RuntimeEnvelope {
             owner_id: None,
             owner_isolated: false,
             topic_id: None,
+            project_id: None,
             task_id: None,
             source_message_event_id: None,
             run_id: None,
@@ -561,6 +563,24 @@ impl RuntimeEnvelope {
     }
 
     #[must_use]
+    pub fn with_project_id(mut self, project_id: impl Into<String>) -> Self {
+        let value = project_id.into();
+        let trimmed = value.trim();
+        self.project_id = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        self
+    }
+
+    #[must_use]
+    pub fn with_optional_project_id(mut self, project_id: Option<String>) -> Self {
+        self.project_id = project_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        self
+    }
+
+    #[must_use]
     pub fn with_task_id(mut self, task_id: impl Into<String>) -> Self {
         self.task_id = Some(task_id.into());
         self
@@ -747,6 +767,7 @@ impl RuntimeEnvelope {
                     .map(|topic_id| crate::memory::MessageEventSubject::Topic(topic_id.clone()))
             });
         scope.causation_event_id = self.source_message_event_id.clone();
+        scope.project_id = self.project_id.clone();
         scope.agent_partition = self.agent_partition.clone();
         crate::runtime::workflow_lineage::WorkflowLineage::apply_to_scope(self.workflow.as_ref(), &mut scope);
         scope
@@ -780,6 +801,9 @@ impl RuntimeEnvelope {
     pub fn with_config_generation(mut self, generation: &crate::config::ConfigGeneration) -> Self {
         self.config_generation_id = Some(generation.id.0);
         self.config_source_revision = Some(generation.source_revision.fingerprint_sha256.clone());
+        if self.project_id.is_none() {
+            self.project_id = generation.effective.active_project_id();
+        }
         self
     }
 

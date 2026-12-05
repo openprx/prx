@@ -41,6 +41,7 @@ impl SqliteMemory {
     ) -> anyhow::Result<Option<(MessageEvent, bool)>> {
         input.validate()?;
         let pool = self.pool.clone();
+        let event_project_id = self.effective_read_scope().0;
         let deadline = mutation.as_ref().map(ingress_recovery::deadline).or(repair_deadline);
         let repair_owner = repair_deadline
             .map(|_| self.repair_owner(&input.workspace_id))
@@ -98,7 +99,8 @@ impl SqliteMemory {
                 }
                 #[cfg(test)]
                 hold_append_snapshot_for_test(&input, &db_path)?;
-                let (event, inserted) = Self::append_event_row(&tx, input, deadline.is_some())?;
+                let (event, inserted) =
+                    Self::append_event_row_with_project(&tx, input, deadline.is_some(), event_project_id.as_deref())?;
                 if let Some(operation) = &mutation {
                     ingress_recovery::after_append(&tx, operation, &event, inserted)?;
                 }
@@ -130,6 +132,15 @@ impl SqliteMemory {
         input: MessageEventInput,
         bounded_receipt: bool,
     ) -> anyhow::Result<(MessageEvent, bool)> {
+        Self::append_event_row_with_project(tx, input, bounded_receipt, None)
+    }
+
+    pub(in crate::memory::sqlite) fn append_event_row_with_project(
+        tx: &rusqlite::Transaction<'_>,
+        input: MessageEventInput,
+        bounded_receipt: bool,
+        project_id: Option<&str>,
+    ) -> anyhow::Result<(MessageEvent, bool)> {
         let now = Utc::now().to_rfc3339();
         let event_id = input.event_id.unwrap_or_else(|| Uuid::new_v4().to_string());
         let content_hash = Self::content_hash(&input.content);
@@ -138,6 +149,18 @@ impl SqliteMemory {
         let source_ref_json = serde_json::to_string(&input.source)?;
         let subject_ref_json = input.subject.as_ref().map(serde_json::to_string).transpose()?;
         let config_generation_id = input.config_generation_id.map(i64::try_from).transpose()?;
+        let inherited_project_id: Option<String> = match (project_id, input.session_key.as_deref()) {
+            (Some(pid), _) => Some(pid.to_string()),
+            (None, Some(sk)) => tx
+                .query_row_cached(
+                    "SELECT project_id FROM message_events WHERE workspace_id = ?1 AND session_key = ?2 AND project_id IS NOT NULL ORDER BY id DESC LIMIT 1",
+                    params![input.workspace_id, sk],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten(),
+            (None, None) => None,
+        };
 
         let mut bound_scope = super::agent_migration::resolve_input_scope(
             tx,
@@ -198,11 +221,11 @@ impl SqliteMemory {
                 parent_session_key, run_id, parent_run_id, agent_id, persona_id,
                 sender, recipient, role, event_type, source_ref_json, subject_ref_json,
                 goal_id, causation_event_id, correlation_id, attempt_id, lease_epoch, config_generation_id, config_source_revision,
-                content, content_hash, raw_payload_json, visibility, created_at, updated_at, ma_scope_id
+                content, content_hash, raw_payload_json, visibility, created_at, updated_at, ma_scope_id, project_id
              )
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
                      ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29,
-                     ?30, ?31, ?32)",
+                     ?30, ?31, ?32, ?33)",
             params![
                 event_id,
                 input.idempotency_key,
@@ -235,7 +258,8 @@ impl SqliteMemory {
                 visibility,
                 now,
                 now,
-                bound_scope
+                bound_scope,
+                inherited_project_id
             ],
         )?;
 

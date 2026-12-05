@@ -24,6 +24,7 @@ mod memory_impl;
 mod message_retention;
 mod mirror;
 mod owner_event_type;
+mod project_defects;
 mod purge_drain;
 mod recall;
 mod recovery_authority;
@@ -265,6 +266,12 @@ pub struct SqliteMemory {
     /// Run provenance of this view's writes; `None` on the plain backend,
     /// whose writes record no write-log row.
     write_provenance: Option<Arc<crate::memory::write_provenance::WriteProvenance>>,
+    /// Default active `project_id` bound from `Config::active_project_id()`.
+    default_project_id: Option<String>,
+    /// Explicit per-view project scope override (`Project`, `Global`, or `CrossProject`).
+    project_scope_mode: Option<crate::memory::project_scope::ProjectScopeMode>,
+    /// Optional evidence lineage metadata attached to this view's memory writes.
+    write_lineage: Option<Arc<crate::memory::project_scope::MemoryWriteLineage>>,
 }
 
 #[cfg(test)]
@@ -495,7 +502,58 @@ impl SqliteMemory {
             cache_max,
             vector_candidate_cap: VECTOR_CANDIDATE_CAP,
             write_provenance: None,
+            default_project_id: None,
+            project_scope_mode: None,
+            write_lineage: None,
         })
+    }
+
+    /// Configure the default active `project_id` for this backend handle.
+    #[must_use]
+    pub fn with_project_id(mut self, project_id: Option<String>) -> Self {
+        self.default_project_id = project_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        self
+    }
+
+    /// Effective `(active_project_id, cross_project)` for read paths.
+    pub(super) fn effective_read_scope(&self) -> (Option<String>, bool) {
+        match self.project_scope_mode.as_ref() {
+            Some(crate::memory::project_scope::ProjectScopeMode::Project(pid)) => (Some(pid.clone()), false),
+            Some(crate::memory::project_scope::ProjectScopeMode::Global) => (None, false),
+            Some(crate::memory::project_scope::ProjectScopeMode::CrossProject { active_project_id }) => (
+                active_project_id
+                    .clone()
+                    .or_else(crate::memory::project_scope::current_project_id)
+                    .or_else(|| self.default_project_id.clone()),
+                true,
+            ),
+            None => (
+                crate::memory::project_scope::current_project_id().or_else(|| self.default_project_id.clone()),
+                false,
+            ),
+        }
+    }
+
+    /// Effective `project_id` to write onto a `memories` row for `key`.
+    pub(super) fn effective_write_project_id(&self, key: &str) -> Option<String> {
+        if key.starts_with("chat_session:")
+            || key.starts_with("rf:")
+            || key.starts_with("self/")
+            || key.starts_with("router/")
+        {
+            return None;
+        }
+        match self.project_scope_mode.as_ref() {
+            Some(crate::memory::project_scope::ProjectScopeMode::Global) => None,
+            Some(crate::memory::project_scope::ProjectScopeMode::Project(pid)) => Some(pid.clone()),
+            Some(crate::memory::project_scope::ProjectScopeMode::CrossProject { active_project_id }) => {
+                active_project_id
+                    .clone()
+                    .or_else(crate::memory::project_scope::current_project_id)
+                    .or_else(|| self.default_project_id.clone())
+            }
+            None => crate::memory::project_scope::current_project_id().or_else(|| self.default_project_id.clone()),
+        }
     }
 
     /// Override how many embedded memories one vector recall may score.

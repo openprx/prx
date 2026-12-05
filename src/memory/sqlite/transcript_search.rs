@@ -108,6 +108,7 @@ impl SqliteMemory {
         }
         let session_key = session_key.map(str::to_owned);
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let (active_project_id, cross_project) = self.effective_read_scope();
         let pool = self.pool.clone();
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<Vec<TranscriptHit>> {
             let reader = pool.read()?;
@@ -166,7 +167,15 @@ impl SqliteMemory {
             let first = values.len() + 1;
             let (partition_sql, partition_values) =
                 partition_conjunct(MA_SCOPE_COLUMN, Some(&partition), numbered_placeholders(first + 3));
-            let limit_marker = first + 3 + partition_values.len();
+            let mut next_marker = first + 3 + partition_values.len();
+            let project_sql = if !cross_project && active_project_id.is_some() {
+                let pm = next_marker;
+                next_marker += 1;
+                format!(" AND (e.project_id = ?{pm} OR e.project_id IS NULL)")
+            } else {
+                String::new()
+            };
+            let limit_marker = next_marker;
             let sql = format!(
                 "SELECT e.session_key, e.event_id, e.role, e.created_at, {content_sql}
                  FROM {from_sql}
@@ -176,7 +185,7 @@ impl SqliteMemory {
                    AND (?{session_marker} IS NULL OR e.session_key = ?{session_marker})
                    AND e.event_type = 'message.created'
                    AND e.role IN ('user', 'assistant')
-                   AND {SEARCHABLE_ROW_SQL}{partition_sql}
+                   AND {SEARCHABLE_ROW_SQL}{partition_sql}{project_sql}
                  ORDER BY {order_sql}
                  LIMIT ?{limit_marker}",
                 owner_marker = first + 1,
@@ -186,6 +195,9 @@ impl SqliteMemory {
             values.push(rusqlite::types::Value::from(owner));
             values.push(rusqlite::types::Value::from(session_key));
             values.extend(partition_values.into_iter().map(rusqlite::types::Value::from));
+            if !cross_project && let Some(ref pid) = active_project_id {
+                values.push(rusqlite::types::Value::from(pid.clone()));
+            }
             values.push(rusqlite::types::Value::from(limit));
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {

@@ -352,6 +352,7 @@ impl PostgresMemory {
                         score,
                         source_kind,
                         source_message_event_id,
+                        project_id: None,
                     }
                 };
                 result.score *= keyword_weight;
@@ -426,6 +427,7 @@ impl PostgresMemory {
                                     score,
                                     source_kind,
                                     source_message_event_id,
+                                    project_id: None,
                                 });
                         }
                     }
@@ -511,6 +513,7 @@ impl PostgresMemory {
                                 score,
                                 source_kind,
                                 source_message_event_id,
+                                project_id: None,
                             });
                     }
                 }

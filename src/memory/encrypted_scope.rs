@@ -345,6 +345,24 @@ impl Memory for EncryptedScope {
         Ok(Arc::new(view))
     }
 
+    fn with_project_scope(&self, mode: crate::memory::project_scope::ProjectScopeMode) -> Option<Arc<dyn Memory>> {
+        let inner = self.inner.with_project_scope(mode)?;
+        let view = self.derived(inner);
+        view.kick();
+        Some(Arc::new(view))
+    }
+
+    fn with_write_lineage(&self, lineage: crate::memory::project_scope::MemoryWriteLineage) -> Option<Arc<dyn Memory>> {
+        let inner = self.inner.with_write_lineage(lineage)?;
+        let view = self.derived(inner);
+        view.kick();
+        Some(Arc::new(view))
+    }
+
+    fn active_project_id(&self) -> Option<String> {
+        self.inner.active_project_id()
+    }
+
     fn recovery_repository(&self) -> Option<&dyn crate::memory::recovery_authority::RecoveryRepository> {
         self.inner.recovery_repository()
     }

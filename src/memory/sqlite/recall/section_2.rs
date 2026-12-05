@@ -202,6 +202,45 @@ impl SqliteMemory {
         .await?
     }
 
+    fn map_stored_memory_row(
+        row: &rusqlite::Row<'_>,
+        score: Option<f64>,
+        cross_project: bool,
+    ) -> rusqlite::Result<MemoryEntry> {
+        let raw_key: String = row.get(1)?;
+        let raw_content: String = row.get(2)?;
+        let row_pid: Option<String> = row.get(11)?;
+        Ok(MemoryEntry {
+            origin: crate::memory::traits::MemoryEntryOrigin::Stored,
+            source_event_id: None,
+            id: row.get(0)?,
+            key: super::project_defects::strip_project_key_prefix(&raw_key, row_pid.as_deref()),
+            content: super::project_defects::format_cross_project_content(
+                raw_content,
+                row_pid.as_deref(),
+                cross_project,
+            ),
+            category: Self::str_to_category(&row.get::<_, String>(3)?),
+            timestamp: row.get(4)?,
+            session_id: row.get(5)?,
+            score,
+            tags: None,
+            access_count: None,
+            useful_count: row.get(6)?,
+            source: row.get(7)?,
+            source_confidence: row.get(8)?,
+            verification_status: row
+                .get::<_, Option<String>>(9)?
+                .as_deref()
+                .and_then(crate::memory::traits::VerificationStatus::from_db),
+            lifecycle_state: row
+                .get::<_, Option<String>>(10)?
+                .as_deref()
+                .and_then(crate::memory::traits::LifecycleState::from_db),
+            compressed_from: None,
+        })
+    }
+
     pub(super) async fn recall_impl(
         &self,
         query: &str,
@@ -218,6 +257,7 @@ impl SqliteMemory {
         let pool = self.pool.clone();
         let query = query.to_string();
         let sid = session_id.map(String::from);
+        let (active_project_id, cross_project) = self.effective_read_scope();
         let vector_weight = self.vector_weight;
         let keyword_weight = self.keyword_weight;
         let embedding_provider = self.embedding_provider_name();
@@ -229,9 +269,10 @@ impl SqliteMemory {
             let reader = pool.read()?;
             let conn = reader.connection()?;
             let session_ref = sid.as_deref();
+            let active_pid_ref = active_project_id.as_deref();
 
             // FTS5 BM25 keyword search
-            let keyword_results = match Self::fts5_search(&conn, &query, limit * 2) {
+            let keyword_results = match Self::fts5_search(&conn, &query, limit * 2, active_pid_ref, cross_project) {
                 Ok(results) => results,
                 Err(e) => {
                     tracing::warn!(error = %crate::agent::diagnostics::error_class(&e), "FTS5 search failed (returning empty)");
@@ -241,7 +282,7 @@ impl SqliteMemory {
 
             // Vector similarity search (if embeddings available)
             let vector_results = query_embedding.as_ref().map_or_else(Vec::new, |qe| {
-                match Self::vector_search(
+                match Self::vector_search_scoped(
                     &conn,
                     qe,
                     &embedding_provider,
@@ -251,6 +292,8 @@ impl SqliteMemory {
                     None,
                     session_ref,
                     vector_candidate_cap,
+                    active_pid_ref,
+                    cross_project,
                 ) {
                     Ok(results) => results,
                     Err(e) => {
@@ -284,8 +327,10 @@ impl SqliteMemory {
                     .collect::<Vec<_>>()
                     .join(", ");
                 let sql = format!(
-                    "SELECT id, key, content, category, created_at, session_id, useful_count \
-                     FROM memories WHERE id IN ({placeholders})"
+                    "SELECT id, key, content, category, created_at, session_id, useful_count, \
+                            source, source_confidence, verification_status, lifecycle_state, project_id \
+                     FROM memories WHERE id IN ({placeholders}) \
+                       AND COALESCE(lifecycle_state, 'active') = 'active'"
                 );
                 let mut stmt = conn.prepare(&sql)?;
                 let id_params: Vec<Box<dyn rusqlite::types::ToSql>> = merged
@@ -294,44 +339,18 @@ impl SqliteMemory {
                     .collect();
                 let params_ref: Vec<&dyn rusqlite::types::ToSql> = id_params.iter().map(AsRef::as_ref).collect();
                 let rows = stmt.query_map(params_ref.as_slice(), |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, String>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, Option<String>>(5)?,
-                        row.get::<_, Option<u32>>(6)?,
-                    ))
+                    Self::map_stored_memory_row(row, None, cross_project)
                 })?;
 
                 let mut entry_map = std::collections::HashMap::new();
                 for row in rows {
-                    let (id, key, content, cat, ts, sid, useful_count) = row?;
-                    entry_map.insert(id, (key, content, cat, ts, sid, useful_count));
+                    let entry = row?;
+                    entry_map.insert(entry.id.clone(), entry);
                 }
 
                 for scored in &merged {
-                    if let Some((key, content, cat, ts, sid, useful_count)) = entry_map.remove(&scored.id) {
-                        let entry = MemoryEntry {
-                            origin: crate::memory::traits::MemoryEntryOrigin::Stored,
-                            source_event_id: None,
-                            id: scored.id.clone(),
-                            key,
-                            content,
-                            category: Self::str_to_category(&cat),
-                            timestamp: ts,
-                            session_id: sid,
-                            score: Some(f64::from(scored.final_score)),
-                            tags: None,
-                            access_count: None,
-                            useful_count,
-                            source: None,
-                            source_confidence: None,
-                            verification_status: None,
-                            lifecycle_state: None,
-                            compressed_from: None,
-                        };
+                    if let Some(mut entry) = entry_map.remove(&scored.id) {
+                        entry.score = Some(f64::from(scored.final_score));
                         if let Some(filter_sid) = session_ref {
                             if entry.session_id.as_deref() != Some(filter_sid) {
                                 continue;
@@ -347,11 +366,20 @@ impl SqliteMemory {
             // which helps prepared-statement cache efficiency.
             if results.is_empty() {
                 const MAX_LIKE_KEYWORDS: usize = 8;
-                let keywords: Vec<String> = query
-                    .split_whitespace()
-                    .take(MAX_LIKE_KEYWORDS)
-                    .map(|w| format!("%{w}%"))
-                    .collect();
+                let extracted = crate::memory::topic::extract_search_terms(&query);
+                let keywords: Vec<String> = if extracted.is_empty() {
+                    query
+                        .split_whitespace()
+                        .take(MAX_LIKE_KEYWORDS)
+                        .map(|w| format!("%{w}%"))
+                        .collect()
+                } else {
+                    extracted
+                        .into_iter()
+                        .take(MAX_LIKE_KEYWORDS)
+                        .map(|w| format!("%{w}%"))
+                        .collect()
+                };
                 if !keywords.is_empty() {
                     let conditions: Vec<String> = keywords
                         .iter()
@@ -359,13 +387,24 @@ impl SqliteMemory {
                         .map(|(i, _)| format!("(content LIKE ?{} OR key LIKE ?{})", i * 2 + 1, i * 2 + 2))
                         .collect();
                     let where_clause = conditions.join(" OR ");
+                    let mut next_idx = keywords.len() * 2 + 1;
+                    let project_filter = if !cross_project && active_pid_ref.is_some() {
+                        let idx = next_idx;
+                        next_idx += 1;
+                        format!(" AND (project_id = ?{idx} OR project_id IS NULL)")
+                    } else {
+                        String::new()
+                    };
                     let sql = format!(
-                        "SELECT id, key, content, category, created_at, session_id, useful_count FROM memories
-                         WHERE ({where_clause}) AND {}
+                        "SELECT id, key, content, category, created_at, session_id, useful_count,
+                                source, source_confidence, verification_status, lifecycle_state, project_id
+                         FROM memories
+                         WHERE ({where_clause})
+                           AND COALESCE(lifecycle_state, 'active') = 'active'
+                           AND {}{project_filter}
                          ORDER BY updated_at DESC
-                         LIMIT ?{}",
+                         LIMIT ?{next_idx}",
                         not_a_session_snapshot(""),
-                        keywords.len() * 2 + 1
                     );
                     let mut stmt = conn.prepare(&sql)?;
                     let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
@@ -373,29 +412,14 @@ impl SqliteMemory {
                         param_values.push(Box::new(kw.clone()));
                         param_values.push(Box::new(kw.clone()));
                     }
+                    if !cross_project && let Some(pid) = active_pid_ref {
+                        param_values.push(Box::new(pid.to_string()));
+                    }
                     #[allow(clippy::cast_possible_wrap)]
                     param_values.push(Box::new(limit as i64));
                     let params_ref: Vec<&dyn rusqlite::types::ToSql> = param_values.iter().map(AsRef::as_ref).collect();
                     let rows = stmt.query_map(params_ref.as_slice(), |row| {
-                        Ok(MemoryEntry {
-                            origin: crate::memory::traits::MemoryEntryOrigin::Stored,
-                            source_event_id: None,
-                            id: row.get(0)?,
-                            key: row.get(1)?,
-                            content: row.get(2)?,
-                            category: Self::str_to_category(&row.get::<_, String>(3)?),
-                            timestamp: row.get(4)?,
-                            session_id: row.get(5)?,
-                            score: Some(1.0),
-                            tags: None,
-                            access_count: None,
-                            useful_count: row.get(6)?,
-                            source: None,
-                            source_confidence: None,
-                            verification_status: None,
-                            lifecycle_state: None,
-                            compressed_from: None,
-                        })
+                        Self::map_stored_memory_row(row, Some(1.0), cross_project)
                     })?;
                     for row in rows {
                         let entry = row?;
@@ -503,6 +527,7 @@ impl SqliteMemory {
         }
         let db_path = self.db_path.clone();
         let context = context.clone();
+        let (active_project_id, cross_project) = self.effective_read_scope();
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<u32> {
             anyhow::ensure!(std::time::Instant::now() < deadline, "rehearsal count deadline expired");
             // A dedicated read-only connection cannot wait for a pooled reader
@@ -513,17 +538,26 @@ impl SqliteMemory {
             let (scope_sql, scope_params) = principal.build_sql_scope();
             let (partition_sql, partition_params) =
                 memory_partition_conjunct(MEMORY_ALIAS_SCOPE_COLUMN, context.agent_partition.as_ref());
+            let project_sql = if !cross_project && active_project_id.is_some() {
+                " AND (m.project_id = ? OR m.project_id IS NULL)"
+            } else {
+                ""
+            };
             let sql = format!(
                 "SELECT m.content FROM memories_fts f JOIN memories m ON m.rowid = f.rowid \
-                 WHERE memories_fts MATCH ? AND ({scope_sql}){partition_sql} \
+                 WHERE memories_fts MATCH ? AND ({scope_sql}){partition_sql}{project_sql} \
+                 AND COALESCE(m.lifecycle_state, 'active') = 'active' \
                  AND length(CAST(m.content AS BLOB)) <= 4096 AND {snapshot} \
                  ORDER BY bm25(memories_fts) LIMIT ?",
                 snapshot = not_a_session_snapshot("m.")
             );
-            let mut params = Vec::with_capacity(scope_params.len() + partition_params.len() + 2);
+            let mut params = Vec::with_capacity(scope_params.len() + partition_params.len() + 3);
             params.push(Value::from(fts_query));
             params.extend(scope_params);
             params.extend(partition_params);
+            if !cross_project && let Some(ref pid) = active_project_id {
+                params.push(Value::from(pid.clone()));
+            }
             params.push(Value::from(i64::from(limit) * 3));
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(params_from_iter(params), |row| row.get::<_, String>(0))?;
@@ -560,6 +594,7 @@ impl SqliteMemory {
         let session_id = session_id.map(str::to_owned);
         let db_path = self.db_path.clone();
         let context = context.clone();
+        let (active_project_id, cross_project) = self.effective_read_scope();
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<Vec<DecisionMemoryHit>> {
             anyhow::ensure!(std::time::Instant::now() < deadline, "decision Memory deadline expired");
             let conn = Self::open_rehearsal_reader(&db_path, deadline)?;
@@ -567,9 +602,16 @@ impl SqliteMemory {
             let (scope_sql, scope_params) = principal.build_sql_scope();
             let (partition_sql, partition_params) =
                 memory_partition_conjunct(MEMORY_ALIAS_SCOPE_COLUMN, context.agent_partition.as_ref());
+            let project_sql = if !cross_project && active_project_id.is_some() {
+                " AND (m.project_id = ? OR m.project_id IS NULL)"
+            } else {
+                ""
+            };
             let sql = format!(
-                "SELECT m.id, m.content, m.created_at, m.source_event_id, m.key, m.category, m.session_id FROM memories_fts f JOIN memories m ON m.rowid = f.rowid \
-                 WHERE memories_fts MATCH ? AND ({scope_sql}){partition_sql} \
+                "SELECT m.id, m.content, m.created_at, m.source_event_id, m.key, m.category, m.session_id, m.project_id \
+                 FROM memories_fts f JOIN memories m ON m.rowid = f.rowid \
+                 WHERE memories_fts MATCH ? AND ({scope_sql}){partition_sql}{project_sql} \
+                 AND COALESCE(m.lifecycle_state, 'active') = 'active' \
                  AND length(CAST(m.id AS BLOB)) <= 128 \
                  AND length(CAST(m.content AS BLOB)) <= 4096 \
                  AND length(CAST(m.created_at AS BLOB)) <= 64 \
@@ -580,21 +622,32 @@ impl SqliteMemory {
                  ORDER BY bm25(memories_fts) LIMIT ?",
                 snapshot = not_a_session_snapshot("m.")
             );
-            let mut params = Vec::with_capacity(scope_params.len() + partition_params.len() + 4);
+            let mut params = Vec::with_capacity(scope_params.len() + partition_params.len() + 5);
             params.push(Value::from(fts_query));
             params.extend(scope_params);
             params.extend(partition_params);
+            if !cross_project && let Some(ref pid) = active_project_id {
+                params.push(Value::from(pid.clone()));
+            }
             params.push(session_id.clone().map(Value::from).unwrap_or(Value::Null));
             params.push(session_id.map(Value::from).unwrap_or(Value::Null));
             params.push(Value::from(i64::from(limit) * 3));
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(params_from_iter(params), |row| {
+                let raw_content: String = row.get(1)?;
+                let raw_key: String = row.get(4)?;
+                let row_pid: Option<String> = row.get(7)?;
                 Ok(DecisionMemoryHit {
                     id: row.get(0)?,
-                    content: row.get(1)?,
+                    content: super::project_defects::format_cross_project_content(
+                        raw_content,
+                        row_pid.as_deref(),
+                        cross_project,
+                    ),
                     created_at: row.get(2)?,
                     source_event_id: row.get(3)?,
-                    key: row.get(4)?, category: Self::str_to_category(&row.get::<_, String>(5)?),
+                    key: super::project_defects::strip_project_key_prefix(&raw_key, row_pid.as_deref()),
+                    category: Self::str_to_category(&row.get::<_, String>(5)?),
                     session_id: row.get(6)?,
                 })
             })?;
@@ -638,6 +691,7 @@ impl SqliteMemory {
         let pool = self.pool.clone();
         let query_owned = query.to_string();
         let query_for_topics = query_owned.clone();
+        let (active_project_id, cross_project) = self.effective_read_scope();
         let mut selected = match mode {
             MemoryReadMode::Enforce => scoped.clone(),
             MemoryReadMode::Observe => unrestricted.clone(),
@@ -657,15 +711,53 @@ impl SqliteMemory {
                 };
                 let mut rows = Vec::new();
                 for topic in crate::memory::topic::search_topics_fts(&conn, &query_for_topics, 3)? {
+                    if !cross_project && let Some(ref pid) = active_project_id {
+                        let topic_pid: Option<String> = conn
+                            .query_row(
+                                "SELECT project_id FROM topics WHERE id = ?1",
+                                params![&topic.id],
+                                |row| row.get(0),
+                            )
+                            .optional()?
+                            .flatten();
+                        if topic_pid.as_deref().is_some_and(|tp| tp != pid) {
+                            continue;
+                        }
+                    }
                     for entry in
                         crate::memory::topic::query_topic_context(&conn, &topic.id, &topic_principal, limit.max(1))?
                     {
+                        let row_meta: Option<(Option<String>, String)> = conn
+                            .query_row(
+                                "SELECT project_id, COALESCE(lifecycle_state, 'active') FROM memories WHERE id = ?1",
+                                params![&entry.id],
+                                |row| Ok((row.get(0)?, row.get(1)?)),
+                            )
+                            .optional()?;
+                        let Some((row_pid, l_state)) = row_meta else {
+                            continue;
+                        };
+                        if l_state != "active" {
+                            continue;
+                        }
+                        if !cross_project
+                            && let Some(ref pid) = active_project_id
+                            && row_pid.as_deref().is_some_and(|rp| rp != pid)
+                        {
+                            continue;
+                        }
+                        let clean_key = super::project_defects::strip_project_key_prefix(&entry.key, row_pid.as_deref());
+                        let formatted_content = super::project_defects::format_cross_project_content(
+                            entry.content,
+                            row_pid.as_deref(),
+                            cross_project,
+                        );
                         rows.push(MemoryEntry {
                             origin: crate::memory::traits::MemoryEntryOrigin::Stored,
                             source_event_id: None,
                             id: entry.id,
-                            key: entry.key,
-                            content: entry.content,
+                            key: clean_key,
+                            content: formatted_content,
                             category: MemoryCategory::Conversation,
                             timestamp: entry.created_at,
                             session_id: None,
@@ -676,7 +768,7 @@ impl SqliteMemory {
                             source: Some("topic_projection".to_string()),
                             source_confidence: None,
                             verification_status: None,
-                            lifecycle_state: None,
+                            lifecycle_state: Some(crate::memory::traits::LifecycleState::Active),
                             compressed_from: None,
                         });
                     }
@@ -734,41 +826,57 @@ impl SqliteMemory {
 
     pub(super) async fn get_impl(&self, key: &str) -> anyhow::Result<Option<MemoryEntry>> {
         let pool = self.pool.clone();
-        let key = key.to_string();
+        let logical_key = key.to_string();
+        let (active_project_id, cross_project) = self.effective_read_scope();
 
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<Option<MemoryEntry>> {
             let reader = pool.read()?;
             let conn = reader.connection()?;
-            let mut stmt = conn.prepare(
-                "SELECT id, key, content, category, created_at, session_id, useful_count FROM memories WHERE key = ?1",
-            )?;
-
-            let mut rows = stmt.query_map(params![key], |row| {
-                Ok(MemoryEntry {
-                    origin: crate::memory::traits::MemoryEntryOrigin::Stored,
-                    source_event_id: None,
-                    id: row.get(0)?,
-                    key: row.get(1)?,
-                    content: row.get(2)?,
-                    category: Self::str_to_category(&row.get::<_, String>(3)?),
-                    timestamp: row.get(4)?,
-                    session_id: row.get(5)?,
-                    score: None,
-                    tags: None,
-                    access_count: None,
-                    useful_count: row.get(6)?,
-                    source: None,
-                    source_confidence: None,
-                    verification_status: None,
-                    lifecycle_state: None,
-                    compressed_from: None,
-                })
-            })?;
-
-            match rows.next() {
-                Some(Ok(entry)) => Ok(Some(entry)),
-                _ => Ok(None),
+            let reserved = logical_key.starts_with("chat_session:")
+                || logical_key.starts_with("rf:")
+                || logical_key.starts_with("self/")
+                || logical_key.starts_with("router/");
+            if !reserved && let Some(ref pid) = active_project_id {
+                let scoped_key = super::project_defects::physical_memory_key(&logical_key, Some(pid));
+                let scoped_entry = conn
+                    .query_row(
+                        "SELECT id, key, content, category, created_at, session_id, useful_count,
+                                source, source_confidence, verification_status, lifecycle_state, project_id
+                         FROM memories
+                         WHERE key = ?1 AND COALESCE(lifecycle_state, 'active') = 'active'",
+                        params![scoped_key],
+                        |row| Self::map_stored_memory_row(row, None, cross_project),
+                    )
+                    .optional()?;
+                if scoped_entry.is_some() {
+                    return Ok(scoped_entry);
+                }
+                if !cross_project {
+                    return conn
+                        .query_row(
+                            "SELECT id, key, content, category, created_at, session_id, useful_count,
+                                    source, source_confidence, verification_status, lifecycle_state, project_id
+                             FROM memories
+                             WHERE key = ?1 AND project_id IS NULL
+                               AND COALESCE(lifecycle_state, 'active') = 'active'",
+                            params![logical_key],
+                            |row| Self::map_stored_memory_row(row, None, cross_project),
+                        )
+                        .optional()
+                        .map_err(Into::into);
+                }
             }
+
+            conn.query_row(
+                "SELECT id, key, content, category, created_at, session_id, useful_count,
+                        source, source_confidence, verification_status, lifecycle_state, project_id
+                 FROM memories
+                 WHERE key = ?1 AND COALESCE(lifecycle_state, 'active') = 'active'",
+                params![logical_key],
+                |row| Self::map_stored_memory_row(row, None, cross_project),
+            )
+            .optional()
+            .map_err(Into::into)
         })
         .await?
     }
@@ -780,7 +888,8 @@ impl SqliteMemory {
     ) -> anyhow::Result<Option<MemoryEntry>> {
         let context = context.cloned().unwrap_or_default();
         let pool = self.pool.clone();
-        let key = key.to_string();
+        let logical_key = key.to_string();
+        let (active_project_id, cross_project) = self.effective_read_scope();
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<Option<MemoryEntry>> {
             let reader = pool.read()?;
             let conn = reader.connection()?;
@@ -788,39 +897,51 @@ impl SqliteMemory {
             let (scope_sql, scope_params) = principal.build_sql_scope();
             let (partition_sql, partition_params) =
                 memory_partition_conjunct(super::events::MA_SCOPE_COLUMN, context.agent_partition.as_ref());
-            let mut query_params = Vec::with_capacity(scope_params.len() + partition_params.len() + 1);
-            query_params.push(Value::from(key.clone()));
-            query_params.extend(scope_params);
-            query_params.extend(partition_params);
-            let sql = format!(
-                "SELECT id, key, content, category, created_at, session_id, useful_count
-                 FROM memories WHERE key = ?1 AND ({scope_sql}){partition_sql} LIMIT 1"
-            );
-            let entry = conn
-                .query_row(&sql, params_from_iter(query_params), |row| {
-                    Ok(MemoryEntry {
-                        origin: crate::memory::traits::MemoryEntryOrigin::Stored,
-                        source_event_id: None,
-                        id: row.get(0)?,
-                        key: row.get(1)?,
-                        content: row.get(2)?,
-                        category: Self::str_to_category(&row.get::<_, String>(3)?),
-                        timestamp: row.get(4)?,
-                        session_id: row.get(5)?,
-                        score: None,
-                        tags: None,
-                        access_count: None,
-                        useful_count: row.get(6)?,
-                        source: None,
-                        source_confidence: None,
-                        verification_status: None,
-                        lifecycle_state: None,
-                        compressed_from: None,
+            let reserved = logical_key.starts_with("chat_session:")
+                || logical_key.starts_with("rf:")
+                || logical_key.starts_with("self/")
+                || logical_key.starts_with("router/");
+            let candidates: Vec<(String, bool)> = if !reserved && let Some(ref pid) = active_project_id {
+                let scoped_key = super::project_defects::physical_memory_key(&logical_key, Some(pid));
+                if cross_project {
+                    vec![(scoped_key, false), (logical_key.clone(), false)]
+                } else {
+                    vec![(scoped_key, false), (logical_key.clone(), true)]
+                }
+            } else {
+                vec![(logical_key.clone(), false)]
+            };
+
+            for (candidate_key, require_null_project) in candidates {
+                let mut query_params = Vec::with_capacity(scope_params.len() + partition_params.len() + 1);
+                query_params.push(Value::from(candidate_key));
+                query_params.extend(scope_params.clone());
+                query_params.extend(partition_params.clone());
+                let null_proj = if require_null_project {
+                    " AND project_id IS NULL"
+                } else {
+                    ""
+                };
+                let sql = format!(
+                    "SELECT id, key, content, category, created_at, session_id, useful_count,
+                            source, source_confidence, verification_status, lifecycle_state, project_id
+                     FROM memories
+                     WHERE key = ?1{null_proj}
+                       AND COALESCE(lifecycle_state, 'active') = 'active'
+                       AND ({scope_sql}){partition_sql}
+                     LIMIT 1"
+                );
+                let entry = conn
+                    .query_row(&sql, params_from_iter(query_params), |row| {
+                        Self::map_stored_memory_row(row, None, cross_project)
                     })
-                })
-                .optional()?;
-            let mut visible = post_filter(entry.into_iter().collect(), &principal, |entry| entry.content.as_str());
-            Ok(visible.pop())
+                    .optional()?;
+                let mut visible = post_filter(entry.into_iter().collect(), &principal, |entry| entry.content.as_str());
+                if let Some(found) = visible.pop() {
+                    return Ok(Some(found));
+                }
+            }
+            Ok(None)
         })
         .await?
     }
@@ -894,6 +1015,7 @@ impl SqliteMemory {
         let pool = self.pool.clone();
         let category = category.cloned();
         let sid = session_id.map(String::from);
+        let (active_project_id, cross_project) = self.effective_read_scope();
 
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<Vec<MemoryEntry>> {
             let reader = pool.read()?;
@@ -901,59 +1023,39 @@ impl SqliteMemory {
             let session_ref = sid.as_deref();
             let mut results = Vec::new();
 
-            let row_mapper = |row: &rusqlite::Row| -> rusqlite::Result<MemoryEntry> {
-                Ok(MemoryEntry {
-                    origin: crate::memory::traits::MemoryEntryOrigin::Stored,
-                    source_event_id: None,
-                    id: row.get(0)?,
-                    key: row.get(1)?,
-                    content: row.get(2)?,
-                    category: Self::str_to_category(&row.get::<_, String>(3)?),
-                    timestamp: row.get(4)?,
-                    session_id: row.get(5)?,
-                    score: None,
-                    tags: None,
-                    access_count: None,
-                    useful_count: row.get(6)?,
-                    source: None,
-                    source_confidence: None,
-                    verification_status: None,
-                    lifecycle_state: None,
-                    compressed_from: None,
-                })
-            };
+            let row_mapper =
+                |row: &rusqlite::Row| -> rusqlite::Result<MemoryEntry> { Self::map_stored_memory_row(row, None, cross_project) };
 
+            let mut values: Vec<Value> = Vec::new();
+            let mut clauses: Vec<String> = vec!["COALESCE(lifecycle_state, 'active') = 'active'".to_string()];
             if let Some(ref cat) = category {
-                let cat_str = Self::category_to_str(cat);
-                let mut stmt = conn.prepare(
-                    "SELECT id, key, content, category, created_at, session_id, useful_count FROM memories
-                     WHERE category = ?1 ORDER BY updated_at DESC LIMIT ?2",
-                )?;
-                let rows = stmt.query_map(params![cat_str, DEFAULT_LIST_LIMIT], row_mapper)?;
-                for row in rows {
-                    let entry = row?;
-                    if let Some(sid) = session_ref {
-                        if entry.session_id.as_deref() != Some(sid) {
-                            continue;
-                        }
+                values.push(Value::from(Self::category_to_str(cat)));
+                clauses.push(format!("category = ?{}", values.len()));
+            }
+            if !cross_project && let Some(ref pid) = active_project_id {
+                values.push(Value::from(pid.clone()));
+                clauses.push(format!("(project_id = ?{} OR project_id IS NULL)", values.len()));
+            }
+            values.push(Value::from(DEFAULT_LIST_LIMIT));
+            let sql = format!(
+                "SELECT id, key, content, category, created_at, session_id, useful_count,
+                        source, source_confidence, verification_status, lifecycle_state, project_id
+                 FROM memories
+                 WHERE {}
+                 ORDER BY updated_at DESC LIMIT ?{}",
+                clauses.join(" AND "),
+                values.len()
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(values), row_mapper)?;
+            for row in rows {
+                let entry = row?;
+                if let Some(sid) = session_ref {
+                    if entry.session_id.as_deref() != Some(sid) {
+                        continue;
                     }
-                    results.push(entry);
                 }
-            } else {
-                let mut stmt = conn.prepare(
-                    "SELECT id, key, content, category, created_at, session_id, useful_count FROM memories
-                     ORDER BY updated_at DESC LIMIT ?1",
-                )?;
-                let rows = stmt.query_map(params![DEFAULT_LIST_LIMIT], row_mapper)?;
-                for row in rows {
-                    let entry = row?;
-                    if let Some(sid) = session_ref {
-                        if entry.session_id.as_deref() != Some(sid) {
-                            continue;
-                        }
-                    }
-                    results.push(entry);
-                }
+                results.push(entry);
             }
 
             Ok(results)
@@ -991,7 +1093,8 @@ impl SqliteMemory {
         };
 
         let pool = self.pool.clone();
-        let key = key.to_string();
+        let logical_key = key.to_string();
+        let active_pid = self.effective_write_project_id(key);
         let db_path = self.db_path.clone();
 
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<crate::memory::ForgetReport> {
@@ -999,33 +1102,51 @@ impl SqliteMemory {
             let principal = sqlite_read_principal(&conn, &context);
             // FIX-P1-06: unified scope builder for all roles (see recall_with_context).
             let (scope_sql, scope_params) = principal.build_sql_scope();
-            // R-B1d D-1: the delete guard. The fixed parameter is ?1 = key and
-            // the scope predicate occupies ?2..; the owner guard therefore
-            // binds at the next free index and its value is appended last, so
-            // the template order is preserved.
             let owner_anchor = Self::forget_owner_anchor(&context);
             let owner_guard = Self::forget_owner_guard(&context, scope_params.len() + 2);
-            // MA-01h: a partitioned caller deletes only a row of its own partition.
-            // The conjunct's bare markers follow every numbered one.
             let (partition_sql, partition_params) =
                 memory_partition_conjunct(super::events::MA_SCOPE_COLUMN, context.agent_partition.as_ref());
-            let mut query_params = Vec::with_capacity(scope_params.len() + partition_params.len() + 2);
-            query_params.push(Value::from(key.clone()));
-            query_params.extend(scope_params);
-            if let (true, Some(owner)) = (owner_guard.bound_owner, owner_anchor.as_deref()) {
-                query_params.push(Value::from(owner.to_string()));
-            }
-            query_params.extend(partition_params);
-            let owner_guard_sql = owner_guard.sql;
-            let query = format!(
-                "SELECT id FROM memories WHERE key = ?1 AND ({scope_sql}){owner_guard_sql}{partition_sql} LIMIT 1"
+            let candidates: Vec<(String, bool)> = active_pid.as_ref().map_or_else(
+                || vec![(logical_key.clone(), false)],
+                |pid| {
+                    vec![
+                        (
+                            super::project_defects::physical_memory_key(&logical_key, Some(pid)),
+                            false,
+                        ),
+                        (logical_key.clone(), true),
+                    ]
+                },
             );
-            let visible_id = conn
-                .query_row(&query, params_from_iter(query_params), |row| row.get::<_, String>(0))
-                .optional()?;
+            let owner_guard_sql = owner_guard.sql;
+            let mut found_row: Option<(String, String)> = None;
+            for (candidate_key, require_null_proj) in candidates {
+                let mut query_params = Vec::with_capacity(scope_params.len() + partition_params.len() + 2);
+                query_params.push(Value::from(candidate_key.clone()));
+                query_params.extend(scope_params.clone());
+                if let (true, Some(owner)) = (owner_guard.bound_owner, owner_anchor.as_deref()) {
+                    query_params.push(Value::from(owner.to_string()));
+                }
+                query_params.extend(partition_params.clone());
+                let null_proj = if require_null_proj {
+                    " AND project_id IS NULL"
+                } else {
+                    ""
+                };
+                let query = format!(
+                    "SELECT id FROM memories WHERE key = ?1{null_proj} AND ({scope_sql}){owner_guard_sql}{partition_sql} LIMIT 1"
+                );
+                if let Some(id) = conn
+                    .query_row(&query, params_from_iter(query_params), |row| row.get::<_, String>(0))
+                    .optional()?
+                {
+                    found_row = Some((candidate_key, id));
+                    break;
+                }
+            }
 
-            let Some(memory_id) = visible_id else {
-                log_access(&conn, &principal, "forget", Some(&key), None, None, "denied");
+            let Some((key, memory_id)) = found_row else {
+                log_access(&conn, &principal, "forget", Some(&logical_key), None, None, "denied");
                 return Ok(crate::memory::ForgetReport::default());
             };
 
@@ -1035,7 +1156,7 @@ impl SqliteMemory {
                 crate::memory::sqlite::purge_drain::drain_after_commit(&pool);
             }
             if report.removed {
-                crate::memory::sqlite::memory_impl::refresh_snapshot_after_forget(&db_path, &key);
+                crate::memory::sqlite::memory_impl::refresh_snapshot_after_forget(&db_path, &logical_key);
             }
             Ok(report)
         })
@@ -1103,7 +1224,8 @@ impl SqliteMemory {
         context: &MemoryWriteContext,
     ) -> anyhow::Result<crate::memory::ForgetReport> {
         let pool = self.pool.clone();
-        let key = key.to_string();
+        let logical_key = key.to_string();
+        let active_pid = self.effective_write_project_id(key);
         let context = context.clone();
         let db_path = self.db_path.clone();
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<crate::memory::ForgetReport> {
@@ -1111,15 +1233,39 @@ impl SqliteMemory {
             let principal = sqlite_read_principal(&conn, &context);
             let (partition_sql, partition_params) =
                 memory_partition_conjunct(super::events::MA_SCOPE_COLUMN, context.agent_partition.as_ref());
-            let mut query_params = Vec::with_capacity(partition_params.len() + 1);
-            query_params.push(Value::from(key.clone()));
-            query_params.extend(partition_params);
-            let query = format!("SELECT id FROM memories WHERE key = ?1{partition_sql} LIMIT 1");
-            let memory_id = conn
-                .query_row(&query, params_from_iter(query_params), |row| row.get::<_, String>(0))
-                .optional()?;
-            let Some(memory_id) = memory_id else {
-                log_access(&conn, &principal, "forget", Some(&key), None, None, "denied");
+            let candidates: Vec<(String, bool)> = active_pid.as_ref().map_or_else(
+                || vec![(logical_key.clone(), false)],
+                |pid| {
+                    vec![
+                        (
+                            super::project_defects::physical_memory_key(&logical_key, Some(pid)),
+                            false,
+                        ),
+                        (logical_key.clone(), true),
+                    ]
+                },
+            );
+            let mut found_row: Option<(String, String)> = None;
+            for (candidate_key, require_null_proj) in candidates {
+                let mut query_params = Vec::with_capacity(partition_params.len() + 1);
+                query_params.push(Value::from(candidate_key.clone()));
+                query_params.extend(partition_params.clone());
+                let null_proj = if require_null_proj {
+                    " AND project_id IS NULL"
+                } else {
+                    ""
+                };
+                let query = format!("SELECT id FROM memories WHERE key = ?1{null_proj}{partition_sql} LIMIT 1");
+                if let Some(id) = conn
+                    .query_row(&query, params_from_iter(query_params), |row| row.get::<_, String>(0))
+                    .optional()?
+                {
+                    found_row = Some((candidate_key, id));
+                    break;
+                }
+            }
+            let Some((key, memory_id)) = found_row else {
+                log_access(&conn, &principal, "forget", Some(&logical_key), None, None, "denied");
                 return Ok(crate::memory::ForgetReport::default());
             };
             let (report, dropped) = Self::forget_row(&conn, &principal, &key, &memory_id)?;
@@ -1128,7 +1274,7 @@ impl SqliteMemory {
                 crate::memory::sqlite::purge_drain::drain_after_commit(&pool);
             }
             if report.removed {
-                crate::memory::sqlite::memory_impl::refresh_snapshot_after_forget(&db_path, &key);
+                crate::memory::sqlite::memory_impl::refresh_snapshot_after_forget(&db_path, &logical_key);
             }
             Ok(report)
         })
@@ -1142,11 +1288,23 @@ impl SqliteMemory {
         grace_days: u32,
     ) -> anyhow::Result<Option<String>> {
         let pool = self.pool.clone();
-        let key = key.to_string();
+        let logical_key = key.to_string();
+        let active_pid = self.effective_write_project_id(key);
         let reason = reason.to_string();
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<Option<String>> {
             let conn = pool.write();
             let tx = begin_immediate(&conn)?;
+            let key = if let Some(ref pid) = active_pid {
+                let candidate = super::project_defects::physical_memory_key(&logical_key, Some(pid));
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM memories WHERE key = ?1)",
+                    params![&candidate],
+                    |row| row.get(0),
+                )?;
+                if exists { candidate } else { logical_key.clone() }
+            } else {
+                logical_key.clone()
+            };
             // FIX-P1-11: snapshot the row's value before soft-deleting it. We DO NOT
             // physically delete from `memories`; we record a trash row so it can be
             // restored within the grace window. Parent stamp is read inside the

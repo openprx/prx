@@ -54,6 +54,15 @@ const SHARED_EVENT_SESSION_ID_CHARS: usize = 8;
 /// characters tell sessions apart.
 const CHAT_SESSION_ID_PREFIX: &str = "chat-";
 
+/// Provenance framing note included in `[Memory context]` and `[Document evidence]` blocks.
+const BACKGROUND_PROVENANCE_NOTE: &str = "(Auxiliary background retrieval — cite only items actually used; distinguish live conversation turns from historical tool_output/memory snapshots.)\n";
+
+/// Maximum `tool_output` chunks injected into `[Document evidence]` per turn.
+const MAX_TOOL_OUTPUT_EVIDENCE_CHUNKS: usize = 2;
+
+/// Score threshold above which a second chunk of the same `tool-output:*` document may enter `[Document evidence]`.
+const HIGH_SCORE_SECOND_TOOL_CHUNK: f32 = 0.85;
+
 /// Maximum bytes for document evidence injected into prompts.
 /// 🟡 Behavior-limits Phase 1: raised 2048 -> 12288 (6x).
 const MAX_DOCUMENT_CONTEXT_PREAMBLE_BYTES: usize = 12_288;
@@ -93,6 +102,8 @@ pub(crate) struct RecallScope {
     /// (`envelope.parent_source_message_event_id`). Its row is left out of the
     /// session copy: it is the request the child was issued for, not context.
     parent_source_event: Option<String>,
+    /// Active project scope from `envelope.project_id`, when bound.
+    project_id: Option<String>,
 }
 
 impl RecallScope {
@@ -144,6 +155,7 @@ impl RecallScope {
                 .parent_source_message_event_id
                 .clone()
                 .filter(|_| child_runtime_source(envelope.source)),
+            project_id: envelope.project_id.clone(),
         }
     }
 }
@@ -274,8 +286,12 @@ async fn recall_with_session(
     // the untransformed live input.
     let live_input = query;
     let query = recall_query(live_input);
+    let scoped_view = scope.project_id.as_deref().and_then(|pid| {
+        memory.with_project_scope(crate::memory::project_scope::ProjectScopeMode::Project(pid.to_string()))
+    });
+    let effective_mem: &dyn Memory = scoped_view.as_deref().unwrap_or(memory);
     let bundle = build_agent_context(
-        memory,
+        effective_mem,
         scope.principal.clone(),
         &query,
         live_input,
@@ -540,9 +556,20 @@ async fn build_semantic_context(
     .await;
     rank_with_recency(&mut candidates);
     candidates.truncate(RECALL_LIMIT);
+    let active_proj_label = mem.active_project_id().unwrap_or_else(|| "global".to_string());
     let scored_entries = candidates
         .into_iter()
-        .map(|entry| (entry.id, entry.key, entry.content, entry.source_event_id))
+        .map(|entry| {
+            let src = entry.source.unwrap_or_else(|| "memory_store".to_string());
+            (
+                entry.id,
+                entry.key,
+                entry.content,
+                entry.source_event_id,
+                src,
+                entry.timestamp,
+            )
+        })
         .collect::<Vec<_>>();
     let entries = if scoped_prompt && scored_entries.is_empty() {
         // When scored recall has no matches, scoped prompt reads also use the
@@ -611,7 +638,14 @@ async fn build_semantic_context(
         .map(|hit| {
             let content = crate::memory::artifact_summary::bounded_artifact_summary(&hit.content).0;
             let source_event_id = hit.source_event_id;
-            (hit.id, hit.key, content, source_event_id)
+            (
+                hit.id,
+                hit.key,
+                content,
+                source_event_id,
+                "decision_memory".to_string(),
+                hit.created_at,
+            )
         })
         .collect::<Vec<_>>()
     } else {
@@ -620,9 +654,9 @@ async fn build_semantic_context(
     let entries = match child {
         Some(gate) => {
             let mut admitted = Vec::with_capacity(entries.len());
-            for (id, key, content, source_event_id) in entries {
+            for (id, key, content, source_event_id, source_kind, created_at) in entries {
                 if child_hit_admitted(mem, gate, source_event_id.as_deref()).await {
-                    admitted.push((id, key, content, source_event_id));
+                    admitted.push((id, key, content, source_event_id, source_kind, created_at));
                 }
             }
             admitted
@@ -631,7 +665,7 @@ async fn build_semantic_context(
     };
     if !entries.is_empty() {
         context.push_str("[Memory context]\n");
-        for (id, key, content, _) in entries {
+        for (id, key, content, _, source_kind, created_at) in entries {
             if memory::is_assistant_autosave_key(&key) {
                 continue;
             }
@@ -644,8 +678,14 @@ async fn build_semantic_context(
             } else {
                 quoted.into_owned()
             };
-            let line = format!("- {key}: {content}\n");
-            if context.len() + line.len() > MAX_MEMORY_PREAMBLE_BYTES {
+            let ts = if created_at.trim().is_empty() {
+                "unknown"
+            } else {
+                created_at.trim()
+            };
+            let line =
+                format!("- {key}: {content} [source_kind={source_kind} project={active_proj_label} created_at={ts}]\n");
+            if context.len() + line.len() + BACKGROUND_PROVENANCE_NOTE.len() > MAX_MEMORY_PREAMBLE_BYTES {
                 break;
             }
             ids.push(id);
@@ -653,6 +693,7 @@ async fn build_semantic_context(
             context.push_str(&line);
         }
         if context != "[Memory context]\n" {
+            context.push_str(BACKGROUND_PROVENANCE_NOTE);
             context.push('\n');
         } else {
             context.clear();
@@ -949,10 +990,27 @@ fn format_document_result_line(result: &DocumentSearchResult) -> String {
         let end = content.floor_char_boundary(MAX_MEMORY_ENTRY_BYTES);
         content = format!("{}...", content.get(..end).unwrap_or_default());
     }
+    let source_kind = result.source_kind.as_deref().unwrap_or("unknown");
+    let project_label = result.project_id.as_deref().unwrap_or("global");
+    let created_at = if chunk.created_at.trim().is_empty() {
+        "unknown"
+    } else {
+        chunk.created_at.trim()
+    };
     format!(
-        "- [document_id={} chunk_id={} source_anchor={}] {}\n",
-        chunk.document_id, chunk.chunk_id, chunk.source_anchor, content
+        "- [source_kind={source_kind} project={project_label} created_at={created_at} document_id={} chunk_id={} source_anchor={}] {content}\n",
+        chunk.document_id, chunk.chunk_id, chunk.source_anchor
     )
+}
+
+fn normalized_evidence_fingerprint(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{:x}", Sha256::digest(normalized.as_bytes()))
+}
+
+fn is_tool_output_evidence(result: &DocumentSearchResult) -> bool {
+    result.source_kind.as_deref() == Some("tool_output") || result.chunk.document_id.starts_with("tool-output:")
 }
 
 fn document_result_to_context_item(result: &DocumentSearchResult) -> RetrievedContextItem {
@@ -967,6 +1025,8 @@ fn document_result_to_context_item(result: &DocumentSearchResult) -> RetrievedCo
         payload_json: Some(
             serde_json::json!({
                 "workspace_id": chunk.workspace_id,
+                "project_id": result.project_id,
+                "source_kind": result.source_kind,
                 "owner_id": chunk.owner_id,
                 "topic_id": chunk.topic_id,
                 "task_id": chunk.task_id,
@@ -983,11 +1043,28 @@ fn build_document_context_trace_payload(
     let mut context = String::new();
     let mut selected = Vec::new();
     let mut dropped = Vec::new();
+    let mut seen_fingerprints: std::collections::HashSet<(Option<String>, String)> = std::collections::HashSet::new();
+    let mut tool_output_total = 0usize;
+    let mut tool_output_per_doc: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
 
     for result in results {
+        let fp = normalized_evidence_fingerprint(&result.chunk.content);
+        if !seen_fingerprints.insert((result.project_id.clone(), fp)) {
+            dropped.push(document_result_to_context_item(result));
+            continue;
+        }
+        if is_tool_output_evidence(result) {
+            let doc_count = tool_output_per_doc.get(&result.chunk.document_id).copied().unwrap_or(0);
+            if tool_output_total >= MAX_TOOL_OUTPUT_EVIDENCE_CHUNKS
+                || (doc_count >= 1 && result.score < HIGH_SCORE_SECOND_TOOL_CHUNK)
+            {
+                dropped.push(document_result_to_context_item(result));
+                continue;
+            }
+        }
         let line = format_document_result_line(result);
         let header_len = if context.is_empty() {
-            "[Document evidence]\n".len()
+            "[Document evidence]\n".len() + BACKGROUND_PROVENANCE_NOTE.len()
         } else {
             0
         };
@@ -997,6 +1074,11 @@ fn build_document_context_trace_payload(
         }
         if context.is_empty() {
             context.push_str("[Document evidence]\n");
+            context.push_str(BACKGROUND_PROVENANCE_NOTE);
+        }
+        if is_tool_output_evidence(result) {
+            tool_output_total += 1;
+            *tool_output_per_doc.entry(result.chunk.document_id.clone()).or_insert(0) += 1;
         }
         context.push_str(&line);
         selected.push(document_result_to_context_item(result));

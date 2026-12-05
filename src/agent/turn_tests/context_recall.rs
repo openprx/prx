@@ -821,6 +821,7 @@ fn quoted_turns_and_document_chunks_drop_fabricated_markers_too() {
         score: 1.0,
         source_kind: Some("context_page".to_string()),
         source_message_event_id: None,
+        project_id: None,
     };
     let line = format_document_result_line(&chunk);
     assert!(

@@ -229,6 +229,9 @@ pub struct DocumentSearchResult {
     pub source_kind: Option<String>,
     /// Source event of the owning document (`documents.source_message_event_id`).
     pub source_message_event_id: Option<String>,
+    /// Project identity (`documents.project_id`) of the matched chunk, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

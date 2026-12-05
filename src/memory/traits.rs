@@ -171,6 +171,32 @@ pub trait Memory: Send + Sync {
         Err(crate::memory::erasure::Unsupported("write provenance").into())
     }
 
+    /// Return a view scoped to a specific [`crate::memory::project_scope::ProjectScopeMode`].
+    fn with_project_scope(
+        &self,
+        _mode: crate::memory::project_scope::ProjectScopeMode,
+    ) -> Option<std::sync::Arc<dyn Memory>> {
+        None
+    }
+
+    /// Return a view carrying evidence lineage / verification status for subsequent writes.
+    fn with_write_lineage(
+        &self,
+        _lineage: crate::memory::project_scope::MemoryWriteLineage,
+    ) -> Option<std::sync::Arc<dyn Memory>> {
+        None
+    }
+
+    /// Return the effective active `project_id` bound to this memory view, if any.
+    fn active_project_id(&self) -> Option<String> {
+        None
+    }
+
+    /// Access the SQLite-backed `project_defects` and verified-distillation store when supported.
+    fn project_defect_store(&self) -> Option<&dyn crate::memory::project_scope::ProjectDefectStore> {
+        None
+    }
+
     /// Backend name
     fn name(&self) -> &str;
 

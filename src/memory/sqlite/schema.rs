@@ -38,6 +38,7 @@ const MIGRATION_SOURCES: &[&str] = &[
     include_str!("recovery_authority.rs"),
     include_str!("recovery_keys.rs"),
     include_str!("ingress_recovery.rs"),
+    include_str!("project_defects/mod.rs"),
     include_str!("../agent_registry.rs"),
     include_str!("../../messaging/mailbox.rs"),
 ];
@@ -1278,6 +1279,7 @@ impl SqliteMemory {
         if unattributed > 0 {
             tracing::warn!(unattributed, "legacy console rows left without an agent scope");
         }
+        super::project_defects::init_schema(conn)?;
         Self::run_memory_schema_migrations(conn)?;
         super::audit_scrub::scrub(conn)?;
 
@@ -1678,6 +1680,11 @@ impl SqliteMemory {
                 29,
                 "forget_writes",
                 "rf_message_attempts + forget_requested CHECK(0,1),forgot_memories_created,forgot_memories_touched,forgot_documents_created,forgot_documents_touched + partial index rf_message_attempts_forgotten_run(run_id) WHERE forget_requested=1; memory_write_log + forgotten_at",
+            ),
+            (
+                30,
+                "project_scope_lineage_and_defects",
+                "project_id TEXT + indexes on memories,documents,document_chunks,message_events,sessions,conversation_turns,topics + memories(verification_status,lifecycle_state,source_confidence,repo_sha,worktree_path,artifact_path,superseded_by) + project_defects",
             ),
         ]
     }

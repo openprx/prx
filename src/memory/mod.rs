@@ -24,6 +24,7 @@ pub mod owner_predicate;
 pub mod postgres;
 pub mod principal;
 pub(crate) mod printed_keys;
+pub mod project_scope;
 pub mod recovery_authority;
 pub mod retrieval;
 pub mod rf_messages;
@@ -63,6 +64,7 @@ pub use traits::CALLER_KEYED_SESSION_CHANNEL;
 pub use traits::LifecycleState;
 pub use traits::Memory;
 pub use traits::SealedLedgerPayload;
+pub use traits::VerificationStatus;
 pub use traits::{
     AgentPartition, AgentPartitionUnreadable, AgentScopeRefused, AgentScopeUnsupported, ChatProfile, CompactionRun,
     CompactionRunInput, CompactionSourceEventRange, ConversationSessionOwner, ConversationSessionSummary,
@@ -185,6 +187,7 @@ pub struct EmbeddingRootCredential<'a> {
     owner: Option<&'a str>,
     api_key: Option<&'a str>,
     api_url: Option<&'a str>,
+    source_config: Option<&'a crate::config::Config>,
 }
 
 impl<'a> EmbeddingRootCredential<'a> {
@@ -196,6 +199,7 @@ impl<'a> EmbeddingRootCredential<'a> {
             owner: Some(crate::providers::selection::default_provider(config)),
             api_key: config.api_key.as_deref(),
             api_url: config.api_url.as_deref(),
+            source_config: Some(config),
         }
     }
 
@@ -206,6 +210,7 @@ impl<'a> EmbeddingRootCredential<'a> {
             owner: Some(provider),
             api_key,
             api_url: None,
+            source_config: None,
         }
     }
 
@@ -216,7 +221,12 @@ impl<'a> EmbeddingRootCredential<'a> {
             owner: None,
             api_key: None,
             api_url: None,
+            source_config: None,
         }
+    }
+
+    fn active_project_id(&self) -> Option<String> {
+        self.source_config.and_then(crate::config::Config::active_project_id)
     }
 
     /// The root key and the base URL it belongs to, if `embedding_provider` is
@@ -500,6 +510,7 @@ pub fn create_memory_with_storage_and_routes_with_acl(
             .ok_or_else(|| anyhow::anyhow!("WASM storage backend '{backend_name}' is not loaded in this process"));
     }
     let backend_kind = classify_memory_backend(&backend_name);
+    let resolved_project_id = root.active_project_id();
     let resolved_embedding = resolve_embedding_config(config, embedding_routes, root);
 
     // Auto-hydration: if brain.db is missing but MEMORY_SNAPSHOT.md exists,
@@ -526,6 +537,7 @@ pub fn create_memory_with_storage_and_routes_with_acl(
         config: &MemoryConfig,
         workspace_dir: &Path,
         resolved_embedding: &ResolvedEmbeddingConfig,
+        default_project_id: Option<String>,
     ) -> anyhow::Result<SqliteMemory> {
         // The memory builders see `[memory]` only, so the evidence here is the
         // adapter table; operator declarations reach `create_embedder_from_config`.
@@ -545,7 +557,8 @@ pub fn create_memory_with_storage_and_routes_with_acl(
             config.acl_enabled,
             config.sqlite_read_pool_size,
         )?
-        .with_vector_candidate_cap(config.vector_candidate_cap);
+        .with_vector_candidate_cap(config.vector_candidate_cap)
+        .with_project_id(default_project_id);
         Ok(mem)
     }
 
@@ -590,7 +603,7 @@ pub fn create_memory_with_storage_and_routes_with_acl(
         &backend_name,
         workspace_dir,
         config,
-        || build_sqlite_memory(config, workspace_dir, &resolved_embedding),
+        || build_sqlite_memory(config, workspace_dir, &resolved_embedding, resolved_project_id.clone()),
         || {
             build_postgres_memory(
                 storage_provider,

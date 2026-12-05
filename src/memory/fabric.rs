@@ -162,6 +162,8 @@ pub struct MessageEventScope {
     pub authority_guard: Option<RuntimeAuthorityGuard>,
     /// Agent partition of the writing turn (MA-01b3). `None` for unpartitioned writers.
     pub agent_partition: Option<crate::memory::AgentPartition>,
+    /// Active project identity (`proj-<16hex>`) of the writing turn, if any.
+    pub project_id: Option<String>,
     pub visibility: MemoryVisibility,
 }
 
@@ -209,6 +211,7 @@ impl MessageEventScope {
             config_source_revision: None,
             authority_guard: None,
             agent_partition: None,
+            project_id: None,
             visibility,
         }
     }
@@ -228,6 +231,18 @@ impl MessageEventScope {
     #[must_use]
     pub fn with_session_key(mut self, session_key: impl Into<String>) -> Self {
         self.session_key = Some(session_key.into());
+        self
+    }
+
+    #[must_use]
+    pub fn with_project_id(mut self, project_id: impl Into<String>) -> Self {
+        let value = project_id.into();
+        let trimmed = value.trim();
+        self.project_id = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
         self
     }
 
@@ -393,12 +408,18 @@ impl MemoryFabric {
         if !self.should_record_role("user") {
             return Err(crate::memory::RfAdmissionRefused::Unrecorded.into());
         }
+        let scope_project_id = scope.project_id.clone();
         let mut input = self.event_input(scope, "user", "message.created", content.into(), idempotency_key, None);
         if let Some(ingress) = &self.ingress {
-            return Box::pin(ingress.append_admitting(input, admission)).await;
+            return crate::memory::project_scope::scope_turn(
+                scope_project_id,
+                Box::pin(ingress.append_admitting(input, admission)),
+            )
+            .await;
         }
         input.event_id = Some(uuid::Uuid::new_v4().to_string());
-        self.memory.append_message_event_admitting(input, admission).await
+        let mem = crate::memory::project_scope::apply_project_id(&self.memory, scope_project_id.as_deref());
+        mem.append_message_event_admitting(input, admission).await
     }
 
     /// Best-effort form of [`Self::record_inbound_user_message`] for issuers that
@@ -958,10 +979,13 @@ impl MemoryFabric {
                 raw_payload_json,
             ));
         }
+        let scope_project_id = scope.project_id.clone();
         let input = self.event_input(scope, role, event_type, content, idempotency_key, raw_payload_json);
+        let mem = crate::memory::project_scope::apply_project_id(&self.memory, scope_project_id.as_deref());
         if role == "user" && event_type == "message.created" {
             if let Some(ingress) = &self.ingress {
-                return Box::pin(ingress.append(input)).await;
+                return crate::memory::project_scope::scope_turn(scope_project_id, Box::pin(ingress.append(input)))
+                    .await;
             }
             if input.idempotency_key.is_some() {
                 // Without a recorder the stable input key still fences admission:
@@ -973,7 +997,7 @@ impl MemoryFabric {
                 let mut input = input;
                 let event_id = uuid::Uuid::new_v4().to_string();
                 input.event_id = Some(event_id.clone());
-                let event = match self.memory.append_message_event(input).await {
+                let event = match mem.append_message_event(input).await {
                     Ok(event) => event,
                     Err(error) if error.is::<crate::memory::ingress_recovery::StableKeyTombstoned>() => {
                         self.input_accepted.store(true, std::sync::atomic::Ordering::Release);
@@ -988,7 +1012,7 @@ impl MemoryFabric {
                 return Ok(event);
             }
         }
-        self.memory.append_message_event(input).await
+        mem.append_message_event(input).await
     }
 
     fn should_record_role(&self, role: &str) -> bool {

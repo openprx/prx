@@ -197,9 +197,38 @@ pub struct ChatProfile {
 #[serde(rename_all = "snake_case")]
 pub enum VerificationStatus {
     Unverified,
+    Observation,
+    Hypothesis,
     Verified,
     Conflicted,
     Deprecated,
+}
+
+impl VerificationStatus {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Unverified => "unverified",
+            Self::Observation => "observation",
+            Self::Hypothesis => "hypothesis",
+            Self::Verified => "verified",
+            Self::Conflicted => "conflicted",
+            Self::Deprecated => "deprecated",
+        }
+    }
+
+    #[must_use]
+    pub fn from_db(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "unverified" => Some(Self::Unverified),
+            "observation" => Some(Self::Observation),
+            "hypothesis" => Some(Self::Hypothesis),
+            "verified" => Some(Self::Verified),
+            "conflicted" => Some(Self::Conflicted),
+            "deprecated" => Some(Self::Deprecated),
+            _ => None,
+        }
+    }
 }
 
 /// Lifecycle state used by evolution-aware memory retrieval and maintenance.
@@ -209,6 +238,27 @@ pub enum LifecycleState {
     Active,
     Archived,
     Tombstoned,
+}
+
+impl LifecycleState {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Archived => "archived",
+            Self::Tombstoned => "tombstoned",
+        }
+    }
+
+    #[must_use]
+    pub fn from_db(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "active" => Some(Self::Active),
+            "archived" => Some(Self::Archived),
+            "tombstoned" => Some(Self::Tombstoned),
+            _ => None,
+        }
+    }
 }
 
 /// Memory categories for organization

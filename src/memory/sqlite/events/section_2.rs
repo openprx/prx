@@ -1086,6 +1086,15 @@ impl SqliteMemory {
             &principal,
             Self::owner_index(9, legacy_session_keys.len()) + usize::from(owner_required_fragment.bound_owner),
         );
+        let (active_project_id, cross_project) = self.effective_read_scope();
+        let project_placeholder = Self::owner_index(9, legacy_session_keys.len())
+            + usize::from(owner_required_fragment.bound_owner)
+            + partition_values.len();
+        let project_sql = if !cross_project && active_project_id.is_some() {
+            format!(" AND project_id = ?{project_placeholder}")
+        } else {
+            String::new()
+        };
 
         crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<Vec<MessageEvent>> {
             let reader = pool.read()?;
@@ -1117,7 +1126,7 @@ impl SqliteMemory {
                                OR (visibility = 'system' AND ?7)
                            )
                        )
-                   ){partition_sql}
+                   ){partition_sql}{project_sql}
                  ORDER BY id DESC
                  LIMIT ?8",
                 session_fragment = session_fragment.sql,
@@ -1142,6 +1151,9 @@ impl SqliteMemory {
             }
             for value in &partition_values {
                 bind.push(value);
+            }
+            if !cross_project && let Some(ref pid) = active_project_id {
+                bind.push(pid);
             }
             let rows = stmt.query_map(bind.as_slice(), Self::message_event_from_row)?;
 
