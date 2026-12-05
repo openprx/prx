@@ -1630,6 +1630,7 @@ fn normalize_arguments(
             );
         }
         insert_optional(scope, SCOPE_SERVING_AGENT_KEY, context.envelope.serving_agent.as_deref());
+        insert_optional(scope, "project_id", context.envelope.project_id.as_deref());
         insert_optional(scope, "topic_id", context.envelope.topic_id.as_deref());
         insert_optional(scope, "task_id", context.envelope.task_id.as_deref());
         insert_optional(scope, "run_id", context.envelope.run_id.as_deref());

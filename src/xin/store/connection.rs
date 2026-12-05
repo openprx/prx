@@ -56,26 +56,73 @@ fn warn_wal_once(db_path: &Path, reason: &str) {
 }
 
 /// Schema version of the Xin store (`PRAGMA user_version`).
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
-/// Create the schema on a fresh file, accept the current version, and refuse
-/// anything else: an older development store has no migration path and must
-/// be deleted.
+/// Previous schema version supported via non-destructive in-place migration.
+const LEGACY_V4_SCHEMA_VERSION: i64 = 4;
+
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&sql)?;
+    let cols = stmt
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(cols.iter().any(|c| c == column))
+}
+
+fn add_xin_column_if_missing(conn: &Connection, table: &str, column: &str, ddl: &str) -> Result<()> {
+    if table_has_column(conn, table, column)? {
+        return Ok(());
+    }
+    let sql = format!("ALTER TABLE {table} ADD COLUMN {column} {ddl}");
+    conn.execute_batch(&sql)
+        .with_context(|| format!("Failed to migrate {table}.{column}"))
+}
+
+fn migrate_v4_to_v5(conn: &Connection) -> Result<()> {
+    for table in ["xin_tasks", "xin_steps"] {
+        for (col, ddl) in [
+            ("project_id", "TEXT"),
+            ("assignee_session_key", "TEXT"),
+            ("manual_claim", "INTEGER NOT NULL DEFAULT 0"),
+            ("evidence_json", "TEXT"),
+            ("handoff_json", "TEXT"),
+        ] {
+            add_xin_column_if_missing(conn, table, col, ddl)?;
+        }
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_xin_tasks_project
+             ON xin_tasks(project_id, manual_claim, status, priority DESC);
+         CREATE INDEX IF NOT EXISTS idx_xin_steps_project
+             ON xin_steps(project_id, manual_claim, status);",
+    )
+    .context("Failed to create xin v5 project indexes")?;
+    conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
+        .context("Failed to bump xin schema version to v5")?;
+    Ok(())
+}
+
+/// Create the schema on a fresh file, migrate `v4 -> v5` non-destructively,
+/// accept the current version, and refuse older unsupported versions.
 fn create_or_check_schema(conn: &Connection, db_path: &Path) -> Result<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version == SCHEMA_VERSION {
         return Ok(());
     }
-    if version != 0 {
+    if version != 0 && version != LEGACY_V4_SCHEMA_VERSION {
         return Err(schema_outdated(db_path));
     }
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let result = (|| -> Result<()> {
-        // Another process may have created the schema while this one waited
+        // Another process may have created or migrated the schema while this one waited
         // for the write lock.
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version == SCHEMA_VERSION {
             return Ok(());
+        }
+        if version == LEGACY_V4_SCHEMA_VERSION {
+            return migrate_v4_to_v5(conn);
         }
         let xin_tables: i64 = conn.query_row(
             r"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'xin\_%' ESCAPE '\'",
@@ -151,7 +198,12 @@ const SCHEMA_SQL: &str =
             context          TEXT NOT NULL DEFAULT 'task',
             deliver          TEXT NOT NULL DEFAULT 'note',
             origin_provider  TEXT,
-            origin_model     TEXT
+            origin_model     TEXT,
+            project_id       TEXT,
+            assignee_session_key TEXT,
+            manual_claim     INTEGER NOT NULL DEFAULT 0,
+            evidence_json    TEXT,
+            handoff_json     TEXT
          );
          CREATE INDEX idx_xin_tasks_next_run ON xin_tasks(next_run_at);
          CREATE INDEX idx_xin_tasks_status ON xin_tasks(status);
@@ -163,6 +215,7 @@ const SCHEMA_SQL: &str =
          CREATE INDEX idx_xin_tasks_parent ON xin_tasks(parent_task_id, id);
          CREATE INDEX idx_xin_tasks_lease ON xin_tasks(status, lease_expires_at);
          CREATE INDEX idx_xin_tasks_lease_owner ON xin_tasks(lease_owner, status);
+         CREATE INDEX idx_xin_tasks_project ON xin_tasks(project_id, manual_claim, status, priority DESC);
 
          CREATE TABLE xin_runs (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -277,6 +330,11 @@ const SCHEMA_SQL: &str =
             last_output          TEXT,
             approval_grant_json  TEXT,
             failure_reported_at  TEXT,
+            project_id           TEXT,
+            assignee_session_key TEXT,
+            manual_claim         INTEGER NOT NULL DEFAULT 0,
+            evidence_json        TEXT,
+            handoff_json         TEXT,
             UNIQUE (goal_id, key),
             UNIQUE (goal_id, position)
          );
@@ -284,6 +342,7 @@ const SCHEMA_SQL: &str =
          CREATE INDEX idx_xin_steps_ready ON xin_steps(status, not_before);
          CREATE INDEX idx_xin_steps_lease ON xin_steps(status, lease_expires_at);
          CREATE INDEX idx_xin_steps_owner ON xin_steps(lease_owner, status);
+         CREATE INDEX idx_xin_steps_project ON xin_steps(project_id, manual_claim, status);
 
          CREATE TABLE xin_step_deps (
             goal_id    TEXT NOT NULL REFERENCES xin_goals(id) ON DELETE CASCADE,

@@ -306,6 +306,7 @@ pub fn ready_steps(config: &Config, now: DateTime<Utc>) -> Result<Vec<XinStep>> 
         let sql = format!(
             "{SELECT_STEP_COLUMNS}
              WHERE status IN ('pending', 'stale')
+               AND COALESCE(manual_claim, 0) = 0
                AND (not_before IS NULL OR not_before <= ?1)
                AND {GOAL_OPEN_AND_DEPENDENCIES_SATISFIED}
              ORDER BY (SELECT priority FROM xin_goals WHERE id = xin_steps.goal_id) DESC,
@@ -1022,8 +1023,9 @@ pub(super) fn release_worker_steps(
     worker_id: &str,
     now: DateTime<Utc>,
 ) -> Result<usize> {
-    let mut stmt =
-        conn.prepare("SELECT id FROM xin_steps WHERE lease_owner = ?1 AND status IN ('claimed', 'running')")?;
+    let mut stmt = conn.prepare(
+        "SELECT id FROM xin_steps WHERE lease_owner = ?1 AND status IN ('claimed', 'running') AND COALESCE(manual_claim, 0) = 0",
+    )?;
     let ids = stmt
         .query_map(params![worker_id], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;

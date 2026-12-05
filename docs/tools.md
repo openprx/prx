@@ -75,7 +75,7 @@ seen by its next turn without a restart.
 | **Capability discovery** | `capability_search` (tool-capable turns with eligible deferred features) |
 | **Shell & Files** | `shell`, `file_read`, `file_write`, `file_edit` |
 | **Web** | `web_search_tool`, `web_fetch`, `http_request` |
-| **Memory & Documents** | `memory_store`, `memory_recall`, `memory_search`, `memory_get`, `transcript_history_lookup`, `transcript_search`, `memory_forget`, `memory_reindex`, `chat_profile_update`, `document_search`, `document_get_chunk`, `document_ingest`, `document_sync` |
+| **Memory & Documents** | `memory_store`, `memory_recall`, `memory_search`, `memory_get`, `project_coord`, `transcript_history_lookup`, `transcript_search`, `memory_forget`, `memory_reindex`, `chat_profile_update`, `document_search`, `document_get_chunk`, `document_ingest`, `document_sync` |
 | **Skills** | `skills_list`, `skill_read`, `skills_manage`, `skill_execute`, plus up to 32 declared skill-tool aliases |
 | **Messaging** | `message_send`, `reply_attach` (Ramflux bridge turns), `stay_silent` (smart group-reply turns only) |
 | **Sessions** | `sessions_spawn`, `sessions_send`, `sessions_list`, `sessions_history`, `session_status`, `subagents`, `delegate`, `managed_session` (`prx chat` only) |

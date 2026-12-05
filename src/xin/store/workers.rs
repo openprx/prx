@@ -127,7 +127,9 @@ pub(crate) fn release_worker(config: &Config, worker_id: &str) -> Result<WorkerR
 /// (step run rows `lost`), then the worker's row is deleted.
 fn release_in(conn: &Connection, config: &Config, worker_id: &str, now: DateTime<Utc>) -> Result<WorkerRelease> {
     let steps = release_worker_steps(conn, config, worker_id, now)?;
-    let mut stmt = conn.prepare("SELECT id FROM xin_tasks WHERE lease_owner = ?1 AND status = 'running'")?;
+    let mut stmt = conn.prepare(
+        "SELECT id FROM xin_tasks WHERE lease_owner = ?1 AND status = 'running' AND COALESCE(manual_claim, 0) = 0",
+    )?;
     let task_ids = stmt
         .query_map(params![worker_id], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -136,7 +138,7 @@ fn release_in(conn: &Connection, config: &Config, worker_id: &str, now: DateTime
         conn.execute(
             "UPDATE xin_tasks
              SET status = 'stale', lease_owner = NULL, lease_expires_at = NULL, updated_at = ?1
-             WHERE id = ?2 AND lease_owner = ?3 AND status = 'running'",
+             WHERE id = ?2 AND lease_owner = ?3 AND status = 'running' AND COALESCE(manual_claim, 0) = 0",
             params![now.to_rfc3339(), task_id, worker_id],
         )
         .context("Failed to release xin task")?;

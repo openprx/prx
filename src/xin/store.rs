@@ -20,6 +20,7 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 mod connection;
+pub mod coord;
 mod goals;
 mod graph;
 mod origin_work;
@@ -29,6 +30,10 @@ mod steps;
 mod workers;
 
 pub(crate) use connection::xin_db_path;
+pub use coord::{
+    ClaimProjectTaskInput, ClaimProjectTaskOutcome, CoordMutationOutcome, claim_project_task, complete_project_task,
+    handoff_project_task, heartbeat_project_task, list_project_tasks,
+};
 pub(crate) use goals::record_retired_goal;
 #[cfg(test)]
 pub use goals::{add_goal, add_goal_with_origin};
@@ -268,6 +273,7 @@ pub fn due_tasks(config: &Config, now: DateTime<Utc>) -> Result<Vec<XinTask>> {
         let sql = format!(
             "{SELECT_TASK_COLUMNS}
              WHERE enabled = 1
+               AND COALESCE(manual_claim, 0) = 0
                AND status IN ('pending', 'stale')
                AND next_run_at <= ?1
              ORDER BY priority DESC, next_run_at ASC"

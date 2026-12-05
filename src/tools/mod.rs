@@ -20,6 +20,7 @@ mod child_hooks;
 pub use catalog_snapshot::{SharedToolCatalogEntry, SharedToolCatalogSnapshot};
 
 pub mod agents_list;
+pub mod atomic_file_cas;
 pub(crate) mod capability;
 pub(crate) mod chat_assignment;
 pub mod chat_profile_update;
@@ -61,6 +62,7 @@ pub mod memory_search;
 pub mod memory_store;
 pub mod message_send;
 pub mod nodes;
+pub mod project_coord;
 pub mod prompt;
 pub mod proxy_config;
 pub mod pushover;
@@ -120,6 +122,7 @@ pub use memory_search::MemorySearchTool;
 pub use memory_store::MemoryStoreTool;
 pub use message_send::{DaemonMessageSendTool, MessageSendTool};
 pub use nodes::NodesTool;
+pub use project_coord::ProjectCoordTool;
 pub use proxy_config::ProxyConfigTool;
 pub use pushover::PushoverTool;
 pub use reply_attach::{REPLY_ATTACH_TOOL_NAME, ReplyAttachTool};
@@ -160,6 +163,7 @@ pub const STATIC_PUBLIC_TOOL_NAMES: &[&str] = &[
     "transcript_search",
     "memory_forget",
     "memory_reindex",
+    "project_coord",
     "chat_profile_update",
     "document_search",
     "document_get_chunk",
@@ -628,6 +632,11 @@ pub fn all_tools_with_runtime_ext_and_extensions(
             memory.clone(),
             config.memory.acl_enabled,
         )));
+        tool_arcs.push(Arc::new(ProjectCoordTool::new(
+            shared_config.clone(),
+            memory.clone(),
+            security.clone(),
+        )));
     }
 
     tool_arcs.push(Arc::new(
@@ -766,8 +775,8 @@ mod tests {
 
     #[test]
     fn static_public_tool_inventory_is_complete_unique_and_documented() {
-        // 56 since `reply_attach`.
-        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 56);
+        // 57 since `project_coord`.
+        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 57);
         let unique = STATIC_PUBLIC_TOOL_NAMES.iter().copied().collect::<HashSet<_>>();
         assert_eq!(unique.len(), STATIC_PUBLIC_TOOL_NAMES.len());
 
