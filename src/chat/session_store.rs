@@ -9,9 +9,6 @@ use crate::memory::MemoryCategory;
 use crate::providers::ChatMessage;
 use crate::util::truncate_with_ellipsis;
 use anyhow::Result;
-use sha2::{Digest, Sha256};
-use std::io::Read as _;
-use std::path::{Path, PathBuf};
 
 // ── Session persistence helpers ──────────────────────────────────────────
 
@@ -357,118 +354,28 @@ pub(super) async fn load_latest_session_reconciled_for_config(
     Ok(Some((projection.session, projection.recovered_turns)))
 }
 
-const MAX_PROJECT_MARKER_BYTES: u64 = 4_096;
-
-fn read_bounded_trimmed(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut buf = String::new();
-    file.take(MAX_PROJECT_MARKER_BYTES).read_to_string(&mut buf).ok()?;
-    let trimmed = buf.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-fn hash_project_identity(prefix: &str, material: &[u8]) -> String {
-    let digest = Sha256::digest(material);
-    let mut out = String::with_capacity(prefix.len() + 32);
-    out.push_str(prefix);
-    for byte in digest.iter().take(16) {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
-}
-
-fn resolve_git_common_dir(ancestor: &Path, dot_git: &Path) -> Option<PathBuf> {
-    if dot_git.is_dir() {
-        return Some(std::fs::canonicalize(dot_git).unwrap_or_else(|_| dot_git.to_path_buf()));
-    }
-    if !dot_git.is_file() {
-        return None;
-    }
-    let content = read_bounded_trimmed(dot_git)?;
-    let first_line = content.lines().next()?.trim();
-    let raw_gitdir = first_line.strip_prefix("gitdir:")?.trim();
-    if raw_gitdir.is_empty() {
-        return None;
-    }
-    let gitdir_path = Path::new(raw_gitdir);
-    let joined_gitdir = if gitdir_path.is_absolute() {
-        gitdir_path.to_path_buf()
-    } else {
-        ancestor.join(gitdir_path)
-    };
-    let canonical_gitdir = std::fs::canonicalize(&joined_gitdir).unwrap_or(joined_gitdir);
-    if let Some(commondir_rel) = read_bounded_trimmed(&canonical_gitdir.join("commondir")) {
-        let commondir_line = commondir_rel.lines().next().unwrap_or(commondir_rel.as_str()).trim();
-        if !commondir_line.is_empty() {
-            let commondir_path = Path::new(commondir_line);
-            let joined_common = if commondir_path.is_absolute() {
-                commondir_path.to_path_buf()
-            } else {
-                canonical_gitdir.join(commondir_path)
-            };
-            return Some(std::fs::canonicalize(&joined_common).unwrap_or(joined_common));
-        }
-    }
-    Some(canonical_gitdir)
-}
-
-/// Resolve `(project_key, working_dir)` for `config` using pure `std::fs` probes.
-///
-/// Precedence:
-/// 1. Explicit `.prx-project-id` in the ancestor chain or `<git_common_dir>/prx-project-id`
-///    (survives directory rename/move).
-/// 2. Canonical Git `common-dir` discovered from `.git` directory or worktree `.git` file
-///    (unifies subdirectories and linked worktrees of the same repository).
-/// 3. Canonical `config.runtime.workdir` when `runtime.workdir` is explicitly set.
-/// 4. `(None, None)` when `runtime.workdir.is_none()` and `workspace_dir` has neither
-///    `.git` nor `.prx-project-id` (preserving bare-workspace/tempdir sessions).
+/// Resolve `(project_key, working_dir)` for `config` via [`crate::config::project_identity`],
+/// ensuring `ChatSession`, `chat-schedule.db`, `brain.db`, and `xin/tasks.db` share one
+/// canonical `project_id`.
 pub(super) fn resolve_session_project_key(config: &Config) -> (Option<String>, Option<String>) {
-    let effective = config.runtime.workdir.as_deref().unwrap_or(&config.workspace_dir);
+    let effective = config.effective_working_dir();
     let canonical_effective = std::fs::canonicalize(effective).unwrap_or_else(|_| effective.to_path_buf());
-    let temp_boundary = std::fs::canonicalize(std::env::temp_dir()).ok();
-
-    let mut explicit_id: Option<String> = None;
-    let mut git_common_dir: Option<PathBuf> = None;
-
-    for ancestor in canonical_effective.ancestors() {
-        if temp_boundary.as_deref().is_some_and(|boundary| ancestor == boundary) {
-            break;
-        }
-        if explicit_id.is_none() {
-            explicit_id = read_bounded_trimmed(&ancestor.join(".prx-project-id"));
-        }
-        if git_common_dir.is_none() {
-            git_common_dir = resolve_git_common_dir(ancestor, &ancestor.join(".git"));
-        }
-        if explicit_id.is_some() && git_common_dir.is_some() {
-            break;
-        }
+    if let Some(active_id) = config.active_project_id() {
+        return (
+            Some(active_id),
+            Some(canonical_effective.to_string_lossy().into_owned()),
+        );
     }
-
-    if explicit_id.is_none()
-        && let Some(common_dir) = git_common_dir.as_deref()
-    {
-        explicit_id = read_bounded_trimmed(&common_dir.join("prx-project-id"));
+    match crate::config::project_identity::resolve_for_config(
+        config,
+        crate::config::project_identity::ResolveMode::ReadOnly,
+    ) {
+        Ok(Some(identity)) => (
+            Some(identity.project_id),
+            Some(identity.working_dir.to_string_lossy().into_owned()),
+        ),
+        Ok(None) | Err(_) => (None, None),
     }
-
-    let project_key = explicit_id
-        .map(|id| hash_project_identity("proj:id:", id.as_bytes()))
-        .or_else(|| {
-            git_common_dir.map(|common_dir| hash_project_identity("proj:git:", common_dir.to_string_lossy().as_bytes()))
-        })
-        .or_else(|| {
-            config
-                .runtime
-                .workdir
-                .is_some()
-                .then(|| hash_project_identity("proj:dir:", canonical_effective.to_string_lossy().as_bytes()))
-        });
-
-    let working_dir = project_key
-        .is_some()
-        .then(|| canonical_effective.to_string_lossy().into_owned());
-    (project_key, working_dir)
 }
 
 /// Stamp `(project_key, working_dir)` on a newly created or switched `ChatSession`
@@ -876,6 +783,7 @@ mod tests {
     use super::*;
     use crate::chat::run::startup::resume_session_with_recovery;
     use crate::memory::{MemoryFabric, SqliteMemory};
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use tempfile::TempDir;
 
