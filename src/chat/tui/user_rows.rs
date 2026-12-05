@@ -8,6 +8,7 @@
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use std::borrow::Cow;
+use unicode_width::UnicodeWidthChar;
 
 /// A user message of more rows than this is folded.
 const USER_MESSAGE_FOLD_ABOVE_ROWS: usize = 12;
@@ -22,33 +23,71 @@ const IMAGE_MARKER_OPENING: &str = "[IMAGE:";
 /// 8 plus a dim `… N more lines · M lines, C chars total` row, where M and C
 /// count the whole message as shown.
 pub(super) fn push_user_message<'a>(lines: &mut Vec<Line<'a>>, content: &'a str, ascii: bool) {
+    push_user_message_for_width(lines, content, u16::MAX, ascii);
+}
+
+pub(super) fn push_user_message_for_width<'a>(lines: &mut Vec<Line<'a>>, content: &'a str, width: u16, ascii: bool) {
+    let wrap_body_width = (4..u16::MAX)
+        .contains(&width)
+        .then(|| usize::from(width).saturating_sub(2).max(1));
     match user_text_for_display(content) {
-        Cow::Borrowed(text) => push_rows(lines, text, text.lines().map(Cow::Borrowed), ascii),
+        Cow::Borrowed(text) => push_rows(lines, text, text.lines().map(Cow::Borrowed), wrap_body_width, ascii),
         Cow::Owned(text) => {
-            push_rows(lines, &text, text.lines().map(|row| Cow::Owned(row.to_string())), ascii);
+            push_rows(
+                lines,
+                &text,
+                text.lines().map(|row| Cow::Owned(row.to_string())),
+                wrap_body_width,
+                ascii,
+            );
         }
     }
     lines.push(Line::from(""));
 }
 
-fn push_rows<'a>(lines: &mut Vec<Line<'a>>, text: &str, rows: impl Iterator<Item = Cow<'a, str>>, ascii: bool) {
+fn push_rows<'a>(
+    lines: &mut Vec<Line<'a>>,
+    text: &str,
+    rows: impl Iterator<Item = Cow<'a, str>>,
+    wrap_body_width: Option<usize>,
+    ascii: bool,
+) {
     let total_rows = text.lines().count();
     let kept = if total_rows > USER_MESSAGE_FOLD_ABOVE_ROWS {
         USER_MESSAGE_FOLD_KEPT_ROWS
     } else {
         total_rows
     };
-    let mut rows = rows.take(kept);
+    let rows = rows.take(kept);
     // Claude Code style: `> ` prompt in dim gray (no bold), content in the
     // default foreground on the same row; continuation rows are indented two
     // cells to align under the first character after the prompt.
-    let first = rows.next().unwrap_or(Cow::Borrowed(""));
-    lines.push(Line::from(vec![
-        Span::styled("> ", Style::default().fg(Color::DarkGray)),
-        Span::raw(first),
-    ]));
+    // Pre-wrapping into `width - 2` display-width slices keeps Row 0 within
+    // `width` cells so ratatui never breaks at the ASCII space in `> ` before
+    // a long CJK or unspaced run.
+    let mut emitted_any = false;
     for row in rows {
-        lines.push(Line::from(vec![Span::raw("  "), Span::raw(row)]));
+        match (row, wrap_body_width) {
+            (Cow::Borrowed(borrowed), Some(body_width)) => {
+                for slice in split_display_slices(borrowed, body_width) {
+                    push_visual_user_slice(lines, Cow::Borrowed(slice), !emitted_any);
+                    emitted_any = true;
+                }
+            }
+            (Cow::Owned(owned), Some(body_width)) => {
+                for slice in split_display_slices(&owned, body_width) {
+                    push_visual_user_slice(lines, Cow::Owned(slice.to_string()), !emitted_any);
+                    emitted_any = true;
+                }
+            }
+            (unwrapped, None) => {
+                push_visual_user_slice(lines, unwrapped, !emitted_any);
+                emitted_any = true;
+            }
+        }
+    }
+    if !emitted_any {
+        push_visual_user_slice(lines, Cow::Borrowed(""), true);
     }
     if kept < total_rows {
         let hidden = total_rows.saturating_sub(kept);
@@ -135,4 +174,43 @@ fn follows_image_label(head: &str) -> bool {
             .rfind('[')
             .and_then(|open| head.get(open..))
             .is_some_and(|label| label.starts_with("[Image #"))
+}
+
+fn push_visual_user_slice<'a>(lines: &mut Vec<Line<'a>>, slice: Cow<'a, str>, is_first: bool) {
+    if is_first {
+        lines.push(Line::from(vec![
+            Span::styled("> ", Style::default().fg(Color::DarkGray)),
+            Span::raw(slice),
+        ]));
+    } else {
+        lines.push(Line::from(vec![Span::raw("  "), Span::raw(slice)]));
+    }
+}
+
+fn split_display_slices(row: &str, body_width: usize) -> Vec<&str> {
+    let body_width = body_width.max(1);
+    if row.is_empty() {
+        return vec![""];
+    }
+    let mut slices = Vec::new();
+    let mut start = 0usize;
+    let mut cols = 0usize;
+    for (idx, ch) in row.char_indices() {
+        let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if cols > 0 && cols.saturating_add(ch_width) > body_width {
+            if let Some(slice) = row.get(start..idx) {
+                slices.push(slice);
+            }
+            start = idx;
+            cols = 0;
+        }
+        cols = cols.saturating_add(ch_width);
+    }
+    if let Some(slice) = row.get(start..) {
+        slices.push(slice);
+    }
+    if slices.is_empty() {
+        slices.push("");
+    }
+    slices
 }

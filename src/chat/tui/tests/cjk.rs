@@ -139,3 +139,70 @@ fn the_status_bar_names_the_provider_without_url_userinfo() {
     let line = render_status_bar_text(&state, 220);
     assert!(line.contains("custom:http://[redacted]@127.0.0.1:1/v1"), "{line}");
 }
+
+#[test]
+#[cfg(feature = "terminal-tui")]
+fn long_unspaced_cjk_user_message_keeps_prompt_attached_to_first_row() {
+    // 25 East-Asian-wide (2-column, 3-byte) glyphs with no ASCII spaces after `1-6`:
+    // without width-aware pre-wrapping, ratatui broke at the space in `> ` and left `>`
+    // stranded alone on Row 0.
+    let wide_sentence = "1-6\u{ac00}\u{ac01}\u{ac02}\u{ac03}\u{ac04}\u{ac05}\u{ac06}\u{ac07}\u{ac08}\u{ac09}\u{ac0a}\u{ac0b}\u{ac0c}\u{ac0d}\u{ac0e}\u{ac0f}\u{ac10}\u{ac11}\u{ac12}\u{ac13}\u{ac14}\u{ac15}\u{ac16}\u{ac17}\u{ac18}";
+    let line = ConversationLine::User {
+        content: wide_sentence.to_string(),
+    };
+    let area = Rect {
+        x: 0,
+        y: 0,
+        width: 24,
+        height: 5,
+    };
+    let empty = Buffer::empty(area);
+    let mut filled = Buffer::empty(area);
+    render_conversation_line_to_buffer(&mut filled, &line, false);
+
+    let diff = empty.diff(&filled);
+    let mut rows = vec![String::new(); usize::from(area.height)];
+    for (_x, y, cell) in &diff {
+        if let Some(row) = rows.get_mut(usize::from(*y)) {
+            row.push_str(cell.symbol());
+        }
+    }
+    let row0 = rows[0].trim_end();
+    assert!(
+        row0.starts_with("> 1-6\u{ac00}\u{ac01}\u{ac02}"),
+        "row 0 must keep '> ' attached to the leading wide sentence instead of stranding '>', got {row0:?}"
+    );
+    assert_ne!(row0, ">", "prompt marker must never be stranded alone on row 0");
+
+    // Reconstruct raw cell symbols (accounting for 2-column wide continuation cells) on row 1
+    // to verify the 2-space hanging indent before wrapped continuation wide characters.
+    let row1_prefix: String = (0..2).filter_map(|x| filled.cell((x, 1)).map(|c| c.symbol())).collect();
+    let row1_first_glyph = filled.cell((2, 1)).map_or("", |c| c.symbol());
+    assert_eq!(
+        row1_prefix, "  ",
+        "wrapped continuation row 1 must begin with a two-space hanging indent"
+    );
+    assert_eq!(
+        row1_first_glyph, "\u{ac09}",
+        "wrapped continuation row 1 must place the 10th wide glyph at column 2 right after the indent"
+    );
+}
+
+#[test]
+fn fullscreen_transcript_plain_rows_keep_cjk_prompt_on_first_row() {
+    let mut state = TuiState::new("openrouter", "model");
+    state.push_user_message(
+        "1-6\u{ac00}\u{ac01}\u{ac02}\u{ac03}\u{ac04}\u{ac05}\u{ac06}\u{ac07}\u{ac08}\u{ac09}\u{ac0a}\u{ac0b}\u{ac0c}\u{ac0d}\u{ac0e}\u{ac0f}\u{ac10}\u{ac11}\u{ac12}\u{ac13}\u{ac14}\u{ac15}\u{ac16}\u{ac17}\u{ac18}",
+    );
+
+    let rows = transcript_plain_rows(&state, 24);
+    assert!(
+        rows.first()
+            .is_some_and(|row| row.starts_with("> 1-6\u{ac00}\u{ac01}\u{ac02}")),
+        "plain transcript row 0 must start with '> 1-6...', got {rows:?}"
+    );
+    assert!(
+        rows.get(1).is_some_and(|row| row.starts_with("  \u{ac09}\u{ac0a}")),
+        "plain transcript row 1 must start with two-space hanging indent and continuation text, got {rows:?}"
+    );
+}

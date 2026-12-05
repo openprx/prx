@@ -137,7 +137,7 @@ pub(super) fn push_conversation_transcript_lines<'a, V: BottomChromeView + ?Size
 ) {
     if let Some(view) = state.active_session_view().filter(|view| view.kind == "agent") {
         for turn in &view.turns {
-            render_public_message(lines, &turn.role, &turn.content, state.ascii_fallback());
+            render_public_message_for_width(lines, &turn.role, &turn.content, width, state.ascii_fallback());
         }
         return;
     }
@@ -205,7 +205,7 @@ pub(super) fn push_conversation_transcript_lines<'a, V: BottomChromeView + ?Size
             push_tool_run(lines, &run, last_of_turn, width, ascii);
             run.clear();
         }
-        render_conversation_line(lines, line, ascii);
+        render_conversation_line_for_width(lines, line, width, ascii);
     }
     if !run.is_empty() {
         // A run at the very end belongs to a turn that is over only when no
@@ -857,13 +857,23 @@ pub(super) fn measure_wrapped_rows(lines: &[Line<'_>], width: u16) -> u16 {
 /// Pure function (apart from the &mut push target) — kept outside
 /// [`render_fullscreen_transcript`] so unit tests can drive it with a
 /// `Vec<Line<'_>>` sink.
-fn render_public_message<'a>(lines: &mut Vec<Line<'a>>, role: &str, content: &'a str, ascii: bool) {
+fn render_public_message_for_width<'a>(
+    lines: &mut Vec<Line<'a>>,
+    role: &str,
+    content: &'a str,
+    width: u16,
+    ascii: bool,
+) {
     match role {
         "user" => {
             // A message that woke the turn (another session, a scheduled
             // result) is not text the user typed: its own row and glyph.
             if !super::wake_rows::push_wake_message(lines, content, ascii) {
-                super::user_rows::push_user_message(lines, content, ascii);
+                if width == u16::MAX {
+                    super::user_rows::push_user_message(lines, content, ascii);
+                } else {
+                    super::user_rows::push_user_message_for_width(lines, content, width, ascii);
+                }
             }
         }
         "assistant" => {
@@ -883,10 +893,22 @@ fn render_public_message<'a>(lines: &mut Vec<Line<'a>>, role: &str, content: &'a
     }
 }
 
+#[cfg(test)]
 pub(super) fn render_conversation_line<'a>(lines: &mut Vec<Line<'a>>, conv_line: &'a ConversationLine, ascii: bool) {
+    render_conversation_line_for_width(lines, conv_line, u16::MAX, ascii);
+}
+
+pub(super) fn render_conversation_line_for_width<'a>(
+    lines: &mut Vec<Line<'a>>,
+    conv_line: &'a ConversationLine,
+    width: u16,
+    ascii: bool,
+) {
     match conv_line {
-        ConversationLine::User { content } => render_public_message(lines, "user", content, ascii),
-        ConversationLine::Assistant { content } => render_public_message(lines, "assistant", content, ascii),
+        ConversationLine::User { content } => render_public_message_for_width(lines, "user", content, width, ascii),
+        ConversationLine::Assistant { content } => {
+            render_public_message_for_width(lines, "assistant", content, width, ascii);
+        }
         ConversationLine::StreamingAssistant { content } => {
             // Same actor marker as finalized assistant text. A trailing cursor
             // glyph (`▌`, or `_` in ASCII mode) signals that more bytes are
@@ -952,7 +974,7 @@ pub(super) fn render_conversation_line<'a>(lines: &mut Vec<Line<'a>>, conv_line:
                 folded: *folded,
             }],
             false,
-            u16::MAX,
+            width,
             ascii,
         ),
         ConversationLine::Reasoning {

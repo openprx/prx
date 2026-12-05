@@ -187,7 +187,7 @@ fn fullscreen_rows(state: &TuiState, width: u16, height: u16, scroll: &mut Fulls
 
 fn render_conversation_line_to_buffer(buf: &mut Buffer, line: &ConversationLine, ascii: bool) {
     let mut lines: Vec<Line<'_>> = Vec::new();
-    render_conversation_line(&mut lines, line, ascii);
+    render_conversation_line_for_width(&mut lines, line, buf.area.width, ascii);
     let paragraph = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false });
     paragraph.render(buf.area, buf);
 }

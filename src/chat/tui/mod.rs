@@ -78,7 +78,7 @@ pub use render_chrome::{
 use render_conversation::{
     ASSISTANT_MARKDOWN_CACHE, THINKING_PREVIEW_MAX_CHARS, ansi_sgr_to_lines, cached_finalized_assistant_markdown_lines,
     fullscreen_bottom_chrome_height_for_width, measure_wrapped_rows, render_conversation_line,
-    render_streaming_assistant_markdown_lines,
+    render_conversation_line_for_width, render_streaming_assistant_markdown_lines,
 };
 pub use render_conversation::{render_fullscreen_chat, render_fullscreen_chat_with_selection};
 pub(crate) use render_conversation::{transcript_plain_rows, transcript_render_row_at_point};
