@@ -105,7 +105,11 @@ impl ModeRunner for ChatRunner {
         }
         let interactive = me.message.is_none();
         let host = openprx::XinChatHost::start(&me.config, false);
+        let cron_host = openprx::CronChatHost::start(&me.config);
         let result = me.run_session(shutdown).await;
+        if let Some(ch) = cron_host {
+            ch.stop().await;
+        }
         if let Some(host) = host {
             // Every exit path of the session returns here: stop dispatching,
             // abort the runs and hand what was still running to the next process.

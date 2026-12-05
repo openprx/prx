@@ -4,6 +4,7 @@ use crate::config::Config;
 use anyhow::{Result, bail};
 
 pub(crate) mod agent_jobs;
+pub mod chat_host;
 pub(crate) mod delivery_log;
 #[cfg(test)]
 pub(crate) mod origin_test_support;
@@ -14,6 +15,7 @@ mod types;
 
 pub mod scheduler;
 
+pub use chat_host::CronChatHost;
 #[cfg(feature = "wasm-plugins")]
 pub use schedule::normalize_expression;
 pub use schedule::{next_run_for_schedule, schedule_cron_expression, validate_schedule};

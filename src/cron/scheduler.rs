@@ -226,7 +226,7 @@ async fn process_due_jobs(config: &Config, security: &Arc<SecurityPolicy>, jobs:
 
 /// How one spawned cron job left its poll cycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum JobCycleOutcome {
+pub(super) enum JobCycleOutcome {
     /// The job ran to completion; the flag carries its success.
     Finished(bool),
     /// An operator ended the job through `prx tasks kill`.
@@ -261,7 +261,7 @@ fn boxed_scheduled_job_work(
 /// jobs is `tokio::spawn`'s: a panicking job unwinds only its own task and is
 /// reported as a `JoinError` by [`report_job_outcomes`], and a job that hangs
 /// holds nothing that another job needs.
-fn spawn_due_jobs(
+pub(super) fn spawn_due_jobs(
     config: &Config,
     security: &Arc<SecurityPolicy>,
     jobs: Vec<CronJob>,
@@ -351,7 +351,7 @@ fn spawn_due_jobs(
 /// Reporting is deliberately separate from starting: the poll loop hands this
 /// its handles and forgets about them, so a job that outlives many poll cycles
 /// delays neither the next cycle nor the reporting of its faster peers.
-async fn report_job_outcomes(started: Vec<JoinHandle<(String, JobCycleOutcome)>>) {
+pub(super) async fn report_job_outcomes(started: Vec<JoinHandle<(String, JobCycleOutcome)>>) {
     let mut pending: FuturesUnordered<_> = started.into_iter().collect();
     while let Some(joined) = pending.next().await {
         match joined {
