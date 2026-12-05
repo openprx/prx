@@ -87,6 +87,22 @@ pub(crate) fn parse_scope_ctx(args: &serde_json::Value) -> Option<MemoryWriteCon
     })
 }
 
+pub(crate) fn trusted_scope_project_id(args: &serde_json::Value) -> Option<String> {
+    let trusted = args
+        .get("_zc_scope_trusted")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    if !trusted {
+        return None;
+    }
+    args.get("_zc_scope")?
+        .get("project_id")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 #[async_trait]
 impl Tool for MemoryStoreTool {
     fn name(&self) -> &str {
@@ -94,7 +110,7 @@ impl Tool for MemoryStoreTool {
     }
 
     fn description(&self) -> &str {
-        "Store a fact, preference, or note in long-term memory. Use category 'core' for permanent facts, 'daily' for session notes, 'conversation' for chat context, or a custom category name."
+        "Store a durable fact, preference, or engineering finding in SQLite long-term memory. Scoped to the active project by default (set scope='global' for cross-project user preferences). Supports verification_status ('observation', 'hypothesis', 'verified', 'conflicted', 'deprecated') and repo/worktree/artifact lineage."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -103,7 +119,7 @@ impl Tool for MemoryStoreTool {
             "properties": {
                 "key": {
                     "type": "string",
-                    "description": "Unique key for this memory (e.g. 'user_lang', 'project_stack')"
+                    "description": "Unique key for this memory (e.g. 'build_cmd', 'user_lang', 'project_stack')"
                 },
                 "content": {
                     "type": "string",
@@ -112,6 +128,28 @@ impl Tool for MemoryStoreTool {
                 "category": {
                     "type": "string",
                     "description": "Memory category: 'core' (permanent), 'daily' (session), 'conversation' (chat), or a custom category name. Defaults to 'core'."
+                },
+                "scope": {
+                    "type": "string",
+                    "enum": ["project", "global"],
+                    "description": "Scope boundary: 'project' (default when an active project exists) or 'global' (shared across all projects in this workspace)."
+                },
+                "verification_status": {
+                    "type": "string",
+                    "enum": ["observation", "hypothesis", "verified", "conflicted", "deprecated"],
+                    "description": "Epistemic status of the stored statement."
+                },
+                "repo_sha": {
+                    "type": "string",
+                    "description": "Optional git commit SHA backing this memory."
+                },
+                "worktree_path": {
+                    "type": "string",
+                    "description": "Optional repository or worktree path backing this memory."
+                },
+                "artifact_path": {
+                    "type": "string",
+                    "description": "Optional evidence artifact path backing this memory."
                 }
             },
             "required": ["key", "content"]
@@ -119,7 +157,83 @@ impl Tool for MemoryStoreTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<ToolResult> {
-        let memory = crate::memory::active_view::select(&self.memory);
+        let base_memory = crate::memory::active_view::select(&self.memory);
+        let requested_scope = args
+            .get("scope")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let trusted_pid = trusted_scope_project_id(&args);
+        let mut memory = match requested_scope {
+            Some("global") => base_memory
+                .with_project_scope(crate::memory::project_scope::ProjectScopeMode::Global)
+                .unwrap_or_else(|| Arc::clone(&base_memory)),
+            Some("project") | None => {
+                crate::memory::project_scope::apply_project_id(&base_memory, trusted_pid.as_deref())
+            }
+            Some(other) => {
+                return Ok(ToolResult {
+                    success: false,
+                    output: String::new(),
+                    error: Some(format!(
+                        "Invalid memory scope '{other}'; expected 'project' or 'global'"
+                    )),
+                });
+            }
+        };
+
+        let verification_status = match args
+            .get("verification_status")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => match crate::memory::traits::VerificationStatus::from_db(raw) {
+                Some(v) => Some(v),
+                None => {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(format!(
+                            "Invalid verification_status '{raw}'; expected observation, hypothesis, verified, conflicted, or deprecated"
+                        )),
+                    });
+                }
+            },
+            None => None,
+        };
+        let repo_sha = args
+            .get("repo_sha")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let worktree_path = args
+            .get("worktree_path")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let artifact_path = args
+            .get("artifact_path")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if verification_status.is_some() || repo_sha.is_some() || worktree_path.is_some() || artifact_path.is_some() {
+            let lineage = crate::memory::project_scope::MemoryWriteLineage {
+                verification_status,
+                lifecycle_state: Some(crate::memory::traits::LifecycleState::Active),
+                source_confidence: None,
+                repo_sha,
+                worktree_path,
+                artifact_path,
+                superseded_by: None,
+            };
+            if let Some(with_lineage) = memory.with_write_lineage(lineage) {
+                memory = with_lineage;
+            }
+        }
         let key = args
             .get("key")
             .and_then(|v| v.as_str())
@@ -213,12 +327,15 @@ impl Tool for MemoryStoreTool {
             });
         }
         let mirror_category = category.clone();
+        let is_project_scoped_write = requested_scope != Some("global") && memory.active_project_id().is_some();
         match memory
             .store_with_context(key, content, category, None, scope_ctx.as_ref())
             .await
         {
             Ok(()) => {
-                if local_operator && let Err(error) = memory.mirror_operator_write(key, content, &mirror_category).await
+                if local_operator
+                    && !is_project_scoped_write
+                    && let Err(error) = memory.mirror_operator_write(key, content, &mirror_category).await
                 {
                     // The row is stored; only the convenience copy failed.
                     tracing::warn!(error = %error, "memory_store: workspace Markdown mirror failed");

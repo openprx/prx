@@ -8,9 +8,6 @@ use async_trait::async_trait;
 use serde_json::json;
 use std::sync::Arc;
 
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
-
 /// Perform an exact string replacement inside an existing file.
 ///
 /// This is the surgical counterpart to `file_write` (which overwrites whole
@@ -93,6 +90,10 @@ impl FileEditTool {
             .get("replace_all")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
+        let expected_sha256 = args
+            .get("expected_sha256")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
 
         if old_string.is_empty() {
             return Ok(ToolResult {
@@ -177,151 +178,92 @@ impl FileEditTool {
             });
         }
 
-        // Read the current contents. Use O_NOFOLLOW on Unix so a symlinked target
-        // is rejected atomically (no TOCTOU between resolve and open).
-        let read_target = resolved_target.clone();
+        let cas_target = resolved_target.clone();
+        let workspace_root = self.security.workspace_dir.clone();
         let experiment = crate::runtime::experiment_stage::current();
         let read_limit = experiment.as_ref().map(|stage| stage.scratch_limit());
-        let read_result = crate::runtime::blocking::spawn_blocking(move || -> Result<String, String> {
-            let mut opts = std::fs::OpenOptions::new();
-            opts.read(true);
-            #[cfg(unix)]
-            opts.custom_flags(libc::O_NOFOLLOW);
-
-            let mut file = opts.open(&read_target).map_err(|e| {
-                #[cfg(unix)]
-                if e.raw_os_error() == Some(libc::ELOOP) {
-                    return format!("Refusing to edit through symlink: {}", read_target.display());
+        let old_owned = old_string.to_string();
+        let new_owned = new_string.to_string();
+        let path_label = path.to_string();
+        let edit_result = crate::runtime::blocking::spawn_blocking(
+            move || -> Result<super::atomic_file_cas::AtomicCasOutcome<usize>, String> {
+                let mut pending_admission = None;
+                let result = super::atomic_file_cas::mutate_file_atomic_cas(
+                    &workspace_root,
+                    &cas_target,
+                    expected_sha256.as_deref(),
+                    true,
+                    read_limit,
+                    "edit",
+                    |existing_opt| {
+                        let contents =
+                            existing_opt.ok_or_else(|| format!("File not found: {}", cas_target.display()))?;
+                        let occurrences = contents.matches(&old_owned).count();
+                        if occurrences == 0 {
+                            return Err(format!(
+                                "old_string not found in {path_label}; the file was not modified. \
+                                 Ensure it matches the file content exactly (including whitespace)."
+                            ));
+                        }
+                        if !replace_all && occurrences > 1 {
+                            return Err(format!(
+                                "old_string is not unique in {path_label}: found {occurrences} occurrences. \
+                                 The file was not modified. Add more surrounding context to make the match \
+                                 unique, or set replace_all=true to replace every occurrence."
+                            ));
+                        }
+                        let replacements = if replace_all { occurrences } else { 1 };
+                        let resulting_bytes = replacements
+                            .checked_mul(old_owned.len())
+                            .and_then(|removed| contents.len().checked_sub(removed))
+                            .and_then(|remaining| {
+                                replacements
+                                    .checked_mul(new_owned.len())
+                                    .and_then(|added| remaining.checked_add(added))
+                            })
+                            .ok_or_else(|| "file edit size overflow".to_string())?;
+                        let experiment_write = experiment
+                            .map(|stage| {
+                                stage
+                                    .prepare_native_write(&workspace_root, &cas_target, resulting_bytes)
+                                    .map_err(|e| e.to_string())
+                            })
+                            .transpose()?;
+                        if let Some(admission) = experiment_write {
+                            if let Err(err) = admission.check() {
+                                admission.finish();
+                                return Err(err.to_string());
+                            }
+                            pending_admission = Some(admission);
+                        }
+                        let new_contents = if replace_all {
+                            contents.replace(&old_owned, &new_owned)
+                        } else {
+                            contents.replacen(&old_owned, &new_owned, 1)
+                        };
+                        Ok((new_contents, replacements))
+                    },
+                );
+                if let Some(admission) = pending_admission {
+                    admission.finish();
                 }
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    return format!("File not found: {}", read_target.display());
-                }
-                format!("Failed to read file: {e}")
-            })?;
-            let mut contents = String::new();
-            if let Some(limit) = read_limit {
-                use std::io::Read;
-                if file.metadata().map_err(|error| error.to_string())?.len() > limit {
-                    return Err("experiment edit input exceeds scratch allowance".into());
-                }
-                (&mut file)
-                    .take(limit.saturating_add(1))
-                    .read_to_string(&mut contents)
-                    .map_err(|error| error.to_string())?;
-                if u64::try_from(contents.len()).unwrap_or(u64::MAX) > limit {
-                    return Err("experiment edit input exceeds scratch allowance".into());
-                }
-            } else {
-                std::io::Read::read_to_string(&mut file, &mut contents)
-                    .map_err(|e| format!("Failed to read file: {e}"))?;
-            }
-            Ok(contents)
-        })
+                result
+            },
+        )
         .await;
 
-        let contents = match read_result {
-            Ok(Ok(c)) => c,
-            Ok(Err(e)) => {
-                return Ok(ToolResult {
-                    success: false,
-                    output: String::new(),
-                    error: Some(e),
-                });
-            }
-            Err(e) => {
-                return Ok(ToolResult {
-                    success: false,
-                    output: String::new(),
-                    error: Some(format!("Failed to read file: {e}")),
-                });
-            }
-        };
-
-        // Count matches BEFORE touching disk so error cases are fully atomic.
-        let occurrences = contents.matches(old_string).count();
-        if occurrences == 0 {
-            return Ok(ToolResult {
-                success: false,
-                output: String::new(),
-                error: Some(format!(
-                    "old_string not found in {path}; the file was not modified. \
-                     Ensure it matches the file content exactly (including whitespace)."
-                )),
-            });
-        }
-
-        if !replace_all && occurrences > 1 {
-            return Ok(ToolResult {
-                success: false,
-                output: String::new(),
-                error: Some(format!(
-                    "old_string is not unique in {path}: found {occurrences} occurrences. \
-                     The file was not modified. Add more surrounding context to make the match \
-                     unique, or set replace_all=true to replace every occurrence."
-                )),
-            });
-        }
-
-        let replacements = if replace_all { occurrences } else { 1 };
-        let resulting_bytes = replacements
-            .checked_mul(old_string.len())
-            .and_then(|removed| contents.len().checked_sub(removed))
-            .and_then(|remaining| {
-                replacements
-                    .checked_mul(new_string.len())
-                    .and_then(|added| remaining.checked_add(added))
-            })
-            .ok_or_else(|| anyhow::anyhow!("file edit size overflow"))?;
-        let experiment_write = experiment
-            .map(|stage| stage.prepare_native_write(&self.security.workspace_dir, &resolved_target, resulting_bytes))
-            .transpose()?;
-        let (new_contents, replacements) = if replace_all {
-            (contents.replace(old_string, new_string), occurrences)
-        } else {
-            // Exactly one occurrence: replacen with count 1 is sufficient.
-            (contents.replacen(old_string, new_string, 1), 1)
-        };
-        let diff = build_unified_diff(path, &contents, &new_contents);
-
-        // Write the result back. O_NOFOLLOW again guards against a symlink being
-        // swapped in between read and write.
-        let write_target = resolved_target.clone();
-        let data = new_contents;
-        let write_result = crate::runtime::blocking::spawn_blocking(move || -> Result<(), String> {
-            let result = (|| -> Result<(), String> {
-                if let Some(admission) = &experiment_write {
-                    admission.check().map_err(|error| error.to_string())?;
-                }
-                use std::io::Write;
-                let mut opts = std::fs::OpenOptions::new();
-                opts.write(true).create(false).truncate(true);
-                #[cfg(unix)]
-                opts.custom_flags(libc::O_NOFOLLOW);
-
-                let mut file = opts.open(&write_target).map_err(|e| {
-                    #[cfg(unix)]
-                    if e.raw_os_error() == Some(libc::ELOOP) {
-                        return format!("Refusing to write through symlink: {}", write_target.display());
-                    }
-                    format!("Failed to write file: {e}")
-                })?;
-                file.write_all(data.as_bytes())
-                    .map_err(|e| format!("Failed to write file: {e}"))?;
-                Ok(())
-            })();
-            if let Some(admission) = experiment_write {
-                admission.finish();
-            }
-            result
-        })
-        .await;
-
-        match write_result {
-            Ok(Ok(())) => {
+        match edit_result {
+            Ok(Ok(outcome)) => {
+                let replacements = outcome.extra;
                 let suffix = if replacements == 1 { "" } else { "s" };
+                let old_text = outcome.old_contents.as_deref().unwrap_or("");
+                let diff = build_unified_diff(path, old_text, &outcome.new_contents);
                 Ok(ToolResult {
                     success: true,
-                    output: format!("Applied {replacements} replacement{suffix} in {path}\n\n{diff}"),
+                    output: format!(
+                        "Applied {replacements} replacement{suffix} in {path} (sha256={})\n\n{diff}",
+                        outcome.sha256
+                    ),
                     error: None,
                 })
             }
@@ -374,6 +316,10 @@ impl Tool for FileEditTool {
                 "replace_all": {
                     "type": "boolean",
                     "description": "Replace all occurrences instead of requiring a unique match. Default: false."
+                },
+                "expected_sha256": {
+                    "type": "string",
+                    "description": "Optional SHA-256 hex digest expected before editing; rejects concurrent edits with revision_conflict if the file changed."
                 }
             },
             "required": ["path", "old_string", "new_string"]

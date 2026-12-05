@@ -208,7 +208,14 @@ pub(super) fn channel_prompt_builder(
 ) -> crate::agent::prompt::SystemPromptBuilder {
     let instructions = channel_runtime_instructions(&msg.channel);
     let current_conversation = build_current_conversation_prompt(msg, profile, bot_identity);
-    crate::agent::prompt::SystemPromptBuilder::with_defaults().add_section(Box::new(ChannelInstructionsSection {
+    let is_shared_group = profile
+        .map(|p| matches!(p.chat_kind.as_str(), "group" | "thread"))
+        .unwrap_or_else(|| chat_kind_from_message(msg).is_group_like());
+    let mut builder = crate::agent::prompt::SystemPromptBuilder::with_defaults();
+    if is_shared_group {
+        builder = builder.without_memory_md();
+    }
+    builder.add_section(Box::new(ChannelInstructionsSection {
         text: format!("{instructions}\n\n{current_conversation}"),
     }))
 }

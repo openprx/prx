@@ -68,7 +68,7 @@ impl Tool for MemoryRecallTool {
     }
 
     fn description(&self) -> &str {
-        "Retrieve saved facts, preferences, or context from durable long-term memory by search query. Returns stored content ranked by relevance; use memory_get for a known exact key."
+        "Retrieve saved facts, preferences, or context from SQLite durable long-term memory by search query. Scoped to the active project + global preferences by default (set cross_project=true to search across all projects with [project:<id>] labels); use memory_get for a known exact key."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -77,7 +77,7 @@ impl Tool for MemoryRecallTool {
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Keywords or phrase to search for in memory"
+                    "description": "Keywords or phrase to search for in durable memory"
                 },
                 "limit": {
                     "type": "integer",
@@ -86,6 +86,14 @@ impl Tool for MemoryRecallTool {
                 "session_id": {
                     "type": "string",
                     "description": "Optional session scope; required as self_system for reserved router/ queries"
+                },
+                "cross_project": {
+                    "type": "boolean",
+                    "description": "Search across all projects in this workspace with [project:<id>] provenance labels (default: false)"
+                },
+                "project_id": {
+                    "type": "string",
+                    "description": "Optional explicit project_id override (e.g. 'proj-...')"
                 }
             },
             "required": ["query"]
@@ -95,7 +103,27 @@ impl Tool for MemoryRecallTool {
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<ToolResult> {
         let view = crate::memory::active_view::current();
         let base_read = view.is_none();
-        let memory = view.unwrap_or_else(|| Arc::clone(&self.memory));
+        let base_memory = view.unwrap_or_else(|| Arc::clone(&self.memory));
+        let cross_project = args
+            .get("cross_project")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let explicit_pid = args
+            .get("project_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let effective_pid = explicit_pid.or_else(|| super::memory_store::trusted_scope_project_id(&args));
+        let memory = if cross_project {
+            base_memory
+                .with_project_scope(crate::memory::project_scope::ProjectScopeMode::CrossProject {
+                    active_project_id: effective_pid,
+                })
+                .unwrap_or(base_memory)
+        } else {
+            crate::memory::project_scope::apply_project_id(&base_memory, effective_pid.as_deref())
+        };
         let query = args
             .get("query")
             .and_then(|v| v.as_str())

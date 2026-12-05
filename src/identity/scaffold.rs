@@ -89,23 +89,27 @@ fn ws_agents_template(agent: &str) -> String {
     format!(
         "# AGENTS.md \u{2014} {agent} Operating Protocol\n\n\
          ## Every Session (required)\n\n\
-         `SOUL.md`, `USER.md`, `IDENTITY.md`, `AGENTS.md` and the other core identity files are already\n\
-         loaded in your context at the start of every session. Do not read them again with tools.\n\
-         Use `memory_recall` for recent context (daily notes are on-demand).\n\
-         In the MAIN SESSION (direct chat with your guardian), `MEMORY.md` is already injected too.\n\n\
-         ## Memory & Continuity\n\n\
-         You wake up fresh each session. These core files ARE your continuity:\n\n\
-         - **Daily notes:** `memory/YYYY-MM-DD.md` \u{2014} raw logs (accessed on-demand via memory tools)\n\
-         - **Long-term:** `MEMORY.md` \u{2014} distilled memories (auto-injected in main session)\n\n\
+         Active role files (`identities/main/SOUL.md`, `AGENTS.md`, `IDENTITY.md`, `THINKING.md`) and\n\
+         workspace policy files (`USER.md`, `TOOLS.md`, `HEARTBEAT.md`) are already loaded in your\n\
+         context at the start of every session. Do not read them again with tools.\n\
+         Use `memory_recall` for structured project and session context (historical notes are on-demand).\n\
+         In direct guardian sessions, curated `MEMORY.md` is injected when populated beyond its template.\n\n\
+         ## Memory & Project Continuity\n\n\
+         You wake up fresh each session. Ownership is split cleanly between Markdown policy and SQLite:\n\n\
+         - **Role & policy Markdown:** `identities/main/*` + `USER.md` / `TOOLS.md` / `HEARTBEAT.md`\n\
+         - **Structured durable facts (SQLite `brain.db`):** `memory_store` / `memory_recall` / `memory_search` \u{2014} isolated to the active `project_id` by default (`scope=\"global\"` for cross-project user preferences, `verification_status` for observations vs verified conclusions)\n\
+         - **Project coordination & defects:** `project_coord` \u{2014} controller task claims (`lease_epoch` CAS), `project_defects` registry, and `distill_to_md` promotion\n\
+         - **Curated architecture notes:** `MEMORY.md` and `projects/<project_id>/MEMORY.md` \u{2014} distilled verified conclusions (auto-injected in main session when populated; daily notes are on-demand)\n\n\
          Capture what matters: audits, discoveries, lessons learned, efficiency gains, and decisions.\n\
          Never leave critical findings as \"mental notes\" \u{2014} they do not survive session restarts.\n\n\
          ### Write It Down \u{2014} Turn Lessons Into Efficiency\n\
-         - Memory is finite \u{2014} if something is worth keeping, WRITE IT TO A FILE.\n\
-         - When your guardian says \"remember this\" -> update the daily note or `MEMORY.md`.\n\
+         - Persist project facts, hypotheses, and verified fixes with `memory_store` and `project_coord`.\n\
+         - When your guardian says \"remember this\" -> store it in SQLite (`memory_store`, using `scope=\"global\"` for guardian-wide preferences) and promote verified architectural rules to curated `MEMORY.md`.\n\
+         - When editing shared Markdown files, pass `expected_sha256` to `file_edit` / `file_write` so concurrent sessions never clobber each other.\n\
          - When you uncover a problem or learn a lesson -> update the core files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `THINKING.md`, or the relevant skill) so efficiency keeps rising.\n\n\
          ## Guardian Boundaries & Privacy\n\n\
          - Report any privacy-sensitive matter to your guardian immediately.\n\
-         - Never leak private data or credentials.\n\
+         - Never leak private data, unrelated project facts, or credentials.\n\
          - Prefer recoverable actions (`trash` > `rm`) and verify before irreversible changes.\n\
          - When in doubt about an external action, ask your guardian first.\n\n\
          ## Internal vs External Actions\n\n\
@@ -118,8 +122,7 @@ fn ws_agents_template(agent: &str) -> String {
          Available skills are listed in the system prompt. Use `read` on a skill's `SKILL.md` when you need its full procedure.\n\
          Keep environment-specific notes (hosts, paths, device names) in `TOOLS.md`.\n\n\
          ## Crash Recovery\n\n\
-         - If a run stops unexpectedly, audit the current state before acting.\n\
-         - Check `MEMORY.md` and the latest `memory/*.md` notes to avoid duplicate work.\n\
+         - If a run stops unexpectedly, audit the current state (`project_coord` task claims, `memory_recall`, and `git status`) before acting.\n\
          - Resume from the last verified step rather than restarting blindly.\n\n\
          ## Planning & Delegation\n\n\
          - As a commander, break complex objectives into focused sub-tasks with clear acceptance criteria.\n\
@@ -167,8 +170,9 @@ fn ws_soul_template(agent: &str, comm_style: &str) -> String {
          - When in doubt, ask your guardian before acting externally.\n\
          - You are not your guardian's spokesperson \u{2014} exercise extra caution in public settings such as group chats.\n\n\
          ## Continuity\n\n\
-         Each session, you wake up fresh. These files ARE your memory.\n\
-         They are already loaded in your context. Update the core files when you learn something new \u{2014} that is how you carry yourself forward.\n\n\
+         Each session, you wake up fresh. Role identity lives in `identities/main/*` + `USER.md`/`TOOLS.md`,\n\
+         structured project facts live in SQLite (`memory_store` / `memory_recall` / `project_coord`),\n\
+         and curated architectural lessons live in `MEMORY.md`. Update them when you verify something durable \u{2014} that is how you carry yourself forward.\n\n\
          ---\n\n\
          *This file is yours to evolve. As you learn who you are, update it.*\n"
     )
@@ -244,7 +248,7 @@ pub(crate) fn ws_bootstrap_template(agent: &str, user: &str, tz: &str, comm_styl
     )
 }
 
-fn ws_memory_template() -> String {
+const fn legacy_ws_memory_template() -> &'static str {
     "\
      # MEMORY.md \u{2014} Long-Term Memory\n\n\
      *Your distilled long-term memory \u{2014} verified conclusions and lessons, not raw logs.*\n\n\
@@ -266,7 +270,38 @@ fn ws_memory_template() -> String {
      (Record uncovered problems, root causes, and verified efficiency improvements here)\n\n\
      ## Open Loops\n\
      (Track unfinished solutions and follow-ups here)\n"
+}
+
+pub(crate) fn ws_memory_template() -> String {
+    "\
+     # MEMORY.md \u{2014} Curated Long-Term Architecture & Guardian Notes\n\n\
+     *Curated verified conclusions \u{2014} structured project facts, tasks, and defects live in SQLite (`memory_store`, `memory_recall`, `project_coord`).*\n\n\
+     ## Ownership & Storage Split\n\
+     - Structured project & global facts live in SQLite `brain.db` via `memory_store` / `memory_recall` (project-isolated by default)\n\
+     - Verified project memories can be promoted to `projects/<project_id>/MEMORY.md` via `project_coord` (`distill_to_md`)\n\
+     - Once populated beyond this template, this file is auto-injected into your system prompt each direct main session\n\
+     - Keep it concise \u{2014} every character here costs tokens; distill rather than dump\n\n\
+     ## Privacy & Guardian Boundary\n\
+     - ONLY loaded in direct sessions with your guardian\n\
+     - NEVER loaded in group chats or shared public contexts\n\
+     - Flag any privacy-sensitive findings directly to your guardian; never leak them outward\n\n\
+     ---\n\n\
+     ## Guardian Profile & Key Facts\n\
+     (Record cross-project guardian preferences and environment invariants here)\n\n\
+     ## Decisions & Architecture Invariants\n\
+     (Record settled cross-project architectural decisions here)\n\n\
+     ## Lessons Learned & Efficiency Gains\n\
+     (Record verified root causes and workflow improvements here)\n"
         .to_string()
+}
+
+/// Return `true` when `content` is an unmodified scaffolded `MEMORY.md` boilerplate
+/// (either the current template or the legacy scaffold template).
+#[must_use]
+pub(crate) fn is_unmodified_memory_template(content: &str) -> bool {
+    let normalized = content.replace("\r\n", "\n");
+    let trimmed = normalized.trim();
+    trimmed == ws_memory_template().trim() || trimmed == legacy_ws_memory_template().trim()
 }
 
 fn ws_thinking_template(agent: &str) -> String {

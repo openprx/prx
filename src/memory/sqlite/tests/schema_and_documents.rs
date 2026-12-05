@@ -1298,3 +1298,60 @@ async fn memory_draft_lifecycle_creates_merges_and_rejects_with_outbox() {
     assert!(event_types.contains(&"memory.draft.rejected".to_string()));
     assert!(event_types.contains(&"memory.stored".to_string()));
 }
+
+#[test]
+fn snapshot_exports_console_core_rows_and_hygiene_preserves_project_topics() {
+    let tmp = TempDir::new().unwrap();
+    let ws_dir = tmp.path();
+    let mem = SqliteMemory::new(ws_dir).unwrap();
+    {
+        let conn = mem.pool.write();
+        let now = chrono::Local::now().to_rfc3339();
+        let old = (chrono::Local::now() - chrono::Duration::hours(72)).to_rfc3339();
+        conn.execute(
+            "INSERT INTO memories (id, key, content, category, created_at, updated_at, channel, raw_sender, chat_id)
+             VALUES ('m-console', 'console_fact', 'Console operator durable fact', 'core', ?1, ?1, 'console', 'local-user', 'console:1')",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO topics (id, title, project, project_id, status, created_at, updated_at)
+             VALUES ('proj-topic', 'Active PRX Architecture', 'prx', 'proj-1234', 'open', ?1, ?1)",
+            params![old],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO topics (id, title, project, project_id, status, created_at, updated_at)
+             VALUES ('global-stale', 'Ephemeral Global Topic', '_global', NULL, 'open', ?1, ?1)",
+            params![old],
+        )
+        .unwrap();
+    }
+
+    let exported = crate::memory::snapshot::export_snapshot(ws_dir).unwrap();
+    assert!(exported >= 1);
+    let snap_text = std::fs::read_to_string(ws_dir.join(crate::memory::snapshot::SNAPSHOT_FILENAME)).unwrap();
+    assert!(snap_text.contains("Console operator durable fact"));
+
+    let mut mem_cfg = crate::config::MemoryConfig::default();
+    mem_cfg.archive_after_days = 0;
+    mem_cfg.purge_after_days = 0;
+    let _ = std::fs::remove_file(ws_dir.join("state").join("memory_hygiene_state.json"));
+    crate::memory::hygiene::run_if_due(&mem_cfg, ws_dir).unwrap();
+
+    let conn = mem.pool.write();
+    let proj_status: String = conn
+        .query_row("SELECT status FROM topics WHERE id = 'proj-topic'", [], |r| r.get(0))
+        .unwrap();
+    let global_status: String = conn
+        .query_row("SELECT status FROM topics WHERE id = 'global-stale'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        proj_status, "open",
+        "active project topic must NOT be auto-closed after 24h"
+    );
+    assert_eq!(
+        global_status, "closed",
+        "unattributed/global stale topic should still close"
+    );
+}

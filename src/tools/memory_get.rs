@@ -203,7 +203,7 @@ impl Tool for MemoryGetTool {
     }
 
     fn description(&self) -> &str {
-        "Retrieve stored content from durable long-term memory by key. Reads the configured memory backend, not workspace files. Provide at least one of path or key; ACL observe/enforce mode applies."
+        "Retrieve stored content from SQLite / configured durable memory by key (resolving the active project's key first, then global keys, with curated MEMORY.md / memory/*.md fallback for local sessions). Provide at least one of path or key; ACL observe/enforce mode applies."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -260,7 +260,9 @@ impl Tool for MemoryGetTool {
         // The turn's memory view (a rich channel conversation), else this tool's own handle.
         let view = crate::memory::active_view::current();
         let base_read = view.is_none();
-        let memory = view.unwrap_or_else(|| Arc::clone(&self.memory));
+        let base_memory = view.unwrap_or_else(|| Arc::clone(&self.memory));
+        let trusted_pid = super::memory_store::trusted_scope_project_id(&args);
+        let memory = crate::memory::project_scope::apply_project_id(&base_memory, trusted_pid.as_deref());
         let found = memory.get_with_context_mode(path, Some(&scope_ctx), mode).await?;
         // A base-store read of a ramflux conversation row answers as a missing key.
         let found = found.filter(|entry| !(base_read && crate::memory::is_ramflux_scoped_key(&entry.key)));

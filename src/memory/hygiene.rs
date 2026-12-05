@@ -380,12 +380,28 @@ fn close_stale_topics(workspace_dir: &Path) -> Result<u64> {
 
     let conn = Connection::open(db_path)?;
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+    let has_project_id = conn
+        .prepare("PRAGMA table_info(topics)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(std::result::Result::ok)
+        .any(|col| col == "project_id");
     let now = Local::now().to_rfc3339();
     let cutoff = (Local::now() - Duration::hours(24)).to_rfc3339();
-    let affected = conn.execute(
-        "UPDATE topics SET status = 'closed', resolved_at = ?1 WHERE status = 'open' AND updated_at < ?2",
-        params![now, cutoff],
-    )?;
+    let sql = if has_project_id {
+        "UPDATE topics
+         SET status = 'closed', resolved_at = ?1
+         WHERE status = 'open'
+           AND updated_at < ?2
+           AND (project IS NULL OR project = '' OR project = '_global')
+           AND (project_id IS NULL OR project_id = '')"
+    } else {
+        "UPDATE topics
+         SET status = 'closed', resolved_at = ?1
+         WHERE status = 'open'
+           AND updated_at < ?2
+           AND (project IS NULL OR project = '' OR project = '_global')"
+    };
+    let affected = conn.execute(sql, params![now, cutoff])?;
 
     Ok(u64::try_from(affected).unwrap_or(0))
 }

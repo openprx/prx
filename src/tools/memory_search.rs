@@ -24,6 +24,12 @@ impl MemorySearchTool {
 }
 
 fn tokenize_query(query: &str) -> Vec<String> {
+    if crate::memory::topic::contains_cjk(query) {
+        let extracted = crate::memory::topic::extract_search_terms(query);
+        if !extracted.is_empty() {
+            return extracted.into_iter().map(|s| s.to_lowercase()).collect();
+        }
+    }
     query
         .split_whitespace()
         .map(str::trim)
@@ -136,7 +142,7 @@ impl Tool for MemorySearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search memories from the configured backend with ACL observe/enforce mode."
+        "Search structured memories in SQLite / configured durable backend with ACL observe/enforce mode and project isolation by default (set cross_project=true to search across all projects)."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -145,7 +151,7 @@ impl Tool for MemorySearchTool {
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Text query to search for in workspace memory files"
+                    "description": "Text query to search for in SQLite durable memories"
                 },
                 "maxResults": {
                     "type": "integer",
@@ -164,6 +170,14 @@ impl Tool for MemorySearchTool {
                     "minimum": 0.0,
                     "maximum": 1.0,
                     "description": "Minimum match score between 0.0 and 1.0"
+                },
+                "cross_project": {
+                    "type": "boolean",
+                    "description": "Search across all projects in this workspace with [project:<id>] provenance labels (default: false)"
+                },
+                "project_id": {
+                    "type": "string",
+                    "description": "Optional explicit project_id override (e.g. 'proj-...')"
                 }
             },
             "required": ["query"]
@@ -207,7 +221,27 @@ impl Tool for MemorySearchTool {
         // The turn's memory view (a rich channel conversation), else this tool's own handle.
         let view = crate::memory::active_view::current();
         let base_read = view.is_none();
-        let memory = view.unwrap_or_else(|| Arc::clone(&self.memory));
+        let base_memory = view.unwrap_or_else(|| Arc::clone(&self.memory));
+        let cross_project = args
+            .get("cross_project")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let explicit_pid = args
+            .get("project_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let effective_pid = explicit_pid.or_else(|| super::memory_store::trusted_scope_project_id(&args));
+        let memory = if cross_project {
+            base_memory
+                .with_project_scope(crate::memory::project_scope::ProjectScopeMode::CrossProject {
+                    active_project_id: effective_pid,
+                })
+                .unwrap_or(base_memory)
+        } else {
+            crate::memory::project_scope::apply_project_id(&base_memory, effective_pid.as_deref())
+        };
         let mut entries = memory
             .recall_with_context_mode(
                 trimmed_query,

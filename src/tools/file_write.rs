@@ -8,9 +8,6 @@ use async_trait::async_trait;
 use serde_json::json;
 use std::sync::Arc;
 
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
-
 /// Write file contents with effective-level confinement
 pub struct FileWriteTool {
     security: Arc<SecurityPolicy>,
@@ -76,6 +73,10 @@ impl FileWriteTool {
             .get("content")
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing 'content' parameter"))?;
+        let expected_sha256 = args
+            .get("expected_sha256")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
 
         if !crate::tools::effective_autonomy::call_policy(&self.security).can_act() {
             return Ok(ToolResult {
@@ -172,55 +173,38 @@ impl FileWriteTool {
             }
         }
 
-        let existing_contents = match read_existing_file_for_diff(&resolved_target).await {
-            Ok(contents) => contents,
-            Err(error) => {
-                return Ok(ToolResult {
-                    success: false,
-                    output: String::new(),
-                    error: Some(error.to_string()),
-                });
-            }
-        };
-
-        // Use O_NOFOLLOW on Unix to atomically reject symlinks during open,
-        // eliminating the TOCTOU race between symlink check and write.
         let target = resolved_target.clone();
+        let workspace_root = self.security.workspace_dir.clone();
         let data = content.to_string();
-        let write_result = crate::runtime::blocking::spawn_blocking(move || -> Result<(), String> {
-            let result = (|| -> Result<(), String> {
-                if let Some(admission) = &experiment_write {
-                    admission.check().map_err(|error| error.to_string())?;
-                }
-                use std::io::Write;
-                let mut opts = std::fs::OpenOptions::new();
-                opts.write(true).create(true).truncate(true);
-                #[cfg(unix)]
-                opts.custom_flags(libc::O_NOFOLLOW);
-
-                let mut file = opts.open(&target).map_err(|e| {
-                    #[cfg(unix)]
-                    if e.raw_os_error() == Some(libc::ELOOP) {
-                        return format!("Refusing to write through symlink: {}", target.display());
+        let write_result = crate::runtime::blocking::spawn_blocking(
+            move || -> Result<super::atomic_file_cas::AtomicCasOutcome<()>, String> {
+                let result = (|| {
+                    if let Some(admission) = &experiment_write {
+                        admission.check().map_err(|error| error.to_string())?;
                     }
-                    format!("Failed to write file: {e}")
-                })?;
-                file.write_all(data.as_bytes())
-                    .map_err(|e| format!("Failed to write file: {e}"))?;
-                Ok(())
-            })();
-            if let Some(admission) = experiment_write {
-                admission.finish();
-            }
-            result
-        })
+                    super::atomic_file_cas::mutate_file_atomic_cas(
+                        &workspace_root,
+                        &target,
+                        expected_sha256.as_deref(),
+                        false,
+                        None,
+                        "write",
+                        move |_| Ok((data, ())),
+                    )
+                })();
+                if let Some(admission) = experiment_write {
+                    admission.finish();
+                }
+                result
+            },
+        )
         .await;
 
         match write_result {
-            Ok(Ok(())) => {
-                let mut output = format!("Written {} bytes to {path}", content.len());
+            Ok(Ok(outcome)) => {
+                let mut output = format!("Written {} bytes to {path} (sha256={})", content.len(), outcome.sha256);
                 output.push_str("\n\n");
-                if let Some(old_contents) = existing_contents {
+                if let Some(old_contents) = outcome.old_contents {
                     output.push_str(&build_unified_diff(path, &old_contents, content));
                 } else {
                     output.push_str(&build_new_file_preview(path, content));
@@ -266,6 +250,10 @@ impl Tool for FileWriteTool {
                 "content": {
                     "type": "string",
                     "description": "Content to write to the file"
+                },
+                "expected_sha256": {
+                    "type": "string",
+                    "description": "Optional SHA-256 hex digest expected for the existing file; rejects concurrent edits with revision_conflict if the file changed"
                 }
             },
             "required": ["path", "content"]
@@ -335,39 +323,6 @@ impl Tool for FileWriteTool {
 
     fn categories(&self) -> &'static [ToolCategory] {
         &[ToolCategory::FileSystem]
-    }
-}
-
-async fn read_existing_file_for_diff(path: &std::path::Path) -> anyhow::Result<Option<String>> {
-    if !tokio::fs::try_exists(path).await? {
-        return Ok(None);
-    }
-
-    let target = path.to_path_buf();
-    let read_result = crate::runtime::blocking::spawn_blocking(move || -> Result<String, String> {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.read(true);
-        #[cfg(unix)]
-        opts.custom_flags(libc::O_NOFOLLOW);
-
-        let mut file = opts.open(&target).map_err(|e| {
-            #[cfg(unix)]
-            if e.raw_os_error() == Some(libc::ELOOP) {
-                return format!("Refusing to overwrite symlink: {}", target.display());
-            }
-            format!("Failed to read existing file for diff: {e}")
-        })?;
-        let mut contents = String::new();
-        std::io::Read::read_to_string(&mut file, &mut contents)
-            .map_err(|e| format!("Failed to read existing file for diff: {e}"))?;
-        Ok(contents)
-    })
-    .await;
-
-    match read_result {
-        Ok(Ok(contents)) => Ok(Some(contents)),
-        Ok(Err(error)) => anyhow::bail!(error),
-        Err(error) => anyhow::bail!("Failed to read existing file for diff: {error}"),
     }
 }
 

@@ -87,8 +87,9 @@ const OPERATOR_ROWS_SQL: &str = "SELECT key, content, category, created_at, upda
      FROM memories
      WHERE category = 'core'
        AND (
-            (channel = 'terminal' AND raw_sender = 'user' AND chat_id = 'terminal:user')
-            OR (channel = 'cli' AND raw_sender = 'agent' AND chat_id = 'agent:local')
+            (channel = 'terminal' AND raw_sender IN ('user', 'local-user'))
+            OR (channel = 'cli' AND raw_sender IN ('agent', 'local-user') AND (chat_id = 'agent:local' OR chat_id IS NULL))
+            OR (channel = 'console')
             OR (channel IS NULL AND owner_id IS NULL)
        )
        AND substr(key, 1, length(?1)) COLLATE BINARY <> ?1

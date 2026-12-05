@@ -3,7 +3,7 @@
 //! order is the layout in `crate::context::layout`; this module keeps the
 //! public builder API over them.
 use crate::context::layout::{Layout, Slot};
-use crate::context::sources::{CustomSection, DelegatedRoleSection, RoleIdentitySection};
+use crate::context::sources::{ConfiguredWorkspaceSection, CustomSection, DelegatedRoleSection, RoleIdentitySection};
 use anyhow::Result;
 
 pub use crate::context::layout::{
@@ -11,8 +11,8 @@ pub use crate::context::layout::{
 };
 pub use crate::context::sources::{
     BOOTSTRAP_MAX_CHARS, ContextHandoffSection, DateTimeSection, FULL_AUTONOMY_SAFETY, IdentitySection,
-    OrchestrationSection, RuntimeSection, SafetySection, SkillsSection, TaskSection, ToolEvidenceSection,
-    WorkspaceSection, build_identity_prompt, set_share_host_identity,
+    OrchestrationSection, RuntimeSection, SafetySection, SharedChannelIdentitySection, SkillsSection, TaskSection,
+    ToolEvidenceSection, WorkspaceSection, build_identity_prompt, set_share_host_identity,
 };
 
 pub trait PromptSection: Send + Sync {
@@ -100,6 +100,24 @@ impl SystemPromptBuilder {
     #[must_use]
     pub(crate) fn with_role_identity(mut self, identity: &str) -> Self {
         self.layout = self.layout.place(Box::new(RoleIdentitySection::new(identity)));
+        self
+    }
+
+    /// Replace the workspace prompt slot with an explicit effective working directory
+    /// and optional active `project_id`.
+    #[must_use]
+    pub fn with_workspace_project(mut self, working_dir: std::path::PathBuf, project_id: Option<String>) -> Self {
+        self.layout = self
+            .layout
+            .place(Box::new(ConfiguredWorkspaceSection::new(working_dir, project_id)));
+        self
+    }
+
+    /// Exclude `MEMORY.md` (and first-run `BOOTSTRAP.md`) from the identity slot
+    /// on group or shared public channel turns.
+    #[must_use]
+    pub fn without_memory_md(mut self) -> Self {
+        self.layout = self.layout.place(Box::new(SharedChannelIdentitySection));
         self
     }
 
