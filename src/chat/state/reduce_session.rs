@@ -58,6 +58,8 @@ impl ChatState {
         self.session.background_sessions = loaded.background_sessions;
         // S4-B T4-B-6: keep the original session's created_at so a later save_session cannot overwrite it
         self.session.created_at = Some(loaded.created_at);
+        self.session.project_key = loaded.project_key;
+        self.session.working_dir = loaded.working_dir;
         // rebuild history from turns (only user/assistant roles enter the LLM context)
         self.session.history = leading_system_prompt
             .map(ChatMessage::system)
@@ -288,6 +290,8 @@ impl ChatState {
             created_at: self.session.created_at.unwrap_or(now),
             updated_at: now,
             turns: self.session.turns.clone(),
+            project_key: self.session.project_key.clone(),
+            working_dir: self.session.working_dir.clone(),
             child_session: None,
             background_sessions: self.session.background_sessions.clone(),
             token_usage_records: self.session.token_usage_records.clone(),

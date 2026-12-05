@@ -1,7 +1,8 @@
 //! Chat session switching: resume, new session and approval clearing.
 
 use super::session_store::{
-    bind_session_to_runtime_provider_model, load_session_by_id_reconciled, provider_view_for_session,
+    bind_session_project_attribution, bind_session_to_runtime_provider_model, load_session_by_id_reconciled,
+    provider_view_for_session,
 };
 #[cfg(feature = "terminal-tui")]
 use super::tui;
@@ -36,6 +37,7 @@ pub(super) struct ChatSwitchCtx<'a> {
     pub(super) attached_follow_seq: &'a mut Option<u64>,
     pub(super) chat_dispatcher: &'a dispatcher::ChatDispatcher,
     pub(super) redraw_handle: Option<&'a mpsc::Sender<()>>,
+    pub(super) scheduled_input_handle: Option<&'a crate::chat::scheduled_input::ScheduledInputHandle>,
     pub(super) config: &'a Config,
     pub(super) provider_name: &'a str,
     pub(super) model_name: &'a str,
@@ -279,7 +281,8 @@ pub(super) async fn start_new_chat_session(ctx: ChatSwitchCtx<'_>) -> Result<Str
 
     let current = ctx.chat_session.session();
     let previous_id = current.id.clone();
-    let new_session = fresh_chat_session(ctx.provider_name, ctx.model_name, current.mode);
+    let mut new_session = fresh_chat_session(ctx.provider_name, ctx.model_name, current.mode);
+    bind_session_project_attribution(&mut new_session, ctx.config);
     let new_id = new_session.id.clone();
     // The new session is persisted by its load (`persist: true`).
     if let Err(e) = apply_chat_session_switch(ctx, new_session, true).await {
@@ -310,6 +313,7 @@ pub(super) async fn apply_chat_session_switch(
     persist: bool,
 ) -> Result<()> {
     bind_session_to_runtime_provider_model(&mut loaded_session, ctx.provider_name, ctx.model_name);
+    bind_session_project_attribution(&mut loaded_session, ctx.config);
     let key = crate::runtime::envelope::RuntimeEnvelope::chat_canonical_session_key(&loaded_session.id);
     super::message_inbox::pin_epoch(ctx.config, &key).await?;
     // The reducer history and the provider view open with the same system
@@ -358,6 +362,17 @@ pub(super) async fn apply_chat_session_switch(
         .filter(|turn| turn.role == "user")
         .fold(0_u64, |acc, _| acc.saturating_add(1));
     *ctx.history = provider_view_for_session(&loaded, None);
+    if let Some(schedule_handle) = ctx.scheduled_input_handle {
+        let schedule_db_path = ctx.config.workspace_dir.join("state").join("chat-schedule.db");
+        if let Err(err) =
+            schedule_handle.rebind_session_store(schedule_db_path, &loaded.id, loaded.project_key.as_deref())
+        {
+            tracing::warn!(
+                error = %crate::agent::diagnostics::error_class(&err),
+                "failed to rebind durable chat_schedule store on session switch"
+            );
+        }
+    }
 
     let _ = ctx.chat_dispatcher.dispatch_or_log(
         crate::chat::action::Action::SessionFocusChanged {

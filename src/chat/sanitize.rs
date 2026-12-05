@@ -181,6 +181,7 @@ fn memory_store_preview_without_text(preview: &str) -> String {
 pub fn sanitize_session_content(session: &super::session::ChatSession) -> super::session::ChatSession {
     let mut sanitized = session.clone();
     sanitized.title = sanitize_for_persistence(&sanitized.title);
+    sanitized.working_dir = sanitized.working_dir.as_deref().map(redact_secrets);
     for turn in &mut sanitized.turns {
         turn.content = sanitize_turn_content(turn);
         // What was put around a request is stored masked, like its text.

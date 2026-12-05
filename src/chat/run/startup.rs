@@ -1,9 +1,9 @@
 //! Mechanical startup and teardown helpers for the interactive chat entry point.
 use super::{
     Arc, AtomicU64, Channel, Config, DOUBLE_CTRLC_WINDOW_MS, Memory, Ordering, Result, TerminalChannel, Tool,
-    TracingChatGuard, dispatcher, ensure_chat_tracing_to_file, initial_chat_dispatcher_state,
-    load_latest_session_reconciled, load_session_by_id_reconciled, mpsc, now_ms, provider_view_for_session, providers,
-    session, startup_banner,
+    TracingChatGuard, bind_session_project_attribution, dispatcher, ensure_chat_tracing_to_file,
+    initial_chat_dispatcher_state, load_latest_session_reconciled_for_config, load_session_by_id_reconciled, mpsc,
+    now_ms, provider_view_for_session, providers, session, startup_banner,
 };
 #[cfg(feature = "terminal-tui")]
 use super::{
@@ -190,6 +190,9 @@ pub(super) fn session_tools(
         base_tools_vec.push(Box::new(crate::chat::scheduled_input::ScheduledInputTool::new(
             scheduled_input_handle.clone(),
         )));
+        base_tools_vec.push(Box::new(crate::chat::compact_tool::ChatCompactTool::new(
+            scheduled_input_handle.clone(),
+        )));
         // Outbound IM. This process owns no channel object on purpose — a second
         // listener would race the daemon for inbound messages — so `message_send`
         // here is the variant that asks the daemon to deliver. Same tool name, same
@@ -270,15 +273,18 @@ pub(in crate::chat) async fn resume_session_with_recovery(
         // conversation and bury the original context (session-loss illusion),
         // not "overwrite the same key".
         Some("last") => {
-            match load_latest_session_reconciled(mem.as_ref(), memory_fabric.workspace_id(), &config.cost).await {
-                Ok(Some((s, recovered))) => {
+            match load_latest_session_reconciled_for_config(mem.as_ref(), memory_fabric.workspace_id(), config).await {
+                Ok(Some((mut s, recovered))) => {
+                    bind_session_project_attribution(&mut s, config);
                     info!(id = %crate::agent::diagnostics::text_class(&s.id), title_len = s.title.chars().count(), turns_count = s.turn_count(), "Resumed session");
                     (s, recovered)
                 }
                 Ok(None) if strict => anyhow::bail!("no saved chat session to continue"),
                 Ok(None) => {
                     info!("No previous session found, starting new");
-                    (session::ChatSession::new(provider_name, model_name), 0)
+                    let mut s = session::ChatSession::new(provider_name, model_name);
+                    bind_session_project_attribution(&mut s, config);
+                    (s, 0)
                 }
                 Err(e) => {
                     anyhow::bail!(
@@ -289,14 +295,17 @@ pub(in crate::chat) async fn resume_session_with_recovery(
         }
         Some(id) => {
             match load_session_by_id_reconciled(mem.as_ref(), memory_fabric.workspace_id(), id, &config.cost).await {
-                Ok(Some((s, recovered))) => {
+                Ok(Some((mut s, recovered))) => {
+                    bind_session_project_attribution(&mut s, config);
                     info!(id = %crate::agent::diagnostics::text_class(&s.id), title_len = s.title.chars().count(), turns_count = s.turn_count(), "Resumed session");
                     (s, recovered)
                 }
                 Ok(None) if strict => anyhow::bail!("session '{id}' not found"),
                 Ok(None) => {
                     eprintln!("Session '{id}' not found, starting new session.");
-                    (session::ChatSession::new(provider_name, model_name), 0)
+                    let mut s = session::ChatSession::new(provider_name, model_name);
+                    bind_session_project_attribution(&mut s, config);
+                    (s, 0)
                 }
                 Err(e) => {
                     anyhow::bail!(
@@ -305,7 +314,11 @@ pub(in crate::chat) async fn resume_session_with_recovery(
                 }
             }
         }
-        None => (session::ChatSession::new(provider_name, model_name), 0),
+        None => {
+            let mut s = session::ChatSession::new(provider_name, model_name);
+            bind_session_project_attribution(&mut s, config);
+            (s, 0)
+        }
     })
 }
 

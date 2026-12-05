@@ -67,10 +67,10 @@ use super::session_glue::{
 };
 use super::session_store::rewound_chat_session_from;
 use super::session_store::{
-    bind_session_to_runtime_provider_model, branched_chat_session_from, format_saved_chat_sessions,
-    format_turn_boundaries, list_saved_sessions, load_latest_session_reconciled, load_session_by_id_reconciled,
-    parse_turn_boundary, persisted_history_for_current_turn, provider_view_for_session, save_session,
-    saved_chat_sessions, session_turns_to_history, upsert_leading_system_prompt,
+    bind_session_project_attribution, bind_session_to_runtime_provider_model, branched_chat_session_from,
+    format_saved_chat_sessions, format_turn_boundaries, list_saved_sessions, load_latest_session_reconciled_for_config,
+    load_session_by_id_reconciled, parse_turn_boundary, persisted_history_for_current_turn, provider_view_for_session,
+    save_session, saved_chat_sessions, session_turns_to_history, upsert_leading_system_prompt,
 };
 #[cfg(feature = "terminal-tui")]
 use super::session_switch::request_diff_apply_approval;
@@ -136,7 +136,7 @@ use tokio_util::sync::CancellationToken;
 
 mod entry;
 mod one_shot;
-mod startup;
+pub(super) mod startup;
 mod transcript;
 pub use entry::{run, run_controlled};
 pub use one_shot::{ChatMessageRequest, ONE_SHOT_REFUSAL_EXIT_CODE, OneShotRefused, one_shot_exit_code, run_message};
@@ -404,7 +404,19 @@ async fn run_internal(
 
             // ── Input channel ────────────────────────────────────────────
             let (input_tx, mut input_rx) = crate::runtime::h2_entry::ChatInputSender::channel(INPUT_CHANNEL_CAPACITY);
-            scheduled_input_handle.set_input_sender(input_tx.clone());
+            let schedule_db_path = config.workspace_dir.join("state").join("chat-schedule.db");
+            if let Err(err) = scheduled_input_handle.bind_session_store(
+                schedule_db_path,
+                &initial_session.id,
+                initial_session.project_key.as_deref(),
+                input_tx.clone(),
+            ) {
+                tracing::warn!(
+                    error = %crate::agent::diagnostics::error_class(&err),
+                    "failed to bind durable chat_schedule store; falling back to in-memory wake-ups"
+                );
+                scheduled_input_handle.set_input_sender(input_tx.clone());
+            }
             // Taken before the terminal listener consumes `input_tx`: daemon-assigned
             // work is submitted through the very same FIFO as typed input, which is
             // what makes it go through the ordinary turn machinery rather than a

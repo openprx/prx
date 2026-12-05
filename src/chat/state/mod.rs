@@ -415,6 +415,10 @@ pub struct SessionState {
     pub history: Vec<ChatMessage>,
     /// Session creation time (lazily set on the first RecordUserTurn; never overwritten later)
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Stable project attribution key preserved across reducer saves.
+    pub project_key: Option<String>,
+    /// Canonical working directory preserved across reducer saves.
+    pub working_dir: Option<String>,
     /// Summaries (v4) of background sessions (agent/shell/pty) run inside this chat session. Only
     /// summaries are persisted; on reload they are restored for display only — never to rebuild a
     /// process/sub-agent/PTY. Written by the main loop via `Action::BackgroundSessionRecorded`
@@ -1038,6 +1042,8 @@ impl ChatState {
                 turns: Vec::new(),
                 history: Vec::new(),
                 created_at: None,
+                project_key: None,
+                working_dir: None,
                 background_sessions: Vec::new(),
                 token_usage_records: Vec::new(),
                 load_epoch: 0,

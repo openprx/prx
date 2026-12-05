@@ -55,6 +55,7 @@ pub mod acked_session;
 pub mod action;
 pub(crate) mod binding;
 pub mod commands;
+pub mod compact_tool;
 pub(crate) mod decision_source;
 pub mod diff_apply;
 pub mod dispatcher;

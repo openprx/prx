@@ -255,6 +255,13 @@ pub struct ChatSession {
     pub updated_at: DateTime<Utc>,
     /// Ordered conversation turns
     pub turns: Vec<ChatTurn>,
+    /// Optional stable project key attributed from `.prx-project-id`, canonical
+    /// git common-dir, or `runtime.workdir`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
+    /// Canonical working directory active when this session was created/resumed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
     /// Optional logical child identity in this registry record (no live handles).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_session: Option<crate::chat::sessions::child::ChildSessionMetadata>,
@@ -376,6 +383,8 @@ impl ChatSession {
             created_at: now,
             updated_at: now,
             turns: Vec::new(),
+            project_key: None,
+            working_dir: None,
             child_session: None,
             background_sessions: Vec::new(),
             token_usage_records: Vec::new(),

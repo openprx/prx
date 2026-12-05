@@ -2,12 +2,16 @@
 
 use super::chat_events::chat_runtime_envelope;
 use super::{sanitize, session};
+use crate::config::Config;
 use crate::llm::route_decision::ProviderExecutionOutcome;
 use crate::memory::Memory;
 use crate::memory::MemoryCategory;
 use crate::providers::ChatMessage;
 use crate::util::truncate_with_ellipsis;
 use anyhow::Result;
+use sha2::{Digest, Sha256};
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 
 // ── Session persistence helpers ──────────────────────────────────────────
 
@@ -295,35 +299,190 @@ pub(super) async fn load_session_by_id_reconciled(
     Ok(Some((projection.session, projection.recovered_turns)))
 }
 
-/// Load the most recent session.
+/// Load the most recent session across all projects (legacy/unscoped helper).
 ///
 /// Returns `Ok(None)` when no saved session exists. A storage error (D10/C3) or
 /// a corrupt entry under an exact session key (D10) is propagated as `Err`,
 /// never silently degraded to "no session".
+#[cfg(test)]
 pub(super) async fn load_latest_session(mem: &dyn Memory) -> Result<Option<session::ChatSession>> {
     let entries = mem
         .list(Some(&MemoryCategory::Conversation), None)
         .await
         .map_err(|e| anyhow::anyhow!("failed to list saved sessions: {e}"))?;
-    // Find entries with the session prefix, parse (corrupt exact entry -> Err) and sort by updated_at.
     let mut sessions: Vec<session::ChatSession> = collect_valid_sessions(&entries)?;
     sort_saved_sessions_newest_first(&mut sessions);
     Ok(sessions.into_iter().next())
 }
 
-/// The most recent saved session, projected from its MessageEvent rows and
-/// reconciled with its event log, and the number of answered turns the load
-/// recovered. `Ok(None)` when no session is saved.
-pub(super) async fn load_latest_session_reconciled(
+/// Load the most recent saved session matching `config`'s resolved project scope.
+///
+/// When `config` resolves to `Some(project_key)`, only sessions attributed to
+/// that exact `project_key` are eligible so `--continue` / `/resume last` never
+/// hijacks another project's session in a shared `Memory` backend. When `config`
+/// resolves to `None` (bare workspace without `runtime.workdir`, `.git`, or
+/// `.prx-project-id`), only unattributed (`project_key.is_none()`) sessions are
+/// selected.
+pub(super) async fn load_latest_session_for_config(
+    mem: &dyn Memory,
+    config: &Config,
+) -> Result<Option<session::ChatSession>> {
+    let (project_key, _) = resolve_session_project_key(config);
+    let entries = mem
+        .list(Some(&MemoryCategory::Conversation), None)
+        .await
+        .map_err(|e| anyhow::anyhow!("failed to list saved sessions: {e}"))?;
+    let mut sessions: Vec<session::ChatSession> = collect_valid_sessions(&entries)?;
+    sort_saved_sessions_newest_first(&mut sessions);
+    Ok(match project_key {
+        Some(pk) => sessions
+            .into_iter()
+            .find(|session| session.project_key.as_deref() == Some(pk.as_str())),
+        None => sessions.into_iter().find(|session| session.project_key.is_none()),
+    })
+}
+
+/// The most recent saved session for `config`'s project scope, projected from
+/// its `MessageEvent` rows and reconciled with its event log, and the number of
+/// answered turns the load recovered. `Ok(None)` when no matching session is saved.
+pub(super) async fn load_latest_session_reconciled_for_config(
     mem: &dyn Memory,
     workspace_id: &str,
-    cost_config: &crate::config::schema::CostConfig,
+    config: &Config,
 ) -> Result<Option<(session::ChatSession, usize)>> {
-    let Some(snapshot) = load_latest_session(mem).await? else {
+    let Some(snapshot) = load_latest_session_for_config(mem, config).await? else {
         return Ok(None);
     };
-    let projection = project_chat_session_from_message_events(mem, workspace_id, snapshot, cost_config).await;
+    let projection = project_chat_session_from_message_events(mem, workspace_id, snapshot, &config.cost).await;
     Ok(Some((projection.session, projection.recovered_turns)))
+}
+
+const MAX_PROJECT_MARKER_BYTES: u64 = 4_096;
+
+fn read_bounded_trimmed(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = String::new();
+    file.take(MAX_PROJECT_MARKER_BYTES).read_to_string(&mut buf).ok()?;
+    let trimmed = buf.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn hash_project_identity(prefix: &str, material: &[u8]) -> String {
+    let digest = Sha256::digest(material);
+    let mut out = String::with_capacity(prefix.len() + 32);
+    out.push_str(prefix);
+    for byte in digest.iter().take(16) {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn resolve_git_common_dir(ancestor: &Path, dot_git: &Path) -> Option<PathBuf> {
+    if dot_git.is_dir() {
+        return Some(std::fs::canonicalize(dot_git).unwrap_or_else(|_| dot_git.to_path_buf()));
+    }
+    if !dot_git.is_file() {
+        return None;
+    }
+    let content = read_bounded_trimmed(dot_git)?;
+    let first_line = content.lines().next()?.trim();
+    let raw_gitdir = first_line.strip_prefix("gitdir:")?.trim();
+    if raw_gitdir.is_empty() {
+        return None;
+    }
+    let gitdir_path = Path::new(raw_gitdir);
+    let joined_gitdir = if gitdir_path.is_absolute() {
+        gitdir_path.to_path_buf()
+    } else {
+        ancestor.join(gitdir_path)
+    };
+    let canonical_gitdir = std::fs::canonicalize(&joined_gitdir).unwrap_or(joined_gitdir);
+    if let Some(commondir_rel) = read_bounded_trimmed(&canonical_gitdir.join("commondir")) {
+        let commondir_line = commondir_rel.lines().next().unwrap_or(commondir_rel.as_str()).trim();
+        if !commondir_line.is_empty() {
+            let commondir_path = Path::new(commondir_line);
+            let joined_common = if commondir_path.is_absolute() {
+                commondir_path.to_path_buf()
+            } else {
+                canonical_gitdir.join(commondir_path)
+            };
+            return Some(std::fs::canonicalize(&joined_common).unwrap_or(joined_common));
+        }
+    }
+    Some(canonical_gitdir)
+}
+
+/// Resolve `(project_key, working_dir)` for `config` using pure `std::fs` probes.
+///
+/// Precedence:
+/// 1. Explicit `.prx-project-id` in the ancestor chain or `<git_common_dir>/prx-project-id`
+///    (survives directory rename/move).
+/// 2. Canonical Git `common-dir` discovered from `.git` directory or worktree `.git` file
+///    (unifies subdirectories and linked worktrees of the same repository).
+/// 3. Canonical `config.runtime.workdir` when `runtime.workdir` is explicitly set.
+/// 4. `(None, None)` when `runtime.workdir.is_none()` and `workspace_dir` has neither
+///    `.git` nor `.prx-project-id` (preserving bare-workspace/tempdir sessions).
+pub(super) fn resolve_session_project_key(config: &Config) -> (Option<String>, Option<String>) {
+    let effective = config.runtime.workdir.as_deref().unwrap_or(&config.workspace_dir);
+    let canonical_effective = std::fs::canonicalize(effective).unwrap_or_else(|_| effective.to_path_buf());
+    let temp_boundary = std::fs::canonicalize(std::env::temp_dir()).ok();
+
+    let mut explicit_id: Option<String> = None;
+    let mut git_common_dir: Option<PathBuf> = None;
+
+    for ancestor in canonical_effective.ancestors() {
+        if temp_boundary.as_deref().is_some_and(|boundary| ancestor == boundary) {
+            break;
+        }
+        if explicit_id.is_none() {
+            explicit_id = read_bounded_trimmed(&ancestor.join(".prx-project-id"));
+        }
+        if git_common_dir.is_none() {
+            git_common_dir = resolve_git_common_dir(ancestor, &ancestor.join(".git"));
+        }
+        if explicit_id.is_some() && git_common_dir.is_some() {
+            break;
+        }
+    }
+
+    if explicit_id.is_none()
+        && let Some(common_dir) = git_common_dir.as_deref()
+    {
+        explicit_id = read_bounded_trimmed(&common_dir.join("prx-project-id"));
+    }
+
+    let project_key = explicit_id
+        .map(|id| hash_project_identity("proj:id:", id.as_bytes()))
+        .or_else(|| {
+            git_common_dir.map(|common_dir| hash_project_identity("proj:git:", common_dir.to_string_lossy().as_bytes()))
+        })
+        .or_else(|| {
+            config
+                .runtime
+                .workdir
+                .is_some()
+                .then(|| hash_project_identity("proj:dir:", canonical_effective.to_string_lossy().as_bytes()))
+        });
+
+    let working_dir = project_key
+        .is_some()
+        .then(|| canonical_effective.to_string_lossy().into_owned());
+    (project_key, working_dir)
+}
+
+/// Stamp `(project_key, working_dir)` on a newly created or switched `ChatSession`
+/// without overwriting a foreign `project_key` when an explicit session ID is loaded.
+pub(super) fn bind_session_project_attribution(session: &mut session::ChatSession, config: &Config) {
+    let (project_key, working_dir) = resolve_session_project_key(config);
+    if session.project_key.is_none() {
+        session.project_key = project_key;
+        if working_dir.is_some() {
+            session.working_dir = working_dir;
+        }
+    } else if session.project_key == project_key && working_dir.is_some() {
+        session.working_dir = working_dir;
+    }
 }
 
 /// Parse session entries, distinguishing corruption from non-session entries.
@@ -636,6 +795,8 @@ pub(super) fn branched_chat_session_from(
         format!("{} (branch at {keep_turns})", current.title)
     };
     branch.turns = current.turns.iter().take(keep_turns).cloned().collect();
+    branch.project_key.clone_from(&current.project_key);
+    branch.working_dir.clone_from(&current.working_dir);
     branch.background_sessions = background_summaries_for_turn_boundary(current, keep_turns);
     branch.updated_at = chrono::Utc::now();
     branch
@@ -708,4 +869,156 @@ pub(super) async fn list_saved_sessions(mem: &dyn Memory) -> Result<()> {
     }
     println!("\nResume with: prx chat --session <ID>");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::run::startup::resume_session_with_recovery;
+    use crate::memory::{MemoryFabric, SqliteMemory};
+    use std::sync::Arc;
+    use tempfile::TempDir;
+
+    fn test_config(workspace_dir: &Path, workdir: Option<PathBuf>) -> Config {
+        let mut config = Config::default();
+        config.workspace_dir = workspace_dir.to_path_buf();
+        config.config_path = workspace_dir.join("config.toml");
+        config.runtime.workdir = workdir;
+        config
+    }
+
+    #[tokio::test]
+    async fn continue_isolates_two_projects_sharing_one_memory_backend() {
+        let root = TempDir::new().expect("test: root tempdir");
+        let workspace = root.path().join("workspace");
+        let project_a = root.path().join("project-a");
+        let project_b = root.path().join("project-b");
+        std::fs::create_dir_all(&workspace).expect("test: workspace dir");
+        std::fs::create_dir_all(project_a.join(".git")).expect("test: project-a .git");
+        std::fs::create_dir_all(project_b.join(".git")).expect("test: project-b .git");
+
+        let mem: Arc<dyn Memory> = Arc::new(SqliteMemory::new(&workspace).expect("test: sqlite memory"));
+        let config_a = test_config(&workspace, Some(project_a.clone()));
+        let config_b = test_config(&workspace, Some(project_b.clone()));
+        let fabric_b = MemoryFabric::new(Arc::clone(&mem), config_b.workspace_id());
+
+        // Project B creates and saves an active session.
+        let (mut session_b, _) =
+            resume_session_with_recovery(None, false, &mem, &fabric_b, &config_b, "openrouter", "model-b")
+                .await
+                .expect("test: create project-b session");
+        session_b.add_user_turn("project B confidential roadmap");
+        save_session(mem.as_ref(), &session_b)
+            .await
+            .expect("test: save project-b session");
+        assert!(session_b.project_key.is_some(), "project-b must carry a project_key");
+
+        // Project A runs `--continue` ("last") against the SAME shared SqliteMemory:
+        // because Project A has no saved sessions yet, it MUST start a fresh session
+        // for Project A rather than hijacking Project B's session.
+        let fabric_a = MemoryFabric::new(Arc::clone(&mem), config_a.workspace_id());
+        let (mut session_a, _) =
+            resume_session_with_recovery(Some("last"), false, &mem, &fabric_a, &config_a, "openrouter", "model-a")
+                .await
+                .expect("test: project-a --continue must succeed with fresh session");
+        assert_ne!(
+            session_a.id, session_b.id,
+            "project-a --continue must never hijack project-b session"
+        );
+        assert_eq!(session_a.turns.len(), 0);
+        assert_ne!(session_a.project_key, session_b.project_key);
+
+        session_a.add_user_turn("project A architecture");
+        save_session(mem.as_ref(), &session_a)
+            .await
+            .expect("test: save project-a session");
+
+        // Subsequent `--continue` from each project's subdirectory resumes its own session.
+        let sub_b = project_b.join("crates/core");
+        std::fs::create_dir_all(&sub_b).expect("test: create sub_b");
+        let config_b_sub = test_config(&workspace, Some(sub_b));
+        let (resumed_b, _) = resume_session_with_recovery(
+            Some("last"),
+            true,
+            &mem,
+            &fabric_b,
+            &config_b_sub,
+            "openrouter",
+            "model-b",
+        )
+        .await
+        .expect("test: resume project-b from subdirectory");
+        assert_eq!(resumed_b.id, session_b.id);
+
+        let (resumed_a, _) =
+            resume_session_with_recovery(Some("last"), true, &mem, &fabric_a, &config_a, "openrouter", "model-a")
+                .await
+                .expect("test: resume project-a");
+        assert_eq!(resumed_a.id, session_a.id);
+    }
+
+    #[tokio::test]
+    async fn project_key_survives_directory_rename_and_worktree_commondir() {
+        let root = TempDir::new().expect("test: root tempdir");
+        let workspace = root.path().join("workspace");
+        let original_dir = root.path().join("alpha-before-rename");
+        std::fs::create_dir_all(&workspace).expect("test: workspace");
+        std::fs::create_dir_all(original_dir.join(".git")).expect("test: .git");
+        std::fs::write(original_dir.join(".prx-project-id"), "alpha-stable-uuid-01\n")
+            .expect("test: write .prx-project-id");
+
+        let mem: Arc<dyn Memory> = Arc::new(SqliteMemory::new(&workspace).expect("test: sqlite memory"));
+        let config_before = test_config(&workspace, Some(original_dir.clone()));
+        let fabric = MemoryFabric::new(Arc::clone(&mem), config_before.workspace_id());
+
+        let (mut created, _) =
+            resume_session_with_recovery(None, false, &mem, &fabric, &config_before, "openrouter", "model")
+                .await
+                .expect("test: create session before rename");
+        created.add_user_turn("before directory move");
+        save_session(mem.as_ref(), &created)
+            .await
+            .expect("test: save before rename");
+
+        let renamed_dir = root.path().join("alpha-after-rename");
+        std::fs::rename(&original_dir, &renamed_dir).expect("test: rename project directory");
+
+        let config_after = test_config(&workspace, Some(renamed_dir.clone()));
+        let (resumed, _) =
+            resume_session_with_recovery(Some("last"), true, &mem, &fabric, &config_after, "openrouter", "model")
+                .await
+                .expect("test: resume after rename via .prx-project-id");
+        assert_eq!(
+            resumed.id, created.id,
+            "renamed project with .prx-project-id must resume same session"
+        );
+        assert_eq!(resumed.project_key, created.project_key);
+
+        // Linked git worktree with `.git` gitdir file + `commondir` resolves to the main repo's common `.git`.
+        let main_repo = root.path().join("repo-main");
+        let worktree_git_admin = main_repo.join(".git/worktrees/lane-1");
+        let linked_worktree = root.path().join("worktrees/lane-1");
+        std::fs::create_dir_all(&worktree_git_admin).expect("test: worktree admin dir");
+        std::fs::create_dir_all(&linked_worktree).expect("test: linked worktree dir");
+        std::fs::write(worktree_git_admin.join("commondir"), "../..\n").expect("test: commondir");
+        std::fs::write(
+            linked_worktree.join(".git"),
+            format!("gitdir: {}\n", worktree_git_admin.display()),
+        )
+        .expect("test: worktree .git file");
+
+        let (main_key, _) = resolve_session_project_key(&test_config(&workspace, Some(main_repo)));
+        let (wt_key, _) = resolve_session_project_key(&test_config(&workspace, Some(linked_worktree)));
+        assert!(main_key.is_some());
+        assert_eq!(
+            main_key, wt_key,
+            "linked worktree and main checkout must share git common-dir project_key"
+        );
+
+        // Bare workspace with no runtime.workdir and no .git/.prx-project-id returns (None, None).
+        assert_eq!(
+            resolve_session_project_key(&test_config(&workspace, None)),
+            (None, None)
+        );
+    }
 }

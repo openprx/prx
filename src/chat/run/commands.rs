@@ -342,6 +342,7 @@ Retry with a compatible model: /provider {shown} <model>",
                     attached_follow_seq: &mut attached_follow_seq,
                     chat_dispatcher: &chat_dispatcher,
                     redraw_handle: sessions_redraw_handle.as_ref(),
+                    scheduled_input_handle: Some(&scheduled_input_handle),
                     config: &config,
                     provider_name,
                     model_name,
@@ -357,9 +358,14 @@ Retry with a compatible model: /provider {shown} <model>",
             continue;
         }
 
-        // `/compact` is an explicit request: it compacts whatever lies beyond
-        // the kept window, through the same budget the preflight uses.
-        if matches!(user_input.as_str(), "/compact") {
+        // `/compact` (with optional `[focus]` note) is an explicit request: it
+        // compacts whatever lies beyond the kept window, through the same budget
+        // the preflight uses.
+        if user_input == "/compact" || user_input.starts_with("/compact ") {
+            let compact_focus = user_input
+                .strip_prefix("/compact ")
+                .map(str::trim)
+                .filter(|text| !text.is_empty());
             let compact_context = provider_binding
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("chat provider binding is missing"))?
@@ -384,7 +390,12 @@ Retry with a compatible model: /provider {shown} <model>",
                 &mut |text: &str| emit_chat_output(text),
             )
             .await;
-            emit_chat_output(&compact_outcome.feedback(compact_turns_before, compact_tokens_before, &compact_config));
+            let base_feedback =
+                compact_outcome.feedback(compact_turns_before, compact_tokens_before, &compact_config);
+            match compact_focus {
+                Some(focus) => emit_chat_output(&format!("{base_feedback} (focus: {focus})")),
+                None => emit_chat_output(&base_feedback),
+            }
             #[cfg(feature = "terminal-tui")]
             refresh_context_budget_for_tui(
                 &history,
@@ -509,6 +520,7 @@ Retry with a compatible model: /provider {shown} <model>",
                                     attached_follow_seq: &mut attached_follow_seq,
                                     chat_dispatcher: &chat_dispatcher,
                                     redraw_handle: sessions_redraw_handle.as_ref(),
+                                    scheduled_input_handle: Some(&scheduled_input_handle),
                                     config: &config,
                                     provider_name,
                                     model_name,
@@ -532,10 +544,10 @@ Retry with a compatible model: /provider {shown} <model>",
                                 continue;
                             }
 
-                            let loaded = match load_latest_session_reconciled(
+                            let loaded = match load_latest_session_reconciled_for_config(
                                 mem.as_ref(),
                                 memory_fabric.workspace_id(),
-                                &config.cost,
+                                &config,
                             )
                             .await
                             {
@@ -576,6 +588,7 @@ Retry with a compatible model: /provider {shown} <model>",
                                     attached_follow_seq: &mut attached_follow_seq,
                                     chat_dispatcher: &chat_dispatcher,
                                     redraw_handle: sessions_redraw_handle.as_ref(),
+                                    scheduled_input_handle: Some(&scheduled_input_handle),
                                     config: &config,
                                     provider_name,
                                     model_name,
@@ -676,6 +689,7 @@ Retry with a compatible model: /provider {shown} <model>",
                                     attached_follow_seq: &mut attached_follow_seq,
                                     chat_dispatcher: &chat_dispatcher,
                                     redraw_handle: sessions_redraw_handle.as_ref(),
+                                    scheduled_input_handle: Some(&scheduled_input_handle),
                                     config: &config,
                                     provider_name,
                                     model_name,
@@ -741,6 +755,7 @@ Retry with a compatible model: /provider {shown} <model>",
                                     attached_follow_seq: &mut attached_follow_seq,
                                     chat_dispatcher: &chat_dispatcher,
                                     redraw_handle: sessions_redraw_handle.as_ref(),
+                                    scheduled_input_handle: Some(&scheduled_input_handle),
                                     config: &config,
                                     provider_name,
                                     model_name,

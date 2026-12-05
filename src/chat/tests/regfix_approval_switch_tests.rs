@@ -144,6 +144,7 @@ async fn session_switch_fail_closes_pending_approvals_and_resets_mirror() {
             attached_follow_seq: &mut attached_follow_seq,
             chat_dispatcher: &chat_dispatcher,
             redraw_handle: None,
+            scheduled_input_handle: None,
             config: &config,
             provider_name: "p",
             model_name: "m",
