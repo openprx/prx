@@ -44,9 +44,15 @@ impl ChatInbox {
             pending: Default::default(),
         }))
     }
-    /// Other local processes notify through durable storage while the owning
-    /// gateway is live. Without it, a human turn is the next polling boundary.
+    /// Other local processes (a sibling `prx chat`, Console, or the daemon)
+    /// write directly to the SQLite mailbox. Check for unread SQLite rows first
+    /// so cross-controller messages wake this chat within one tick even when no
+    /// `prx daemon` is running; otherwise fall back to the live daemon probe.
     pub(super) async fn wake_from_daemon(&mut self, config: &crate::config::Config) {
+        if self.inbox.has_unread() {
+            self.wake();
+            return;
+        }
         let Ok(path) = crate::runtime::host_bootstrap::runtime_path(config) else {
             return;
         };

@@ -334,24 +334,148 @@ impl Tool for SessionsSendTool {
     }
 }
 
+struct ResolvedMailboxCaller {
+    source: crate::messaging::SessionAddr,
+    source_message_event_id: Option<String>,
+    run_id: Option<String>,
+}
+
 impl SessionsSendTool {
+    fn resolve_top_level_caller(
+        runtime: &crate::messaging::runtime::MessagingRuntime,
+        args: &serde_json::Value,
+    ) -> anyhow::Result<ResolvedMailboxCaller> {
+        let caller_missing = || {
+            anyhow::Error::from(crate::messaging::mailbox::unauthorized(
+                crate::messaging::mailbox::UnauthorizedReason::CallerMissing,
+            ))
+        };
+        let trusted = args
+            .get("_zc_scope_trusted")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if !trusted {
+            return Err(caller_missing());
+        }
+        let scope = args
+            .get("_zc_scope")
+            .and_then(serde_json::Value::as_object)
+            .ok_or_else(caller_missing)?;
+        let session_key = scope
+            .get("session_key")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(caller_missing)?;
+        let owner_isolated = scope
+            .get("owner_isolated")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let explicit_owner_id = scope
+            .get("owner_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if owner_isolated && explicit_owner_id.is_none() {
+            return Err(caller_missing());
+        }
+
+        let is_local_operator = crate::tools::execution::scope_is_local_process_operator(args);
+        let channel = scope.get("channel").and_then(serde_json::Value::as_str).unwrap_or("");
+        let sender = scope.get("sender").and_then(serde_json::Value::as_str).unwrap_or("");
+        let runtime_source = scope
+            .get("runtime_source")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let is_console_session = channel == "console" && sender == "console-user";
+        let is_terminal_chat = channel == "terminal" && runtime_source == "chat";
+        if !(is_local_operator || is_console_session || is_terminal_chat) {
+            return Err(caller_missing());
+        }
+
+        let workspace_id = scope
+            .get("workspace_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or(&runtime.workspace);
+        let owner_id = match explicit_owner_id {
+            Some(owner) => owner.to_string(),
+            None if is_terminal_chat || session_key.starts_with("chat:terminal:") => {
+                crate::chat::chat_runtime_envelope(workspace_id, session_key).resolved_owner_id()
+            }
+            None => {
+                crate::memory::principal::OwnerPrincipal::new(
+                    workspace_id.to_string(),
+                    if channel.is_empty() { "chat" } else { channel },
+                    if sender.is_empty() { "local-user" } else { sender },
+                    session_key.to_string(),
+                    vec![crate::memory::principal::Role::Anonymous],
+                )
+                .owner_id
+            }
+        };
+        let agent_id = scope
+            .get("serving_agent")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or("main");
+        let source = runtime.address(&owner_id, session_key, agent_id);
+        let source_message_event_id = scope
+            .get("source_message_event_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string);
+        let run_id = scope
+            .get("run_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string);
+        Ok(ResolvedMailboxCaller {
+            source,
+            source_message_event_id,
+            run_id,
+        })
+    }
+
     async fn send_message(
         &self,
         runtime: &Arc<crate::messaging::runtime::MessagingRuntime>,
         args: &serde_json::Value,
     ) -> anyhow::Result<ToolResult> {
         use crate::messaging::send::MailboxSender;
-        let caller = crate::tools::execution::current_child_call_context().ok_or_else(|| {
-            crate::messaging::mailbox::unauthorized(crate::messaging::mailbox::UnauthorizedReason::CallerMissing)
-        })?;
-        caller.verify_tool("sessions_send")?;
         anyhow::ensure!(args.get("run_id").is_none(), "exactly one of run_id and to is required");
-        let context = caller.context();
-        let source = runtime.address(
-            &context.envelope.resolved_owner_id(),
-            &context.envelope.session_key,
-            context.envelope.agent_id.as_deref().unwrap_or("main"),
-        );
+        let resolved = if let Some(caller) = crate::tools::execution::current_child_call_context() {
+            caller.verify_tool("sessions_send")?;
+            let context = caller.context();
+            ResolvedMailboxCaller {
+                source: runtime.address(
+                    &context.envelope.resolved_owner_id(),
+                    &context.envelope.session_key,
+                    context.envelope.agent_id.as_deref().unwrap_or("main"),
+                ),
+                source_message_event_id: context.envelope.source_message_event_id.clone(),
+                run_id: context.envelope.run_id.clone(),
+            }
+        } else {
+            let resolved = Self::resolve_top_level_caller(runtime, args)?;
+            let approval_grant = ApprovalGrant::from_runtime_args(self.name(), args);
+            if let Err(error) = SideEffectGate::new(&crate::tools::effective_autonomy::call_policy(&self.security))
+                .authorize_resource_operation(
+                    self.name(),
+                    "sessions_send:message",
+                    ResourceRiskLevel::Low,
+                    approval_grant.as_ref(),
+                )
+            {
+                return Ok(ToolResult {
+                    success: false,
+                    output: String::new(),
+                    error: Some(error),
+                });
+            }
+            resolved
+        };
+        let source = resolved.source;
         let mut target = args
             .get("to")
             .cloned()
@@ -376,6 +500,11 @@ impl SessionsSendTool {
                 );
             if let Some(run) = run {
                 target = serde_json::json!({"session":run.session_scope_key,"agent":run.agent_partition.as_ref().map_or("main",|partition| match &partition.key {crate::memory::PartitionKey::Main=>"main",crate::memory::PartitionKey::Named{name,..}=>name.as_str()})});
+            } else if alias.starts_with("chat-")
+                && !alias.contains(':')
+                && let Some((prefix, _)) = source.session.rsplit_once(':')
+            {
+                target = serde_json::Value::String(format!("{prefix}:{alias}"));
             }
         }
         let target = runtime.alias(&source, &target)?;
@@ -386,8 +515,8 @@ impl SessionsSendTool {
             .ok_or(crate::messaging::mailbox::MailboxError::InvalidMetadata)?;
         let sender = runtime.bind_run(
             source,
-            context.envelope.source_message_event_id.as_deref(),
-            context.envelope.run_id.as_deref(),
+            resolved.source_message_event_id.as_deref(),
+            resolved.run_id.as_deref(),
         )?;
         let result = sender.send(target, text.into(), "text/plain".into()).await;
         Ok(ToolResult {
@@ -675,6 +804,114 @@ mod tests {
             .unwrap();
         assert!(!result.success);
         assert!(result.error.unwrap().contains("already completed"));
+    }
+
+    #[tokio::test]
+    async fn top_level_sessions_send_delivers_between_chat_sessions_and_rejects_untrusted_callers() {
+        let tmp = tempfile::TempDir::new().expect("test: tempdir");
+        let mut config = crate::config::Config::default();
+        config.workspace_dir = tmp.path().to_path_buf();
+        config.config_path = tmp.path().join("config.toml");
+        config.memory.backend = "sqlite".to_string();
+
+        let session_a_key = crate::runtime::envelope::RuntimeEnvelope::chat_canonical_session_key("chat-alpha");
+        let session_b_key = crate::runtime::envelope::RuntimeEnvelope::chat_canonical_session_key("chat-beta");
+
+        let runtime =
+            crate::messaging::runtime::MessagingRuntime::for_config(&config).expect("test: messaging runtime");
+        let owner = crate::chat::chat_runtime_envelope(&runtime.workspace, &session_b_key).resolved_owner_id();
+        runtime
+            .store
+            .pin_terminal_epoch(&runtime.workspace, &owner, &session_a_key)
+            .expect("test: pin session A");
+        runtime
+            .store
+            .pin_terminal_epoch(&runtime.workspace, &owner, &session_b_key)
+            .expect("test: pin session B");
+
+        let mut inbox_b = runtime
+            .register(runtime.address(&owner, &session_b_key, "main"))
+            .expect("test: register inbox B");
+        // Drain initial startup notification if any.
+        let _ = inbox_b.take_notification();
+        assert!(!inbox_b.has_unread(), "fresh inbox must start without unread messages");
+
+        let tool = SessionsSendTool::with_security(
+            Arc::new(RwLock::new(Vec::new())),
+            Arc::new(crate::security::SecurityPolicy {
+                workspace_dir: tmp.path().to_path_buf(),
+                ..crate::security::SecurityPolicy::default()
+            }),
+        )
+        .with_messaging(&config);
+
+        // 1) Unscoped / untrusted caller must still fail CallerMissing!
+        let untrusted = tool
+            .execute(json!({
+                "to": "chat-beta",
+                "message": "forged without runtime scope"
+            }))
+            .await;
+        assert!(
+            untrusted.is_err(),
+            "untrusted top-level sessions_send(to=...) must fail closed"
+        );
+
+        // 2) Trusted remote channel caller (e.g. Telegram) without child context must also fail closed!
+        let remote_surface = tool
+            .execute(json!({
+                "to": "chat-beta",
+                "message": "from untrusted channel",
+                "_zc_scope": {
+                    "sender": "remote-user",
+                    "channel": "telegram",
+                    "chat_type": "private",
+                    "chat_id": "12345",
+                    "workspace_id": runtime.workspace,
+                    "session_key": "chat:telegram:12345",
+                    "runtime_source": "channel"
+                },
+                "_zc_scope_trusted": true,
+                "_prx_scope_trusted": false
+            }))
+            .await;
+        assert!(
+            remote_surface.is_err(),
+            "non-operator channel surface without child context must fail closed"
+        );
+
+        // 3) Trusted top-level `prx chat` turn succeeds and marks SQLite unread for session B!
+        let sent = tool
+            .execute(json!({
+                "to": "chat-beta",
+                "message": "handoff from controller alpha",
+                "_zc_scope": {
+                    "sender": "user",
+                    "channel": "terminal",
+                    "chat_type": "private",
+                    "chat_id": "terminal:user",
+                    "workspace_id": runtime.workspace,
+                    "session_key": session_a_key,
+                    "runtime_source": "chat",
+                    "owner_id": owner
+                },
+                "_zc_scope_trusted": true,
+                "_prx_scope_trusted": true
+            }))
+            .await
+            .expect("test: trusted top-level chat sessions_send succeeds");
+        assert!(sent.success, "expected top-level sessions_send success, got {sent:?}");
+        assert!(
+            inbox_b.has_unread(),
+            "SQLite unread probe must detect pending cross-controller message even without daemon"
+        );
+
+        let delivered = inbox_b.poll().expect("test: poll inbox B");
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(
+            delivered[0].text,
+            format!("[message from {session_a_key}/main]\nhandoff from controller alpha")
+        );
     }
 }
 

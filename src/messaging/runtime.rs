@@ -509,6 +509,12 @@ impl SessionInbox {
     pub(crate) fn live(&self) -> bool {
         self.runtime.store.validate_scope(&self.scope, &self.address).is_ok()
     }
+    pub fn has_unread(&self) -> bool {
+        self.runtime
+            .store
+            .has_pending(&self.scope, &self.address)
+            .unwrap_or(false)
+    }
     pub fn take_notification(&mut self) -> bool {
         self.receiver.try_recv().is_ok()
     }
