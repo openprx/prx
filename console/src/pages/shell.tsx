@@ -7,11 +7,13 @@ import { Card } from "../components/ui/card";
 import { Drawer } from "../components/ui/drawer";
 import { Icon } from "../components/ui/icon";
 import { Modal } from "../components/ui/modal";
+import { diyProfile, diyUiPlugins, startDiyRuntime } from "../diy/store";
 import { type MessageKey, t } from "../i18n";
 import { signOut } from "../lib/api";
 import { startLive } from "../lib/live";
 import { bootstrap, connection } from "../lib/store";
 import { closeTab, openTab, openTabs, pinned } from "../lib/tabs";
+import { SlotHost } from "../slots/SlotHost";
 import { Agents } from "./agents";
 import { Approvals } from "./approvals";
 import { Changes } from "./changes";
@@ -20,12 +22,15 @@ import { Chat } from "./chat";
 import { Config } from "./config";
 import { Cost } from "./cost";
 import { DecisionEngine } from "./decision-engine";
+import { Diy } from "./diy";
 import { Hooks } from "./hooks";
 import { Logs } from "./logs";
+import { Market } from "./market";
 import { Mcp } from "./mcp";
 import { Memory } from "./memory";
 import { Models } from "./models";
 import { Overview } from "./overview";
+import { PluginView } from "./plugin-view";
 import { Plugins } from "./plugins";
 import { Language, Theme } from "./preferences";
 import { Prompts } from "./prompts";
@@ -38,6 +43,17 @@ import { Sessions } from "./sessions";
 import { Skills } from "./skills";
 import { Terminals } from "./terminals";
 import { Xin } from "./xin";
+
+function parsePluginPath(pathname: string): string | null {
+  const match = /^\/plugin\/([^/]+)$/.exec(pathname);
+  if (!match?.[1]) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+}
+
 export function Shell() {
   const studios = {
     "/agents": Agents,
@@ -61,6 +77,8 @@ export function Shell() {
     "/changes": Changes,
     "/cost": Cost,
     "/logs": Logs,
+    "/market": Market,
+    "/diy": Diy,
   };
   const location = useLocation();
   const navigate = useNavigate();
@@ -68,10 +86,21 @@ export function Shell() {
   const [drawer, setDrawer] = createSignal(false);
   const [palette, setPalette] = createSignal(false);
   const [query, setQuery] = createSignal("");
-  const active = () => pageFor(location.pathname)?.path ?? "/overview";
+
+  const active = () => {
+    const pluginId = parsePluginPath(location.pathname);
+    if (pluginId) return `/plugin/${encodeURIComponent(pluginId)}`;
+    return pageFor(location.pathname)?.path ?? (diyProfile().default_route || "/overview");
+  };
+
   createEffect(active, (path) => openTab(path));
-  const stop = startLive();
-  onCleanup(stop);
+  const stopLive = startLive();
+  const stopDiy = startDiyRuntime();
+  onCleanup(() => {
+    stopLive();
+    stopDiy();
+  });
+
   const shortcut = (e: KeyboardEvent) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
@@ -81,48 +110,123 @@ export function Shell() {
   };
   window.addEventListener("keydown", shortcut);
   onCleanup(() => window.removeEventListener("keydown", shortcut));
+
   const close = (path: string) => {
     const next = closeTab(path);
     if (next && active() === path) navigate(next);
   };
+
+  const tabLabel = (path: string): string => {
+    const pluginId = parsePluginPath(path);
+    if (pluginId) {
+      return diyUiPlugins().find((p) => p.id === pluginId)?.name ?? pluginId;
+    }
+    return t(pageFor(path)?.label ?? "nav.overview");
+  };
+
+  const visiblePinned = () => {
+    const cfg = diyProfile().sidebar;
+    return cfg.pinned
+      .filter((path) => !cfg.hidden.includes(path))
+      .map((path) => pageFor(path))
+      .filter((p): p is (typeof pages)[number] => Boolean(p));
+  };
+
+  const orderedGroupPages = (groupPages: readonly (readonly [string, unknown])[]) => {
+    const cfg = diyProfile().sidebar;
+    const filtered = groupPages.filter(([id]) => !cfg.hidden.includes(`/${id}`));
+    if (cfg.order.length === 0) return filtered;
+    const rank = new Map(cfg.order.map((path, idx) => [path, idx]));
+    return [...filtered].sort(([a], [b]) => {
+      const ra = rank.get(`/${a}`) ?? Number.MAX_SAFE_INTEGER;
+      const rb = rank.get(`/${b}`) ?? Number.MAX_SAFE_INTEGER;
+      return ra - rb;
+    });
+  };
+
   const nav = () => (
     <nav aria-label={t("navigation")} class="flex flex-col gap-4 p-2">
+      <Show when={visiblePinned().length > 0}>
+        <div>
+          <Show when={!rail() || drawer()}>
+            <h2 class="px-2 py-1 text-size-caption font-semibold uppercase text-secondary">
+              {t("diy.pinned")}
+            </h2>
+          </Show>
+          <For each={visiblePinned()}>
+            {(item) => (
+              <a
+                href={item.path}
+                title={t(item.label)}
+                aria-current={active() === item.path ? "page" : undefined}
+                onClick={() => setDrawer(false)}
+                class={`flex items-center gap-3 rounded-button p-2 hover:bg-selected ${active() === item.path ? "bg-selected text-accent" : ""}`}
+              >
+                <Icon icon={item.icon} />
+                <Show when={!rail() || drawer()}>{t(item.label)}</Show>
+              </a>
+            )}
+          </For>
+        </div>
+      </Show>
       <For each={groups}>
-        {(group) => (
-          <div>
-            <Show when={!rail() || drawer()}>
-              <h2 class="px-2 py-1 text-size-caption font-semibold uppercase text-secondary">
-                {t(group.label as MessageKey)}
-              </h2>
+        {(group) => {
+          const items = () => orderedGroupPages(group.pages);
+          return (
+            <Show when={items().length > 0}>
+              <div>
+                <Show when={!rail() || drawer()}>
+                  <h2 class="px-2 py-1 text-size-caption font-semibold uppercase text-secondary">
+                    {t(group.label as MessageKey)}
+                  </h2>
+                </Show>
+                <For each={items()}>
+                  {([id, icon]) => (
+                    <a
+                      href={`/${id}`}
+                      title={t(`nav.${id}` as MessageKey)}
+                      aria-current={active() === `/${id}` ? "page" : undefined}
+                      onClick={() => setDrawer(false)}
+                      class={`flex items-center gap-3 rounded-button p-2 hover:bg-selected ${active() === `/${id}` ? "bg-selected text-accent" : ""}`}
+                    >
+                      <Icon icon={icon as typeof Menu} />
+                      <Show when={!rail() || drawer()}>{t(`nav.${id}` as MessageKey)}</Show>
+                    </a>
+                  )}
+                </For>
+              </div>
             </Show>
-            <For each={group.pages}>
-              {([id, icon]) => (
-                <a
-                  href={`/${id}`}
-                  title={t(`nav.${id}` as MessageKey)}
-                  aria-current={active() === `/${id}` ? "page" : undefined}
-                  onClick={() => setDrawer(false)}
-                  class={`flex items-center gap-3 rounded-button p-2 hover:bg-selected ${active() === `/${id}` ? "bg-selected text-accent" : ""}`}
-                >
-                  <Icon icon={icon} />
-                  <Show when={!rail() || drawer()}>{t(`nav.${id}` as MessageKey)}</Show>
-                </a>
-              )}
-            </For>
-          </div>
-        )}
+          );
+        }}
       </For>
+      <SlotHost
+        slot="sidebar.nav"
+        activePath={active()}
+        compactRail={rail() && !drawer()}
+        onSelect={() => setDrawer(false)}
+      />
     </nav>
   );
+
+  const brandTitle = () => diyProfile().brand.title.trim() || "PRX";
+  const brandSubtitle = () => diyProfile().brand.subtitle.trim();
+
   return (
     <div class="flex h-dvh overflow-hidden">
       <aside
         class={`hidden shrink-0 flex-col overflow-y-auto border-e border-line bg-nav md:flex ${rail() ? "w-14" : "w-60"}`}
       >
-        <Button variant="ghost" ariaLabel={t("navigation")} onClick={() => setRail((x) => !x)}>
-          <Icon icon={Menu} />
-          <Show when={!rail()}>PRX</Show>
-        </Button>
+        <div class="flex flex-col border-b border-line p-2">
+          <Button variant="ghost" ariaLabel={t("navigation")} onClick={() => setRail((x) => !x)}>
+            <Icon icon={Menu} />
+            <Show when={!rail()}>
+              <span class="truncate font-semibold">{brandTitle()}</span>
+            </Show>
+          </Button>
+          <Show when={!rail() && brandSubtitle()}>
+            <p class="truncate px-2 text-size-caption text-secondary">{brandSubtitle()}</p>
+          </Show>
+        </div>
         {nav()}
       </aside>
       <div class="flex min-w-0 flex-1 flex-col">
@@ -151,6 +255,7 @@ export function Shell() {
           <Badge>
             <bdi>{bootstrap.state().value?.autonomy ?? t("common.unknown")}</bdi>
           </Badge>
+          <SlotHost slot="statusBar" />
           <div class="flex flex-wrap items-center gap-2 ms-auto">
             <Theme />
             <Language />
@@ -186,7 +291,7 @@ export function Shell() {
                     if (e.key === "Delete") close(path);
                   }}
                 >
-                  {t(pageFor(path)?.label ?? "nav.overview")}
+                  {tabLabel(path)}
                 </a>
                 <Show when={!pinned.includes(path)}>
                   <button
@@ -206,6 +311,7 @@ export function Shell() {
           <For each={openTabs()}>
             {(path) => {
               const shown = () => active() === path;
+              const pluginId = () => parsePluginPath(path);
               return (
                 <section
                   id={`panel${path}`}
@@ -219,30 +325,38 @@ export function Shell() {
                     fallback={
                       <div class="mx-auto flex max-w-6xl flex-col gap-4 p-4">
                         <Show
-                          when={path === "/overview"}
+                          when={pluginId()}
                           fallback={
-                            <>
-                              <h1 class="text-size-page font-semibold">
-                                {t(pageFor(path)?.label ?? "nav.overview")}
-                              </h1>
-                              <Show
-                                when={path === "/prompts" || path in studios}
-                                fallback={
-                                  <Card>
-                                    <h2 class="font-semibold">{t("placeholder.title")}</h2>
-                                    <p class="text-secondary">{t("placeholder.body")}</p>
-                                  </Card>
-                                }
-                              >
-                                {(() => {
-                                  const Studio = studios[path as keyof typeof studios] ?? Prompts;
-                                  return <Studio />;
-                                })()}
-                              </Show>
-                            </>
+                            <Show
+                              when={path === "/overview"}
+                              fallback={
+                                <>
+                                  <h1 class="text-size-page font-semibold">
+                                    {t(pageFor(path)?.label ?? "nav.overview")}
+                                  </h1>
+                                  <Show
+                                    when={path === "/prompts" || path in studios}
+                                    fallback={
+                                      <Card>
+                                        <h2 class="font-semibold">{t("placeholder.title")}</h2>
+                                        <p class="text-secondary">{t("placeholder.body")}</p>
+                                      </Card>
+                                    }
+                                  >
+                                    {(() => {
+                                      const Studio =
+                                        studios[path as keyof typeof studios] ?? Prompts;
+                                      return <Studio />;
+                                    })()}
+                                  </Show>
+                                </>
+                              }
+                            >
+                              <Overview />
+                            </Show>
                           }
                         >
-                          <Overview />
+                          {(id) => <PluginView pluginId={id()} />}
                         </Show>
                       </div>
                     }
@@ -284,6 +398,7 @@ export function Shell() {
                 </a>
               )}
             </For>
+            <SlotHost slot="commandPalette" query={query()} onSelect={() => setPalette(false)} />
           </div>
         </Modal>
       </Show>

@@ -1,19 +1,18 @@
-import { createSignal, For } from "solid-js";
-import { locale, setLocale, t } from "../i18n";
+import { For } from "solid-js";
+import { applyTheme, diySkins, mode, setActiveSkin, setColorMode, skin } from "../diy/store";
+import { locale, type MessageKey, setLocale, t } from "../i18n";
 import { locales } from "../i18n/locales";
 
-const skins = ["jade", "cyber", "amber", "crimson", "mono"];
-const [skin, setSkin] = createSignal(
-  skins.find((x) => x === localStorage.getItem("prx.skin")) ?? "jade",
-);
-const [mode, setMode] = createSignal(
-  localStorage.getItem("prx.mode") ??
-    (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"),
-);
-export function applyTheme(nextSkin = skin(), nextMode = mode()) {
-  document.documentElement.dataset.skin = nextSkin;
-  document.documentElement.dataset.mode = nextMode;
-}
+export { applyTheme };
+
+const BUILTIN_SKIN_KEYS: Record<string, MessageKey> = {
+  jade: "skin.jade",
+  cyber: "skin.cyber",
+  amber: "skin.amber",
+  crimson: "skin.crimson",
+  mono: "skin.mono",
+};
+
 export function Language() {
   return (
     <select
@@ -27,6 +26,7 @@ export function Language() {
     </select>
   );
 }
+
 export function Theme() {
   return (
     <>
@@ -34,22 +34,22 @@ export function Theme() {
         aria-label={t("skin")}
         value={skin()}
         onChange={(e) => {
-          const next = e.currentTarget.value;
-          setSkin(next);
-          localStorage.setItem("prx.skin", next);
-          applyTheme(next, mode());
+          setActiveSkin(e.currentTarget.value);
         }}
       >
-        <For each={skins}>{(s) => <option value={s}>{t(`skin.${s}` as "skin.jade")}</option>}</For>
+        <For each={diySkins()}>
+          {(s) => {
+            const builtinKey = BUILTIN_SKIN_KEYS[s.id];
+            return <option value={s.id}>{builtinKey ? t(builtinKey) : s.name}</option>;
+          }}
+        </For>
       </select>
       <button
         type="button"
         class="rounded-button border border-line px-2"
         onClick={() => {
           const next = mode() === "dark" ? "light" : "dark";
-          setMode(next);
-          localStorage.setItem("prx.mode", next);
-          applyTheme(skin(), next);
+          setColorMode(next);
         }}
       >
         {t(mode() === "dark" ? "mode.light" : "mode.dark")}

@@ -3,10 +3,10 @@
 
 @layer base {
   body {
-    background: var(--prx-bg);
-    color: var(--prx-text);
-    font-family: system-ui, sans-serif;
-    font-size: 0.9375rem;
+    background: var(--color-bg);
+    color: var(--color-primary);
+    font-family: var(--font-sans, system-ui, sans-serif);
+    font-size: var(--prx-body-size);
   }
   button,
   select {
@@ -17,20 +17,20 @@
     opacity: 0.6;
   }
   :focus-visible {
-    outline: 2px solid var(--prx-accent);
+    outline: 2px solid var(--color-accent);
     outline-offset: 3px;
   }
   select {
-    background: var(--prx-input);
-    border: 1px solid var(--prx-input-border);
-    border-radius: 0.5rem;
+    background: var(--color-input);
+    border: 1px solid var(--color-input-border);
+    border-radius: var(--radius-input);
     padding-block: 0.4rem;
     padding-inline: 0.6rem;
     max-inline-size: 100%;
   }
   kbd {
     font-size: 0.75rem;
-    color: var(--prx-muted);
+    color: var(--color-secondary);
   }
 }
 @layer components {
@@ -43,31 +43,31 @@
     padding-block: 0.4rem;
     padding-inline: 0.75rem;
     border: 1px solid transparent;
-    border-radius: 0.5rem;
+    border-radius: var(--radius-button);
     font-weight: 500;
   }
   .prx-button-primary {
-    background: var(--prx-accent);
+    background: var(--color-accent);
     color: var(--prx-accent-ink);
   }
   .prx-button-secondary {
-    background: var(--prx-card);
-    border-color: var(--prx-line);
+    background: var(--color-card);
+    border-color: var(--color-line);
   }
   .prx-button-ghost {
     background: transparent;
   }
   .prx-button-danger {
-    color: var(--prx-danger);
+    color: var(--color-danger);
     border-color: currentColor;
   }
   .prx-button:not(:disabled):hover {
     box-shadow: inset 0 0 0 100px rgb(128 128 128 / 12%);
   }
   .prx-input {
-    background: var(--prx-input);
-    border: 1px solid var(--prx-input-border);
-    border-radius: 0.5rem;
+    background: var(--color-input);
+    border: 1px solid var(--color-input-border);
+    border-radius: var(--radius-input);
     padding: 0.625rem;
     min-inline-size: 0;
   }
@@ -79,12 +79,12 @@
   }
   .prx-card {
     display: grid;
-    gap: 1rem;
+    gap: var(--prx-card-gap);
     min-inline-size: 0;
-    padding: 1rem;
-    border: 1px solid var(--prx-line);
-    border-radius: 0.75rem;
-    background: var(--prx-card);
+    padding: var(--prx-card-pad);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-card);
+    background: var(--color-card);
     align-content: start;
   }
   .prx-badge {

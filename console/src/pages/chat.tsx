@@ -5,10 +5,12 @@ import { Inspector } from "../components/chat/Inspector";
 import { type Artifact, MarkdownAst } from "../components/chat/MarkdownAst";
 import { ThreadList } from "../components/chat/ThreadList";
 import { Button } from "../components/ui/button";
+import { subscribeChatDraftInsert } from "../diy/store";
 import { t } from "../i18n";
 import { get, post } from "../lib/api";
 import { subscribeSync } from "../lib/live";
 import { agents, prompts, sessions, status } from "../lib/store";
+import { SlotHost } from "../slots/SlotHost";
 
 type Message = { role: string; content: string; timestamp: string; message_id?: string };
 type Job = {
@@ -171,10 +173,14 @@ export function Chat(props: { sessionId?: string } = {}) {
       }));
     }
   });
+  const unsubDraft = subscribeChatDraftInsert((text) => {
+    setDraft((previous) => (previous.trim() ? `${previous}\n${text}` : text));
+  });
   onCleanup(() => {
     disposed = true;
     clearInterval(timer);
     unsub();
+    unsubDraft();
   });
   async function newThread() {
     try {
@@ -265,6 +271,7 @@ export function Chat(props: { sessionId?: string } = {}) {
         <span class="text-secondary">
           {t("chat.model")}: <bdi>{status.state().value?.model ?? t("common.unknown")}</bdi>
         </span>
+        <SlotHost slot="chat.toolbar" context={{ sessionId: current() }} />
         <Button
           class="ms-auto"
           variant="secondary"
@@ -292,6 +299,7 @@ export function Chat(props: { sessionId?: string } = {}) {
           />
         </Show>
         <section class="flex min-h-0 min-w-0 flex-1 flex-col">
+          <SlotHost slot="session.dashboard" context={{ sessionId: current() }} />
           <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
             <Show when={loading()}>
               <p role="status">{t("common.loading")}</p>
@@ -311,14 +319,24 @@ export function Chat(props: { sessionId?: string } = {}) {
                 >
                   <header class="mb-2 flex items-center justify-between gap-2 text-size-caption text-secondary">
                     <bdi>{message.role}</bdi>
-                    <Button
-                      variant="ghost"
-                      onClick={() =>
-                        void navigator.clipboard.writeText(message.content).catch(() => {})
-                      }
-                    >
-                      {t("chat.copy")}
-                    </Button>
+                    <div class="flex items-center gap-1">
+                      <SlotHost
+                        slot="chat.messageAction"
+                        context={{
+                          sessionId: current(),
+                          role: message.role,
+                          messageId: message.message_id,
+                        }}
+                      />
+                      <Button
+                        variant="ghost"
+                        onClick={() =>
+                          void navigator.clipboard.writeText(message.content).catch(() => {})
+                        }
+                      >
+                        {t("chat.copy")}
+                      </Button>
+                    </div>
                   </header>
                   <MarkdownAst text={message.content} onArtifact={openArtifact} />
                 </article>
@@ -359,6 +377,7 @@ export function Chat(props: { sessionId?: string } = {}) {
             templates={prompts.state().value ?? []}
           />
         </section>
+        <SlotHost slot="chat.rightPanel" context={{ sessionId: current() }} />
         <Show when={inspectorOpen()}>
           <Inspector
             artifact={artifact()}

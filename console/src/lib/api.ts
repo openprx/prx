@@ -86,6 +86,13 @@ function mutationAllowed(method: Method, path: string): boolean {
         "/api/plugins/refresh",
         "/api/plugins/install",
         "/api/plugins/update",
+        "/api/console/diy/patch/revert",
+        "/api/console/diy/reload",
+        "/api/console/diy/bundle/export",
+        "/api/console/diy/bundle/import",
+        "/api/console/skins/install",
+        "/api/console/ui-plugins/install",
+        "/api/console/market/sources",
       ].includes(path) ||
       new RegExp(`^/api/(agents/${segment}/purge|providers/${segment}/test)$`).test(path) ||
       new RegExp(
@@ -109,21 +116,24 @@ function mutationAllowed(method: Method, path: string): boolean {
         "/api/gateway/targeted-agents",
         "/api/config/secrets",
         "/api/decision-engine/credential",
+        "/api/console/diy/profile",
+        "/api/console/diy/patch",
       ].includes(path) ||
       new RegExp(
-        `^/api/(prompts/${segment}|agents/${segment}|providers/${segment}/credential|config/files/${segment}|hooks/${segment})$`,
+        `^/api/(prompts/${segment}|agents/${segment}|providers/${segment}/credential|config/files/${segment}|hooks/${segment}|console/ui-plugins/${segment}/kv)$`,
       ).test(path)
     );
   if (method === "PATCH")
     return (
       new RegExp(`^/api/skills/${segment}/toggle$`).test(path) ||
+      new RegExp(`^/api/console/ui-plugins/${segment}/toggle$`).test(path) ||
       path === "/api/models" ||
       new RegExp(`^/api/(providers|routes)/${segment}$`).test(path)
     );
   if (method === "DELETE")
     return (
       new RegExp(
-        `^/api/(chat-sessions/${segment}|sessions/${segment}/approvals/${segment}|xin/(goals|tasks)/${segment}|cron/jobs/${segment}|hooks/${segment}|skills/${segment}|plugins/${segment})$`,
+        `^/api/(chat-sessions/${segment}|sessions/${segment}/approvals/${segment}|xin/(goals|tasks)/${segment}|cron/jobs/${segment}|hooks/${segment}|skills/${segment}|plugins/${segment}|console/skins/${segment}|console/ui-plugins/${segment})$`,
       ).test(path) ||
       path === "/api/owner-files" ||
       path === "/api/models" ||
@@ -186,7 +196,11 @@ async function requestResponse(
         ? body.reason
         : typeof body?.error === "string"
           ? body.error
-          : undefined;
+          : typeof body?.error?.message === "string"
+            ? body.error.message
+            : typeof body?.error?.code === "string"
+              ? body.error.code
+              : undefined;
     const details =
       response.status === 428 || response.status === 409
         ? Object.fromEntries(

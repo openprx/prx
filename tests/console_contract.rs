@@ -218,6 +218,11 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
                             | "/api/xin/goals/${encodeURIComponent(id)}/steps"
                             | "/api/xin/steps/${encodeURIComponent(step.id)}/retry"
                             | "/api/xin/steps/${encodeURIComponent(step.id)}/skip"
+                            | "/api/console/skins/${encodeURIComponent(id)}"
+                            | "/api/console/ui-plugins/${encodeURIComponent(id)}/toggle"
+                            | "/api/console/ui-plugins/${encodeURIComponent(id)}"
+                            | "/api/console/ui-plugins/${encodeURIComponent(id)}/kv"
+                            | "/api/console/market/index?${suffix}"
                     ),
                     "{path} adds an unreviewed dynamic endpoint: {endpoint}"
                 );
@@ -293,8 +298,21 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
                         | "/api/skills/lifecycle/status"
                         | "/api/xin/goals"
                         | "/api/xin/tasks"
+                        | "/api/console/diy/profile"
+                        | "/api/console/diy/patch"
+                        | "/api/console/diy/patch/revert"
+                        | "/api/console/diy/reload"
+                        | "/api/console/diy/events"
+                        | "/api/console/diy/bundle/export"
+                        | "/api/console/diy/bundle/import"
+                        | "/api/console/skins"
+                        | "/api/console/skins/install"
+                        | "/api/console/ui-plugins"
+                        | "/api/console/ui-plugins/install"
+                        | "/api/console/market/index"
+                        | "/api/console/market/sources"
                 ),
-                "{path} adds an endpoint outside W3: {endpoint}"
+                "{path} adds an endpoint outside W5: {endpoint}"
             );
         }
     }
@@ -359,9 +377,99 @@ fn all_fifteen_console_locales_match_english_keys() {
             .unwrap_or_else(|| panic!("{rel} must be a JSON object"));
         let actual_keys: BTreeSet<&str> = map.keys().map(String::as_str).collect();
         assert_eq!(actual_keys, expected_keys, "{rel} key set diverges from en.json");
+        assert!(
+            actual_keys.iter().any(|key| key.starts_with("market.")),
+            "{rel} missing market.* keys"
+        );
+        assert!(
+            actual_keys.iter().any(|key| key.starts_with("diy.")),
+            "{rel} missing diy.* keys"
+        );
         for (key, value) in map {
             let text = value.as_str().unwrap_or_else(|| panic!("{rel}:{key} must be a string"));
             assert!(!text.trim().is_empty(), "{rel}:{key} must not be empty");
         }
+    }
+}
+
+#[test]
+fn w5_sandbox_bridge_slots_market_and_diy_contracts_hold() {
+    let frame = read("console/src/sdk/SandboxPluginFrame.tsx");
+    assert!(
+        frame.contains("sandbox=\"allow-scripts allow-forms\""),
+        "Tier A plugin iframe must lock sandbox to allow-scripts allow-forms"
+    );
+    assert!(
+        frame.contains("referrerpolicy=\"no-referrer\""),
+        "Tier A plugin iframe must set referrerpolicy=no-referrer"
+    );
+    for (path, source) in sources() {
+        assert!(
+            !source.contains("allow-same-origin"),
+            "{path} must never grant allow-same-origin to sandboxed plugin iframes"
+        );
+    }
+
+    let bridge = read("console/src/sdk/bridge.ts");
+    for required in [
+        "prx_rpc",
+        "event.source !== iframe.contentWindow",
+        "permission_denied",
+        "theme_changed",
+        "locale_changed",
+    ] {
+        assert!(bridge.contains(required), "sandbox bridge missing {required}");
+    }
+    assert!(
+        !bridge.contains("prx_console_token") && !bridge.contains("document.cookie"),
+        "sandbox bridge must never touch auth cookies or console tokens"
+    );
+
+    let shell = read("console/src/pages/shell.tsx");
+    let routes = read("console/src/routes.tsx");
+    let diy = read("console/src/pages/diy.tsx");
+    let market = read("console/src/pages/market.tsx");
+    let diy_api = read("console/src/lib/diy-api.ts");
+
+    assert!(shell.contains("\"/market\": Market") && shell.contains("\"/diy\": Diy"));
+    assert!(routes.contains("\"/plugin/:id\""));
+    assert!(diy.contains("prx.console.bundle.v1") && diy_api.contains("prx.console.bundle.v1"));
+    assert!(market.contains("ui-plugin") && market.contains("wasm-plugin") && market.contains("mcp-server"));
+
+    for slot in [
+        "sidebar.nav",
+        "overview.widget",
+        "chat.rightPanel",
+        "chat.toolbar",
+        "chat.messageAction",
+        "session.dashboard",
+        "commandPalette",
+        "statusBar",
+    ] {
+        assert!(diy_api.contains(slot), "diy-api missing slot {slot}");
+        assert!(
+            read("console/src/slots/SlotHost.tsx").contains(slot),
+            "SlotHost missing slot {slot}"
+        );
+    }
+
+    let dist_assets = root().join("console/dist/assets");
+    let bundle = fs::read_dir(&dist_assets)
+        .expect("test: dist/assets")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("index-"))
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("js"))
+        })
+        .expect("test: built index-*.js bundle");
+    let built_js = fs::read_to_string(bundle).expect("test: read built bundle");
+    for needle in ["/market", "/diy", "prx.console.bundle.v1", "allow-scripts allow-forms"] {
+        assert!(built_js.contains(needle), "built console bundle missing {needle}");
     }
 }

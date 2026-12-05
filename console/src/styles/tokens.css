@@ -1,5 +1,5 @@
 /* PRX semantic palette. Skin accents are independent of surface contrast. */
-@theme inline {
+@theme {
   --color-*: initial;
   --color-bg: var(--prx-bg);
   --color-nav: var(--prx-nav);
@@ -37,7 +37,10 @@
   --prx-danger: #ad253c;
   --prx-accent: #087752;
   --prx-accent-ink: #ffffff;
-  --prx-selected: color-mix(in srgb, var(--prx-accent) 12%, var(--prx-bg));
+  --prx-selected: color-mix(in srgb, var(--color-accent) 12%, var(--color-bg));
+  --prx-card-pad: 1rem;
+  --prx-card-gap: 1rem;
+  --prx-body-size: 0.9375rem;
 }
 :root[data-mode="dark"] {
   color-scheme: dark;
@@ -78,4 +81,19 @@
 }
 :root[data-mode="dark"][data-skin="mono"] {
   --prx-accent: #e1e6e8;
+}
+:root[data-density="compact"] {
+  --prx-card-pad: 0.65rem;
+  --prx-card-gap: 0.65rem;
+  --prx-body-size: 0.875rem;
+}
+:root[data-density="comfortable"] {
+  --prx-card-pad: 1rem;
+  --prx-card-gap: 1rem;
+  --prx-body-size: 0.9375rem;
+}
+:root[data-density="zen"] {
+  --prx-card-pad: 1.35rem;
+  --prx-card-gap: 1.35rem;
+  --prx-body-size: 1rem;
 }
