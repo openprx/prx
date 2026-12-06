@@ -12,6 +12,6 @@ mod trace;
 pub(in crate::gateway) use trace::ConsoleTraceHub;
 pub(super) use trace::{get_session_traces, stream_session_events};
 
-include!("sessions/section_1.rs");
-include!("sessions/section_2.rs");
-include!("sessions/section_3.rs");
+include!("sessions/handlers.rs");
+include!("sessions/message_submission.rs");
+include!("sessions/inline_tests.rs");

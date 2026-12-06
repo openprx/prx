@@ -14,9 +14,9 @@ pub use refusal_record::ToolCallRefusalReason;
 pub(crate) use refusal_record::ToolRefusalNotice;
 pub(crate) use refusal_record::record_rf_call_refusal;
 
-include!("execution/section_1.rs");
-include!("execution/section_2.rs");
-include!("execution/section_3.rs");
+include!("execution/contracts.rs");
+include!("execution/service.rs");
+include!("execution/pipeline.rs");
 
 #[cfg(test)]
 pub(crate) mod tests;

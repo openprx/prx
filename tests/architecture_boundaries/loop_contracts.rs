@@ -762,8 +762,8 @@ fn src_and_tests_carry_no_cjk_characters() {
 #[test]
 fn tool_arguments_are_schema_validated_on_the_production_execution_path() {
     let root = repository_root();
-    let execution = fs::read_to_string(root.join("src/tools/execution/section_3.rs"))
-        .expect("read src/tools/execution/section_3.rs");
+    let execution =
+        fs::read_to_string(root.join("src/tools/execution/pipeline.rs")).expect("read src/tools/execution/pipeline.rs");
     let production = strip_cfg_test_items(&execution);
     let production = production.as_str();
 
@@ -823,7 +823,7 @@ fn tool_arguments_are_schema_validated_on_the_production_execution_path() {
 fn the_gateway_webhook_turn_seeds_its_spawn_boundary() {
     let root = repository_root();
     let gateway =
-        fs::read_to_string(root.join("src/gateway/implementation/section_2.rs")).expect("read src/gateway/mod.rs");
+        fs::read_to_string(root.join("src/gateway/implementation/server.rs")).expect("read src/gateway/mod.rs");
     let production = strip_cfg_test_items(&gateway);
     let production = production.as_str();
 

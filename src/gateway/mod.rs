@@ -42,6 +42,6 @@ pub(crate) mod turn_source;
 mod ui;
 mod webhook_dedup;
 
-include!("implementation/section_1.rs");
-include!("implementation/section_2.rs");
-include!("implementation/section_3.rs");
+include!("implementation/state.rs");
+include!("implementation/server.rs");
+include!("implementation/webhooks.rs");

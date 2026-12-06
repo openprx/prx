@@ -10,5 +10,5 @@
     clippy::unreadable_literal
 )]
 
-include!("tests/section_1.rs");
-include!("tests/section_2.rs");
+include!("tests/diagnostics.rs");
+include!("tests/process_and_redaction.rs");

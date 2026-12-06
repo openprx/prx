@@ -8,7 +8,7 @@
 //! external editor and the PTY handoff take the terminal explicitly and force
 //! a full clear and repaint when they return. The single-shot agent entry run
 //! in-process by xin or cron would print its reply with `println!`
-//! (`agent/entry/section_2.rs`) and interim text with `print!`
+//! (`agent/entry/execution.rs`) and interim text with `print!`
 //! (`agent/turn_engine.rs`); both stay silent while
 //! `channels::terminal::fullscreen_tui_owns_terminal()` holds, because in raw
 //! mode a `\n` without `\r` and a scroll at the bottom row leave the diffing

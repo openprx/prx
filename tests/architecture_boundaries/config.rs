@@ -89,7 +89,7 @@ fn daemon_owned_components_do_not_reload_process_config_from_disk() {
 
 #[test]
 fn gateway_and_channels_have_one_shared_config_owner() {
-    let gateway = fs::read_to_string(repository_root().join("src/gateway/implementation/section_1.rs"))
+    let gateway = fs::read_to_string(repository_root().join("src/gateway/implementation/state.rs"))
         .expect("read src/gateway/mod.rs");
     let app_state_start = gateway.find("pub struct AppState").expect("AppState");
     let app_state = &gateway[app_state_start
@@ -145,7 +145,7 @@ fn every_config_reload_entrypoint_routes_through_generation_manager() {
         ),
         ("src/config/manage/transaction.rs", "manager.reload_from_disk(trigger)"),
         (
-            "src/gateway/implementation/section_2.rs",
+            "src/gateway/implementation/server.rs",
             "reload_from_disk(crate::config::ConfigReloadTrigger::PairingPersistence)",
         ),
     ] {
@@ -394,8 +394,8 @@ pub(super) fn config_writes_route_through_the_transaction_layer() {
 #[test]
 fn the_management_cli_goes_through_the_management_service() {
     let source = [
-        "src/runtime/manage_cli/section_1.rs",
-        "src/runtime/manage_cli/section_2.rs",
+        "src/runtime/manage_cli/commands.rs",
+        "src/runtime/manage_cli/config_and_history.rs",
     ]
     .map(|path| fs::read_to_string(repository_root().join(path)).unwrap_or_else(|error| panic!("read {path}: {error}")))
     .join("\n");

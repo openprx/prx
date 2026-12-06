@@ -1,4 +1,4 @@
 #![cfg(test)]
 
-include!("tests/section_1.rs");
-include!("tests/section_2.rs");
+include!("tests/dispatch_and_lineage.rs");
+include!("tests/agentic_and_overrides.rs");

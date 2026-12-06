@@ -194,11 +194,11 @@ pub(super) fn outbound_middleware_has_one_production_owner() {
 #[test]
 fn production_tool_loop_memory_is_wired_to_request_context_events() {
     for relative in [
-        "src/agent/entry/section_1.rs",
+        "src/agent/entry/turn_proof.rs",
         "src/channels/turn.rs",
         "src/chat/run/provider_turn.rs",
-        "src/gateway/api/sessions/section_1.rs",
-        "src/gateway/implementation/section_2.rs",
+        "src/gateway/api/sessions/handlers.rs",
+        "src/gateway/implementation/server.rs",
         "src/session_worker/runner/run.rs",
         "src/tools/delegate.rs",
         "src/tools/sessions_spawn/task_mode.rs",

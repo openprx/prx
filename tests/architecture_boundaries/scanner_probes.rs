@@ -842,12 +842,12 @@ fn mutation_proof_compaction_producer_guard() {
 fn mutation_proof_gateway_registration_guard() {
     for (path, old, new) in [
         (
-            "src/gateway/implementation/section_2.rs",
+            "src/gateway/implementation/server.rs",
             "run_gateway_inner(host, port, config, shared_config, shutdown, None).await",
             "Ok(())",
         ),
         (
-            "src/gateway/implementation/section_2.rs",
+            "src/gateway/implementation/server.rs",
             "let (channels_registry, spawn_tools_handle) = register_gateway_turn_tools(",
             "let (channels_registry, spawn_tools_handle) = unreviewed_gateway_turn_tools(",
         ),

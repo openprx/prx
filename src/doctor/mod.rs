@@ -8,5 +8,5 @@ mod provider_circuits;
 mod tests;
 mod workers;
 
-include!("implementation/section_1.rs");
-include!("implementation/section_2.rs");
+include!("implementation/diagnostics.rs");
+include!("implementation/config_and_daemon.rs");

@@ -1,3 +1,3 @@
 //! SQLite memory reads, writes and embedding search.
-include!("recall/section_1.rs");
-include!("recall/section_2.rs");
+include!("recall/write_and_index.rs");
+include!("recall/query_and_forget.rs");

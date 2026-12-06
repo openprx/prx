@@ -2097,16 +2097,16 @@ order by a background worker, never awaited by a turn.
 
 | Event | Emitted | Surfaces | `data` fields |
 |-------|---------|----------|---------------|
-| `agent_start` | Terminal chat after its session key is known, with that session key (`src/chat/run.rs`); single-shot agent entry; scheduled entry, with the run's session key (`src/agent/entry/section_2.rs`) | terminal, single-shot, scheduled agent entry | `provider`, `model` |
-| `agent_end` | Terminal chat at exit, one-shot and interactive (`src/chat/run.rs`); single-shot and scheduled agent entry (`src/agent/entry/section_2.rs`) | terminal, single-shot, scheduled agent entry | `duration_ms`, `tokens_used` (null) |
-| `session_opened` | A terminal chat session opened or resumed (`src/chat/run.rs`); a Console session created (`src/gateway/api/sessions/section_1.rs`); a caller-keyed session claimed (`src/gateway/api/sessions/rf_message.rs`) | terminal, Console, keyed (rf) | `resumed`, `surface`, `title` |
+| `agent_start` | Terminal chat after its session key is known, with that session key (`src/chat/run.rs`); single-shot agent entry; scheduled entry, with the run's session key (`src/agent/entry/execution.rs`) | terminal, single-shot, scheduled agent entry | `provider`, `model` |
+| `agent_end` | Terminal chat at exit, one-shot and interactive (`src/chat/run.rs`); single-shot and scheduled agent entry (`src/agent/entry/execution.rs`) | terminal, single-shot, scheduled agent entry | `duration_ms`, `tokens_used` (null) |
+| `session_opened` | A terminal chat session opened or resumed (`src/chat/run.rs`); a Console session created (`src/gateway/api/sessions/handlers.rs`); a caller-keyed session claimed (`src/gateway/api/sessions/rf_message.rs`) | terminal, Console, keyed (rf) | `resumed`, `surface`, `title` |
 | `session_ended` | A terminal chat session exits (`src/chat/run.rs`) | terminal | `reason`, `turns`, `duration_ms` |
 | `turn_opened` | The turn engine starts a turn (`src/agent/turn_engine.rs`, `run_turn`) | every surface, including children | `input_chars`, `surface` |
 | `llm_request` | Each model round (`turn_engine.rs`) | every surface | `provider`, `model`, `messages_count`, `system_prompt_sha256`, `system_prompt_chars`, `tool_snapshot_sha256`, `tool_count` |
 | `llm_response` | Each model round | every surface | `provider`, `model`, `duration_ms`, `success`, `error_message` |
 | `tool_call_start` | Before each tool call | every surface | `tool`, `arguments` (sensitive keys redacted) |
 | `tool_call` | After each tool call | every surface | `tool`, `success`, `output` |
-| `approval_requested` | A tool call waits for an approval (`src/tools/execution/approval_route.rs`, `section_3.rs`); only where an approval is configured | every surface | `tool`, `call_id` |
+| `approval_requested` | A tool call waits for an approval (`src/tools/execution/approval_route.rs`, `pipeline.rs`); only where an approval is configured | every surface | `tool`, `call_id` |
 | `approval_decided` | The approval was answered | every surface | `tool`, `call_id`, `decision` (`approved`, `denied`, `cancelled`), `cause` |
 | `child_started` | A delegate or a task-mode `sessions_spawn` run begins its turn (`src/tools/delegate.rs`, `src/tools/sessions_spawn/task_mode.rs`); the identity is the launching turn's | delegate, task-mode child | `child_session`, `child_run`, `mode`, `agent`, `brief_chars` |
 | `child_finished` | The child's turn returned | delegate, task-mode child | `child_session`, `child_run`, `mode`, `status`, `duration_ms`, `result_chars` |

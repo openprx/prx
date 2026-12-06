@@ -40,5 +40,5 @@
 //! the daemon only records a disposition and puts the item at the head of the
 //! queue, and chat maps each one onto a path it already had.
 
-include!("assignment/section_1.rs");
-include!("assignment/section_2.rs");
+include!("assignment/client.rs");
+include!("assignment/tests.rs");

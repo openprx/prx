@@ -1,5 +1,5 @@
 #![cfg(test)]
 
-include!("p3_directional_switch_tests/section_1.rs");
-include!("p3_directional_switch_tests/section_2.rs");
-include!("p3_directional_switch_tests/section_3.rs");
+include!("p3_directional_switch_tests/queue_and_admission.rs");
+include!("p3_directional_switch_tests/finalizer_ordering.rs");
+include!("p3_directional_switch_tests/rollback_and_notices.rs");

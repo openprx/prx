@@ -91,6 +91,6 @@ mod manage_cli;
 #[path = "runtime/mode.rs"]
 mod mode;
 
-include!("main/section_1.rs");
-include!("main/section_2.rs");
-include!("main/section_3.rs");
+include!("main/cli.rs");
+include!("main/dispatch.rs");
+include!("main/auth.rs");

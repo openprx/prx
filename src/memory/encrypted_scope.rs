@@ -33,7 +33,7 @@ const SCHEDULED_RESULT_EVENT_TYPES: [&str; 2] = [
 const ATTACHMENT_EVENT_TYPE: &str = "message.attachment.recorded";
 
 /// Event types of the tool rows (`context/transcript/tool_rows.rs`,
-/// `tools/execution/section_2.rs`).
+/// `tools/execution/service.rs`).
 const TOOL_RESULT_EVENT_TYPE: &str = "tool.result.recorded";
 const TOOL_CALL_EVENT_TYPE: &str = "tool.call.recorded";
 const TOOL_TERMINAL_EVENT_TYPE: &str = "tool.execution.finalized";

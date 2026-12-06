@@ -218,10 +218,10 @@ fn workspace_hooks_launch_through_the_shared_builder() {
 #[test]
 fn every_live_hook_manager_owner_drains_at_shutdown() {
     for path in [
-        "src/gateway/implementation/section_2.rs",
+        "src/gateway/implementation/server.rs",
         "src/channels/startup.rs",
         "src/chat/run.rs",
-        "src/agent/entry/section_2.rs",
+        "src/agent/entry/execution.rs",
         "src/session_worker/runner/run.rs",
     ] {
         let source =

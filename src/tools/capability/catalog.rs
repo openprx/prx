@@ -1,4 +1,4 @@
 pub(crate) mod process_snapshot;
 
-include!("catalog/section_1.rs");
-include!("catalog/section_2.rs");
+include!("catalog/registry.rs");
+include!("catalog/tests.rs");

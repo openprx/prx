@@ -865,7 +865,7 @@ fn rewrite_unpaired_terminals(
 }
 
 /// Replace the model text of the execution terminal of each call
-/// (`tool.execution.finalized`, written by `tools/execution/section_2.rs`
+/// (`tool.execution.finalized`, written by `tools/execution/service.rs`
 /// `commit_idempotent_execution`; its payload keeps the outcome with
 /// `model_content` and the tool's `result.output`). The terminal is linked by
 /// key: same workspace and run, and `outcome.operation_id` equal to the call

@@ -1,5 +1,5 @@
 //! Real SQLite mailbox/store tests. The only injected component is the clock.
-include!("mailbox/section_1.rs");
-include!("mailbox/section_2.rs");
-include!("mailbox/section_3.rs");
-include!("mailbox/section_4.rs");
+include!("mailbox/delivery_and_ordering.rs");
+include!("mailbox/routing_and_workers.rs");
+include!("mailbox/fencing_and_errors.rs");
+include!("mailbox/pending_erase.rs");
