@@ -24,24 +24,29 @@ export function SlotHost(props: {
   return (
     <Show when={mounted().length > 0}>
       <Show when={props.slot === "sidebar.nav"}>
-        <div class="border-t border-line pt-2">
+        <div class="border-t border-line pt-3">
           <Show when={!props.compactRail}>
-            <h2 class="px-2 py-1 text-size-caption font-semibold uppercase text-secondary">
+            <h2 class="mb-1 px-2.5 text-[0.6875rem] font-semibold uppercase tracking-[0.06em] text-secondary/80">
               {t("slot.sidebarNav")}
             </h2>
           </Show>
           <For each={mounted()}>
             {(plugin) => {
               const target = `/plugin/${encodeURIComponent(plugin.id)}`;
+              const isCurrent = () => props.activePath === target;
               return (
                 <a
                   href={target}
                   title={plugin.name}
-                  aria-current={props.activePath === target ? "page" : undefined}
+                  aria-current={isCurrent() ? "page" : undefined}
                   onClick={() => props.onSelect?.()}
-                  class={`flex items-center gap-3 rounded-button p-2 hover:bg-selected ${props.activePath === target ? "bg-selected text-accent" : ""}`}
+                  class={`flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[0.875rem] transition-colors ${
+                    isCurrent()
+                      ? "bg-card text-primary font-medium shadow-[0_1px_2px_rgba(0,0,0,0.06)]"
+                      : "text-secondary hover:bg-subtle/80 hover:text-primary"
+                  }`}
                 >
-                  <Icon icon={Boxes} />
+                  <Icon icon={Boxes} size={16} class={isCurrent() ? "text-accent" : ""} />
                   <Show when={!props.compactRail}>
                     <span class="truncate">{plugin.name}</span>
                   </Show>
@@ -164,7 +169,7 @@ export function SlotHost(props: {
       </Show>
 
       <Show when={props.slot === "chat.rightPanel"}>
-        <aside class="flex w-full shrink-0 flex-col gap-3 overflow-y-auto border-s border-line bg-nav p-3 sm:w-80">
+        <div class="flex flex-col gap-3">
           <For each={mounted()}>
             {(plugin) => (
               <Card>
@@ -181,7 +186,7 @@ export function SlotHost(props: {
               </Card>
             )}
           </For>
-        </aside>
+        </div>
       </Show>
 
       <Show when={activeModalPlugin()}>

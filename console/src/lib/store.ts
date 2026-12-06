@@ -68,6 +68,27 @@ export const skills = resource<{
   skills: { name: string; description: string; enabled: boolean }[];
 }>("/api/skills");
 export const prompts = resource<PromptTemplate[]>("/api/prompts");
+export interface ModelCatalogEntry {
+  provider: string;
+  model: string;
+  source?: string;
+  context_window?: number | null;
+  lifecycle_warning?: string | null;
+  operations?: Record<string, string>;
+}
+export interface ChatDefaults {
+  chat: {
+    provider: string;
+    model: string;
+    resolved?: boolean;
+    status?: string;
+  };
+  embedding?: {
+    provider: string;
+    model: string;
+  };
+}
 export const models = resource<{
-  models: { provider: string; model: string; context_window?: number }[];
+  models: ModelCatalogEntry[];
 }>("/api/models");
+export const defaults = resource<ChatDefaults>("/api/defaults");

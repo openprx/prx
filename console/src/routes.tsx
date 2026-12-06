@@ -8,8 +8,8 @@ function Panel() {
   return null;
 }
 function Fallback() {
-  const target = diyProfile().default_route || "/overview";
-  useNavigate()(target.startsWith("/") ? target : "/overview", { replace: true });
+  const target = diyProfile().default_route || "/chat";
+  useNavigate()(target.startsWith("/") ? target : "/chat", { replace: true });
   return null;
 }
 export const Router = createRouter({

@@ -2,6 +2,7 @@ import {
   agents,
   bootstrap,
   cost,
+  defaults,
   models,
   prompts,
   sessions,
@@ -42,6 +43,7 @@ export function startLive() {
       skills.refresh(controller.signal),
       prompts.refresh(controller.signal),
       models.refresh(controller.signal),
+      defaults.refresh(controller.signal),
     ]);
     running = false;
   };

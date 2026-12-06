@@ -25,19 +25,7 @@ export const BUILTIN_SKINS: SkinPack[] = [
     extends: null,
     tokens_css_url: null,
     overrides_css_url: null,
-    preview_colors: ["#0E1513", "#1A2924", "#2EE6A6", "#E8F5F0"],
-  },
-  {
-    id: "cyber",
-    name: "Cyber",
-    author: "OpenPRX",
-    version: "1.0.0",
-    mode: "both",
-    builtin: true,
-    extends: null,
-    tokens_css_url: null,
-    overrides_css_url: null,
-    preview_colors: ["#0D1321", "#1B2845", "#5B8DEF", "#EBF2FF"],
+    preview_colors: ["#181715", "#21201D", "#5EB898", "#F2EFE9"],
   },
   {
     id: "amber",
@@ -49,7 +37,19 @@ export const BUILTIN_SKINS: SkinPack[] = [
     extends: null,
     tokens_css_url: null,
     overrides_css_url: null,
-    preview_colors: ["#1B140C", "#2E2114", "#F0A83C", "#FFF6E6"],
+    preview_colors: ["#181715", "#21201D", "#DA7756", "#F2EFE9"],
+  },
+  {
+    id: "cyber",
+    name: "Cyber",
+    author: "OpenPRX",
+    version: "1.0.0",
+    mode: "both",
+    builtin: true,
+    extends: null,
+    tokens_css_url: null,
+    overrides_css_url: null,
+    preview_colors: ["#181715", "#21201D", "#7AA2F7", "#F2EFE9"],
   },
   {
     id: "crimson",
@@ -61,7 +61,7 @@ export const BUILTIN_SKINS: SkinPack[] = [
     extends: null,
     tokens_css_url: null,
     overrides_css_url: null,
-    preview_colors: ["#1C1015", "#2D1921", "#E05A7E", "#FDECF1"],
+    preview_colors: ["#181715", "#21201D", "#E07A8B", "#F2EFE9"],
   },
   {
     id: "mono",
@@ -73,7 +73,7 @@ export const BUILTIN_SKINS: SkinPack[] = [
     extends: null,
     tokens_css_url: null,
     overrides_css_url: null,
-    preview_colors: ["#121416", "#222629", "#A8B0B5", "#F1F3F4"],
+    preview_colors: ["#181715", "#21201D", "#EAE6DF", "#F2EFE9"],
   },
 ];
 
@@ -81,7 +81,7 @@ export const DEFAULT_DIY_PROFILE: DiyProfile = {
   revision: 0,
   active_skin: "jade",
   density: "comfortable",
-  default_route: "/overview",
+  default_route: "/chat",
   brand: {
     title: "PRX Console",
     subtitle: "Sovereign AI Studio",
@@ -345,7 +345,14 @@ export async function hydrateDiy(signal?: AbortSignal): Promise<void> {
 
   let nextSkins = diySkins();
   if (skinsRes.status === "fulfilled" && Array.isArray(skinsRes.value.skins)) {
-    nextSkins = skinsRes.value.skins.length > 0 ? skinsRes.value.skins : BUILTIN_SKINS;
+    const builtinMap = new Map(BUILTIN_SKINS.map((b) => [b.id, b]));
+    nextSkins =
+      skinsRes.value.skins.length > 0
+        ? skinsRes.value.skins.map((item) => {
+            const localBuiltin = item.builtin ? builtinMap.get(item.id) : undefined;
+            return localBuiltin ? { ...item, preview_colors: localBuiltin.preview_colors } : item;
+          })
+        : BUILTIN_SKINS;
     setDiySkins(nextSkins);
   }
 

@@ -1,9 +1,11 @@
-/* PRX semantic palette. Skin accents are independent of surface contrast. */
+/* PRX Warm Editorial semantic palette (Claude x Notion craft).
+ * All five built-in skins share warm parchment (light) and warm charcoal (dark) surfaces. */
 @theme {
   --color-*: initial;
   --color-bg: var(--prx-bg);
   --color-nav: var(--prx-nav);
   --color-card: var(--prx-card);
+  --color-subtle: var(--prx-surface-subtle);
   --color-input: var(--prx-input);
   --color-input-border: var(--prx-input-border);
   --color-line: var(--prx-line);
@@ -11,89 +13,120 @@
   --color-primary: var(--prx-text);
   --color-secondary: var(--prx-muted);
   --color-accent: var(--prx-accent);
+  --color-accent-ink: var(--prx-accent-ink);
   --color-success: var(--prx-success);
   --color-warning: var(--prx-warning);
   --color-danger: var(--prx-danger);
-  --radius-button: 0.5rem;
-  --radius-input: 0.5rem;
-  --radius-card: 0.75rem;
-  --radius-chip: 1rem;
+  --radius-button: 0.55rem;
+  --radius-input: 0.625rem;
+  --radius-card: 0.875rem;
+  --radius-chip: 9999px;
   --text-size-caption: 0.75rem;
-  --text-size-page: 1.625rem;
-  --text-size-section: 1.125rem;
+  --text-size-page: 1.75rem;
+  --text-size-section: 1.0625rem;
+  --font-sans:
+    "Inter", "SF Pro Text", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC",
+    "Hiragino Sans GB", system-ui, sans-serif;
+  --font-serif:
+    "Newsreader", "Iowan Old Style", "New York", "Georgia", "Songti SC", "STSong", serif;
+  --font-mono: "JetBrains Mono", "SF Mono", "Menlo", ui-monospace, monospace;
 }
+
 :root {
   color-scheme: light;
-  --prx-bg: #f3f6f6;
-  --prx-nav: #e8eeee;
+  --prx-bg: #faf9f5;
+  --prx-nav: #f3f1ea;
   --prx-card: #ffffff;
+  --prx-surface-subtle: #f4f2ec;
   --prx-input: #ffffff;
-  --prx-input-border: #849398;
-  --prx-line: #cbd5d7;
-  --prx-text: #18272c;
-  --prx-muted: #506168;
-  --prx-success: #176442;
-  --prx-warning: #85510b;
-  --prx-danger: #ad253c;
-  --prx-accent: #087752;
-  --prx-accent-ink: #ffffff;
-  --prx-selected: color-mix(in srgb, var(--color-accent) 12%, var(--color-bg));
-  --prx-card-pad: 1rem;
-  --prx-card-gap: 1rem;
+  --prx-line: rgba(31, 29, 26, 0.08);
+  --prx-input-border: rgba(31, 29, 26, 0.14);
+  --prx-text: #1f1d1a;
+  --prx-muted: #6e6a63;
+  --prx-success: #2a7b5f;
+  --prx-warning: #a36515;
+  --prx-danger: #b93a48;
+  --prx-accent: #2b755c;
+  --prx-accent-ink: #faf9f5;
+  --prx-selected: color-mix(in srgb, var(--color-accent) 9%, var(--color-bg));
+  --prx-hover: rgba(31, 29, 26, 0.045);
+  --prx-shadow-sm: 0 1px 2px rgba(28, 24, 18, 0.04), 0 4px 12px rgba(28, 24, 18, 0.02);
+  --prx-shadow-md: 0 4px 18px rgba(28, 24, 18, 0.06), 0 1px 3px rgba(28, 24, 18, 0.03);
+  --prx-shadow-lg: 0 14px 40px rgba(28, 24, 18, 0.11), 0 2px 8px rgba(28, 24, 18, 0.04);
+  --prx-card-pad: 1.375rem;
+  --prx-card-gap: 1.125rem;
   --prx-body-size: 0.9375rem;
 }
+
 :root[data-mode="dark"] {
   color-scheme: dark;
-  --prx-bg: #10191e;
-  --prx-nav: #172329;
-  --prx-card: #1c292f;
-  --prx-input: #131f25;
-  --prx-input-border: #71848c;
-  --prx-line: #3b4c54;
-  --prx-text: #edf4f5;
-  --prx-muted: #aebfc5;
-  --prx-success: #78dfa7;
-  --prx-warning: #ffce78;
-  --prx-danger: #ff9eae;
-  --prx-accent: #60e0aa;
-  --prx-accent-ink: #10221a;
+  --prx-bg: #181715;
+  --prx-nav: #131210;
+  --prx-card: #21201d;
+  --prx-surface-subtle: #282623;
+  --prx-input: #1b1a17;
+  --prx-line: rgba(248, 244, 236, 0.08);
+  --prx-input-border: rgba(248, 244, 236, 0.14);
+  --prx-text: #f2efe9;
+  --prx-muted: #9c968d;
+  --prx-success: #64b896;
+  --prx-warning: #e5b263;
+  --prx-danger: #e07a85;
+  --prx-accent: #5eb898;
+  --prx-accent-ink: #131210;
+  --prx-selected: color-mix(in srgb, var(--color-accent) 13%, var(--color-card));
+  --prx-hover: rgba(248, 244, 236, 0.055);
+  --prx-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --prx-shadow-md: 0 6px 22px rgba(0, 0, 0, 0.34);
+  --prx-shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.5);
 }
+
 :root[data-skin="cyber"] {
-  --prx-accent: #325ac5;
+  --prx-accent: #365ec0;
+  --prx-accent-ink: #ffffff;
 }
 :root[data-skin="amber"] {
-  --prx-accent: #87530b;
+  --prx-accent: #c25d3b;
+  --prx-accent-ink: #ffffff;
 }
 :root[data-skin="crimson"] {
-  --prx-accent: #b52f52;
+  --prx-accent: #a63a4b;
+  --prx-accent-ink: #ffffff;
 }
 :root[data-skin="mono"] {
-  --prx-accent: #41494d;
+  --prx-accent: #1f1d1a;
+  --prx-accent-ink: #faf9f5;
 }
+
 :root[data-mode="dark"][data-skin="cyber"] {
-  --prx-accent: #8db7ff;
+  --prx-accent: #7aa2f7;
+  --prx-accent-ink: #131210;
 }
 :root[data-mode="dark"][data-skin="amber"] {
-  --prx-accent: #ffd080;
+  --prx-accent: #da7756;
+  --prx-accent-ink: #181715;
 }
 :root[data-mode="dark"][data-skin="crimson"] {
-  --prx-accent: #ffa0b6;
+  --prx-accent: #e07a8b;
+  --prx-accent-ink: #181715;
 }
 :root[data-mode="dark"][data-skin="mono"] {
-  --prx-accent: #e1e6e8;
+  --prx-accent: #eae6df;
+  --prx-accent-ink: #181715;
 }
+
 :root[data-density="compact"] {
-  --prx-card-pad: 0.65rem;
-  --prx-card-gap: 0.65rem;
+  --prx-card-pad: 0.875rem;
+  --prx-card-gap: 0.75rem;
   --prx-body-size: 0.875rem;
 }
 :root[data-density="comfortable"] {
-  --prx-card-pad: 1rem;
-  --prx-card-gap: 1rem;
+  --prx-card-pad: 1.375rem;
+  --prx-card-gap: 1.125rem;
   --prx-body-size: 0.9375rem;
 }
 :root[data-density="zen"] {
-  --prx-card-pad: 1.35rem;
-  --prx-card-gap: 1.35rem;
+  --prx-card-pad: 1.75rem;
+  --prx-card-gap: 1.4rem;
   --prx-body-size: 1rem;
 }

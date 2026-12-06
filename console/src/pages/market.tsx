@@ -1,4 +1,18 @@
-import { CheckCircle2, Copy, ExternalLink, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide";
+import {
+  Boxes,
+  CheckCircle2,
+  Copy,
+  Cpu,
+  ExternalLink,
+  Palette,
+  Plus,
+  RefreshCw,
+  Search,
+  Server,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+} from "lucide";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
@@ -55,12 +69,27 @@ function kindLabel(kind: "all" | MarketItemKind): string {
   return t(map[kind]);
 }
 
+function kindIcon(kind: MarketItemKind) {
+  switch (kind) {
+    case "skin":
+      return Palette;
+    case "skill":
+      return Sparkles;
+    case "wasm-plugin":
+      return Cpu;
+    case "mcp-server":
+      return Server;
+    default:
+      return Boxes;
+  }
+}
+
 function buildSkinRequest(item: MarketItem): SkinInstallRequest {
   const p = (item.install_payload ?? {}) as Record<string, unknown>;
   const modeVal = p.mode === "light" || p.mode === "dark" || p.mode === "both" ? p.mode : "both";
   const preview = Array.isArray(p.preview_colors)
     ? p.preview_colors.filter((c): c is string => typeof c === "string")
-    : ["#10191e", "#1c292f", "#60e0aa", "#edf4f5"];
+    : ["#181715", "#21201D", "#DA7756", "#F2EFE9"];
   return {
     id: typeof p.id === "string" && p.id ? p.id : item.id,
     name: typeof p.name === "string" && p.name ? p.name : item.name,
@@ -275,25 +304,32 @@ export function Market() {
   };
 
   return (
-    <div class="flex flex-col gap-4">
-      <p class="text-secondary">{t("market.description")}</p>
+    <div class="flex flex-col gap-6">
+      <p class="-mt-3 text-[0.9375rem] text-secondary">{t("market.description")}</p>
 
-      <Card>
-        <div class="flex flex-wrap items-center gap-2">
-          <input
-            type="search"
-            aria-label={t("market.search")}
-            placeholder={t("market.search")}
-            value={query()}
-            onInput={(e) => setQuery(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void load(kind(), e.currentTarget.value);
-            }}
-            class="prx-input min-w-52 flex-1"
-          />
+      <div class="flex flex-col gap-3">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <div class="relative min-w-60 flex-1">
+            <Icon
+              icon={Search}
+              size={15}
+              class="pointer-events-none absolute start-3.5 top-1/2 -translate-y-1/2 text-secondary/75"
+            />
+            <input
+              type="search"
+              aria-label={t("market.search")}
+              placeholder={t("market.search")}
+              value={query()}
+              onInput={(e) => setQuery(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void load(kind(), e.currentTarget.value);
+              }}
+              class="prx-input w-full rounded-xl bg-card py-2.5 ps-10 shadow-[var(--prx-shadow-sm)]"
+            />
+          </div>
           <Button variant="secondary" disabled={loading()} onClick={() => void load()}>
-            <Icon icon={RefreshCw} />
-            {t("market.refresh")}
+            <Icon icon={RefreshCw} size={15} />
+            <span>{t("market.refresh")}</span>
           </Button>
           <Button
             variant={showSources() ? "primary" : "secondary"}
@@ -302,14 +338,13 @@ export function Market() {
             {t("market.sources")} ({data()?.sources.length ?? 0})
           </Button>
         </div>
-        <fieldset
-          class="flex flex-wrap items-center gap-2 border-0 p-0"
-          aria-label={t("market.filterKind")}
-        >
+
+        <fieldset class="prx-segmented self-start border-0" aria-label={t("market.filterKind")}>
           <For each={KINDS}>
             {(k) => (
-              <Button
-                variant={kind() === k ? "primary" : "secondary"}
+              <button
+                type="button"
+                class="prx-segment"
                 aria-pressed={kind() === k ? "true" : "false"}
                 onClick={() => {
                   setKind(k);
@@ -317,11 +352,11 @@ export function Market() {
                 }}
               >
                 {kindLabel(k)}
-              </Button>
+              </button>
             )}
           </For>
         </fieldset>
-      </Card>
+      </div>
 
       <Show when={showSources()}>
         <Card>
@@ -329,15 +364,15 @@ export function Market() {
           <div class="grid gap-2">
             <For each={data()?.sources ?? []} fallback={<EmptyState text={t("common.empty")} />}>
               {(src) => (
-                <div class="flex flex-wrap items-center justify-between gap-2 rounded-button border border-line p-2">
+                <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-subtle px-3.5 py-2.5">
                   <div class="min-w-0">
-                    <div class="font-medium">
+                    <div class="text-sm font-medium text-primary">
                       {src.name}{" "}
-                      <span class="text-size-caption text-secondary">
+                      <span class="font-mono text-size-caption text-secondary">
                         (<bdi>{src.id}</bdi>)
                       </span>
                     </div>
-                    <div class="truncate text-size-caption text-secondary">
+                    <div class="truncate font-mono text-size-caption text-secondary">
                       <bdi>{src.url}</bdi>
                     </div>
                   </div>
@@ -373,7 +408,7 @@ export function Market() {
               required
             />
             <Button type="submit" disabled={savingSource()}>
-              <Icon icon={Plus} />
+              <Icon icon={Plus} size={15} />
               {t("market.addSource")}
             </Button>
           </form>
@@ -381,7 +416,7 @@ export function Market() {
       </Show>
 
       <Show when={error()}>
-        <p role="alert" class="text-danger">
+        <p role="alert" class="rounded-xl bg-danger/10 px-4 py-3 text-sm text-danger">
           {describeError(error())}
         </p>
       </Show>
@@ -391,7 +426,7 @@ export function Market() {
       </Show>
 
       <Show when={!loading()}>
-        <div class="grid gap-4 lg:grid-cols-2">
+        <div class="grid gap-5 lg:grid-cols-2">
           <For each={filteredItems()} fallback={<EmptyState text={t("market.empty")} />}>
             {(item) => {
               const installed = () => isInstalled(item);
@@ -399,175 +434,182 @@ export function Market() {
               const busy = () => busyId() === item.id;
               const guide = studioGuideFor(item);
               return (
-                <Card>
-                  <div class="flex flex-wrap items-start justify-between gap-2">
-                    <div class="min-w-0">
-                      <h2 class="text-size-section font-semibold">{item.name}</h2>
-                      <p class="text-size-caption text-secondary">
-                        <bdi>{item.id}</bdi> · <bdi>v{item.version}</bdi> · <bdi>{item.author}</bdi>
-                      </p>
+                <article class="flex flex-col justify-between gap-4 rounded-card border border-line bg-card p-5 shadow-[var(--prx-shadow-sm)] transition-colors hover:border-input-border">
+                  <div class="flex flex-col gap-3.5">
+                    <div class="flex items-start justify-between gap-3">
+                      <div class="flex min-w-0 items-start gap-3">
+                        <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-subtle text-accent">
+                          <Icon icon={kindIcon(item.kind)} size={18} />
+                        </span>
+                        <div class="min-w-0">
+                          <h2 class="truncate text-[1.02rem] font-semibold text-primary">
+                            {item.name}
+                          </h2>
+                          <p class="truncate text-[0.75rem] text-secondary">
+                            <bdi>{item.id}</bdi> · <bdi>v{item.version}</bdi> ·{" "}
+                            <bdi>{item.author}</bdi>
+                          </p>
+                        </div>
+                      </div>
+                      <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                        <Badge>{kindLabel(item.kind)}</Badge>
+                        <Show when={item.verified}>
+                          <Badge tone="success">
+                            <Icon icon={ShieldCheck} size={12} />
+                            <span>{t("market.verified")}</span>
+                          </Badge>
+                        </Show>
+                        <Show when={installed()}>
+                          <Badge tone={enabled() ? "success" : "warning"}>
+                            <Icon icon={CheckCircle2} size={12} />
+                            <span>{t(enabled() ? "market.active" : "market.installed")}</span>
+                          </Badge>
+                        </Show>
+                      </div>
                     </div>
-                    <div class="flex flex-wrap items-center gap-1">
-                      <Badge>{kindLabel(item.kind)}</Badge>
-                      <Show when={item.verified}>
-                        <Badge tone="success">
-                          <Icon icon={ShieldCheck} />
-                          <span class="ms-1">{t("market.verified")}</span>
-                        </Badge>
+
+                    <p dir="auto" class="text-[0.875rem] leading-relaxed text-primary/90">
+                      {item.description}
+                    </p>
+
+                    <div class="flex flex-col gap-2 text-[0.75rem] text-secondary">
+                      <Show when={item.tags.length > 0}>
+                        <div class="flex flex-wrap gap-1.5">
+                          <For each={item.tags}>
+                            {(tag) => (
+                              <span class="text-secondary/90">
+                                <bdi>#{tag}</bdi>
+                              </span>
+                            )}
+                          </For>
+                        </div>
                       </Show>
-                      <Show when={installed()}>
-                        <Badge tone={enabled() ? "success" : "warning"}>
-                          <Icon icon={CheckCircle2} />
-                          <span class="ms-1">
-                            {t(enabled() ? "market.active" : "market.installed")}
-                          </span>
-                        </Badge>
+
+                      <Show when={item.slots.length > 0}>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span class="text-secondary/80">{t("market.slots")}:</span>
+                          <For each={item.slots}>
+                            {(slot) => (
+                              <span class="rounded-md bg-subtle px-2 py-0.5 font-mono text-[0.7rem] text-secondary">
+                                <bdi>{slot}</bdi>
+                              </span>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
+
+                      <Show when={item.permissions.length > 0}>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span class="text-secondary/80">{t("market.permissions")}:</span>
+                          <For each={item.permissions}>
+                            {(perm) => (
+                              <span class="rounded-md bg-subtle px-2 py-0.5 font-mono text-[0.7rem] text-secondary">
+                                <bdi>{perm}</bdi>
+                              </span>
+                            )}
+                          </For>
+                        </div>
                       </Show>
                     </div>
                   </div>
 
-                  <p dir="auto">{item.description}</p>
+                  <div class="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3.5">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <Show when={item.kind === "ui-plugin"}>
+                        <Show
+                          when={installed()}
+                          fallback={
+                            <Button disabled={busy()} onClick={() => handleInstall(item)}>
+                              {t("market.install")}
+                            </Button>
+                          }
+                        >
+                          <Button
+                            variant="secondary"
+                            disabled={busy()}
+                            onClick={() => handleTogglePlugin(item, !enabled())}
+                          >
+                            {t(enabled() ? "market.disable" : "market.enable")}
+                          </Button>
+                          <Show when={enabled()}>
+                            <a
+                              href={`/plugin/${encodeURIComponent(item.id)}`}
+                              class="prx-button prx-button-secondary"
+                            >
+                              <span>{t("plugin.openFull")}</span>
+                              <Icon icon={ExternalLink} size={14} />
+                            </a>
+                          </Show>
+                          <Button
+                            variant="danger"
+                            disabled={busy()}
+                            onClick={() => handleUninstall(item)}
+                          >
+                            <Icon icon={Trash2} size={14} />
+                            <span>{t("market.uninstall")}</span>
+                          </Button>
+                        </Show>
+                      </Show>
 
-                  <Show when={item.tags.length > 0}>
-                    <div class="flex flex-wrap gap-1">
-                      <For each={item.tags}>
-                        {(tag) => (
-                          <span class="rounded-chip bg-selected px-2 py-0.5 text-size-caption">
-                            <bdi>#{tag}</bdi>
-                          </span>
+                      <Show when={item.kind === "skin"}>
+                        <Show
+                          when={installed()}
+                          fallback={
+                            <Button disabled={busy()} onClick={() => handleInstall(item)}>
+                              {t("market.install")}
+                            </Button>
+                          }
+                        >
+                          <Button
+                            variant={enabled() ? "secondary" : "primary"}
+                            disabled={busy() || enabled()}
+                            onClick={() => handleApplySkin(item)}
+                          >
+                            {t(enabled() ? "market.active" : "diy.applySkin")}
+                          </Button>
+                          <Button
+                            variant="danger"
+                            disabled={busy()}
+                            onClick={() => handleUninstall(item)}
+                          >
+                            <Icon icon={Trash2} size={14} />
+                            <span>{t("market.uninstall")}</span>
+                          </Button>
+                        </Show>
+                      </Show>
+
+                      <Show when={guide}>
+                        {(g) => (
+                          <div class="flex flex-wrap items-center gap-2 text-size-caption text-secondary">
+                            <span>{t("market.studioGuide")}</span>
+                            <a href={g().href} class="prx-button prx-button-secondary">
+                              <span>{t(g().label)}</span>
+                              <Icon icon={ExternalLink} size={14} />
+                            </a>
+                          </div>
                         )}
-                      </For>
+                      </Show>
                     </div>
-                  </Show>
 
-                  <Show when={item.sha256}>
-                    <div class="flex flex-wrap items-center gap-2 text-size-caption text-secondary">
-                      <span>SHA-256:</span>
-                      <code
-                        dir="ltr"
-                        title={item.sha256}
-                        class="rounded-button border border-line bg-bg px-2 py-0.5"
-                      >
-                        <bdi>{item.sha256.slice(0, 16)}…</bdi>
-                      </code>
-                      <Button
-                        variant="ghost"
-                        ariaLabel={t("market.copyHash")}
+                    <Show when={item.sha256}>
+                      <button
+                        type="button"
+                        title={`SHA-256: ${item.sha256}`}
+                        aria-label={t("market.copyHash")}
                         onClick={() => {
                           void navigator.clipboard
                             .writeText(item.sha256)
                             .then(() => toast(t("market.copiedHash"), "neutral"))
                             .catch(() => {});
                         }}
+                        class="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 font-mono text-[0.7rem] text-secondary/80 transition-colors hover:bg-subtle hover:text-primary"
                       >
-                        <Icon icon={Copy} />
-                      </Button>
-                    </div>
-                  </Show>
-
-                  <Show when={item.slots.length > 0}>
-                    <div class="flex flex-wrap items-center gap-1 text-size-caption">
-                      <span class="text-secondary">{t("market.slots")}:</span>
-                      <For each={item.slots}>
-                        {(slot) => (
-                          <Badge>
-                            <bdi>{slot}</bdi>
-                          </Badge>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-
-                  <Show when={item.permissions.length > 0}>
-                    <div class="flex flex-wrap items-center gap-1 text-size-caption">
-                      <span class="text-secondary">{t("market.permissions")}:</span>
-                      <For each={item.permissions}>
-                        {(perm) => (
-                          <Badge>
-                            <bdi>{perm}</bdi>
-                          </Badge>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
-
-                  <div class="flex flex-wrap items-center gap-2 border-t border-line pt-3">
-                    <Show when={item.kind === "ui-plugin"}>
-                      <Show
-                        when={installed()}
-                        fallback={
-                          <Button disabled={busy()} onClick={() => handleInstall(item)}>
-                            {t("market.install")}
-                          </Button>
-                        }
-                      >
-                        <Button
-                          variant="secondary"
-                          disabled={busy()}
-                          onClick={() => handleTogglePlugin(item, !enabled())}
-                        >
-                          {t(enabled() ? "market.disable" : "market.enable")}
-                        </Button>
-                        <Show when={enabled()}>
-                          <a
-                            href={`/plugin/${encodeURIComponent(item.id)}`}
-                            class="prx-button prx-button-secondary"
-                          >
-                            {t("plugin.openFull")}
-                            <Icon icon={ExternalLink} />
-                          </a>
-                        </Show>
-                        <Button
-                          variant="danger"
-                          disabled={busy()}
-                          onClick={() => handleUninstall(item)}
-                        >
-                          <Icon icon={Trash2} />
-                          {t("market.uninstall")}
-                        </Button>
-                      </Show>
-                    </Show>
-
-                    <Show when={item.kind === "skin"}>
-                      <Show
-                        when={installed()}
-                        fallback={
-                          <Button disabled={busy()} onClick={() => handleInstall(item)}>
-                            {t("market.install")}
-                          </Button>
-                        }
-                      >
-                        <Button
-                          variant={enabled() ? "secondary" : "primary"}
-                          disabled={busy() || enabled()}
-                          onClick={() => handleApplySkin(item)}
-                        >
-                          {t(enabled() ? "market.active" : "diy.applySkin")}
-                        </Button>
-                        <Button
-                          variant="danger"
-                          disabled={busy()}
-                          onClick={() => handleUninstall(item)}
-                        >
-                          <Icon icon={Trash2} />
-                          {t("market.uninstall")}
-                        </Button>
-                      </Show>
-                    </Show>
-
-                    <Show when={guide}>
-                      {(g) => (
-                        <div class="flex flex-wrap items-center gap-2 text-size-caption text-secondary">
-                          <span>{t("market.studioGuide")}</span>
-                          <a href={g().href} class="prx-button prx-button-secondary">
-                            {t(g().label)}
-                            <Icon icon={ExternalLink} />
-                          </a>
-                        </div>
-                      )}
+                        <bdi>{item.sha256.slice(0, 12)}…</bdi>
+                        <Icon icon={Copy} size={12} />
+                      </button>
                     </Show>
                   </div>
-                </Card>
+                </article>
               );
             }}
           </For>

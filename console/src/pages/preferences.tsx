@@ -1,4 +1,6 @@
+import { Moon, Sun } from "lucide";
 import { For } from "solid-js";
+import { Icon } from "../components/ui/icon";
 import { applyTheme, diySkins, mode, setActiveSkin, setColorMode, skin } from "../diy/store";
 import { locale, type MessageKey, setLocale, t } from "../i18n";
 import { locales } from "../i18n/locales";
@@ -17,6 +19,7 @@ export function Language() {
   return (
     <select
       aria-label={t("language")}
+      class="prx-select-ghost max-w-[7.5rem] truncate"
       value={locale()}
       onChange={(e) => {
         void setLocale(e.currentTarget.value);
@@ -29,9 +32,10 @@ export function Language() {
 
 export function Theme() {
   return (
-    <>
+    <div class="flex items-center gap-1">
       <select
         aria-label={t("skin")}
+        class="prx-select-ghost"
         value={skin()}
         onChange={(e) => {
           setActiveSkin(e.currentTarget.value);
@@ -50,14 +54,16 @@ export function Theme() {
       </select>
       <button
         type="button"
-        class="rounded-button border border-line px-2"
+        class="inline-flex h-8 w-8 items-center justify-center rounded-button text-secondary transition-colors hover:bg-subtle hover:text-primary"
+        aria-label={t(mode() === "dark" ? "mode.light" : "mode.dark")}
+        title={t(mode() === "dark" ? "mode.light" : "mode.dark")}
         onClick={() => {
           const next = mode() === "dark" ? "light" : "dark";
           setColorMode(next);
         }}
       >
-        {t(mode() === "dark" ? "mode.light" : "mode.dark")}
+        <Icon icon={mode() === "dark" ? Sun : Moon} size={16} />
       </button>
-    </>
+    </div>
   );
 }
