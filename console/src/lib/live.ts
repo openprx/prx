@@ -5,6 +5,7 @@ import {
   defaults,
   models,
   prompts,
+  providers,
   sessions,
   setConnection,
   skills,
@@ -42,6 +43,7 @@ export function startLive() {
       agents.refresh(controller.signal),
       skills.refresh(controller.signal),
       prompts.refresh(controller.signal),
+      providers.refresh(controller.signal),
       models.refresh(controller.signal),
       defaults.refresh(controller.signal),
     ]);

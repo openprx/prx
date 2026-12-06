@@ -76,18 +76,29 @@ export interface ModelCatalogEntry {
   lifecycle_warning?: string | null;
   operations?: Record<string, string>;
 }
+export interface ConfiguredProvider {
+  provider: string;
+  default?: boolean;
+  fallback?: boolean;
+  declarations?: number;
+  endpoint?: string | null;
+}
 export interface ChatDefaults {
   chat: {
     provider: string;
     model: string;
     resolved?: boolean;
     status?: string;
+    reasoning_kind?: "reasoning_effort" | "level" | null;
+    reasoning_levels?: string[];
+    reasoning_effort?: string | null;
   };
   embedding?: {
     provider: string;
     model: string;
   };
 }
+export const providers = resource<{ providers: ConfiguredProvider[] }>("/api/providers");
 export const models = resource<{
   models: ModelCatalogEntry[];
 }>("/api/models");

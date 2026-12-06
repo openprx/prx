@@ -205,6 +205,7 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
                             | "/api/runtime/tasks/${encodeURIComponent(id)}/message"
                             | "/api/sessions/${encodeURIComponent(id)}/messages"
                             | "/api/sessions/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/delete"
+                            | "/api/sessions/${encodeURIComponent(sessionId)}/stream"
                             | "/api/sessions/${encodeURIComponent(row.session_id)}/approvals/${encodeURIComponent(id)}"
                             | "/api/sessions/approvals?cursor=${encodeURIComponent(after)}"
                             | "/api/sessions?limit=50&offset=${start}"

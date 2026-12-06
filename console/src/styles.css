@@ -439,4 +439,90 @@
   .prx-resize-handle[data-dragging="true"]::after {
     background: color-mix(in srgb, var(--color-accent) 55%, transparent);
   }
+
+  .prx-chevron {
+    transition: transform 140ms ease;
+  }
+
+  .prx-chevron[data-open="true"] {
+    transform: rotate(180deg);
+  }
+
+  .prx-stream-fade {
+    mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent);
+  }
+
+  :root[dir="rtl"] .prx-stream-fade {
+    mask-image: linear-gradient(270deg, #000 calc(100% - 40px), transparent);
+  }
+
+  .prx-shimmer-text {
+    background-image: linear-gradient(
+      90deg,
+      var(--color-secondary) 0%,
+      var(--color-secondary) 38%,
+      var(--color-primary) 50%,
+      var(--color-secondary) 62%,
+      var(--color-secondary) 100%
+    );
+    background-size: 220% 100%;
+    background-clip: text;
+    -webkit-background-clip: text;
+    color: transparent;
+    animation: prx-shimmer 2.1s linear infinite;
+  }
+
+  @keyframes prx-shimmer {
+    0% {
+      background-position: 100% 0;
+    }
+    100% {
+      background-position: -120% 0;
+    }
+  }
+
+  .prx-running-dot {
+    position: relative;
+    display: inline-flex;
+    inline-size: 0.5rem;
+    block-size: 0.5rem;
+    border-radius: 9999px;
+    background: var(--color-accent);
+  }
+
+  .prx-running-dot::after {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-radius: 9999px;
+    border: 1.5px solid color-mix(in srgb, var(--color-accent) 45%, transparent);
+    animation: prx-ping 1.7s cubic-bezier(0, 0, 0.2, 1) infinite;
+  }
+
+  @keyframes prx-ping {
+    0% {
+      transform: scale(0.85);
+      opacity: 0.85;
+    }
+    75%,
+    100% {
+      transform: scale(1.75);
+      opacity: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .prx-chevron {
+      transition: none;
+    }
+    .prx-shimmer-text {
+      animation: none;
+      background-image: none;
+      color: var(--color-secondary);
+    }
+    .prx-running-dot::after {
+      animation: none;
+      opacity: 0.4;
+    }
+  }
 }

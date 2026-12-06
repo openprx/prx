@@ -1,12 +1,27 @@
-import { ArrowUp, Square } from "lucide";
+import { ArrowUp, Brain, Square } from "lucide";
 import { For, Show } from "solid-js";
-import { t } from "../../i18n";
+import { type MessageKey, t } from "../../i18n";
 import { Icon } from "../ui/icon";
 
 export type ModelOptionGroup = {
   provider: string;
   models: { key: string; provider: string; model: string; custom: boolean }[];
 };
+
+const REASONING_KEY_MAP: Record<string, MessageKey> = {
+  none: "chat.reasoning.none",
+  minimal: "chat.reasoning.minimal",
+  low: "chat.reasoning.low",
+  medium: "chat.reasoning.medium",
+  high: "chat.reasoning.high",
+  xhigh: "chat.reasoning.xhigh",
+  max: "chat.reasoning.max",
+};
+
+function reasoningLabel(level: string): string {
+  const key = REASONING_KEY_MAP[level.trim().toLowerCase()];
+  return key ? t(key) : level;
+}
 
 export function Composer(props: {
   value: string;
@@ -21,6 +36,10 @@ export function Composer(props: {
   activeModelKey: string;
   switchingModel: boolean;
   onSelectModel: (provider: string, model: string) => void;
+  reasoningLevels: string[];
+  reasoningEffort: string;
+  switchingReasoning: boolean;
+  onSelectReasoning: (level: string) => void;
 }) {
   const canSend = () => !props.busy && !props.disabled && Boolean(props.value.trim());
 
@@ -80,7 +99,29 @@ export function Composer(props: {
             </For>
           </select>
 
-          <div class="ms-auto flex items-center gap-1.5">
+          <div class="ms-auto flex flex-wrap items-center gap-1.5">
+            <Show when={props.reasoningLevels.length > 0}>
+              <label class="inline-flex items-center gap-1 rounded-lg ps-1.5 text-secondary transition-colors hover:bg-subtle/60 hover:text-primary">
+                <Icon icon={Brain} size={13} class="shrink-0 opacity-80" />
+                <select
+                  aria-label={t("chat.reasoningEffort")}
+                  title={t("chat.reasoningEffort")}
+                  disabled={props.busy || props.switchingReasoning || props.switchingModel}
+                  value={props.reasoningEffort}
+                  onChange={(e) => props.onSelectReasoning(e.currentTarget.value)}
+                  class="prx-select-ghost max-w-28 truncate text-[0.75rem]"
+                >
+                  <For each={props.reasoningLevels}>
+                    {(level) => (
+                      <option value={level} selected={level === props.reasoningEffort}>
+                        {reasoningLabel(level)}
+                      </option>
+                    )}
+                  </For>
+                </select>
+              </label>
+            </Show>
+
             <Show when={props.modelGroups.length > 0}>
               <select
                 aria-label={t("chat.model")}
