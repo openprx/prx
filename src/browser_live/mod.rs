@@ -92,7 +92,7 @@ struct EntryCdpSink {
 }
 
 impl EntryCdpSink {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self { entry: OnceLock::new() }
     }
 

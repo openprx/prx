@@ -483,7 +483,7 @@ where
     }
 }
 
-fn alloc_id(next_id: &mut u64) -> u64 {
+const fn alloc_id(next_id: &mut u64) -> u64 {
     let current = *next_id;
     *next_id = next_id.saturating_add(1);
     current
