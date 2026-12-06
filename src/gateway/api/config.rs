@@ -669,7 +669,11 @@ pub async fn get_config(State(state): State<AppState>) -> Response {
     };
 
     secret_paths::redact(&mut value);
-    Json(value).into_response()
+    let mut response = Json(value).into_response();
+    if let Ok(etag) = header::HeaderValue::from_str(&format!("\"{}\"", config.source_revision.fingerprint_sha256)) {
+        response.headers_mut().insert(header::ETAG, etag);
+    }
+    response
 }
 
 pub async fn get_config_files(State(state): State<AppState>) -> Response {

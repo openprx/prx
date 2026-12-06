@@ -239,7 +239,7 @@ pub struct Config {
     #[serde(default)]
     pub composio: ComposioConfig,
 
-    /// Secrets encryption configuration (`[secrets]`).
+    /// Model Context Protocol (MCP) client server connections (`[mcp]`).
     #[serde(default)]
     pub mcp: McpConfig,
 
