@@ -303,16 +303,16 @@ export function Chat(props: { sessionId?: string } = {}) {
 
   async function refresh(id: string, version: number) {
     try {
-      const [history, work, tracePayload] = await Promise.all([
+      const [historyRes, workRes, traceRes] = await Promise.allSettled([
         get<ChatMessage[]>(`${path(id)}/messages?limit=500`),
         get<{ jobs: Job[] }>("/api/jobs"),
-        get<SessionTracesResponse>(`${path(id)}/traces`).catch(() => null),
+        get<SessionTracesResponse>(`${path(id)}/traces`),
       ]);
       if (disposed || version !== revision) return;
+      const tracePayload = traceRes.status === "fulfilled" ? traceRes.value : null;
+      const work = workRes.status === "fulfilled" ? workRes.value : { jobs: jobs() };
       const next = work.jobs.filter((j) => j.label === `gateway:session_message:${id}`);
       const previous = activeJob();
-      setMessages((prev) => (JSON.stringify(prev) === JSON.stringify(history) ? prev : history));
-      setJobs(next);
 
       if (tracePayload) {
         const fetchedTraces = Array.isArray(tracePayload.traces) ? tracePayload.traces : [];
@@ -341,6 +341,14 @@ export function Chat(props: { sessionId?: string } = {}) {
           return prev;
         });
       }
+
+      if (historyRes.status !== "fulfilled") {
+        setError(true);
+        return;
+      }
+      const history = historyRes.value;
+      setMessages((prev) => (JSON.stringify(prev) === JSON.stringify(history) ? prev : history));
+      setJobs(next);
 
       if (previous && !next.some((j) => j.job_id === previous.job_id && j.status === "running")) {
         const finished = next.find((j) => j.job_id === previous.job_id);

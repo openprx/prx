@@ -417,133 +417,144 @@ fn approvals_unavailable(config: &crate::config::Config, memory: &dyn crate::mem
 
 async fn recover_console_history(
     state: &AppState,
-    runtime: &crate::gateway::TurnRuntimeGeneration,
+    runtime: &std::sync::Arc<crate::gateway::TurnRuntimeGeneration>,
     _authenticated: &super::ApiPrincipal,
     session_key: &str,
 ) -> anyhow::Result<()> {
     if !console_recordable(&runtime.config_generation.effective, state.mem.as_ref()) {
         return Ok(());
     }
-    let workspace = runtime.config_generation.effective.workspace_id();
-    let cancellation = tokio_util::sync::CancellationToken::new();
-    let mut cleanup = None;
-    let recovery = async {
-        let mut cursor = 0;
-        loop {
-            anyhow::ensure!(
-                !cancellation.is_cancelled(),
-                "Console recovery cancelled during shutdown"
-            );
-            let events = state
-                .mem
-                .list_console_terminal_events(&workspace, session_key, cursor, 128)
-                .await?;
-            if events.is_empty() {
-                break;
-            }
-            for event in events {
+    // Detach recovery from the caller's HTTP request future so a client
+    // disconnect (browser reload, route change, or poll cancellation) cannot
+    // drop an in-flight CleanupTicket unfinished and poison the runtime
+    // cleanup owner.
+    let state = state.clone();
+    let runtime = std::sync::Arc::clone(runtime);
+    let session_key = session_key.to_owned();
+    tokio::spawn(async move {
+        let workspace = runtime.config_generation.effective.workspace_id();
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let mut cleanup = None;
+        let recovery = async {
+            let mut cursor = 0;
+            loop {
                 anyhow::ensure!(
-                    event.id > cursor
-                        && event.workspace_id == workspace
-                        && event.session_key.as_deref() == Some(session_key)
-                        && event.source == crate::memory::MessageEventSource::Console
-                        && event.event_type == "turn.finalized",
-                    "Console recovery returned an invalid marker"
+                    !cancellation.is_cancelled(),
+                    "Console recovery cancelled during shutdown"
                 );
-                cursor = event.id;
-                let payload: serde_json::Value = serde_json::from_str(
-                    event
-                        .raw_payload_json
-                        .as_deref()
-                        .ok_or_else(|| anyhow::anyhow!("Console terminal payload missing"))?,
-                )?;
-                if payload.get("decision_id").is_none_or(serde_json::Value::is_null) {
-                    // A stripped marker must not masquerade as a legacy turn
-                    // when a durable decision claim still identifies the run.
-                    let claim = if let Some(run) = event.run_id.as_deref() {
-                        state
-                            .mem
-                            .find_message_event_by_idempotency_key(&workspace, &format!("turn:{run}:decision-claim"))
-                            .await?
-                    } else {
-                        None
-                    };
-                    if claim.is_none() {
-                        continue;
-                    }
+                let events = state
+                    .mem
+                    .list_console_terminal_events(&workspace, &session_key, cursor, 128)
+                    .await?;
+                if events.is_empty() {
+                    break;
                 }
-                if cleanup.is_none() {
-                    cleanup = Some(runtime.publication_slot.cleanup.register(cancellation.clone())?);
-                }
-                let terminal_id = event
-                    .run_id
-                    .as_deref()
-                    .filter(|id| !id.is_empty())
-                    .ok_or_else(|| anyhow::anyhow!("Console terminal run missing"))?;
-                anyhow::ensure!(
-                    event.idempotency_key.as_deref() == Some(format!("turn:{terminal_id}:final").as_str()),
-                    "Console recovery marker identity changed"
-                );
-                let owner = event
-                    .owner_id
-                    .as_deref()
-                    .filter(|id| !id.is_empty())
-                    .ok_or_else(|| anyhow::anyhow!("Console terminal owner missing"))?;
-                let service = runtime.publication_slot.publish(runtime, state).await?;
-                service
-                    .runtime_holder()
-                    .recovery_scope()
-                    .rejoin_terminal(terminal_id, owner)
-                    .await
-                    .map_err(|error| {
-                        if error
-                            .downcast_ref::<crate::runtime::turn_terminal::restart_verify::TerminalNotReplayable>()
-                            .is_some()
-                        {
-                            error.context(ConsoleTerminalRefused {
-                                run_id: terminal_id.to_owned(),
-                            })
+                for event in events {
+                    anyhow::ensure!(
+                        event.id > cursor
+                            && event.workspace_id == workspace
+                            && event.session_key.as_deref() == Some(session_key.as_str())
+                            && event.source == crate::memory::MessageEventSource::Console
+                            && event.event_type == "turn.finalized",
+                        "Console recovery returned an invalid marker"
+                    );
+                    cursor = event.id;
+                    let payload: serde_json::Value = serde_json::from_str(
+                        event
+                            .raw_payload_json
+                            .as_deref()
+                            .ok_or_else(|| anyhow::anyhow!("Console terminal payload missing"))?,
+                    )?;
+                    if payload.get("decision_id").is_none_or(serde_json::Value::is_null) {
+                        // A stripped marker must not masquerade as a legacy turn
+                        // when a durable decision claim still identifies the run.
+                        let claim = if let Some(run) = event.run_id.as_deref() {
+                            state
+                                .mem
+                                .find_message_event_by_idempotency_key(&workspace, &format!("turn:{run}:decision-claim"))
+                                .await?
                         } else {
-                            error
+                            None
+                        };
+                        if claim.is_none() {
+                            continue;
                         }
-                    })?;
+                    }
+                    if cleanup.is_none() {
+                        cleanup = Some(runtime.publication_slot.cleanup.register(cancellation.clone())?);
+                    }
+                    let terminal_id = event
+                        .run_id
+                        .as_deref()
+                        .filter(|id| !id.is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("Console terminal run missing"))?;
+                    anyhow::ensure!(
+                        event.idempotency_key.as_deref() == Some(format!("turn:{terminal_id}:final").as_str()),
+                        "Console recovery marker identity changed"
+                    );
+                    let owner = event
+                        .owner_id
+                        .as_deref()
+                        .filter(|id| !id.is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("Console terminal owner missing"))?;
+                    let service = runtime.publication_slot.publish(&runtime, &state).await?;
+                    service
+                        .runtime_holder()
+                        .recovery_scope()
+                        .rejoin_terminal(terminal_id, owner)
+                        .await
+                        .map_err(|error| {
+                            if error
+                                .downcast_ref::<crate::runtime::turn_terminal::restart_verify::TerminalNotReplayable>()
+                                .is_some()
+                            {
+                                error.context(ConsoleTerminalRefused {
+                                    run_id: terminal_id.to_owned(),
+                                })
+                            } else {
+                                error
+                            }
+                        })?;
+                }
             }
-        }
-        Ok::<(), anyhow::Error>(())
-    };
-    let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), recovery)
-        .await
-        .map_err(|_| anyhow::anyhow!("Console history recovery timed out; retry required"))
-        .and_then(|result| result);
-    match outcome {
-        Ok(()) => {
-            if let Some(ticket) = cleanup {
-                ticket.finish(true);
-            }
-            Ok(())
-        }
-        Err(error) => {
-            if let Some(refused) = error.downcast_ref::<ConsoleTerminalRefused>() {
-                // Restart verification refuses before any write, so no write of
-                // this recovery is unconfirmed: the ticket ends confirmed and
-                // the refusal stays with its session. Store faults, timeouts
-                // and projection-write failures keep the unfinished ticket,
-                // which closes the owner until recovery (turn_cleanup).
-                let reason = error
-                    .downcast_ref::<crate::runtime::turn_terminal::restart_verify::TerminalNotReplayable>()
-                    .map_or("unspecified", |refusal| refusal.0);
-                tracing::error!(
-                    run_id = %refused.run_id,
-                    reason,
-                    "Console terminal is not replayable; the refusal is isolated to its session"
-                );
+            Ok::<(), anyhow::Error>(())
+        };
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), recovery)
+            .await
+            .map_err(|_| anyhow::anyhow!("Console history recovery timed out; retry required"))
+            .and_then(|result| result);
+        match outcome {
+            Ok(()) => {
                 if let Some(ticket) = cleanup {
                     ticket.finish(true);
                 }
+                Ok(())
             }
-            Err(error)
+            Err(error) => {
+                if let Some(refused) = error.downcast_ref::<ConsoleTerminalRefused>() {
+                    // Restart verification refuses before any write, so no write of
+                    // this recovery is unconfirmed: the ticket ends confirmed and
+                    // the refusal stays with its session. Store faults, timeouts
+                    // and projection-write failures keep the unfinished ticket,
+                    // which closes the owner until recovery (turn_cleanup).
+                    let reason = error
+                        .downcast_ref::<crate::runtime::turn_terminal::restart_verify::TerminalNotReplayable>()
+                        .map_or("unspecified", |refusal| refusal.0);
+                    tracing::error!(
+                        run_id = %refused.run_id,
+                        reason,
+                        "Console terminal is not replayable; the refusal is isolated to its session"
+                    );
+                    if let Some(ticket) = cleanup {
+                        ticket.finish(true);
+                    }
+                }
+                Err(error)
+            }
         }
-    }
+    })
+    .await
+    .map_err(|error| anyhow::anyhow!("Console history recovery task panicked: {error}"))?
 }
 
 /// A Console terminal that restart verification refused

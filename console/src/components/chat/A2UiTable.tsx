@@ -29,7 +29,9 @@ export function A2UiTableView(props: { surface: A2UiTableSurface }) {
 
   const columns = () => props.surface.data.columns;
   const rows = () => props.surface.data.rows;
-  const showSearch = () => props.surface.data.searchable !== false && rows().length > 3;
+  const showSearch = () =>
+    props.surface.data.searchable === true ||
+    (props.surface.data.searchable !== false && rows().length > 3);
   const canSort = () => props.surface.data.sortable !== false;
   const canExport = () => props.surface.data.exportable !== false && rows().length > 0;
 
