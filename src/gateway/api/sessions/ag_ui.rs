@@ -4,11 +4,17 @@
 //! AG-UI SSE `data: <json>\n\n` frames for both `GET /api/sessions/{id}/stream?protocol=ag-ui`
 //! and the standalone `POST /api/ag-ui/run` endpoint.
 
-use super::target::AgentField;
-use super::trace::{
-    ConsoleStreamEvent, ContextMeterSnapshot, TurnTrace, TurnTraceStep, compute_context_meter_snapshot,
+use super::ag_ui_events::{
+    ActivityItem, ActivityPayload, compose_ag_ui_turn_message, compute_execution_percent, emit_custom_tool_events,
+    emit_raw_event, emit_step_pair, emit_tool_start, messages_snapshot_event, run_error_event, state_snapshot_event,
+    turn_to_ag_ui_message,
 };
-use super::{AppState, ConsoleSubmission, UploadGuard, json_error, rf_message, select_turn_target, submit_ag_ui_turn};
+use super::target::AgentField;
+use super::trace::{ConsoleStreamEvent, ContextMeterSnapshot, TurnTraceStep, compute_context_meter_snapshot};
+use super::{
+    AppState, ConsoleSubmission, UploadGuard, console_runtime_envelope, json_error, operator_history_principal,
+    rf_message, select_turn_target, submit_ag_ui_turn,
+};
 use crate::security::policy::ResourceRiskLevel;
 use axum::{
     Json,
@@ -20,7 +26,7 @@ use axum::{
     },
 };
 use chrono::Utc;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashSet, convert::Infallible, time::Duration};
 use tokio::sync::{broadcast, mpsc};
@@ -32,20 +38,13 @@ mod tests;
 
 const SSE_KEEP_ALIVE_SECS: u64 = 15;
 const SSE_CHANNEL_CAPACITY: usize = 128;
+const MESSAGES_SNAPSHOT_LIMIT: usize = 100;
 
 fn sse_response(rx: mpsc::Receiver<Result<Event, Infallible>>) -> Response {
     let keep_alive = KeepAlive::new()
         .interval(Duration::from_secs(SSE_KEEP_ALIVE_SECS))
         .text("keep-alive");
     Sse::new(ReceiverStream::new(rx)).keep_alive(keep_alive).into_response()
-}
-
-fn state_snapshot_event(session_id: &str, active: Option<&TurnTrace>, context: Option<&ContextMeterSnapshot>) -> Value {
-    json!({ "type": "STATE_SNAPSHOT", "snapshot": { "session_id": session_id, "active": active, "context": context }, "timestamp": Utc::now().timestamp_millis() })
-}
-
-fn run_error_event(thread_id: &str, run_id: &str, message: &str, ts: i64) -> Value {
-    json!({ "type": "RUN_ERROR", "threadId": thread_id, "runId": run_id, "message": message, "timestamp": ts })
 }
 
 fn event_run_id(event: &ConsoleStreamEvent) -> &str {
@@ -57,18 +56,6 @@ fn event_run_id(event: &ConsoleStreamEvent) -> &str {
     }
 }
 
-fn emit_tool_start(out: &mut Vec<Value>, call_id: &str, name: &str, args: &str, parent_id: &str, ts: i64) {
-    out.push(json!({ "type": "TOOL_CALL_START", "toolCallId": call_id, "toolCallName": name, "parentMessageId": parent_id, "timestamp": ts }));
-    if !args.is_empty() {
-        out.push(json!({ "type": "TOOL_CALL_ARGS", "toolCallId": call_id, "delta": args, "timestamp": ts }));
-    }
-}
-
-fn emit_step_pair(out: &mut Vec<Value>, step_name: &str, metadata: &Value, ts: i64) {
-    out.push(json!({ "type": "STEP_STARTED", "stepName": step_name, "metadata": metadata, "timestamp": ts }));
-    out.push(json!({ "type": "STEP_FINISHED", "stepName": step_name, "metadata": metadata, "timestamp": ts }));
-}
-
 /// Per-connection stateful translator converting [`ConsoleStreamEvent`]s into
 /// spec-compliant paired AG-UI event sequences.
 #[derive(Default)]
@@ -78,6 +65,7 @@ pub(super) struct AgUiStreamTranslator {
     open_text_id: Option<String>,
     open_tool_calls: Vec<String>,
     finished_tool_calls: HashSet<String>,
+    activity: Option<ActivityPayload>,
 }
 
 impl AgUiStreamTranslator {
@@ -112,6 +100,7 @@ impl AgUiStreamTranslator {
             out.push(json!({ "type": "TOOL_CALL_END", "toolCallId": tool_call_id, "timestamp": ts }));
         }
         self.finished_tool_calls.clear();
+        self.activity = None;
     }
 
     fn open_thinking(&mut self, step_id: &str, out: &mut Vec<Value>, ts: i64) {
@@ -133,6 +122,69 @@ impl AgUiStreamTranslator {
             );
             self.open_text_id = Some(step_id.to_owned());
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_execution_activity(
+        &mut self,
+        run_id: &str,
+        call_id: &str,
+        name: &str,
+        status: &str,
+        duration_ms: Option<u64>,
+        out: &mut Vec<Value>,
+        ts: i64,
+    ) {
+        let exec_id = format!("exec-{run_id}");
+        if let Some(activity) = self.activity.as_mut()
+            && activity.message_id == exec_id
+        {
+            if let Some(item) = activity.items.iter_mut().find(|item| item.id == call_id) {
+                item.status = status.to_owned();
+                item.duration_ms = duration_ms;
+            } else {
+                activity.items.push(ActivityItem {
+                    id: call_id.to_owned(),
+                    label: name.to_owned(),
+                    status: status.to_owned(),
+                    duration_ms,
+                });
+            }
+            let percent = compute_execution_percent(&activity.items);
+            out.push(json!({
+                "type": "ACTIVITY_DELTA",
+                "messageId": activity.message_id,
+                "activityType": activity.activity_type,
+                "patch": [
+                    { "op": "replace", "path": "/percent", "value": percent },
+                    { "op": "replace", "path": "/items", "value": activity.items },
+                ],
+                "timestamp": ts,
+            }));
+            return;
+        }
+
+        let activity = ActivityPayload {
+            message_id: exec_id,
+            activity_type: "EXECUTION".to_owned(),
+            title: "Execution".to_owned(),
+            items: vec![ActivityItem {
+                id: call_id.to_owned(),
+                label: name.to_owned(),
+                status: status.to_owned(),
+                duration_ms,
+            }],
+        };
+        let percent = compute_execution_percent(&activity.items);
+        out.push(json!({
+            "type": "ACTIVITY_SNAPSHOT",
+            "messageId": activity.message_id,
+            "activityType": activity.activity_type,
+            "content": { "title": activity.title, "percent": percent, "items": activity.items },
+            "replace": true,
+            "timestamp": ts,
+        }));
+        self.activity = Some(activity);
     }
 
     pub(super) fn translate(
@@ -225,6 +277,7 @@ impl AgUiStreamTranslator {
                     {
                         emit_tool_start(out, call_id, name, args, &parent_id, ts);
                         self.open_tool_calls.push(call_id.to_owned());
+                        self.record_execution_activity(run_id, call_id, name, status, None, out, ts);
                     }
                     return;
                 }
@@ -245,7 +298,11 @@ impl AgUiStreamTranslator {
                     "duration_ms": duration_ms,
                     "timestamp": ts,
                 }));
-                self.finished_tool_calls.insert(call_id.to_owned());
+                let newly_finished = self.finished_tool_calls.insert(call_id.to_owned());
+                self.record_execution_activity(run_id, call_id, name, status, *duration_ms, out, ts);
+                if newly_finished {
+                    emit_custom_tool_events(out, call_id, name, status, result.as_deref(), ts);
+                }
             }
             TurnTraceStep::Text { id, text, .. } => {
                 let was_open = self.open_text_id.as_deref() == Some(id.as_str());
@@ -261,15 +318,60 @@ impl AgUiStreamTranslator {
                 self.close_text(out, ts);
                 let meta = serde_json::to_value(step).unwrap_or(Value::Null);
                 emit_step_pair(out, "retry", &meta, ts);
+                emit_raw_event(out, meta, ts);
             }
             TurnTraceStep::Compaction { .. } => {
                 self.close_thinking(out, ts);
                 self.close_text(out, ts);
                 let meta = serde_json::to_value(step).unwrap_or(Value::Null);
                 emit_step_pair(out, "compaction", &meta, ts);
+                emit_raw_event(out, meta, ts);
             }
         }
     }
+}
+
+async fn load_session_messages_snapshot(
+    state: &AppState,
+    session_id: &str,
+    api_principal: &super::super::ApiPrincipal,
+) -> Vec<Value> {
+    let Ok(Some(session)) = state.mem.get_conversation_session(session_id).await else {
+        return Vec::new();
+    };
+    let envelope = console_runtime_envelope(state, &session.session_key, &session.channel, &session.sender);
+    let principal = operator_history_principal(api_principal, &envelope);
+    if session.channel == crate::memory::CALLER_KEYED_SESSION_CHANNEL {
+        return state
+            .mem
+            .list_rf_history_turns(&principal, &session.session_key, MESSAGES_SNAPSHOT_LIMIT, 0)
+            .await
+            .map_or_else(
+                |_| Vec::new(),
+                |turns| {
+                    turns
+                        .into_iter()
+                        .filter(|row| !row.deleted)
+                        .enumerate()
+                        .map(|(idx, row)| turn_to_ag_ui_message(idx, row.turn))
+                        .collect()
+                },
+            );
+    }
+    state
+        .mem
+        .list_console_conversation_turns(&principal, session_id, MESSAGES_SNAPSHOT_LIMIT, 0)
+        .await
+        .map_or_else(
+            |_| Vec::new(),
+            |turns| {
+                turns
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, turn)| turn_to_ag_ui_message(idx, turn))
+                    .collect()
+            },
+        )
 }
 
 async fn send_values(tx: &mpsc::Sender<Result<Event, Infallible>>, values: &[Value]) -> bool {
@@ -284,7 +386,12 @@ async fn send_values(tx: &mpsc::Sender<Result<Event, Infallible>>, values: &[Val
 }
 
 /// `GET /api/sessions/{id}/stream?protocol=ag-ui` stream handler.
-pub(super) async fn stream_session_ag_ui(state: AppState, session_id: String, owner_id: String) -> Response {
+pub(super) async fn stream_session_ag_ui(
+    state: AppState,
+    session_id: String,
+    api_principal: super::super::ApiPrincipal,
+) -> Response {
+    let owner_id = api_principal.owner_id.clone();
     let config = state.config.load_full();
     let state_dir = crate::auth::state_dir_from_config(&config);
     let _ = state
@@ -295,10 +402,14 @@ pub(super) async fn stream_session_ag_ui(state: AppState, session_id: String, ow
         .console_traces
         .subscribe_with_ag_ui_snapshot(&owner_id, &session_id);
     let ctx = compute_context_meter_snapshot(&config, active.as_ref(), latest.as_slice());
+    let messages = load_session_messages_snapshot(&state, &session_id, &api_principal).await;
     let (sse_tx, sse_rx) = mpsc::channel(SSE_CHANNEL_CAPACITY);
     let _ = send_values(
         &sse_tx,
-        &[state_snapshot_event(&session_id, active.as_ref(), ctx.as_ref())],
+        &[
+            state_snapshot_event(&session_id, active.as_ref(), ctx.as_ref()),
+            messages_snapshot_event(messages),
+        ],
     )
     .await;
 
@@ -331,6 +442,16 @@ pub(super) async fn stream_session_ag_ui(state: AppState, session_id: String, ow
     sse_response(sse_rx)
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgUiClientTool {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub parameters: Option<Value>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgUiRunInput {
@@ -340,6 +461,10 @@ pub struct AgUiRunInput {
     pub run_id: Option<String>,
     #[serde(default)]
     pub messages: Vec<AgUiInputMessage>,
+    #[serde(default)]
+    pub tools: Vec<AgUiClientTool>,
+    #[serde(default)]
+    pub state: Option<Value>,
     #[serde(default)]
     pub forwarded_props: Option<Value>,
 }
@@ -470,12 +595,18 @@ pub(in crate::gateway::api) async fn post_ag_ui_run(
     headers: HeaderMap,
     Json(input): Json<AgUiRunInput>,
 ) -> Response {
-    let Some(message) = extract_last_user_message(&input.messages) else {
+    let Some(raw_message) = extract_last_user_message(&input.messages) else {
         return json_error(
             StatusCode::BAD_REQUEST,
             "messages must contain a non-empty user message",
         );
     };
+    let message = compose_ag_ui_turn_message(raw_message, &input.tools);
+    tracing::debug!(
+        client_tools = input.tools.len(),
+        has_client_state = input.state.is_some(),
+        "handling POST /api/ag-ui/run"
+    );
     let turn_runtime = match state.admit_turn_runtime() {
         Ok(runtime) => runtime,
         Err(refusal) => return super::super::provider_not_ready(refusal),

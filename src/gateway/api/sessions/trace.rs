@@ -1327,7 +1327,7 @@ pub(in crate::gateway::api) async fn stream_session_events(
         return response;
     }
     if query.protocol.as_deref() == Some("ag-ui") {
-        return super::ag_ui::stream_session_ag_ui(state, session_id, api_principal.owner_id).await;
+        return super::ag_ui::stream_session_ag_ui(state, session_id, api_principal).await;
     }
     let (active, rx) = state
         .console_traces

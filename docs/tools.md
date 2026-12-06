@@ -86,6 +86,7 @@ seen by its next turn without a restart.
 | **Hooks** | `hooks_status`, `hooks_manage` |
 | **Remote Nodes** | `nodes` (control paired devices — camera, screen, location, run commands) |
 | **Infrastructure** | `gateway`, `config_reload`, `proxy_config`, `agents_list`, `os_permissions_status` |
+| **Web Console UI** | `render_ui` (declarative A2UI surfaces), `ui_action` (allowlisted client-side Console actions) |
 | **Integrations** | `composio` (1000+ OAuth apps), `pushover` (notifications) |
 
 ## OS permissions status
@@ -97,6 +98,15 @@ the tool never blocks execution and never triggers OS consent prompts. When a
 capability requires interactive OS approval, the corresponding check entry
 provides an actionable `remediation` hint and official static `settings_uri`
 (matching `prx permissions status --json` and `GET /api/system/permissions`).
+
+## Declarative Console UI (`render_ui` & `ui_action`)
+
+`render_ui` validates and emits a declarative A2UI v1.0 surface JSON descriptor
+(`form`, `choices`, `confirm`, `table`, `chart`, `metrics`, `progress`, or `card`)
+rendered inline in the Web Console. `ui_action` validates and emits an allowlisted
+client-side UI action (`open_drawer`, `open_artifact`, `navigate`, `toast`,
+`set_draft`, `copy_text`, or `set_detail_mode`). Both tools are strictly read-only
+with zero server filesystem or network side effects.
 
 ## Reply attachments
 

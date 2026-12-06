@@ -115,6 +115,9 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "session_status",
     "agents_list",
     "os_permissions_status",
+    // Declarative A2UI / AG-UI client projections (no host side effects).
+    "render_ui",
+    "ui_action",
     // Hardware introspection (read board info / memory / registers only).
     "hardware_board_info",
     "hardware_memory_map",

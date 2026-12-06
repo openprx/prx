@@ -19,6 +19,7 @@ mod catalog_snapshot;
 mod child_hooks;
 pub use catalog_snapshot::{SharedToolCatalogEntry, SharedToolCatalogSnapshot};
 
+pub mod a2ui;
 pub mod agents_list;
 pub mod atomic_file_cas;
 pub(crate) mod capability;
@@ -87,6 +88,7 @@ pub mod web_fetch;
 pub mod web_search_tool;
 pub mod xin;
 
+pub use a2ui::{RENDER_UI_TOOL_NAME, RenderUiTool, UI_ACTION_TOOL_NAME, UiActionTool};
 pub use agents_list::AgentsListTool;
 pub use chat_profile_update::ChatProfileUpdateTool;
 pub use composio::ComposioTool;
@@ -205,6 +207,8 @@ pub const STATIC_PUBLIC_TOOL_NAMES: &[&str] = &[
     "proxy_config",
     "agents_list",
     "os_permissions_status",
+    "render_ui",
+    "ui_action",
     "composio",
     "pushover",
 ];
@@ -584,6 +588,8 @@ pub fn all_tools_with_runtime_ext_and_extensions(
     // Vision tools are always available
     tool_arcs.push(Arc::new(ImageInfoTool::new(security.clone())));
     tool_arcs.push(Arc::new(OsPermissionsStatusTool::new()));
+    tool_arcs.push(Arc::new(RenderUiTool::new()));
+    tool_arcs.push(Arc::new(UiActionTool::new()));
 
     // ── Scheduler tools ──
     // The unified `cron` tool is ALWAYS registered (matching the legacy `schedule`
@@ -779,8 +785,8 @@ mod tests {
 
     #[test]
     fn static_public_tool_inventory_is_complete_unique_and_documented() {
-        // 58 since `os_permissions_status`.
-        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 58);
+        // 60 since `render_ui` and `ui_action`.
+        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 60);
         let unique = STATIC_PUBLIC_TOOL_NAMES.iter().copied().collect::<HashSet<_>>();
         assert_eq!(unique.len(), STATIC_PUBLIC_TOOL_NAMES.len());
 

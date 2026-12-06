@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::agent::{live_frames::LiveFrameSink, tool_evidence::ToolCallOutcome, turn_contracts::ToolLoopEvent};
-use crate::gateway::api::sessions::trace::{ConsoleTraceFinish, TurnTraceUsage};
+use crate::gateway::api::sessions::trace::{ConsoleTraceFinish, TurnTrace, TurnTraceUsage};
 use crate::gateway::api::{router as api_router, test_support};
 use axum::body::Body;
 use tokio_stream::StreamExt as _;
@@ -167,12 +167,16 @@ fn translator_emits_paired_sequences_for_full_turn_and_error() {
             "THINKING_END",
             "TOOL_CALL_START",
             "TOOL_CALL_ARGS",
+            "ACTIVITY_SNAPSHOT",
             "TOOL_CALL_END",
             "TOOL_CALL_RESULT",
+            "ACTIVITY_DELTA",
             "STEP_STARTED",
             "STEP_FINISHED",
+            "RAW",
             "STEP_STARTED",
             "STEP_FINISHED",
+            "RAW",
             "TEXT_MESSAGE_START",
             "TEXT_MESSAGE_CONTENT",
             "TEXT_MESSAGE_CONTENT",
@@ -192,6 +196,251 @@ fn translator_emits_paired_sequences_for_full_turn_and_error() {
     assert_eq!(err_frames.len(), 1);
     assert_eq!(err_frames[0]["type"], "RUN_ERROR");
     assert_eq!(err_frames[0]["message"], "provider timeout");
+}
+
+#[test]
+fn translator_emits_execution_activity_snapshot_and_deltas_across_tools() {
+    let mut tr = AgUiStreamTranslator::new("console-s1");
+    let _ = tr.translate(
+        &ConsoleStreamEvent::TurnStarted {
+            trace: sample_trace("run-exec", "running"),
+        },
+        None,
+    );
+
+    let frames1 = tr.translate(
+        &ConsoleStreamEvent::StepUpsert {
+            run_id: "run-exec".into(),
+            step: TurnTraceStep::Tool {
+                id: "s1".into(),
+                tool_call_id: "tc-1".into(),
+                name: "file_read".into(),
+                args: r#"{"path":"README.md"}"#.into(),
+                status: "running".into(),
+                result: None,
+                duration_ms: None,
+                started_at: "t0".into(),
+                finished_at: None,
+            },
+        },
+        None,
+    );
+    let snap = frames1
+        .iter()
+        .find(|f| f["type"] == "ACTIVITY_SNAPSHOT")
+        .expect("initial EXECUTION ACTIVITY_SNAPSHOT");
+    assert_eq!(snap["activityType"], "EXECUTION");
+    assert_eq!(snap["messageId"], "exec-run-exec");
+    assert_eq!(snap["replace"], true);
+    assert_eq!(snap["content"]["title"], "Execution");
+    assert_eq!(snap["content"]["percent"], 0);
+    assert_eq!(snap["content"]["items"].as_array().expect("items").len(), 1);
+
+    let frames2 = tr.translate(
+        &ConsoleStreamEvent::StepUpsert {
+            run_id: "run-exec".into(),
+            step: TurnTraceStep::Tool {
+                id: "s1".into(),
+                tool_call_id: "tc-1".into(),
+                name: "file_read".into(),
+                args: r#"{"path":"README.md"}"#.into(),
+                status: "succeeded".into(),
+                result: Some("contents".into()),
+                duration_ms: Some(12),
+                started_at: "t0".into(),
+                finished_at: Some("t1".into()),
+            },
+        },
+        None,
+    );
+    let delta1 = frames2
+        .iter()
+        .find(|f| f["type"] == "ACTIVITY_DELTA")
+        .expect("ACTIVITY_DELTA on first tool finish");
+    assert_eq!(delta1["messageId"], "exec-run-exec");
+    assert_eq!(delta1["patch"][0]["op"], "replace");
+    assert_eq!(delta1["patch"][0]["path"], "/percent");
+    assert_eq!(delta1["patch"][0]["value"], 100);
+
+    let frames3 = tr.translate(
+        &ConsoleStreamEvent::StepUpsert {
+            run_id: "run-exec".into(),
+            step: TurnTraceStep::Tool {
+                id: "s2".into(),
+                tool_call_id: "tc-2".into(),
+                name: "shell".into(),
+                args: r#"{"cmd":"cargo check"}"#.into(),
+                status: "running".into(),
+                result: None,
+                duration_ms: None,
+                started_at: "t2".into(),
+                finished_at: None,
+            },
+        },
+        None,
+    );
+    let delta2 = frames3
+        .iter()
+        .find(|f| f["type"] == "ACTIVITY_DELTA")
+        .expect("ACTIVITY_DELTA on second tool start");
+    assert_eq!(delta2["patch"][0]["value"], 50);
+    assert_eq!(delta2["patch"][1]["path"], "/items");
+    assert_eq!(delta2["patch"][1]["value"].as_array().expect("items").len(), 2);
+}
+
+#[test]
+fn translator_emits_custom_a2ui_surface_plan_activity_and_client_action() {
+    let mut tr = AgUiStreamTranslator::new("console-s1");
+    let _ = tr.translate(
+        &ConsoleStreamEvent::TurnStarted {
+            trace: sample_trace("run-ui", "running"),
+        },
+        None,
+    );
+
+    let progress_result = json!({
+        "a2ui_version": "1.0",
+        "surface_id": "a2ui-plan1234",
+        "kind": "progress",
+        "title": "Deployment Plan",
+        "data": {
+            "items": [
+                { "label": "Compile", "status": "done" },
+                { "label": "Verify", "status": "running" }
+            ]
+        }
+    })
+    .to_string();
+    let progress_frames = tr.translate(
+        &ConsoleStreamEvent::StepUpsert {
+            run_id: "run-ui".into(),
+            step: TurnTraceStep::Tool {
+                id: "s-ui".into(),
+                tool_call_id: "tc-ui-1".into(),
+                name: "render_ui".into(),
+                args: "{}".into(),
+                status: "succeeded".into(),
+                result: Some(progress_result),
+                duration_ms: Some(3),
+                started_at: "t0".into(),
+                finished_at: Some("t1".into()),
+            },
+        },
+        None,
+    );
+
+    let custom_ui = progress_frames
+        .iter()
+        .find(|f| f["type"] == "CUSTOM" && f["name"] == "a2ui.surface")
+        .expect("CUSTOM a2ui.surface event");
+    assert_eq!(custom_ui["value"]["tool_call_id"], "tc-ui-1");
+    assert_eq!(custom_ui["value"]["a2ui_version"], "1.0");
+    assert_eq!(custom_ui["value"]["surface_id"], "a2ui-plan1234");
+
+    let plan_activity = progress_frames
+        .iter()
+        .find(|f| f["type"] == "ACTIVITY_SNAPSHOT" && f["activityType"] == "PLAN")
+        .expect("PLAN ACTIVITY_SNAPSHOT for render_ui progress");
+    assert_eq!(plan_activity["messageId"], "a2ui-plan1234");
+    assert_eq!(plan_activity["replace"], true);
+    assert_eq!(plan_activity["content"]["title"], "Deployment Plan");
+    assert_eq!(plan_activity["content"]["percent"], 50);
+    assert_eq!(plan_activity["content"]["items"].as_array().expect("items").len(), 2);
+
+    let action_result = json!({
+        "agui_client_action": true,
+        "action": "open_drawer",
+        "params": { "tab": "files" }
+    })
+    .to_string();
+    let action_frames = tr.translate(
+        &ConsoleStreamEvent::StepUpsert {
+            run_id: "run-ui".into(),
+            step: TurnTraceStep::Tool {
+                id: "s-act".into(),
+                tool_call_id: "tc-act-1".into(),
+                name: "ui_action".into(),
+                args: "{}".into(),
+                status: "succeeded".into(),
+                result: Some(action_result),
+                duration_ms: Some(1),
+                started_at: "t2".into(),
+                finished_at: Some("t3".into()),
+            },
+        },
+        None,
+    );
+    let custom_action = action_frames
+        .iter()
+        .find(|f| f["type"] == "CUSTOM" && f["name"] == "agui.client_action")
+        .expect("CUSTOM agui.client_action event");
+    assert_eq!(custom_action["value"]["tool_call_id"], "tc-act-1");
+    assert_eq!(custom_action["value"]["action"], "open_drawer");
+    assert_eq!(custom_action["value"]["params"]["tab"], "files");
+
+    // Failed render_ui must not emit CUSTOM.
+    let failed_frames = tr.translate(
+        &ConsoleStreamEvent::StepUpsert {
+            run_id: "run-ui".into(),
+            step: TurnTraceStep::Tool {
+                id: "s-fail".into(),
+                tool_call_id: "tc-fail".into(),
+                name: "render_ui".into(),
+                args: "{}".into(),
+                status: "failed".into(),
+                result: Some(r#"{"a2ui_version":"1.0"}"#.into()),
+                duration_ms: Some(1),
+                started_at: "t4".into(),
+                finished_at: Some("t5".into()),
+            },
+        },
+        None,
+    );
+    assert!(!failed_frames.iter().any(|f| f["type"] == "CUSTOM"));
+}
+
+#[test]
+fn translator_emits_raw_events_with_prx_gateway_source_for_retry_and_compaction() {
+    let mut tr = AgUiStreamTranslator::new("console-s1");
+    let retry_frames = tr.translate(
+        &ConsoleStreamEvent::StepUpsert {
+            run_id: "run-raw".into(),
+            step: TurnTraceStep::Retry {
+                id: "rt-1".into(),
+                attempt: 2,
+                retry_class: "timeout".into(),
+                wait_ms: Some(500),
+                started_at: "t1".into(),
+            },
+        },
+        None,
+    );
+    let retry_raw = retry_frames.iter().find(|f| f["type"] == "RAW").expect("RAW for Retry");
+    assert_eq!(retry_raw["source"], "prx-gateway");
+    assert_eq!(retry_raw["event"]["kind"], "retry");
+    assert_eq!(retry_raw["event"]["attempt"], 2);
+
+    let comp_frames = tr.translate(
+        &ConsoleStreamEvent::StepUpsert {
+            run_id: "run-raw".into(),
+            step: TurnTraceStep::Compaction {
+                id: "cp-1".into(),
+                turns_before: 12,
+                turns_after: 5,
+                tokens_before: 9000,
+                tokens_after: 3000,
+                started_at: "t2".into(),
+            },
+        },
+        None,
+    );
+    let comp_raw = comp_frames
+        .iter()
+        .find(|f| f["type"] == "RAW")
+        .expect("RAW for Compaction");
+    assert_eq!(comp_raw["source"], "prx-gateway");
+    assert_eq!(comp_raw["event"]["kind"], "compaction");
+    assert_eq!(comp_raw["event"]["turns_before"], 12);
 }
 
 #[tokio::test]
@@ -221,6 +470,36 @@ async fn ag_ui_sse_stream_and_traces_context_meter_work_end_to_end() {
         .create_conversation_session(session_id, &owner_id)
         .await
         .expect("create session");
+    state
+        .mem
+        .append_conversation_turn(
+            session_id,
+            "console",
+            "console",
+            "user",
+            "earlier question",
+            Some("2026-12-06T00:00:00Z"),
+            Some("hist-msg-1"),
+            Some(&owner_id),
+            None,
+        )
+        .await
+        .expect("append user turn");
+    state
+        .mem
+        .append_conversation_turn(
+            session_id,
+            "console",
+            "console",
+            "assistant",
+            "earlier answer",
+            Some("2026-12-06T00:00:01Z"),
+            None,
+            Some(&owner_id),
+            None,
+        )
+        .await
+        .expect("append assistant turn");
 
     let bad_run = router
         .clone()
@@ -315,10 +594,16 @@ async fn ag_ui_sse_stream_and_traces_context_meter_work_end_to_end() {
     }
     for marker in [
         "\"STATE_SNAPSHOT\"",
+        "\"MESSAGES_SNAPSHOT\"",
+        "\"hist-msg-1\"",
+        "\"earlier question\"",
+        "\"earlier answer\"",
         "\"RUN_STARTED\"",
         "\"THINKING_START\"",
         "\"TOOL_CALL_START\"",
+        "\"ACTIVITY_SNAPSHOT\"",
         "\"TOOL_CALL_RESULT\"",
+        "\"ACTIVITY_DELTA\"",
         "\"TEXT_MESSAGE_START\"",
         "\"STATE_DELTA\"",
         "\"RUN_FINISHED\"",
@@ -328,6 +613,7 @@ async fn ag_ui_sse_stream_and_traces_context_meter_work_end_to_end() {
     }
 
     let traces_resp = router
+        .clone()
         .oneshot(
             axum::http::Request::builder()
                 .method("GET")
@@ -350,6 +636,34 @@ async fn ag_ui_sse_stream_and_traces_context_meter_work_end_to_end() {
     assert_eq!(test_support::at(&payload, "/context/prompt_tokens"), 2500);
     assert_eq!(test_support::at(&payload, "/context/completion_tokens"), 300);
     assert_eq!(test_support::at(&payload, "/context/cache_read_tokens"), 500);
+
+    // Full RunAgentInput with tools + state must deserialize cleanly (not 422/400).
+    let with_tools_and_state = router
+        .oneshot(
+            axum::http::Request::builder()
+                .method("POST")
+                .uri("/ag-ui/run")
+                .header("authorization", &auth_header)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "runId": "run-client-schema",
+                        "messages": [{ "role": "user", "content": "hi" }],
+                        "tools": [{
+                            "name": "open_modal",
+                            "description": "Open a UI modal",
+                            "parameters": { "type": "object" }
+                        }],
+                        "state": { "theme": "dark" }
+                    })
+                    .to_string(),
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_ne!(with_tools_and_state.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_ne!(with_tools_and_state.status(), StatusCode::BAD_REQUEST);
 }
 
 #[test]
@@ -395,4 +709,40 @@ fn extract_last_user_message_handles_string_and_content_parts() {
         },
     ];
     assert_eq!(extract_last_user_message(&msgs).as_deref(), Some("line one\nline two"));
+}
+
+#[test]
+fn run_agent_input_deserializes_tools_and_state_and_composes_message() {
+    let parsed: AgUiRunInput = serde_json::from_value(json!({
+        "threadId": "console-1",
+        "runId": "run-9",
+        "messages": [{ "role": "user", "content": "Show dashboard" }],
+        "tools": [
+            {
+                "name": "highlight_card",
+                "description": "Highlight a metric card",
+                "parameters": { "type": "object", "properties": { "id": { "type": "string" } } }
+            },
+            {
+                "name": "scroll_top"
+            }
+        ],
+        "state": { "view": "overview", "filters": ["active"] },
+        "forwardedProps": { "agent": "main" }
+    }))
+    .expect("deserialize RunAgentInput");
+
+    assert_eq!(parsed.thread_id.as_deref(), Some("console-1"));
+    assert_eq!(parsed.run_id.as_deref(), Some("run-9"));
+    assert_eq!(parsed.tools.len(), 2);
+    assert_eq!(parsed.tools[0].name, "highlight_card");
+    assert_eq!(parsed.state.as_ref().expect("state")["view"], "overview");
+
+    let untouched = compose_ag_ui_turn_message("Plain prompt".to_owned(), &[]);
+    assert_eq!(untouched, "Plain prompt");
+
+    let enriched = compose_ag_ui_turn_message("Show dashboard".to_owned(), &parsed.tools);
+    assert!(enriched.starts_with("Show dashboard\n\n[ag-ui client tools]\n"));
+    assert!(enriched.contains("- highlight_card: Highlight a metric card"));
+    assert!(enriched.contains("- scroll_top"));
 }
