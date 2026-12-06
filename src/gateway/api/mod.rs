@@ -41,7 +41,7 @@ mod plugins;
 mod prompts;
 mod providers;
 mod runtime;
-mod sessions;
+pub(in crate::gateway) mod sessions;
 #[cfg(test)]
 pub(in crate::gateway) use sessions::post_session_message;
 pub(super) use sessions::recover_startup as recover_mailbox_wakes;
@@ -203,6 +203,8 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/sessions/{id}/messages",
             get(sessions::get_session_messages),
         )
+        .route("/sessions/{id}/traces", get(sessions::get_session_traces))
+        .route("/sessions/{id}/stream", get(sessions::stream_session_events))
         .route(
             "/sessions/{id}/approvals/{decision_id}",
             get(sessions::get_decision_approval)

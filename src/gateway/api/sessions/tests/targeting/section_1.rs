@@ -744,6 +744,7 @@ async fn drive(
                         proof: &proof,
                         cancellation,
                         provider_trace: None,
+                        trace_sink: None,
                     };
                     let turn = run_console_runtime_turn(
                         Arc::clone(&runtime),

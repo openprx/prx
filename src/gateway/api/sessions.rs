@@ -8,6 +8,9 @@ mod rf_run_readback;
 pub(super) use rf_run_readback::get_run;
 mod spawn_history;
 mod target;
+mod trace;
+pub(in crate::gateway) use trace::ConsoleTraceHub;
+pub(super) use trace::{get_session_traces, stream_session_events};
 
 include!("sessions/section_1.rs");
 include!("sessions/section_2.rs");

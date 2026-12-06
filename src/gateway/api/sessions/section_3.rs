@@ -314,6 +314,7 @@ mod tests {
             rf_streams: Default::default(),
             rf_approvals: Default::default(),
             console_diy: Default::default(),
+            console_traces: Default::default(),
             config,
             provider,
             model,
@@ -581,6 +582,7 @@ mod tests {
                             proof: &proof,
                             cancellation,
                             provider_trace: None,
+                            trace_sink: None,
                         };
                         assert!(
                             run_console_runtime_turn(
@@ -701,6 +703,7 @@ mod tests {
                     proof: &proof,
                     cancellation,
                     provider_trace: None,
+                    trace_sink: None,
                 };
                 let turn = run_console_runtime_turn(runtime, &state, input, Vec::new(), &decision, None).await?;
                 service
@@ -948,6 +951,7 @@ mod tests {
                     proof: &proof,
                     cancellation,
                     provider_trace: None,
+                    trace_sink: None,
                 };
                 let turn = run_console_runtime_turn(
                     runtime,

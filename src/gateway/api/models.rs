@@ -159,6 +159,59 @@ pub async fn delete_model(
     .await
 }
 
+/// Resolve active chat model reasoning / thinking-effort metadata from the
+/// embedded release catalog and saved `model_settings`.
+fn resolve_chat_reasoning_fields(
+    config: &crate::config::Config,
+    provider: &str,
+    model: &str,
+) -> (Option<&'static str>, Vec<String>, Option<String>) {
+    let catalog_model = crate::providers::catalog::ReleaseCatalog::embedded_ref()
+        .ok()
+        .and_then(|c| c.model(&crate::providers::ProviderId::of(provider), model));
+    let Some(m) = catalog_model else {
+        return (None, Vec::new(), None);
+    };
+    let saved = config.model_settings.get(&m.id);
+    if let Some(crate::providers::catalog::CatalogParameter::Levels { levels, default, .. }) =
+        m.parameters.get("reasoning_effort")
+        && !levels.is_empty()
+    {
+        let effort = saved
+            .and_then(|s| s.overrides.get("reasoning_effort"))
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                (provider == "openai-codex")
+                    .then(|| config.runtime.codex_reasoning_effort.as_deref())
+                    .flatten()
+            })
+            .or(default.as_deref())
+            .or_else(|| saved.and_then(|s| s.level.as_deref()))
+            .map(ToOwned::to_owned);
+        return (Some("reasoning_effort"), levels.clone(), effort);
+    }
+    if !m.levels.is_empty() {
+        let mut levels = Vec::with_capacity(m.levels.len());
+        for canonical in ["low", "medium", "high"] {
+            if m.levels.contains_key(canonical) {
+                levels.push(canonical.to_owned());
+            }
+        }
+        for key in m.levels.keys() {
+            if !levels.iter().any(|existing| existing == key) {
+                levels.push(key.clone());
+            }
+        }
+        let effort = saved
+            .and_then(|s| s.level.as_deref())
+            .or(m.default_level.as_deref())
+            .or(Some("medium"))
+            .map(ToOwned::to_owned);
+        return (Some("level"), levels, effort);
+    }
+    (None, Vec::new(), None)
+}
+
 /// `GET /api/defaults`: the default chat selection (with its resolver
 /// status) and the default embedder.
 pub async fn get_defaults(State(state): State<AppState>) -> Response {
@@ -168,13 +221,19 @@ pub async fn get_defaults(State(state): State<AppState>) -> Response {
         Ok((verified, line)) => (Some(verified), line),
         Err(refusal) => (None, refusal),
     };
+    let provider = crate::providers::selection::default_provider(&config);
+    let model = crate::providers::selection::default_model(&config);
+    let (reasoning_kind, reasoning_levels, reasoning_effort) = resolve_chat_reasoning_fields(&config, provider, model);
     Json(json!({
         "chat": {
-            "provider": redact_provider_text(crate::providers::selection::default_provider(&config)),
-            "model": crate::providers::selection::default_model(&config),
+            "provider": redact_provider_text(provider),
+            "model": model,
             "resolved": verified.is_some(),
             "verified": verified.unwrap_or(false),
             "status": redact_provider_text(&status),
+            "reasoning_kind": reasoning_kind,
+            "reasoning_levels": reasoning_levels,
+            "reasoning_effort": reasoning_effort,
         },
         "embedding": {
             "provider": redact_provider_text(&config.memory.embedding_provider),
@@ -688,6 +747,79 @@ mod tests {
             assert!(!reply.contains(QUERY), "{surface} echoed the query value: {reply}");
             assert!(!reply.contains(FRAGMENT), "{surface} echoed the fragment: {reply}");
         }
+    }
+
+    #[tokio::test]
+    async fn defaults_expose_and_update_reasoning_effort_without_high_risk_confirmation() {
+        let served = serve_config(|config| {
+            config.default_provider = Some("openai-codex".into());
+            config.default_model = Some("gpt-6.2-sol".into());
+        })
+        .await;
+
+        let (status, reply) = served.call(Method::GET, "/api/defaults", None).await;
+        assert_eq!(status, 200, "{reply}");
+        let body = json(&reply);
+        assert_eq!(at(&body, "/chat/reasoning_kind"), "reasoning_effort", "{reply}");
+        assert_eq!(
+            at(&body, "/chat/reasoning_levels"),
+            json!(["low", "medium", "high", "xhigh", "max"]),
+            "{reply}"
+        );
+        assert_eq!(at(&body, "/chat/reasoning_effort"), "medium", "{reply}");
+
+        // Updating reasoning_effort on the unchanged provider succeeds without confirm_high_risk.
+        let (status, reply) = served
+            .call(
+                Method::PUT,
+                "/api/defaults",
+                Some(json!({
+                    "provider": "openai-codex",
+                    "model": "gpt-6.2-sol",
+                    "settings": { "reasoning_effort": "high" }
+                })),
+            )
+            .await;
+        assert_eq!(status, 200, "{reply}");
+
+        let (status, reply) = served.call(Method::GET, "/api/defaults", None).await;
+        assert_eq!(status, 200, "{reply}");
+        let updated = json(&reply);
+        assert_eq!(at(&updated, "/chat/reasoning_kind"), "reasoning_effort", "{reply}");
+        assert_eq!(at(&updated, "/chat/reasoning_effort"), "high", "{reply}");
+
+        // Level-based models expose reasoning_kind = "level" and accept settings.level.
+        let served_level = serve_config(|config| {
+            config.default_provider = Some("anthropic".into());
+            config.default_model = Some("claude-fable-5".into());
+        })
+        .await;
+        let (status, reply) = served_level.call(Method::GET, "/api/defaults", None).await;
+        assert_eq!(status, 200, "{reply}");
+        let level_body = json(&reply);
+        assert_eq!(at(&level_body, "/chat/reasoning_kind"), "level", "{reply}");
+        assert_eq!(
+            at(&level_body, "/chat/reasoning_levels"),
+            json!(["low", "medium", "high"]),
+            "{reply}"
+        );
+        assert_eq!(at(&level_body, "/chat/reasoning_effort"), "medium", "{reply}");
+
+        let (status, reply) = served_level
+            .call(
+                Method::PUT,
+                "/api/defaults",
+                Some(json!({
+                    "provider": "anthropic",
+                    "model": "claude-fable-5",
+                    "settings": { "level": "high" }
+                })),
+            )
+            .await;
+        assert_eq!(status, 200, "{reply}");
+        let (status, reply) = served_level.call(Method::GET, "/api/defaults", None).await;
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(at(&json(&reply), "/chat/reasoning_effort"), "high", "{reply}");
     }
 }
 

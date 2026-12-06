@@ -50,6 +50,7 @@ fn app_state(config: Config) -> AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
         console_diy: Default::default(),
+        console_traces: Default::default(),
         config: crate::config::new_shared(config),
         provider: Arc::new(UnusedProvider),
         model: "test-model".into(),

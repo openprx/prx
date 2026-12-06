@@ -143,6 +143,7 @@ fn budget_webhook_state(
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
         console_diy: Default::default(),
+        console_traces: Default::default(),
         config: crate::config::new_shared(config),
         mem: Arc::clone(&memory),
         tools_registry: Arc::new(tools),

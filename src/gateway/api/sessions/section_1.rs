@@ -709,6 +709,7 @@ struct ConsoleDecisionTurn<'a> {
         std::sync::Arc<crate::agent::turn_contracts::RetainedProviderTrace>,
         std::sync::Arc<crate::llm::route_decision::RouteDecision>,
     )>,
+    trace_sink: Option<std::sync::Arc<trace::ConsoleTraceSink>>,
 }
 
 fn console_route_decision(
@@ -796,7 +797,9 @@ async fn run_console_runtime_turn(
             &crate::agent::sanitize::known_tool_names(turn_runtime.tools_registry.as_ref()),
         )
     });
-    let stream_provider = live.is_some() && turn_runtime.provider.supports_streaming();
+    let live_frames = trace::compose_live_frames(live_frames, decision.trace_sink.clone());
+    let stream_provider = turn_runtime.provider.supports_streaming()
+        && crate::runtime::experiment_stage::current().is_none();
     let provider_label = turn_runtime
         .provider_binding
         .as_ref()
@@ -1265,7 +1268,7 @@ pub(super) struct CreateSessionRequest {
     session_key: Option<serde_json::Value>,
 }
 
-pub async fn post_session(
+pub(super) async fn post_session(
     State(state): State<AppState>,
     axum::Extension(principal): axum::Extension<super::ApiPrincipal>,
     headers: HeaderMap,
@@ -1307,7 +1310,7 @@ pub async fn post_session(
         .into_response()
 }
 
-pub async fn get_sessions(
+pub(super) async fn get_sessions(
     State(state): State<AppState>,
     Query(query): Query<SessionsQuery>,
     headers: axum::http::HeaderMap,
@@ -1432,7 +1435,7 @@ pub async fn get_sessions(
     Json(response).into_response()
 }
 
-pub async fn get_session_messages(
+pub(super) async fn get_session_messages(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
     Query(query): Query<SessionMessagesQuery>,

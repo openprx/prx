@@ -847,6 +847,28 @@ async fn run_console_message_job_work(
             return Err(error.to_owned());
         }
     };
+    let trace_run_id = runtime_envelope
+        .run_id
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let trace_owner_id = runtime_envelope.resolved_owner_id();
+    let trace_session_id = runtime_envelope.session_key.clone();
+    let trace_provider = turn_runtime
+        .provider_binding
+        .as_ref()
+        .map(|binding| binding.provider_name().to_string());
+    let trace_model = Some(turn_runtime.model.clone());
+    let trace_state_dir = crate::auth::state_dir_from_config(&state.config.load_full());
+    let (trace_sink, mut trace_guard) = state.console_traces.start_turn(
+        trace_owner_id,
+        trace_session_id,
+        trace_run_id,
+        Some(message.as_str()),
+        trace_provider,
+        trace_model,
+        trace_state_dir,
+        cancellation.clone(),
+    );
     let decision = {
         let proof = &source_proof;
         let admission = child_cleanup
@@ -886,6 +908,16 @@ async fn run_console_message_job_work(
                     ),
                     _ => admission_error,
                 };
+                trace_guard
+                    .finish_error(
+                        if cancellation.is_cancelled() {
+                            "cancelled"
+                        } else {
+                            "failed"
+                        },
+                        error.clone(),
+                    )
+                    .await;
                 if admission_guard
                     .finish_failure(cancellation.is_cancelled(), &error)
                     .await
@@ -904,6 +936,7 @@ async fn run_console_message_job_work(
             advice,
             proof,
             cancellation: cancellation.clone(),
+            trace_sink: Some(trace_sink),
         }
     };
     let (cleanup_ticket, admission_acknowledgement) = admission_guard
@@ -937,6 +970,13 @@ async fn run_console_message_job_work(
         {
             Ok(turn) => turn,
             Err(error) => {
+                let sanitized_error = crate::providers::sanitize_api_error(&error.to_string());
+                let trace_status = if cancellation.is_cancelled() {
+                    "cancelled"
+                } else {
+                    "failed"
+                };
+                trace_guard.finish_error(trace_status, sanitized_error.clone()).await;
                 // A stable HTTP error response still represents a failed turn.
                 // Finalize it before returning a successful job transport result.
                 {
@@ -969,7 +1009,7 @@ async fn run_console_message_job_work(
                         }),
                     ));
                 }
-                return Err(crate::providers::sanitize_api_error(&error.to_string()));
+                return Err(sanitized_error);
             }
         };
         let reply = turn.reply.clone();
@@ -981,6 +1021,12 @@ async fn run_console_message_job_work(
                 ResourceRiskLevel::Low,
             )
         {
+            trace_guard
+                .finish_error(
+                    "failed",
+                    "Console assistant persistence authorization denied".to_owned(),
+                )
+                .await;
             {
                 terminal_guard
                     .finish_error(&anyhow::anyhow!("Console assistant persistence authorization denied"))
@@ -995,6 +1041,17 @@ async fn run_console_message_job_work(
             return Ok(jobs::JobOutput::new(status, body.0));
         }
 
+        let trace_final_provider = turn
+            .trace
+            .final_provider
+            .clone()
+            .or_else(|| Some(turn.route_decision.selected.provider.clone()));
+        let trace_final_model = turn
+            .trace
+            .final_model
+            .clone()
+            .or_else(|| Some(turn.route_decision.selected.model.clone()));
+        let trace_usage = trace::TurnTraceUsage::from_token_usage(&turn.trace.tokens_used);
         let provider_outcome = crate::agent::terminal::provider_outcome_from_trace(
             &turn.route_decision,
             turn.provider_started_at,
@@ -1049,10 +1106,13 @@ async fn run_console_message_job_work(
                     error = %crate::agent::diagnostics::error_class(&error),
                     "Failed to commit shared console terminal event"
                 );
-                return Err(format!("Console terminal persistence is unconfirmed ({reason})"));
+                let msg = format!("Console terminal persistence is unconfirmed ({reason})");
+                trace_guard.finish_error("failed", msg.clone()).await;
+                return Err(msg);
             }
         };
 
+        let mut assistant_message_id = receipt.assistant_event.as_ref().map(|e| e.event_id.clone());
         if console_recordable(config, state.mem.as_ref()) {
             // A recorded console turn's transcript is the projection of its
             // committed, redacted assistant event, exactly as its input was
@@ -1060,7 +1120,9 @@ async fn run_console_message_job_work(
             if let Some(assistant) = receipt.assistant_event.as_ref() {
                 if let Err(error) = state.mem.project_console_message(assistant).await {
                     tracing::error!("Failed to project assistant session turn: {error}");
-                    return Err("Failed to persist assistant response".to_string());
+                    let msg = "Failed to persist assistant response".to_string();
+                    trace_guard.finish_error("failed", msg.clone()).await;
+                    return Err(msg);
                 }
             }
         } else {
@@ -1068,13 +1130,36 @@ async fn run_console_message_job_work(
                 turn.envelope.agent_partition.as_ref().map(|partition| &partition.key),
                 Some(crate::memory::PartitionKey::Named { .. })
             );
-            if let Err(error) =
-                append_console_turn(&state, &turn.envelope, "assistant", &reply, record_event, false).await
-            {
-                tracing::error!("Failed to persist assistant session turn: {error}");
-                return Err("Failed to persist assistant response".to_string());
+            match append_console_turn(&state, &turn.envelope, "assistant", &reply, record_event, false).await {
+                Ok(event_id) => {
+                    if assistant_message_id.is_none() && !event_id.is_empty() {
+                        assistant_message_id = Some(event_id);
+                    }
+                }
+                Err(error) => {
+                    tracing::error!("Failed to persist assistant session turn: {error}");
+                    let msg = "Failed to persist assistant response".to_string();
+                    trace_guard.finish_error("failed", msg.clone()).await;
+                    return Err(msg);
+                }
             }
         }
+
+        trace_guard
+            .finish(trace::ConsoleTraceFinish {
+                status: if turn.awaiting_approval {
+                    "awaiting_approval"
+                } else {
+                    "completed"
+                }
+                .to_owned(),
+                assistant_message_id,
+                provider: trace_final_provider,
+                model: trace_final_model,
+                usage: trace_usage,
+                error: None,
+            })
+            .await;
 
         let body = if turn.awaiting_approval {
             serde_json::json!({
@@ -1112,7 +1197,7 @@ async fn run_console_message_job_work(
     result
 }
 
-pub async fn get_session_media(
+pub(super) async fn get_session_media(
     State(state): State<AppState>,
     Query(query): Query<SessionMediaQuery>,
     headers: HeaderMap,

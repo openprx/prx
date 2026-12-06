@@ -153,6 +153,7 @@ fn platform_webhook_state(provider: Arc<dyn Provider>) -> AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
         console_diy: Default::default(),
+        console_traces: Default::default(),
         whatsapp: Some(Arc::new(WhatsAppChannel::new(
             "wa-token".into(),
             "endpoint-id".into(),

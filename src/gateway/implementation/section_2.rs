@@ -548,6 +548,7 @@ async fn run_gateway_inner(
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
         console_diy: Default::default(),
+        console_traces: Default::default(),
         config: Arc::clone(&shared_config_for_reload),
         #[cfg(test)]
         provider: fixture_provider,

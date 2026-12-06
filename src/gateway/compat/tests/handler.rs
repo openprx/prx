@@ -65,6 +65,7 @@ fn production_mcp_app_state(
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
         console_diy: Default::default(),
+        console_traces: Default::default(),
         config: manager,
         provider,
         model,
