@@ -244,6 +244,11 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
                             | "/api/browser/sessions/${encodeURIComponent(id)}/release"
                             | "/api/browser/sessions/${encodeURIComponent(id)}/navigate"
                             | "/api/browser/sessions/${encodeURIComponent(id)}/ws"
+                            | "/api/browser/sessions/${encodeURIComponent(id)}/record"
+                            | "/api/browser/sessions/${encodeURIComponent(id)}/record/start"
+                            | "/api/browser/sessions/${encodeURIComponent(id)}/record/stop"
+                            | "/api/browser/sessions/${encodeURIComponent(id)}/record/save"
+                            | "/api/connectors/${encodeURIComponent(id)}"
                     ),
                     "{path} adds an unreviewed dynamic endpoint: {endpoint}"
                 );
@@ -337,6 +342,8 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
                         | "/api/console/market/index"
                         | "/api/console/market/sources"
                         | "/api/browser/sessions"
+                        | "/api/connectors"
+                        | "/api/connectors/composio/accounts"
                 ),
                 "{path} adds an endpoint outside W5: {endpoint}"
             );

@@ -98,8 +98,10 @@ function mutationAllowed(method: Method, path: string): boolean {
         "/api/console/ui-plugins/install",
         "/api/console/market/sources",
         "/api/browser/sessions",
+        "/api/connectors/composio/accounts",
       ].includes(path) ||
       new RegExp(`^/api/browser/sessions/${segment}/(takeover|release|navigate)$`).test(path) ||
+      new RegExp(`^/api/browser/sessions/${segment}/record/(start|stop|save)$`).test(path) ||
       new RegExp(`^/api/(agents/${segment}/purge|providers/${segment}/test)$`).test(path) ||
       new RegExp(
         `^/api/sessions/${segment}/(message|messages/delete|messages/${segment}/delete|runs/${segment}/(cancel|reply/delete))$`,
@@ -126,7 +128,7 @@ function mutationAllowed(method: Method, path: string): boolean {
         "/api/console/diy/patch",
       ].includes(path) ||
       new RegExp(
-        `^/api/(prompts/${segment}|agents/${segment}|channels/config/${segment}|providers/${segment}/credential|config/files/${segment}|hooks/${segment}|console/ui-plugins/${segment}/kv)$`,
+        `^/api/(prompts/${segment}|agents/${segment}|channels/config/${segment}|connectors/${segment}|providers/${segment}/credential|config/files/${segment}|hooks/${segment}|console/ui-plugins/${segment}/kv)$`,
       ).test(path)
     );
   if (method === "PATCH")
@@ -139,7 +141,7 @@ function mutationAllowed(method: Method, path: string): boolean {
   if (method === "DELETE")
     return (
       new RegExp(
-        `^/api/(chat-sessions/${segment}|browser/sessions/${segment}|sessions/${segment}/approvals/${segment}|xin/(goals|tasks)/${segment}|cron/jobs/${segment}|hooks/${segment}|skills/${segment}|plugins/${segment}|console/skins/${segment}|console/ui-plugins/${segment})$`,
+        `^/api/(chat-sessions/${segment}|browser/sessions/${segment}(/record)?|connectors/${segment}|sessions/${segment}/approvals/${segment}|xin/(goals|tasks)/${segment}|cron/jobs/${segment}|hooks/${segment}|skills/${segment}|plugins/${segment}|console/skins/${segment}|console/ui-plugins/${segment})$`,
       ).test(path) ||
       path === "/api/owner-files" ||
       path === "/api/models" ||
@@ -237,6 +239,8 @@ export type BrowserSessionSummary = {
   updated_at: string;
   requested_at?: string | null;
   external_cdp: boolean;
+  recording?: boolean;
+  recorded_steps?: number;
 };
 
 export type CreateBrowserSessionRequest = {
@@ -296,4 +300,214 @@ export function navigateBrowserSession(
 
 export function deleteBrowserSession(id: string, signal?: AbortSignal) {
   return del<{ deleted: true }>(`/api/browser/sessions/${encodeURIComponent(id)}`, signal);
+}
+
+export type RecordedElement = {
+  tag: string;
+  selector?: string | null;
+  label?: string | null;
+  input_type?: string | null;
+  is_sensitive: boolean;
+};
+
+export type RecordedActionKind =
+  | "navigate"
+  | "click"
+  | "type"
+  | "press_key"
+  | "scroll"
+  | "back"
+  | "forward"
+  | "reload";
+
+export type RecordedAction = {
+  seq: number;
+  timestamp: string;
+  kind: RecordedActionKind;
+  url?: string | null;
+  x?: number | null;
+  y?: number | null;
+  text?: string | null;
+  key?: string | null;
+  redacted: boolean;
+  element?: RecordedElement | null;
+  summary: string;
+};
+
+export type RecordingSnapshot = {
+  session_id: string;
+  recording: boolean;
+  started_at?: string | null;
+  stopped_at?: string | null;
+  start_url?: string | null;
+  steps: RecordedAction[];
+  draft_markdown: string;
+};
+
+export type SaveRecordingRequest = {
+  name: string;
+  description: string;
+  markdown?: string;
+  overwrite?: boolean;
+};
+
+export type SaveRecordingResponse = {
+  saved: boolean;
+  name: string;
+  path: string;
+  markdown: string;
+};
+
+export function getBrowserRecording(id: string, signal?: AbortSignal) {
+  return get<{ recording: RecordingSnapshot }>(
+    `/api/browser/sessions/${encodeURIComponent(id)}/record`,
+    signal,
+  );
+}
+
+export function startBrowserRecording(id: string, signal?: AbortSignal) {
+  return post<{ session: BrowserSessionSummary; recording: RecordingSnapshot }>(
+    `/api/browser/sessions/${encodeURIComponent(id)}/record/start`,
+    {},
+    signal,
+  );
+}
+
+export function stopBrowserRecording(id: string, signal?: AbortSignal) {
+  return post<{ session: BrowserSessionSummary; recording: RecordingSnapshot }>(
+    `/api/browser/sessions/${encodeURIComponent(id)}/record/stop`,
+    {},
+    signal,
+  );
+}
+
+export function clearBrowserRecording(id: string, signal?: AbortSignal) {
+  return del<{ recording: RecordingSnapshot }>(
+    `/api/browser/sessions/${encodeURIComponent(id)}/record`,
+    signal,
+  );
+}
+
+export function saveBrowserRecording(id: string, body: SaveRecordingRequest, signal?: AbortSignal) {
+  return post<SaveRecordingResponse>(
+    `/api/browser/sessions/${encodeURIComponent(id)}/record/save`,
+    body,
+    signal,
+  );
+}
+
+export type ConnectorFieldSpec = {
+  key: string;
+  label: string;
+  placeholder?: string | null;
+  required: boolean;
+  secret: boolean;
+  kind: "text" | "password" | "url" | "select";
+  target: "env" | "header" | "url" | "arg" | "composio_key" | "composio_entity";
+  target_key?: string | null;
+  options?: string[];
+};
+
+export type ConnectorCategory =
+  | "oauth_hub"
+  | "dev"
+  | "productivity"
+  | "communication"
+  | "data"
+  | "custom";
+
+export type ConnectorSpecSummary = {
+  id: string;
+  name: string;
+  category: ConnectorCategory;
+  description: string;
+  transport: "composio" | "stdio" | "http";
+  configured: boolean;
+  connected: boolean;
+  runtime_status: string;
+  runtime_error?: string | null;
+  tool_count: number;
+  oauth_supported: boolean;
+  docs_url?: string | null;
+  setup_steps: string[];
+  fields: ConnectorFieldSpec[];
+  values: Record<string, string>;
+  secrets_set: Record<string, boolean>;
+  is_custom: boolean;
+};
+
+export type ConnectorsListResponse = {
+  revision: string;
+  restart_required: boolean;
+  composio: {
+    configured: boolean;
+    entity_id: string;
+    api_key_set: boolean;
+  };
+  connectors: ConnectorSpecSummary[];
+};
+
+export type SaveConnectorRequest = {
+  values?: Record<string, string>;
+  secrets?: Record<string, string>;
+  custom?: {
+    transport: "stdio" | "http";
+    command?: string;
+    args?: string[];
+    url?: string;
+  };
+};
+
+export type SaveConnectorResponse = {
+  revision: string;
+  restart_required: boolean;
+  connector: ConnectorSpecSummary;
+};
+
+export type DeleteConnectorResponse = {
+  revision: string;
+  restart_required: boolean;
+  deleted: boolean;
+};
+
+export type ComposioAccountSummary = {
+  id: string;
+  app: string;
+  status: string;
+};
+
+export type ComposioAccountsResponse = {
+  ok: boolean;
+  accounts: ComposioAccountSummary[];
+  error?: string | null;
+};
+
+export function listConnectors(signal?: AbortSignal) {
+  return get<ConnectorsListResponse>("/api/connectors", signal);
+}
+
+export function saveConnector(
+  id: string,
+  body: SaveConnectorRequest,
+  revision?: string,
+  signal?: AbortSignal,
+) {
+  return put<SaveConnectorResponse>(
+    `/api/connectors/${encodeURIComponent(id)}`,
+    body,
+    signal,
+    revision ? { "If-Match": revision } : undefined,
+  );
+}
+
+export function deleteConnector(id: string, revision?: string, signal?: AbortSignal) {
+  return del<DeleteConnectorResponse>(
+    `/api/connectors/${encodeURIComponent(id)}`,
+    signal,
+    revision ? { "If-Match": revision } : undefined,
+  );
+}
+
+export function probeComposioAccounts(signal?: AbortSignal) {
+  return post<ComposioAccountsResponse>("/api/connectors/composio/accounts", {}, signal);
 }
