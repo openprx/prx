@@ -476,9 +476,8 @@ async fn submit_console_message_inner(
         turn_runtime
             .config_generation
             .effective
-            .workspace_dir
-            .to_string_lossy()
-            .to_string(),
+            .workspace_id()
+            .into_owned(),
         &session_id,
         &session.channel,
         &session.sender,
