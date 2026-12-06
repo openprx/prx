@@ -38,6 +38,9 @@ export function post<T>(
 ): Promise<T> {
   return request<T>("POST", path, body, signal, headers);
 }
+export function postForm<T>(path: ApiPath, form: FormData, signal?: AbortSignal): Promise<T> {
+  return request<T>("POST", path, form, signal);
+}
 export function put<T>(
   path: ApiPath,
   body: unknown,
@@ -172,9 +175,10 @@ async function requestResponse(
   )
     throw new Error("Invalid API path");
   if (!mutationAllowed(method, url.pathname)) throw new Error("Invalid API mutation");
+  const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
   const response = await fetch(url, {
     method,
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? undefined : isFormData ? body : JSON.stringify(body),
     redirect: "error",
     signal,
     credentials: "same-origin",
@@ -184,7 +188,7 @@ async function requestResponse(
       ...(writeHeaders?.["Idempotency-Key"]
         ? { "Idempotency-Key": writeHeaders["Idempotency-Key"] }
         : {}),
-      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(body === undefined || isFormData ? {} : { "Content-Type": "application/json" }),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
   });

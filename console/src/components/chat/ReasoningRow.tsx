@@ -2,6 +2,7 @@ import { Brain, ChevronDown } from "lucide";
 import { createEffect, createSignal, Show } from "solid-js";
 import { t } from "../../i18n";
 import {
+  type ChatDetailLevel,
   firstNonEmptyLine,
   formatDuration,
   latestCompletedParagraphFirstLine,
@@ -15,6 +16,7 @@ import { type Artifact, MarkdownAst } from "./MarkdownAst";
 export function ReasoningRow(props: {
   step: TurnTraceReasoningStep;
   live?: boolean;
+  detailLevel?: ChatDetailLevel;
   onArtifact: (artifact: Artifact) => void;
 }) {
   const isRunning = () => props.step.status === "running";
@@ -44,7 +46,7 @@ export function ReasoningRow(props: {
   const expanded = () => {
     const manual = userExpanded();
     if (manual !== null) return manual;
-    return Boolean(props.live && isRunning());
+    return Boolean(props.live && isRunning() && props.detailLevel !== "compact");
   };
 
   const preview = () => {
@@ -104,6 +106,12 @@ export function ReasoningRow(props: {
           </span>
         </span>
       </button>
+
+      <Show when={!expanded() && props.detailLevel === "detailed" && preview()}>
+        <p class="ms-7 me-2 mt-0.5 line-clamp-2 text-[0.76rem] leading-snug text-secondary/75">
+          <bdi>{preview()}</bdi>
+        </p>
+      </Show>
 
       <Show when={expanded()}>
         <div class="ms-3.5 mt-1 mb-2 border-s-2 border-line/80 ps-4 text-[0.84rem] leading-relaxed text-secondary">

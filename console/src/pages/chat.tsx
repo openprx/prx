@@ -8,13 +8,20 @@ import {
   GitCompare,
   Menu,
   PanelRight,
+  RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Terminal,
 } from "lucide";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { Composer, type ModelOptionGroup } from "../components/chat/Composer";
+import {
+  ConversationWidthControls,
+  readStoredChatWidth,
+} from "../components/chat/ConversationWidthControls";
 import { type Artifact, MarkdownAst } from "../components/chat/MarkdownAst";
 import { SessionStatsBar } from "../components/chat/SessionStatsBar";
+import { type TurnNavItem, TurnNavigator } from "../components/chat/TurnNavigator";
 import { RunningStatusRow, TurnProcess } from "../components/chat/TurnProcess";
 import { TurnUsagePill } from "../components/chat/TurnUsagePill";
 import { Icon } from "../components/ui/icon";
@@ -22,12 +29,16 @@ import { toast } from "../components/ui/toast";
 import { diyProfile, subscribeChatDraftInsert } from "../diy/store";
 import { t } from "../i18n";
 import { describeError } from "../i18n/errors";
-import { get, post, put } from "../lib/api";
+import { get, post, postForm, put } from "../lib/api";
 import {
   applyStepDelta,
   applyStepUpsert,
+  type ChatDetailLevel,
+  type ChatEnterMode,
   type ChatMessage,
+  type ContextMeterSnapshot,
   connectSessionStream,
+  firstNonEmptyLine,
   pairTracesWithMessages,
   type SessionTracesResponse,
   splitTurnSteps,
@@ -53,6 +64,29 @@ type Job = {
 };
 type Live = { text: string; tools: { tool: string; phase: string }[]; gap: boolean; run?: string };
 const emptyLive = (): Live => ({ text: "", tools: [], gap: false });
+
+const MAX_ATTACHMENTS = 10;
+const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+
+function readStoredDetailLevel(): ChatDetailLevel {
+  try {
+    const raw = localStorage.getItem("prx.chat.detail");
+    if (raw === "compact" || raw === "standard" || raw === "detailed") return raw;
+  } catch {
+    // Ignore restricted storage errors.
+  }
+  return "standard";
+}
+
+function readStoredEnterMode(): ChatEnterMode {
+  try {
+    const raw = localStorage.getItem("prx.chat.enter");
+    if (raw === "enter" || raw === "mod-enter") return raw;
+  } catch {
+    // Ignore restricted storage errors.
+  }
+  return "enter";
+}
 
 function upsertTraceList(list: TurnTrace[], incoming: TurnTrace): TurnTrace[] {
   const index = list.findIndex((item) => item.run_id === incoming.run_id);
@@ -110,10 +144,15 @@ export function Chat(props: { sessionId?: string } = {}) {
   );
 
   const [draft, setDraft] = createSignal("");
+  const [attachments, setAttachments] = createSignal<File[]>([]);
   const [agent, setAgent] = createSignal("");
+  const [detailLevel, setDetailLevel] = createSignal<ChatDetailLevel>(readStoredDetailLevel());
+  const [chatWidth, setChatWidth] = createSignal<number>(readStoredChatWidth());
+  const [enterMode, setEnterMode] = createSignal<ChatEnterMode>(readStoredEnterMode());
   const [messages, setMessages] = createSignal<ChatMessage[]>([]);
   const [traces, setTraces] = createSignal<TurnTrace[]>([]);
   const [activeTrace, setActiveTrace] = createSignal<TurnTrace | null>(null);
+  const [contextMeter, setContextMeter] = createSignal<ContextMeterSnapshot | null>(null);
   const [jobs, setJobs] = createSignal<Job[]>([]);
   const [live, setLive] = createSignal<Live>(emptyLive());
   const [sending, setSending] = createSignal(false);
@@ -124,8 +163,10 @@ export function Chat(props: { sessionId?: string } = {}) {
   const [notice, setNotice] = createSignal("");
   const [copiedKey, setCopiedKey] = createSignal<string | null>(null);
   const [atBottom, setAtBottom] = createSignal(true);
+  const [activeTurnIndex, setActiveTurnIndex] = createSignal(0);
 
   let scrollEl: HTMLDivElement | undefined;
+  let scrollRaf: number | null = null;
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   let revision = 0;
   let disposed = false;
@@ -133,6 +174,49 @@ export function Chat(props: { sessionId?: string } = {}) {
   const activeJob = () => jobs().find((j) => j.status === "running");
   const isTurnBusy = () => Boolean(activeJob() || activeTrace()?.status === "running");
   const path = (id: string) => `/api/sessions/${encodeURIComponent(id)}` as const;
+
+  const updateDetailLevel = (next: ChatDetailLevel) => {
+    setDetailLevel(next);
+    try {
+      localStorage.setItem("prx.chat.detail", next);
+    } catch {
+      // Ignore storage errors.
+    }
+  };
+
+  const toggleEnterMode = () => {
+    const next: ChatEnterMode = enterMode() === "enter" ? "mod-enter" : "enter";
+    setEnterMode(next);
+    try {
+      localStorage.setItem("prx.chat.enter", next);
+    } catch {
+      // Ignore storage errors.
+    }
+  };
+
+  const addFiles = (incoming: FileList | File[]) => {
+    const list = Array.from(incoming);
+    if (list.length === 0) return;
+    setAttachments((prev) => {
+      const next = prev.slice();
+      for (const file of list) {
+        if (next.length >= MAX_ATTACHMENTS) {
+          toast(t("chat.attachLimitCount", { max: MAX_ATTACHMENTS }), "danger");
+          break;
+        }
+        if (file.size > MAX_ATTACHMENT_BYTES) {
+          toast(t("chat.attachLimitSize", { max: 20, name: file.name }), "danger");
+          continue;
+        }
+        next.push(file);
+      }
+      return next;
+    });
+  };
+
+  const removeAttachment = (index: number) => {
+    setAttachments((prev) => prev.filter((_, i) => i !== index));
+  };
 
   const scrollToBottom = (smooth = false) => {
     if (!scrollEl) return;
@@ -143,10 +227,43 @@ export function Chat(props: { sessionId?: string } = {}) {
     setAtBottom(true);
   };
 
+  const updateActiveTurnFromScroll = () => {
+    if (!scrollEl) return;
+    const nodes = scrollEl.querySelectorAll<HTMLElement>("[data-turn-index]");
+    if (nodes.length === 0) return;
+    const containerRect = scrollEl.getBoundingClientRect();
+    const anchorY = containerRect.top + containerRect.height * 0.28;
+    let best = 0;
+    for (const node of nodes) {
+      const idx = Number.parseInt(node.dataset.turnIndex ?? "", 10);
+      if (!Number.isFinite(idx)) continue;
+      if (node.getBoundingClientRect().top <= anchorY) {
+        best = idx;
+      } else {
+        break;
+      }
+    }
+    setActiveTurnIndex(best);
+  };
+
   const handleScroll = () => {
     if (!scrollEl) return;
     const distance = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
     setAtBottom(distance < 96);
+    if (scrollRaf === null) {
+      scrollRaf = requestAnimationFrame(() => {
+        scrollRaf = null;
+        updateActiveTurnFromScroll();
+      });
+    }
+  };
+
+  const scrollToTurn = (turnIndex: number) => {
+    if (!scrollEl) return;
+    const target = scrollEl.querySelector<HTMLElement>(`[data-turn-index="${turnIndex}"]`);
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+    setActiveTurnIndex(turnIndex);
   };
 
   const copyMessage = (key: string, content: string) => {
@@ -178,6 +295,9 @@ export function Chat(props: { sessionId?: string } = {}) {
         setTraces((prev) =>
           JSON.stringify(prev) === JSON.stringify(fetchedTraces) ? prev : fetchedTraces,
         );
+        if (tracePayload.context !== undefined) {
+          setContextMeter(tracePayload.context ?? null);
+        }
         const serverActive = tracePayload.active ?? null;
         setActiveTrace((prev) => {
           if (serverActive) {
@@ -225,18 +345,22 @@ export function Chat(props: { sessionId?: string } = {}) {
     setMessages([]);
     setTraces([]);
     setActiveTrace(null);
+    setContextMeter(null);
+    setAttachments([]);
     setJobs([]);
     setLive(emptyLive());
     setNotice("");
     setError(false);
     setAtBottom(true);
+    setActiveTurnIndex(0);
     setLoading(Boolean(id));
     if (!id) return;
     void refresh(id, myVersion);
 
     const closeStream = connectSessionStream(id, {
-      onSnapshot: ({ active }) => {
+      onSnapshot: ({ active, context }) => {
         if (disposed || myVersion !== revision) return;
+        if (context !== undefined) setContextMeter(context ?? null);
         if (active) {
           setActiveTrace((prev) => {
             if (
@@ -253,6 +377,10 @@ export function Chat(props: { sessionId?: string } = {}) {
           setActiveTrace(null);
           void refresh(id, myVersion);
         }
+      },
+      onContextUpdate: (context) => {
+        if (disposed || myVersion !== revision) return;
+        setContextMeter(context);
       },
       onTurnStarted: ({ trace }) => {
         if (disposed || myVersion !== revision) return;
@@ -381,6 +509,7 @@ export function Chat(props: { sessionId?: string } = {}) {
     disposed = true;
     clearInterval(timer);
     clearTimeout(copyTimer);
+    if (scrollRaf !== null) cancelAnimationFrame(scrollRaf);
     unsub();
     unsubDraft();
   });
@@ -396,9 +525,9 @@ export function Chat(props: { sessionId?: string } = {}) {
     }
   }
 
-  async function send() {
-    const text = draft().trim();
-    if (!text || sending() || isTurnBusy() || loading()) return;
+  async function submitMessage(text: string, files: File[], clearDraftOnSuccess: boolean) {
+    const trimmed = text.trim();
+    if ((!trimmed && files.length === 0) || sending() || isTurnBusy() || loading()) return;
     setSending(true);
     setNotice("");
     setAtBottom(true);
@@ -407,12 +536,26 @@ export function Chat(props: { sessionId?: string } = {}) {
       if (!id) return;
       if (current() !== id) navigate(`/chat/${encodeURIComponent(id)}`);
       const selected = agent();
-      const result = await post<{ job_id: string }>(`${path(id)}/message?mode=async`, {
-        message: text,
-        ...(selected ? { agent: selected } : {}),
-      });
+      let result: { job_id: string };
+      if (files.length > 0) {
+        const form = new FormData();
+        form.append("message", trimmed);
+        if (selected) form.append("agent", selected);
+        for (const file of files) {
+          form.append("files", file);
+        }
+        result = await postForm<{ job_id: string }>(`${path(id)}/message?mode=async`, form);
+      } else {
+        result = await post<{ job_id: string }>(`${path(id)}/message?mode=async`, {
+          message: trimmed,
+          ...(selected ? { agent: selected } : {}),
+        });
+      }
       if (current() === id) {
-        setDraft("");
+        if (clearDraftOnSuccess) {
+          setDraft("");
+          setAttachments([]);
+        }
         setJobs([
           { job_id: result.job_id, status: "running", label: `gateway:session_message:${id}` },
         ]);
@@ -423,6 +566,14 @@ export function Chat(props: { sessionId?: string } = {}) {
     } finally {
       setSending(false);
     }
+  }
+
+  async function send() {
+    await submitMessage(draft(), attachments(), true);
+  }
+
+  async function sendDirectPrompt(prompt: string) {
+    await submitMessage(prompt, [], false);
   }
 
   async function stop() {
@@ -550,6 +701,62 @@ export function Chat(props: { sessionId?: string } = {}) {
 
   const pairedTraces = createMemo(() => pairTracesWithMessages(messages(), traces()));
 
+  const latestAssistantIndex = createMemo(() => {
+    const list = messages();
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i]?.role === "assistant") return i;
+    }
+    return -1;
+  });
+
+  const latestUserPromptBefore = (msgIndex: number): string | null => {
+    const list = messages();
+    for (let i = msgIndex - 1; i >= 0; i--) {
+      const item = list[i];
+      if (item?.role === "user" && item.content.trim()) return item.content;
+    }
+    return null;
+  };
+
+  const userTurnIndexByMsg = createMemo(() => {
+    const map = new Map<number, number>();
+    let turnIdx = 0;
+    const list = messages();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i]?.role === "user") {
+        map.set(i, turnIdx);
+        turnIdx += 1;
+      }
+    }
+    return map;
+  });
+
+  const navTurns = createMemo<TurnNavItem[]>(() => {
+    const list = messages();
+    const items: TurnNavItem[] = [];
+    let turnIdx = 0;
+    for (let i = 0; i < list.length; i++) {
+      const msg = list[i];
+      if (msg?.role !== "user") continue;
+      let replyPreview = "";
+      for (let j = i + 1; j < list.length; j++) {
+        const next = list[j];
+        if (next?.role === "user") break;
+        if (next?.role === "assistant" && next.content.trim()) {
+          replyPreview = firstNonEmptyLine(next.content);
+          break;
+        }
+      }
+      items.push({
+        turnIndex: turnIdx,
+        prompt: firstNonEmptyLine(msg.content) || msg.content.trim(),
+        replyPreview,
+      });
+      turnIdx += 1;
+    }
+    return items;
+  });
+
   const pairedRunIds = createMemo(() => {
     const ids = new Set<string>();
     for (const tr of pairedTraces().values()) {
@@ -616,7 +823,10 @@ export function Chat(props: { sessionId?: string } = {}) {
     rightDrawerOpen() && rightDrawerTab() === tab;
 
   return (
-    <div class="flex h-full min-h-0 min-w-0 flex-col bg-bg">
+    <div
+      class="flex h-full min-h-0 min-w-0 flex-col bg-bg"
+      style={{ "--prx-chat-width": `${chatWidth()}px` }}
+    >
       {/* Slim dsh-style Conversation Header (no heavy bar, quick right-drawer triggers) */}
       <header class="flex h-12 shrink-0 items-center gap-2 border-b border-line/60 bg-bg/90 px-4">
         <button
@@ -648,6 +858,26 @@ export function Chat(props: { sessionId?: string } = {}) {
             <For each={agents.state().value?.agents ?? []}>
               {(item) => <option value={item.name}>{item.name}</option>}
             </For>
+          </select>
+        </label>
+
+        <label class="hidden shrink-0 items-center gap-1 rounded-lg ps-1.5 text-[0.78rem] text-secondary transition-colors hover:bg-subtle/60 hover:text-primary sm:inline-flex">
+          <Icon icon={SlidersHorizontal} size={13} class="shrink-0 opacity-75" />
+          <select
+            aria-label={t("chat.detailLevel")}
+            title={t("chat.detailLevel")}
+            class="prx-select-ghost text-[0.78rem]"
+            value={detailLevel()}
+            onChange={(e) => {
+              const val = e.currentTarget.value;
+              if (val === "compact" || val === "standard" || val === "detailed") {
+                updateDetailLevel(val);
+              }
+            }}
+          >
+            <option value="compact">{t("chat.detailCompact")}</option>
+            <option value="standard">{t("chat.detailStandard")}</option>
+            <option value="detailed">{t("chat.detailDetailed")}</option>
           </select>
         </label>
 
@@ -752,6 +982,11 @@ export function Chat(props: { sessionId?: string } = {}) {
               reasoningEffort={reasoningEffort()}
               switchingReasoning={switchingReasoning()}
               onSelectReasoning={(level) => void selectReasoning(level)}
+              attachments={attachments()}
+              onAddFiles={addFiles}
+              onRemoveAttachment={removeAttachment}
+              enterMode={enterMode()}
+              onToggleEnterMode={toggleEnterMode}
             />
             <Show when={quickPrompts().length > 0}>
               <div class="mt-2 flex max-w-[44rem] flex-wrap justify-center gap-2 px-4">
@@ -772,12 +1007,18 @@ export function Chat(props: { sessionId?: string } = {}) {
         }
       >
         <div class="relative flex min-h-0 flex-1 flex-col">
+          <ConversationWidthControls width={chatWidth()} onChange={setChatWidth} />
+          <TurnNavigator
+            turns={navTurns()}
+            activeIndex={activeTurnIndex()}
+            onSelect={scrollToTurn}
+          />
           <div
             ref={scrollEl}
             onScroll={handleScroll}
             class="flex min-h-0 flex-1 flex-col overflow-y-auto"
           >
-            <div class="mx-auto flex w-full max-w-[780px] flex-1 flex-col gap-7 px-5 py-8 sm:px-8">
+            <div class="mx-auto flex w-full max-w-[var(--prx-chat-width,780px)] flex-1 flex-col gap-7 px-5 py-8 sm:px-8">
               <Show when={loading()}>
                 <div
                   class="mx-auto my-auto flex items-center gap-2 text-sm text-secondary"
@@ -803,8 +1044,13 @@ export function Chat(props: { sessionId?: string } = {}) {
                   const msgKey = () => message().message_id || `${index()}-${message().timestamp}`;
                   const trace = () => (!isUser() ? pairedTraces().get(index()) : undefined);
                   const isCopied = () => copiedKey() === msgKey();
+                  const userTurnIndex = () => userTurnIndexByMsg().get(index());
+                  const isLatestAssistant = () => !isUser() && index() === latestAssistantIndex();
+                  const regeneratePrompt = () =>
+                    isLatestAssistant() ? latestUserPromptBefore(index()) : null;
                   return (
                     <article
+                      data-turn-index={userTurnIndex()}
                       class={`group min-w-0 ${
                         isUser()
                           ? "ms-auto max-w-[82%] rounded-2xl bg-subtle px-4 py-3 text-primary"
@@ -813,7 +1059,18 @@ export function Chat(props: { sessionId?: string } = {}) {
                     >
                       <Show when={!isUser() && trace()}>
                         {(tr) => (
-                          <TurnProcess trace={tr()} live={false} onArtifact={openArtifact} />
+                          <TurnProcess
+                            trace={tr()}
+                            live={false}
+                            detailLevel={detailLevel()}
+                            isLatestSettled={isLatestAssistant()}
+                            sessionId={current()}
+                            onApprovalResolved={() => {
+                              const id = current();
+                              if (id) void refresh(id, revision);
+                            }}
+                            onArtifact={openArtifact}
+                          />
                         )}
                       </Show>
 
@@ -840,6 +1097,19 @@ export function Chat(props: { sessionId?: string } = {}) {
                           />
                           <span>{isCopied() ? t("chat.copied") : t("chat.copy")}</span>
                         </button>
+
+                        <Show when={!isTurnBusy() && !sending() ? regeneratePrompt() : null}>
+                          {(promptText) => (
+                            <button
+                              type="button"
+                              onClick={() => void sendDirectPrompt(promptText())}
+                              class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[0.75rem] text-secondary transition-colors hover:bg-subtle hover:text-primary"
+                            >
+                              <Icon icon={RotateCcw} size={12} />
+                              <span>{t("chat.regenerate")}</span>
+                            </button>
+                          )}
+                        </Show>
 
                         <Show when={!isUser() && trace()}>
                           {(tr) => <TurnUsagePill trace={tr()} />}
@@ -890,7 +1160,17 @@ export function Chat(props: { sessionId?: string } = {}) {
                   >
                     {(trace) => (
                       <div class="grid gap-2">
-                        <TurnProcess trace={trace()} live={true} onArtifact={openArtifact} />
+                        <TurnProcess
+                          trace={trace()}
+                          live={true}
+                          detailLevel={detailLevel()}
+                          sessionId={current()}
+                          onApprovalResolved={() => {
+                            const id = current();
+                            if (id) void refresh(id, revision);
+                          }}
+                          onArtifact={openArtifact}
+                        />
                         <Show when={liveSplit()?.tailText}>
                           {(text) => (
                             <div class="leading-[1.72]">
@@ -943,7 +1223,13 @@ export function Chat(props: { sessionId?: string } = {}) {
           </Show>
         </div>
 
-        <SessionStatsBar traces={traces()} activeTrace={activeTrace()} />
+        <SessionStatsBar
+          traces={traces()}
+          activeTrace={activeTrace()}
+          context={contextMeter()}
+          onCompact={() => void sendDirectPrompt("/compact")}
+          busy={sending() || isTurnBusy()}
+        />
 
         <Composer
           value={draft()}
@@ -962,6 +1248,11 @@ export function Chat(props: { sessionId?: string } = {}) {
           reasoningEffort={reasoningEffort()}
           switchingReasoning={switchingReasoning()}
           onSelectReasoning={(level) => void selectReasoning(level)}
+          attachments={attachments()}
+          onAddFiles={addFiles}
+          onRemoveAttachment={removeAttachment}
+          enterMode={enterMode()}
+          onToggleEnterMode={toggleEnterMode}
         />
       </Show>
     </div>

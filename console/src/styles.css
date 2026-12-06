@@ -440,6 +440,52 @@
     background: color-mix(in srgb, var(--color-accent) 55%, transparent);
   }
 
+  .prx-chat-width-rail {
+    position: absolute;
+    inset-block: 1.5rem;
+    inline-size: 12px;
+    cursor: col-resize;
+    z-index: 15;
+    touch-action: none;
+  }
+
+  .prx-chat-width-rail::after {
+    content: "";
+    position: absolute;
+    inset-block: 15%;
+    inset-inline-start: 5px;
+    inline-size: 2px;
+    border-radius: 9999px;
+    background: transparent;
+    transition:
+      background-color 140ms ease,
+      inset-block 160ms ease;
+  }
+
+  .prx-chat-width-rail:hover::after,
+  .prx-chat-width-rail[data-dragging="true"]::after {
+    inset-block: 6%;
+    background: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  }
+
+  .prx-chat-width-rail[data-dragging="true"]::after {
+    background: color-mix(in srgb, var(--color-accent) 75%, transparent);
+  }
+
+  .prx-process-scroll {
+    scrollbar-gutter: stable;
+    mask-image: linear-gradient(
+      to bottom,
+      #000 0%,
+      #000 calc(100% - 14px),
+      rgba(0, 0, 0, 0.25) 100%
+    );
+  }
+
+  .prx-terminal-block {
+    background: color-mix(in srgb, var(--prx-surface-subtle) 78%, var(--prx-nav));
+  }
+
   .prx-chevron {
     transition: transform 140ms ease;
   }
