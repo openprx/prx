@@ -3,6 +3,7 @@ import {
   ExternalLink,
   FolderOpen,
   GitCompare,
+  Globe,
   Maximize2,
   Minimize2,
   PanelRightClose,
@@ -13,6 +14,7 @@ import { emitChatDraftInsert, pluginsForSlot } from "../../diy/store";
 import { type MessageKey, t } from "../../i18n";
 import {
   activeArtifact,
+  browserTakeoverNotice,
   closeRightDrawer,
   type RightDrawerTab,
   rightDrawerFullscreen,
@@ -23,6 +25,7 @@ import {
 import { Changes } from "../../pages/changes";
 import { Terminals } from "../../pages/terminals";
 import { SlotHost } from "../../slots/SlotHost";
+import { BrowserLiveDrawer } from "../browser/BrowserLiveDrawer";
 import { OwnerFiles } from "../chat/OwnerFiles";
 import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
@@ -31,6 +34,7 @@ const TABS: readonly { id: RightDrawerTab; label: MessageKey; icon: typeof Folde
   { id: "files", label: "chat.files", icon: FolderOpen },
   { id: "changes", label: "nav.changes", icon: GitCompare },
   { id: "terminal", label: "nav.terminals", icon: Terminal },
+  { id: "browser", label: "browser.tab", icon: Globe },
   { id: "plugins", label: "slot.sidebarNav", icon: Boxes },
 ];
 
@@ -69,6 +73,14 @@ export function RightDrawer(props: { sessionId?: string }) {
                 >
                   <Icon icon={item.icon} size={14} class={active() ? "text-accent" : ""} />
                   <span>{t(item.label)}</span>
+                  <Show
+                    when={
+                      item.id === "browser" &&
+                      browserTakeoverNotice()?.state === "takeover_requested"
+                    }
+                  >
+                    <span class="h-2 w-2 animate-pulse rounded-full bg-warning" />
+                  </Show>
                 </button>
               );
             }}
@@ -95,7 +107,13 @@ export function RightDrawer(props: { sessionId?: string }) {
         </div>
       </header>
 
-      <div class="min-h-0 flex-1 overflow-y-auto p-4">
+      <div
+        class={
+          rightDrawerTab() === "browser"
+            ? "flex min-h-0 flex-1 flex-col overflow-y-auto p-3"
+            : "min-h-0 flex-1 overflow-y-auto p-4"
+        }
+      >
         <Show when={rightDrawerTab() === "files"}>
           <div class="flex flex-col gap-4">
             <Show when={activeArtifact()}>
@@ -158,6 +176,10 @@ export function RightDrawer(props: { sessionId?: string }) {
 
         <Show when={rightDrawerTab() === "terminal"}>
           <Terminals />
+        </Show>
+
+        <Show when={rightDrawerTab() === "browser"}>
+          <BrowserLiveDrawer />
         </Show>
 
         <Show when={rightDrawerTab() === "plugins"}>

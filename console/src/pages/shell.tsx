@@ -18,9 +18,10 @@ import {
   mobileDrawerOpen,
   openCommandPalette,
   openSettings,
-  RIGHTBAR_MAX,
   RIGHTBAR_MIN,
+  rightBarMaxForTab,
   rightDrawerOpen,
+  rightDrawerTab,
   rightDrawerWidth,
   SIDEBAR_COLLAPSED,
   SIDEBAR_MAX,
@@ -238,10 +239,16 @@ export function Shell() {
   const isDesktop = () => viewportWidth() >= 768;
   const effectiveSidebarWidth = () =>
     !isDesktop() ? 0 : sidebarCollapsed() ? SIDEBAR_COLLAPSED : sidebarWidth();
-  const effectiveRightWidth = () =>
-    !isDesktop() || !rightDrawerOpen()
-      ? 0
-      : Math.min(rightDrawerWidth(), Math.max(RIGHTBAR_MIN, Math.round(viewportWidth() * 0.52)));
+  const effectiveRightWidth = () => {
+    if (!isDesktop() || !rightDrawerOpen()) return 0;
+    const isBrowser = rightDrawerTab() === "browser";
+    const maxForTab = rightBarMaxForTab(rightDrawerTab());
+    const viewportCap = Math.max(
+      RIGHTBAR_MIN,
+      Math.round(viewportWidth() * (isBrowser ? 0.68 : 0.52)),
+    );
+    return Math.min(rightDrawerWidth(), maxForTab, viewportCap);
+  };
 
   const gridTemplateColumns = () =>
     isDesktop()
@@ -390,7 +397,9 @@ export function Shell() {
             setDragging(true);
           }}
           onDrag={(dx) => {
-            setRightDrawerWidth(clamp(rightbarBase - dx, RIGHTBAR_MIN, RIGHTBAR_MAX));
+            setRightDrawerWidth(
+              clamp(rightbarBase - dx, RIGHTBAR_MIN, rightBarMaxForTab(rightDrawerTab())),
+            );
           }}
           onEnd={() => setDragging(false)}
         />

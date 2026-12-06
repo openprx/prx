@@ -1,11 +1,14 @@
 import { useLocation, useNavigate } from "@solidjs/router";
 import {
   ArrowDown,
+  Bot,
   Boxes,
   Check,
   Copy,
   FolderOpen,
   GitCompare,
+  Globe,
+  Hand,
   ListChecks,
   Menu,
   PanelRight,
@@ -14,6 +17,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Terminal,
+  TriangleAlert,
 } from "lucide";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { A2UiSurfaceCard } from "../components/chat/A2UiSurface";
@@ -49,7 +53,7 @@ import {
   parseClientAction,
   type RawEventEntry,
 } from "../lib/a2ui";
-import { get, post, postForm, put } from "../lib/api";
+import { get, post, postForm, put, releaseBrowserSession } from "../lib/api";
 import {
   applyStepDelta,
   applyStepUpsert,
@@ -68,9 +72,14 @@ import { executeClientAction } from "../lib/clientTools";
 import { subscribeSync } from "../lib/live";
 import { agents, defaults, models, prompts, providers, sessions, status } from "../lib/store";
 import {
+  activeBrowserSessionId,
+  browserTakeoverNotice,
   openArtifactInDrawer,
+  openBrowserDrawer,
+  type RightDrawerTab,
   rightDrawerOpen,
   rightDrawerTab,
+  setBrowserTakeoverNotice,
   setMobileDrawerOpen,
   toggleRightDrawer,
 } from "../lib/workspace";
@@ -171,8 +180,13 @@ export function Chat(props: { sessionId?: string } = {}) {
   createEffect(
     () => ({ pathname: location.pathname, search: location.search }),
     ({ pathname, search }) => {
-      if (pathname !== "/chat" && !pathname.startsWith("/chat/")) return;
+      if (pathname !== "/" && pathname !== "/chat" && !pathname.startsWith("/chat/")) return;
       const params = new URLSearchParams(search);
+      const browserSession = params.get("browser_session")?.trim();
+      if (browserSession) {
+        openBrowserDrawer(browserSession);
+      }
+      if (pathname === "/") return;
       const requested = params.get("agent")?.trim();
       if (!requested) return;
       setAgent(requested);
@@ -507,6 +521,41 @@ export function Chat(props: { sessionId?: string } = {}) {
           runLiveClientAction(value);
           return;
         }
+        if (name === "browser.takeover_requested") {
+          const data = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+          const sid =
+            (typeof data.session_id === "string" && data.session_id.trim()) ||
+            (typeof data.sessionId === "string" && data.sessionId.trim()) ||
+            activeBrowserSessionId() ||
+            "";
+          const reason =
+            (typeof data.reason === "string" && data.reason.trim()) ||
+            t("browser.takeoverDefaultReason");
+          const url = typeof data.url === "string" ? data.url : undefined;
+          const title = typeof data.title === "string" ? data.title : undefined;
+          setBrowserTakeoverNotice({
+            sessionId: sid,
+            reason,
+            url,
+            title,
+            state: "takeover_requested",
+          });
+          openBrowserDrawer(sid || undefined);
+          return;
+        }
+        if (name === "browser.takeover_resolved") {
+          const data = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+          const sid =
+            (typeof data.session_id === "string" && data.session_id.trim()) ||
+            (typeof data.sessionId === "string" && data.sessionId.trim()) ||
+            "";
+          setBrowserTakeoverNotice((prev) => {
+            if (!prev) return null;
+            if (!sid || prev.sessionId === sid) return null;
+            return prev;
+          });
+          return;
+        }
         const entry: CustomEventEntry = {
           id: `custom-${++customEventSeq}`,
           name,
@@ -759,6 +808,20 @@ export function Chat(props: { sessionId?: string } = {}) {
 
   const openArtifact = (value: Artifact) => {
     openArtifactInDrawer(value);
+  };
+
+  const [releasingBrowser, setReleasingBrowser] = createSignal(false);
+  const handleReleaseBrowserTakeover = async (sessionId: string) => {
+    if (!sessionId || releasingBrowser()) return;
+    setReleasingBrowser(true);
+    try {
+      await releaseBrowserSession(sessionId);
+      setBrowserTakeoverNotice(null);
+    } catch (cause) {
+      toast(`${t("browser.actionFailed")}: ${describeError(cause)}`, "danger");
+    } finally {
+      setReleasingBrowser(false);
+    }
   };
 
   const activeProvider = () => defaults.state().value?.chat.provider ?? "";
@@ -1024,8 +1087,8 @@ export function Chat(props: { sessionId?: string } = {}) {
 
   const quickPrompts = () => (prompts.state().value ?? []).slice(0, 4);
 
-  const drawerTabActive = (tab: "files" | "changes" | "terminal" | "plugins") =>
-    rightDrawerOpen() && rightDrawerTab() === tab;
+  const drawerTabActive = (tab: RightDrawerTab) => rightDrawerOpen() && rightDrawerTab() === tab;
+  const hasBrowserTakeoverAlert = () => browserTakeoverNotice()?.state === "takeover_requested";
 
   return (
     <div
@@ -1151,6 +1214,25 @@ export function Chat(props: { sessionId?: string } = {}) {
             >
               <Icon icon={Terminal} size={15} />
               <span class="hidden xl:inline">{t("nav.terminals")}</span>
+            </button>
+
+            <button
+              type="button"
+              title={t("browser.tab")}
+              aria-label={t("browser.tab")}
+              aria-pressed={drawerTabActive("browser") ? "true" : "false"}
+              onClick={() => toggleRightDrawer("browser")}
+              class={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[0.78rem] font-medium transition-colors ${
+                hasBrowserTakeoverAlert()
+                  ? "bg-warning/15 text-warning hover:bg-warning/25"
+                  : "text-secondary hover:bg-subtle/70 hover:text-primary"
+              }`}
+            >
+              <Icon icon={Globe} size={15} />
+              <span class="hidden lg:inline">{t("browser.tab")}</span>
+              <Show when={hasBrowserTakeoverAlert()}>
+                <span class="h-2 w-2 animate-pulse rounded-full bg-warning" />
+              </Show>
             </button>
 
             <button
@@ -1550,6 +1632,65 @@ export function Chat(props: { sessionId?: string } = {}) {
             </div>
           </Show>
         </div>
+
+        <Show when={browserTakeoverNotice()}>
+          {(banner) => {
+            const isRequested = () => banner().state === "takeover_requested";
+            return (
+              <div class="mx-auto w-full max-w-[var(--prx-chat-width,780px)] px-5 pb-1.5 sm:px-8">
+                <section
+                  role="alert"
+                  class={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 shadow-[var(--prx-shadow-sm)] ${
+                    isRequested()
+                      ? "border-warning/45 bg-warning/12"
+                      : "border-success/35 bg-success/10"
+                  }`}
+                >
+                  <div class="flex min-w-0 flex-1 items-center gap-2">
+                    <Show
+                      when={isRequested()}
+                      fallback={<Icon icon={Hand} size={14} class="shrink-0 text-success" />}
+                    >
+                      <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-warning" />
+                      <Icon icon={TriangleAlert} size={14} class="shrink-0 text-warning" />
+                    </Show>
+                    <div class="min-w-0 flex-1">
+                      <p class="truncate text-[0.78rem] font-semibold text-primary">
+                        {isRequested()
+                          ? t("browser.takeoverBannerTitle")
+                          : t("browser.takeoverHumanTitle")}
+                      </p>
+                      <Show when={banner().reason}>
+                        <p class="truncate text-[0.74rem] text-secondary">{banner().reason}</p>
+                      </Show>
+                    </div>
+                  </div>
+                  <div class="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openBrowserDrawer(banner().sessionId || undefined)}
+                      class="inline-flex h-7 items-center gap-1 rounded-lg border border-line bg-card px-2.5 text-[0.75rem] font-medium text-primary transition-colors hover:bg-subtle"
+                    >
+                      <Icon icon={Globe} size={12} class="text-accent" />
+                      <span>{t("browser.openLiveBrowser")}</span>
+                    </button>
+                    <Show when={banner().sessionId}>
+                      <button
+                        type="button"
+                        disabled={releasingBrowser()}
+                        onClick={() => void handleReleaseBrowserTakeover(banner().sessionId)}
+                        class="inline-flex h-7 items-center gap-1 rounded-lg bg-accent px-2.5 text-[0.75rem] font-medium text-accent-ink transition-opacity hover:opacity-90 disabled:opacity-50"
+                      >
+                        <Icon icon={Bot} size={12} />
+                        <span>{t("browser.handBack")}</span>
+                      </button>
+                    </Show>
+                  </div>
+                </section>
+              </div>
+            );
+          }}
+        </Show>
 
         <ActivityDock
           activity={effectiveActivity()}
