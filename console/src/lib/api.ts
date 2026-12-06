@@ -76,6 +76,7 @@ function mutationAllowed(method: Method, path: string): boolean {
         "/api/memory/recall",
         "/api/memory/store",
         "/api/memory/forget",
+        "/api/config",
         "/api/config/plans",
         "/api/config/apply",
         "/api/config/reload",
