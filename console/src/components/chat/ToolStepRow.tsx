@@ -11,17 +11,20 @@ import {
   Globe,
   type IconNode,
   Layers,
+  LayoutGrid,
   Pencil,
   Plug,
   RotateCw,
   Search,
   ShieldAlert,
+  Sparkles,
   Terminal,
   Wrench,
   X,
 } from "lucide";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { t } from "../../i18n";
+import { parseA2UiSurface, parseClientAction } from "../../lib/a2ui";
 import {
   classifyTool,
   extractShellCommand,
@@ -40,6 +43,7 @@ import {
   type TurnTraceRetryStep,
   type TurnTraceToolStep,
 } from "../../lib/chatTrace";
+import { describeClientAction } from "../../lib/clientTools";
 import { cx } from "../../lib/cx";
 import { openArtifactInDrawer, openRightDrawer } from "../../lib/workspace";
 import { Icon } from "../ui/icon";
@@ -110,6 +114,21 @@ export function ToolStepRow(props: { step: TurnTraceToolStep }) {
   const isShell = () => category() === "shell";
   const isEdit = () => category() === "edit";
   const isRead = () => category() === "read";
+  const isRenderUi = () => props.step.name === "render_ui";
+  const isUiAction = () => props.step.name === "ui_action";
+
+  const parsedSurface = createMemo(() =>
+    isRenderUi() && props.step.result ? parseA2UiSurface(props.step.result) : null,
+  );
+  const parsedClientAction = createMemo(() =>
+    isUiAction() && props.step.result ? parseClientAction(props.step.result) : null,
+  );
+
+  const stepIcon = (): IconNode => {
+    if (isRenderUi()) return LayoutGrid;
+    if (isUiAction()) return Sparkles;
+    return CATEGORY_ICONS[category()];
+  };
 
   const shellCommand = createMemo(() =>
     isShell() ? extractShellCommand(props.step.name, props.step.args) : "",
@@ -125,6 +144,14 @@ export function ToolStepRow(props: { step: TurnTraceToolStep }) {
   );
 
   const preview = () => {
+    const surface = parsedSurface();
+    if (isRenderUi() && surface) {
+      return surface.title ?? surface.surface_id;
+    }
+    const action = parsedClientAction();
+    if (isUiAction() && action) {
+      return describeClientAction(action);
+    }
     if (isShell() && shellCommand()) return `$ ${shellCommand()}`;
     if (isEdit() && editDiff()?.path) return editDiff()?.path ?? "";
     if (isRead() && filePath()) return filePath() ?? "";
@@ -192,7 +219,7 @@ export function ToolStepRow(props: { step: TurnTraceToolStep }) {
             hasDetails() ? "hover:bg-subtle/65" : "cursor-default disabled:opacity-100",
           )}
         >
-          <Icon icon={CATEGORY_ICONS[category()]} size={14} class={cx("shrink-0", iconTone())} />
+          <Icon icon={stepIcon()} size={14} class={cx("shrink-0", iconTone())} />
           <span class="shrink-0 font-mono text-[0.78rem] font-medium text-primary/90">
             <bdi>{props.step.name}</bdi>
           </span>
@@ -213,6 +240,22 @@ export function ToolStepRow(props: { step: TurnTraceToolStep }) {
           </Show>
 
           <span class="ms-auto flex shrink-0 items-center gap-1.5 ps-2">
+            {/* A2UI render_ui surface kind pill */}
+            <Show when={isRenderUi() && parsedSurface()}>
+              {(surface) => (
+                <span class="rounded-full border border-accent/25 bg-accent/10 px-1.5 py-0.2 font-mono text-[0.68rem] font-medium text-accent">
+                  {surface().kind}
+                </span>
+              )}
+            </Show>
+
+            {/* AG-UI client tool ui_action executed badge */}
+            <Show when={isUiAction() && props.step.status === "succeeded"}>
+              <span class="rounded-full border border-success/25 bg-success/10 px-1.5 py-0.2 text-[0.68rem] font-medium text-success">
+                {t("chat.uiActionExecuted")}
+              </span>
+            </Show>
+
             {/* Shell exit code pill badge */}
             <Show
               when={

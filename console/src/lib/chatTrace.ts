@@ -937,12 +937,33 @@ export function splitTurnSteps(trace: TurnTrace): {
   return { processSteps, tailText };
 }
 
+export type SessionStreamActivityEvent =
+  | {
+      kind: "snapshot";
+      messageId: string;
+      activityType: "PLAN" | "EXECUTION";
+      content: unknown;
+      replace: boolean;
+      timestamp: string;
+    }
+  | {
+      kind: "delta";
+      messageId: string;
+      activityType: "PLAN" | "EXECUTION";
+      patch: Array<{ op: string; path: string; value?: unknown }>;
+      timestamp: string;
+    };
+
 export type SessionStreamHandlers = {
   onSnapshot?: (payload: {
     session_id: string;
     active: TurnTrace | null;
     context?: ContextMeterSnapshot | null;
   }) => void;
+  onMessagesSnapshot?: (payload: { messages: ChatMessage[]; timestamp: string }) => void;
+  onActivity?: (payload: SessionStreamActivityEvent) => void;
+  onCustom?: (payload: { name: string; value: unknown; timestamp: string }) => void;
+  onRaw?: (payload: { event: Record<string, unknown>; source?: string; timestamp: string }) => void;
   onContextUpdate?: (context: ContextMeterSnapshot | null) => void;
   onTurnStarted?: (payload: { trace: TurnTrace }) => void;
   onStepUpsert?: (payload: { run_id: string; step: TurnTraceStep }) => void;
@@ -967,6 +988,20 @@ type AgUiFrame = {
   duration_ms?: number;
   stepName?: string;
   metadata?: Record<string, unknown>;
+  messages?: Array<{
+    id?: string;
+    message_id?: string;
+    role?: string;
+    content?: unknown;
+    timestamp?: number | string;
+  }>;
+  activityType?: string;
+  replace?: boolean;
+  patch?: Array<{ op: string; path: string; value?: unknown }>;
+  name?: string;
+  value?: unknown;
+  event?: Record<string, unknown>;
+  source?: string;
   snapshot?: {
     session_id?: string;
     active?: TurnTrace | null;
@@ -1376,6 +1411,93 @@ function createAgUiDispatcher(sessionId: string, handlers: SessionStreamHandlers
         activeThinkingId = null;
         activeTextId = null;
         handlers.onTurnFinished?.({ trace: failedTrace });
+        return;
+      }
+
+      case "MESSAGES_SNAPSHOT": {
+        if (!Array.isArray(frame.messages)) return;
+        const normalized: ChatMessage[] = [];
+        for (const item of frame.messages) {
+          if (!item || typeof item !== "object") continue;
+          const role =
+            typeof item.role === "string" && item.role.trim() ? item.role.trim() : "assistant";
+          const content =
+            typeof item.content === "string"
+              ? item.content
+              : item.content != null
+                ? JSON.stringify(item.content)
+                : "";
+          const msgId =
+            typeof item.id === "string" && item.id.trim()
+              ? item.id.trim()
+              : typeof item.message_id === "string" && item.message_id.trim()
+                ? item.message_id.trim()
+                : undefined;
+          normalized.push({
+            role,
+            content,
+            timestamp: toIsoTimestamp(item.timestamp ?? frame.timestamp),
+            ...(msgId ? { message_id: msgId } : {}),
+          });
+        }
+        handlers.onMessagesSnapshot?.({ messages: normalized, timestamp: nowIso });
+        return;
+      }
+
+      case "ACTIVITY_SNAPSHOT": {
+        const rawType = (frame.activityType ?? "PLAN").trim().toUpperCase();
+        const activityType = rawType === "EXECUTION" ? "EXECUTION" : "PLAN";
+        const messageId =
+          typeof frame.messageId === "string" && frame.messageId.trim()
+            ? frame.messageId.trim()
+            : `activity-${activityType.toLowerCase()}`;
+        handlers.onActivity?.({
+          kind: "snapshot",
+          messageId,
+          activityType,
+          content: frame.content,
+          replace: frame.replace !== false,
+          timestamp: nowIso,
+        });
+        return;
+      }
+
+      case "ACTIVITY_DELTA": {
+        if (!Array.isArray(frame.patch)) return;
+        const rawType = (frame.activityType ?? "PLAN").trim().toUpperCase();
+        const activityType = rawType === "EXECUTION" ? "EXECUTION" : "PLAN";
+        const messageId =
+          typeof frame.messageId === "string" && frame.messageId.trim()
+            ? frame.messageId.trim()
+            : `activity-${activityType.toLowerCase()}`;
+        handlers.onActivity?.({
+          kind: "delta",
+          messageId,
+          activityType,
+          patch: frame.patch,
+          timestamp: nowIso,
+        });
+        return;
+      }
+
+      case "CUSTOM": {
+        const name = typeof frame.name === "string" ? frame.name.trim() : "";
+        if (!name) return;
+        handlers.onCustom?.({
+          name,
+          value: frame.value,
+          timestamp: nowIso,
+        });
+        return;
+      }
+
+      case "RAW": {
+        if (!frame.event || typeof frame.event !== "object" || Array.isArray(frame.event)) return;
+        handlers.onRaw?.({
+          event: frame.event,
+          source: typeof frame.source === "string" ? frame.source : undefined,
+          timestamp: nowIso,
+        });
         return;
       }
     }

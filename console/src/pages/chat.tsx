@@ -14,6 +14,8 @@ import {
   Terminal,
 } from "lucide";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { A2UiSurfaceCard } from "../components/chat/A2UiSurface";
+import { ActivityDock, CustomEventCard } from "../components/chat/ActivityDock";
 import { Composer, type ModelOptionGroup } from "../components/chat/Composer";
 import {
   ConversationWidthControls,
@@ -29,6 +31,19 @@ import { toast } from "../components/ui/toast";
 import { diyProfile, subscribeChatDraftInsert } from "../diy/store";
 import { t } from "../i18n";
 import { describeError } from "../i18n/errors";
+import {
+  type A2UiSurface,
+  type ActivitySnapshot,
+  applyActivityPatch,
+  type CustomEventEntry,
+  extractLatestProgressActivity,
+  extractSurfacesFromTrace,
+  mergeSurfaces,
+  parseA2UiSurface,
+  parseActivitySnapshot,
+  parseClientAction,
+  type RawEventEntry,
+} from "../lib/a2ui";
 import { get, post, postForm, put } from "../lib/api";
 import {
   applyStepDelta,
@@ -44,6 +59,7 @@ import {
   splitTurnSteps,
   type TurnTrace,
 } from "../lib/chatTrace";
+import { executeClientAction } from "../lib/clientTools";
 import { subscribeSync } from "../lib/live";
 import { agents, defaults, models, prompts, providers, sessions, status } from "../lib/store";
 import {
@@ -153,6 +169,12 @@ export function Chat(props: { sessionId?: string } = {}) {
   const [traces, setTraces] = createSignal<TurnTrace[]>([]);
   const [activeTrace, setActiveTrace] = createSignal<TurnTrace | null>(null);
   const [contextMeter, setContextMeter] = createSignal<ContextMeterSnapshot | null>(null);
+  const [liveSurfaces, setLiveSurfaces] = createSignal<A2UiSurface[]>([]);
+  const [liveActivity, setLiveActivity] = createSignal<ActivitySnapshot | null>(null);
+  const [dismissedActivityId, setDismissedActivityId] = createSignal<string | null>(null);
+  const [liveCustomEvents, setLiveCustomEvents] = createSignal<CustomEventEntry[]>([]);
+  const [rawEvents, setRawEvents] = createSignal<RawEventEntry[]>([]);
+  const [submittedSurfaces, setSubmittedSurfaces] = createSignal<Record<string, string>>({});
   const [jobs, setJobs] = createSignal<Job[]>([]);
   const [live, setLive] = createSignal<Live>(emptyLive());
   const [sending, setSending] = createSignal(false);
@@ -170,6 +192,8 @@ export function Chat(props: { sessionId?: string } = {}) {
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
   let revision = 0;
   let disposed = false;
+  let customEventSeq = 0;
+  const executedActionIds = new Set<string>();
 
   const activeJob = () => jobs().find((j) => j.status === "running");
   const isTurnBusy = () => Boolean(activeJob() || activeTrace()?.status === "running");
@@ -339,6 +363,20 @@ export function Chat(props: { sessionId?: string } = {}) {
     }
   }
 
+  const runLiveClientAction = (raw: unknown, fallbackId?: string) => {
+    const parsed = parseClientAction(raw);
+    if (!parsed) return;
+    const dedupKey =
+      parsed.tool_call_id || fallbackId || `${parsed.action}:${JSON.stringify(parsed.params)}`;
+    if (executedActionIds.has(dedupKey)) return;
+    executedActionIds.add(dedupKey);
+    executeClientAction(parsed, {
+      navigate: (target) => navigate(target),
+      setDraft: (text) => setDraft(text),
+      setDetailMode: (mode) => updateDetailLevel(mode),
+    });
+  };
+
   createEffect(current, (id) => {
     revision++;
     const myVersion = revision;
@@ -346,6 +384,13 @@ export function Chat(props: { sessionId?: string } = {}) {
     setTraces([]);
     setActiveTrace(null);
     setContextMeter(null);
+    setLiveSurfaces([]);
+    setLiveActivity(null);
+    setDismissedActivityId(null);
+    setLiveCustomEvents([]);
+    setRawEvents([]);
+    setSubmittedSurfaces({});
+    executedActionIds.clear();
     setAttachments([]);
     setJobs([]);
     setLive(emptyLive());
@@ -378,6 +423,73 @@ export function Chat(props: { sessionId?: string } = {}) {
           void refresh(id, myVersion);
         }
       },
+      onMessagesSnapshot: ({ messages: snapshotMessages }) => {
+        if (disposed || myVersion !== revision || snapshotMessages.length === 0) return;
+        setMessages((prev) =>
+          JSON.stringify(prev) === JSON.stringify(snapshotMessages) ? prev : snapshotMessages,
+        );
+      },
+      onActivity: (event) => {
+        if (disposed || myVersion !== revision) return;
+        setDismissedActivityId(null);
+        if (event.kind === "snapshot") {
+          const parsed = parseActivitySnapshot(event.content, {
+            messageId: event.messageId,
+            activityType: event.activityType,
+            timestamp: event.timestamp,
+          });
+          if (!parsed) return;
+          setLiveActivity((prev) => {
+            if (event.replace || !prev || prev.messageId !== parsed.messageId) {
+              return parsed;
+            }
+            return {
+              ...prev,
+              ...parsed,
+              items: parsed.items.length > 0 ? parsed.items : prev.items,
+            };
+          });
+        } else {
+          setLiveActivity((prev) =>
+            applyActivityPatch(prev, event.patch, {
+              messageId: event.messageId,
+              activityType: event.activityType,
+              timestamp: event.timestamp,
+            }),
+          );
+        }
+      },
+      onCustom: ({ name, value, timestamp }) => {
+        if (disposed || myVersion !== revision) return;
+        if (name === "a2ui.surface") {
+          const parsed = parseA2UiSurface(value);
+          if (parsed) {
+            setLiveSurfaces((prev) => mergeSurfaces([prev, [parsed]]));
+          }
+          return;
+        }
+        if (name === "agui.client_action") {
+          runLiveClientAction(value);
+          return;
+        }
+        const entry: CustomEventEntry = {
+          id: `custom-${++customEventSeq}`,
+          name,
+          value,
+          timestamp,
+        };
+        setLiveCustomEvents((prev) => [...prev.slice(-19), entry]);
+      },
+      onRaw: ({ event, source, timestamp }) => {
+        if (disposed || myVersion !== revision) return;
+        const entry: RawEventEntry = {
+          id: `raw-${++customEventSeq}`,
+          event,
+          source,
+          timestamp,
+        };
+        setRawEvents((prev) => [...prev.slice(-49), entry]);
+      },
       onContextUpdate: (context) => {
         if (disposed || myVersion !== revision) return;
         setContextMeter(context);
@@ -385,11 +497,28 @@ export function Chat(props: { sessionId?: string } = {}) {
       onTurnStarted: ({ trace }) => {
         if (disposed || myVersion !== revision) return;
         setLive(emptyLive());
+        setLiveSurfaces([]);
+        setLiveCustomEvents([]);
         setNotice("");
         setActiveTrace(trace);
       },
       onStepUpsert: ({ run_id, step }) => {
         if (disposed || myVersion !== revision) return;
+        if (step.kind === "tool" && step.status === "succeeded" && step.result) {
+          if (step.name === "render_ui") {
+            const parsed = parseA2UiSurface(step.result);
+            if (parsed) {
+              setLiveSurfaces((prev) =>
+                mergeSurfaces([
+                  prev,
+                  [parsed.tool_call_id ? parsed : { ...parsed, tool_call_id: step.tool_call_id }],
+                ]),
+              );
+            }
+          } else if (step.name === "ui_action") {
+            runLiveClientAction(step.result, step.tool_call_id);
+          }
+        }
         setActiveTrace((prev) => {
           const base = prev && prev.run_id === run_id ? prev : makeFallbackRunningTrace(id, run_id);
           return applyStepUpsert(base, step);
@@ -575,6 +704,11 @@ export function Chat(props: { sessionId?: string } = {}) {
   async function sendDirectPrompt(prompt: string) {
     await submitMessage(prompt, [], false);
   }
+
+  const handleSurfaceRespond = (surfaceId: string, message: string, summary: string) => {
+    setSubmittedSurfaces((prev) => ({ ...prev, [surfaceId]: summary }));
+    void sendDirectPrompt(message);
+  };
 
   async function stop() {
     const job = activeJob();
@@ -788,6 +922,19 @@ export function Chat(props: { sessionId?: string } = {}) {
     const trace = activeTrace();
     return trace ? splitTurnSteps(trace) : null;
   };
+
+  const mergedLiveSurfaces = createMemo(() => {
+    const trace = activeTrace();
+    const fromTrace = trace ? extractSurfacesFromTrace(trace) : [];
+    return mergeSurfaces([fromTrace, liveSurfaces()]);
+  });
+
+  const effectiveActivity = createMemo<ActivitySnapshot | null>(() => {
+    const candidate = liveActivity() ?? extractLatestProgressActivity(activeTrace(), traces());
+    if (!candidate || candidate.items.length === 0) return null;
+    if (dismissedActivityId() === candidate.messageId) return null;
+    return candidate;
+  });
 
   const latestFallbackTool = () => {
     const tools = live().tools;
@@ -1078,6 +1225,31 @@ export function Chat(props: { sessionId?: string } = {}) {
                         <MarkdownAst text={message().content} onArtifact={openArtifact} />
                       </div>
 
+                      <Show when={!isUser() && trace()}>
+                        {(tr) => {
+                          const surfaces = () => extractSurfacesFromTrace(tr());
+                          return (
+                            <Show when={surfaces().length > 0}>
+                              <div class="mt-2 grid gap-2">
+                                <For each={surfaces()}>
+                                  {(surface) => (
+                                    <A2UiSurfaceCard
+                                      surface={surface}
+                                      busy={sending() || isTurnBusy()}
+                                      submittedSummary={submittedSurfaces()[surface.surface_id]}
+                                      onRespond={(msg, summary) =>
+                                        handleSurfaceRespond(surface.surface_id, msg, summary)
+                                      }
+                                      onArtifact={openArtifact}
+                                    />
+                                  )}
+                                </For>
+                              </div>
+                            </Show>
+                          );
+                        }}
+                      </Show>
+
                       <footer
                         class={`mt-2 flex flex-wrap items-center gap-1 transition-opacity ${
                           isUser()
@@ -1178,6 +1350,35 @@ export function Chat(props: { sessionId?: string } = {}) {
                             </div>
                           )}
                         </Show>
+                        <Show when={mergedLiveSurfaces().length > 0}>
+                          <div class="grid gap-2">
+                            <For each={mergedLiveSurfaces()}>
+                              {(surface) => (
+                                <A2UiSurfaceCard
+                                  surface={surface}
+                                  busy={sending() || isTurnBusy()}
+                                  submittedSummary={submittedSurfaces()[surface.surface_id]}
+                                  onRespond={(msg, summary) =>
+                                    handleSurfaceRespond(surface.surface_id, msg, summary)
+                                  }
+                                  onArtifact={openArtifact}
+                                />
+                              )}
+                            </For>
+                          </div>
+                        </Show>
+                        <Show when={liveCustomEvents().length > 0}>
+                          <div class="grid gap-1.5">
+                            <For each={liveCustomEvents()}>
+                              {(evt) => <CustomEventCard event={evt} />}
+                            </For>
+                          </div>
+                        </Show>
+                        <Show when={detailLevel() === "detailed" && rawEvents().length > 0}>
+                          <div class="text-[0.72rem] font-mono text-secondary/75">
+                            {t("a2ui.rawEvents", { count: rawEvents().length })}
+                          </div>
+                        </Show>
                         <Show when={trace().error}>
                           {(err) => (
                             <p
@@ -1222,6 +1423,14 @@ export function Chat(props: { sessionId?: string } = {}) {
             </div>
           </Show>
         </div>
+
+        <ActivityDock
+          activity={effectiveActivity()}
+          onDismiss={() => {
+            const act = effectiveActivity();
+            if (act) setDismissedActivityId(act.messageId);
+          }}
+        />
 
         <SessionStatsBar
           traces={traces()}
