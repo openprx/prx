@@ -8,6 +8,7 @@ import {
   openSettings,
   type RightDrawerTab,
   type SettingsTab,
+  setActiveBrowserSessionId,
   toggleRightDrawer,
 } from "./workspace";
 
@@ -42,7 +43,13 @@ const ALLOWED_CONSOLE_PATHS = new Set<string>([
   "/decision-engine",
 ]);
 
-const ALLOWED_DRAWER_TABS = new Set<RightDrawerTab>(["files", "changes", "terminal", "plugins"]);
+const ALLOWED_DRAWER_TABS = new Set<RightDrawerTab>([
+  "files",
+  "changes",
+  "terminal",
+  "browser",
+  "plugins",
+]);
 const ALLOWED_SETTINGS_TABS = new Set<SettingsTab>([
   "general",
   "appearance",
@@ -114,6 +121,10 @@ export function executeClientAction(
       const tab = ALLOWED_DRAWER_TABS.has(rawTab as RightDrawerTab)
         ? (rawTab as RightDrawerTab)
         : undefined;
+      if (tab === "browser") {
+        const sid = asString(params.session_id) || asString(params.sessionId);
+        if (sid) setActiveBrowserSessionId(sid);
+      }
       if (params.toggle === true) {
         toggleRightDrawer(tab);
       } else {

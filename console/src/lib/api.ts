@@ -97,7 +97,9 @@ function mutationAllowed(method: Method, path: string): boolean {
         "/api/console/skins/install",
         "/api/console/ui-plugins/install",
         "/api/console/market/sources",
+        "/api/browser/sessions",
       ].includes(path) ||
+      new RegExp(`^/api/browser/sessions/${segment}/(takeover|release|navigate)$`).test(path) ||
       new RegExp(`^/api/(agents/${segment}/purge|providers/${segment}/test)$`).test(path) ||
       new RegExp(
         `^/api/sessions/${segment}/(message|messages/delete|messages/${segment}/delete|runs/${segment}/(cancel|reply/delete))$`,
@@ -137,7 +139,7 @@ function mutationAllowed(method: Method, path: string): boolean {
   if (method === "DELETE")
     return (
       new RegExp(
-        `^/api/(chat-sessions/${segment}|sessions/${segment}/approvals/${segment}|xin/(goals|tasks)/${segment}|cron/jobs/${segment}|hooks/${segment}|skills/${segment}|plugins/${segment}|console/skins/${segment}|console/ui-plugins/${segment})$`,
+        `^/api/(chat-sessions/${segment}|browser/sessions/${segment}|sessions/${segment}/approvals/${segment}|xin/(goals|tasks)/${segment}|cron/jobs/${segment}|hooks/${segment}|skills/${segment}|plugins/${segment}|console/skins/${segment}|console/ui-plugins/${segment})$`,
       ).test(path) ||
       path === "/api/owner-files" ||
       path === "/api/models" ||
@@ -217,4 +219,81 @@ async function requestResponse(
     throw new ApiError(response.status, reason, details);
   }
   return response;
+}
+
+export type BrowserSessionState = "ai_control" | "takeover_requested" | "human_control" | "closed";
+
+export type BrowserSessionSummary = {
+  id: string;
+  profile: string;
+  state: BrowserSessionState;
+  reason?: string | null;
+  url: string;
+  title: string;
+  viewport_width: number;
+  viewport_height: number;
+  viewer_count: number;
+  created_at: string;
+  updated_at: string;
+  requested_at?: string | null;
+  external_cdp: boolean;
+};
+
+export type CreateBrowserSessionRequest = {
+  profile?: string;
+  start_url?: string;
+  viewport_width?: number;
+  viewport_height?: number;
+};
+
+export type BrowserNavigateRequest = {
+  url?: string;
+  action?: "back" | "forward" | "reload";
+};
+
+export function listBrowserSessions(signal?: AbortSignal) {
+  return get<{ sessions: BrowserSessionSummary[] }>("/api/browser/sessions", signal);
+}
+
+export function createBrowserSession(body: CreateBrowserSessionRequest = {}, signal?: AbortSignal) {
+  return post<{ session: BrowserSessionSummary }>("/api/browser/sessions", body, signal);
+}
+
+export function getBrowserSession(id: string, signal?: AbortSignal) {
+  return get<{ session: BrowserSessionSummary }>(
+    `/api/browser/sessions/${encodeURIComponent(id)}`,
+    signal,
+  );
+}
+
+export function takeoverBrowserSession(id: string, signal?: AbortSignal) {
+  return post<{ session: BrowserSessionSummary }>(
+    `/api/browser/sessions/${encodeURIComponent(id)}/takeover`,
+    {},
+    signal,
+  );
+}
+
+export function releaseBrowserSession(id: string, signal?: AbortSignal) {
+  return post<{ session: BrowserSessionSummary }>(
+    `/api/browser/sessions/${encodeURIComponent(id)}/release`,
+    {},
+    signal,
+  );
+}
+
+export function navigateBrowserSession(
+  id: string,
+  body: BrowserNavigateRequest,
+  signal?: AbortSignal,
+) {
+  return post<{ session: BrowserSessionSummary }>(
+    `/api/browser/sessions/${encodeURIComponent(id)}/navigate`,
+    body,
+    signal,
+  );
+}
+
+export function deleteBrowserSession(id: string, signal?: AbortSignal) {
+  return del<{ deleted: true }>(`/api/browser/sessions/${encodeURIComponent(id)}`, signal);
 }

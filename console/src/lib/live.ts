@@ -1,3 +1,4 @@
+import type { BrowserSessionSummary } from "./api";
 import {
   agents,
   bootstrap,
@@ -122,5 +123,168 @@ export function subscribeLogs(
     stopped = true;
     clearTimeout(retry);
     socket?.close();
+  };
+}
+
+export type BrowserServerMessage =
+  | { type: "state"; session: BrowserSessionSummary }
+  | {
+      type: "frame";
+      data: string;
+      width: number;
+      height: number;
+      url?: string;
+      title?: string;
+    }
+  | { type: "notice"; message: string }
+  | { type: "error"; message: string };
+
+export type BrowserClientCommand =
+  | {
+      type: "mouse";
+      event: "down" | "up" | "move" | "wheel";
+      x: number;
+      y: number;
+      button?: "left" | "middle" | "right";
+      click_count?: number;
+      delta_x?: number;
+      delta_y?: number;
+    }
+  | {
+      type: "key";
+      event: "down" | "up" | "char";
+      key: string;
+      code?: string;
+      text?: string;
+      modifiers?: number;
+    }
+  | { type: "navigate"; url: string }
+  | { type: "reload" }
+  | { type: "back" }
+  | { type: "forward" }
+  | { type: "takeover" }
+  | { type: "release" };
+
+export type BrowserLiveStatus = "connecting" | "connected" | "reconnecting" | "closed";
+
+export type BrowserLiveCallbacks = {
+  onState?: (session: BrowserSessionSummary) => void;
+  onFrame?: (frame: {
+    data: string;
+    width: number;
+    height: number;
+    url?: string;
+    title?: string;
+  }) => void;
+  onNotice?: (message: string) => void;
+  onError?: (message: string) => void;
+  onStatus?: (status: BrowserLiveStatus) => void;
+};
+
+export type BrowserLiveHandle = {
+  send: (cmd: BrowserClientCommand) => boolean;
+  close: () => void;
+};
+
+export function connectBrowserLive(
+  sessionId: string,
+  callbacks: BrowserLiveCallbacks,
+): BrowserLiveHandle {
+  let stopped = false;
+  let terminal = false;
+  let attempt = 0;
+  let socket: WebSocket | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+
+  const connect = () => {
+    if (stopped || terminal) return;
+    callbacks.onStatus?.(attempt === 0 ? "connecting" : "reconnecting");
+    const ws = new WebSocket(
+      `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/api/browser/sessions/${encodeURIComponent(sessionId)}/ws`,
+    );
+    socket = ws;
+
+    ws.onopen = () => {
+      if (stopped) {
+        ws.close();
+        return;
+      }
+      attempt = 0;
+      callbacks.onStatus?.("connected");
+    };
+
+    ws.onmessage = (event) => {
+      if (stopped || typeof event.data !== "string") return;
+      try {
+        const parsed = JSON.parse(event.data) as BrowserServerMessage;
+        if (!parsed || typeof parsed !== "object" || typeof parsed.type !== "string") return;
+        switch (parsed.type) {
+          case "state":
+            if (parsed.session) {
+              if (parsed.session.state === "closed") {
+                terminal = true;
+              }
+              callbacks.onState?.(parsed.session);
+            }
+            break;
+          case "frame":
+            if (typeof parsed.data === "string") {
+              callbacks.onFrame?.({
+                data: parsed.data,
+                width: typeof parsed.width === "number" ? parsed.width : 0,
+                height: typeof parsed.height === "number" ? parsed.height : 0,
+                url: parsed.url,
+                title: parsed.title,
+              });
+            }
+            break;
+          case "notice":
+            if (typeof parsed.message === "string") {
+              callbacks.onNotice?.(parsed.message);
+            }
+            break;
+          case "error":
+            if (typeof parsed.message === "string") {
+              callbacks.onError?.(parsed.message);
+            }
+            break;
+        }
+      } catch {
+        // Ignore malformed server frame.
+      }
+    };
+
+    ws.onclose = () => {
+      if (socket === ws) socket = undefined;
+      if (stopped || terminal) {
+        callbacks.onStatus?.("closed");
+        return;
+      }
+      callbacks.onStatus?.("reconnecting");
+      const delayMs = Math.min(10000, 1000 * 2 ** Math.min(attempt, 4));
+      attempt += 1;
+      retry = setTimeout(connect, delayMs);
+    };
+  };
+
+  connect();
+
+  return {
+    send(cmd: BrowserClientCommand) {
+      if (stopped || !socket || socket.readyState !== WebSocket.OPEN) {
+        return false;
+      }
+      socket.send(JSON.stringify(cmd));
+      return true;
+    },
+    close() {
+      if (stopped) return;
+      stopped = true;
+      clearTimeout(retry);
+      const current = socket;
+      socket = undefined;
+      current?.close();
+      callbacks.onStatus?.("closed");
+    },
   };
 }

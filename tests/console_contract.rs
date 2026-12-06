@@ -132,8 +132,13 @@ fn only_the_shared_clients_perform_network_io() {
         assert!(!source.contains("XMLHttpRequest"), "{path} bypasses shared API client");
     }
     let live = read(LIVE);
-    assert_eq!(live.matches("new WebSocket").count(), 2);
-    assert!(live.contains("location.host") && live.contains("/api/sync/ws") && live.contains("/api/logs/stream"));
+    assert_eq!(live.matches("new WebSocket").count(), 3);
+    assert!(
+        live.contains("location.host")
+            && live.contains("/api/sync/ws")
+            && live.contains("/api/logs/stream")
+            && live.contains("/api/browser/sessions/")
+    );
     assert!(!live.contains("Authorization") && !live.contains("getToken"));
     for cleanup in ["clearInterval(", "clearTimeout(", ".abort()", ".close()"] {
         assert!(live.contains(cleanup), "live client missing {cleanup}");
@@ -234,6 +239,11 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
                             | "/api/console/ui-plugins/${encodeURIComponent(id)}"
                             | "/api/console/ui-plugins/${encodeURIComponent(id)}/kv"
                             | "/api/console/market/index?${suffix}"
+                            | "/api/browser/sessions/${encodeURIComponent(id)}"
+                            | "/api/browser/sessions/${encodeURIComponent(id)}/takeover"
+                            | "/api/browser/sessions/${encodeURIComponent(id)}/release"
+                            | "/api/browser/sessions/${encodeURIComponent(id)}/navigate"
+                            | "/api/browser/sessions/${encodeURIComponent(id)}/ws"
                     ),
                     "{path} adds an unreviewed dynamic endpoint: {endpoint}"
                 );
@@ -326,6 +336,7 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
                         | "/api/console/ui-plugins/install"
                         | "/api/console/market/index"
                         | "/api/console/market/sources"
+                        | "/api/browser/sessions"
                 ),
                 "{path} adds an endpoint outside W5: {endpoint}"
             );
