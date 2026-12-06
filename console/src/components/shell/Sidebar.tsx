@@ -4,6 +4,7 @@ import {
   MessageSquare,
   Moon,
   MoreHorizontal,
+  Network,
   Palette,
   PanelLeft,
   PanelLeftClose,
@@ -13,6 +14,7 @@ import {
   Sparkles,
   Store,
   Sun,
+  Users,
 } from "lucide";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { diyProfile, mode, setColorMode } from "../../diy/store";
@@ -33,8 +35,10 @@ import { Icon } from "../ui/icon";
 import { toast } from "../ui/toast";
 
 const PINNED_PANELS = [
-  { path: "/market", label: "nav.market" as MessageKey, icon: Store },
+  { path: "/agents", label: "nav.agents" as MessageKey, icon: Users },
+  { path: "/channels", label: "nav.channels" as MessageKey, icon: Network },
   { path: "/schedules", label: "nav.schedules" as MessageKey, icon: Clock },
+  { path: "/market", label: "nav.market" as MessageKey, icon: Store },
   { path: "/diy", label: "nav.diy" as MessageKey, icon: Palette },
 ] as const;
 
@@ -212,7 +216,7 @@ export function Sidebar(props: { activePath: string; inDrawer?: boolean }) {
         </button>
       </div>
 
-      {/* Compact Pinned Global Panels (3 rows + More popover) */}
+      {/* Compact Pinned Global Panels (5 rows + More popover) */}
       <nav
         aria-label={t("navigation")}
         class={`flex shrink-0 flex-col gap-0.5 ${wide() ? "" : "items-center"}`}

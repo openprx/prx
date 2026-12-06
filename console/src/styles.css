@@ -360,6 +360,13 @@
     background: var(--prx-nav);
   }
 
+  .prx-drawer-end {
+    inset-inline-start: auto;
+    inset-inline-end: 0;
+    inline-size: min(34rem, 94vw);
+    background: var(--prx-card);
+  }
+
   .prx-skeleton {
     min-block-size: 2rem;
     border-radius: 0.625rem;

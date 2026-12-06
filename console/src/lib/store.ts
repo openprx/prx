@@ -63,7 +63,7 @@ export interface PromptTemplate {
   updated_at: string;
 }
 export const sessions = resource<SessionSummary[]>("/api/sessions");
-export const agents = resource<{ agents: { name: string }[] }>("/api/agents");
+export const agents = resource<{ agents: { name: string; status?: string }[] }>("/api/agents");
 export const skills = resource<{
   skills: { name: string; description: string; enabled: boolean }[];
 }>("/api/skills");

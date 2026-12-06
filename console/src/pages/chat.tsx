@@ -9,6 +9,7 @@ import {
   ListChecks,
   Menu,
   PanelRight,
+  Plus,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
@@ -166,6 +167,24 @@ export function Chat(props: { sessionId?: string } = {}) {
   const [draft, setDraft] = createSignal("");
   const [attachments, setAttachments] = createSignal<File[]>([]);
   const [agent, setAgent] = createSignal("");
+
+  createEffect(
+    () => ({ pathname: location.pathname, search: location.search }),
+    ({ pathname, search }) => {
+      if (pathname !== "/chat" && !pathname.startsWith("/chat/")) return;
+      const params = new URLSearchParams(search);
+      const requested = params.get("agent")?.trim();
+      if (!requested) return;
+      setAgent(requested);
+      if (!(agents.state().value?.agents ?? []).some((item) => item.name === requested)) {
+        void agents.refresh();
+      }
+      if (pathname === "/chat") {
+        setCurrent(undefined);
+        navigate("/chat", { replace: true });
+      }
+    },
+  );
   const [detailLevel, setDetailLevel] = createSignal<ChatDetailLevel>(readStoredDetailLevel());
   const [chatWidth, setChatWidth] = createSignal<number>(readStoredChatWidth());
   const [enterMode, setEnterMode] = createSignal<ChatEnterMode>(readStoredEnterMode());
@@ -1032,20 +1051,45 @@ export function Chat(props: { sessionId?: string } = {}) {
           /
         </span>
 
-        <label class="inline-flex shrink-0 items-center gap-1 text-[0.8125rem] text-secondary">
-          <select
-            aria-label={t("chat.agent")}
-            class="prx-select-ghost max-w-36"
-            disabled={sending() || isTurnBusy()}
-            value={agent()}
-            onChange={(e) => setAgent(e.currentTarget.value)}
+        <div class="inline-flex shrink-0 items-center gap-0.5">
+          <label class="inline-flex shrink-0 items-center gap-1 text-[0.8125rem] text-secondary">
+            <select
+              aria-label={t("chat.agent")}
+              class="prx-select-ghost max-w-36"
+              disabled={sending() || isTurnBusy()}
+              value={agent()}
+              onChange={(e) => setAgent(e.currentTarget.value)}
+            >
+              <option value="">{t("chat.main")}</option>
+              <Show
+                when={
+                  agent() &&
+                  !(agents.state().value?.agents ?? []).some(
+                    (item) => item.name === agent() && item.status !== "retired",
+                  )
+                }
+              >
+                <option value={agent()}>{agent()}</option>
+              </Show>
+              <For
+                each={(agents.state().value?.agents ?? []).filter(
+                  (item) => item.status !== "retired",
+                )}
+              >
+                {(item) => <option value={item.name}>{item.name}</option>}
+              </For>
+            </select>
+          </label>
+          <button
+            type="button"
+            title={t("agents.create")}
+            aria-label={t("agents.create")}
+            onClick={() => navigate("/agents?new=1")}
+            class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-secondary transition-colors hover:bg-subtle hover:text-primary"
           >
-            <option value="">{t("chat.main")}</option>
-            <For each={agents.state().value?.agents ?? []}>
-              {(item) => <option value={item.name}>{item.name}</option>}
-            </For>
-          </select>
-        </label>
+            <Icon icon={Plus} size={14} />
+          </button>
+        </div>
 
         <label class="hidden shrink-0 items-center gap-1 rounded-lg ps-1.5 text-[0.78rem] text-secondary transition-colors hover:bg-subtle/60 hover:text-primary sm:inline-flex">
           <Icon icon={SlidersHorizontal} size={13} class="shrink-0 opacity-75" />

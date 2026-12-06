@@ -123,7 +123,7 @@ function mutationAllowed(method: Method, path: string): boolean {
         "/api/console/diy/patch",
       ].includes(path) ||
       new RegExp(
-        `^/api/(prompts/${segment}|agents/${segment}|providers/${segment}/credential|config/files/${segment}|hooks/${segment}|console/ui-plugins/${segment}/kv)$`,
+        `^/api/(prompts/${segment}|agents/${segment}|channels/config/${segment}|providers/${segment}/credential|config/files/${segment}|hooks/${segment}|console/ui-plugins/${segment}/kv)$`,
       ).test(path)
     );
   if (method === "PATCH")
@@ -141,7 +141,7 @@ function mutationAllowed(method: Method, path: string): boolean {
       path === "/api/owner-files" ||
       path === "/api/models" ||
       new RegExp(
-        `^/api/(agents/${segment}|providers/${segment}(/credential)?|routes/${segment})$`,
+        `^/api/(agents/${segment}|channels/config/${segment}|providers/${segment}(/credential)?|routes/${segment})$`,
       ).test(path) ||
       new RegExp(`^/api/(prompts/${segment}|sessions/${segment}/agents/${segment}/history)$`).test(
         path,
