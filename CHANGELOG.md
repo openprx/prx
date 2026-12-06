@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-06
+
+### Added
+
+- **Full AG-UI 24-Event Protocol & A2UI Declarative Generative UI**:
+  - Completed canonical 24-event AG-UI coverage on `GET /api/sessions/{id}/stream?protocol=ag-ui` and `POST /api/ag-ui/run` (adding `MESSAGES_SNAPSHOT`, `ACTIVITY_SNAPSHOT` / `ACTIVITY_DELTA`, `CUSTOM`, `RAW`, and `RunAgentInput.tools` / `state`).
+  - Added built-in read-only declarative UI tools `render_ui` (`form`, `choices`, `confirm`, `table`, `chart` [`bar`|`line`|`pie`], `metrics`, `progress`, `card`) and `ui_action` (strictly allowlisted frontend actions: `open_drawer`, `open_artifact`, `navigate`, `toast`, `set_draft`, `copy_text`, `set_detail_mode`).
+  - Built native SolidJS 2.0 A2UI rendering engine (pure SVG charts, searchable/sortable CSV tables, interactive forms & choice cards with persisted submission state, collapsible `ActivityDock`, and live-only non-replaying client tool execution).
+- **Web Console Conversation Experience**:
+  - Added live turn-process SSE/history tracing (`/api/sessions/{id}/stream`, `/api/sessions/{id}/traces`), collapsible/zoomable execution timelines, specialized `shell` / `file_edit` diff / `file_read` cards, inline approval cards, `ContextMeter`, `TurnNavigator`, resizable conversation width, reasoning effort selector, configured-provider-only model filtering, and upgraded GFM Markdown rendering (tables, ordered lists, headings, code copy feedback).
+- **External IM Integration Center & Multi-Agent Studio**:
+  - Added structured external IM configuration API (`GET/PUT/DELETE /api/channels/config`) backed by `ManagedChange` atomic writes and `SecretStore` encryption-at-rest (zero plaintext secret exposure, `If-Match` concurrency, secret preservation on partial updates).
+  - Rebuilt `/channels` into a 14-platform visual IM integration center (`lark`, `dingtalk`, `qq`, `telegram`, `discord`, `slack`, `whatsapp`, `webhook`, `mattermost`, `nextcloud_talk`, `email`, `irc`, `signal`, `imessage`) and upgraded `/agents` with `full` autonomy defaults, configured-provider model presets, one-click role templates, direct chat launch, and pinned sidebar navigation.
+- **Form-Based Configuration Center (`/config`)**:
+  - Added `ETag` concurrency header on `GET /api/config` and rebuilt `/config` with a 3-mode experience: beginner-friendly **Common Settings** (7 everyday sections with recommended badges, temperature presets, and plain-language option explanations), **All Advanced Settings** (all 57 sections / 505 schema-driven parameters with global instant search, single-select option explanations, and fixed/dynamic multi-select pickers), and **Raw TOML & Secrets**.
+- **Complete 15-Locale Internationalization**:
+  - Completed native translations across all 15 Console locales (`937` keys each, 0 physical directional CSS, verified Arabic RTL parity).
+
+### Changed
+
+- Semantically renamed all 46 `section_*.rs` source files across `src/` to responsibility-based module names.
+
+### Fixed
+
+- Fixed cold-start Console turn submission envelope workspace ID resolution (`config.workspace_id()`).
+- Detached `recover_console_history` onto `tokio::spawn` so client HTTP disconnects during browser reload cannot drop an in-flight `CleanupTicket` unfinished and poison the runtime cleanup owner.
+- Fixed live `ToolStarted` args emission, OpenAI Codex streaming usage accounting, and keyed message rendering preventing poll collapse.
+
 ## [0.9.1] - 2026-12-06
 
 ### Added
