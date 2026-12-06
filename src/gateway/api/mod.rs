@@ -16,6 +16,7 @@ mod agents;
 pub(in crate::gateway) mod capabilities;
 mod causal;
 mod channels;
+mod channels_config;
 mod chat_sessions;
 mod config;
 pub(in crate::gateway) mod console_diy;
@@ -215,6 +216,11 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/channels", get(channels::get_channels_status))
         // Phase 1: alias for frontend compatibility
         .route("/channels/status", get(channels::get_channels_status))
+        .route("/channels/config", get(channels_config::get_channels_config))
+        .route(
+            "/channels/config/{name}",
+            put(channels_config::put_channel_config).delete(channels_config::delete_channel_config),
+        )
         // Outbound on behalf of an entry point that holds no channel of its own
         // (`prx chat`). Authenticated operator plane, and still subject to the
         // same outbound scope rules as an in-process send.

@@ -35,8 +35,8 @@ pub use history::{ConfigActor, ConfigHistory, HistoryRecord, RecordStatus};
 pub use plan::{ChangeKind, ConfigChangeEntry, ConfigChangeRisk, ConfigChangeSummary, RiskReason};
 pub use render::render_plan;
 pub use service::{
-    AgentSpec, CredentialChange, ManageError, ManagedChange, ManagedPlan, ManagementService, RootCredential,
-    SelectionOperation,
+    AgentSpec, ChannelConfigValue, CredentialChange, EXTERNAL_IM_CHANNELS, ManageError, ManagedChange, ManagedPlan,
+    ManagementService, RootCredential, SelectionOperation,
 };
 pub use transaction::{
     ApplyOptions, ConfigChange, ConfigPlan, ConfigTransactionError, ConfigTransactionOutcome, ConfigTransactions,

@@ -209,6 +209,7 @@ const fn operation_name(change: &ManagedChange) -> &'static str {
         ManagedChange::PurgeAgent { .. } => "gateway_api:agents:purge",
         ManagedChange::RetireAgent { .. } => "gateway_api:agents:retire",
         ManagedChange::SetTargetedAgents { .. } => "gateway_api:gateway:targeted-agents",
+        ManagedChange::PutChannel { .. } | ManagedChange::RemoveChannel { .. } => "gateway_api:channels:config",
     }
 }
 

@@ -142,6 +142,13 @@ pub enum ManagedChange {
     PurgeAgent { agent: String },
     /// Set `gateway.targeted_agents` (takes effect at the next restart).
     SetTargetedAgents { enabled: bool },
+    /// Create or replace one external IM channel under `channels_config.<name>`.
+    PutChannel {
+        name: String,
+        value: Box<ChannelConfigValue>,
+    },
+    /// Remove one external IM channel under `channels_config.<name>`.
+    RemoveChannel { name: String },
 }
 
 /// The caller-owned fields of a named agent.
@@ -1794,6 +1801,8 @@ fn candidate(current: &Config, change: &ManagedChange) -> Result<Config, ManageE
                 .enabled = false;
         }
         ManagedChange::SetTargetedAgents { enabled } => next.gateway.targeted_agents = *enabled,
+        ManagedChange::PutChannel { name, value } => channel_put::put_channel(&mut next, name, value)?,
+        ManagedChange::RemoveChannel { name } => channel_put::remove_channel(&mut next, name)?,
     }
     Ok(next)
 }
@@ -1853,6 +1862,9 @@ fn merge_declaration(entry: &mut ProviderModelConfig, update: ProviderModelConfi
 }
 
 mod agent_put;
+mod channel_put;
+
+pub use channel_put::{ChannelConfigValue, EXTERNAL_IM_CHANNELS};
 
 #[cfg(test)]
 mod tests;
