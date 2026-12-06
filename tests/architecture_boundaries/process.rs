@@ -27,6 +27,9 @@ const ALLOWED_RAW_CHILD_PROCESS_SPAWNS: &[&str] = &[
     // Read-only cross-OS permission probe and whitelisted static settings opener:
     // zero shell interpolation, stripped secret env, 64 KiB pipe bound, hard deadline + kill + reap.
     "src/platform/permissions/mod.rs::run_probe_command::.spawn()",
+    // Persistent Chromium/Chrome child for native browser live view: loopback-only CDP,
+    // sanitized profile directory, kill_on_drop(true), and explicit single-PID teardown on close.
+    "src/browser_live/launcher.rs::launch_chromium_child::let mut child = command.spawn().map_err(|err| {",
     // Test-only (b1): process-mode liveness is only proved against a real
     // child. One is externally SIGKILLed so the parent sees nothing but a
     // closed pipe (the OOM-kill shape); the other emits output in instalments
@@ -258,6 +261,9 @@ const ALLOWED_PROCESS_COMMANDS: &[&str] = &[
     // No generic program/argument input, shell, model call or module wildcard.
     "src/skills/lifecycle/adoption/profile.rs::listener_command::let mut command = Command::new(\"/usr/sbin/lsof\");",
     "src/skills/lifecycle/adoption/profile.rs::owner_command::let mut command = Command::new(\"/bin/ps\");",
+    // Persistent Chromium/Chrome child for native browser live view: loopback-only CDP,
+    // sanitized profile directory, kill_on_drop(true), and explicit single-PID teardown on close.
+    "src/browser_live/launcher.rs::launch_chromium_child::let mut command = Command::new(binary);",
     "src/channels/imessage.rs::send::let output = tokio::process::Command::new(\"osascript\")",
     "src/channels/service.rs::maybe_restart_managed_daemon_service::if let Ok(status_output) = Command::new(\"rc-service\")",
     "src/channels/service.rs::maybe_restart_managed_daemon_service::let _ = Command::new(\"launchctl\")",

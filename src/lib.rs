@@ -108,6 +108,7 @@ pub mod acl;
 pub mod agent;
 pub mod approval;
 pub mod auth;
+pub mod browser_live;
 pub mod capability;
 pub mod channels;
 #[allow(private_interfaces)]
