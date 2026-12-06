@@ -3,6 +3,7 @@
 //! prx does not hold ramflux keys, does not sign, and does not know nodes or
 //! gateways. The agent-host owns everything beyond the socket.
 
+mod a2ui_surface;
 mod accounts;
 mod approval;
 mod authorization;
@@ -1665,6 +1666,16 @@ impl RichChannel for RamfluxChannel {
 
     async fn project_final_surface(&self, conversation_id: &str, turn_id: &str, text: &str) -> anyhow::Result<()> {
         hooks::project_final_surface(&self.inner, conversation_id, turn_id, text).await
+    }
+
+    async fn on_a2ui_surface(
+        &self,
+        conversation_id: &str,
+        turn_id: &str,
+        call_id: &str,
+        surface_json: &str,
+    ) -> anyhow::Result<()> {
+        a2ui_surface::emit_a2ui_surface(&self.inner, conversation_id, turn_id, call_id, surface_json).await
     }
 
     fn take_context_post(&self, conversation_id: &str, message_id: &str) -> bool {

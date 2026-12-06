@@ -410,12 +410,15 @@ pub(super) async fn run_tools(
                 .get(index)
                 .cloned()
                 .unwrap_or_else(|| outcome.operation_id.clone());
+            let surface_json =
+                (success && call.name == crate::tools::a2ui::RENDER_UI_TOOL_NAME).then(|| result.clone());
             let _ = tx
                 .send(ToolCallNotification::Finished {
                     id,
                     name: call.name.clone(),
                     success,
                     duration_ms: tools_elapsed_ms,
+                    surface_json,
                 })
                 .await;
         }

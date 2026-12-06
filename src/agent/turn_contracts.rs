@@ -64,6 +64,8 @@ pub enum ToolCallNotification {
         name: String,
         success: bool,
         duration_ms: u64,
+        /// Optional serialized A2UI descriptor produced by `render_ui` on success.
+        surface_json: Option<String>,
     },
     /// Progress indication for multi-iteration tool loops.
     Progress { iteration: usize },

@@ -201,10 +201,29 @@ pub async fn forward_tool_notification(
     let Some(rich) = channel.as_rich() else {
         return;
     };
-    let Some(event) = tool_event_from_notification(notification, iteration) else {
-        return;
-    };
-    scope(conversation_id, turn_id, rich.on_tool_event(&event)).await;
+    if let Some(event) = tool_event_from_notification(notification, iteration) {
+        scope(conversation_id, turn_id, rich.on_tool_event(&event)).await;
+    }
+    if let crate::agent::turn_contracts::ToolCallNotification::Finished {
+        id,
+        surface_json: Some(json),
+        ..
+    } = notification
+        && let Err(error) = scope(
+            conversation_id,
+            turn_id,
+            rich.on_a2ui_surface(conversation_id, turn_id, id, json),
+        )
+        .await
+    {
+        tracing::warn!(
+            conversation_id = %conversation_id,
+            turn_id = %turn_id,
+            call_id = %id,
+            error = %error,
+            "rich channel a2ui surface projection failed"
+        );
+    }
 }
 
 /// `tool_name` of a progress event: the tool loop itself moved to its next
@@ -231,6 +250,7 @@ fn tool_event_from_notification(
             name,
             success,
             duration_ms,
+            ..
         } => Some(ToolEvent {
             kind: if *success {
                 ToolEventKind::Finished

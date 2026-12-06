@@ -541,6 +541,18 @@ pub trait RichChannel: Channel {
     /// Forward one tool-loop event. The default ignores it.
     async fn on_tool_event(&self, _event: &ToolEvent) {}
 
+    /// Project a declarative A2UI descriptor produced by `render_ui` onto a
+    /// channel surface. The default ignores it.
+    async fn on_a2ui_surface(
+        &self,
+        _conversation_id: &str,
+        _turn_id: &str,
+        _call_id: &str,
+        _surface_json: &str,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     /// Register the cancellation token for a live turn.
     fn bind_turn(&self, _conversation_id: &str, _turn_id: &str, _token: tokio_util::sync::CancellationToken) {}
 

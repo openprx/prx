@@ -456,6 +456,7 @@ mod tests {
             name: "read".into(),
             success: true,
             duration_ms: 12,
+            surface_json: None,
         };
         assert_eq!(summarize_tool_call(&finished), Some("✓ read [ok 12ms]".to_string()));
         let progress = ToolCallNotification::Progress { iteration: 1 };
