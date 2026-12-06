@@ -22,6 +22,7 @@ pub use catalog_snapshot::{SharedToolCatalogEntry, SharedToolCatalogSnapshot};
 pub mod a2ui;
 pub mod agents_list;
 pub mod atomic_file_cas;
+pub mod browser_takeover;
 pub(crate) mod capability;
 pub(crate) mod chat_assignment;
 pub mod chat_profile_update;
@@ -90,6 +91,10 @@ pub mod xin;
 
 pub use a2ui::{RENDER_UI_TOOL_NAME, RenderUiTool, UI_ACTION_TOOL_NAME, UiActionTool};
 pub use agents_list::AgentsListTool;
+pub use browser_takeover::{
+    BROWSER_REQUEST_TAKEOVER_TOOL_NAME, BROWSER_SESSION_STATUS_TOOL_NAME, BrowserRequestTakeoverTool,
+    BrowserSessionStatusTool,
+};
 pub use chat_profile_update::ChatProfileUpdateTool;
 pub use composio::ComposioTool;
 pub use config_reload::ConfigReloadTool;
@@ -209,6 +214,8 @@ pub const STATIC_PUBLIC_TOOL_NAMES: &[&str] = &[
     "os_permissions_status",
     "render_ui",
     "ui_action",
+    "browser_session_status",
+    "browser_request_takeover",
     "composio",
     "pushover",
 ];
@@ -590,6 +597,8 @@ pub fn all_tools_with_runtime_ext_and_extensions(
     tool_arcs.push(Arc::new(OsPermissionsStatusTool::new()));
     tool_arcs.push(Arc::new(RenderUiTool::new()));
     tool_arcs.push(Arc::new(UiActionTool::new()));
+    tool_arcs.push(Arc::new(BrowserSessionStatusTool::new()));
+    tool_arcs.push(Arc::new(BrowserRequestTakeoverTool::new()));
 
     // ── Scheduler tools ──
     // The unified `cron` tool is ALWAYS registered (matching the legacy `schedule`
@@ -785,8 +794,8 @@ mod tests {
 
     #[test]
     fn static_public_tool_inventory_is_complete_unique_and_documented() {
-        // 60 since `render_ui` and `ui_action`.
-        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 60);
+        // 62 since `browser_session_status` and `browser_request_takeover`.
+        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 62);
         let unique = STATIC_PUBLIC_TOOL_NAMES.iter().copied().collect::<HashSet<_>>();
         assert_eq!(unique.len(), STATIC_PUBLIC_TOOL_NAMES.len());
 

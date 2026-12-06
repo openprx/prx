@@ -29,6 +29,7 @@ pub(crate) fn plan_intercepts_tool(name: &str) -> bool {
             | "session_status"
             | "agents_list"
             | "os_permissions_status"
+            | "browser_session_status"
             | "render_ui"
             | "ui_action"
             | "image_info"

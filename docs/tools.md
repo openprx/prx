@@ -87,6 +87,7 @@ seen by its next turn without a restart.
 | **Remote Nodes** | `nodes` (control paired devices — camera, screen, location, run commands) |
 | **Infrastructure** | `gateway`, `config_reload`, `proxy_config`, `agents_list`, `os_permissions_status` |
 | **Web Console UI** | `render_ui` (declarative A2UI surfaces), `ui_action` (allowlisted client-side Console actions) |
+| **Browser Live View** | `browser_session_status` (read-only session status), `browser_request_takeover` (pause for human browser takeover) |
 | **Integrations** | `composio` (1000+ OAuth apps), `pushover` (notifications) |
 
 ## OS permissions status
@@ -107,6 +108,21 @@ rendered inline in the Web Console. `ui_action` validates and emits an allowlist
 client-side UI action (`open_drawer`, `open_artifact`, `navigate`, `toast`,
 `set_draft`, `copy_text`, or `set_detail_mode`). Both tools are strictly read-only
 with zero server filesystem or network side effects.
+
+## Browser Live View & Human Takeover (`browser_session_status` & `browser_request_takeover`)
+
+`browser_session_status` is a read-only tool that returns the list and count of
+active persistent Chromium live-view sessions managed by the gateway (including
+control state, current URL, page title, viewport dimensions, and viewer count).
+
+`browser_request_takeover` pauses automated browsing and hands a persistent live
+browser session to the human operator in the Web Console for manual login, 2FA,
+checkout, or human verification. It accepts `reason` (required), optional
+`session_id`, optional `url` (`http://`, `https://`, or `about:blank`),
+`wait_for_release` (default `true`), and `timeout_secs` (default `300`, clamped
+to `5..=1800`). When `wait_for_release` is `true`, the call waits until the
+operator releases control via `POST /api/browser/sessions/{id}/release` or the
+timeout expires.
 
 ## Reply attachments
 

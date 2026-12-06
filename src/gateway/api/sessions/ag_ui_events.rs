@@ -3,7 +3,7 @@
 
 use super::ag_ui::AgUiClientTool;
 use super::trace::{ContextMeterSnapshot, TurnTrace};
-use crate::tools::{RENDER_UI_TOOL_NAME, UI_ACTION_TOOL_NAME};
+use crate::tools::{BROWSER_REQUEST_TAKEOVER_TOOL_NAME, RENDER_UI_TOOL_NAME, UI_ACTION_TOOL_NAME};
 use chrono::Utc;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -193,6 +193,21 @@ pub(super) fn emit_custom_tool_events(
             "value": Value::Object(obj),
             "timestamp": ts,
         }));
+    } else if name == BROWSER_REQUEST_TAKEOVER_TOOL_NAME && obj.get("ok").and_then(Value::as_bool) == Some(true) {
+        let event_name = match obj.get("status").and_then(Value::as_str) {
+            Some("released_by_human") => Some("browser.takeover_resolved"),
+            Some("takeover_requested" | "timed_out") => Some("browser.takeover_requested"),
+            _ => None,
+        };
+        if let Some(custom_name) = event_name {
+            obj.insert("tool_call_id".to_owned(), Value::String(call_id.to_owned()));
+            out.push(json!({
+                "type": "CUSTOM",
+                "name": custom_name,
+                "value": Value::Object(obj),
+                "timestamp": ts,
+            }));
+        }
     }
 }
 

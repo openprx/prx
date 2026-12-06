@@ -30,7 +30,7 @@ const UI_ACTIONS: &[&str] = &[
     "set_detail_mode",
 ];
 
-const DRAWER_TABS: &[&str] = &["files", "changes", "terminal", "plugins"];
+const DRAWER_TABS: &[&str] = &["files", "changes", "terminal", "plugins", "browser"];
 
 const DETAIL_MODES: &[&str] = &["compact", "standard", "detailed"];
 

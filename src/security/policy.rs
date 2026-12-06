@@ -115,6 +115,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "session_status",
     "agents_list",
     "os_permissions_status",
+    "browser_session_status",
     // Declarative A2UI / AG-UI client projections (no host side effects).
     "render_ui",
     "ui_action",
