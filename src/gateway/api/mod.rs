@@ -13,6 +13,7 @@ use axum::{
 
 mod agent_erasure;
 mod agents;
+mod browser_live;
 pub(in crate::gateway) mod capabilities;
 mod causal;
 mod channels;
@@ -191,6 +192,17 @@ pub fn router(state: AppState) -> Router<AppState> {
     let protected_routes = Router::new().merge(xin_jobs::router(state.clone()))
         .route("/status", get(status::get_status))
         .route("/system/permissions", get(permissions::get_system_permissions))
+        .route(
+            "/browser/sessions",
+            get(browser_live::list_sessions).post(browser_live::create_session),
+        )
+        .route(
+            "/browser/sessions/{id}",
+            get(browser_live::get_session).delete(browser_live::delete_session),
+        )
+        .route("/browser/sessions/{id}/takeover", post(browser_live::takeover_session))
+        .route("/browser/sessions/{id}/release", post(browser_live::release_session))
+        .route("/browser/sessions/{id}/navigate", post(browser_live::navigate_session))
         .route("/console/bootstrap", get(console_diy::bootstrap))
         .merge(console_diy::router())
         .route("/prompts", get(prompts::list).post(prompts::create))
@@ -439,6 +451,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/logs", get(logs::ws_handler))
         // Phase 1: alias for frontend compatibility
         .route("/logs/stream", get(logs::ws_handler))
+        .route("/browser/sessions/{id}/ws", get(browser_live::ws_handler))
         .route("/sessions/media", get(sessions::get_session_media))
         .merge(protected_routes)
         .merge(session_create_route)

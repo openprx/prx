@@ -973,6 +973,7 @@ pub struct AppState {
     pub rf_approvals: Arc<run_approvals::ApprovalHub>,
     pub console_diy: Arc<api::console_diy::ConsoleDiyHub>,
     pub console_traces: Arc<api::sessions::ConsoleTraceHub>,
+    pub browser_live: Arc<crate::browser_live::BrowserLiveHub>,
     /// Sole configuration generation owner used by every gateway path.
     pub config: crate::config::SharedConfig,
     /// Test fixtures' provider, served by `pin_turn_runtime` when a test

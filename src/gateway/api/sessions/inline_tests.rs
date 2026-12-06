@@ -315,6 +315,7 @@ mod tests {
             rf_approvals: Default::default(),
             console_diy: Default::default(),
             console_traces: Default::default(),
+            browser_live: Default::default(),
             config,
             provider,
             model,

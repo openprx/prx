@@ -396,6 +396,7 @@ fn build_test_app_state(overrides: TestAppStateOverrides) -> AppState {
         rf_approvals: Default::default(),
         console_diy: Default::default(),
         console_traces: Default::default(),
+        browser_live: Default::default(),
         config: new_shared(scratch_config()),
         model: "test-model".into(),
         temperature: 0.0,

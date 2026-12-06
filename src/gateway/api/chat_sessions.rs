@@ -614,6 +614,7 @@ mod tests {
             rf_approvals: Default::default(),
             console_diy: Default::default(),
             console_traces: Default::default(),
+            browser_live: Default::default(),
             config: crate::config::new_shared(config),
             provider: Arc::new(UnusedProvider),
             model: "test-model".into(),

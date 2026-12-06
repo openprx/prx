@@ -544,11 +544,15 @@ async fn run_gateway_inner(
         crate::config::HotReloadManager::spawn(config.config_path.clone(), Arc::clone(&shared_config_for_reload))
     });
 
+    let browser_live = crate::browser_live::BrowserLiveHub::shared();
+    browser_live.set_workspace_dir(config.workspace_dir.clone());
+
     let state = AppState {
         rf_streams: Default::default(),
         rf_approvals: Default::default(),
         console_diy: Default::default(),
         console_traces: Default::default(),
+        browser_live,
         config: Arc::clone(&shared_config_for_reload),
         #[cfg(test)]
         provider: fixture_provider,
