@@ -190,6 +190,8 @@ pub(crate) struct Inner {
     context_posts: Mutex<std::collections::HashSet<MessageKey>>,
     /// Per-group durable history epoch cache (advanced by `/new`).
     group_epochs: Mutex<HashMap<String, u64>>,
+    /// Per-group consecutive `HeadlessAi` mentioned turn counter (reset on any `Human` group post).
+    bot_hops: Mutex<HashMap<String, u32>>,
     expected_peer: Mutex<Option<u32>>,
     scopes: Mutex<HashMap<(String, String), Arc<dyn crate::memory::Memory>>>,
     message_memories: Mutex<HashMap<MessageKey, Arc<dyn crate::memory::Memory>>>,

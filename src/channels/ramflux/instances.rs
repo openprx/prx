@@ -366,6 +366,7 @@ pub(super) fn build(
         slot_turns: Mutex::new(HashMap::new()),
         context_posts: Mutex::new(std::collections::HashSet::new()),
         group_epochs: Mutex::new(HashMap::new()),
+        bot_hops: Mutex::new(HashMap::new()),
         expected_peer: Mutex::new(None),
         scopes: Mutex::new(HashMap::new()),
         message_memories: Mutex::new(HashMap::new()),

@@ -12,8 +12,8 @@ use super::protocol::{
 };
 use super::socket::unix_ms;
 use crate::channels::rich::{
-    ChatRoomKind, ControlInbound, ControlKind, MessageDeletedInbound, RichInbound, RichMessage, SurfaceActionInbound,
-    TaskEventInbound,
+    ChatRoomKind, ControlInbound, ControlKind, MessageDeletedInbound, RichInbound, RichMessage, SenderKind,
+    SurfaceActionInbound, TaskEventInbound,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -542,6 +542,17 @@ fn admit(
         // The indexed inbound event is the durable content copy of a started
         // turn. Waiting input is a sealed row indexed under the same origin.
     }
+    // Self-echo guard: ignore frames echoed back from our own account before
+    // duplicate or conversation caching so they never start a turn or duplicate context.
+    if message.sender.is_self {
+        tracing::debug!(
+            account = %account,
+            conversation_id = %message.conversation_id,
+            message_id = %message.message_id,
+            "ramflux self-echo ignored"
+        );
+        return Ok(Admitted::Duplicate);
+    }
     // The durable erase fence owns deleted-message replay responses, even
     // when this process still remembers the original admission.
     if duplicate || resent || inner.is_context_post(&message.conversation_id, &message.message_id) {
@@ -551,12 +562,40 @@ fn admit(
         .conversations
         .lock()
         .insert(message.conversation_id.clone(), message.chat.clone());
+    if message.chat.kind == ChatRoomKind::Group && message.sender.kind == SenderKind::Human {
+        inner.bot_hops.lock().remove(&message.conversation_id);
+    }
     if reserved.is_none() && message.chat.kind == ChatRoomKind::Group && !message.chat.mentioned {
         let rich = rich_message_context_only(message);
         if store {
             super::waiting::store(inner, account_id.as_deref(), &rich, &source, params)?;
         }
         return Ok(Admitted::Context(Box::new(rich)));
+    }
+    if reserved.is_none()
+        && message.chat.kind == ChatRoomKind::Group
+        && message.chat.mentioned
+        && message.sender.kind == SenderKind::HeadlessAi
+    {
+        let hops = {
+            let mut bot_hops = inner.bot_hops.lock();
+            let count = bot_hops.entry(message.conversation_id.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+            *count
+        };
+        if hops > inner.config.max_bot_hops {
+            tracing::info!(
+                conversation_id = %message.conversation_id,
+                hops,
+                max_bot_hops = inner.config.max_bot_hops,
+                "ramflux group bot hop limit reached; recording as context only"
+            );
+            let rich = rich_message_context_only(message);
+            if store {
+                super::waiting::store(inner, account_id.as_deref(), &rich, &source, params)?;
+            }
+            return Ok(Admitted::Context(Box::new(rich)));
+        }
     }
     let reservation = match reserved {
         Some(reserved) => reserved,

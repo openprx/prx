@@ -457,10 +457,14 @@ pub(super) async fn erase_conversation_scope(
     memory.checkpoint_wal().await.map_err(|error| error.to_string())?;
     for conv in &conversations {
         inner.group_epochs.lock().remove(conv);
+        inner.bot_hops.lock().remove(conv);
         inner.conversations.lock().remove(conv);
         inner.context_posts.lock().retain(|key| key.conversation != *conv);
         refresh_history(inner, &account, conv).await?;
         super::erase::erase_conversation(&inner.store, &account, conv).map_err(|error| error.to_string())?;
+    }
+    if across {
+        inner.bot_hops.lock().clear();
     }
     for origin in origins {
         super::eraser::storage(backend.clone(), move |store| store.finish_delete(&origin)).await?;
