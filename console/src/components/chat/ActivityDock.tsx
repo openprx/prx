@@ -17,9 +17,16 @@ export function ActivityDock(props: { activity: ActivitySnapshot | null; onDismi
   const doneCount = createMemo(() => items().filter((item) => item.status === "completed").length);
   const percent = createMemo(() => computeActivityPercent(items(), props.activity?.percent));
   const allDone = createMemo(() => items().length > 0 && doneCount() === items().length);
+  const isComplete = createMemo(() => allDone() || percent() >= 100);
 
   const heading = () => {
-    if (props.activity?.title) return props.activity.title;
+    const raw = props.activity?.title?.trim();
+    if (
+      raw &&
+      !(props.activity?.activityType === "EXECUTION" && raw.toLowerCase() === "execution")
+    ) {
+      return raw;
+    }
     return props.activity?.activityType === "EXECUTION"
       ? t("a2ui.activityExecution")
       : t("a2ui.activityPlan");
@@ -42,7 +49,7 @@ export function ActivityDock(props: { activity: ActivitySnapshot | null; onDismi
               <Icon
                 icon={ListTodo}
                 size={14}
-                class={cx("shrink-0", allDone() ? "text-success" : "text-accent")}
+                class={cx("shrink-0", isComplete() ? "text-success" : "text-accent")}
               />
               <span class="min-w-0 truncate font-medium">{heading()}</span>
               <span class="prx-tabular shrink-0 font-mono text-[0.72rem] text-secondary">
@@ -56,7 +63,7 @@ export function ActivityDock(props: { activity: ActivitySnapshot | null; onDismi
                 <span
                   class={cx(
                     "block h-full rounded-full transition-all duration-300",
-                    allDone() ? "bg-success" : "bg-accent",
+                    isComplete() ? "bg-success" : "bg-accent",
                   )}
                   style={{ width: `${percent()}%` }}
                 />
@@ -69,7 +76,7 @@ export function ActivityDock(props: { activity: ActivitySnapshot | null; onDismi
               </span>
             </button>
 
-            <Show when={allDone() && props.onDismiss}>
+            <Show when={isComplete() && props.onDismiss}>
               <button
                 type="button"
                 title={t("a2ui.activityDismiss")}
@@ -106,7 +113,7 @@ export function ActivityDock(props: { activity: ActivitySnapshot | null; onDismi
                         class={cx(
                           "leading-snug",
                           item.status === "completed"
-                            ? "text-secondary line-through"
+                            ? "text-primary/85"
                             : item.status === "failed"
                               ? "text-danger"
                               : "text-primary",
@@ -160,7 +167,10 @@ export function A2UiProgressView(props: { surface: A2UiProgressSurface }) {
         </div>
         <div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
           <div
-            class="h-full rounded-full bg-accent transition-all duration-300"
+            class={cx(
+              "h-full rounded-full transition-all duration-300",
+              pct() >= 100 ? "bg-success" : "bg-accent",
+            )}
             style={{ width: `${pct()}%` }}
           />
         </div>
@@ -170,16 +180,20 @@ export function A2UiProgressView(props: { surface: A2UiProgressSurface }) {
         <ul class="grid gap-1.5">
           <For each={props.surface.data.items}>
             {(item) => (
-              <li class="flex items-start gap-2 rounded-lg bg-bg/55 px-2.5 py-1.5 text-[0.8125rem]">
+              <li class="flex items-start gap-2.5 rounded-lg bg-bg/55 px-2.5 py-1.5 text-[0.8125rem]">
                 <span class="mt-0.5 shrink-0">
                   <Show when={item.status === "completed"}>
-                    <Icon icon={Check} size={14} class="text-success" />
+                    <span class="inline-flex h-4 w-4 items-center justify-center rounded-full bg-success/14 text-success">
+                      <Icon icon={Check} size={11} />
+                    </span>
                   </Show>
                   <Show when={item.status === "in_progress"}>
                     <span class="mt-1 block h-2.5 w-2.5 animate-pulse rounded-full bg-accent" />
                   </Show>
                   <Show when={item.status === "failed"}>
-                    <Icon icon={X} size={14} class="text-danger" />
+                    <span class="inline-flex h-4 w-4 items-center justify-center rounded-full bg-danger/14 text-danger">
+                      <Icon icon={X} size={11} />
+                    </span>
                   </Show>
                   <Show when={item.status === "pending"}>
                     <Icon icon={Circle} size={13} class="text-secondary/50" />
@@ -190,7 +204,7 @@ export function A2UiProgressView(props: { surface: A2UiProgressSurface }) {
                     class={cx(
                       "leading-snug",
                       item.status === "completed"
-                        ? "text-secondary line-through"
+                        ? "text-primary/90"
                         : item.status === "failed"
                           ? "text-danger"
                           : "text-primary",

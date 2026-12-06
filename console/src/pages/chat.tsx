@@ -6,6 +6,7 @@ import {
   Copy,
   FolderOpen,
   GitCompare,
+  ListChecks,
   Menu,
   PanelRight,
   RotateCcw,
@@ -36,10 +37,13 @@ import {
   type ActivitySnapshot,
   applyActivityPatch,
   type CustomEventEntry,
+  cleanSessionTitle,
+  computeActivityPercent,
   extractLatestProgressActivity,
   extractSurfacesFromTrace,
   mergeSurfaces,
   parseA2UiSurface,
+  parseA2UiUserSubmission,
   parseActivitySnapshot,
   parseClientAction,
   type RawEventEntry,
@@ -458,13 +462,17 @@ export function Chat(props: { sessionId?: string } = {}) {
             };
           });
         } else {
-          setLiveActivity((prev) =>
-            applyActivityPatch(prev, event.patch, {
+          setLiveActivity((prev) => {
+            if (prev && prev.messageId !== event.messageId) {
+              // Do not corrupt an explicit PLAN snapshot with an EXECUTION delta from a different messageId.
+              if (prev.activityType === "PLAN") return prev;
+            }
+            return applyActivityPatch(prev, event.patch, {
               messageId: event.messageId,
               activityType: event.activityType,
               timestamp: event.timestamp,
-            }),
-          );
+            });
+          });
         }
       },
       onCustom: ({ name, value, timestamp }) => {
@@ -889,9 +897,14 @@ export function Chat(props: { sessionId?: string } = {}) {
           break;
         }
       }
+      const parsedSub = parseA2UiUserSubmission(msg.content);
       items.push({
         turnIndex: turnIdx,
-        prompt: firstNonEmptyLine(msg.content) || msg.content.trim(),
+        prompt: parsedSub
+          ? parsedSub.title
+            ? `${parsedSub.title}: ${parsedSub.summary}`
+            : parsedSub.summary
+          : firstNonEmptyLine(msg.content) || msg.content.trim(),
         replyPreview,
       });
       turnIdx += 1;
@@ -937,10 +950,34 @@ export function Chat(props: { sessionId?: string } = {}) {
     return mergeSurfaces([fromTrace, liveSurfaces()]);
   });
 
+  const hydratedSubmittedSurfaces = createMemo<Record<string, string>>(() => {
+    const merged: Record<string, string> = {};
+    for (const msg of messages()) {
+      if (msg.role !== "user") continue;
+      const parsed = parseA2UiUserSubmission(msg.content);
+      if (parsed) {
+        merged[parsed.surfaceId] = parsed.summary;
+      }
+    }
+    return { ...merged, ...submittedSurfaces() };
+  });
+
   const effectiveActivity = createMemo<ActivitySnapshot | null>(() => {
-    const candidate = liveActivity() ?? extractLatestProgressActivity(activeTrace(), traces());
+    const busy = isTurnBusy() || sending();
+    const liveAct = liveActivity();
+    if (liveAct && liveAct.items.length > 0) {
+      if (dismissedActivityId() === liveAct.messageId) return null;
+      const pct = computeActivityPercent(liveAct.items, liveAct.percent);
+      if (busy || pct < 100) return liveAct;
+      if (liveAct.activityType === "EXECUTION") return liveAct;
+      return null;
+    }
+    const candidate = extractLatestProgressActivity(activeTrace(), traces());
     if (!candidate || candidate.items.length === 0) return null;
     if (dismissedActivityId() === candidate.messageId) return null;
+    const pct = computeActivityPercent(candidate.items, candidate.percent);
+    // Avoid duplicating a 100%-settled progress card right below its inline A2UI surface.
+    if (!busy && pct >= 100) return null;
     return candidate;
   });
 
@@ -954,13 +991,7 @@ export function Chat(props: { sessionId?: string } = {}) {
     const id = current();
     if (!id) return t("nav.chat");
     const found = (sessions.state().value ?? []).find((s) => s.session_id === id);
-    const raw = found?.last_message_preview || id;
-    return (
-      raw
-        .replace(/^[\s#*-]+/, "")
-        .replace(/[*_`]+/g, "")
-        .trim() || id
-    );
+    return cleanSessionTitle(found?.last_message_preview, id);
   };
 
   const showEmptyHero = () =>
@@ -1230,7 +1261,47 @@ export function Chat(props: { sessionId?: string } = {}) {
                       </Show>
 
                       <div class={isUser() ? "text-[0.9375rem] leading-relaxed" : "leading-[1.72]"}>
-                        <MarkdownAst text={message().content} onArtifact={openArtifact} />
+                        <Show
+                          when={isUser() ? parseA2UiUserSubmission(message().content) : null}
+                          fallback={
+                            <MarkdownAst text={message().content} onArtifact={openArtifact} />
+                          }
+                        >
+                          {(sub) => (
+                            <div class="grid gap-1.5">
+                              <div class="flex items-center gap-1.5 text-[0.75rem] font-medium text-secondary">
+                                <Icon icon={ListChecks} size={13} class="shrink-0 text-accent" />
+                                <span class="truncate">
+                                  {sub().title ??
+                                    t(
+                                      sub().kind === "form"
+                                        ? "a2ui.badgeForm"
+                                        : "a2ui.badgeChoices",
+                                    )}
+                                </span>
+                              </div>
+                              <Show
+                                when={sub().kind === "form" && sub().entries.length > 0}
+                                fallback={
+                                  <p class="text-[0.9rem] font-medium text-primary">
+                                    {sub().summary}
+                                  </p>
+                                }
+                              >
+                                <dl class="grid gap-1 text-[0.84rem]">
+                                  <For each={sub().entries}>
+                                    {(entry) => (
+                                      <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                        <dt class="text-secondary">{entry.label}:</dt>
+                                        <dd class="font-medium text-primary">{entry.value}</dd>
+                                      </div>
+                                    )}
+                                  </For>
+                                </dl>
+                              </Show>
+                            </div>
+                          )}
+                        </Show>
                       </div>
 
                       <Show when={!isUser() && trace()}>
@@ -1244,7 +1315,9 @@ export function Chat(props: { sessionId?: string } = {}) {
                                     <A2UiSurfaceCard
                                       surface={surface}
                                       busy={sending() || isTurnBusy()}
-                                      submittedSummary={submittedSurfaces()[surface.surface_id]}
+                                      submittedSummary={
+                                        hydratedSubmittedSurfaces()[surface.surface_id]
+                                      }
                                       onRespond={(msg, summary) =>
                                         handleSurfaceRespond(surface.surface_id, msg, summary)
                                       }
@@ -1365,7 +1438,7 @@ export function Chat(props: { sessionId?: string } = {}) {
                                 <A2UiSurfaceCard
                                   surface={surface}
                                   busy={sending() || isTurnBusy()}
-                                  submittedSummary={submittedSurfaces()[surface.surface_id]}
+                                  submittedSummary={hydratedSubmittedSurfaces()[surface.surface_id]}
                                   onRespond={(msg, summary) =>
                                     handleSurfaceRespond(surface.surface_id, msg, summary)
                                   }
@@ -1418,16 +1491,18 @@ export function Chat(props: { sessionId?: string } = {}) {
           </div>
 
           <Show when={!atBottom()}>
-            <div class="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
-              <button
-                type="button"
-                aria-label={t("chat.scrollToBottom")}
-                title={t("chat.scrollToBottom")}
-                onClick={() => scrollToBottom(true)}
-                class="pointer-events-auto inline-flex h-9 w-9 items-center justify-center rounded-full border border-line bg-card/95 text-secondary shadow-[var(--prx-shadow-md)] backdrop-blur-xs transition-all hover:border-input-border hover:text-primary"
-              >
-                <Icon icon={ArrowDown} size={16} />
-              </button>
+            <div class="pointer-events-none absolute inset-x-0 bottom-3">
+              <div class="mx-auto flex w-full max-w-[var(--prx-chat-width,780px)] justify-end px-5 sm:px-8">
+                <button
+                  type="button"
+                  aria-label={t("chat.scrollToBottom")}
+                  title={t("chat.scrollToBottom")}
+                  onClick={() => scrollToBottom(true)}
+                  class="pointer-events-auto inline-flex h-9 w-9 items-center justify-center rounded-full border border-line bg-card/95 text-secondary shadow-[var(--prx-shadow-md)] backdrop-blur-xs transition-all hover:border-input-border hover:text-primary"
+                >
+                  <Icon icon={ArrowDown} size={16} />
+                </button>
+              </div>
             </div>
           </Show>
         </div>

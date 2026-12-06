@@ -72,6 +72,15 @@ function describeArcSlice(
   ].join(" ");
 }
 
+function niceAxisUpper(rawMax: number): number {
+  if (rawMax <= 0) return 1;
+  const roughStep = rawMax / 4;
+  const pow = 10 ** Math.floor(Math.log10(roughStep));
+  const frac = roughStep / pow;
+  const niceFrac = frac <= 1 ? 1 : frac <= 2 ? 2 : frac <= 2.5 ? 2.5 : frac <= 5 ? 5 : 10;
+  return niceFrac * pow * 4;
+}
+
 export function A2UiChartView(props: { surface: A2UiChartSurface }) {
   const [hovered, setHovered] = createSignal<ChartHover | null>(null);
   const data = () => props.surface.data;
@@ -89,9 +98,13 @@ export function A2UiChartView(props: { surface: A2UiChartSurface }) {
       }
     }
     if (maxVal === minVal) maxVal = minVal + 1;
+    if (minVal >= 0) {
+      const upper = niceAxisUpper(maxVal * 1.08);
+      return { min: 0, max: upper > 0 ? upper : 1 };
+    }
     const range = maxVal - minVal;
     const paddedMax = maxVal + range * 0.12;
-    const paddedMin = minVal < 0 ? minVal - range * 0.1 : 0;
+    const paddedMin = minVal - range * 0.1;
     return { min: paddedMin, max: paddedMax > paddedMin ? paddedMax : paddedMin + 1 };
   });
 

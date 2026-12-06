@@ -17,6 +17,7 @@ import {
 import { createSignal, For, onCleanup, Show } from "solid-js";
 import { diyProfile, mode, setColorMode } from "../../diy/store";
 import { type MessageKey, t } from "../../i18n";
+import { cleanSessionTitle } from "../../lib/a2ui";
 import { post } from "../../lib/api";
 import { bootstrap, connection, sessions } from "../../lib/store";
 import {
@@ -413,7 +414,7 @@ export function Sidebar(props: { activePath: string; inDrawer?: boolean }) {
                             isActive() ? "font-medium text-primary" : "text-primary/90"
                           }`}
                         >
-                          {session.last_message_preview || session.session_id}
+                          {cleanSessionTitle(session.last_message_preview, session.session_id)}
                         </bdi>
                         <bdi class="block truncate text-[0.68rem] text-secondary/80">
                           {session.channel} · {session.status}

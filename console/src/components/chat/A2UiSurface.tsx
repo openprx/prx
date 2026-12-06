@@ -2,6 +2,7 @@ import {
   Activity,
   BarChart3,
   Check,
+  ChevronRight,
   ClipboardList,
   LayoutGrid,
   ListChecks,
@@ -198,7 +199,7 @@ function A2UiFormRenderer(props: {
                     disabled={disabled()}
                     aria-required={field.required ? "true" : undefined}
                     onChange={(e) => setFieldValue(field.name, e.currentTarget.value)}
-                    class="w-full"
+                    class="prx-input w-full cursor-pointer pe-8"
                   >
                     <For each={field.options ?? []}>
                       {(opt) => <option value={opt.value}>{opt.label}</option>}
@@ -368,16 +369,17 @@ function A2UiChoicesRenderer(props: {
                 disabled={Boolean(props.busy || isLocked() || opt.disabled)}
                 onClick={() => (isMulti() ? toggleId(opt.id) : chooseSingle(opt))}
                 class={cx(
-                  "flex min-w-0 items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-start transition-all",
+                  "group/opt flex min-w-0 items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-start transition-all",
                   variantClasses(opt, isSelected()),
+                  isLocked() && !isSelected() && "opacity-60",
                 )}
               >
                 <span
                   class={cx(
-                    "mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[0.7rem]",
+                    "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[0.7rem] transition-colors",
                     isSelected()
                       ? "border-accent bg-accent text-accent-ink"
-                      : "border-input-border bg-card text-transparent",
+                      : "border-input-border bg-card text-transparent group-hover/opt:border-accent/60",
                   )}
                 >
                   <Icon icon={Check} size={11} />
@@ -388,6 +390,13 @@ function A2UiChoicesRenderer(props: {
                     {(desc) => <span class="text-[0.77rem] text-secondary">{desc()}</span>}
                   </Show>
                 </span>
+                <Show when={!isMulti() && !isLocked()}>
+                  <Icon
+                    icon={ChevronRight}
+                    size={14}
+                    class="shrink-0 text-secondary/50 transition-transform group-hover/opt:translate-x-0.5 group-hover/opt:text-accent"
+                  />
+                </Show>
               </button>
             );
           }}

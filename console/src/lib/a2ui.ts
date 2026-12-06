@@ -1055,6 +1055,121 @@ export function extractLatestProgressActivity(
   return null;
 }
 
+export interface ParsedA2UiSubmission {
+  kind: "form" | "choices";
+  surfaceId: string;
+  title?: string;
+  summary: string;
+  entries: Array<{ label: string; value: string }>;
+}
+
+/**
+ * Parses a structured A2UI form or choice submission message so the chat UI
+ * can render a sleek user bubble and restore submitted surface badges across
+ * page reloads without displaying raw JSON payloads.
+ */
+export function parseA2UiUserSubmission(content: string): ParsedA2UiSubmission | null {
+  const trimmed = content.trim();
+  if (!trimmed) return null;
+
+  const jsonMatch = /```json\s*([\s\S]*?)\s*```/.exec(trimmed);
+  if (!jsonMatch?.[1]) return null;
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(jsonMatch[1]);
+  } catch {
+    return null;
+  }
+  if (!isRecord(payload)) return null;
+  const surfaceId = asNonEmptyString(payload.surface_id);
+  if (!surfaceId) return null;
+
+  const firstLine = trimmed.split(/\r?\n/, 1)[0]?.trim() ?? "";
+
+  if (isRecord(payload.values)) {
+    const titleMatch = /^Submitted form "([^"]+)"/.exec(firstLine);
+    const title = titleMatch?.[1]?.trim();
+    const entries: Array<{ label: string; value: string }> = [];
+    const labelByKey = new Map<string, string>();
+    for (const line of trimmed.split(/\r?\n/)) {
+      const m = /^-\s+\*\*(.+?)\*\*\s+\(`([^`]+)`\):\s*(.*)$/.exec(line.trim());
+      if (m?.[1] && m[2]) {
+        labelByKey.set(m[2], m[1].trim());
+      }
+    }
+    for (const [key, rawVal] of Object.entries(payload.values)) {
+      const label = labelByKey.get(key) ?? key;
+      const val =
+        rawVal === undefined || rawVal === null || rawVal === ""
+          ? ""
+          : typeof rawVal === "boolean"
+            ? rawVal
+              ? "true"
+              : "false"
+            : String(rawVal);
+      if (val) entries.push({ label, value: val });
+    }
+    const summary =
+      entries
+        .slice(0, 3)
+        .map((e) => `${e.label}: ${e.value}`)
+        .join(" · ") || surfaceId;
+    return { kind: "form", surfaceId, title, summary, entries };
+  }
+
+  if (payload.selected !== undefined) {
+    const titleMatch = /^Selected for "([^"]+)":\s*(.+)$/.exec(firstLine);
+    const plainMatch = /^Selected:\s*(.+)$/.exec(firstLine);
+    const title = titleMatch?.[1]?.trim();
+    const labelText = (titleMatch?.[2] ?? plainMatch?.[1] ?? "").trim();
+    const labels = labelText
+      ? labelText
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : Array.isArray(payload.selected)
+        ? payload.selected.map((v) => String(v))
+        : [String(payload.selected)];
+    const summary = labels.join(", ") || surfaceId;
+    return {
+      kind: "choices",
+      surfaceId,
+      title,
+      summary,
+      entries: labels.map((label) => ({ label: title ?? "", value: label })),
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Normalizes a raw session preview string into a crisp single-line title by
+ * stripping markdown headings, bullets, bold/code wrappers, and raw newlines.
+ */
+export function cleanSessionTitle(raw?: string | null, fallback = ""): string {
+  if (!raw) return fallback;
+  const sub = parseA2UiUserSubmission(raw);
+  if (sub) {
+    return sub.title ? `${sub.title}: ${sub.summary}` : sub.summary;
+  }
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .trim()
+        .replace(/^#{1,6}\s+/, "")
+        .replace(/^[-*+•]\s+/, "")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/[*_`~]+/g, "")
+        .replace(/\s+/g, " ")
+        .trim(),
+    )
+    .filter(Boolean);
+  return lines[0] || fallback;
+}
+
 export function formatFormSubmissionMessage(
   surface: A2UiFormSurface,
   values: Record<string, unknown>,
