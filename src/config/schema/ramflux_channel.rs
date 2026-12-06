@@ -13,6 +13,10 @@ const fn default_max_in_flight() -> u8 {
     1
 }
 
+const fn default_max_bot_hops() -> u32 {
+    4
+}
+
 const fn default_encrypt_at_rest() -> bool {
     true
 }
@@ -114,6 +118,9 @@ pub struct RamfluxConfig {
     pub authorization_mode: RamfluxAuthorizationMode,
     #[serde(default = "default_max_in_flight")]
     pub max_in_flight_per_conversation: u8,
+    /// Maximum consecutive group turns triggered by headless AI accounts before downgrading to context-only.
+    #[serde(default = "default_max_bot_hops")]
+    pub max_bot_hops: u32,
     #[serde(default)]
     pub on_new_message: RamfluxOnNewMessage,
     /// Turn wall clock, in seconds. Unset (the default) means no wall clock:
@@ -141,6 +148,7 @@ impl Default for RamfluxConfig {
             socket_path: None,
             authorization_mode: RamfluxAuthorizationMode::Full,
             max_in_flight_per_conversation: default_max_in_flight(),
+            max_bot_hops: default_max_bot_hops(),
             on_new_message: RamfluxOnNewMessage::Queue,
             turn_wall_clock_secs: None,
             approval_wait_secs: None,
@@ -163,6 +171,10 @@ impl RamfluxConfig {
         anyhow::ensure!(
             self.max_in_flight_per_conversation >= 1,
             "channels_config.ramflux.max_in_flight_per_conversation must be at least 1"
+        );
+        anyhow::ensure!(
+            self.max_bot_hops >= 1,
+            "channels_config.ramflux.max_bot_hops must be at least 1"
         );
         anyhow::ensure!(
             self.turn_wall_clock_secs.is_none_or(|secs| secs >= 1),

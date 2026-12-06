@@ -929,6 +929,7 @@ This channel never sends the once-per-conversation AI interaction notice, becaus
 [channels_config.ramflux]
 authorization_mode = "full"          # default; or "supervised"
 max_in_flight_per_conversation = 1
+max_bot_hops = 4
 on_new_message = "queue"
 # turn_wall_clock_secs = 600         # unset (default): no wall clock
 # approval_wait_secs = 900           # unset (default): decisions wait without expiry
