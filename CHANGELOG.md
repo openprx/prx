@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-06
+
+### Added
+
+- **Web Console v2 Refactor (SolidJS 2.0, Phases W0-W5)**:
+  - Full 16-page control plane, automation, and observability suite (`/sessions`, `/terminals`, `/channels`, `/runtime`, `/approvals`, `/xin`, `/schedules`, `/hooks`, `/decision-engine`, `/skills`, `/plugins`, `/mcp`, `/config`, `/changes`, `/cost`, `/logs`).
+  - 15-language native internationalization (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `es`, `fr`, `de`, `pt-BR`, `ru`, `ar`, `hi`, `id`, `it`, `tr`) with compile-time `MessageKey` generation, 14 lazy-loaded Vite locale chunks, logical-CSS enforcement, `scripts/ci/console_i18n_gate.py`, and Arabic RTL desktop/mobile parity.
+  - Unified 5-kind Discover Marketplace (`/market`) supporting `ui-plugin`, `skin`, `skill`, `wasm-plugin`, and `mcp-server`, backed by modular `/api/console/{diy,skins,ui-plugins,market}/*` routes and CSP-hardened `/console-assets/ui-plugins/{id}/{*path}` asset serving.
+  - 4-layer Visual DIY & Skin Studio (`/diy`) with `@prx/ui-sdk` Tier A sandboxed `iframe` JSON-RPC bridge (`sandbox="allow-scripts allow-forms"`, zero token/cookie leakage), 8 declarative UI extension slots, isolated 1 MiB per-plugin KV storage, declarative `console.patch.toml` with backup/revert, live SSE reload events, and credential-free `.prxbundle.json` export/import.
+- **Cross-OS System Permissions & GUI Session Architecture**:
+  - Passive cross-OS permission diagnostics (`src/platform/permissions/` for macOS, Linux, and Windows) with static OS Settings URI whitelist, `prx permissions status [--json]` / `prx permissions open <target>`, non-blocking `prx doctor` summary, `os_permissions_status` read-only agent tool, and `GET /api/system/permissions`.
+  - Upgraded `prx service install` templates with macOS `LimitLoadToSessionType=Aqua` + `ProcessType=Interactive` and Linux systemd `PassEnvironment` for GUI desktop session inheritance.
+- **Project Identity, Memory Isolation & Session Lifecycle**:
+  - Canonical `ProjectIdentity` registry with git worktree common-dir resolution, SQLite `memories` project isolation, lineage metadata, unspaced-script FTS, and relevance/deduplication/provenance recall ranking.
+  - Exclusive `fs2`-locked atomic file CAS with SHA-256 conflict detection and bounded `.md` snapshot history; non-destructive Xin v5 migration and `project_coord` multi-controller coordination tool.
+  - In-process `CronChatHost` for `prx chat`, durable SQLite `chat_schedule` recovery across restarts, native `chat_compact` tool, top-level `sessions_send`, and `--continue` project-scoped session isolation.
+- **Native Sylvode Connector & Per-Server Custom PEM CA**:
+  - Added `[webhook.sylvode]` native SSE client (`src/webhook/sylvode_stream.rs`) supporting Bot (`GET /api/v1/bot/events/stream`) and OAuth (`delegated_event.v2`) streams, durable `Last-Event-ID` cursor ring with deduplication, `sv.control` handling, `project.key` routing, and idempotent `actions/execute` writeback.
+  - Added `mcp.servers.<name>.ca_cert_path` for per-server custom PEM CA bundles on private HTTPS MCP endpoints.
+
+### Fixed
+
+- Fixed TUI active-turn attach/detach, cross-OS clipboard copy, scroll routing, status-bar separation, `/model` active catalog entries, and hanging-indent wrapping for wide/CJK user prompts.
+- Fixed `file_edit` experiment cleanup-owner propagation across `spawn_blocking` and isolated CAS locks outside workspace scratch directories.
+- Defensive rejection of non-SSE HTTP 200 JSON auth error envelopes in the Sylvode SSE connector.
+
+### Security
+
+- Updated `wasmtime` and `wasmtime-wasi` to `50.0.4`, resolving `RUSTSEC-2026-0633` through `RUSTSEC-2026-0648`.
+
 ## [0.9.0] - 2026-12-04
 
 ### Removed
