@@ -197,6 +197,7 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
                             | "/api/routes/${encodeURIComponent(row.hint)}"
                             | "/api/channels/${encodeURIComponent(name)}/send"
                             | "/api/channels/config/${encodeURIComponent(name)}"
+                            | "/api/channels/config/${encodeURIComponent(spec.name)}"
                             | "/api/chat-sessions/${encodeURIComponent(id)}"
                             | "/api/chat-sessions/${encodeURIComponent(id)}/assign"
                             | "/api/chat-sessions/results?after_seq=${after}"
