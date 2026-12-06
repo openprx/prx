@@ -443,8 +443,8 @@ mod tests {
 
         assert_eq!(render_tool.name(), "render_ui");
         assert_eq!(action_tool.name(), "ui_action");
-        assert!(!render_tool.description().is_empty());
-        assert!(!action_tool.description().is_empty());
+        assert_ne!(render_tool.description(), "");
+        assert_ne!(action_tool.description(), "");
 
         for schema in [render_tool.parameters_schema(), action_tool.parameters_schema()] {
             assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));

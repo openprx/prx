@@ -1,4 +1,5 @@
 #![cfg(test)]
+#![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 
 use super::*;
 use crate::agent::{live_frames::LiveFrameSink, tool_evidence::ToolCallOutcome, turn_contracts::ToolLoopEvent};

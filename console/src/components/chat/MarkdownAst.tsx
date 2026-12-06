@@ -74,7 +74,7 @@ function parse(text: string): Block[] {
       const rows: string[][] = [];
       while (i + 1 < lines.length) {
         const nextLine = (lines[i + 1] ?? "").trim();
-        if (!nextLine || !nextLine.includes("|")) break;
+        if (!nextLine?.includes("|")) break;
         i += 1;
         rows.push(splitTableRow(nextLine));
       }
