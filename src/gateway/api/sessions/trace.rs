@@ -14,7 +14,7 @@ use crate::agent::turn_contracts::{ToolLoopEvent, ToolLoopEventSink};
 use crate::llm::route_decision::TokenUsage;
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{
         IntoResponse, Response,
@@ -146,6 +146,19 @@ pub enum TurnTraceStep {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContextMeterSnapshot {
+    pub used_tokens: u64,
+    pub context_window: u64,
+    pub percent: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completion_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_read_tokens: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TurnTrace {
     pub run_id: String,
     pub session_id: String,
@@ -167,6 +180,8 @@ pub struct TurnTrace {
     pub usage: Option<TurnTraceUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_id: Option<String>,
     pub steps: Vec<TurnTraceStep>,
 }
 
@@ -305,6 +320,7 @@ pub(super) struct ConsoleTraceFinish {
     pub(super) model: Option<String>,
     pub(super) usage: Option<TurnTraceUsage>,
     pub(super) error: Option<String>,
+    pub(super) decision_id: Option<String>,
 }
 
 impl ConsoleTraceHub {
@@ -340,6 +356,7 @@ impl ConsoleTraceHub {
             model,
             usage: None,
             error: None,
+            decision_id: None,
             steps: Vec::new(),
         };
         let key = (owner_id, session_id);
@@ -684,6 +701,9 @@ impl ConsoleTraceHub {
         if finish.usage.is_some() {
             active.trace.usage = finish.usage;
         }
+        if finish.decision_id.is_some() {
+            active.trace.decision_id = finish.decision_id;
+        }
         active.trace.error = finish.error.map(|error| redact_and_truncate(&error, MAX_ERROR_BYTES));
         let trace = active.trace;
         slot.push_history(trace.clone());
@@ -705,6 +725,48 @@ impl ConsoleTraceHub {
         let rx = slot.tx.subscribe();
         let active = slot.active.as_ref().map(|active| active.trace.clone());
         (active, rx)
+    }
+
+    /// Subscribe to live stream events and atomically capture the current active
+    /// trace plus the latest historical trace carrying usage metadata.
+    pub(super) fn subscribe_with_ag_ui_snapshot(
+        &self,
+        owner_id: &str,
+        session_id: &str,
+    ) -> (
+        Option<TurnTrace>,
+        Option<TurnTrace>,
+        broadcast::Receiver<ConsoleStreamEvent>,
+    ) {
+        let key = (owner_id.to_owned(), session_id.to_owned());
+        let mut sessions = self.sessions.lock();
+        let slot = sessions.entry(key).or_insert_with(SessionTraceSlot::new);
+        let rx = slot.tx.subscribe();
+        let active = slot.active.as_ref().map(|active| active.trace.clone());
+        let latest_with_usage = slot.history.iter().rev().find(|trace| trace.usage.is_some()).cloned();
+        (active, latest_with_usage, rx)
+    }
+
+    pub(super) fn snapshot_for_ag_ui(
+        &self,
+        owner_id: &str,
+        session_id: &str,
+    ) -> (Option<TurnTrace>, Option<TurnTrace>) {
+        let key = (owner_id.to_owned(), session_id.to_owned());
+        let sessions = self.sessions.lock();
+        sessions.get(&key).map_or((None, None), |slot| {
+            let active = slot.active.as_ref().map(|active| active.trace.clone());
+            let latest_with_usage = slot.history.iter().rev().find(|trace| trace.usage.is_some()).cloned();
+            (active, latest_with_usage)
+        })
+    }
+
+    pub(super) fn find_finished_trace(&self, owner_id: &str, session_id: &str, run_id: &str) -> Option<TurnTrace> {
+        let key = (owner_id.to_owned(), session_id.to_owned());
+        let sessions = self.sessions.lock();
+        sessions
+            .get(&key)
+            .and_then(|slot| slot.history.iter().rev().find(|trace| trace.run_id == run_id).cloned())
     }
 
     fn current_active(&self, owner_id: &str, session_id: &str) -> Option<TurnTrace> {
@@ -899,6 +961,7 @@ impl ConsoleTraceGuard {
             model: None,
             usage: None,
             error: Some(error),
+            decision_id: None,
         })
         .await;
     }
@@ -922,6 +985,7 @@ impl Drop for ConsoleTraceGuard {
             } else {
                 "Turn interrupted".to_owned()
             }),
+            decision_id: None,
         };
         if let Some(trace) = self.hub.finalize_turn_in_memory(&self.key, &self.run_id, finish) {
             spawn_persist_trace(self.state_dir.clone(), self.key.0.clone(), self.key.1.clone(), trace);
@@ -1138,6 +1202,88 @@ async fn verify_session_access(
     }
 }
 
+fn resolve_model_context_window(
+    config: &crate::config::Config,
+    provider: Option<&str>,
+    model: Option<&str>,
+) -> Option<u64> {
+    let provider_raw = provider.map(str::trim).filter(|s| !s.is_empty()).or_else(|| {
+        config
+            .default_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    })?;
+    let model_raw = model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| config.default_model.as_deref().map(str::trim).filter(|s| !s.is_empty()))?;
+
+    let provider_id = crate::providers::ProviderId::of(provider_raw);
+    let catalog_model = crate::providers::catalog::ReleaseCatalog::embedded_ref()
+        .ok()
+        .and_then(|catalog| catalog.model(&provider_id, model_raw));
+
+    if let Some(row) = catalog_model
+        && let Some(window) = config.model_settings.get(&row.id).and_then(|s| s.context_window)
+        && window > 0
+    {
+        return Some(window);
+    }
+
+    let exact_key = format!("{}/{}", provider_id.catalog_name().unwrap_or(provider_raw), model_raw);
+    if let Some(window) = config.model_settings.get(&exact_key).and_then(|s| s.context_window)
+        && window > 0
+    {
+        return Some(window);
+    }
+
+    let raw_key = format!("{provider_raw}/{model_raw}");
+    if raw_key != exact_key
+        && let Some(window) = config.model_settings.get(&raw_key).and_then(|s| s.context_window)
+        && window > 0
+    {
+        return Some(window);
+    }
+
+    catalog_model
+        .and_then(|row| row.limits.context_window)
+        .filter(|&w| w > 0)
+        .map(u64::from)
+}
+
+pub(super) fn compute_context_meter_snapshot(
+    config: &crate::config::Config,
+    active: Option<&TurnTrace>,
+    traces: &[TurnTrace],
+) -> Option<ContextMeterSnapshot> {
+    let source_trace = active
+        .filter(|trace| trace.usage.is_some())
+        .or_else(|| traces.iter().rev().find(|trace| trace.usage.is_some()))?;
+    let usage = source_trace.usage.as_ref()?;
+    let used_tokens = u64::from(usage.prompt_tokens.or(usage.total_tokens)?);
+    let context_window =
+        resolve_model_context_window(config, source_trace.provider.as_deref(), source_trace.model.as_deref())?;
+    if context_window == 0 {
+        return None;
+    }
+    let pct_u64 = (used_tokens.saturating_mul(100) / context_window).min(100);
+    let percent = u8::try_from(pct_u64).unwrap_or(100);
+    Some(ContextMeterSnapshot {
+        used_tokens,
+        context_window,
+        percent,
+        prompt_tokens: usage.prompt_tokens,
+        completion_tokens: usage.completion_tokens,
+        cache_read_tokens: usage.cache_read_input_tokens,
+    })
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(in crate::gateway::api) struct SessionStreamQuery {
+    pub protocol: Option<String>,
+}
+
 /// `GET /api/sessions/{id}/traces` — returns active and historical turn traces
 /// for the authenticated session.
 pub(in crate::gateway::api) async fn get_session_traces(
@@ -1148,17 +1294,20 @@ pub(in crate::gateway::api) async fn get_session_traces(
     if let Err(response) = verify_session_access(&state, &session_id, &api_principal.owner_id, true).await {
         return response;
     }
-    let state_dir = crate::auth::state_dir_from_config(&state.config.load_full());
+    let config = state.config.load_full();
+    let state_dir = crate::auth::state_dir_from_config(&config);
     let (active, traces) = state
         .console_traces
         .get_session_traces(&api_principal.owner_id, &session_id, state_dir)
         .await;
+    let context = compute_context_meter_snapshot(&config, active.as_ref(), &traces);
     (
         StatusCode::OK,
         Json(json!({
             "session_id": session_id,
             "active": active,
             "traces": traces,
+            "context": context,
         })),
     )
         .into_response()
@@ -1166,14 +1315,19 @@ pub(in crate::gateway::api) async fn get_session_traces(
 
 /// `GET /api/sessions/{id}/stream` — authenticated SSE stream delivering an
 /// initial `snapshot` followed by live `turn_started`, `step_upsert`,
-/// `reasoning_delta`, `text_delta`, and `turn_finished` events.
+/// `reasoning_delta`, `text_delta`, and `turn_finished` events (or canonical
+/// AG-UI frames when `?protocol=ag-ui`).
 pub(in crate::gateway::api) async fn stream_session_events(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
+    Query(query): Query<SessionStreamQuery>,
     axum::Extension(api_principal): axum::Extension<super::super::ApiPrincipal>,
 ) -> Response {
     if let Err(response) = verify_session_access(&state, &session_id, &api_principal.owner_id, false).await {
         return response;
+    }
+    if query.protocol.as_deref() == Some("ag-ui") {
+        return super::ag_ui::stream_session_ag_ui(state, session_id, api_principal.owner_id).await;
     }
     let (active, rx) = state
         .console_traces
@@ -1313,6 +1467,7 @@ mod tests {
                     reasoning_tokens: Some(20),
                 }),
                 error: None,
+                decision_id: None,
             })
             .await;
 
@@ -1501,6 +1656,7 @@ mod tests {
                 model: Some("gpt-6.2-sol".to_owned()),
                 usage: None,
                 error: None,
+                decision_id: None,
             })
             .await;
 

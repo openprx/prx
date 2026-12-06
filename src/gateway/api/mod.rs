@@ -205,6 +205,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         )
         .route("/sessions/{id}/traces", get(sessions::get_session_traces))
         .route("/sessions/{id}/stream", get(sessions::stream_session_events))
+        .route("/ag-ui/run", post(sessions::post_ag_ui_run))
         .route(
             "/sessions/{id}/approvals/{decision_id}",
             get(sessions::get_decision_approval)

@@ -98,7 +98,13 @@ fn browser_storage_contains_only_preferences() {
             assert!(
                 matches!(
                     key,
-                    "\"prx.locale\"" | "\"prx.skin\"" | "\"prx.theme\"" | "\"prx.mode\""
+                    "\"prx.locale\""
+                        | "\"prx.skin\""
+                        | "\"prx.theme\""
+                        | "\"prx.mode\""
+                        | "\"prx.chat.detail\""
+                        | "\"prx.chat.width\""
+                        | "\"prx.chat.enter\""
                 ),
                 "{path}: unexpected storage key {key}"
             );
@@ -206,7 +212,9 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
                             | "/api/sessions/${encodeURIComponent(id)}/messages"
                             | "/api/sessions/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}/delete"
                             | "/api/sessions/${encodeURIComponent(sessionId)}/stream"
+                            | "/api/sessions/${encodeURIComponent(sessionId)}/stream?protocol=ag-ui"
                             | "/api/sessions/${encodeURIComponent(row.session_id)}/approvals/${encodeURIComponent(id)}"
+                            | "/api/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(decisionId)}"
                             | "/api/sessions/approvals?cursor=${encodeURIComponent(after)}"
                             | "/api/sessions?limit=50&offset=${start}"
                             | "/api/sessions?search=${encodeURIComponent(row.session_id)}"

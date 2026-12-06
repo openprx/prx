@@ -381,12 +381,44 @@ struct ConsoleSubmission {
     rf: Option<rf_replay::RfTurn>,
 }
 
+enum ConsoleSubmitOutcome {
+    Response(Response),
+    AsyncJob(jobs::JobHandle),
+}
+
 async fn submit_console_message(
     state: AppState,
     session_id: String,
     api_principal: super::ApiPrincipal,
     submission: ConsoleSubmission,
 ) -> Response {
+    match submit_console_message_inner(state, session_id, api_principal, submission, None, false).await {
+        ConsoleSubmitOutcome::Response(response) => response,
+        ConsoleSubmitOutcome::AsyncJob(job) => (StatusCode::ACCEPTED, Json(job.accepted_body())).into_response(),
+    }
+}
+
+async fn submit_ag_ui_turn(
+    state: AppState,
+    session_id: String,
+    api_principal: super::ApiPrincipal,
+    submission: ConsoleSubmission,
+    run_id: String,
+) -> Result<jobs::JobHandle, Box<Response>> {
+    match submit_console_message_inner(state, session_id, api_principal, submission, Some(run_id), true).await {
+        ConsoleSubmitOutcome::AsyncJob(job) => Ok(job),
+        ConsoleSubmitOutcome::Response(response) => Err(Box::new(response)),
+    }
+}
+
+async fn submit_console_message_inner(
+    state: AppState,
+    session_id: String,
+    api_principal: super::ApiPrincipal,
+    submission: ConsoleSubmission,
+    run_id_override: Option<String>,
+    return_job_handle: bool,
+) -> ConsoleSubmitOutcome {
     let ConsoleSubmission {
         selected,
         message,
@@ -408,18 +440,22 @@ async fn submit_console_message(
         Ok(session) => session,
         Err(error) => {
             tracing::error!("Failed to read session metadata from DB: {error}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Failed to load session" })),
-            )
-                .into_response();
+            return ConsoleSubmitOutcome::Response(
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": "Failed to load session" })),
+                )
+                    .into_response(),
+            );
         }
     }) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Session not found" })),
-        )
-            .into_response();
+        return ConsoleSubmitOutcome::Response(
+            (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "Session not found" })),
+            )
+                .into_response(),
+        );
     };
     // Q10: the only place a Console turn's isolation is decided. A paired
     // bearer is the install owner and gets the terminal's tool rules at the
@@ -433,7 +469,9 @@ async fn submit_console_message(
     );
     let run_id = rf
         .as_ref()
-        .map_or_else(|| uuid::Uuid::new_v4().to_string(), |rf| rf.run_id.clone());
+        .map(|rf| rf.run_id.clone())
+        .or(run_id_override)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let runtime_envelope = console_runtime_envelope_for_workspace(
         turn_runtime
             .config_generation
@@ -455,7 +493,7 @@ async fn submit_console_message(
     .with_config_generation(&turn_runtime.config_generation);
 
     if let Err(error) = recover_console_history(&state, &turn_runtime, &api_principal, &session_id).await {
-        return history_recovery_failed(&error);
+        return ConsoleSubmitOutcome::Response(history_recovery_failed(&error));
     }
     let mut principal = operator_history_principal(&api_principal, &runtime_envelope);
     let partition = match history_partition(
@@ -465,7 +503,7 @@ async fn submit_console_message(
         incarnation.as_deref(),
     ) {
         Ok(partition) => partition,
-        Err(response) => return *response,
+        Err(response) => return ConsoleSubmitOutcome::Response(*response),
     };
     principal.agent_partition = Some(partition.clone());
     // MA-01b3: the turn's writers stamp from the envelope; reads keep the principal.
@@ -477,11 +515,13 @@ async fn submit_console_message(
         Ok(turns) => turns,
         Err(error) => {
             tracing::error!("Failed to load conversation history from DB: {error}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Failed to load session history" })),
-            )
-                .into_response();
+            return ConsoleSubmitOutcome::Response(
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": "Failed to load session history" })),
+                )
+                    .into_response(),
+            );
         }
     };
 
@@ -489,30 +529,32 @@ async fn submit_console_message(
         && let Err(error) =
             super::authorize_resource_mutation(&state, "gateway_api:sessions:message", ResourceRiskLevel::Low)
     {
-        return error.into_response();
+        return ConsoleSubmitOutcome::Response(error.into_response());
     }
 
     // `/compact` is the terminal's compaction command: the whole trimmed text,
     // nothing stored, no turn. A multipart message and an rf message (whose text
     // is the rendered caller-context block) stay ordinary messages.
     if rf.is_none() && uploads.paths.is_empty() && is_compact_command(&message) {
-        return match run_console_compact(&state, &turn_runtime, &runtime_envelope, &turns).await {
-            Ok(reply) => (
-                StatusCode::OK,
-                Json(SendMessageResponse {
-                    status: "ok".to_string(),
-                    reply,
-                }),
-            )
-                .into_response(),
-            Err(error) => {
-                tracing::warn!(
-                    error = %crate::agent::diagnostics::error_class(&error),
-                    "Console compaction failed"
-                );
-                json_error(StatusCode::INTERNAL_SERVER_ERROR, "Console compaction failed")
-            }
-        };
+        return ConsoleSubmitOutcome::Response(
+            match run_console_compact(&state, &turn_runtime, &runtime_envelope, &turns).await {
+                Ok(reply) => (
+                    StatusCode::OK,
+                    Json(SendMessageResponse {
+                        status: "ok".to_string(),
+                        reply,
+                    }),
+                )
+                    .into_response(),
+                Err(error) => {
+                    tracing::warn!(
+                        error = %crate::agent::diagnostics::error_class(&error),
+                        "Console compaction failed"
+                    );
+                    json_error(StatusCode::INTERNAL_SERVER_ERROR, "Console compaction failed")
+                }
+            },
+        );
     }
 
     let input_cancellation = tokio_util::sync::CancellationToken::new();
@@ -524,7 +566,10 @@ async fn submit_console_message(
                 "Console input admission",
                 &error,
             );
-            return json_error(StatusCode::SERVICE_UNAVAILABLE, "Console input admission is closed");
+            return ConsoleSubmitOutcome::Response(json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Console input admission is closed",
+            ));
         }
     };
     let mailbox_principal = api_principal.clone();
@@ -541,20 +586,22 @@ async fn submit_console_message(
     let (proof, mut guard) = match pending.record(message.clone(), admission).await {
         Ok(admission) => admission,
         Err(error) if crate::memory::RfAdmissionRefused::of(&error).is_some() => {
-            return rf_replay::refused_admission(&state, rf, &error).await;
+            return ConsoleSubmitOutcome::Response(rf_replay::refused_admission(&state, rf, &error).await);
         }
         Err(error) if error.is::<crate::runtime::ingress_recovery::AlreadyAccepted>() => {
-            return json_error(
+            return ConsoleSubmitOutcome::Response(json_error(
                 StatusCode::CONFLICT,
                 "Input already accepted; execution was not repeated and outcome remains unconfirmed",
-            );
+            ));
         }
         Err(error) if error.is::<crate::memory::AgentScopeRefused>() => {
-            return (
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({ "error": { "code": "agent_scope_refused" } })),
-            )
-                .into_response();
+            return ConsoleSubmitOutcome::Response(
+                (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({ "error": { "code": "agent_scope_refused" } })),
+                )
+                    .into_response(),
+            );
         }
         Err(error) => {
             // The chain can quote stored input (a recovery capsule decode error
@@ -564,10 +611,10 @@ async fn submit_console_message(
                 session_id = %session_id,
                 "Console input persistence failed before admission"
             );
-            return json_error(
+            return ConsoleSubmitOutcome::Response(json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Console input persistence is unconfirmed",
-            );
+            ));
         }
     };
     if let Err(error) = mailbox::register(&state, mailbox_envelope, mailbox_principal) {
@@ -583,10 +630,10 @@ async fn submit_console_message(
             session_id = %session_id,
             "Console input cleanup ownership could not be attached"
         );
-        return json_error(
+        return ConsoleSubmitOutcome::Response(json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Console input cleanup ownership is unconfirmed",
-        );
+        ));
     }
     let source = ConsoleTurnSource::Admitted {
         proof,
@@ -637,16 +684,21 @@ async fn submit_console_message(
             // A cancel by run id arrived while the input was being admitted.
             tokio::spawn(crate::runtime::registry::kill(work_id, true));
         }
-        return accepted;
+        return ConsoleSubmitOutcome::Response(accepted);
     }
     let job = jobs::submit_with_cleanup(jobs::KIND_SESSION_MESSAGE, label, work, Some(cleanup_receiver));
     // The job owns the turn now; hand the uploaded files over with it.
     uploads.release();
 
-    if async_mode {
-        return (StatusCode::ACCEPTED, Json(job.accepted_body())).into_response();
+    if return_job_handle {
+        return ConsoleSubmitOutcome::AsyncJob(job);
     }
-    job.wait().await.into_response()
+    if async_mode {
+        return ConsoleSubmitOutcome::Response(
+            (StatusCode::ACCEPTED, Json(job.accepted_body())).into_response(),
+        );
+    }
+    ConsoleSubmitOutcome::Response(job.wait().await.into_response())
 }
 
 /// Whether a console message is exactly the compaction command.
@@ -1145,6 +1197,9 @@ async fn run_console_message_job_work(
             }
         }
 
+        let trace_decision_id = turn
+            .awaiting_approval
+            .then(|| decision.context.decision_id().to_string());
         trace_guard
             .finish(trace::ConsoleTraceFinish {
                 status: if turn.awaiting_approval {
@@ -1158,6 +1213,7 @@ async fn run_console_message_job_work(
                 model: trace_final_model,
                 usage: trace_usage,
                 error: None,
+                decision_id: trace_decision_id,
             })
             .await;
 
