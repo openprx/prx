@@ -170,12 +170,14 @@ export function Chat(props: { sessionId?: string } = {}) {
       if (disposed || version !== revision) return;
       const next = work.jobs.filter((j) => j.label === `gateway:session_message:${id}`);
       const previous = activeJob();
-      setMessages(history);
+      setMessages((prev) => (JSON.stringify(prev) === JSON.stringify(history) ? prev : history));
       setJobs(next);
 
       if (tracePayload) {
         const fetchedTraces = Array.isArray(tracePayload.traces) ? tracePayload.traces : [];
-        setTraces(fetchedTraces);
+        setTraces((prev) =>
+          JSON.stringify(prev) === JSON.stringify(fetchedTraces) ? prev : fetchedTraces,
+        );
         const serverActive = tracePayload.active ?? null;
         setActiveTrace((prev) => {
           if (serverActive) {
@@ -590,7 +592,13 @@ export function Chat(props: { sessionId?: string } = {}) {
     const id = current();
     if (!id) return t("nav.chat");
     const found = (sessions.state().value ?? []).find((s) => s.session_id === id);
-    return found?.last_message_preview || id;
+    const raw = found?.last_message_preview || id;
+    return (
+      raw
+        .replace(/^[\s#*-]+/, "")
+        .replace(/[*_`]+/g, "")
+        .trim() || id
+    );
   };
 
   const showEmptyHero = () =>
@@ -786,40 +794,43 @@ export function Chat(props: { sessionId?: string } = {}) {
                 </p>
               </Show>
 
-              <For each={messages()}>
+              <For
+                each={messages()}
+                keyed={(message) => message.message_id ?? `${message.role}:${message.timestamp}`}
+              >
                 {(message, index) => {
-                  const isUser = message.role === "user";
-                  const msgKey = () => message.message_id || `${index()}-${message.timestamp}`;
-                  const trace = () => (!isUser ? pairedTraces().get(index()) : undefined);
+                  const isUser = () => message().role === "user";
+                  const msgKey = () => message().message_id || `${index()}-${message().timestamp}`;
+                  const trace = () => (!isUser() ? pairedTraces().get(index()) : undefined);
                   const isCopied = () => copiedKey() === msgKey();
                   return (
                     <article
                       class={`group min-w-0 ${
-                        isUser
+                        isUser()
                           ? "ms-auto max-w-[82%] rounded-2xl bg-subtle px-4 py-3 text-primary"
                           : "w-full py-0.5"
                       }`}
                     >
-                      <Show when={!isUser && trace()}>
+                      <Show when={!isUser() && trace()}>
                         {(tr) => (
                           <TurnProcess trace={tr()} live={false} onArtifact={openArtifact} />
                         )}
                       </Show>
 
-                      <div class={isUser ? "text-[0.9375rem] leading-relaxed" : "leading-[1.72]"}>
-                        <MarkdownAst text={message.content} onArtifact={openArtifact} />
+                      <div class={isUser() ? "text-[0.9375rem] leading-relaxed" : "leading-[1.72]"}>
+                        <MarkdownAst text={message().content} onArtifact={openArtifact} />
                       </div>
 
                       <footer
                         class={`mt-2 flex flex-wrap items-center gap-1 transition-opacity ${
-                          isUser
+                          isUser()
                             ? "justify-end opacity-0 group-hover:opacity-100"
                             : "opacity-75 group-hover:opacity-100"
                         }`}
                       >
                         <button
                           type="button"
-                          onClick={() => copyMessage(msgKey(), message.content)}
+                          onClick={() => copyMessage(msgKey(), message().content)}
                           class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[0.75rem] text-secondary transition-colors hover:bg-subtle hover:text-primary"
                         >
                           <Icon
@@ -830,7 +841,7 @@ export function Chat(props: { sessionId?: string } = {}) {
                           <span>{isCopied() ? t("chat.copied") : t("chat.copy")}</span>
                         </button>
 
-                        <Show when={!isUser && trace()}>
+                        <Show when={!isUser() && trace()}>
                           {(tr) => <TurnUsagePill trace={tr()} />}
                         </Show>
 
@@ -838,8 +849,8 @@ export function Chat(props: { sessionId?: string } = {}) {
                           slot="chat.messageAction"
                           context={{
                             sessionId: current(),
-                            role: message.role,
-                            messageId: message.message_id,
+                            role: message().role,
+                            messageId: message().message_id,
                           }}
                         />
                       </footer>

@@ -266,6 +266,16 @@ async fn execute_one_unrecorded(
         return Ok(ObservedToolResult::not_executed(result, ToolExecutionStatus::Succeeded));
     }
 
+    if adapter.tool_execution_context.live_turn.is_none()
+        && let Some(live) = adapter.live_frames.as_ref()
+    {
+        live.emit(&ToolLoopEvent::ToolStarted {
+            tool_call_id: tool_call_id.clone(),
+            name: call.name.clone(),
+            args: call.arguments.to_string(),
+        });
+    }
+
     let execution_context = adapter.tool_execution_context.clone();
     let cancellation = cancellation.cloned();
     // Every memory or document write of this call is attributed to the

@@ -954,6 +954,7 @@ impl ToolExecutionService {
             .as_ref()
             .map(|live| live.0.frames(&context.envelope, &std::collections::HashSet::new()));
         let operation_id = &command.operation_id;
+        let tool_args_json = command.arguments.to_string();
         let tool_future = crate::runtime::registry::scope_current(
             work.id(),
             CHILD_CALL_CONTEXT.scope(
@@ -977,7 +978,7 @@ impl ToolExecutionService {
                                 live.emit(&crate::agent::turn_contracts::ToolLoopEvent::ToolStarted {
                                     tool_call_id: operation_id.clone(),
                                     name: public_name.to_owned(),
-                                    args: String::new(),
+                                    args: tool_args_json,
                                 });
                             }
                             if let Some(observation) = exact_call_ref {

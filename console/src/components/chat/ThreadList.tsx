@@ -82,7 +82,10 @@ export function ThreadList(props: {
                       isActive() ? "font-medium text-primary" : "text-primary/90"
                     }`}
                   >
-                    {thread.last_message_preview || thread.session_id}
+                    {(thread.last_message_preview || thread.session_id)
+                      .replace(/^[\s#*-]+/, "")
+                      .replace(/[*_`]+/g, "")
+                      .trim() || thread.session_id}
                   </bdi>
                   <bdi class="block truncate text-[0.7rem] text-secondary">
                     {thread.channel} · {thread.status}

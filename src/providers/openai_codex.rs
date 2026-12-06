@@ -637,6 +637,44 @@ async fn send_counted_stream_chunk(
     tx.send(Ok(chunk)).await.is_ok()
 }
 
+fn parse_responses_stream_usage(response: &Value) -> Option<crate::llm::route_decision::TokenUsage> {
+    let usage = response.get("usage")?;
+    let opt_u32 = |val: Option<&Value>| val.and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+    let prompt_tokens = opt_u32(usage.get("input_tokens").or_else(|| usage.get("prompt_tokens")));
+    let completion_tokens = opt_u32(usage.get("output_tokens").or_else(|| usage.get("completion_tokens")));
+    let total_tokens = opt_u32(usage.get("total_tokens")).or_else(|| match (prompt_tokens, completion_tokens) {
+        (Some(p), Some(c)) => p.checked_add(c),
+        _ => None,
+    });
+    let cache_read_input_tokens = opt_u32(
+        usage
+            .pointer("/input_tokens_details/cached_tokens")
+            .or_else(|| usage.pointer("/prompt_tokens_details/cached_tokens")),
+    );
+    let reasoning_tokens = opt_u32(
+        usage
+            .pointer("/output_tokens_details/reasoning_tokens")
+            .or_else(|| usage.pointer("/completion_tokens_details/reasoning_tokens")),
+    );
+    if prompt_tokens.is_none()
+        && completion_tokens.is_none()
+        && total_tokens.is_none()
+        && cache_read_input_tokens.is_none()
+        && reasoning_tokens.is_none()
+    {
+        return None;
+    }
+    Some(crate::llm::route_decision::TokenUsage {
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+        cache_creation_input_tokens: None,
+        cache_read_input_tokens,
+        reasoning_tokens,
+        source: crate::llm::route_decision::TokenUsageSource::Reported,
+    })
+}
+
 async fn process_responses_stream_event(
     event: Value,
     tx: &tokio::sync::mpsc::Sender<StreamResult<StreamChunk>>,
@@ -687,14 +725,19 @@ async fn process_responses_stream_event(
             }
         }
         Some("response.completed" | "response.done") => {
-            if !*saw_delta
-                && let Some(response) = event
-                    .get("response")
-                    .and_then(|value| serde_json::from_value::<ResponsesResponse>(value.clone()).ok())
-                && let Some(text) = extract_responses_text(&response)
-                && !send_counted_stream_chunk(tx, StreamChunk::delta(text), count_tokens).await
-            {
-                return true;
+            if let Some(response_value) = event.get("response") {
+                if !*saw_delta
+                    && let Ok(response) = serde_json::from_value::<ResponsesResponse>(response_value.clone())
+                    && let Some(text) = extract_responses_text(&response)
+                    && !send_counted_stream_chunk(tx, StreamChunk::delta(text), count_tokens).await
+                {
+                    return true;
+                }
+                if let Some(usage) = parse_responses_stream_usage(response_value)
+                    && tx.send(Ok(StreamChunk::usage(usage))).await.is_err()
+                {
+                    return true;
+                }
             }
             let _ = tx.send(Ok(StreamChunk::final_chunk())).await;
             return true;
