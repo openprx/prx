@@ -11,8 +11,16 @@ use std::sync::Arc;
 
 pub(super) const EFFORT_CANDIDATES: &[CommandArgCandidate] = &[
     CommandArgCandidate {
+        value: "none",
+        description: "Disable reasoning (when supported by model)",
+    },
+    CommandArgCandidate {
+        value: "minimal",
+        description: "Minimal reasoning (when supported by model)",
+    },
+    CommandArgCandidate {
         value: "low",
-        description: "Fast, minimal reasoning",
+        description: "Fast, light reasoning",
     },
     CommandArgCandidate {
         value: "medium",
@@ -24,6 +32,10 @@ pub(super) const EFFORT_CANDIDATES: &[CommandArgCandidate] = &[
     },
     CommandArgCandidate {
         value: "xhigh",
+        description: "Extra-high reasoning (when supported by model)",
+    },
+    CommandArgCandidate {
+        value: "max",
         description: "Maximum reasoning (when supported by model)",
     },
     CommandArgCandidate {
@@ -32,36 +44,35 @@ pub(super) const EFFORT_CANDIDATES: &[CommandArgCandidate] = &[
     },
 ];
 
-fn high_level_reasoning_effort(row: &ReleaseModel) -> Option<&str> {
-    row.levels
-        .get("high")
-        .and_then(|level| level.get("reasoning_effort"))
-        .and_then(Value::as_str)
-}
-
-fn supports_xhigh_override(row: &ReleaseModel) -> bool {
-    matches!(
-        row.parameters.get("reasoning_effort"),
-        Some(CatalogParameter::Levels { levels, .. }) if levels.iter().any(|level| level == "xhigh")
-    )
+pub(crate) fn model_effort_options_and_default(row: &ReleaseModel) -> (Vec<String>, Option<String>) {
+    if let Some(CatalogParameter::Levels { levels, default, .. }) = row.parameters.get("reasoning_effort")
+        && !levels.is_empty()
+    {
+        return (levels.clone(), default.clone().or_else(|| row.default_level.clone()));
+    }
+    if row.levels.values().any(|params| !params.is_empty()) {
+        let mut ordered = Vec::new();
+        for canonical in ["low", "medium", "high"] {
+            if row.levels.contains_key(canonical) {
+                ordered.push(canonical.to_owned());
+            }
+        }
+        for key in row.levels.keys() {
+            if !ordered.iter().any(|existing| existing == key) {
+                ordered.push(key.clone());
+            }
+        }
+        return (ordered, row.default_level.clone());
+    }
+    (Vec::new(), None)
 }
 
 fn allowed_levels_label(row: &ReleaseModel) -> String {
-    let mut ordered = Vec::new();
-    for canonical in ["low", "medium", "high"] {
-        if row.levels.contains_key(canonical) {
-            ordered.push(canonical);
-        }
-    }
-    for key in row.levels.keys() {
-        if !ordered.contains(&key.as_str()) {
-            ordered.push(key.as_str());
-        }
-    }
-    if ordered.is_empty() {
+    let (levels, _) = model_effort_options_and_default(row);
+    if levels.is_empty() {
         "low, medium, high".to_owned()
     } else {
-        ordered.join(", ")
+        levels.join(", ")
     }
 }
 
@@ -78,21 +89,17 @@ pub(super) fn current_effort_display(
         .get("reasoning_effort")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let selected_level = settings.level.clone();
-    if selected_level.is_none() && explicit_override.is_none() {
-        return None;
+    if let Some(effort) = explicit_override {
+        return Some((effort.clone(), Some(effort)));
     }
-    let effective = explicit_override.or_else(|| {
-        selected_level.as_deref().and_then(|level| {
-            row.levels
-                .get(level)
-                .and_then(|params| params.get("reasoning_effort"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-    });
-    let primary = selected_level.or_else(|| effective.clone())?;
-    Some((primary, effective))
+    let selected_level = settings.level.clone()?;
+    let effective = row
+        .levels
+        .get(&selected_level)
+        .and_then(|params| params.get("reasoning_effort"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    Some((selected_level, effective))
 }
 
 pub(super) fn status_bar_effort_label(provider: &str, model: &str, options: &ProviderRuntimeOptions) -> Option<String> {
@@ -158,17 +165,10 @@ pub(super) fn format_effort_status(provider: &str, model: &str, options: &Provid
     };
     let allowed = row.map_or_else(
         || "Allowed: low, medium, high, default (requires a release catalog model).".to_owned(),
-        |row| {
-            let mut list = allowed_levels_label(row);
-            if high_level_reasoning_effort(row) == Some("xhigh") || supports_xhigh_override(row) {
-                list.push_str(", xhigh");
-            }
-            list.push_str(", default");
-            format!("Allowed: {list}.")
-        },
+        |row| format!("Allowed: {}, default.", allowed_levels_label(row)),
     );
     format!(
-        "{current}\n{allowed}\nUsage: /model (use Left/Right to pick effort), /level <low|medium|high|xhigh|default>, /model save-default to persist."
+        "{current}\n{allowed}\nUsage: /model (use Left/Right to pick effort), /level <effort|default>, /model save-default to persist."
     )
 }
 
@@ -264,7 +264,7 @@ pub(super) fn selection(
     };
     anyhow::ensure!(
         !model.is_empty() && parts.next().is_none() && (!is_level || first.is_some() && second.is_none()),
-        "Usage: /model <name> [low|medium|high|xhigh|default] or /level <low|medium|high|xhigh|default>"
+        "Usage: /model <name> [effort] or /level <effort>"
     );
     let mut candidate = options.clone();
     if let Some(raw_effort) = raw_effort {
@@ -301,25 +301,35 @@ pub(super) fn selection(
             let row = release
                 .model(&ProviderId::of(provider), model)
                 .ok_or_else(|| anyhow::anyhow!("model levels require a release catalog model"))?;
-            let (chosen_level, reasoning_override) = if matches!(effort.as_str(), "xhigh" | "max") {
-                if high_level_reasoning_effort(row) == Some("xhigh") {
-                    ("high".to_owned(), None)
-                } else if supports_xhigh_override(row) {
-                    ("high".to_owned(), Some("xhigh".to_owned()))
-                } else {
-                    anyhow::bail!(
-                        "reasoning effort '{effort}' is not supported by {}; allowed levels: {}",
-                        row.api_model,
-                        allowed_levels_label(row)
-                    );
+            let (chosen_level, reasoning_override) = match row.parameters.get("reasoning_effort") {
+                Some(CatalogParameter::Levels { levels, .. }) if !levels.is_empty() => {
+                    if levels.iter().any(|allowed| allowed == &effort) {
+                        let preset_level = row.levels.contains_key(&effort).then(|| effort.clone());
+                        (preset_level, Some(effort))
+                    } else {
+                        anyhow::bail!(
+                            "reasoning effort '{effort}' is not supported by {}; allowed levels: {}",
+                            row.api_model,
+                            allowed_levels_label(row)
+                        );
+                    }
                 }
-            } else {
-                (effort, None)
+                _ => {
+                    if row.levels.contains_key(&effort) {
+                        (Some(effort), None)
+                    } else {
+                        anyhow::bail!(
+                            "reasoning effort '{effort}' is not supported by {}; allowed levels: {}",
+                            row.api_model,
+                            allowed_levels_label(row)
+                        );
+                    }
+                }
             };
             // Only the new level (and optional reasoning_effort override) is a caller
             // choice. Stale saved parameters continue through runtime compatibility handling.
             let mut validation = crate::config::model_settings::ModelSettings {
-                level: Some(chosen_level.clone()),
+                level: chosen_level.clone(),
                 ..Default::default()
             };
             if let Some(ref override_effort) = reasoning_override {
@@ -332,7 +342,7 @@ pub(super) fn selection(
                 .model_settings
                 .get_or_insert_with(|| Arc::new(Default::default()));
             let settings = Arc::make_mut(models).entry(row.id.clone()).or_default();
-            settings.level = Some(chosen_level);
+            settings.level = chosen_level;
             settings.overrides.remove("level");
             if let Some(override_effort) = reasoning_override {
                 settings
@@ -377,5 +387,43 @@ mod tests {
             Some("high")
         );
         assert!(options.model_settings.is_none());
+    }
+
+    #[test]
+    fn model_effort_selection_aligns_with_catalog_levels_for_codex_and_openai() {
+        let options = ProviderRuntimeOptions::default();
+        for effort in ["low", "medium", "high", "xhigh", "max"] {
+            let (model, selected) = selection(
+                &format!("/model gpt-6.2-sol {effort}"),
+                "gpt-6.2-sol",
+                "openai-codex",
+                &options,
+            )
+            .expect("gpt-6.2-sol catalog effort");
+            assert_eq!(model, "gpt-6.2-sol");
+            let settings = selected
+                .model_settings
+                .as_ref()
+                .and_then(|map| map.get("openai-codex/gpt-6.2-sol"))
+                .expect("codex settings");
+            assert_eq!(
+                settings.overrides.get("reasoning_effort").and_then(Value::as_str),
+                Some(effort)
+            );
+            assert_eq!(
+                status_bar_effort_label("openai-codex", "gpt-6.2-sol", &selected).as_deref(),
+                Some(effort)
+            );
+        }
+        assert!(selection("/model gpt-6.2-sol none", "gpt-6.2-sol", "openai-codex", &options).is_err());
+
+        for effort in ["none", "low", "medium", "high", "xhigh", "max"] {
+            let (_, selected) = selection(&format!("/model gpt-5.6 {effort}"), "gpt-5.6", "openai", &options)
+                .expect("gpt-5.6 catalog effort");
+            assert_eq!(
+                status_bar_effort_label("openai", "gpt-5.6", &selected).as_deref(),
+                Some(effort)
+            );
+        }
     }
 }

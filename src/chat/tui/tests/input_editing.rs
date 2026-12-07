@@ -956,3 +956,69 @@ fn p2_10_history_capped_at_capacity() {
     // Oldest entry was dropped.
     assert!(!input.history.iter().any(|entry| entry.text == "e0"));
 }
+
+#[test]
+fn slash_model_menu_exposes_catalog_effort_levels_in_bottom_footer() {
+    let config = crate::config::Config {
+        default_provider: Some("openai-codex".into()),
+        default_model: Some("gpt-6.2-sol".into()),
+        model_routes: Vec::new(),
+        router: Default::default(),
+        ..Default::default()
+    };
+    let mut state = TuiState::new("openai-codex", "gpt-6.2-sol");
+    state.provider_model_catalog = slash_provider_model_catalog_from_config(&config);
+    for ch in "/model ".chars() {
+        assert_eq!(
+            dispatch_global_key(key(KeyCode::Char(ch)), &mut state),
+            KeyDispatch::Consumed
+        );
+    }
+
+    let menu = state.slash_menu.as_ref().expect("model menu open");
+    let first = menu.selected_entry().expect("first model selected");
+    assert_eq!(first.label, "gpt-6.2-sol");
+    assert_eq!(first.effort_options, vec!["low", "medium", "high", "xhigh", "max"]);
+    assert_eq!(first.selected_effort(), Some("medium"));
+
+    // Render into a test terminal and confirm the effort bar sits at the bottom footer,
+    // not inline on the model row.
+    let mut scroll = FullscreenTranscriptScroll::default();
+    let rows = fullscreen_rows(&state, 84, 24, &mut scroll);
+    let model_row_idx = rows
+        .iter()
+        .position(|row| row.contains("gpt-6.2-sol"))
+        .expect("model row rendered");
+    let effort_row_idx = rows
+        .iter()
+        .position(|row| row.contains("Effort") && row.contains("xhigh") && row.contains("max"))
+        .expect("effort footer bar rendered with all 5 levels");
+    assert!(
+        effort_row_idx > model_row_idx,
+        "effort selector bar must appear below the model list rows"
+    );
+    assert!(
+        !rows.get(model_row_idx).is_some_and(|row| row.contains("xhigh")),
+        "effort pills must not be cramped inline on the model row"
+    );
+
+    // Cycle right: medium -> high -> xhigh -> max, then Enter submits `/model gpt-6.2-sol max`.
+    for expected in ["high", "xhigh", "max"] {
+        assert_eq!(
+            dispatch_global_key(key(KeyCode::Right), &mut state),
+            KeyDispatch::Consumed
+        );
+        assert_eq!(
+            state
+                .slash_menu
+                .as_ref()
+                .and_then(SlashMenuState::selected_entry)
+                .and_then(SlashMenuEntry::selected_effort),
+            Some(expected)
+        );
+    }
+    assert_eq!(
+        dispatch_global_key(key(KeyCode::Enter), &mut state),
+        KeyDispatch::Submitted("/model gpt-6.2-sol max".to_string())
+    );
+}

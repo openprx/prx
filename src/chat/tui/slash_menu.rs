@@ -241,10 +241,12 @@ impl SlashMenuEntry {
 
     #[must_use]
     pub fn model_argument_target(&self) -> String {
-        match self.selected_effort() {
-            Some(effort) if effort != "default" => format!("{} {effort}", self.insert_text),
-            Some("default") if self.effort_touched => format!("{} default", self.insert_text),
-            _ => self.insert_text.clone(),
+        if self.effort_touched
+            && let Some(effort) = self.selected_effort()
+        {
+            format!("{} {effort}", self.insert_text)
+        } else {
+            self.insert_text.clone()
         }
     }
 }
@@ -537,22 +539,17 @@ pub(super) fn provider_candidate_entries() -> Vec<SlashMenuEntry> {
         .collect()
 }
 
-fn base_effort_level(level: &str) -> &str {
+fn parse_active_effort_token(level: &str) -> &str {
     let trimmed = level.trim();
-    let first = trimmed.split_whitespace().next().unwrap_or(trimmed);
-    if first.eq_ignore_ascii_case("xhigh") || first.eq_ignore_ascii_case("max") {
-        "high"
-    } else {
-        first
+    if let Some((_, rest)) = trimmed.split_once('(')
+        && let Some((inner, _)) = rest.split_once(')')
+    {
+        let inner = inner.trim();
+        if !inner.is_empty() {
+            return inner;
+        }
     }
-}
-
-fn catalog_model_supports_effort(release: &ReleaseCatalog, provider: &str, model: &str) -> bool {
-    release.model(&ProviderId::of(provider), model).is_some_and(|row| {
-        ["low", "medium", "high"]
-            .iter()
-            .any(|level| row.levels.get(*level).is_some_and(|params| !params.is_empty()))
-    })
+    trimmed.split_whitespace().next().unwrap_or(trimmed)
 }
 
 fn initial_effort_options_and_index(
@@ -562,24 +559,27 @@ fn initial_effort_options_and_index(
     is_active_model: bool,
     current_level: Option<&str>,
 ) -> (Vec<String>, usize) {
-    let supports_effort = release.is_some_and(|catalog| catalog_model_supports_effort(catalog, provider, model));
-    if !supports_effort {
+    let Some(row) = release.and_then(|catalog| catalog.model(&ProviderId::of(provider), model)) else {
+        return (Vec::new(), 0);
+    };
+    let (options, default_effort) = crate::chat::model_commands::model_effort_options_and_default(row);
+    if options.is_empty() {
         return (Vec::new(), 0);
     }
-    let options = vec![
-        "default".to_string(),
-        "low".to_string(),
-        "medium".to_string(),
-        "high".to_string(),
-    ];
-    let index = if is_active_model {
+    let active_match = if is_active_model {
         current_level
-            .map(base_effort_level)
+            .map(parse_active_effort_token)
             .and_then(|active| options.iter().position(|opt| opt.eq_ignore_ascii_case(active)))
-            .unwrap_or(0)
     } else {
-        0
+        None
     };
+    let index = active_match
+        .or_else(|| {
+            default_effort
+                .as_deref()
+                .and_then(|default| options.iter().position(|opt| opt.eq_ignore_ascii_case(default)))
+        })
+        .unwrap_or(0);
     (options, index)
 }
 

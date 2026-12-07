@@ -55,8 +55,9 @@ pub(super) fn slash_menu_overlay_rect(frame_area: Rect, menu: &SlashMenuState, b
         .saturating_sub(horizontal_margin.saturating_mul(2))
         .clamp(1, 80);
     let visible_items = u16::try_from(menu.len().clamp(1, 10)).unwrap_or(10);
+    let chrome_rows: u16 = if menu.has_effort_options() { 4 } else { 2 };
     let height = visible_items
-        .saturating_add(2)
+        .saturating_add(chrome_rows)
         .min(frame_area.height.saturating_sub(bottom_chrome_height).max(1));
     let x = frame_area.x.saturating_add(horizontal_margin);
     let bottom_y = frame_area.y.saturating_add(
@@ -477,64 +478,93 @@ pub(super) fn slash_menu_command_spans(entry: &SlashMenuEntry, filter: &str, sel
     spans
 }
 
-fn push_selected_effort_pills(
-    spans: &mut Vec<Span<'static>>,
-    entry: &SlashMenuEntry,
-    budget: usize,
-    ascii: bool,
-) -> usize {
-    if entry.effort_options.is_empty() || budget == 0 {
-        return 0;
+fn render_effort_footer_line(entry: Option<&SlashMenuEntry>, max_width: u16, ascii: bool) -> Line<'static> {
+    let budget = usize::from(max_width);
+    if budget == 0 {
+        return Line::default();
     }
+    let label = " Effort  ";
+    let label_style = Style::default()
+        .fg(status_style::jade_white())
+        .add_modifier(Modifier::BOLD);
+    let Some(entry) = entry.filter(|entry| !entry.effort_options.is_empty()) else {
+        let mut spans = vec![Span::styled(label, label_style)];
+        let rest_budget = budget.saturating_sub(UnicodeWidthStr::width(label));
+        if rest_budget > 0 {
+            let note = truncate_chars_with_ellipsis(
+                "not configurable for this model",
+                u16::try_from(rest_budget).unwrap_or(u16::MAX),
+                ascii,
+            );
+            spans.push(Span::styled(note, Style::default().fg(status_style::muted_text())));
+        }
+        return Line::from(spans);
+    };
+
     let left = if ascii { "< " } else { "\u{25C0} " };
     let right = if ascii { " >" } else { " \u{25B6}" };
-    let arrow_style = Style::default().fg(status_style::emerald()).bg(status_style::ink_bg());
-    let active_style = Style::default()
-        .fg(status_style::active())
-        .bg(status_style::ink_bg())
+    let hint = if ascii { "  Left/Right" } else { "  \u{2190}/\u{2192}" };
+    let arrow_style = Style::default().fg(status_style::active()).add_modifier(Modifier::BOLD);
+    let active_pill_style = Style::default()
+        .fg(status_style::ink_dark())
+        .bg(status_style::active())
         .add_modifier(Modifier::BOLD);
-    let muted_style = Style::default().fg(status_style::context()).bg(status_style::ink_bg());
-    let sep = "  ";
-    let full_width = UnicodeWidthStr::width(left)
-        .saturating_add(UnicodeWidthStr::width(right))
-        .saturating_add(
-            entry
-                .effort_options
-                .iter()
-                .map(|opt| UnicodeWidthStr::width(opt.as_str()))
-                .sum::<usize>(),
-        )
-        .saturating_add(entry.effort_options.len().saturating_sub(1).saturating_mul(sep.len()));
+    let inactive_style = Style::default().fg(status_style::jade_white());
+    let hint_style = Style::default().fg(status_style::muted_text());
 
-    if full_width <= budget {
+    let sep = " ";
+    let pills_width: usize = entry
+        .effort_options
+        .iter()
+        .map(|opt| UnicodeWidthStr::width(opt.as_str()).saturating_add(2))
+        .sum::<usize>()
+        .saturating_add(entry.effort_options.len().saturating_sub(1).saturating_mul(sep.len()));
+    let base_width = UnicodeWidthStr::width(label)
+        .saturating_add(UnicodeWidthStr::width(left))
+        .saturating_add(pills_width)
+        .saturating_add(UnicodeWidthStr::width(right));
+    let hint_width = UnicodeWidthStr::width(hint);
+
+    if base_width <= budget {
+        let mut spans = Vec::with_capacity(entry.effort_options.len().saturating_mul(2).saturating_add(4));
+        spans.push(Span::styled(label, label_style));
         spans.push(Span::styled(left, arrow_style));
         for (idx, opt) in entry.effort_options.iter().enumerate() {
             if idx > 0 {
-                spans.push(Span::styled(sep, muted_style));
+                spans.push(Span::raw(sep));
             }
             let style = if idx == entry.effort_index {
-                active_style
+                active_pill_style
             } else {
-                muted_style
+                inactive_style
             };
-            spans.push(Span::styled(opt.clone(), style));
+            spans.push(Span::styled(format!(" {opt} "), style));
         }
         spans.push(Span::styled(right, arrow_style));
-        return full_width;
+        if base_width.saturating_add(hint_width) <= budget {
+            spans.push(Span::styled(hint, hint_style));
+        }
+        return Line::from(spans);
     }
 
-    if let Some(current) = entry.selected_effort() {
-        let compact_width = UnicodeWidthStr::width(left)
-            .saturating_add(UnicodeWidthStr::width(current))
-            .saturating_add(UnicodeWidthStr::width(right));
-        if compact_width <= budget {
-            spans.push(Span::styled(left, arrow_style));
-            spans.push(Span::styled(current.to_string(), active_style));
-            spans.push(Span::styled(right, arrow_style));
-            return compact_width;
-        }
+    let current = entry.selected_effort().unwrap_or("");
+    let counter = format!(
+        " ({}/{})",
+        entry.effort_index.saturating_add(1),
+        entry.effort_options.len()
+    );
+    let mut spans = vec![
+        Span::styled(label, label_style),
+        Span::styled(left, arrow_style),
+        Span::styled(format!(" {current} "), active_pill_style),
+        Span::styled(right, arrow_style),
+        Span::styled(counter, hint_style),
+    ];
+    let compact_width: usize = spans.iter().map(|s| UnicodeWidthStr::width(s.content.as_ref())).sum();
+    if compact_width > budget {
+        spans.pop();
     }
-    0
+    Line::from(spans)
 }
 
 pub(super) fn render_slash_menu_row(
@@ -576,52 +606,31 @@ pub(super) fn render_slash_menu_row(
     };
     let description_budget = usize::from(max_width).saturating_sub(prefix_cols);
     if description_budget > 0 {
-        if selected && !entry.effort_options.is_empty() {
-            let pill_cols = push_selected_effort_pills(&mut spans, entry, description_budget, ascii);
-            if pill_cols > 0 {
-                let tail_budget = description_budget.saturating_sub(pill_cols);
-                if tail_budget >= 12 {
-                    let muted = Style::default().fg(status_style::context()).bg(status_style::ink_bg());
-                    spans.push(Span::styled("  ", muted));
-                    let description = truncate_chars_with_ellipsis(
-                        &entry.description,
-                        u16::try_from(tail_budget.saturating_sub(2)).unwrap_or(u16::MAX),
-                        true,
-                    );
-                    spans.push(Span::styled(description, muted));
-                }
-                return Line::from(spans);
-            }
-        }
-        let mut remaining_budget = description_budget;
-        if !selected
-            && !entry.effort_options.is_empty()
-            && let Some(effort) = entry.selected_effort().filter(|effort| *effort != "default")
-        {
-            let badge = format!("[{effort}] ");
-            let badge_cols = UnicodeWidthStr::width(badge.as_str());
-            if badge_cols < remaining_budget {
-                spans.push(Span::styled(badge, Style::default().fg(status_style::context())));
-                remaining_budget = remaining_budget.saturating_sub(badge_cols);
-            }
-        }
         let description = truncate_chars_with_ellipsis(
             &entry.description,
-            u16::try_from(remaining_budget).unwrap_or(u16::MAX),
-            true,
+            u16::try_from(description_budget).unwrap_or(u16::MAX),
+            ascii,
         );
-        spans.push(Span::styled(description, base_style));
+        let desc_cols = UnicodeWidthStr::width(description.as_str());
+        let desc_style = if selected {
+            base_style
+        } else {
+            Style::default().fg(status_style::muted_text())
+        };
+        spans.push(Span::styled(description, desc_style));
+        if selected {
+            let pad = description_budget.saturating_sub(desc_cols);
+            if pad > 0 {
+                spans.push(Span::styled(" ".repeat(pad), base_style));
+            }
+        }
     }
     Line::from(spans)
 }
 
 pub(super) fn render_slash_menu(frame: &mut Frame, area: Rect, menu: &SlashMenuState, ascii: bool) {
     let title = if menu.has_effort_options() {
-        if ascii {
-            "Models (Up/Down select | Left/Right effort | Enter apply)".to_string()
-        } else {
-            "Models (\u{2191}/\u{2193} select \u{00B7} \u{2190}/\u{2192} effort \u{00B7} Enter apply)".to_string()
-        }
+        "Models".to_string()
     } else {
         crate::i18n::tr("chat.slash.title")
     };
@@ -635,8 +644,9 @@ pub(super) fn render_slash_menu(frame: &mut Frame, area: Rect, menu: &SlashMenuS
         return;
     }
 
-    let hint_rows: u16 = 1;
-    let list_height = inner.height.saturating_sub(hint_rows) as usize;
+    let show_effort_footer = menu.has_effort_options() && inner.height >= 4;
+    let footer_rows: u16 = if show_effort_footer { 3 } else { 1 };
+    let list_height = inner.height.saturating_sub(footer_rows) as usize;
     if menu.is_empty() {
         return;
     }
@@ -651,7 +661,7 @@ pub(super) fn render_slash_menu(frame: &mut Frame, area: Rect, menu: &SlashMenuS
     };
     let end = (start + list_height).min(total);
     let marker = session_active_marker(true, ascii);
-    let mut lines: Vec<Line<'static>> = Vec::with_capacity(list_height.saturating_add(1));
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(list_height.saturating_add(usize::from(footer_rows)));
     for (idx, entry) in menu.entries.get(start..end).unwrap_or(&[]).iter().enumerate() {
         let abs = start + idx;
         let selected = abs == selected;
@@ -676,21 +686,51 @@ pub(super) fn render_slash_menu(frame: &mut Frame, area: Rect, menu: &SlashMenuS
     }
 
     let hidden = total.saturating_sub(end).saturating_add(start);
-    let hint = if hidden > 0 {
-        let count = hidden.to_string();
-        crate::i18n::tr_args("chat.slash.hint_more", &[("count", &count)])
+    if show_effort_footer {
+        let rule = (if ascii { "-" } else { "\u{2500}" }).repeat(usize::from(inner.width));
+        lines.push(Line::from(Span::styled(
+            rule,
+            Style::default().fg(status_style::context()),
+        )));
+        lines.push(render_effort_footer_line(menu.selected_entry(), inner.width, ascii));
+        let more = if hidden > 0 {
+            if ascii {
+                format!(" | +{hidden} more")
+            } else {
+                format!(" \u{00B7} +{hidden} more")
+            }
+        } else {
+            String::new()
+        };
+        let footer_hint = if ascii {
+            format!(" Up/Down model | Left/Right effort | Enter apply | Esc close{more}")
+        } else {
+            format!(
+                " \u{2191}/\u{2193} model \u{00B7} \u{2190}/\u{2192} effort \u{00B7} Enter apply \u{00B7} Esc close{more}"
+            )
+        };
+        let footer_hint = truncate_chars_with_ellipsis(&footer_hint, inner.width, ascii);
+        lines.push(Line::from(Span::styled(
+            footer_hint,
+            Style::default().fg(status_style::muted_text()),
+        )));
     } else {
-        crate::i18n::tr("chat.slash.hint")
-    };
-    let hint = if ascii {
-        hint.replace('\u{2191}', "Up").replace('\u{2193}', "Down")
-    } else {
-        hint
-    };
-    lines.push(Line::from(Span::styled(
-        hint,
-        Style::default().fg(status_style::context()),
-    )));
+        let hint = if hidden > 0 {
+            let count = hidden.to_string();
+            crate::i18n::tr_args("chat.slash.hint_more", &[("count", &count)])
+        } else {
+            crate::i18n::tr("chat.slash.hint")
+        };
+        let hint = if ascii {
+            hint.replace('\u{2191}', "Up").replace('\u{2193}', "Down")
+        } else {
+            hint
+        };
+        lines.push(Line::from(Span::styled(
+            hint,
+            Style::default().fg(status_style::muted_text()),
+        )));
+    }
 
     frame.render_widget(Paragraph::new(Text::from(lines)), inner);
 }
