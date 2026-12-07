@@ -302,6 +302,14 @@ pub static SECRET_PATHS: &[SecretPath] = &[
         used_as: SecretUse::Credential,
     },
     SecretPath {
+        pattern: "webhook.sylvode.refresh_token",
+        segments: &[Key("webhook"), Key("sylvode"), Key("refresh_token")],
+        handling: EncryptedAtRest,
+        domain: SecretDomain::Other,
+        alias_of: None,
+        used_as: SecretUse::Credential,
+    },
+    SecretPath {
         pattern: "tunnel.cloudflare.token",
         segments: &[Key("tunnel"), Key("cloudflare"), Key("token")],
         handling: EncryptedAtRest,
@@ -1743,6 +1751,7 @@ signing_secret = "sentinel-webhook-signing"
 
 [webhook.sylvode]
 token = "sentinel-sylvode-token"
+refresh_token = "sentinel-sylvode-refresh-token"
 
 [tunnel.cloudflare]
 token = "sentinel-cloudflare"

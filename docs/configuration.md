@@ -1545,6 +1545,11 @@ base_url = "https://sylvode.example.com"
 # Optional bearer token (svb_... for bot mode, sva_... for oauth mode); encrypted at rest.
 # Falls back to OPENPRX_SYLVODE_TOKEN when omitted.
 # token = "sva_..."
+# Optional OAuth 2.1 refresh token for automatic silent renewal on reauth/401; encrypted at rest.
+# Falls back to OPENPRX_SYLVODE_REFRESH_TOKEN when omitted.
+# refresh_token = "..."
+# oauth_client_id = "ramflux"
+# oauth_resource = "https://sylvode.example.com/api"
 mode = "bot" # or "oauth" (/api/v1/oauth/events/stream?spec=v2)
 mcp_surface = "mcp_http"
 ca_cert_path = "/etc/ssl/sylvode-ca.pem"
@@ -2312,7 +2317,7 @@ which is a file path), so the table stays complete.
 | Tool and storage | `composio.api_key`, `browser.computer_use.api_key`, `web_search.brave_api_key`, `storage.provider.config.db_url` (and its accepted aliases `dbURL`, `database_url`, `databaseUrl`) |
 | Gateway and MCP | `gateway.paired_tokens[]`, `mcp.servers.<name>.env.<var>` (every value, whatever the variable is called), `mcp.servers.<name>.headers.<header>` (every HTTP header value) |
 | Channels | `channels_config.telegram.bot_token`, `discord.bot_token`, `slack.bot_token`, `slack.app_token`, `mattermost.bot_token`, `dingtalk.client_secret`, `email.password`, `irc.server_password`, `irc.nickserv_password`, `irc.sasl_password`, `lark.app_secret`, `lark.encrypt_key`, `lark.verification_token`, `linq.api_token`, `linq.signing_secret`, `nextcloud_talk.app_token`, `nextcloud_talk.webhook_secret`, `qq.app_secret`, `wacli.webhook_secret`, `webhook.secret`, `whatsapp.access_token`, `whatsapp.app_secret`, `whatsapp.verify_token` (all under `channels_config.`) |
-| Webhook, tunnel, daemon | `webhook.token`, `webhook.signing_secret`, `webhook.sylvode.token`, `tunnel.cloudflare.token`, `tunnel.ngrok.auth_token`, `chat.daemon.token` |
+| Webhook, tunnel, daemon | `webhook.token`, `webhook.signing_secret`, `webhook.sylvode.token`, `webhook.sylvode.refresh_token`, `tunnel.cloudflare.token`, `tunnel.ngrok.auth_token`, `chat.daemon.token` |
 | Remote nodes | `nodes.nodes[].bearer_token`, `nodes.nodes[].hmac_secret`, `nodes.server.bearer_token`, `nodes.server.hmac_secret` (and the accepted alias `token` of both `bearer_token` fields) |
 
 Not recognized as **encrypted secret slots**: a credential inside MCP server

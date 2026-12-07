@@ -245,11 +245,12 @@ impl RamfluxChannel {
         outcome
     }
 
-    /// Start an unsolicited interactive surface turn in `conversation_id`.
-    /// Pre-validates against `surface_limits` and `allowed_block_types` before
-    /// spawning the turn task so invalid surfaces never open a bridge turn.
+    /// Start an unsolicited interactive surface turn in `conversation_id` for an
+    /// operator-configured target conversation (for example `[webhook.sylvode]`).
+    /// Keeps bridge capability, account, and erasure safety gates intact while
+    /// permitting delivery before any prior inbound message has been observed.
     pub(crate) fn start_unsolicited_surface(&self, conversation_id: &str, spec: UnsolicitedSurfaceSpec) -> Unsolicited {
-        let outcome = self.inner.admit_unsolicited(conversation_id);
+        let outcome = self.inner.admit_unsolicited_configured(conversation_id);
         if outcome.is_started() {
             let turn_id = uuid::Uuid::new_v4().to_string();
             let surface = SurfaceReply {
@@ -304,6 +305,31 @@ impl Inner {
             .lock()
             .get(conversation_id)
             .is_some_and(|slots| slots.iter().any(|slot| slot.turn_id == turn_id))
+    }
+
+    /// Gate for operator-configured unsolicited surfaces (e.g. Sylvode approval
+    /// cards). Enforces bridge capability, live account state, and erasure
+    /// fences, without requiring prior inbound traffic in `conversation_id`.
+    fn admit_unsolicited_configured(&self, conversation_id: &str) -> Unsolicited {
+        if !self.auth.unsolicited_turn() {
+            return Unsolicited::NotDeclared;
+        }
+        if self.stopping.load(Ordering::Acquire) || self.paused.load(Ordering::Acquire) {
+            return Unsolicited::Unavailable;
+        }
+        let Some(account) = self.account_id.lock().clone() else {
+            return Unsolicited::Unavailable;
+        };
+        if super::accounts::is_account_removed(&self.store, &account) {
+            return Unsolicited::Unavailable;
+        }
+        if conversation_id.is_empty()
+            || self.revoking_all.load(Ordering::Acquire) != 0
+            || self.revoking.lock().contains_key(conversation_id)
+        {
+            return Unsolicited::UnknownConversation;
+        }
+        Unsolicited::Started
     }
 
     /// The gate, the account state and the membership of one unsolicited turn.

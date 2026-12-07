@@ -36,6 +36,12 @@ use zeroize::Zeroizing;
 /// Environment variable fallback for `[webhook.sylvode].token`.
 pub const SYLVODE_TOKEN_ENV: &str = "OPENPRX_SYLVODE_TOKEN";
 
+/// Environment variable fallback for `[webhook.sylvode].refresh_token`.
+pub const SYLVODE_REFRESH_TOKEN_ENV: &str = "OPENPRX_SYLVODE_REFRESH_TOKEN";
+
+const BRIDGE_DELIVERY_MAX_ATTEMPTS: usize = 15;
+const BRIDGE_DELIVERY_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+
 const MAX_PENDING_APPROVALS: usize = 512;
 const PENDING_APPROVAL_TTL: Duration = Duration::from_secs(3600);
 const MAX_SURFACE_ID_CHARS: usize = 64;
@@ -116,6 +122,27 @@ pub fn resolve_bearer_token(config: &Config) -> Option<Zeroizing<String>> {
         .map(Zeroizing::new)
 }
 
+/// Resolve the optional OAuth 2.1 refresh token for `[webhook.sylvode]` from
+/// config or `OPENPRX_SYLVODE_REFRESH_TOKEN`.
+#[must_use]
+pub fn resolve_refresh_token(config: &Config) -> Option<Zeroizing<String>> {
+    if let Some(configured) = config
+        .webhook
+        .sylvode
+        .refresh_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(Zeroizing::new(configured.to_owned()));
+    }
+    std::env::var(SYLVODE_REFRESH_TOKEN_ENV)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .map(Zeroizing::new)
+}
+
 /// Supervise the configured Sylvode SSE connector inside `prx daemon`.
 ///
 /// Acknowledges component readiness immediately and maintains a periodic
@@ -168,11 +195,10 @@ async fn run_daemon_connector_inner(config: &Config, cancel: CancellationToken) 
     };
 
     let cursor_store = SylvodeCursorStore::new(&config.workspace_dir);
-    let client = Arc::new(SylvodeStreamClient::new(
-        sylvode_cfg.clone(),
-        token.as_str(),
-        cursor_store,
-    )?);
+    let refresh_token = resolve_refresh_token(config);
+    let client = Arc::new(
+        SylvodeStreamClient::new(sylvode_cfg.clone(), token.as_str(), cursor_store)?.with_refresh_token(refresh_token),
+    );
     let workspace_dir = config.workspace_dir.clone();
     let ramflux_channel = sylvode_cfg.ramflux_channel.clone();
     let ramflux_conversation_id = sylvode_cfg
@@ -184,6 +210,7 @@ async fn run_daemon_connector_inner(config: &Config, cancel: CancellationToken) 
     let connector_id = sylvode_cfg.connector_id.clone();
 
     let run_client = Arc::clone(&client);
+    let callback_cancel = cancel.clone();
     let stop_reason = client
         .run(cancel.clone(), move |item| {
             let run_client = Arc::clone(&run_client);
@@ -191,6 +218,7 @@ async fn run_daemon_connector_inner(config: &Config, cancel: CancellationToken) 
             let ramflux_channel = ramflux_channel.clone();
             let ramflux_conversation_id = ramflux_conversation_id.clone();
             let connector_id = connector_id.clone();
+            let item_cancel = callback_cancel.clone();
             async move {
                 match item {
                     SylvodeStreamItem::Event(routed) => {
@@ -201,7 +229,9 @@ async fn run_daemon_connector_inner(config: &Config, cancel: CancellationToken) 
                             ramflux_conversation_id.as_deref(),
                             &connector_id,
                             &routed,
-                        );
+                            &item_cancel,
+                        )
+                        .await?;
                     }
                     SylvodeStreamItem::Control(control) => {
                         tracing::info!(
@@ -239,14 +269,15 @@ async fn run_daemon_connector_inner(config: &Config, cancel: CancellationToken) 
     }
 }
 
-fn handle_stream_event(
+async fn handle_stream_event(
     client: &Arc<SylvodeStreamClient>,
     workspace_dir: &std::path::Path,
     ramflux_channel: Option<&str>,
     ramflux_conversation_id: Option<&str>,
     connector_id: &str,
     routed: &SylvodeRoutedEvent,
-) {
+    cancel: &CancellationToken,
+) -> Result<()> {
     tracing::info!(
         connector_id = %connector_id,
         event_id = %routed.event.id,
@@ -257,7 +288,7 @@ fn handle_stream_event(
     );
 
     if routed.event.event_type != "approval.requested" {
-        return;
+        return Ok(());
     }
 
     let Some(action_token) = routed
@@ -267,7 +298,7 @@ fn handle_stream_event(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     else {
-        return;
+        return Ok(());
     };
 
     let Some(conversation_id) = ramflux_conversation_id else {
@@ -276,7 +307,7 @@ fn handle_stream_event(
             event_id = %routed.event.id,
             "skipping ramflux approval card delivery: webhook.sylvode.ramflux_conversation_id is unset"
         );
-        return;
+        return Ok(());
     };
 
     let (spec, action_map) = build_approval_card_surface(&routed.event);
@@ -296,17 +327,40 @@ fn handle_stream_event(
         },
     );
 
-    let outcome = unsolicited::start_surface_on(workspace_dir, ramflux_channel, conversation_id, spec);
-    if !outcome.is_started() {
-        PENDING_APPROVALS.lock().remove(&key);
-        tracing::warn!(
-            connector_id = %connector_id,
-            event_id = %routed.event.id,
-            conversation_id = %conversation_id,
-            reason = outcome.reason(),
-            "failed to deliver sylvode approval card to ramflux bridge"
-        );
+    let mut last_reason = "bridge unavailable";
+    for attempt in 0..BRIDGE_DELIVERY_MAX_ATTEMPTS {
+        let outcome = unsolicited::start_surface_on(workspace_dir, ramflux_channel, conversation_id, spec.clone());
+        if outcome.is_started() {
+            return Ok(());
+        }
+        last_reason = outcome.reason();
+        if attempt + 1 < BRIDGE_DELIVERY_MAX_ATTEMPTS {
+            tracing::debug!(
+                connector_id = %connector_id,
+                event_id = %routed.event.id,
+                attempt = attempt + 1,
+                reason = last_reason,
+                "waiting for ramflux bridge before delivering sylvode approval card"
+            );
+            tokio::select! {
+                () = cancel.cancelled() => {
+                    PENDING_APPROVALS.lock().remove(&key);
+                    return Ok(());
+                }
+                () = tokio::time::sleep(BRIDGE_DELIVERY_RETRY_INTERVAL) => {}
+            }
+        }
     }
+
+    PENDING_APPROVALS.lock().remove(&key);
+    tracing::warn!(
+        connector_id = %connector_id,
+        event_id = %routed.event.id,
+        conversation_id = %conversation_id,
+        reason = last_reason,
+        "failed to deliver sylvode approval card to ramflux bridge; deferring cursor advance"
+    );
+    anyhow::bail!("ramflux approval card delivery deferred: {last_reason}")
 }
 
 /// Build an interactive Ramflux `reply.surface` card (`Warning` + `KeyValue` +
@@ -829,6 +883,9 @@ mod tests {
             connector_id: "bridge-test".to_owned(),
             base_url: Some(format!("http://{addr}")),
             token: None,
+            refresh_token: None,
+            oauth_client_id: None,
+            oauth_resource: None,
             mode: SylvodeStreamMode::OAuth,
             mcp_surface: "mcp_http".to_owned(),
             ca_cert_path: None,

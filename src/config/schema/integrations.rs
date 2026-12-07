@@ -569,6 +569,17 @@ pub struct SylvodeConnectorConfig {
     /// Encrypted at rest when stored in `config.toml`; falls back to `OPENPRX_SYLVODE_TOKEN` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// Optional OAuth 2.1 refresh token for automatic silent renewal on `reauth` / HTTP 401 in `oauth` mode.
+    /// Encrypted at rest when stored in `config.toml`; falls back to `OPENPRX_SYLVODE_REFRESH_TOKEN` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    /// OAuth 2.1 `client_id` sent during silent `refresh_token` exchanges (defaults to `"ramflux"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_client_id: Option<String>,
+    /// RFC 8707 OAuth 2.1 `resource` indicator sent during silent `refresh_token` exchanges
+    /// (defaults to `<base_url>/api`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_resource: Option<String>,
     /// Stream mode: `bot` (`/api/v1/bot/events/stream`) or `oauth` (`/api/v1/oauth/events/stream?spec=v2`).
     #[serde(default)]
     pub mode: SylvodeStreamMode,
@@ -613,6 +624,9 @@ impl Default for SylvodeConnectorConfig {
             connector_id: default_sylvode_connector_id(),
             base_url: None,
             token: None,
+            refresh_token: None,
+            oauth_client_id: None,
+            oauth_resource: None,
             mode: SylvodeStreamMode::Bot,
             mcp_surface: default_sylvode_mcp_surface(),
             ca_cert_path: None,
