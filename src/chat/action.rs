@@ -338,7 +338,7 @@ pub enum Action {
     /// hot-swap slot of `EffectDeps` (same provider, different model). This only does bookkeeping plus
     /// RequestRedraw and produces no other side effects.
     ModelChanged { model: String },
-    /// Online reasoning effort / model level change (`/effort`, `/level`, `Alt+T`, `F3`).
+    /// Online reasoning effort / model level change (`/model`, `/level`).
     ModelLevelChanged(Option<String>),
     /// Live native terminal mouse selection toggle (`Alt+M`, `/mouse`).
     MouseCaptureChanged(bool),

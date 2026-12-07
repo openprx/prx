@@ -18,7 +18,7 @@ mod exit_confirm;
 mod input;
 mod input_chips;
 mod keys;
-pub(crate) use keys::{is_cycle_reasoning_effort_key, is_toggle_mouse_capture_key, key_log_class};
+pub(crate) use keys::{is_toggle_mouse_capture_key, key_log_class};
 mod layout;
 mod render_chrome;
 mod render_conversation;

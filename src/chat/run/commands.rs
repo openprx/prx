@@ -92,7 +92,7 @@
             emit_chat_output(&feedback);
             continue;
         }
-        if super::model_commands::is_effort_status_command(&user_input) {
+        if user_input == "/level" {
             emit_chat_output(&super::model_commands::format_effort_status(
                 provider_name,
                 &current_model_owned,
@@ -108,20 +108,9 @@
             }
             continue;
         }
-        let is_cycle_effort = synthetic_ui_command && user_input == super::model_commands::CYCLE_EFFORT_COMMAND;
-        let is_effort_command = is_cycle_effort || super::model_commands::is_effort_command(&user_input);
-        if is_effort_command || user_input.starts_with("/model ") {
-            let effective_input = if is_cycle_effort {
-                let next = super::model_commands::next_cycle_effort(
-                    provider_name,
-                    &current_model_owned,
-                    &provider_runtime_options,
-                );
-                format!("/effort {next}")
-            } else {
-                user_input.clone()
-            };
-            let (new_model, candidate_options) = match super::model_commands::selection(&effective_input, &current_model_owned, provider_name, &provider_runtime_options) {
+        let is_level_command = user_input.starts_with("/level ");
+        if is_level_command || user_input.starts_with("/model ") {
+            let (new_model, candidate_options) = match super::model_commands::selection(&user_input, &current_model_owned, provider_name, &provider_runtime_options) {
                 Ok(selection) => selection,
                 Err(error) => { emit_chat_output(&crate::security::redaction::redact_provider_text(&format!("{error:#}"))); continue; }
             };
@@ -196,7 +185,7 @@
                     // emit_chat_output already nudges the renderer (try_send on
                     // the TUI redraw channel) so the status bar repaints.
                     emit_chat_output(&super::model_commands::format_switch_confirmation(
-                        is_effort_command,
+                        is_level_command,
                         provider_name,
                         new_model,
                         &provider_runtime_options,

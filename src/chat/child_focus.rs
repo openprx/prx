@@ -239,9 +239,6 @@ impl ChildFocus {
                 | "/deny"
                 | "/help"
                 | "/level"
-                | "/effort"
-                | "/think"
-                | "/reasoning"
         );
         if command.starts_with('/') && !scoped && command != "/now" {
             return Ok(None);
@@ -282,7 +279,7 @@ impl ChildFocus {
                 .into(),
             ));
         }
-        if matches!(command, "/level" | "/effort" | "/think" | "/reasoning") {
+        if command == "/level" {
             return Ok(Some(format!(
                 "Child level: {:?} (inherited from its parent).",
                 record.level

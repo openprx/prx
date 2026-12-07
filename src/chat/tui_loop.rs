@@ -1214,14 +1214,6 @@ pub(super) fn run_tui_unified_loop(
                             .dispatch_or_log(crate::chat::action::Action::ModeChanged(mode), "chat.mode_changed_key");
                         let _ = redraw_tx.try_send(());
                     }
-                    tui::KeyDispatch::CycleReasoningEffort => {
-                        if controlled.is_some() {
-                            continue;
-                        }
-                        if send_synthetic_command(&input_tx, super::model_commands::CYCLE_EFFORT_COMMAND).is_err() {
-                            return Ok(());
-                        }
-                    }
                     tui::KeyDispatch::ToggleMouseCapture => {
                         let next_captured = !super::terminal::CHAT_MOUSE_CAPTURE_ACTIVE.load(Ordering::Acquire);
                         match super::terminal::set_live_mouse_capture(next_captured) {

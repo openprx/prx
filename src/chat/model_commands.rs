@@ -9,8 +9,6 @@ use anyhow::{Context as _, Result};
 use serde_json::Value;
 use std::sync::Arc;
 
-pub(super) const CYCLE_EFFORT_COMMAND: &str = "/effort __cycle__";
-
 pub(super) const EFFORT_CANDIDATES: &[CommandArgCandidate] = &[
     CommandArgCandidate {
         value: "low",
@@ -33,22 +31,6 @@ pub(super) const EFFORT_CANDIDATES: &[CommandArgCandidate] = &[
         description: "Reset to model default",
     },
 ];
-
-fn strip_effort_prefix(input: &str) -> Option<&str> {
-    input
-        .strip_prefix("/effort ")
-        .or_else(|| input.strip_prefix("/level "))
-        .or_else(|| input.strip_prefix("/think "))
-        .or_else(|| input.strip_prefix("/reasoning "))
-}
-
-pub(super) fn is_effort_command(input: &str) -> bool {
-    strip_effort_prefix(input).is_some()
-}
-
-pub(super) fn is_effort_status_command(input: &str) -> bool {
-    matches!(input, "/effort" | "/level" | "/think" | "/reasoning")
-}
 
 fn high_level_reasoning_effort(row: &ReleaseModel) -> Option<&str> {
     row.levels
@@ -111,17 +93,6 @@ pub(super) fn current_effort_display(
     });
     let primary = selected_level.or_else(|| effective.clone())?;
     Some((primary, effective))
-}
-
-pub(super) fn next_cycle_effort(provider: &str, model: &str, options: &ProviderRuntimeOptions) -> &'static str {
-    match current_effort_display(provider, model, options)
-        .as_ref()
-        .map(|(level, _)| level.as_str())
-    {
-        Some("low") => "medium",
-        Some("medium") => "high",
-        _ => "low",
-    }
 }
 
 pub(super) fn status_bar_effort_label(provider: &str, model: &str, options: &ProviderRuntimeOptions) -> Option<String> {
@@ -197,19 +168,19 @@ pub(super) fn format_effort_status(provider: &str, model: &str, options: &Provid
         },
     );
     format!(
-        "{current}\n{allowed}\nShortcuts: Alt+T / F3 to cycle, /effort <low|medium|high|xhigh|default>, /model save-default to persist."
+        "{current}\n{allowed}\nUsage: /model (use Left/Right to pick effort), /level <low|medium|high|xhigh|default>, /model save-default to persist."
     )
 }
 
 pub(super) fn format_switch_confirmation(
-    is_effort_command: bool,
+    is_level_command: bool,
     provider: &str,
     model: &str,
     options: &ProviderRuntimeOptions,
 ) -> String {
     let shown_provider = crate::providers::redact_endpoint_userinfo(provider);
     let effort = current_effort_display(provider, model, options);
-    if is_effort_command {
+    if is_level_command {
         match effort {
             Some((level, Some(effective))) if effective != level => format!(
                 "Reasoning effort set to {level} (effective: {effective}) for {model} (provider {shown_provider}). Applies from the next turn."
@@ -278,22 +249,22 @@ pub(super) fn selection(
     provider: &str,
     options: &ProviderRuntimeOptions,
 ) -> Result<(String, ProviderRuntimeOptions)> {
-    let effort_rest = strip_effort_prefix(input);
-    let is_effort = effort_rest.is_some();
-    let mut parts = effort_rest
+    let level_rest = input.strip_prefix("/level ");
+    let is_level = level_rest.is_some();
+    let mut parts = level_rest
         .or_else(|| input.strip_prefix("/model "))
         .unwrap_or_default()
         .split_whitespace();
     let first = parts.next();
     let second = parts.next();
-    let (model, raw_effort) = if is_effort {
+    let (model, raw_effort) = if is_level {
         (current_model, first)
     } else {
         (first.unwrap_or_default(), second)
     };
     anyhow::ensure!(
-        !model.is_empty() && parts.next().is_none() && (!is_effort || first.is_some() && second.is_none()),
-        "Usage: /model <name> [low|medium|high|xhigh|default] or /effort <low|medium|high|xhigh|default>"
+        !model.is_empty() && parts.next().is_none() && (!is_level || first.is_some() && second.is_none()),
+        "Usage: /model <name> [low|medium|high|xhigh|default] or /level <low|medium|high|xhigh|default>"
     );
     let mut candidate = options.clone();
     if let Some(raw_effort) = raw_effort {

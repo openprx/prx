@@ -298,15 +298,6 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
-        name: "/effort",
-        aliases: &["/think", "/reasoning"],
-        args_hint: "<low|medium|high|xhigh|default>",
-        description: "Show or set reasoning effort for this session",
-        arg: CommandArgSpec {
-            source: CommandArgSource::Static(super::model_commands::EFFORT_CANDIDATES),
-        },
-    },
-    CommandSpec {
         name: "/level",
         aliases: &[],
         args_hint: "<low|medium|high|xhigh|default>",
@@ -613,9 +604,7 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
         "/mouse" => CommandResult::HandledWithOutput(
             "Mouse capture toggle is only available in interactive TUI mode.".to_string(),
         ),
-        "/effort" | "/level" | "/think" | "/reasoning" => {
-            CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.level_usage"))
-        }
+        "/level" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.level_usage")),
         "/provider" => {
             let provider = crate::providers::redact_endpoint_userinfo(ctx.provider_name);
             CommandResult::HandledWithOutput(crate::i18n::tr_args(
