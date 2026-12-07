@@ -915,3 +915,131 @@ async fn history_action_returns_tail_usage_and_truncation_controls() {
         result.output
     );
 }
+
+#[tokio::test]
+async fn history_recovers_durable_entries_for_completed_process_run_without_transcript_flag() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let memory: Arc<dyn Memory> = Arc::new(SqliteMemory::new(tmp.path()).unwrap());
+    let fabric = crate::memory::MemoryFabric::new(Arc::clone(&memory), "/tmp");
+    let run_id = "run-process-completed";
+    let session_key = format!("spawn:{run_id}");
+    let owner_a = "owner:/tmp:telegram:alice";
+
+    let base_scope = MessageEventScope::new("sessions_spawn", MemoryVisibility::Workspace)
+        .with_session_key(&session_key)
+        .with_run_id(run_id)
+        .with_owner_id(owner_a);
+    fabric
+        .record_inbound_user_message(base_scope.clone(), "inspect workspace file", None, None)
+        .await
+        .unwrap();
+    let segment_scope = MessageEventScope::new("sessions_spawn", MemoryVisibility::Session)
+        .with_session_key(&session_key)
+        .with_run_id("child-segment:proc-auth-1:0")
+        .with_owner_id(owner_a);
+    fabric
+        .record_tool_event(segment_scope, "tool_result: file_read -> hello world", None)
+        .await
+        .unwrap();
+    fabric
+        .record_worker_result(base_scope, "workspace file contains hello world", None)
+        .await
+        .unwrap();
+    memory
+        .append_memory_event(MemoryEventInput {
+            agent_partition: None,
+            owner_id: Some(owner_a.to_string()),
+            event_id: None,
+            workspace_id: "/tmp".to_string(),
+            event_type: "task.completed".to_string(),
+            subject_table: "tasks".to_string(),
+            subject_id: run_id.to_string(),
+            session_key: Some(session_key.clone()),
+            run_id: None,
+            parent_run_id: None,
+            agent_id: None,
+            persona_id: None,
+            visibility: MemoryVisibility::Workspace,
+            payload_json: Some(json!({"task": "inspect workspace file", "owner_id": owner_a}).to_string()),
+        })
+        .await
+        .unwrap();
+
+    let (ch, _) = RecordingChannel::new();
+    let tool = make_tool(Arc::new(ch), Arc::new(EchoProvider { response: "ok".into() }))
+        .with_shared_memory(Arc::clone(&memory));
+    {
+        let mut runs = tool.active_runs.write().await;
+        let mut run = restore_test_run(
+            run_id,
+            SubAgentStatus::Completed("workspace file contains hello world".to_string()),
+        );
+        run.owner_id = Some(owner_a.to_string());
+        run.session_scope_key = session_key;
+        runs.push(run);
+    }
+
+    let owner_args = |transcript: Option<bool>| {
+        let mut payload = json!({
+            "action": "history",
+            "run_id": run_id,
+            "_zc_scope_trusted": true,
+            "_zc_scope": {
+                "workspace_id": "/tmp",
+                "channel": "telegram",
+                "sender": "alice",
+                "chat_type": "direct",
+                "chat_id": "chat-1",
+                "owner_id": owner_a
+            }
+        });
+        if let Some(flag) = transcript {
+            payload["transcript"] = json!(flag);
+        }
+        payload
+    };
+
+    for args in [owner_args(Some(false)), owner_args(None)] {
+        let result = tool.execute(args).await.unwrap();
+        assert!(result.success, "{result:?}");
+        assert!(
+            result.output.contains("Recovered conversation history"),
+            "{}",
+            result.output
+        );
+        assert!(result.output.contains("inspect workspace file"), "{}", result.output);
+        assert!(
+            result.output.contains("tool_result: file_read -> hello world"),
+            "child-segment tool row must be present: {}",
+            result.output
+        );
+        assert!(
+            result.output.contains("workspace file contains hello world"),
+            "{}",
+            result.output
+        );
+    }
+
+    // Another owner must still be refused.
+    let other_owner = tool
+        .execute(json!({
+            "action": "history",
+            "run_id": run_id,
+            "transcript": false,
+            "_zc_scope_trusted": true,
+            "_zc_scope": {
+                "workspace_id": "/tmp",
+                "channel": "telegram",
+                "sender": "bob",
+                "chat_type": "direct",
+                "chat_id": "chat-2",
+                "owner_id": "owner:/tmp:telegram:bob"
+            }
+        }))
+        .await
+        .unwrap();
+    assert!(
+        !other_owner.success,
+        "other owner must not read run history: {other_owner:?}"
+    );
+}

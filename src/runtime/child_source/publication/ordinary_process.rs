@@ -133,53 +133,18 @@ impl OrdinaryProcessLaunch {
             "ordinary worker manifest differs from its issued input: {}",
             differing.join(", ")
         );
-        let resolved = crate::providers::selection::check_with(
+        let resolved = verify_provider_selection(
             &publication.generation().effective,
             publication.provider_catalog(),
-            &selection.provider,
-            &selection.model,
-            selection.credential.clone(),
-            &crate::providers::catalog::Requirement::chat(),
-            crate::providers::catalog::UnknownPolicy::Invocation,
+            selection,
+            proof.provider_name(),
+            proof.model_name(),
+            proof.model_binding().pinned_provider_label(),
+            proof.model_binding().pinned_model(),
+            proof.model_binding().credential_reference(),
+            &worker.provider_name,
+            &worker.model,
         )?;
-        let source_provider = crate::providers::ProviderId::of(proof.provider_name());
-        // A route spelling (`hint:<name>`) also names its provider: the
-        // provider pinned at ingress is the route's, not the selection's.
-        let pinned_provider = crate::providers::ProviderId::of(proof.model_binding().pinned_provider_label());
-        let worker_provider = crate::providers::ProviderId::of(&worker.provider_name);
-        // Name the differing fields (never their values).
-        let differing: Vec<&str> = [
-            (
-                "resolved_provider",
-                crate::providers::ProviderId::of(resolved.provider_label()) == pinned_provider,
-            ),
-            (
-                "worker_provider",
-                worker_provider == source_provider || worker_provider == pinned_provider,
-            ),
-            // A route spelling (`hint:<name>`) resolves to the model pinned
-            // at ingress; the worker may carry either spelling of it.
-            (
-                "resolved_model",
-                resolved.model() == proof.model_binding().pinned_model(),
-            ),
-            (
-                "worker_model",
-                worker.model == proof.model_name() || worker.model == proof.model_binding().pinned_model(),
-            ),
-            (
-                "credential",
-                resolved.credential().reference() == proof.model_binding().credential_reference(),
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(field, equal)| (!equal).then_some(field))
-        .collect();
-        anyhow::ensure!(
-            differing.is_empty(),
-            "ordinary worker provider selection differs from its source: {}",
-            differing.join(", ")
-        );
         let route = crate::providers::selection::route_target(
             publication.provider_catalog(),
             &selection.provider,
@@ -275,5 +240,154 @@ impl OrdinaryProcessLaunch {
         }));
         worker.ordinary_source = Some(source);
         Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_provider_selection(
+    config: &crate::config::Config,
+    catalog: &crate::providers::catalog::CatalogView,
+    selection: &WorkerProviderSelection,
+    source_provider_name: &str,
+    source_model_name: &str,
+    pinned_provider_label: &str,
+    pinned_model: &str,
+    pinned_credential: &crate::providers::credentials::CredentialRef,
+    worker_provider_name: &str,
+    worker_model: &str,
+) -> anyhow::Result<crate::providers::catalog::ResolvedModel> {
+    let resolved = crate::providers::selection::check_with(
+        config,
+        catalog,
+        &selection.provider,
+        &selection.model,
+        selection.credential.clone(),
+        &crate::providers::catalog::Requirement::chat(),
+        crate::providers::catalog::UnknownPolicy::Invocation,
+    )?;
+    let source_provider = crate::providers::ProviderId::of(source_provider_name);
+    // A route spelling (`hint:<name>`) also names its provider: the
+    // provider pinned at ingress is the route's, not the selection's.
+    let pinned_provider = crate::providers::ProviderId::of(pinned_provider_label);
+    let worker_provider = crate::providers::ProviderId::of(worker_provider_name);
+    // Name the differing fields (never their values).
+    let differing: Vec<&str> = [
+        (
+            "resolved_provider",
+            crate::providers::ProviderId::of(resolved.provider_label()) == pinned_provider,
+        ),
+        (
+            "worker_provider",
+            worker_provider == source_provider || worker_provider == pinned_provider,
+        ),
+        // A route spelling (`hint:<name>`) resolves to the model pinned
+        // at ingress; the worker may carry either spelling of it.
+        ("resolved_model", resolved.model() == pinned_model),
+        (
+            "worker_model",
+            worker_model == source_model_name || worker_model == pinned_model,
+        ),
+        ("credential", resolved.credential().reference() == pinned_credential),
+        (
+            "selection_credential",
+            resolved.credential().reference() == &selection.credential,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(field, equal)| (!equal).then_some(field))
+    .collect();
+    anyhow::ensure!(
+        differing.is_empty(),
+        "ordinary worker provider selection differs from its source: {}",
+        differing.join(", ")
+    );
+    Ok(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::credentials::{CredentialRef, LegacySlot};
+
+    #[test]
+    fn cross_provider_hint_route_passes_with_resolved_credential_and_refuses_stale_credential() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let route_provider = "custom:http://127.0.0.1:9/v1";
+        let mut config = crate::config::Config::default();
+        config.workspace_dir = tmp.path().to_path_buf();
+        config.config_path = tmp.path().join("config.toml");
+        config.secrets.encrypt = false;
+        config.default_provider = Some("ollama".to_owned());
+        config.default_model = Some("prx-local-model".to_owned());
+        let profile = crate::config::manage::credentials::CredentialReferences::for_config(&config)
+            .expect("credential store")
+            .set(route_provider, "route-profile", "PRX-ROUTE-TEST-KEY")
+            .expect("store profile");
+        config.model_routes.push(crate::config::ModelRouteConfig {
+            settings: Default::default(),
+            hint: "remote".to_owned(),
+            provider: route_provider.to_owned(),
+            model: "remote-chat-model".to_owned(),
+            api_key: None,
+            credential_ref: Some(profile.id.clone()),
+        });
+        config.providers.models.push(
+            serde_json::from_value(serde_json::json!({
+                "provider": route_provider,
+                "model": "remote-chat-model",
+                "operations": ["chat"],
+                "native_tools": true
+            }))
+            .expect("model declaration"),
+        );
+
+        let catalog = crate::providers::selection::catalog_for(&config);
+        let pinned_cred = CredentialRef::Profile { id: profile.id.clone() };
+        let matching_selection = WorkerProviderSelection {
+            provider: "ollama".to_owned(),
+            model: "hint:remote".to_owned(),
+            credential: pinned_cred.clone(),
+        };
+        let resolved = verify_provider_selection(
+            &config,
+            &catalog,
+            &matching_selection,
+            "ollama",
+            "hint:remote",
+            route_provider,
+            "remote-chat-model",
+            &pinned_cred,
+            route_provider,
+            "remote-chat-model",
+        )
+        .expect("matching route credential must verify");
+        assert_eq!(resolved.credential().reference(), &pinned_cred);
+
+        let stale_selection = WorkerProviderSelection {
+            provider: "ollama".to_owned(),
+            model: "hint:remote".to_owned(),
+            credential: CredentialRef::LegacyInline(LegacySlot::Root),
+        };
+        let err = verify_provider_selection(
+            &config,
+            &catalog,
+            &stale_selection,
+            "ollama",
+            "hint:remote",
+            route_provider,
+            "remote-chat-model",
+            &pinned_cred,
+            route_provider,
+            "remote-chat-model",
+        )
+        .expect_err("stale pre-route credential must be refused before spawning");
+        assert!(
+            err.to_string().contains("selection_credential"),
+            "unexpected error: {err}"
+        );
+
+        let _ = crate::config::manage::credentials::CredentialReferences::for_config(&config)
+            .expect("credential store")
+            .remove(&profile.id);
     }
 }

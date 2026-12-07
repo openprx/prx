@@ -98,7 +98,12 @@ pub(crate) async fn recover_run_history(
     let mut messages = owner_scope
         .retain_admitted(transcript, |event| event.owner_id.as_deref())
         .into_iter()
-        .filter(|event| event.run_id.as_deref() == Some(run_id) || event.parent_run_id.as_deref() == Some(run_id))
+        .filter(|event| {
+            event.run_id.as_deref() == Some(run_id)
+                || event.parent_run_id.as_deref() == Some(run_id)
+                || (event.run_id.as_deref().is_some_and(is_segment_run)
+                    && segment_child_run(event).as_deref() == Some(run_id))
+        })
         .collect::<Vec<_>>();
     messages.sort_by_key(|a| a.id);
     if messages.len() > limit {
@@ -1245,5 +1250,97 @@ mod tests {
         assert!(!is_task_lifecycle_event("cron.job.failed"));
         assert!(is_task_lifecycle_event("task.spawned"));
         assert!(is_task_lifecycle_event("delegate.task.completed"));
+    }
+
+    #[tokio::test]
+    async fn recover_run_history_retains_child_segment_tool_rows_for_run_only() {
+        use crate::memory::{MemoryFabric, MessageEventScope};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let memory: Arc<dyn Memory> = Arc::new(SqliteMemory::new(tmp.path()).expect("sqlite memory"));
+        let fabric = MemoryFabric::new(Arc::clone(&memory), "/tmp");
+
+        let run_a_scope = MessageEventScope::new("sessions_spawn", MemoryVisibility::Workspace)
+            .with_session_key("spawn:run-a")
+            .with_run_id("run-a")
+            .with_owner_id(OWNER_A);
+        fabric
+            .record_inbound_user_message(run_a_scope.clone(), "run-a prompt", None, None)
+            .await
+            .expect("record run-a user");
+        let run_a_segment = MessageEventScope::new("sessions_spawn", MemoryVisibility::Session)
+            .with_session_key("spawn:run-a")
+            .with_run_id("child-segment:auth-a:0")
+            .with_owner_id(OWNER_A);
+        fabric
+            .record_tool_event(run_a_segment, "run-a tool output", None)
+            .await
+            .expect("record run-a segment tool");
+        let other_run_segment = MessageEventScope::new("sessions_spawn", MemoryVisibility::Session)
+            .with_session_key("spawn:run-other")
+            .with_run_id("child-segment:auth-other:0")
+            .with_owner_id(OWNER_A);
+        fabric
+            .record_tool_event(other_run_segment, "unrelated run tool output", None)
+            .await
+            .expect("record unrelated segment tool");
+        let other_owner_segment = MessageEventScope::new("sessions_spawn", MemoryVisibility::Session)
+            .with_session_key("spawn:run-a")
+            .with_run_id("child-segment:auth-b:0")
+            .with_owner_id(OWNER_B);
+        fabric
+            .record_tool_event(other_owner_segment, "other owner secret tool output", None)
+            .await
+            .expect("record other owner segment tool");
+        fabric
+            .record_worker_result(run_a_scope, "run-a final reply", None)
+            .await
+            .expect("record run-a result");
+        memory
+            .append_memory_event(MemoryEventInput {
+                agent_partition: None,
+                owner_id: Some(OWNER_A.to_string()),
+                event_id: None,
+                workspace_id: "/tmp".to_string(),
+                event_type: "task.completed".to_string(),
+                subject_table: "tasks".to_string(),
+                subject_id: "run-a".to_string(),
+                session_key: Some("spawn:run-a".to_string()),
+                run_id: None,
+                parent_run_id: None,
+                agent_id: None,
+                persona_id: None,
+                visibility: MemoryVisibility::Workspace,
+                payload_json: Some(json!({"task": "run-a prompt", "owner_id": OWNER_A}).to_string()),
+            })
+            .await
+            .expect("record task.completed");
+
+        let scope = isolated_args(Some(OWNER_A));
+        let history = recover_run_history(Some(&memory), "/tmp", &scope, "run-a", 50)
+            .await
+            .expect("recover run history")
+            .expect("run-a recovered");
+        let contents: Vec<&str> = history.messages.iter().map(|m| m.content.as_str()).collect();
+        assert!(
+            contents.iter().any(|c| c.contains("run-a tool output")),
+            "child-segment tool row for run-a must be retained: {contents:?}"
+        );
+        assert!(
+            contents.iter().any(|c| c.contains("run-a prompt")),
+            "run-a prompt must be retained: {contents:?}"
+        );
+        assert!(
+            contents.iter().any(|c| c.contains("run-a final reply")),
+            "run-a final reply must be retained: {contents:?}"
+        );
+        assert!(
+            !contents.iter().any(|c| c.contains("unrelated run tool output")),
+            "unrelated run segment must be excluded: {contents:?}"
+        );
+        assert!(
+            !contents.iter().any(|c| c.contains("other owner secret tool output")),
+            "other owner segment must be excluded: {contents:?}"
+        );
     }
 }

@@ -62,15 +62,17 @@ impl Tool for AgentsListTool {
             .iter()
             .map(|(name, cfg)| {
                 let agentic_tag = if cfg.agentic { " [agentic]" } else { "" };
+                let disabled_tag = if cfg.enabled { "" } else { " [disabled]" };
+                let status = if cfg.enabled { "enabled" } else { "disabled" };
                 let identity_dir = cfg.identity_dir.as_deref().unwrap_or("(workspace root)");
-                let spawn_enabled = cfg.spawn_enabled.unwrap_or(true);
+                let spawn_enabled = cfg.enabled && cfg.spawn_enabled.unwrap_or(true);
                 let model_line = if cfg.model.trim().is_empty() {
                     String::new()
                 } else {
                     format!("\n  Model: {}", cfg.model)
                 };
                 format!(
-                    "• **{name}**{agentic_tag}\n  Identity dir: {identity_dir}\n  Spawn enabled: {spawn_enabled}{model_line}\n  Provider: {}\n  Max depth: {}",
+                    "• **{name}**{agentic_tag}{disabled_tag}\n  Status: {status}\n  Identity dir: {identity_dir}\n  Spawn enabled: {spawn_enabled}{model_line}\n  Provider: {}\n  Max depth: {}",
                     crate::providers::redact_endpoint_userinfo(&cfg.provider),
                     cfg.max_depth
                 )
@@ -191,5 +193,34 @@ mod tests {
         assert!(result.output.contains("Identity dir: identities/alpha"));
         assert!(result.output.contains("Spawn enabled: false"));
         assert!(result.output.contains("Model: gpt-4o"));
+    }
+
+    #[tokio::test]
+    async fn disabled_agent_is_clearly_labeled() {
+        let mut agents = HashMap::new();
+        agents.insert("active".to_string(), make_agent("openai", "gpt-4o"));
+        let mut retired = make_agent("anthropic", "claude-3-5-sonnet");
+        retired.enabled = false;
+        retired.spawn_enabled = Some(true);
+        agents.insert("retired".to_string(), retired);
+
+        let tool = AgentsListTool::new(agents);
+        let result = tool.execute(json!({})).await.unwrap();
+        assert!(result.success);
+        assert!(
+            result.output.contains("**active**\n  Status: enabled"),
+            "{}",
+            result.output
+        );
+        assert!(
+            result.output.contains("**retired** [disabled]\n  Status: disabled"),
+            "{}",
+            result.output
+        );
+        let retired_block = result.output.split("**retired**").nth(1).expect("retired agent entry");
+        assert!(
+            retired_block.contains("Spawn enabled: false"),
+            "disabled agent must report Spawn enabled: false: {retired_block}"
+        );
     }
 }

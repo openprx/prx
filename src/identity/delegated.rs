@@ -1,7 +1,7 @@
 //! The same role instructions for inline, task and process delegation.
 use std::path::Path;
 
-pub const DEFAULT_PROMPT: &str = "You are a sub-agent handling a specific delegated task. Complete the task thoroughly and report results concisely. Focus only on the assigned task; do not ask clarifying questions.";
+pub const DEFAULT_PROMPT: &str = "You are a delegated leaf worker handling a specific assigned task directly. Execute the task yourself using the tools exposed to this session, complete it thoroughly, and report results concisely. Focus only on the assigned task; do not ask clarifying questions or try to re-delegate work.";
 
 /// Identity files establish the role; an explicit prompt adds role instructions.
 /// Missing configured directories are visible in diagnostics, never silently

@@ -340,3 +340,290 @@ fn spawn_event_scope_is_derived_from_runtime_envelope() {
     assert_eq!(lineage.parent_task_id.as_deref(), Some("parent-task"));
     assert_eq!(lineage.source_message_event_id.as_deref(), Some("msg-a"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn process_mode_cross_provider_hint_route_seals_resolved_route_credential() -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir()?;
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace)?;
+
+    let captured_manifest_path = tmp.path().join("captured-manifest.json");
+    let worker_script = tmp.path().join("capture-manifest-worker.sh");
+    let script_body = format!(
+        "#!/bin/sh\nIFS= read -r line\ndir=$(printf '%s' \"$line\" | sed -n 's/.*\"directory\":\"\\([^\"]*\\)\".*/\\1/p')\nif [ -n \"$dir\" ] && [ -f \"$dir/manifest.json\" ]; then\n  cp \"$dir/manifest.json\" '{path}'\nelse\n  printf '%s' \"$line\" > '{path}'\nfi\nprintf '%s\\n' '{{\"success\":false,\"output\":\"\",\"error\":\"captured_manifest\",\"cancelled\":false}}'\nexit 1\n",
+        path = captured_manifest_path.display()
+    );
+    std::fs::write(&worker_script, &script_body)?;
+    std::fs::set_permissions(&worker_script, std::fs::Permissions::from_mode(0o700))?;
+    let script_sha = hex::encode(Sha256::digest(script_body.as_bytes()));
+
+    let route_provider = "custom:http://127.0.0.1:9/v1";
+    let route_model = "remote-route-chat";
+    let mut config = crate::config::Config::default();
+    config.workspace_dir = workspace.clone();
+    config.config_path = workspace.join("config.toml");
+    config.secrets.encrypt = false;
+    config.memory.backend = "sqlite".to_owned();
+    config.default_provider = Some("ollama".to_owned());
+    config.default_model = Some("prx-local-model".to_owned());
+    config.sessions_spawn.default_mode = "process".to_owned();
+    config.sessions_spawn.process_memory_strategy = "shared_fabric".to_owned();
+
+    let profile = crate::config::manage::credentials::CredentialReferences::for_config(&config)?.set(
+        route_provider,
+        "d03-cross-provider",
+        "PRX-D03-ROUTE-KEY",
+    )?;
+    config.model_routes.push(crate::config::ModelRouteConfig {
+        settings: Default::default(),
+        hint: "remote-d03".to_owned(),
+        provider: route_provider.to_owned(),
+        model: route_model.to_owned(),
+        api_key: None,
+        credential_ref: Some(profile.id.clone()),
+    });
+    config.providers.models.push(serde_json::from_value(json!({
+        "provider": "ollama",
+        "model": "prx-local-model",
+        "operations": ["chat"],
+        "native_tools": true
+    }))?);
+    config.providers.models.push(serde_json::from_value(json!({
+        "provider": route_provider,
+        "model": route_model,
+        "operations": ["chat"],
+        "native_tools": true
+    }))?);
+    config.cost.prices.insert(
+        format!("{route_provider}/{route_model}"),
+        crate::config::schema::ModelPricing {
+            input: 1.0,
+            output: 1.0,
+            cache_write: 1.0,
+            cache_read: 1.0,
+        },
+    );
+    config.save().await?;
+
+    let catalog = providers::selection::catalog_for(&config);
+    let configured = providers::ConfiguredProviders::from_config(&config);
+    let memory = Arc::new(SqliteMemory::new(&workspace)?);
+    let memory_dyn: Arc<dyn Memory> = Arc::clone(&memory) as Arc<dyn Memory>;
+    let security = Arc::new(SecurityPolicy {
+        autonomy: crate::security::AutonomyLevel::Full,
+        workspace_dir: workspace.clone(),
+        ..SecurityPolicy::default()
+    });
+    let (ch, _) = RecordingChannel::new();
+    let tool = SessionsSpawnTool::new(
+        Arc::new(ch),
+        "ollama",
+        "prx-local-model",
+        0.7,
+        security,
+        workspace.clone(),
+        crate::config::MultimodalConfig::default(),
+        HashMap::new(),
+        None,
+        crate::providers::provider_runtime_options_from_config(&config),
+        config.sessions_spawn.clone(),
+    )
+    .with_test_parent_provider(Arc::new(EchoProvider {
+        response: "unused".into(),
+    }))
+    .with_hint_config(&config)
+    .with_model_catalog(catalog.clone())
+    .with_configured_providers(&configured)
+    .with_shared_memory(Arc::clone(&memory_dyn))
+    .with_event_recording(crate::memory::MemoryEventRecording::default())
+    .with_test_worker_executable(worker_script, script_sha, tmp.path().to_path_buf())?;
+
+    let mut spawn_args = with_spawn_grant(with_scope(
+        json!({
+            "task": "run cross-provider route in process mode",
+            "mode": "process",
+            "model": "hint:remote-d03"
+        }),
+        "wacli",
+        "chat-d03",
+    ));
+    if let Some(scope) = spawn_args
+        .get_mut("_zc_scope")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        scope.insert("workspace_id".to_owned(), json!(workspace.to_string_lossy().as_ref()));
+    }
+
+    let spawn_result = execute_admitted_spawn(&tool, spawn_args).await?;
+    assert!(
+        spawn_result.success,
+        "process spawn with cross-provider hint route should launch: {:?}",
+        spawn_result.error
+    );
+
+    let runs = tool.active_runs_arc();
+    let run_id = runs.read().await.first().expect("spawned process run").id.clone();
+    let _ = await_terminal_reason(&runs, &run_id).await;
+
+    let raw_manifest = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Ok(content) = tokio::fs::read_to_string(&captured_manifest_path).await
+                && !content.trim().is_empty()
+            {
+                return content;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("fake worker must receive signed manifest on stdin");
+
+    let manifest: WorkerManifest = serde_json::from_str(&raw_manifest)?;
+    let ordinary_source = manifest
+        .ordinary_source
+        .as_ref()
+        .expect("ordinary process manifest must carry ordinary_source");
+    let expected_cred = providers::credentials::CredentialRef::Profile { id: profile.id.clone() };
+    assert_eq!(manifest.route_hint.as_deref(), Some("remote-d03"));
+    assert_eq!(manifest.route_credential.as_ref(), Some(&expected_cred));
+    assert_eq!(ordinary_source.provider_selection.credential, expected_cred);
+
+    // Verify the exact worker-side invariant from `ordinary_source::restore`:
+    let selection = &ordinary_source.provider_selection;
+    let resolved = providers::selection::check_with(
+        &config,
+        &catalog,
+        &selection.provider,
+        &selection.model,
+        selection.credential.clone(),
+        &providers::catalog::Requirement::chat(),
+        providers::catalog::UnknownPolicy::Invocation,
+    )?;
+    let route = providers::selection::route_target(&catalog, &selection.provider, &selection.model)?;
+    assert_eq!(
+        providers::ProviderId::of(resolved.provider_label()),
+        providers::ProviderId::of(&manifest.provider_name)
+    );
+    assert_eq!(resolved.model(), manifest.model);
+    assert_eq!(resolved.credential().reference(), &selection.credential);
+    assert_eq!(route.map(|r| r.hint.as_str()), manifest.route_hint.as_deref());
+    assert_eq!(
+        manifest.route_credential.as_ref(),
+        route.map(|_| resolved.credential().reference())
+    );
+
+    let _ = crate::config::manage::credentials::CredentialReferences::for_config(&config)?.remove(&profile.id);
+    Ok(())
+}
+
+#[tokio::test]
+async fn spawn_rejects_disabled_agent_and_omits_it_from_available_list() -> anyhow::Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let cleanup = crate::runtime::turn_cleanup::CleanupScope::new(None, CancellationToken::new())?;
+    cleanup
+        .run(Box::pin(async {
+            let (ch, _) = RecordingChannel::new();
+            let mut agents = HashMap::new();
+            agents.insert("alpha".to_string(), make_agent_config(None));
+            let mut retired = make_agent_config(None);
+            retired.enabled = false;
+            agents.insert("retired".to_string(), retired);
+
+            let provider: Arc<dyn Provider> = Arc::new(EchoProvider { response: "ok".into() });
+            let mut config = crate::config::Config::default();
+            config.tool_tiering.always_include.push("sessions_spawn".to_owned());
+            config.workspace_dir = workspace.path().to_path_buf();
+            config.config_path = workspace.path().join("config.toml");
+            config.default_provider = Some("ollama".to_owned());
+            config.default_model = Some("prx-local-model".to_owned());
+            config.agents = agents.clone();
+            config.providers.models.push(serde_json::from_value(json!({
+                "provider": "ollama", "model": "prx-local-model", "operations": ["chat"],
+                "native_tools": true
+            }))?);
+            config.cost.prices.insert(
+                "ollama/prx-local-model".to_owned(),
+                crate::config::schema::ModelPricing {
+                    input: 1.0,
+                    output: 1.0,
+                    cache_write: 1.0,
+                    cache_read: 1.0,
+                },
+            );
+            config.save().await?;
+
+            let generation = crate::config::new_shared(config).pin();
+            let security = test_security();
+            let memory: Arc<dyn Memory> = Arc::new(crate::memory::SqliteMemory::new(workspace.path())?);
+            let tool = SessionsSpawnTool::new(
+                Arc::new(ch),
+                "ollama",
+                "prx-local-model",
+                0.7,
+                Arc::clone(&security),
+                workspace.path().to_path_buf(),
+                crate::config::MultimodalConfig::default(),
+                agents,
+                None,
+                crate::providers::ProviderRuntimeOptions::default(),
+                crate::config::SessionsSpawnConfig::default(),
+            )
+            .with_test_parent_provider(Arc::clone(&provider));
+            let runs = tool.active_runs_arc();
+            let tools_handle = tool.tools_handle();
+            let registry: Arc<Vec<Box<dyn Tool>>> = Arc::new(vec![Box::new(tool)]);
+            assert!(tools_handle.set(&registry));
+
+            let disabled_result = crate::chat::binding::tests::dispatch_unknown_agent_fixture(
+                crate::runtime::turn_publication::TurnPublication {
+                    generation: Arc::clone(&generation),
+                    registry: Arc::clone(&registry),
+                    mcp_tool: None,
+                    security: Arc::clone(&security),
+                    observer: Arc::new(NoopObserver),
+                    hooks: Arc::new(HookManager::new(workspace.path().to_path_buf())),
+                    memory: Arc::clone(&memory),
+                    plugin_generation: 0,
+                },
+                Arc::clone(&provider),
+                with_spawn_grant(json!({"task": "hello", "agent": "retired"})),
+            )
+            .await?;
+            assert!(!disabled_result.success);
+            let disabled_err = disabled_result.error.unwrap_or_default();
+            assert!(
+                disabled_err.contains("Agent 'retired' is disabled."),
+                "unexpected disabled-agent error: {disabled_err}"
+            );
+            assert!(
+                runs.read().await.is_empty(),
+                "disabled agent rejection must happen before registering any run"
+            );
+
+            let unknown_result = crate::chat::binding::tests::dispatch_unknown_agent_fixture(
+                crate::runtime::turn_publication::TurnPublication {
+                    generation,
+                    registry,
+                    mcp_tool: None,
+                    security,
+                    observer: Arc::new(NoopObserver),
+                    hooks: Arc::new(HookManager::new(workspace.path().to_path_buf())),
+                    memory,
+                    plugin_generation: 0,
+                },
+                provider,
+                with_spawn_grant(json!({"task": "hello", "agent": "missing"})),
+            )
+            .await?;
+            assert!(!unknown_result.success);
+            let unknown_err = unknown_result.error.unwrap_or_default();
+            assert!(unknown_err.contains("alpha"), "{unknown_err}");
+            assert!(!unknown_err.contains("retired"), "{unknown_err}");
+            Ok(())
+        }))
+        .await
+}

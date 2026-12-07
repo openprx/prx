@@ -213,6 +213,41 @@ fn schema_has_required_fields() {
     assert!(enum_strs.contains(&"steer"));
 }
 
+#[test]
+fn schema_omits_disabled_agents_from_available_list() {
+    let (ch, _) = RecordingChannel::new();
+    let mut agents = HashMap::new();
+    agents.insert("alpha".to_string(), make_agent_config(None));
+    let mut retired = make_agent_config(None);
+    retired.enabled = false;
+    agents.insert("retired".to_string(), retired);
+
+    let tool = SessionsSpawnTool::new(
+        Arc::new(ch),
+        "ollama",
+        "prx-local-model",
+        0.7,
+        test_security(),
+        std::path::PathBuf::from("/tmp"),
+        crate::config::MultimodalConfig::default(),
+        agents,
+        None,
+        crate::providers::ProviderRuntimeOptions::default(),
+        crate::config::SessionsSpawnConfig::default(),
+    )
+    .with_test_parent_provider(Arc::new(EchoProvider { response: "ok".into() }));
+
+    let schema = tool.execution_schema();
+    let desc = schema["properties"]["agent"]["description"]
+        .as_str()
+        .expect("agent description string");
+    assert!(desc.contains("alpha"), "enabled agent should be advertised: {desc}");
+    assert!(
+        !desc.contains("retired"),
+        "disabled agent must not be advertised in schema: {desc}"
+    );
+}
+
 /// BUG-12: an inline `provider` override (no named agent) must drive a
 /// provider rebuild. Using an invalid provider name proves the override is
 /// consumed: provider creation fails naming the inline override, not the

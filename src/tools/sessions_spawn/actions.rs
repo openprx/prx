@@ -354,6 +354,35 @@ impl SessionsSpawnTool {
         let entries = run.history.read().await;
         let usage = format_run_usage(&run.token_usage_records);
         if entries.is_empty() {
+            // A process-mode run keeps no in-process transcript: once it has ended,
+            // fall back to durable history under the caller's exact scope and partition.
+            let terminal = matches!(
+                run.status,
+                SubAgentStatus::Completed(_) | SubAgentStatus::Failed(_) | SubAgentStatus::Cancelled(_)
+            );
+            if terminal && let Some(fabric) = self.memory_fabric() {
+                drop(entries);
+                drop(runs);
+                let memory = fabric.memory();
+                let limit = last_n.unwrap_or(DEFAULT_HISTORY_LAST_N);
+                if let Some(history) =
+                    sessions_read_model::recover_run_history(Some(&memory), fabric.workspace_id(), args, run_id, limit)
+                        .await?
+                {
+                    return Ok(ToolResult {
+                        success: true,
+                        output: format_recovered_spawn_history(run_id, &history, max_chars_per_entry, &usage),
+                        error: None,
+                    });
+                }
+                return Ok(ToolResult {
+                    success: true,
+                    output: format!(
+                        "No history entries for run `{run_id}` (ended; no durable history was found).\nmetadata: source=runtime, manageable=true, usage={usage}"
+                    ),
+                    error: None,
+                });
+            }
             let status = match &run.status {
                 SubAgentStatus::Running => "still running, no history captured yet",
                 SubAgentStatus::AwaitingInput { .. } => "awaiting approval, no history captured yet",
@@ -728,4 +757,48 @@ fn bounded_display(text: &str, max_chars: usize) -> String {
     } else {
         redacted
     }
+}
+
+fn format_recovered_spawn_history(
+    run_id: &str,
+    history: &sessions_read_model::RecoveredRunHistory,
+    max_chars_per_entry: usize,
+    usage: &str,
+) -> String {
+    if !history.messages.is_empty() {
+        let total = history.messages.len();
+        let lines: Vec<String> = history
+            .messages
+            .iter()
+            .map(|event| {
+                let body = bounded_display(&event.content, max_chars_per_entry);
+                format!("[{}] **{}** {}: {}", event.created_at, event.role, event.source, body)
+            })
+            .collect();
+        return format!(
+            "Recovered conversation history for sub-agent `{run_id}` from memory ({total} entries):\nmetadata: source=memory, manageable=true, usage={usage}\n\n{}",
+            lines.join("\n\n")
+        );
+    }
+
+    let status = match history.run.status {
+        sessions_read_model::RecoveredTaskStatus::Running => "running",
+        sessions_read_model::RecoveredTaskStatus::Completed => "completed",
+        sessions_read_model::RecoveredTaskStatus::Failed => "failed",
+        sessions_read_model::RecoveredTaskStatus::Cancelled => "cancelled",
+    };
+    let task = history.run.task.as_deref().unwrap_or("(task unavailable)");
+    let detail = history
+        .run
+        .status_detail
+        .as_deref()
+        .unwrap_or(history.run.last_event_type.as_str());
+    format!(
+        "Recovered task ledger for `{run_id}` from memory:\nmetadata: source=memory, manageable=true, usage={usage}\n\n\
+         status: {status}\n\
+         task: {task}\n\
+         last_event: {} at {}\n\
+         detail: {detail}",
+        history.run.last_event_type, history.run.last_event_at
+    )
 }

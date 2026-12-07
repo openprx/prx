@@ -83,7 +83,10 @@ impl SessionsSpawnTool {
             Some(crate::session_worker::protocol::WorkerProviderSelection {
                 provider: provider.clone(),
                 model: model.clone(),
-                credential: child_credential.clone().context("process child credential missing")?,
+                credential: route_credential
+                    .clone()
+                    .or_else(|| child_credential.clone())
+                    .context("process child credential missing")?,
             })
         } else {
             None

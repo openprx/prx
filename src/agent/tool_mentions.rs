@@ -38,6 +38,9 @@ const STORE_INDEX_READ_GET_ONLY: &str = " Read one in full with memory_get <key>
 const STORE_INDEX_READ_RECALL_ONLY: &str = " Search them with memory_recall.";
 /// The prompt-guided inspection clause without its tool part.
 const TASK_GUIDED_INSPECTION_WITHOUT_TOOLS: &str = ".";
+/// [`ORCHESTRATION_COMPLEX_WORK`] without the delegation clause when neither
+/// `sessions_spawn` nor `delegate` is exposed.
+const ORCHESTRATION_COMPLEX_WORK_WITHOUT_DELEGATION: &str = "For complex work, use projects/topics and goals/steps when exposed; schedule and monitor recurring work when requested; use skills for specialist procedures; and audit the final result before completion.\n";
 
 /// The names of the tools one request publishes.
 struct FinalTools<'a> {
@@ -61,6 +64,10 @@ impl<'a> FinalTools<'a> {
 
     fn has_memory_tool(&self) -> bool {
         self.names.iter().any(|name| name.starts_with("memory_"))
+    }
+
+    fn has_delegation_tool(&self) -> bool {
+        self.has("sessions_spawn") || self.has("delegate")
     }
 }
 
@@ -100,7 +107,7 @@ const MENTIONS: &[Mention] = &[
     },
     Mention {
         text: ORCHESTRATION_COMPLEX_WORK,
-        fit: drop_without_tools,
+        fit: orchestration_complex_work,
     },
     Mention {
         text: ORCHESTRATION_CONDITIONAL_CAPABILITIES,
@@ -194,6 +201,16 @@ fn orchestration_discovery(tools: &FinalTools<'_>) -> Option<&'static str> {
     }
 }
 
+fn orchestration_complex_work(tools: &FinalTools<'_>) -> Option<&'static str> {
+    if tools.is_empty() {
+        Some("")
+    } else if !tools.has_delegation_tool() {
+        Some(ORCHESTRATION_COMPLEX_WORK_WITHOUT_DELEGATION)
+    } else {
+        None
+    }
+}
+
 fn drop_without_memory_tool(tools: &FinalTools<'_>) -> Option<&'static str> {
     (!tools.has_memory_tool()).then_some("")
 }
@@ -265,4 +282,82 @@ pub(crate) fn fit_system_prompt_to_tools(messages: &mut [ChatMessage], tools: &[
         }
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::layout::{PromptInputs, Source};
+    use crate::context::sources::OrchestrationSection;
+
+    fn spec(name: &str) -> ToolSpec {
+        ToolSpec {
+            name: name.to_owned(),
+            description: String::new(),
+            parameters: serde_json::json!({"type": "object"}),
+        }
+    }
+
+    fn rendered_orchestration() -> String {
+        let inputs = PromptInputs {
+            workspace_dir: std::path::Path::new("/tmp"),
+            model_name: "test-model",
+            skills: &[],
+            identity_config: None,
+            bootstrap_max_chars: Some(1024),
+            native_tools: true,
+            autonomy: crate::security::AutonomyLevel::Full,
+        };
+        OrchestrationSection
+            .render(&inputs)
+            .expect("orchestration renders")
+            .expect("orchestration segment")
+            .text
+    }
+
+    #[test]
+    fn strips_delegation_clause_when_delegation_tools_are_absent() {
+        let mut messages = vec![ChatMessage::system(rendered_orchestration())];
+        let tools = vec![spec("file_read"), spec("shell")];
+
+        let changed = fit_system_prompt_to_tools(&mut messages, &tools);
+
+        assert!(changed);
+        let content = &messages[0].content;
+        assert!(
+            !content.contains("delegate independent work to sessions or agents when useful"),
+            "delegation clause must be stripped when neither sessions_spawn nor delegate is exposed: {content}"
+        );
+        assert!(
+            content.contains("For complex work, use projects/topics and goals/steps when exposed; schedule and monitor recurring work when requested;"),
+            "surrounding orchestration guidance must remain intact: {content}"
+        );
+    }
+
+    #[test]
+    fn keeps_delegation_clause_when_sessions_spawn_or_delegate_is_present() {
+        for delegation_tool in ["sessions_spawn", "delegate"] {
+            let mut messages = vec![ChatMessage::system(rendered_orchestration())];
+            let tools = vec![spec("file_read"), spec(delegation_tool)];
+
+            fit_system_prompt_to_tools(&mut messages, &tools);
+
+            assert!(
+                messages[0]
+                    .content
+                    .contains("delegate independent work to sessions or agents when useful"),
+                "delegation clause should stay when `{delegation_tool}` is exposed"
+            );
+        }
+    }
+
+    #[test]
+    fn drops_complex_work_sentence_when_no_tools_are_exposed() {
+        let mut messages = vec![ChatMessage::system(rendered_orchestration())];
+
+        let changed = fit_system_prompt_to_tools(&mut messages, &[]);
+
+        assert!(changed);
+        assert!(!messages[0].content.contains("For complex work,"));
+    }
 }

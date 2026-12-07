@@ -451,6 +451,9 @@ impl SessionsSpawnTool {
         let selected_agent = match agent_name.as_deref() {
             Some(name) => match agents.get(name) {
                 Some(cfg) => {
+                    if !cfg.enabled {
+                        return Ok(SpawnOutcome::rejected(format!("Agent '{name}' is disabled.")));
+                    }
                     // At Full `spawn_enabled` does not limit the caller.
                     let caller_full = crate::security::agent_level::call_level(
                         crate::tools::effective_autonomy::current(),
@@ -476,7 +479,7 @@ impl SessionsSpawnTool {
                 None => {
                     let mut available = agents
                         .iter()
-                        .filter(|(_, cfg)| cfg.spawn_enabled.unwrap_or(true))
+                        .filter(|(_, cfg)| cfg.enabled && cfg.spawn_enabled.unwrap_or(true))
                         .map(|(name, _)| name.as_str())
                         .collect::<Vec<_>>();
                     available.sort_unstable();

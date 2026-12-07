@@ -17,7 +17,7 @@ impl SessionsSpawnTool {
                 let mut available_agents = self
                     .agents
                     .iter()
-                    .filter(|(_, cfg)| cfg.spawn_enabled.unwrap_or(true))
+                    .filter(|(_, cfg)| cfg.enabled && cfg.spawn_enabled.unwrap_or(true))
                     .map(|(name, _)| name.as_str())
                     .collect::<Vec<_>>();
                 available_agents.sort_unstable();
