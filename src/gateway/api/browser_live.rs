@@ -4,7 +4,7 @@
 use super::{AppState, extract_resource_auth_token};
 use crate::browser_live::{
     BrowserControlState, BrowserLiveError, BrowserLiveHub, BrowserWsClientCommand, BrowserWsServerEvent,
-    CreateBrowserSessionRequest, NavigateBrowserRequest,
+    CreateBrowserSessionRequest, NavigateBrowserRequest, SaveSkillRequest,
 };
 use axum::{
     Json,
@@ -86,6 +86,46 @@ pub async fn navigate_session(
 pub async fn delete_session(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
     state.browser_live.close_session(&id).await.map_err(map_browser_error)?;
     Ok(Json(json!({ "deleted": true })))
+}
+
+/// `GET /api/browser/sessions/{id}/record`
+pub async fn get_recording(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let recording = state.browser_live.get_recording(&id).map_err(map_browser_error)?;
+    Ok(Json(json!({ "recording": recording })))
+}
+
+/// `POST /api/browser/sessions/{id}/record/start`
+pub async fn start_recording(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let (session, recording) = state.browser_live.start_recording(&id).map_err(map_browser_error)?;
+    Ok(Json(json!({ "session": session, "recording": recording })))
+}
+
+/// `POST /api/browser/sessions/{id}/record/stop`
+pub async fn stop_recording(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let (session, recording) = state.browser_live.stop_recording(&id).map_err(map_browser_error)?;
+    Ok(Json(json!({ "session": session, "recording": recording })))
+}
+
+/// `DELETE /api/browser/sessions/{id}/record`
+pub async fn clear_recording(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let recording = state.browser_live.clear_recording(&id).map_err(map_browser_error)?;
+    Ok(Json(json!({ "recording": recording })))
+}
+
+/// `POST /api/browser/sessions/{id}/record/save`
+pub async fn save_recording(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<SaveSkillRequest>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let saved = state
+        .browser_live
+        .save_recording_as_skill(&id, req)
+        .await
+        .map_err(map_browser_error)?;
+    let payload = serde_json::to_value(&saved)
+        .map_err(|err| map_browser_error(BrowserLiveError::StorageFailed(err.to_string())))?;
+    Ok((StatusCode::CREATED, Json(payload)))
 }
 
 /// `GET /api/browser/sessions/{id}/ws`

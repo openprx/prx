@@ -203,6 +203,16 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/browser/sessions/{id}/takeover", post(browser_live::takeover_session))
         .route("/browser/sessions/{id}/release", post(browser_live::release_session))
         .route("/browser/sessions/{id}/navigate", post(browser_live::navigate_session))
+        .route(
+            "/browser/sessions/{id}/record",
+            get(browser_live::get_recording).delete(browser_live::clear_recording),
+        )
+        .route(
+            "/browser/sessions/{id}/record/start",
+            post(browser_live::start_recording),
+        )
+        .route("/browser/sessions/{id}/record/stop", post(browser_live::stop_recording))
+        .route("/browser/sessions/{id}/record/save", post(browser_live::save_recording))
         .route("/console/bootstrap", get(console_diy::bootstrap))
         .merge(console_diy::router())
         .route("/prompts", get(prompts::list).post(prompts::create))
