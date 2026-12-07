@@ -28,6 +28,7 @@ mod hooks;
 mod identity;
 mod xin_jobs;
 pub(in crate::gateway) use identity::verify_startup_identity;
+mod connectors;
 mod jobs;
 mod local_probe;
 mod logs;
@@ -267,6 +268,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         // Phase 2: read-only endpoints
         .route("/hooks", get(hooks::get_hooks))
         .route("/mcp/servers", get(mcp::get_mcp_servers))
+        .merge(connectors::router())
         .route("/skills", get(skills::get_skills))
         .route("/skills/discover", get(skills::discover_skills))
         .route("/skills/install", post(skills::install_skill))
