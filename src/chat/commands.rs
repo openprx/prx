@@ -298,25 +298,21 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
     },
     CommandSpec {
+        name: "/effort",
+        aliases: &["/think", "/reasoning"],
+        args_hint: "<low|medium|high|xhigh|default>",
+        description: "Show or set reasoning effort for this session",
+        arg: CommandArgSpec {
+            source: CommandArgSource::Static(super::model_commands::EFFORT_CANDIDATES),
+        },
+    },
+    CommandSpec {
         name: "/level",
         aliases: &[],
-        args_hint: "<low|medium|high>",
+        args_hint: "<low|medium|high|xhigh|default>",
         description: "Choose a model level for this session",
         arg: CommandArgSpec {
-            source: CommandArgSource::Static(&[
-                CommandArgCandidate {
-                    value: "low",
-                    description: "Use the model's low level",
-                },
-                CommandArgCandidate {
-                    value: "medium",
-                    description: "Use the model's medium level",
-                },
-                CommandArgCandidate {
-                    value: "high",
-                    description: "Use the model's high level",
-                },
-            ]),
+            source: CommandArgSource::Static(super::model_commands::EFFORT_CANDIDATES),
         },
     },
     CommandSpec {
@@ -604,7 +600,9 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
         "/cost" => CommandResult::HandledWithOutput(format_cost_feedback(ctx.chat_session)),
         "/workers" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.workers_none")),
         "/model" => CommandResult::HandledWithOutput(format_model_feedback(ctx.provider_name, ctx.model_name)),
-        "/level" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.level_usage")),
+        "/effort" | "/level" | "/think" | "/reasoning" => {
+            CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.level_usage"))
+        }
         "/provider" => {
             let provider = crate::providers::redact_endpoint_userinfo(ctx.provider_name);
             CommandResult::HandledWithOutput(crate::i18n::tr_args(
@@ -840,7 +838,7 @@ pub(crate) fn format_cost_feedback(chat_session: &session::ChatSession) -> Strin
     )
 }
 
-fn format_model_feedback(provider_name: &str, model_name: &str) -> String {
+pub(super) fn format_model_feedback(provider_name: &str, model_name: &str) -> String {
     let mut feedback = crate::i18n::tr_args("chat.cmd.model_current", &[("model", model_name)]);
     if let Ok(release) = crate::providers::catalog::ReleaseCatalog::embedded_ref() {
         let mut models = release.listed_models(provider_name);

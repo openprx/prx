@@ -54,6 +54,25 @@
         // subtask actually requests on the next turn), and (c) dispatching ModelChanged so the reducer
         // updates session.model → the status bar reflects it immediately. A bare `/model` (no
         // argument) is still handed to dispatch, which shows the current model.
+        if user_input == "/model" {
+            let mut feedback = commands::format_model_feedback(provider_name, &current_model_owned);
+            if let Some(line) =
+                super::model_commands::format_active_effort_line(provider_name, &current_model_owned, &provider_runtime_options)
+            {
+                feedback.push('\n');
+                feedback.push_str(&line);
+            }
+            emit_chat_output(&feedback);
+            continue;
+        }
+        if super::model_commands::is_effort_status_command(&user_input) {
+            emit_chat_output(&super::model_commands::format_effort_status(
+                provider_name,
+                &current_model_owned,
+                &provider_runtime_options,
+            ));
+            continue;
+        }
         if user_input == "/model save-default" {
             let saved = super::model_commands::save_default(&config, provider_name, &current_model_owned, &provider_runtime_options).await;
             match saved {
@@ -62,9 +81,8 @@
             }
             continue;
         }
-        let model_command = user_input.strip_prefix("/model ");
-        let level_command = user_input.strip_prefix("/level ");
-        if model_command.is_some() || level_command.is_some() {
+        let is_effort_command = super::model_commands::is_effort_command(&user_input);
+        if is_effort_command || user_input.starts_with("/model ") {
             let (new_model, candidate_options) = match super::model_commands::selection(&user_input, &current_model_owned, provider_name, &provider_runtime_options) {
                 Ok(selection) => selection,
                 Err(error) => { emit_chat_output(&crate::security::redaction::redact_provider_text(&format!("{error:#}"))); continue; }
@@ -128,9 +146,11 @@
                     }
                     // emit_chat_output already nudges the renderer (try_send on
                     // the TUI redraw channel) so the status bar repaints.
-                    emit_chat_output(&format!(
-                        "Switched model to {new_model} (provider {}). Applies from the next turn.",
-                        providers::redact_endpoint_userinfo(&provider_name)
+                    emit_chat_output(&super::model_commands::format_switch_confirmation(
+                        is_effort_command,
+                        provider_name,
+                        new_model,
+                        &provider_runtime_options,
                     ));
                 }
                 Err(e) => {
