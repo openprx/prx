@@ -394,16 +394,30 @@ impl SessionsSpawnTool {
         let monitor_operator_terminal = Arc::clone(&operator_terminal);
         let monitor_active_runs = active_runs.clone();
         let monitor_progress = Arc::clone(&process_progress);
+        // The launching turn's hook identity, read on the spawning task: the
+        // spawned monitor task has no task-locals, so the process child's
+        // `child_started` / `child_finished` / `child_failed` events would
+        // otherwise be lost (`notify` needs the identity).
+        let launch_hook_identity = crate::hooks::current_identity();
         let jh = crate::agent::channel_approval::spawn(crate::runtime::registry::scope_current(
             process_work_id,
-            SPAWN_EXECUTION_CONTEXT.scope(
-                process_execution_ctx,
-                crate::agent::idle::scope_beat(Some(Arc::clone(&monitor_progress)), Box::pin(async move {
-                    let _message_permit=message_permit;
-                    let _message_input=message_input;
-                    let _message_turn=message_turn;
-                    Box::pin(async {
-                        tracing::info!(run_id = %rid, "Sub-agent process starting");
+            crate::hooks::identity_scope_optional(
+                launch_hook_identity,
+                SPAWN_EXECUTION_CONTEXT.scope(
+                    process_execution_ctx,
+                    crate::agent::idle::scope_beat(Some(Arc::clone(&monitor_progress)), Box::pin(async move {
+                        let _message_permit=message_permit;
+                        let _message_input=message_input;
+                        let _message_turn=message_turn;
+                        Box::pin(async {
+                            tracing::info!(run_id = %rid, "Sub-agent process starting");
+                            let child_events = crate::hooks::ChildRun::started(
+                                &process_session_scope_key,
+                                Some(rid.as_str()),
+                                "sessions_spawn",
+                                process_agent_id.as_deref(),
+                                task_owned.chars().count(),
+                            );
 
                         let worker_result = Box::pin(run_sub_agent_process(
                             &rid,
@@ -487,6 +501,7 @@ impl SessionsSpawnTool {
                                     Ok(error) => error,
                                     Err(error) => {
                                         tracing::error!(run_id = %rid, error = %error, "verified startup result invalid");
+                                        child_events.failed(false, "verified startup failure detail missing");
                                         return;
                                     }
                                 };
@@ -499,6 +514,7 @@ impl SessionsSpawnTool {
                             }
                             Ok(ProcessWorkerOutcome::UnverifiedStartupFailure(_)) => {
                                 tracing::error!(run_id = %rid, "unverified startup failure escaped process owner");
+                                child_events.failed(false, "unverified startup failure escaped process owner");
                                 return;
                             }
                             Ok(ProcessWorkerOutcome::Finished(result)) if result.success => {
@@ -633,6 +649,15 @@ impl SessionsSpawnTool {
                             }
                         };
 
+                        match &status {
+                            SubAgentStatus::Completed(output) => child_events.finished(output.chars().count()),
+                            SubAgentStatus::Cancelled(reason) => child_events.failed(true, reason),
+                            SubAgentStatus::Failed(reason) => child_events.failed(worker_cancelled, reason),
+                            SubAgentStatus::Running | SubAgentStatus::AwaitingInput { .. } => {
+                                child_events.failed(worker_cancelled, &result_text);
+                            }
+                        }
+
                         let announce = format_announce_message(&rid, &status, &result_text);
                         // An exiting owner waits only for finalization, so the run's
                         // durable terminal row is written before the commit publishes it.
@@ -761,6 +786,7 @@ impl SessionsSpawnTool {
                     })
                     .await;
                 })),
+                ),
             ),
         ));
 

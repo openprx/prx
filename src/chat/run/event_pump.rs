@@ -17,9 +17,9 @@ loop {
             message_inbox=super::message_inbox::ChatInbox::open(&config,&chat_session_key)?;
         }
         #[cfg(feature="terminal-tui")]
-        let message_idle = per_turn_contexts.is_empty();
+        let message_idle = per_turn_contexts.is_empty() && input_backlog.is_empty();
         #[cfg(not(feature="terminal-tui"))]
-        let message_idle = true;
+        let message_idle = input_backlog.is_empty();
         if let Some(inbox)=message_inbox.as_mut().filter(|_| message_idle) {
             match inbox.poll() {
                 Ok(inputs)=>for input in inputs {
@@ -529,6 +529,17 @@ loop {
                             ),
                         );
                     }
+                }
+                continue;
+            }
+            () = async {
+                match message_inbox.as_mut() {
+                    Some(inbox) => inbox.notified().await,
+                    None => std::future::pending::<()>().await,
+                }
+            }, if message_idle && message_inbox.is_some() => {
+                if let Some(inbox) = message_inbox.as_mut() {
+                    inbox.wake();
                 }
                 continue;
             }

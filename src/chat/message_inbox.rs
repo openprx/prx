@@ -95,8 +95,13 @@ impl ChatInbox {
     pub(super) const fn wake(&mut self) {
         self.wake = true;
     }
+    pub(super) async fn notified(&mut self) {
+        self.inbox.notified().await;
+    }
     pub(super) fn poll(&mut self) -> anyhow::Result<Vec<MessageInput>> {
-        if !std::mem::take(&mut self.wake) && !self.inbox.take_notification() {
+        let woken = std::mem::take(&mut self.wake);
+        let notified = self.inbox.take_notification();
+        if !woken && !notified {
             return Ok(Vec::new());
         }
         let inputs = self.inbox.poll()?;
@@ -106,6 +111,9 @@ impl ChatInbox {
             {
                 self.pending.insert(event.to_string(), input.clone());
             }
+        }
+        if !inputs.is_empty() && self.inbox.has_unread() {
+            self.wake = true;
         }
         Ok(inputs)
     }
@@ -311,4 +319,117 @@ async fn resolve_target_session(
         return Ok(format!("{prefix}:{token}"));
     }
     Ok(token.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::execution::ToolExecutionContext;
+    use crate::tools::sessions_spawn::MailboxAnnouncement;
+
+    fn sqlite_config(dir: &std::path::Path) -> crate::config::Config {
+        let mut config = crate::config::Config::default();
+        config.workspace_dir = dir.to_path_buf();
+        config.config_path = dir.join("config.toml");
+        config.memory.backend = "sqlite".to_owned();
+        config
+    }
+
+    #[tokio::test]
+    async fn chat_mailbox_announcement_wakes_chat_inbox_with_auto_start() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config = sqlite_config(dir.path());
+        let chat_session_key = crate::runtime::envelope::RuntimeEnvelope::chat_canonical_session_key("chat-wake-1");
+        let mut inbox = ChatInbox::open(&config, &chat_session_key)?.expect("sqlite backend must open ChatInbox");
+        // Drain initial open wake so only the incoming announcement triggers wakeup.
+        assert!(inbox.poll()?.is_empty());
+
+        let workspace_id = config.workspace_id().into_owned();
+        let envelope = crate::chat::chat_runtime_envelope(&workspace_id, &chat_session_key);
+        let context = ToolExecutionContext::new(envelope, "private").with_chat_id("terminal:user");
+        let announcement = MailboxAnnouncement::capture_from_context(
+            &context,
+            &config,
+            Some("terminal:user"),
+            "spawn:run-chat-1",
+            None,
+        )
+        .expect("RuntimeSource::Chat must capture MailboxAnnouncement");
+
+        let delivered = announcement
+            .deliver("run-chat-1", true, "child finished cleanly", &[])
+            .await;
+        assert!(delivered, "MailboxAnnouncement::deliver must succeed for prx chat");
+
+        // The live inbox notification must wake promptly without waiting for a timer tick.
+        tokio::time::timeout(std::time::Duration::from_secs(2), inbox.notified())
+            .await
+            .expect("ChatInbox::notified must resolve immediately after mailbox delivery");
+        inbox.wake();
+
+        let inputs = inbox.poll()?;
+        assert_eq!(inputs.len(), 1, "expected one adopted mailbox input");
+        let input = inputs.first().expect("checked len == 1");
+        assert!(
+            input.auto_start(),
+            "subagent completion announcement must auto-start parent turn"
+        );
+        assert!(
+            input.text.contains("child finished cleanly"),
+            "expected child result in mailbox input, got: {}",
+            input.text
+        );
+        let channel_msg = channel_input(input)?;
+        let taken = inbox.take_input(&channel_msg)?;
+        assert!(
+            taken.is_some(),
+            "ChatInbox::take_input must verify and yield the queued announcement"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn chat_inbox_rearms_wake_when_multiple_announcements_queue() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config = sqlite_config(dir.path());
+        let chat_session_key = crate::runtime::envelope::RuntimeEnvelope::chat_canonical_session_key("chat-wake-2");
+        let mut inbox = ChatInbox::open(&config, &chat_session_key)?.expect("sqlite backend must open ChatInbox");
+        assert!(inbox.poll()?.is_empty());
+
+        let workspace_id = config.workspace_id().into_owned();
+        let envelope = crate::chat::chat_runtime_envelope(&workspace_id, &chat_session_key);
+        let context = ToolExecutionContext::new(envelope, "private").with_chat_id("terminal:user");
+
+        let first = MailboxAnnouncement::capture_from_context(
+            &context,
+            &config,
+            Some("terminal:user"),
+            "spawn:run-multi-1",
+            None,
+        )
+        .expect("capture first");
+        let second = MailboxAnnouncement::capture_from_context(
+            &context,
+            &config,
+            Some("terminal:user"),
+            "spawn:run-multi-2",
+            None,
+        )
+        .expect("capture second");
+
+        assert!(first.deliver("run-multi-1", true, "first result", &[]).await);
+        assert!(second.deliver("run-multi-2", true, "second result", &[]).await);
+
+        let batch1 = inbox.poll()?;
+        assert_eq!(batch1.len(), 1);
+        assert!(batch1[0].auto_start());
+        assert!(batch1[0].text.contains("first result"));
+
+        // Second poll succeeds immediately without waiting for another notification or tick.
+        let batch2 = inbox.poll()?;
+        assert_eq!(batch2.len(), 1);
+        assert!(batch2[0].auto_start());
+        assert!(batch2[0].text.contains("second result"));
+        Ok(())
+    }
 }

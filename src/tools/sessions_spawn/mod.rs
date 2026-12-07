@@ -29,6 +29,8 @@ mod events;
 mod failure;
 mod live_usage;
 mod mailbox_announce;
+#[cfg(test)]
+pub(crate) use self::mailbox_announce::MailboxAnnouncement;
 mod memory_scope;
 mod message_lifetime;
 mod monitor;

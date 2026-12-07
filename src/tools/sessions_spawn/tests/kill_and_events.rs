@@ -483,3 +483,177 @@ async fn spawn_persists_no_secret_from_a_provider_error() {
     // so only the tempdir holding the SQLite memory is scanned.
     assert_nothing_under_persists_the_probe_secret(tmp.path());
 }
+
+/// Process-mode startup failure (worker refuses before writing `turn.finalized`)
+/// must both:
+/// 1. Emit `child_started` and `child_failed` lifecycle hooks under the parent
+///    turn's `HookIdentity`, and
+/// 2. Transition the durable `child_sessions` row in SQLite from `running` to
+///    terminal `failed` with `ended_at` set.
+#[cfg(unix)]
+#[tokio::test]
+async fn process_mode_startup_failure_emits_child_hooks_and_marks_child_session_failed() -> anyhow::Result<()> {
+    use sha2::{Digest as _, Sha256};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let tmp = tempfile::TempDir::new()?;
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace)?;
+
+    // Install workspace hooks logging `child_started` and `child_failed` envelopes.
+    let hooks_log = tmp.path().join("hooks.jsonl");
+    let hook_cmd = format!(
+        "cat \"$PRX_HOOK_PAYLOAD_FILE\" >> '{}'; echo >> '{}'",
+        hooks_log.display(),
+        hooks_log.display()
+    );
+    let hooks_json = json!({
+        "timeout_ms": 10_000,
+        "hooks": {
+            "child_started": [{"command": "sh", "args": ["-c", hook_cmd], "stdin_json": false}],
+            "child_failed": [{"command": "sh", "args": ["-c", hook_cmd], "stdin_json": false}],
+            "child_finished": [{"command": "sh", "args": ["-c", hook_cmd], "stdin_json": false}]
+        }
+    });
+    std::fs::write(workspace.join("hooks.json"), hooks_json.to_string())?;
+    let hooks_dir = tmp.path().join("hooks");
+    std::fs::create_dir_all(&hooks_dir)?;
+    let hook_manager = HookManager::new(workspace.clone()).allowing_workspace_hooks(hooks_dir);
+
+    // Fake worker executable that reads stdin (manifest) and exits with a startup refusal
+    // before any `turn.finalized` event is written.
+    let worker_script = tmp.path().join("fake-worker.sh");
+    let script_body = "#!/bin/sh\nIFS= read -r _manifest\nprintf '%s\\n' '{\"success\":false,\"output\":\"\",\"error\":\"config_changed: worker config fingerprint changed before admission\",\"cancelled\":false}'\nexit 1\n";
+    std::fs::write(&worker_script, script_body)?;
+    std::fs::set_permissions(&worker_script, std::fs::Permissions::from_mode(0o700))?;
+    let script_sha = hex::encode(Sha256::digest(script_body.as_bytes()));
+
+    let mut config = crate::config::Config::default();
+    config.workspace_dir = workspace.clone();
+    config.config_path = workspace.join("config.toml");
+    config.memory.backend = "sqlite".to_owned();
+    config.default_provider = Some("ollama".to_owned());
+    config.default_model = Some("prx-local-model".to_owned());
+    config.sessions_spawn.default_mode = "process".to_owned();
+    config.sessions_spawn.process_memory_strategy = "shared_fabric".to_owned();
+    config.save().await?;
+
+    let memory = Arc::new(SqliteMemory::new(&workspace)?);
+    let memory_dyn: Arc<dyn Memory> = Arc::clone(&memory) as Arc<dyn Memory>;
+    let security = Arc::new(SecurityPolicy {
+        autonomy: crate::security::AutonomyLevel::Full,
+        workspace_dir: workspace.clone(),
+        ..SecurityPolicy::default()
+    });
+    let (ch, _) = RecordingChannel::new();
+    let tool = SessionsSpawnTool::new(
+        Arc::new(ch),
+        "ollama",
+        "prx-local-model",
+        0.7,
+        security,
+        workspace.clone(),
+        crate::config::MultimodalConfig::default(),
+        HashMap::new(),
+        None,
+        crate::providers::provider_runtime_options_from_config(&config),
+        config.sessions_spawn.clone(),
+    )
+    .with_test_parent_provider(Arc::new(EchoProvider {
+        response: "unused".into(),
+    }))
+    .with_hint_config(&config)
+    .with_shared_memory(Arc::clone(&memory_dyn))
+    .with_event_recording(crate::memory::MemoryEventRecording::default())
+    .with_parent_hooks(Arc::new(hook_manager.clone()))
+    .with_test_worker_executable(worker_script, script_sha, tmp.path().to_path_buf())?;
+
+    let parent_identity = crate::hooks::HookIdentity::for_session_key("parent-session-1".to_owned(), "terminal")
+        .with_manager(hook_manager.clone());
+    let mut spawn_args = with_spawn_grant(with_scope(
+        json!({"task": "process startup test", "mode": "process"}),
+        "wacli",
+        "chat-1",
+    ));
+    if let Some(scope) = spawn_args
+        .get_mut("_zc_scope")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        scope.insert("workspace_id".to_owned(), json!(workspace.to_string_lossy().as_ref()));
+    }
+    let spawn_result = crate::hooks::identity_scope(parent_identity, execute_admitted_spawn(&tool, spawn_args)).await?;
+    assert!(
+        spawn_result.success,
+        "process spawn should launch: {:?}",
+        spawn_result.error
+    );
+
+    let runs = tool.active_runs_arc();
+    let (run_id, owner_id) = {
+        let guard = runs.read().await;
+        let run = guard.first().expect("spawned process run registered");
+        (run.id.clone(), run.owner_id.clone().expect("process run has owner_id"))
+    };
+    let terminal_reason = await_terminal_reason(&runs, &run_id).await;
+    assert!(
+        terminal_reason.contains("config_changed") || terminal_reason.contains("worker_unverified_failure"),
+        "expected startup refusal reason, got: {terminal_reason}"
+    );
+
+    // Wait for monitor to persist `worker.result.created` and transition `child_sessions`.
+    let workspace_id = config.workspace_id().into_owned();
+    let child_record = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let store = memory_dyn.child_session_store().expect("sqlite child store");
+            let records = store.sessions(&workspace_id, &owner_id).expect("query child_sessions");
+            if let Some(record) = records.into_iter().find(|r| r.runs.iter().any(|id| id == &run_id))
+                && record.status != "running"
+                && record.ended_at.is_some()
+            {
+                return record;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("child_sessions row must transition out of running on startup failure");
+    assert_eq!(child_record.status, "failed");
+    assert!(child_record.ended_at.is_some());
+
+    // Flush queued hook deliveries and inspect both `child_started` and `child_failed`.
+    hook_manager.drain_for_shutdown().await;
+    let logged: Vec<serde_json::Value> = std::fs::read_to_string(&hooks_log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let started = logged
+        .iter()
+        .find(|entry| entry.get("event").and_then(serde_json::Value::as_str) == Some("child_started"))
+        .expect("process child must emit child_started hook");
+    assert_eq!(
+        started["data"]["child_run"].as_str(),
+        Some(run_id.as_str()),
+        "child_started must carry child_run: {started}"
+    );
+    assert_eq!(
+        started["data"]["mode"].as_str(),
+        Some("sessions_spawn"),
+        "child_started must carry mode: {started}"
+    );
+    let failed = logged
+        .iter()
+        .find(|entry| entry.get("event").and_then(serde_json::Value::as_str) == Some("child_failed"))
+        .expect("process child startup failure must emit child_failed hook");
+    assert_eq!(
+        failed["data"]["child_run"].as_str(),
+        Some(run_id.as_str()),
+        "child_failed must carry child_run: {failed}"
+    );
+    assert_eq!(
+        failed["data"]["status"].as_str(),
+        Some("failed"),
+        "child_failed must report failed status: {failed}"
+    );
+    Ok(())
+}

@@ -68,10 +68,12 @@ impl crate::channels::terminal::TuiMirrorSink for TuiStateMirrorSink {
 /// in its main body (trace only) — the real writer of the reducer is the driver, and
 /// the Sink merely acks UiActor events passively.
 ///
-/// `push_system` is the only fallback path towards the chat::run main loop:
-/// `UiEvent::ToolProgress` / `UiEvent::DraftCancelled` are translated by UiActor into
-/// "step N/M" / "(cancelled)" system notices, and this Sink re-dispatches them as
-/// `Action::SystemMessageAdded` so the reducer pushes the message into the UI ledger.
+/// `push_system` is the system-notice path into the reducer:
+/// `UiEvent::ToolProgress` / `UiEvent::DraftCancelled` / `UiEvent::SystemNotice`
+/// (including unsolicited fallback sub-agent completion and kill notices sent
+/// through `TerminalChannel::send`) are translated by UiActor into system
+/// notices, and this Sink dispatches them as `Action::SystemMessageAdded` so the
+/// reducer pushes the message into the UI ledger.
 pub struct SnapshotDispatcherSink {
     pub(super) dispatcher: crate::chat::dispatcher::ChatDispatcher,
 }
@@ -157,6 +159,83 @@ impl crate::channels::terminal::TuiMirrorSink for SnapshotDispatcherSink {
             site = "snapshot_sink.cancel_stream",
             draft_id = %crate::agent::diagnostics::text_class(draft_id),
             "Pure mode ignores the UiActor side path (driver already dispatched StreamCancelled)"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::channels::TerminalChannel;
+    use crate::channels::traits::{Channel, SendMessage};
+    use crate::chat::action::Action;
+    use crate::chat::dispatcher::ChatDispatcher;
+
+    #[tokio::test]
+    async fn unsolicited_subagent_notice_reaches_system_message_added_in_pure_tui() {
+        let (dispatcher, mut action_rx) = ChatDispatcher::new();
+        let sink = SnapshotDispatcherSink::new(dispatcher);
+        let (redraw_tx, mut redraw_rx) = tokio::sync::mpsc::channel::<()>(1);
+        let terminal = TerminalChannel::new(true);
+        terminal.with_tui_mirror(Box::new(sink), redraw_tx).await;
+
+        terminal
+            .send(&SendMessage::with_subject(
+                "Sub-agent `run-1` completed: \x1b[31m42\x1b[0m",
+                "user",
+                TerminalChannel::SYSTEM_NOTICE_SUBJECT,
+            ))
+            .await
+            .expect("terminal send succeeds");
+
+        let action = tokio::time::timeout(std::time::Duration::from_secs(2), action_rx.recv())
+            .await
+            .expect("action arrives promptly")
+            .expect("action channel open");
+        match action {
+            Action::SystemMessageAdded { text } => {
+                assert_eq!(text, "Sub-agent `run-1` completed: 42");
+            }
+            other => panic!("expected SystemMessageAdded, got {other:?}"),
+        }
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), redraw_rx.recv())
+                .await
+                .is_ok(),
+            "redraw signal must be sent for unsolicited notice"
+        );
+    }
+
+    #[tokio::test]
+    async fn main_turn_final_message_still_does_not_duplicate_in_pure_tui() {
+        let (dispatcher, mut action_rx) = ChatDispatcher::new();
+        let sink = SnapshotDispatcherSink::new(dispatcher);
+        let (redraw_tx, _redraw_rx) = tokio::sync::mpsc::channel::<()>(1);
+        let terminal = TerminalChannel::new(true);
+        terminal.with_tui_mirror(Box::new(sink), redraw_tx).await;
+
+        // Normal main-turn fallback FinalMessage (recipient="user", no SYSTEM_NOTICE_SUBJECT)
+        terminal
+            .send(&SendMessage::new("main turn assistant reply", "user"))
+            .await
+            .expect("terminal send succeeds");
+        // Follow with a sentinel system notice so we know UiActor processed the preceding FinalMessage.
+        terminal
+            .send(&SendMessage::new("after-final sentinel", "terminal:user"))
+            .await
+            .expect("sentinel send succeeds");
+
+        let first = tokio::time::timeout(std::time::Duration::from_secs(2), action_rx.recv())
+            .await
+            .expect("sentinel action arrives")
+            .expect("action channel open");
+        match first {
+            Action::SystemMessageAdded { text } => assert_eq!(text, "after-final sentinel"),
+            other => panic!("expected only sentinel SystemMessageAdded (no duplicate FinalMessage), got {other:?}"),
+        }
+        assert!(
+            action_rx.try_recv().is_err(),
+            "main-turn FinalMessage must not emit an extra action"
         );
     }
 }

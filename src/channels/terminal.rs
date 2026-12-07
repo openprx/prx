@@ -197,6 +197,13 @@ enum UiEvent {
     FinalMessage {
         text: String,
     },
+    /// Unsolicited channel-direct notice (e.g. fallback sub-agent completion or
+    /// kill notice). In Pure TUI mode this routes to `push_system` so it is
+    /// surfaced via `Action::SystemMessageAdded` instead of being dropped by
+    /// the main-turn `push_assistant` deduplication no-op.
+    SystemNotice {
+        text: String,
+    },
 
     // === Typing indicator ===
     TypingStart,
@@ -608,7 +615,7 @@ impl UiActor {
                 }
             }
 
-            UiEvent::FinalMessage { text } => {
+            UiEvent::FinalMessage { text } | UiEvent::SystemNotice { text } => {
                 if !text.is_empty() {
                     let safe = sanitize_terminal_output(&text);
                     print_terminal_text("\n");
@@ -781,6 +788,15 @@ impl UiActor {
                 self.notify_redraw();
             }
 
+            UiEvent::SystemNotice { text } => {
+                if text.is_empty() {
+                    return;
+                }
+                let safe = sanitize_terminal_output(&text);
+                bridge.sink.push_system(&safe);
+                self.notify_redraw();
+            }
+
             UiEvent::TypingStart | UiEvent::TypingStop => {
                 // The TUI draws its own typing indicator from `TuiState`.
                 // The legacy event is a no-op here; mapping it to a
@@ -811,6 +827,12 @@ pub struct TerminalChannel {
 }
 
 impl TerminalChannel {
+    /// Subject marker tagging an unsolicited channel-direct notice sent through
+    /// [`Channel::send`] (for example, fallback sub-agent completion or kill
+    /// notices) so Pure TUI mode surfaces it via [`TuiMirrorSink::push_system`]
+    /// instead of dropping it through the main-turn `push_assistant` dedup path.
+    pub const SYSTEM_NOTICE_SUBJECT: &str = "prx:terminal-system-notice";
+
     pub(crate) async fn listen_input_sink(&self, sink: crate::runtime::h2_entry::TerminalInputSink) -> Result<()> {
         terminal_input_loop(sink).await
     }
@@ -878,12 +900,18 @@ impl Channel for TerminalChannel {
     }
 
     async fn send(&self, message: &SendMessage) -> Result<()> {
-        let _ = self
-            .ui_tx
-            .send(UiEvent::FinalMessage {
+        let is_system_notice = message.subject.as_deref() == Some(Self::SYSTEM_NOTICE_SUBJECT)
+            || (!message.recipient.is_empty() && message.recipient != "user");
+        let event = if is_system_notice {
+            UiEvent::SystemNotice {
                 text: message.content.clone(),
-            })
-            .await;
+            }
+        } else {
+            UiEvent::FinalMessage {
+                text: message.content.clone(),
+            }
+        };
+        let _ = self.ui_tx.send(event).await;
         Ok(())
     }
 
@@ -1652,5 +1680,46 @@ mod tests {
             "expected sanitised Assistant translation; got {:?}",
             sink.snapshot()
         );
+    }
+
+    #[cfg(feature = "terminal-tui")]
+    #[tokio::test]
+    async fn tui_mirror_routes_unsolicited_system_notice_to_system_line() {
+        let sink = Arc::new(RecordingSink::default());
+        let (redraw_tx, mut redraw_rx) = mpsc::channel::<()>(1);
+        let ch = TerminalChannel::new(true);
+        ch.with_tui_mirror(Box::new(Arc::clone(&sink)), redraw_tx).await;
+
+        // Marked with SYSTEM_NOTICE_SUBJECT (even when recipient is "user")
+        ch.send(&SendMessage::with_subject(
+            "Sub-agent \x1b[32mdone\x1b[0m",
+            "user",
+            TerminalChannel::SYSTEM_NOTICE_SUBJECT,
+        ))
+        .await
+        .expect("test: notice send ok");
+
+        // Or addressed to a non-"user" terminal target such as "terminal:user"
+        ch.send(&SendMessage::new("fallback notice", "terminal:user"))
+            .await
+            .expect("test: terminal:user send ok");
+
+        assert!(
+            wait_for_sink(&sink, 50, |evts| {
+                evts.iter()
+                    .any(|e| matches!(e, RecordedEvent::System(s) if s == "Sub-agent done"))
+                    && evts
+                        .iter()
+                        .any(|e| matches!(e, RecordedEvent::System(s) if s == "fallback notice"))
+            })
+            .await,
+            "expected System translations for unsolicited notices; got {:?}",
+            sink.snapshot()
+        );
+        assert!(
+            !sink.snapshot().iter().any(|e| matches!(e, RecordedEvent::Assistant(_))),
+            "unsolicited notices must not route to push_assistant"
+        );
+        assert!(redraw_rx.try_recv().is_ok(), "redraw signal should be pending");
     }
 }

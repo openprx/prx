@@ -213,7 +213,15 @@ pub(super) async fn deliver_or_withhold_notice(
         record_withheld_notice(history, run_id, channel.name(), recipient, notice).await;
         return;
     }
-    let message = SendMessage::new(text, recipient);
+    let message = if channel.name() == "terminal" {
+        SendMessage::with_subject(
+            text,
+            recipient,
+            crate::channels::terminal::TerminalChannel::SYSTEM_NOTICE_SUBJECT,
+        )
+    } else {
+        SendMessage::new(text, recipient)
+    };
     let sent = if crate::channels::ramflux::is_bridge_channel(channel.name()) {
         crate::channels::ramflux::send_in_session(channel, &message, session).await
     } else {

@@ -119,6 +119,32 @@ pub(super) fn source_written(conn: &rusqlite::Transaction<'_>, event: &MessageEv
                 event.run_id
             ],
         )?;
+    } else if event.event_type == "worker.result.created" {
+        // Fallback terminal transition for runs that ended before writing a
+        // `turn.finalized` / `turn.admission.failed` row (e.g., process worker
+        // startup refusal or unverified exit). Only fills rows that are still
+        // non-terminal (`ended_at IS NULL`) so an authoritative `turn.finalized`
+        // row is never overwritten.
+        let status = if value.get("success").and_then(serde_json::Value::as_bool) == Some(true) {
+            "completed"
+        } else if value.get("cancelled").and_then(serde_json::Value::as_bool) == Some(true) {
+            "cancelled"
+        } else {
+            "failed"
+        };
+        conn.execute(
+            "UPDATE child_sessions SET record=json_set(record,'$.status',?4,'$.ended_at',?5)
+            WHERE workspace_id=?1 AND owner_id=?2 AND session_id=?3 AND json_extract(record,'$.runs[#-1]')=?6
+              AND json_extract(record,'$.ended_at') IS NULL",
+            params![
+                event.workspace_id,
+                event.owner_id,
+                event.session_key,
+                status,
+                event.created_at,
+                event.run_id
+            ],
+        )?;
     }
     Ok(())
 }
@@ -351,4 +377,163 @@ pub(super) fn replace_context(
     anyhow::ensure!(written == 1, ChildSessionError::ScopeRefused);
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::{Memory, MemoryEventRecording, MemoryFabric, MessageEventScope, MessageEventSource};
+    use crate::security::AutonomyLevel;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    async fn seed_running_child(
+        memory: &Arc<SqliteMemory>,
+        workspace: &str,
+        owner: &str,
+        run_id: &str,
+    ) -> anyhow::Result<MessageEventScope> {
+        let fabric = MemoryFabric::new(Arc::clone(memory) as Arc<dyn Memory>, workspace)
+            .with_event_recording(MemoryEventRecording::default());
+        let session_key = format!("spawn:{run_id}");
+        let mut scope = MessageEventScope::new(
+            MessageEventSource::SessionsSpawn,
+            crate::memory::MemoryVisibility::Workspace,
+        );
+        scope.session_key = Some(session_key.clone());
+        scope.parent_session_key = Some("chat:terminal:local-user:parent-1".to_owned());
+        scope.run_id = Some(run_id.to_owned());
+        scope.parent_run_id = Some("parent-run-1".to_owned());
+        scope.owner_id = Some(owner.to_owned());
+        scope.channel = Some("terminal".to_owned());
+        scope.sender = Some("local-user".to_owned());
+        scope.recipient = Some("terminal:user".to_owned());
+        scope.agent_partition = Some(AgentPartition {
+            workspace_id: workspace.to_owned(),
+            owner_id: owner.to_owned(),
+            key: PartitionKey::Main,
+        });
+        let record = ChildSessionRecord {
+            workspace: workspace.to_owned(),
+            owner: owner.to_owned(),
+            session_key: session_key.clone(),
+            parent_session: "chat:terminal:local-user:parent-1".to_owned(),
+            parent_run: "parent-run-1".to_owned(),
+            parent_operation_id: None,
+            agent: "main".to_owned(),
+            mode: "process".to_owned(),
+            provider: "ollama".to_owned(),
+            model: "test-model".to_owned(),
+            level: AutonomyLevel::Full,
+            created_at: chrono::Utc::now(),
+            ended_at: None,
+            status: "running".to_owned(),
+            runs: vec![run_id.to_owned()],
+            context_after: 0,
+            context: Vec::new(),
+            workflow: None,
+        };
+        let payload = json!({ "child_session_record": record }).to_string();
+        fabric
+            .record_inbound_user_message(scope.clone(), "do child task", None, Some(payload))
+            .await?;
+        Ok(scope)
+    }
+
+    #[tokio::test]
+    async fn worker_result_marks_startup_failed_child_session_terminal() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let memory = Arc::new(SqliteMemory::new(dir.path())?);
+        let workspace = dir.path().to_string_lossy().into_owned();
+        let owner = "owner-1";
+        let run_id = "run-startup-fail";
+        let scope = seed_running_child(&memory, &workspace, owner, run_id).await?;
+
+        let before = sessions(&memory, &workspace, owner)?;
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].status, "running");
+        assert!(before[0].ended_at.is_none());
+
+        let fabric = MemoryFabric::new(Arc::clone(&memory) as Arc<dyn Memory>, &workspace)
+            .with_event_recording(MemoryEventRecording::default());
+        fabric
+            .record_worker_result_idempotent(
+                scope,
+                "Sub-agent error: worker_unverified_failure: config_changed",
+                Some(json!({ "success": false, "error": "config_changed" }).to_string()),
+                format!("worker:{run_id}:result"),
+            )
+            .await?;
+
+        let after = sessions(&memory, &workspace, owner)?;
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].status, "failed");
+        assert!(after[0].ended_at.is_some(), "ended_at must be set on startup failure");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn worker_result_marks_cancelled_child_session_terminal() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let memory = Arc::new(SqliteMemory::new(dir.path())?);
+        let workspace = dir.path().to_string_lossy().into_owned();
+        let owner = "owner-1";
+        let run_id = "run-cancelled";
+        let scope = seed_running_child(&memory, &workspace, owner, run_id).await?;
+
+        let fabric = MemoryFabric::new(Arc::clone(&memory) as Arc<dyn Memory>, &workspace)
+            .with_event_recording(MemoryEventRecording::default());
+        fabric
+            .record_worker_result_idempotent(
+                scope,
+                "Sub-agent process terminated: killed_by_user",
+                Some(json!({ "success": false, "cancelled": true, "error": "killed_by_user" }).to_string()),
+                format!("worker:{run_id}:result"),
+            )
+            .await?;
+
+        let after = sessions(&memory, &workspace, owner)?;
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].status, "cancelled");
+        assert!(after[0].ended_at.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn worker_result_does_not_overwrite_authoritative_turn_finalized() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let memory = Arc::new(SqliteMemory::new(dir.path())?);
+        let workspace = dir.path().to_string_lossy().into_owned();
+        let owner = "owner-1";
+        let run_id = "run-finalized";
+        let scope = seed_running_child(&memory, &workspace, owner, run_id).await?;
+
+        let fabric = MemoryFabric::new(Arc::clone(&memory) as Arc<dyn Memory>, &workspace)
+            .with_event_recording(MemoryEventRecording::default());
+        fabric
+            .record_runtime_event(
+                scope.clone(),
+                "turn.finalized",
+                "done",
+                Some(json!({ "status": "completed" }).to_string()),
+            )
+            .await?;
+        let finalized = sessions(&memory, &workspace, owner)?;
+        assert_eq!(finalized[0].status, "completed");
+        let finalized_ended_at = finalized[0].ended_at.expect("turn.finalized sets ended_at");
+
+        // A later worker.result.created must not clobber turn.finalized's status or ended_at.
+        fabric
+            .record_worker_result_idempotent(
+                scope,
+                "late monitor row",
+                Some(json!({ "success": false, "error": "late" }).to_string()),
+                format!("worker:{run_id}:result"),
+            )
+            .await?;
+        let after = sessions(&memory, &workspace, owner)?;
+        assert_eq!(after[0].status, "completed");
+        assert_eq!(after[0].ended_at, Some(finalized_ended_at));
+        Ok(())
+    }
 }
