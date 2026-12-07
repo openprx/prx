@@ -436,6 +436,8 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
             provider_model_catalog: &state.provider_model_catalog,
             at_path_candidates: &state.at_path_candidates,
             current_provider: &state.provider,
+            current_model: &state.model,
+            current_level: state.model_level.as_deref(),
         };
         return dispatch_slash_menu_key_with_sources(&mut state.input, &mut state.slash_menu, key, sources);
     }

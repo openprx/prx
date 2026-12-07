@@ -1027,6 +1027,7 @@ struct SnapshotDirtyFields {
     context_window_tokens: Option<usize>,
     slash_menu_open: bool,
     slash_menu_selected: Option<usize>,
+    slash_menu_effort: Option<usize>,
     chat_mode: ChatMode,
     model_level: Option<String>,
     native_mouse_selection: bool,
@@ -1134,6 +1135,8 @@ impl ChatState {
         provider_model_catalog: &'a [crate::chat::tui::SlashProviderModelCatalog],
         at_path_candidates: &'a [crate::chat::slash_types::AtPathCandidate],
         current_provider: &'a str,
+        current_model: &'a str,
+        current_level: Option<&'a str>,
     ) -> crate::chat::tui::SlashMenuSources<'a> {
         crate::chat::tui::SlashMenuSources {
             live_sessions,
@@ -1141,6 +1144,8 @@ impl ChatState {
             provider_model_catalog,
             at_path_candidates,
             current_provider,
+            current_model,
+            current_level,
         }
     }
 
@@ -1281,6 +1286,12 @@ impl ChatState {
             context_window_tokens: self.ui.context_window_tokens,
             slash_menu_open: self.ui.slash_menu.is_some(),
             slash_menu_selected: self.ui.slash_menu.as_ref().map(|menu| menu.selected),
+            slash_menu_effort: self
+                .ui
+                .slash_menu
+                .as_ref()
+                .and_then(crate::chat::tui::SlashMenuState::selected_entry)
+                .map(|entry| entry.effort_index),
             chat_mode: self.ui.chat_mode,
             model_level: self.ui.model_level.clone(),
             native_mouse_selection: self.ui.native_mouse_selection,

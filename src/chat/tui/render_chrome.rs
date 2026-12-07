@@ -477,11 +477,72 @@ pub(super) fn slash_menu_command_spans(entry: &SlashMenuEntry, filter: &str, sel
     spans
 }
 
+fn push_selected_effort_pills(
+    spans: &mut Vec<Span<'static>>,
+    entry: &SlashMenuEntry,
+    budget: usize,
+    ascii: bool,
+) -> usize {
+    if entry.effort_options.is_empty() || budget == 0 {
+        return 0;
+    }
+    let left = if ascii { "< " } else { "\u{25C0} " };
+    let right = if ascii { " >" } else { " \u{25B6}" };
+    let arrow_style = Style::default().fg(status_style::emerald()).bg(status_style::ink_bg());
+    let active_style = Style::default()
+        .fg(status_style::active())
+        .bg(status_style::ink_bg())
+        .add_modifier(Modifier::BOLD);
+    let muted_style = Style::default().fg(status_style::context()).bg(status_style::ink_bg());
+    let sep = "  ";
+    let full_width = UnicodeWidthStr::width(left)
+        .saturating_add(UnicodeWidthStr::width(right))
+        .saturating_add(
+            entry
+                .effort_options
+                .iter()
+                .map(|opt| UnicodeWidthStr::width(opt.as_str()))
+                .sum::<usize>(),
+        )
+        .saturating_add(entry.effort_options.len().saturating_sub(1).saturating_mul(sep.len()));
+
+    if full_width <= budget {
+        spans.push(Span::styled(left, arrow_style));
+        for (idx, opt) in entry.effort_options.iter().enumerate() {
+            if idx > 0 {
+                spans.push(Span::styled(sep, muted_style));
+            }
+            let style = if idx == entry.effort_index {
+                active_style
+            } else {
+                muted_style
+            };
+            spans.push(Span::styled(opt.clone(), style));
+        }
+        spans.push(Span::styled(right, arrow_style));
+        return full_width;
+    }
+
+    if let Some(current) = entry.selected_effort() {
+        let compact_width = UnicodeWidthStr::width(left)
+            .saturating_add(UnicodeWidthStr::width(current))
+            .saturating_add(UnicodeWidthStr::width(right));
+        if compact_width <= budget {
+            spans.push(Span::styled(left, arrow_style));
+            spans.push(Span::styled(current.to_string(), active_style));
+            spans.push(Span::styled(right, arrow_style));
+            return compact_width;
+        }
+    }
+    0
+}
+
 pub(super) fn render_slash_menu_row(
     entry: &SlashMenuEntry,
     filter: &str,
     selected: bool,
     max_width: u16,
+    ascii: bool,
 ) -> Line<'static> {
     let base_style = if selected {
         Style::default()
@@ -506,16 +567,47 @@ pub(super) fn render_slash_menu_row(
         spans.push(Span::styled(usage_tail, base_style));
     }
     let used_cols = usage_cols.min(command_width);
-    if used_cols < command_width {
+    let prefix_cols = if used_cols < command_width {
         spans.push(Span::styled(" ".repeat(command_width - used_cols), base_style));
+        command_width
     } else {
         spans.push(Span::styled(" ", base_style));
-    }
-    let description_budget = usize::from(max_width).saturating_sub(command_width.saturating_add(1));
+        usage_cols.saturating_add(1)
+    };
+    let description_budget = usize::from(max_width).saturating_sub(prefix_cols);
     if description_budget > 0 {
+        if selected && !entry.effort_options.is_empty() {
+            let pill_cols = push_selected_effort_pills(&mut spans, entry, description_budget, ascii);
+            if pill_cols > 0 {
+                let tail_budget = description_budget.saturating_sub(pill_cols);
+                if tail_budget >= 12 {
+                    let muted = Style::default().fg(status_style::context()).bg(status_style::ink_bg());
+                    spans.push(Span::styled("  ", muted));
+                    let description = truncate_chars_with_ellipsis(
+                        &entry.description,
+                        u16::try_from(tail_budget.saturating_sub(2)).unwrap_or(u16::MAX),
+                        true,
+                    );
+                    spans.push(Span::styled(description, muted));
+                }
+                return Line::from(spans);
+            }
+        }
+        let mut remaining_budget = description_budget;
+        if !selected
+            && !entry.effort_options.is_empty()
+            && let Some(effort) = entry.selected_effort().filter(|effort| *effort != "default")
+        {
+            let badge = format!("[{effort}] ");
+            let badge_cols = UnicodeWidthStr::width(badge.as_str());
+            if badge_cols < remaining_budget {
+                spans.push(Span::styled(badge, Style::default().fg(status_style::context())));
+                remaining_budget = remaining_budget.saturating_sub(badge_cols);
+            }
+        }
         let description = truncate_chars_with_ellipsis(
             &entry.description,
-            u16::try_from(description_budget).unwrap_or(u16::MAX),
+            u16::try_from(remaining_budget).unwrap_or(u16::MAX),
             true,
         );
         spans.push(Span::styled(description, base_style));
@@ -524,9 +616,18 @@ pub(super) fn render_slash_menu_row(
 }
 
 pub(super) fn render_slash_menu(frame: &mut Frame, area: Rect, menu: &SlashMenuState, ascii: bool) {
+    let title = if menu.has_effort_options() {
+        if ascii {
+            "Models (Up/Down select | Left/Right effort | Enter apply)".to_string()
+        } else {
+            "Models (\u{2191}/\u{2193} select \u{00B7} \u{2190}/\u{2192} effort \u{00B7} Enter apply)".to_string()
+        }
+    } else {
+        crate::i18n::tr("chat.slash.title")
+    };
     let block = Block::default()
         .borders(Borders::TOP)
-        .title(crate::i18n::tr("chat.slash.title"))
+        .title(title)
         .border_style(Style::default().fg(status_style::emerald()));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -569,7 +670,8 @@ pub(super) fn render_slash_menu(frame: &mut Frame, area: Rect, menu: &SlashMenuS
             Style::default().fg(status_style::jade_white())
         };
         row_spans.push(Span::styled(head, head_style));
-        row_spans.extend(render_slash_menu_row(entry, &menu.filter, selected, inner.width.saturating_sub(2)).spans);
+        row_spans
+            .extend(render_slash_menu_row(entry, &menu.filter, selected, inner.width.saturating_sub(2), ascii).spans);
         lines.push(Line::from(row_spans));
     }
 

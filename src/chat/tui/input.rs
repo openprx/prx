@@ -503,6 +503,12 @@ impl TuiInput {
         self.lines.len() <= 1
     }
 
+    /// True if the cursor is at the end of its current line.
+    pub(super) fn is_cursor_at_end_of_line(&self) -> bool {
+        let (line_idx, cursor_offset) = self.cursor;
+        self.lines.get(line_idx).is_some_and(|line| cursor_offset >= line.len())
+    }
+
     /// Replace the entire buffer (used by history navigation and paste).
     pub fn set_text(&mut self, text: &str) {
         // Strip a trailing '\n' so single-line history doesn't grow a blank

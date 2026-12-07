@@ -19,6 +19,9 @@ pub struct SlashMenuEntry {
     pub description: String,
     pub insert_text: String,
     pub append_space: bool,
+    pub effort_options: Vec<String>,
+    pub effort_index: usize,
+    pub effort_touched: bool,
 }
 
 pub(crate) struct SlashMenuSources<'a> {
@@ -27,6 +30,8 @@ pub(crate) struct SlashMenuSources<'a> {
     pub provider_model_catalog: &'a [SlashProviderModelCatalog],
     pub at_path_candidates: &'a [AtPathCandidate],
     pub current_provider: &'a str,
+    pub current_model: &'a str,
+    pub current_level: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,10 +90,28 @@ impl SlashMenuState {
         self.selected = 0;
     }
 
-    pub fn refresh_with_entries(&mut self, filter: &str, entries: Vec<SlashMenuEntry>) {
-        if self.filter == filter && self.entries == entries {
+    pub fn refresh_with_entries(&mut self, filter: &str, mut entries: Vec<SlashMenuEntry>) {
+        let same_shape = self.entries.len() == entries.len()
+            && self
+                .entries
+                .iter()
+                .zip(entries.iter())
+                .all(|(existing, incoming)| same_entry_identity(existing, incoming));
+        if self.filter == filter && same_shape {
             self.clamp_selected();
             return;
+        }
+        for incoming in &mut entries {
+            if let Some(existing) = self.entries.iter().find(|existing| {
+                existing.insert_text == incoming.insert_text
+                    && existing.effort_options == incoming.effort_options
+                    && existing.effort_touched
+            }) {
+                incoming.effort_index = existing
+                    .effort_index
+                    .min(incoming.effort_options.len().saturating_sub(1));
+                incoming.effort_touched = true;
+            }
         }
         self.filter.clear();
         self.filter.push_str(filter);
@@ -126,6 +149,24 @@ impl SlashMenuState {
     pub fn selected_entry(&self) -> Option<&SlashMenuEntry> {
         self.entries.get(self.selected)
     }
+
+    pub fn selected_entry_mut(&mut self) -> Option<&mut SlashMenuEntry> {
+        self.entries.get_mut(self.selected)
+    }
+
+    #[must_use]
+    pub fn has_effort_options(&self) -> bool {
+        self.entries.iter().any(|entry| !entry.effort_options.is_empty())
+    }
+}
+
+fn same_entry_identity(a: &SlashMenuEntry, b: &SlashMenuEntry) -> bool {
+    a.label == b.label
+        && a.args_hint == b.args_hint
+        && a.description == b.description
+        && a.insert_text == b.insert_text
+        && a.append_space == b.append_space
+        && a.effort_options == b.effort_options
 }
 
 impl SlashMenuEntry {
@@ -136,6 +177,9 @@ impl SlashMenuEntry {
             description: spec.localized_description(),
             insert_text: spec.name.to_string(),
             append_space: true,
+            effort_options: Vec::new(),
+            effort_index: 0,
+            effort_touched: false,
         }
     }
 
@@ -147,6 +191,9 @@ impl SlashMenuEntry {
             description: description.into(),
             insert_text: value,
             append_space: true,
+            effort_options: Vec::new(),
+            effort_index: 0,
+            effort_touched: false,
         }
     }
 
@@ -161,6 +208,43 @@ impl SlashMenuEntry {
             },
             insert_text: format!("@{}", candidate.path),
             append_space: !candidate.is_dir,
+            effort_options: Vec::new(),
+            effort_index: 0,
+            effort_touched: false,
+        }
+    }
+
+    pub const fn cycle_effort_prev(&mut self) {
+        if self.effort_options.is_empty() {
+            self.effort_index = 0;
+            return;
+        }
+        if self.effort_index == 0 {
+            self.effort_index = self.effort_options.len().saturating_sub(1);
+        } else {
+            self.effort_index = self.effort_index.saturating_sub(1);
+        }
+    }
+
+    pub const fn cycle_effort_next(&mut self) {
+        if self.effort_options.is_empty() {
+            self.effort_index = 0;
+            return;
+        }
+        self.effort_index = self.effort_index.saturating_add(1) % self.effort_options.len();
+    }
+
+    #[must_use]
+    pub fn selected_effort(&self) -> Option<&str> {
+        self.effort_options.get(self.effort_index).map(String::as_str)
+    }
+
+    #[must_use]
+    pub fn model_argument_target(&self) -> String {
+        match self.selected_effort() {
+            Some(effort) if effort != "default" => format!("{} {effort}", self.insert_text),
+            Some("default") if self.effort_touched => format!("{} default", self.insert_text),
+            _ => self.insert_text.clone(),
         }
     }
 }
@@ -347,12 +431,22 @@ pub(super) fn argument_candidate_entries(
         CommandArgSource::LiveSessions => live_session_candidate_entries(sources.live_sessions),
         CommandArgSource::SavedSessions => saved_session_candidate_entries(sources.saved_sessions),
         CommandArgSource::Providers => provider_candidate_entries(),
-        CommandArgSource::CurrentProviderModels => {
-            model_candidate_entries(sources.provider_model_catalog, sources.current_provider)
-        }
+        CommandArgSource::CurrentProviderModels => model_candidate_entries(
+            sources.provider_model_catalog,
+            sources.current_provider,
+            sources.current_model,
+            sources.current_level,
+            true,
+        ),
         CommandArgSource::ProviderModels => {
             let provider = previous_args.first().map_or("", String::as_str);
-            model_candidate_entries(sources.provider_model_catalog, provider)
+            model_candidate_entries(
+                sources.provider_model_catalog,
+                provider,
+                sources.current_model,
+                sources.current_level,
+                false,
+            )
         }
     };
     if needle.is_empty() {
@@ -443,11 +537,66 @@ pub(super) fn provider_candidate_entries() -> Vec<SlashMenuEntry> {
         .collect()
 }
 
-pub(super) fn model_candidate_entries(catalog: &[SlashProviderModelCatalog], provider: &str) -> Vec<SlashMenuEntry> {
+fn base_effort_level(level: &str) -> &str {
+    let trimmed = level.trim();
+    let first = trimmed.split_whitespace().next().unwrap_or(trimmed);
+    if first.eq_ignore_ascii_case("xhigh") || first.eq_ignore_ascii_case("max") {
+        "high"
+    } else {
+        first
+    }
+}
+
+fn catalog_model_supports_effort(release: &ReleaseCatalog, provider: &str, model: &str) -> bool {
+    release.model(&ProviderId::of(provider), model).is_some_and(|row| {
+        ["low", "medium", "high"]
+            .iter()
+            .any(|level| row.levels.get(*level).is_some_and(|params| !params.is_empty()))
+    })
+}
+
+fn initial_effort_options_and_index(
+    release: Option<&ReleaseCatalog>,
+    provider: &str,
+    model: &str,
+    is_active_model: bool,
+    current_level: Option<&str>,
+) -> (Vec<String>, usize) {
+    let supports_effort = release.is_some_and(|catalog| catalog_model_supports_effort(catalog, provider, model));
+    if !supports_effort {
+        return (Vec::new(), 0);
+    }
+    let options = vec![
+        "default".to_string(),
+        "low".to_string(),
+        "medium".to_string(),
+        "high".to_string(),
+    ];
+    let index = if is_active_model {
+        current_level
+            .map(base_effort_level)
+            .and_then(|active| options.iter().position(|opt| opt.eq_ignore_ascii_case(active)))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    (options, index)
+}
+
+pub(super) fn model_candidate_entries(
+    catalog: &[SlashProviderModelCatalog],
+    provider: &str,
+    current_model: &str,
+    current_level: Option<&str>,
+    enable_effort_picker: bool,
+) -> Vec<SlashMenuEntry> {
     let provider = provider.trim();
     if provider.is_empty() {
         return Vec::new();
     }
+    let release = enable_effort_picker
+        .then(|| ReleaseCatalog::embedded_ref().ok())
+        .flatten();
     catalog
         .iter()
         .find(|entry| entry.provider.eq_ignore_ascii_case(provider))
@@ -462,7 +611,21 @@ pub(super) fn model_candidate_entries(catalog: &[SlashProviderModelCatalog], pro
             entry
                 .models
                 .iter()
-                .map(|model| SlashMenuEntry::argument(model.name.clone(), model.description.clone()))
+                .map(|model| {
+                    let mut item = SlashMenuEntry::argument(model.name.clone(), model.description.clone());
+                    if enable_effort_picker {
+                        let (effort_options, effort_index) = initial_effort_options_and_index(
+                            release,
+                            provider,
+                            &model.name,
+                            model.name == current_model,
+                            current_level,
+                        );
+                        item.effort_options = effort_options;
+                        item.effort_index = effort_index;
+                    }
+                    item
+                })
                 .collect()
         })
 }
@@ -524,6 +687,21 @@ pub(crate) fn dispatch_slash_menu_key_with_sources(
         return KeyDispatch::Consumed;
     }
 
+    if matches!(key.code, KeyCode::Left | KeyCode::Right)
+        && key.modifiers == KeyModifiers::NONE
+        && input.is_cursor_at_end_of_line()
+        && let Some(entry) = slash_menu.as_mut().and_then(SlashMenuState::selected_entry_mut)
+        && !entry.effort_options.is_empty()
+    {
+        if key.code == KeyCode::Left {
+            entry.cycle_effort_prev();
+        } else {
+            entry.cycle_effort_next();
+        }
+        entry.effort_touched = true;
+        return KeyDispatch::Consumed;
+    }
+
     if (key.code == KeyCode::Enter || key.code == KeyCode::Tab) && key.modifiers == KeyModifiers::NONE {
         if let Some(entry) = slash_menu.as_ref().and_then(SlashMenuState::selected_entry).cloned() {
             match input.completion_cursor_context() {
@@ -538,6 +716,26 @@ pub(crate) fn dispatch_slash_menu_key_with_sources(
                         return KeyDispatch::Submitted(text);
                     }
                     input.replace_slash_command_token(&entry.insert_text, true);
+                }
+                Some(SlashCursorContext::Argument {
+                    command,
+                    arg_index: 0,
+                    filter,
+                    ..
+                }) if command == "/model" => {
+                    let target = entry.model_argument_target();
+                    if key.code == KeyCode::Enter {
+                        let cmd = if filter.trim().is_empty() || entry.effort_touched {
+                            format!("/model {target}")
+                        } else {
+                            input.text()
+                        };
+                        input.record_history(cmd.clone());
+                        input.clear();
+                        *slash_menu = None;
+                        return KeyDispatch::Submitted(cmd);
+                    }
+                    input.replace_slash_argument_token(&target, entry.append_space);
                 }
                 Some(SlashCursorContext::Argument { filter, .. })
                     if key.code == KeyCode::Enter && !filter.trim().is_empty() =>

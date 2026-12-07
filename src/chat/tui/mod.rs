@@ -491,6 +491,8 @@ impl TuiState {
             provider_model_catalog: &self.provider_model_catalog,
             at_path_candidates: &self.at_path_candidates,
             current_provider: &self.provider,
+            current_model: &self.model,
+            current_level: self.model_level.as_deref(),
         };
         sync_slash_menu_for_sources(&self.input, &mut self.slash_menu, sources);
     }
@@ -589,6 +591,8 @@ impl TuiState {
                     provider_model_catalog: &self.provider_model_catalog,
                     at_path_candidates: &self.at_path_candidates,
                     current_provider: &self.provider,
+                    current_model: &self.model,
+                    current_level: self.model_level.as_deref(),
                 };
                 sync_slash_menu_for_sources(&self.input, &mut self.slash_menu, sources);
             }

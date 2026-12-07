@@ -170,6 +170,8 @@ impl ChatState {
                 &self.ui.provider_model_catalog,
                 &self.ui.at_path_candidates,
                 self.session.provider.as_ref(),
+                self.session.model.as_ref(),
+                self.ui.model_level.as_deref(),
             );
             crate::chat::tui::sync_slash_menu_for_sources(&self.ui.input, &mut self.ui.slash_menu, sources);
         }
@@ -188,6 +190,8 @@ impl ChatState {
             &self.ui.provider_model_catalog,
             &self.ui.at_path_candidates,
             self.session.provider.as_ref(),
+            self.session.model.as_ref(),
+            self.ui.model_level.as_deref(),
         );
         crate::chat::tui::sync_slash_menu_for_sources(&self.ui.input, &mut self.ui.slash_menu, sources);
         vec![Effect::RequestRedraw]
