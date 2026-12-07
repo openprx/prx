@@ -6,11 +6,13 @@
 
 pub mod cdp;
 pub mod launcher;
+pub mod recorder;
 pub mod types;
 
 use cdp::{CdpCommand, CdpSessionSink, spawn_cdp_actor};
 use chrono::Utc;
 use parking_lot::{Mutex, RwLock};
+use recorder::{DOM_INSPECT_TIMEOUT, RecorderState};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -19,7 +21,8 @@ use tokio::process::Child;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 pub use types::{
     BrowserControlState, BrowserLiveError, BrowserSessionSummary, BrowserWsClientCommand, BrowserWsServerEvent,
-    CreateBrowserSessionRequest, NavigateAction, NavigateBrowserRequest, clamp_viewport, sanitize_profile_name,
+    CreateBrowserSessionRequest, NavigateAction, NavigateBrowserRequest, RecordedAction, RecordedActionKind,
+    RecordedElement, RecordingSnapshot, SaveSkillRequest, SaveSkillResponse, clamp_viewport, sanitize_profile_name,
     validate_navigation_url,
 };
 
@@ -45,7 +48,7 @@ struct SessionMeta {
 }
 
 impl SessionMeta {
-    fn to_summary(&self) -> BrowserSessionSummary {
+    fn to_summary(&self, recording: bool, recorded_steps: usize) -> BrowserSessionSummary {
         BrowserSessionSummary {
             id: self.id.clone(),
             profile: self.profile.clone(),
@@ -60,14 +63,15 @@ impl SessionMeta {
             updated_at: self.updated_at.clone(),
             requested_at: self.requested_at.clone(),
             external_cdp: self.external_cdp,
-            recording: false,
-            recorded_steps: 0,
+            recording,
+            recorded_steps,
         }
     }
 }
 
 struct BrowserSessionEntry {
     meta: RwLock<SessionMeta>,
+    recorder: Mutex<RecorderState>,
     events_tx: broadcast::Sender<BrowserWsServerEvent>,
     cdp_tx: mpsc::Sender<CdpCommand>,
     release_notify: Arc<Notify>,
@@ -77,7 +81,11 @@ struct BrowserSessionEntry {
 
 impl BrowserSessionEntry {
     fn summary(&self) -> BrowserSessionSummary {
-        self.meta.read().to_summary()
+        let (recording, recorded_steps) = {
+            let rec = self.recorder.lock();
+            (rec.is_active(), rec.step_count())
+        };
+        self.meta.read().to_summary(recording, recorded_steps)
     }
 
     fn broadcast_state(&self) -> BrowserSessionSummary {
@@ -121,7 +129,7 @@ impl CdpSessionSink for EntryCdpSink {
             return;
         };
         let mut changed = false;
-        let summary = {
+        {
             let mut guard = entry.meta.write();
             if let Some(new_url) = url.filter(|u| !u.is_empty()) {
                 if guard.url != new_url {
@@ -138,10 +146,9 @@ impl CdpSessionSink for EntryCdpSink {
             if changed {
                 guard.updated_at = now_rfc3339();
             }
-            guard.to_summary()
-        };
+        }
         if changed {
-            let _ = entry.events_tx.send(BrowserWsServerEvent::State { session: summary });
+            entry.broadcast_state();
         }
     }
 
@@ -149,17 +156,16 @@ impl CdpSessionSink for EntryCdpSink {
         let Some(entry) = self.upgrade() else {
             return;
         };
-        let summary = {
+        {
             let mut guard = entry.meta.write();
             if guard.state == BrowserControlState::Closed {
                 return;
             }
             guard.state = BrowserControlState::Closed;
             guard.updated_at = now_rfc3339();
-            guard.to_summary()
-        };
+        }
         let _ = entry.events_tx.send(BrowserWsServerEvent::Error { message });
-        let _ = entry.events_tx.send(BrowserWsServerEvent::State { session: summary });
+        entry.broadcast_state();
         entry.release_notify.notify_waiters();
     }
 }
@@ -200,14 +206,13 @@ impl Drop for BrowserViewerSubscription {
 }
 
 fn decrement_viewer(entry: &BrowserSessionEntry) -> bool {
-    let (should_stop, summary) = {
+    let should_stop = {
         let mut guard = entry.meta.write();
         guard.viewer_count = guard.viewer_count.saturating_sub(1);
         guard.updated_at = now_rfc3339();
-        let stop = guard.viewer_count == 0 && guard.state != BrowserControlState::Closed;
-        (stop, guard.to_summary())
+        guard.viewer_count == 0 && guard.state != BrowserControlState::Closed
     };
-    let _ = entry.events_tx.send(BrowserWsServerEvent::State { session: summary });
+    entry.broadcast_state();
     should_stop
 }
 
@@ -327,6 +332,7 @@ impl BrowserLiveHub {
                 requested_at: None,
                 external_cdp: launched.external_cdp,
             }),
+            recorder: Mutex::new(RecorderState::new()),
             events_tx,
             cdp_tx,
             release_notify,
@@ -439,7 +445,10 @@ impl BrowserLiveHub {
 
         if let Some(raw_url) = req.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             let validated = validate_navigation_url(raw_url)?;
-            self.navigate_entry(&entry, validated).await?;
+            self.navigate_entry(&entry, validated.clone()).await?;
+            if entry.recorder.lock().is_active() {
+                entry.recorder.lock().record_navigate(validated);
+            }
             return Ok(entry.broadcast_state());
         }
 
@@ -449,13 +458,94 @@ impl BrowserLiveHub {
             ));
         };
         self.dispatch_history_action(&entry, action).await?;
+        if entry.recorder.lock().is_active() {
+            let current_url = entry.meta.read().url.clone();
+            entry.recorder.lock().record_history_action(action, &current_url);
+        }
         Ok(entry.broadcast_state())
+    }
+
+    /// Start Teach-a-Task recording on a live session, promoting `AiControl`
+    /// (or `TakeoverRequested`) to `HumanControl` so the human can immediately
+    /// demonstrate the workflow.
+    pub fn start_recording(&self, id: &str) -> Result<(BrowserSessionSummary, RecordingSnapshot), BrowserLiveError> {
+        let entry = self.find_entry(id)?;
+        let current_url = {
+            let mut guard = entry.meta.write();
+            if guard.state == BrowserControlState::Closed {
+                return Err(BrowserLiveError::Closed(id.to_owned()));
+            }
+            if matches!(
+                guard.state,
+                BrowserControlState::AiControl | BrowserControlState::TakeoverRequested
+            ) {
+                guard.state = BrowserControlState::HumanControl;
+            }
+            guard.updated_at = now_rfc3339();
+            guard.url.clone()
+        };
+        let snapshot = {
+            let mut rec = entry.recorder.lock();
+            rec.start(&current_url);
+            rec.snapshot(id)
+        };
+        let summary = entry.broadcast_state();
+        Ok((summary, snapshot))
+    }
+
+    /// Stop Teach-a-Task recording on a session and return the current steps
+    /// plus synthesized draft `SKILL.md`.
+    pub fn stop_recording(&self, id: &str) -> Result<(BrowserSessionSummary, RecordingSnapshot), BrowserLiveError> {
+        let entry = self.find_entry(id)?;
+        let snapshot = {
+            let mut rec = entry.recorder.lock();
+            rec.stop();
+            rec.snapshot(id)
+        };
+        entry.meta.write().updated_at = now_rfc3339();
+        let summary = entry.broadcast_state();
+        Ok((summary, snapshot))
+    }
+
+    /// Fetch the current Teach-a-Task recording snapshot and live `SKILL.md` draft.
+    pub fn get_recording(&self, id: &str) -> Result<RecordingSnapshot, BrowserLiveError> {
+        let entry = self.find_entry(id)?;
+        let snapshot = entry.recorder.lock().snapshot(id);
+        Ok(snapshot)
+    }
+
+    /// Clear recorded steps on a session and broadcast updated state.
+    pub fn clear_recording(&self, id: &str) -> Result<RecordingSnapshot, BrowserLiveError> {
+        let entry = self.find_entry(id)?;
+        let snapshot = {
+            let mut rec = entry.recorder.lock();
+            rec.clear();
+            rec.snapshot(id)
+        };
+        entry.meta.write().updated_at = now_rfc3339();
+        entry.broadcast_state();
+        Ok(snapshot)
+    }
+
+    /// Atomically synthesize and save the session's recorded workflow into the
+    /// workspace `skills/<name>/SKILL.md` catalog.
+    pub async fn save_recording_as_skill(
+        &self,
+        id: &str,
+        req: SaveSkillRequest,
+    ) -> Result<SaveSkillResponse, BrowserLiveError> {
+        let entry = self.find_entry(id)?;
+        let snapshot = entry.recorder.lock().snapshot(id);
+        let workspace_dir = self.workspace_dir.read().clone();
+        tokio::task::spawn_blocking(move || recorder::save_recorded_skill(&workspace_dir, &req, &snapshot))
+            .await
+            .map_err(|err| BrowserLiveError::StorageFailed(format!("skill save task failed: {err}")))?
     }
 
     /// Subscribe a live WebSocket viewer, starting CDP screencast on `0 -> 1`.
     pub async fn subscribe(&self, id: &str) -> Result<BrowserViewerSubscription, BrowserLiveError> {
         let entry = self.find_entry(id)?;
-        let (should_start, width, height, summary) = {
+        let (should_start, width, height) = {
             let mut guard = entry.meta.write();
             if guard.state == BrowserControlState::Closed {
                 return Err(BrowserLiveError::Closed(id.to_owned()));
@@ -463,17 +553,10 @@ impl BrowserLiveHub {
             let prev = guard.viewer_count;
             guard.viewer_count = prev.saturating_add(1);
             guard.updated_at = now_rfc3339();
-            (
-                prev == 0,
-                guard.viewport_width,
-                guard.viewport_height,
-                guard.to_summary(),
-            )
+            (prev == 0, guard.viewport_width, guard.viewport_height)
         };
         let receiver = entry.events_tx.subscribe();
-        let _ = entry.events_tx.send(BrowserWsServerEvent::State {
-            session: summary.clone(),
-        });
+        let summary = entry.broadcast_state();
         if should_start {
             if let Err(err) = entry
                 .cdp_tx
@@ -515,7 +598,7 @@ impl BrowserLiveHub {
         }
 
         let entry = self.find_entry(id)?;
-        let promoted_summary = {
+        let promoted = {
             let mut guard = entry.meta.write();
             match guard.state {
                 BrowserControlState::Closed => return Err(BrowserLiveError::Closed(id.to_owned())),
@@ -523,14 +606,16 @@ impl BrowserLiveHub {
                 BrowserControlState::TakeoverRequested => {
                     guard.state = BrowserControlState::HumanControl;
                     guard.updated_at = now_rfc3339();
-                    Some(guard.to_summary())
+                    true
                 }
-                BrowserControlState::HumanControl => None,
+                BrowserControlState::HumanControl => false,
             }
         };
-        if let Some(summary) = promoted_summary {
-            let _ = entry.events_tx.send(BrowserWsServerEvent::State { session: summary });
+        if promoted {
+            entry.broadcast_state();
         }
+
+        let is_recording = entry.recorder.lock().is_active();
 
         match cmd {
             BrowserWsClientCommand::Mouse {
@@ -542,6 +627,16 @@ impl BrowserLiveHub {
                 delta_x,
                 delta_y,
             } => {
+                let record_click = is_recording && recorder::is_mouse_press(&event);
+                let record_scroll = is_recording && recorder::is_mouse_wheel(&event);
+                // Inspect the DOM element at (x, y) BEFORE dispatching mousePressed
+                // so clicks that navigate or close modals still capture target metadata.
+                let inspected = if record_click {
+                    evaluate_dom_element(&entry, recorder::element_at_point_js(x, y)).await
+                } else {
+                    None
+                };
+
                 entry
                     .cdp_tx
                     .send(CdpCommand::Mouse {
@@ -555,6 +650,20 @@ impl BrowserLiveHub {
                     })
                     .await
                     .map_err(|_| BrowserLiveError::CdpFailed("CDP channel closed".to_owned()))?;
+
+                if record_click {
+                    let current_url = entry.meta.read().url.clone();
+                    if entry.recorder.lock().record_click(x, y, &current_url, inspected) {
+                        entry.broadcast_state();
+                    }
+                } else if record_scroll {
+                    let current_url = entry.meta.read().url.clone();
+                    let dx = delta_x.filter(|v| v.is_finite()).unwrap_or(0.0);
+                    let dy = delta_y.filter(|v| v.is_finite()).unwrap_or(0.0);
+                    if entry.recorder.lock().record_scroll(x, y, dx, dy, &current_url) {
+                        entry.broadcast_state();
+                    }
+                }
             }
             BrowserWsClientCommand::Key {
                 event,
@@ -563,33 +672,81 @@ impl BrowserLiveHub {
                 text,
                 modifiers,
             } => {
+                let should_record = is_recording && recorder::is_recordable_key_event(&event, &key);
+                // Inspect document.activeElement sensitivity BEFORE storing or
+                // forwarding so password/OTP fields are redacted strictly and
+                // focus-changing keys (Tab/Enter) still reflect the focused input.
+                let inspected = if should_record {
+                    evaluate_dom_element(&entry, recorder::active_element_js()).await
+                } else {
+                    None
+                };
+
                 entry
                     .cdp_tx
                     .send(CdpCommand::Key {
-                        event,
-                        key,
+                        event: event.clone(),
+                        key: key.clone(),
                         code,
-                        text,
+                        text: text.clone(),
                         modifiers,
                     })
                     .await
                     .map_err(|_| BrowserLiveError::CdpFailed("CDP channel closed".to_owned()))?;
+
+                if should_record {
+                    let current_url = entry.meta.read().url.clone();
+                    if entry.recorder.lock().record_key(
+                        &event,
+                        &key,
+                        text.as_deref(),
+                        modifiers,
+                        &current_url,
+                        inspected,
+                    ) {
+                        entry.broadcast_state();
+                    }
+                }
             }
             BrowserWsClientCommand::Navigate { url } => {
                 let validated = validate_navigation_url(&url)?;
-                self.navigate_entry(&entry, validated).await?;
+                self.navigate_entry(&entry, validated.clone()).await?;
+                if is_recording {
+                    entry.recorder.lock().record_navigate(validated);
+                }
                 entry.broadcast_state();
             }
             BrowserWsClientCommand::Reload => {
                 self.dispatch_history_action(&entry, NavigateAction::Reload).await?;
+                if is_recording {
+                    let current_url = entry.meta.read().url.clone();
+                    entry
+                        .recorder
+                        .lock()
+                        .record_history_action(NavigateAction::Reload, &current_url);
+                }
                 entry.broadcast_state();
             }
             BrowserWsClientCommand::Back => {
                 self.dispatch_history_action(&entry, NavigateAction::Back).await?;
+                if is_recording {
+                    let current_url = entry.meta.read().url.clone();
+                    entry
+                        .recorder
+                        .lock()
+                        .record_history_action(NavigateAction::Back, &current_url);
+                }
                 entry.broadcast_state();
             }
             BrowserWsClientCommand::Forward => {
                 self.dispatch_history_action(&entry, NavigateAction::Forward).await?;
+                if is_recording {
+                    let current_url = entry.meta.read().url.clone();
+                    entry
+                        .recorder
+                        .lock()
+                        .record_history_action(NavigateAction::Forward, &current_url);
+                }
                 entry.broadcast_state();
             }
             BrowserWsClientCommand::Takeover | BrowserWsClientCommand::Release => {}
@@ -681,6 +838,39 @@ impl BrowserLiveHub {
         await_cdp_reply(reply_rx).await?;
         entry.meta.write().updated_at = now_rfc3339();
         Ok(())
+    }
+}
+
+async fn evaluate_dom_element(entry: &BrowserSessionEntry, expression: String) -> Option<RecordedElement> {
+    let (reply_tx, reply_rx) = oneshot::channel();
+    if tokio::time::timeout(
+        DOM_INSPECT_TIMEOUT,
+        entry.cdp_tx.send(CdpCommand::Evaluate {
+            expression,
+            reply: reply_tx,
+        }),
+    )
+    .await
+    .is_err()
+    {
+        tracing::debug!("timed out enqueuing CDP DOM inspection");
+        return None;
+    }
+
+    match tokio::time::timeout(DOM_INSPECT_TIMEOUT, reply_rx).await {
+        Ok(Ok(Ok(value))) => recorder::parse_recorded_element(&value),
+        Ok(Ok(Err(err))) => {
+            tracing::debug!(error = %err, "CDP DOM inspection returned error");
+            None
+        }
+        Ok(Err(_)) => {
+            tracing::debug!("CDP DOM inspection actor dropped reply");
+            None
+        }
+        Err(_) => {
+            tracing::debug!("CDP DOM inspection timed out");
+            None
+        }
     }
 }
 
