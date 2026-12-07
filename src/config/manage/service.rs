@@ -149,6 +149,15 @@ pub enum ManagedChange {
     },
     /// Remove one external IM channel under `channels_config.<name>`.
     RemoveChannel { name: String },
+    /// Create or replace one MCP server under `mcp.servers.<name>`.
+    PutMcpServer {
+        name: String,
+        config: crate::config::McpServerConfig,
+    },
+    /// Remove one MCP server under `mcp.servers.<name>`.
+    RemoveMcpServer { name: String },
+    /// Create or update the `[composio]` integration configuration.
+    PutComposio { config: crate::config::ComposioConfig },
 }
 
 /// The caller-owned fields of a named agent.
@@ -1803,6 +1812,9 @@ fn candidate(current: &Config, change: &ManagedChange) -> Result<Config, ManageE
         ManagedChange::SetTargetedAgents { enabled } => next.gateway.targeted_agents = *enabled,
         ManagedChange::PutChannel { name, value } => channel_put::put_channel(&mut next, name, value)?,
         ManagedChange::RemoveChannel { name } => channel_put::remove_channel(&mut next, name)?,
+        ManagedChange::PutMcpServer { name, config } => connector_put::apply_put_mcp_server(&mut next, name, config)?,
+        ManagedChange::RemoveMcpServer { name } => connector_put::apply_remove_mcp_server(&mut next, name)?,
+        ManagedChange::PutComposio { config } => connector_put::apply_put_composio(&mut next, config)?,
     }
     Ok(next)
 }
@@ -1863,6 +1875,7 @@ fn merge_declaration(entry: &mut ProviderModelConfig, update: ProviderModelConfi
 
 mod agent_put;
 mod channel_put;
+mod connector_put;
 
 pub use channel_put::{ChannelConfigValue, EXTERNAL_IM_CHANNELS};
 

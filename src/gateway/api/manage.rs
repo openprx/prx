@@ -210,6 +210,9 @@ const fn operation_name(change: &ManagedChange) -> &'static str {
         ManagedChange::RetireAgent { .. } => "gateway_api:agents:retire",
         ManagedChange::SetTargetedAgents { .. } => "gateway_api:gateway:targeted-agents",
         ManagedChange::PutChannel { .. } | ManagedChange::RemoveChannel { .. } => "gateway_api:channels:config",
+        ManagedChange::PutMcpServer { .. }
+        | ManagedChange::RemoveMcpServer { .. }
+        | ManagedChange::PutComposio { .. } => "gateway_api:connectors:config",
     }
 }
 
