@@ -136,13 +136,13 @@ pub(super) fn copy_transcript_selection(
     }
     match terminal_proto::copy_to_clipboard(&content) {
         Ok(()) => {
-            let chars = content.chars().count();
-            let suffix = if truncated { " (truncated to 74 KiB)" } else { "" };
-            surface_session_message(
-                chat_dispatcher,
-                Some(redraw_tx),
-                &format!("Copied {chars} chars to clipboard{suffix}."),
-            );
+            if truncated {
+                surface_session_message(
+                    chat_dispatcher,
+                    Some(redraw_tx),
+                    "Copied selection truncated to 74 KiB.",
+                );
+            }
         }
         Err(error) => surface_session_message(chat_dispatcher, Some(redraw_tx), &format!("Copy failed: {error}")),
     }
