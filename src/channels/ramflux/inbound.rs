@@ -805,6 +805,7 @@ async fn on_control(inner: &Inner, params: &Value) -> Result<Value, InboundError
     inner.set_account(&account_id);
     match control.kind {
         ControlKind::AgentRemoved => {
+            let ended_sessions = collect_erased_sessions(inner, &control.conversation_id, true);
             super::accounts::mark_account_removed(&inner.store, &account_id)
                 .map_err(|error| InboundError::Failed(error.to_string()))?;
             inner.paused.store(true, Ordering::Release);
@@ -816,8 +817,10 @@ async fn on_control(inner: &Inner, params: &Value) -> Result<Value, InboundError
                 .map_err(|error| InboundError::Failed(error.to_string()))?;
             super::accounts::mark_account_removed(&inner.store, &account_id)
                 .map_err(|error| InboundError::Failed(error.to_string()))?;
+            emit_erased_session_ended(inner, &control.conversation_id, &ended_sessions, "agent_removed", true).await;
         }
         ControlKind::AgentRevoked => {
+            let ended_sessions = collect_erased_sessions(inner, &control.conversation_id, false);
             super::accounts::mark_removed(
                 &inner.store,
                 &account_id,
@@ -828,6 +831,7 @@ async fn on_control(inner: &Inner, params: &Value) -> Result<Value, InboundError
             super::hooks::erase_conversation_scope(inner, &control.conversation_id, false)
                 .await
                 .map_err(InboundError::Failed)?;
+            emit_erased_session_ended(inner, &control.conversation_id, &ended_sessions, "agent_revoked", false).await;
         }
         ControlKind::AgentOffline => {
             inner.crypto.lock(&account_id);
@@ -858,6 +862,90 @@ async fn on_control(inner: &Inner, params: &Value) -> Result<Value, InboundError
         }))
         .await?;
     Ok(json!({"ok": true}))
+}
+
+/// Snapshot the session keys affected by an upcoming conversation/account erase
+/// so `HookEvent::SessionEnded` can name them after storage is cleared.
+fn collect_erased_sessions(inner: &Inner, conversation_id: &str, whole_account: bool) -> Vec<String> {
+    let across = whole_account
+        || inner
+            .persona
+            .lock()
+            .as_ref()
+            .is_some_and(|persona| persona.cross_conversation_retrieval);
+    let mut sessions = std::collections::BTreeSet::new();
+    {
+        let history_sessions = inner.history_sessions.lock();
+        if across {
+            for keys in history_sessions.values() {
+                sessions.extend(keys.iter().cloned());
+            }
+        } else if let Some(keys) = history_sessions.get(conversation_id) {
+            sessions.extend(keys.iter().cloned());
+        }
+    }
+    let fallback_session_for = |conv: &str| {
+        let is_group = inner
+            .conversations
+            .lock()
+            .get(conv)
+            .is_some_and(|chat| chat.kind == ChatRoomKind::Group);
+        if is_group {
+            let epoch = inner.group_epochs.lock().get(conv).copied().unwrap_or(0);
+            super::super::turn_source::group_session_key(&inner.name, conv, epoch)
+        } else {
+            format!("{}:{conv}", inner.name)
+        }
+    };
+    if sessions.is_empty() && across {
+        let known_conversations: Vec<String> = inner
+            .conversations
+            .lock()
+            .keys()
+            .cloned()
+            .chain(inner.turns.lock().keys().cloned())
+            .collect();
+        for conv in known_conversations {
+            if !conv.is_empty() {
+                sessions.insert(fallback_session_for(&conv));
+            }
+        }
+    }
+    if sessions.is_empty() && !conversation_id.is_empty() {
+        sessions.insert(fallback_session_for(conversation_id));
+    }
+    if sessions.is_empty() && whole_account {
+        sessions.insert(inner.name.clone());
+    }
+    sessions.into_iter().collect()
+}
+
+async fn emit_erased_session_ended(
+    inner: &Inner,
+    conversation_id: &str,
+    ended_sessions: &[String],
+    reason: &'static str,
+    whole_account: bool,
+) {
+    super::super::turn::forget_channel_sessions(&inner.workspace_id, ended_sessions);
+    let Some(hooks) = super::super::turn::workspace_hooks(&inner.workspace_id) else {
+        return;
+    };
+    for session_key in ended_sessions {
+        let identity = crate::hooks::HookIdentity::for_session_key(session_key.clone(), "channel");
+        hooks
+            .emit_for(
+                &identity,
+                crate::hooks::HookEvent::SessionEnded,
+                json!({
+                    "reason": reason,
+                    "surface": inner.name,
+                    "conversation_id": conversation_id,
+                    "whole_account": whole_account,
+                }),
+            )
+            .await;
+    }
 }
 
 /// Queue the erase and return to the read loop. The JSON-RPC result is sent

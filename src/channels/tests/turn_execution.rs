@@ -1468,3 +1468,129 @@ async fn channel_plane_off_fence_creates_no_recovery_state() {
     fixture::assert_plane_off_no_decision_store(dir.path());
     fixture::assert_recovery_keys_owner_modes(dir.path());
 }
+
+#[tokio::test]
+async fn channel_turn_emits_session_opened_once_on_first_turn_only() {
+    let dir = TempDir::new().expect("test: tempdir");
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir_all(&workspace).expect("test: workspace");
+    let log_file = dir.path().join("hook-events.jsonl");
+    let capture_cmd = format!(
+        "cat >> '{}'; printf '\\n' >> '{}'",
+        log_file.display(),
+        log_file.display()
+    );
+    std::fs::write(
+        workspace.join("hooks.json"),
+        serde_json::json!({
+            "hooks": {
+                "session_opened": [{
+                    "command": "sh",
+                    "args": ["-c", capture_cmd],
+                    "stdin_json": true
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .expect("test: write hooks.json");
+
+    let hooks = Arc::new(HookManager::new(workspace.clone()).allowing_workspace_hooks(dir.path().join("hooks")));
+    let channel_impl = Arc::new(RecordingChannel::default());
+    let channel: Arc<dyn Channel> = channel_impl.clone();
+    let mut channels_by_name = HashMap::new();
+    channels_by_name.insert(channel.name().to_string(), channel);
+
+    let mut config = Config::default();
+    config.workspace_dir = workspace.clone();
+    let shared_config = crate::config::new_shared(config);
+    let config_generation = shared_config.pin();
+
+    let runtime_ctx = Arc::new(ChannelRuntimeContext {
+        publication_slot: Arc::new(turn_source::publication_slot::ChannelPublicationSlot::default()),
+        config: shared_config,
+        config_generation,
+        channels_by_name: Arc::new(channels_by_name),
+        provider: Arc::new(DummyProvider),
+        default_provider: Arc::new("test-provider".to_string()),
+        memory: Arc::new(NoopMemory),
+        tools_registry: Arc::new(vec![]),
+        observer: Arc::new(NoopObserver),
+        hooks: Arc::clone(&hooks),
+        model: Arc::new("test-model".to_string()),
+        temperature: 0.0,
+        auto_save_memory: false,
+        memory_event_recording: MemoryEventRecording::default(),
+        read_only_tool_concurrency_window: 2,
+        priority_scheduling_enabled: false,
+        low_priority_tools: Vec::new(),
+        conversation_histories: Arc::new(Mutex::new(HashMap::new())),
+        provider_cache: Arc::new(Mutex::new(HashMap::new())),
+        route_overrides: Arc::new(Mutex::new(HashMap::new())),
+        api_key: None,
+        api_url: None,
+        reliability: Arc::new(crate::config::ReliabilityConfig::default()),
+        provider_runtime_options: providers::ProviderRuntimeOptions::default(),
+        workspace_dir: Arc::new(workspace),
+        tool_tiering: crate::config::ToolTieringConfig::default(),
+        signal_inbound_policy: None,
+        whatsapp_inbound_policy: None,
+        bot_names: vec!["prx".to_string()],
+        bot_uuids: vec![],
+        mention_only_by_channel: HashMap::new(),
+        group_reply_mode_by_channel: HashMap::new(),
+        smart_reply_cooldown: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+        interrupt_on_new_message: false,
+        multimodal: crate::config::MultimodalConfig::default(),
+        security: Arc::new(arc_swap::ArcSwap::from_pointee(SecurityGen {
+            security: Arc::new(crate::security::SecurityPolicy::default()),
+        })),
+        test_inbound_authorizer: None,
+    });
+
+    for (id, content) in [("open-1", "first turn"), ("open-2", "second turn")] {
+        run_owned_channel_probe(
+            Arc::clone(&runtime_ctx),
+            traits::ChannelMessage {
+                id: id.to_string(),
+                sender: "alice".to_string(),
+                reply_target: "chat-session-opened".to_string(),
+                content: content.to_string(),
+                channel: "test-channel".to_string(),
+                timestamp: 1,
+                thread_ts: None,
+                is_group_hint: false,
+                chat_kind: traits::ChatKind::Dm,
+                chat_title: Some("Alice DM".to_string()),
+                mentioned: false,
+                mentioned_uuids: vec![],
+                sender_is_bot: false,
+                sender_display: None,
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    }
+
+    assert!(hooks.drain(std::time::Duration::from_secs(5)).await);
+    let raw = std::fs::read_to_string(&log_file).expect("test: session_opened hook log");
+    let events: Vec<serde_json::Value> = raw
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("test: hook json line"))
+        .collect();
+    assert_eq!(
+        events.len(),
+        1,
+        "session_opened must fire once on the first turn only, got: {events:?}"
+    );
+    assert_eq!(events[0]["event"], "session_opened");
+    assert_eq!(events[0]["origin"], "channel");
+    assert_eq!(events[0]["data"]["resumed"], false);
+    assert_eq!(events[0]["data"]["surface"], "test-channel");
+    assert_eq!(events[0]["data"]["title"], "Alice DM");
+    assert!(
+        events[0]["session"].as_str().is_some_and(|session| !session.is_empty()),
+        "session_opened must stamp the channel session key"
+    );
+}

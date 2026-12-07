@@ -213,6 +213,18 @@ pub async fn delete_session(
         offload("chat_session_deregister", move || chat_sessions::deregister(&id)).await?
     }
     .ok_or_else(|| into_refusal(&ChatSessionError::UnknownSession))?;
+    state
+        .hooks
+        .emit_for(
+            &crate::hooks::HookIdentity::for_session_key(id.clone(), "gateway"),
+            crate::hooks::HookEvent::SessionEnded,
+            serde_json::json!({
+                "reason": "deregistered",
+                "surface": "chat_sessions",
+                "discarded": discarded,
+            }),
+        )
+        .await;
     Ok(Json(DeregisterResponse {
         session_id: id,
         discarded,
@@ -1399,5 +1411,65 @@ mod tests {
             elapsed < Duration::from_secs(3),
             "the listing must not queue behind mailbox persistence: took {elapsed:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn delete_session_emits_session_ended_hook() {
+        let dir = TempDir::new().expect("test: workspace");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("test: workspace dir");
+        let log_file = dir.path().join("chat-session-ended.jsonl");
+        let capture_cmd = format!(
+            "cat >> '{}'; printf '\\n' >> '{}'",
+            log_file.display(),
+            log_file.display()
+        );
+        std::fs::write(
+            workspace.join("hooks.json"),
+            serde_json::json!({
+                "hooks": {
+                    "session_ended": [{
+                        "command": "sh",
+                        "args": ["-c", capture_cmd],
+                        "stdin_json": true
+                    }]
+                }
+            })
+            .to_string(),
+        )
+        .expect("test: hooks.json");
+
+        let config = config_with(&workspace, vec![], &[]);
+        let mut state = test_app_state(config);
+        let hooks = Arc::new(
+            crate::hooks::HookManager::new(workspace.clone()).allowing_workspace_hooks(dir.path().join("hooks")),
+        );
+        state.hooks = Arc::clone(&hooks);
+        let (base_url, server) = serve(state).await;
+        let (session_id, _session_token) = register_session(&base_url).await;
+
+        let client = reqwest::Client::new();
+        let response = client
+            .delete(format!("{base_url}/api/chat-sessions/{session_id}"))
+            .header("Authorization", format!("Bearer {TOKEN}"))
+            .send()
+            .await
+            .expect("test: delete chat session");
+        assert_eq!(response.status(), 200);
+        server.abort();
+
+        assert!(hooks.drain(Duration::from_secs(5)).await);
+        let raw = std::fs::read_to_string(&log_file).expect("test: read session_ended log");
+        let events: Vec<serde_json::Value> = raw
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("test: json"))
+            .collect();
+        assert_eq!(events.len(), 1, "expected 1 session_ended event, got: {events:?}");
+        assert_eq!(events[0]["event"], "session_ended");
+        assert_eq!(events[0]["origin"], "gateway");
+        assert_eq!(events[0]["session"], session_id);
+        assert_eq!(events[0]["data"]["reason"], "deregistered");
+        assert_eq!(events[0]["data"]["surface"], "chat_sessions");
     }
 }

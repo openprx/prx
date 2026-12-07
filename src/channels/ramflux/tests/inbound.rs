@@ -369,3 +369,84 @@ async fn inbound_rejects_delimiter_injection_in_conversation_and_principal_ids()
         );
     }
 }
+
+#[tokio::test]
+async fn ramflux_erase_conversation_scope_emits_session_ended_hook() {
+    let mut host = Host::connect(RamfluxConfig::default()).await;
+    let hook_dir = tempfile::TempDir::new().expect("test: hook dir");
+    let workspace = hook_dir.path().join("workspace");
+    std::fs::create_dir_all(&workspace).expect("test: workspace");
+    let log_file = hook_dir.path().join("session-ended.jsonl");
+    let capture_cmd = format!(
+        "cat >> '{}'; printf '\\n' >> '{}'",
+        log_file.display(),
+        log_file.display()
+    );
+    std::fs::write(
+        workspace.join("hooks.json"),
+        json!({
+            "hooks": {
+                "session_ended": [{
+                    "command": "sh",
+                    "args": ["-c", capture_cmd],
+                    "stdin_json": true
+                }]
+            }
+        })
+        .to_string(),
+    )
+    .expect("test: hooks.json");
+    let hooks = std::sync::Arc::new(
+        crate::hooks::HookManager::new(workspace).allowing_workspace_hooks(hook_dir.path().join("hooks")),
+    );
+    crate::channels::turn::register_workspace_hooks(&host.channel.inner.workspace_id, &hooks);
+    host.hello("full").await;
+
+    host.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 301,
+        "method": "inbound.control",
+        "params": {
+            "conversation_id": "conv-revoke-1",
+            "kind": "agent_revoked",
+            "timestamp_ms": 10
+        }
+    }))
+    .await;
+    assert_eq!(host.recv().await["result"]["ok"], true);
+
+    host.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 302,
+        "method": "inbound.control",
+        "params": {
+            "conversation_id": "conv-remove-1",
+            "kind": "agent_removed",
+            "timestamp_ms": 11
+        }
+    }))
+    .await;
+    assert_eq!(host.recv().await["result"]["ok"], true);
+
+    assert!(hooks.drain(Duration::from_secs(5)).await);
+    let raw = std::fs::read_to_string(&log_file).expect("test: session_ended hook log");
+    let events: Vec<serde_json::Value> = raw
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("test: hook json line"))
+        .collect();
+    assert_eq!(events.len(), 2, "expected 2 session_ended events, got: {events:?}");
+    assert_eq!(events[0]["event"], "session_ended");
+    assert_eq!(events[0]["origin"], "channel");
+    assert_eq!(events[0]["session"], "ramflux:conv-revoke-1");
+    assert_eq!(events[0]["data"]["reason"], "agent_revoked");
+    assert_eq!(events[0]["data"]["conversation_id"], "conv-revoke-1");
+    assert_eq!(events[0]["data"]["whole_account"], false);
+
+    assert_eq!(events[1]["event"], "session_ended");
+    assert_eq!(events[1]["origin"], "channel");
+    assert_eq!(events[1]["session"], "ramflux:conv-remove-1");
+    assert_eq!(events[1]["data"]["reason"], "agent_removed");
+    assert_eq!(events[1]["data"]["conversation_id"], "conv-remove-1");
+    assert_eq!(events[1]["data"]["whole_account"], true);
+}

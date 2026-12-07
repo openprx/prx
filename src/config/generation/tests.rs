@@ -1082,4 +1082,132 @@ mod pinned_parent_process_binding_tests {
         assert!(generation.verify_pinned_process_binding(&forged, &key).is_err());
         Ok(())
     }
+
+    #[test]
+    fn process_seal_ignores_daemon_and_ui_only_sections() -> anyhow::Result<()> {
+        let (_home, generation, key) = fixture()?;
+        let binding = generation.bind_process(&key)?;
+        assert!(
+            !binding.section_digests.is_empty(),
+            "test: binding records per-section digests for sealed worker keys"
+        );
+        for excluded in PROCESS_SEAL_EXCLUDED_SECTIONS {
+            assert!(
+                !binding.section_digests.contains_key(*excluded),
+                "test: daemon/UI-only section {excluded} must stay outside section_digests"
+            );
+        }
+
+        let mut mutated = generation.effective.as_ref().clone();
+        mutated.gateway.port = mutated.gateway.port.wrapping_add(11);
+        mutated
+            .gateway
+            .paired_tokens
+            .push(crate::security::pairing::hash_token("zc_daemon_token_update"));
+        mutated.webhook.sylvode.enabled = !mutated.webhook.sylvode.enabled;
+        mutated.channels_config.cli = !mutated.channels_config.cli;
+        mutated.cron.max_run_history = mutated.cron.max_run_history.saturating_add(7);
+        mutated.heartbeat.interval_minutes = mutated.heartbeat.interval_minutes.saturating_add(5);
+        mutated.xin.interval_minutes = mutated.xin.interval_minutes.saturating_add(5);
+        mutated.scheduler.max_tasks = mutated.scheduler.max_tasks.saturating_add(4);
+        mutated.mcp_server.require_auth = !mutated.mcp_server.require_auth;
+        mutated.a2a.discovery_advertised = !mutated.a2a.discovery_advertised;
+        mutated.chat.daemon.url = "http://127.0.0.1:49999".to_owned();
+        mutated.self_system.fitness_interval_hours = mutated.self_system.fitness_interval_hours.saturating_add(2);
+        mutated.smart_group.classifier_max_context_messages =
+            mutated.smart_group.classifier_max_context_messages.saturating_add(5);
+        mutated.router.alpha += 0.1;
+        mutated.query_classification.rules.push(Default::default());
+        mutated.task_routing.rules.push(Default::default());
+        mutated.tunnel.provider = "custom".to_owned();
+
+        let restored = ConfigGeneration::restore_process(mutated, &binding, &key)?;
+        assert_eq!(restored.id, generation.id);
+        assert_eq!(restored.source_revision, generation.source_revision);
+        Ok(())
+    }
+
+    #[test]
+    fn process_seal_rejects_worker_relevant_drift_with_non_secret_section_names() -> anyhow::Result<()> {
+        let (_home, generation, key) = fixture()?;
+        let binding = generation.bind_process(&key)?;
+
+        // Mutating worker-relevant sections must fail HMAC verification and report only section names.
+        let mut drifted = generation.effective.as_ref().clone();
+        drifted.autonomy.workspace_only = !drifted.autonomy.workspace_only;
+        drifted.agent.compact_context = !drifted.agent.compact_context;
+        drifted.security.workspace_hooks = match drifted.security.workspace_hooks {
+            crate::config::WorkspaceHooks::On => crate::config::WorkspaceHooks::Off,
+            crate::config::WorkspaceHooks::Off => crate::config::WorkspaceHooks::On,
+        };
+        drifted.api_key = Some("sk-secret-value-never-in-diagnostics".to_owned());
+
+        let error = ConfigGeneration::restore_process(drifted, &binding, &key)
+            .expect_err("test: worker-relevant mutation must fail HMAC verification");
+        let changed = error
+            .downcast_ref::<ProcessConfigurationChanged>()
+            .expect("test: typed ProcessConfigurationChanged");
+        assert_eq!(
+            changed.drifted_sections,
+            vec![
+                "agent".to_owned(),
+                "api_key".to_owned(),
+                "autonomy".to_owned(),
+                "security".to_owned(),
+            ]
+        );
+        let rendered = error.to_string();
+        assert!(
+            rendered.starts_with("config_changed:"),
+            "test: refusal prefix preserved: {rendered}"
+        );
+        assert!(
+            rendered.contains("drifted sections: agent, api_key, autonomy, security"),
+            "test: drifted section names reported: {rendered}"
+        );
+        assert!(
+            !rendered.contains("sk-secret-value-never-in-diagnostics"),
+            "test: error message must never leak config values or secrets: {rendered}"
+        );
+        assert_eq!(
+            crate::session_worker::refusal::classify(&error),
+            crate::session_worker::refusal::WorkerRefusalReason::ConfigChanged
+        );
+
+        // Mutating `providers` or `runtime` also fails HMAC verification.
+        let mut provider_drift = generation.effective.as_ref().clone();
+        provider_drift.providers.ollama.num_ctx = Some(8192);
+        let provider_error = ConfigGeneration::restore_process(provider_drift, &binding, &key)
+            .expect_err("test: providers mutation must fail");
+        let provider_changed = provider_error
+            .downcast_ref::<ProcessConfigurationChanged>()
+            .expect("test: typed ProcessConfigurationChanged for providers");
+        assert_eq!(provider_changed.drifted_sections, vec!["providers".to_owned()]);
+
+        let mut runtime_drift = generation.effective.as_ref().clone();
+        runtime_drift.runtime.idle_hang_secs = Some(runtime_drift.runtime.idle_hang_secs.unwrap_or(120).saturating_add(10));
+        let runtime_error = ConfigGeneration::restore_process(runtime_drift, &binding, &key)
+            .expect_err("test: runtime mutation must fail");
+        let runtime_changed = runtime_error
+            .downcast_ref::<ProcessConfigurationChanged>()
+            .expect("test: typed ProcessConfigurationChanged for runtime");
+        assert_eq!(runtime_changed.drifted_sections, vec!["runtime".to_owned()]);
+
+        // Tampering with section_digests itself must invalidate the HMAC seal.
+        let mut tampered_digests = binding.clone();
+        tampered_digests
+            .section_digests
+            .insert("agent".to_owned(), "0000000000000000".to_owned());
+        assert!(
+            generation
+                .verify_pinned_process_binding(&tampered_digests, &key)
+                .is_err(),
+            "test: tampering with section_digests must fail parent verification"
+        );
+        assert!(
+            ConfigGeneration::restore_process(generation.effective.as_ref().clone(), &tampered_digests, &key).is_err(),
+            "test: tampering with section_digests must fail worker restore"
+        );
+        Ok(())
+    }
 }

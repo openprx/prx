@@ -34,6 +34,62 @@ use super::{
 };
 use sha2::{Digest, Sha256};
 
+/// Live channel `HookManager` handles indexed by workspace id so out-of-turn
+/// channel lifecycle events (such as Ramflux conversation erasure) can emit
+/// `HookEvent::SessionEnded` without owning a second dispatcher.
+static CHANNEL_HOOKS_BY_WORKSPACE: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<String, std::sync::Weak<crate::hooks::HookManager>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Channel sessions that have already emitted `HookEvent::SessionOpened` under
+/// a given `HookManager`, keyed by `(hooks_addr, workspace_id, session_key)`.
+static OPENED_CHANNEL_SESSIONS: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashSet<(usize, String, String)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+const MAX_TRACKED_OPENED_CHANNEL_SESSIONS: usize = 16_384;
+
+pub(super) fn register_workspace_hooks(workspace_id: &str, hooks: &Arc<crate::hooks::HookManager>) {
+    if workspace_id.is_empty() {
+        return;
+    }
+    let mut map = CHANNEL_HOOKS_BY_WORKSPACE.lock();
+    map.retain(|_, weak| weak.strong_count() > 0);
+    map.insert(workspace_id.to_owned(), Arc::downgrade(hooks));
+}
+
+pub(super) fn workspace_hooks(workspace_id: &str) -> Option<Arc<crate::hooks::HookManager>> {
+    let mut map = CHANNEL_HOOKS_BY_WORKSPACE.lock();
+    let hooks = map.get(workspace_id).and_then(std::sync::Weak::upgrade);
+    if hooks.is_none() {
+        map.remove(workspace_id);
+    }
+    hooks
+}
+
+fn mark_channel_session_opened(hooks: &Arc<crate::hooks::HookManager>, workspace_id: &str, session_key: &str) -> bool {
+    if session_key.is_empty() {
+        return false;
+    }
+    let mut opened = OPENED_CHANNEL_SESSIONS.lock();
+    if opened.len() >= MAX_TRACKED_OPENED_CHANNEL_SESSIONS {
+        opened.clear();
+    }
+    opened.insert((
+        Arc::as_ptr(hooks) as usize,
+        workspace_id.to_owned(),
+        session_key.to_owned(),
+    ))
+}
+
+pub(super) fn forget_channel_sessions(workspace_id: &str, session_keys: &[String]) {
+    if session_keys.is_empty() {
+        return;
+    }
+    let mut opened = OPENED_CHANNEL_SESSIONS.lock();
+    opened.retain(|(_, ws, key)| !(ws == workspace_id && session_keys.iter().any(|ended| ended == key)));
+}
+
 /// Authenticated pending approval id returned by the execution ledger.
 /// The channel keeps the same turn.status payload for run-keyed approvals and
 /// retained legacy decision receipts. This is called only for typed waits.
@@ -1027,6 +1083,31 @@ pub(super) async fn run_channel_turn(
             (previous_turns, request_text)
         }
     };
+    register_workspace_hooks(&runtime_envelope.workspace_id, &ctx.hooks);
+    if previous_turns.is_empty()
+        && mark_channel_session_opened(
+            &ctx.hooks,
+            &runtime_envelope.workspace_id,
+            &runtime_envelope.session_key,
+        )
+    {
+        let title = msg
+            .chat_title
+            .as_deref()
+            .or_else(|| chat_profile.as_ref().and_then(|profile| profile.title.as_deref()));
+        let identity = crate::hooks::HookIdentity::for_session(&runtime_envelope);
+        ctx.hooks
+            .emit_for(
+                &identity,
+                crate::hooks::HookEvent::SessionOpened,
+                serde_json::json!({
+                    "resumed": false,
+                    "surface": msg.channel,
+                    "title": title,
+                }),
+            )
+            .await;
+    }
     // The vision card ends with a newline so the user's text does not run on from its closing tag.
     let card_text = signal_vision_context.as_ref().map(|context| format!("{context}\n"));
     let crate::context::api::open::TurnOpening {

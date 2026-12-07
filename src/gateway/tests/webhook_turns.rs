@@ -659,3 +659,167 @@ async fn webhook_autosave_excludes_live_input_from_prompt() {
     assert!(keys[0].starts_with("webhook_msg_"));
     assert_eq!(provider_impl.calls.load(Ordering::SeqCst), 1);
 }
+
+struct FailingWebhookProvider;
+
+#[async_trait]
+impl Provider for FailingWebhookProvider {
+    async fn chat_with_system(
+        &self,
+        _system_prompt: Option<&str>,
+        _message: &str,
+        _model: &str,
+        _temperature: f64,
+    ) -> anyhow::Result<String> {
+        anyhow::bail!("simulated webhook upstream error")
+    }
+}
+
+#[tokio::test]
+async fn webhook_turn_emits_agent_start_agent_end_and_error_hooks() {
+    let dir = tempfile::TempDir::new().expect("test: webhook hooks tempdir");
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir_all(&workspace).expect("test: workspace");
+    let log_file = dir.path().join("webhook-hooks.jsonl");
+    let capture_cmd = format!(
+        "cat >> '{}'; printf '\\n' >> '{}'",
+        log_file.display(),
+        log_file.display()
+    );
+    std::fs::write(
+        workspace.join("hooks.json"),
+        serde_json::json!({
+            "hooks": {
+                "agent_start": [{ "command": "sh", "args": ["-c", &capture_cmd], "stdin_json": true }],
+                "agent_end": [{ "command": "sh", "args": ["-c", &capture_cmd], "stdin_json": true }],
+                "error": [{ "command": "sh", "args": ["-c", &capture_cmd], "stdin_json": true }]
+            }
+        })
+        .to_string(),
+    )
+    .expect("test: hooks.json");
+
+    let build_state = |provider: Arc<dyn Provider>, hooks: Arc<HookManager>, with_runtime: bool| {
+        let sqlite = Arc::new(SqliteMemory::new(&workspace).expect("test: sqlite"));
+        let memory: Arc<dyn Memory> = sqlite;
+        let mut config = webhook_test_config();
+        config.workspace_dir = workspace.clone();
+        let mut state = AppState {
+            rf_streams: Default::default(),
+            rf_approvals: Default::default(),
+            console_diy: Default::default(),
+            console_traces: Default::default(),
+            browser_live: Default::default(),
+            config: crate::config::new_shared(config),
+            provider,
+            model: "test-model".into(),
+            temperature: 0.0,
+            mem: memory,
+            auto_save: false,
+            tools_registry: Arc::new(vec![]),
+            mcp_tool: None,
+            turn_runtime: None,
+            hooks,
+            webhook_token_hash: None,
+            webhook_signing_secret: None,
+            pairing: Arc::new(PairingGuard::new(false, &[])),
+            trust_forwarded_headers: false,
+            rate_limiter: Arc::new(GatewayRateLimiter::new(100, 100, 100, 100)),
+            idempotency_store: Arc::new(IdempotencyStore::new(Duration::from_mins(5), 1000)),
+            whatsapp: None,
+            signal: None,
+            whatsapp_app_secret: None,
+            linq: None,
+            linq_signing_secret: None,
+            nextcloud_talk: None,
+            nextcloud_talk_webhook_secret: None,
+            observer: Arc::new(crate::observability::NoopObserver),
+            start_time: Instant::now(),
+            gateway_port: 0,
+            logs_broadcast_tx: broadcast::channel(16).0,
+            #[cfg(feature = "wasm-plugins")]
+            plugin_runtime: None,
+        };
+        if with_runtime {
+            install_webhook_turn_runtime(&mut state);
+        }
+        state
+    };
+
+    // 1. Successful webhook turn: emits agent_start + agent_end (success: true).
+    let hooks = Arc::new(HookManager::new(workspace.clone()).allowing_workspace_hooks(dir.path().join("hooks")));
+    let ok_state = build_state(Arc::new(NoSelfRecallProvider::default()), Arc::clone(&hooks), true);
+    let ok_resp = handle_webhook(
+        State(ok_state),
+        test_connect_info(),
+        test_uri(),
+        HeaderMap::new(),
+        Bytes::from_static(br#"{"message":"hello hook"}"#),
+    )
+    .await
+    .into_response();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    assert!(hooks.drain(Duration::from_secs(5)).await);
+
+    let ok_events: Vec<serde_json::Value> = std::fs::read_to_string(&log_file)
+        .expect("test: read hook log")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("test: json"))
+        .collect();
+    assert!(
+        ok_events.iter().any(|ev| ev["event"] == "agent_start"
+            && ev["origin"] == "gateway"
+            && ev["data"]["surface"] == "webhook"
+            && ev["data"]["model"] == "test-model"),
+        "missing agent_start on webhook success: {ok_events:?}"
+    );
+    assert!(
+        ok_events.iter().any(|ev| ev["event"] == "agent_end"
+            && ev["origin"] == "gateway"
+            && ev["data"]["success"] == true
+            && ev["data"]["model"] == "test-model"),
+        "missing agent_end on webhook success: {ok_events:?}"
+    );
+
+    // 2. Failing webhook turn: emits agent_start + error (component: "gateway") + agent_end (success: false).
+    std::fs::write(&log_file, "").expect("test: reset hook log");
+    let fail_hooks = Arc::new(HookManager::new(workspace.clone()).allowing_workspace_hooks(dir.path().join("hooks")));
+    let fail_state = build_state(Arc::new(FailingWebhookProvider), Arc::clone(&fail_hooks), true);
+    let fail_resp = handle_webhook(
+        State(fail_state),
+        test_connect_info(),
+        test_uri(),
+        HeaderMap::new(),
+        Bytes::from_static(br#"{"message":"trigger error"}"#),
+    )
+    .await
+    .into_response();
+    assert_eq!(fail_resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(fail_hooks.drain(Duration::from_secs(5)).await);
+
+    let fail_events: Vec<serde_json::Value> = std::fs::read_to_string(&log_file)
+        .expect("test: read fail hook log")
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("test: json"))
+        .collect();
+    assert!(
+        fail_events
+            .iter()
+            .any(|ev| ev["event"] == "agent_start" && ev["origin"] == "gateway"),
+        "missing agent_start on webhook failure: {fail_events:?}"
+    );
+    assert!(
+        fail_events
+            .iter()
+            .any(|ev| ev["event"] == "error" && ev["origin"] == "gateway" && ev["data"]["component"] == "gateway"),
+        "missing gateway error hook on webhook failure: {fail_events:?}"
+    );
+    assert!(
+        fail_events
+            .iter()
+            .any(|ev| ev["event"] == "agent_end" && ev["origin"] == "gateway" && ev["data"]["success"] == false),
+        "missing agent_end(success=false) on webhook failure: {fail_events:?}"
+    );
+}

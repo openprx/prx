@@ -270,28 +270,13 @@ async fn run_webhook_job_work(
             None
         };
 
-    let provider_label = state
-        .config
-        .load_full()
+    let config_snapshot = state.config.load_full();
+    let provider_label = config_snapshot
         .default_provider
         .clone()
         .unwrap_or_else(|| "unknown".to_string());
     let model_label = state.model.clone();
     let started_at = Instant::now();
-
-    state
-        .observer
-        .record_event(&crate::observability::ObserverEvent::AgentStart {
-            provider: provider_label.clone(),
-            model: model_label.clone(),
-        });
-    state
-        .observer
-        .record_event(&crate::observability::ObserverEvent::LlmRequest {
-            provider: provider_label.clone(),
-            model: model_label.clone(),
-            messages_count: 1,
-        });
 
     let fabric_ctx = GatewayFabricContext::generic_webhook(
         webhook_body.reply_target.as_deref(),
@@ -300,6 +285,35 @@ async fn run_webhook_job_work(
             .as_deref()
             .map(|digest| format!("gateway:webhook:{digest}")),
     );
+    let mut hook_identity = crate::hooks::HookIdentity::for_session_key(fabric_ctx.session_key.clone(), "gateway");
+    hook_identity.owner = fabric_ctx.webhook_owner_id(&config_snapshot.workspace_id());
+
+    state
+        .observer
+        .record_event(&crate::observability::ObserverEvent::AgentStart {
+            provider: provider_label.clone(),
+            model: model_label.clone(),
+        });
+    state
+        .hooks
+        .emit_for(
+            &hook_identity,
+            crate::hooks::HookEvent::AgentStart,
+            serde_json::json!({
+                "provider": provider_label,
+                "model": model_label,
+                "surface": "webhook",
+            }),
+        )
+        .await;
+    state
+        .observer
+        .record_event(&crate::observability::ObserverEvent::LlmRequest {
+            provider: provider_label.clone(),
+            model: model_label.clone(),
+            messages_count: 1,
+        });
+
     // The turn records the inbound message and may call tools, so from here the
     // attempt is not replayable by re-execution — only by the stored result.
     if let Some(claim) = idempotency_claim.as_mut() {
@@ -339,6 +353,32 @@ async fn run_webhook_job_work(
                     claim.succeed(replay, result_hash)
                 };
                 if !completed {
+                    let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    state
+                        .hooks
+                        .emit_for(
+                            &hook_identity,
+                            crate::hooks::HookEvent::Error,
+                            crate::hooks::payload_error(
+                                "gateway",
+                                "Request completed but its idempotency result could not be committed",
+                            ),
+                        )
+                        .await;
+                    state
+                        .hooks
+                        .emit_for(
+                            &hook_identity,
+                            crate::hooks::HookEvent::AgentEnd,
+                            serde_json::json!({
+                                "provider": provider_label,
+                                "model": model_label,
+                                "duration_ms": duration_ms,
+                                "tokens_used": serde_json::Value::Null,
+                                "success": false,
+                            }),
+                        )
+                        .await;
                     tracing::error!("Webhook idempotency ownership was lost before success commit");
                     let err = serde_json::json!({
                         "error": "Request completed but its idempotency result could not be committed"
@@ -347,6 +387,7 @@ async fn run_webhook_job_work(
                 }
             }
             let duration = started_at.elapsed();
+            let duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
             state
                 .observer
                 .record_event(&crate::observability::ObserverEvent::LlmResponse {
@@ -362,12 +403,26 @@ async fn run_webhook_job_work(
             state
                 .observer
                 .record_event(&crate::observability::ObserverEvent::AgentEnd {
-                    provider: provider_label,
-                    model: model_label,
+                    provider: provider_label.clone(),
+                    model: model_label.clone(),
                     duration,
                     tokens_used: None,
                     cost_usd: None,
                 });
+            state
+                .hooks
+                .emit_for(
+                    &hook_identity,
+                    crate::hooks::HookEvent::AgentEnd,
+                    serde_json::json!({
+                        "provider": provider_label,
+                        "model": model_label,
+                        "duration_ms": duration_ms,
+                        "tokens_used": serde_json::Value::Null,
+                        "success": true,
+                    }),
+                )
+                .await;
 
             let body = serde_json::json!({
                 "response": response,
@@ -380,14 +435,51 @@ async fn run_webhook_job_work(
             if let Some(unavailable) = e.downcast_ref::<crate::agent::terminal::oversized_reply::ReplayUnavailable>() {
                 let response_id =
                     Uuid::parse_str(&unavailable.terminal_id).map_err(|_| "invalid durable response id".to_owned())?;
+                let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
                 if let Some(claim) = idempotency_claim.take() {
                     if !claim.succeed_unavailable(response_id, unavailable.result_hash.clone()) {
+                        state
+                            .hooks
+                            .emit_for(
+                                &hook_identity,
+                                crate::hooks::HookEvent::Error,
+                                crate::hooks::payload_error("gateway", "Idempotency ownership was lost"),
+                            )
+                            .await;
+                        state
+                            .hooks
+                            .emit_for(
+                                &hook_identity,
+                                crate::hooks::HookEvent::AgentEnd,
+                                serde_json::json!({
+                                    "provider": provider_label,
+                                    "model": model_label,
+                                    "duration_ms": duration_ms,
+                                    "tokens_used": serde_json::Value::Null,
+                                    "success": false,
+                                }),
+                            )
+                            .await;
                         return Ok(jobs::JobOutput::new(
                             StatusCode::SERVICE_UNAVAILABLE,
                             serde_json::json!({"error":"Idempotency ownership was lost"}),
                         ));
                     }
                 }
+                state
+                    .hooks
+                    .emit_for(
+                        &hook_identity,
+                        crate::hooks::HookEvent::AgentEnd,
+                        serde_json::json!({
+                            "provider": provider_label,
+                            "model": model_label,
+                            "duration_ms": duration_ms,
+                            "tokens_used": serde_json::Value::Null,
+                            "success": false,
+                        }),
+                    )
+                    .await;
                 return Ok(jobs::JobOutput::new(
                     StatusCode::CONFLICT,
                     replay_unavailable_body(response_id, &unavailable.result_hash),
@@ -397,12 +489,28 @@ async fn run_webhook_job_work(
                 let _ = claim.fail();
             }
             if e.is::<crate::runtime::ingress_recovery::AlreadyAccepted>() {
+                let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                state
+                    .hooks
+                    .emit_for(
+                        &hook_identity,
+                        crate::hooks::HookEvent::AgentEnd,
+                        serde_json::json!({
+                            "provider": provider_label,
+                            "model": model_label,
+                            "duration_ms": duration_ms,
+                            "tokens_used": serde_json::Value::Null,
+                            "success": false,
+                        }),
+                    )
+                    .await;
                 return Ok(jobs::JobOutput::new(
                     StatusCode::CONFLICT,
                     serde_json::json!({"error":"input_already_accepted","status":"unconfirmed","message":"Execution was not repeated; the previously accepted input has an unconfirmed outcome."}),
                 ));
             }
             let duration = started_at.elapsed();
+            let duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
             let sanitized = providers::sanitize_api_error(&e.to_string());
 
             state
@@ -421,17 +529,39 @@ async fn run_webhook_job_work(
                 .observer
                 .record_event(&crate::observability::ObserverEvent::Error {
                     component: "gateway".to_string(),
-                    message: sanitized,
+                    message: sanitized.clone(),
                 });
+            state
+                .hooks
+                .emit_for(
+                    &hook_identity,
+                    crate::hooks::HookEvent::Error,
+                    crate::hooks::payload_error("gateway", &sanitized),
+                )
+                .await;
             state
                 .observer
                 .record_event(&crate::observability::ObserverEvent::AgentEnd {
-                    provider: provider_label,
-                    model: model_label,
+                    provider: provider_label.clone(),
+                    model: model_label.clone(),
                     duration,
                     tokens_used: None,
                     cost_usd: None,
                 });
+            state
+                .hooks
+                .emit_for(
+                    &hook_identity,
+                    crate::hooks::HookEvent::AgentEnd,
+                    serde_json::json!({
+                        "provider": provider_label,
+                        "model": model_label,
+                        "duration_ms": duration_ms,
+                        "tokens_used": serde_json::Value::Null,
+                        "success": false,
+                    }),
+                )
+                .await;
 
             if let Some(tools) = providers::tool_schema_refused_tools(&e) {
                 // A configuration problem, not a transient one: the whole

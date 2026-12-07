@@ -67,7 +67,7 @@ impl ConfigSourceRevision {
             });
         }
 
-        let encoded = serde_json::to_vec(&normalized_process_config(config)?)?;
+        let encoded = serde_json::to_vec(&normalized_full_config(config)?)?;
         Ok(Self {
             fingerprint_sha256: format!("{:x}", Sha256::digest(encoded)),
             disk_generation: None,
@@ -123,10 +123,51 @@ pub(crate) struct ProcessWorkingRootMismatch;
 /// activated in the parent yet). The worker never runs under a seal its own
 /// configuration does not reproduce.
 #[derive(Debug, thiserror::Error)]
-#[error(
-    "config_changed: the configuration on disk differs from the effective configuration this parent turn runs on; restart the parent chat and retry the process child"
-)]
-pub(crate) struct ProcessConfigurationChanged;
+pub(crate) struct ProcessConfigurationChanged {
+    pub(crate) drifted_sections: Vec<String>,
+}
+
+impl std::fmt::Display for ProcessConfigurationChanged {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.drifted_sections.is_empty() {
+            formatter.write_str(
+                "config_changed: the configuration on disk differs from the effective configuration this parent turn runs on; restart the parent chat and retry the process child",
+            )
+        } else {
+            write!(
+                formatter,
+                "config_changed: the configuration on disk differs from the effective configuration this parent turn runs on (drifted sections: {}); restart the parent chat and retry the process child",
+                self.drifted_sections.join(", ")
+            )
+        }
+    }
+}
+
+/// Top-level `Config` sections read only by daemon, server, channel, or
+/// interactive UI surfaces, never by an isolated session worker process.
+/// Stripping them before sealing prevents unrelated daemon/UI config writes
+/// (e.g. `[gateway]`, `[webhook]`, `[channels_config]`) from invalidating
+/// worker seals held by already-open `prx chat` sessions, while keeping every
+/// worker-effective policy, provider, model, runtime, memory, skill, MCP,
+/// tool, and security section strictly sealed.
+pub(crate) const PROCESS_SEAL_EXCLUDED_SECTIONS: &[&str] = &[
+    "a2a",
+    "channels_config",
+    "chat",
+    "cron",
+    "gateway",
+    "heartbeat",
+    "mcp_server",
+    "query_classification",
+    "router",
+    "scheduler",
+    "self_system",
+    "smart_group",
+    "task_routing",
+    "tunnel",
+    "webhook",
+    "xin",
+];
 
 /// Metadata, a working root override and a keyed effective snapshot digest.
 /// Credential values and other configuration overrides are not transported.
@@ -141,12 +182,16 @@ pub struct ProcessGenerationBinding {
     pub applied_at: DateTime<Utc>,
     pub trigger: ConfigReloadTrigger,
     pub deferred_changes: Vec<DeferredConfigChange>,
+    /// Per-section non-secret SHA-256 prefixes of the sealed top-level worker
+    /// configuration keys, bound into `seal` for tamper-evident drift diagnostics.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub section_digests: BTreeMap<String, String>,
     pub seal: [u8; 32],
 }
 
 // Disk migration materializes the inherited backend. Fingerprints and seals
 // must bind the same representation while retaining explicit overrides.
-fn normalized_process_config(config: &Config) -> anyhow::Result<serde_json::Value> {
+fn normalized_full_config(config: &Config) -> anyhow::Result<serde_json::Value> {
     let mut normalized = serde_json::to_value(config)?;
     let backend = crate::config::schema::decision_engine::effective_engine_backend(config);
     let mut engine = config.decision_engine.clone();
@@ -156,6 +201,62 @@ fn normalized_process_config(config: &Config) -> anyhow::Result<serde_json::Valu
     }
     normalized.sort_all_objects();
     Ok(normalized)
+}
+
+fn normalized_process_config(config: &Config) -> anyhow::Result<serde_json::Value> {
+    let mut normalized = normalized_full_config(config)?;
+    if let Some(root) = normalized.as_object_mut() {
+        for excluded in PROCESS_SEAL_EXCLUDED_SECTIONS {
+            root.remove(*excluded);
+        }
+    }
+    normalized.sort_all_objects();
+    Ok(normalized)
+}
+
+/// Compute a short, non-secret SHA-256 hex digest for every top-level key in
+/// a sorted `normalized_process_config` object. Never includes config values.
+fn compute_section_digests(normalized: &serde_json::Value) -> anyhow::Result<BTreeMap<String, String>> {
+    use std::fmt::Write as _;
+    let mut digests = BTreeMap::new();
+    if let Some(root) = normalized.as_object() {
+        for (section, value) in root {
+            let encoded = serde_json::to_vec(value)?;
+            let digest = Sha256::digest(&encoded);
+            let mut prefix = String::with_capacity(16);
+            for byte in digest.iter().take(8) {
+                let _ = write!(prefix, "{byte:02x}");
+            }
+            digests.insert(section.clone(), prefix);
+        }
+    }
+    Ok(digests)
+}
+
+/// Return the sorted list of top-level worker config section names whose
+/// digest differs between `expected` and `candidate`. Carries key names only.
+fn drifted_process_sections(expected: &BTreeMap<String, String>, candidate: &Config) -> Vec<String> {
+    if expected.is_empty() {
+        return Vec::new();
+    }
+    let Ok(normalized) = normalized_process_config(candidate) else {
+        return Vec::new();
+    };
+    let Ok(actual) = compute_section_digests(&normalized) else {
+        return Vec::new();
+    };
+    let mut drifted = BTreeSet::new();
+    for (section, digest) in expected {
+        if actual.get(section) != Some(digest) {
+            drifted.insert(section.clone());
+        }
+    }
+    for section in actual.keys() {
+        if !expected.contains_key(section) {
+            drifted.insert(section.clone());
+        }
+    }
+    drifted.into_iter().collect()
 }
 
 impl ProcessGenerationBinding {
@@ -171,6 +272,7 @@ impl ProcessGenerationBinding {
             self.applied_at,
             self.trigger,
             &self.deferred_changes,
+            &self.section_digests,
             workspace,
             config_path,
         ))?;
@@ -224,6 +326,8 @@ impl ConfigGeneration {
                     .all(|byte| byte.is_ascii_hexdigit()),
             "process configuration source revision is unavailable"
         );
+        let normalized = normalized_process_config(&self.effective)?;
+        let section_digests = compute_section_digests(&normalized)?;
         let mut binding = ProcessGenerationBinding {
             working_root: self.effective.runtime.workdir.clone(),
             id: self.id,
@@ -231,6 +335,7 @@ impl ConfigGeneration {
             applied_at: self.applied_at,
             trigger: self.trigger,
             deferred_changes: self.deferred_changes.to_vec(),
+            section_digests,
             seal: [0; 32],
         };
         binding.seal = key.hmac(
@@ -292,14 +397,14 @@ impl ConfigGeneration {
         // counter advances even when the bytes are restored identically),
         // while the parent's active generation keeps the revision it was
         // activated from whenever the effective configuration did not change.
-        anyhow::ensure!(
-            key.verify_hmac(
-                crate::security::runtime_key::KeyDomain::StateFingerprint,
-                &[b"process-effective-config-v1", &binding.signing_payload(&config)?],
-                &binding.seal
-            ),
-            ProcessConfigurationChanged
-        );
+        if !key.verify_hmac(
+            crate::security::runtime_key::KeyDomain::StateFingerprint,
+            &[b"process-effective-config-v1", &binding.signing_payload(&config)?],
+            &binding.seal,
+        ) {
+            let drifted_sections = drifted_process_sections(&binding.section_digests, &config);
+            return Err(ProcessConfigurationChanged { drifted_sections }.into());
+        }
         Ok(Arc::new(Self {
             id: binding.id,
             source_revision: binding.source_revision.clone(),

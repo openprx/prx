@@ -283,6 +283,23 @@ async fn history(
         Ok(Ok(receipt)) => {
             // The erased session starts without usage anchors if it is created again.
             crate::context::budget::session_reserves::forget_session_tool_surface_reserve(&session);
+            let surface = if terminal { "terminal" } else { "gateway" };
+            let mut identity = crate::hooks::HookIdentity::for_session_key(session.clone(), surface);
+            identity.owner = Some(owner);
+            identity.agent = Some(agent.clone());
+            state
+                .hooks
+                .emit_for(
+                    &identity,
+                    crate::hooks::HookEvent::SessionEnded,
+                    serde_json::json!({
+                        "reason": "history_erased",
+                        "surface": surface,
+                        "agent": agent,
+                        "forget_writes": body.forget_writes,
+                    }),
+                )
+                .await;
             Json(receipt).into_response()
         }
         Ok(Err(error)) => failure(&error, false),
@@ -520,4 +537,146 @@ async fn bridge_accounts(
     accounts.extend(config.agents.get(agent).and_then(|record| record.rf_account_id.clone()));
     accounts.retain(|account| !account.trim().is_empty());
     Ok(accounts.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::Memory;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn delete_history_emits_session_ended_hook() {
+        let dir = tempfile::TempDir::new().expect("test: tempdir");
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("test: workspace");
+        let log_file = dir.path().join("erasure-session-ended.jsonl");
+        let capture_cmd = format!(
+            "cat >> '{}'; printf '\\n' >> '{}'",
+            log_file.display(),
+            log_file.display()
+        );
+        std::fs::write(
+            workspace.join("hooks.json"),
+            serde_json::json!({
+                "hooks": {
+                    "session_ended": [{
+                        "command": "sh",
+                        "args": ["-c", capture_cmd],
+                        "stdin_json": true
+                    }]
+                }
+            })
+            .to_string(),
+        )
+        .expect("test: hooks.json");
+
+        let mut config = crate::config::Config::default();
+        config.workspace_dir = workspace.clone();
+        config.config_path = dir.path().join("config.toml");
+        config.gateway.require_pairing = true;
+        let token = "zc_agent_erasure_hook_test_token";
+        let token_hash = crate::security::pairing::hash_token(token);
+        config.gateway.paired_tokens = vec![token_hash.clone()];
+
+        let sqlite = Arc::new(crate::memory::SqliteMemory::new(&workspace).expect("test: sqlite"));
+        let memory: Arc<dyn Memory> = sqlite;
+        let owner_id = "owner:ws:keyed:test";
+        let session_key = "rf-session-erase-hook-1";
+        let claim = memory
+            .claim_conversation_session(session_key, owner_id)
+            .await
+            .expect("test: claim session");
+        assert!(matches!(claim, crate::memory::SessionClaim::Created));
+
+        let registry = memory.agent_registry().expect("test: agent registry");
+        let revision = "a".repeat(64);
+        let incarnation = registry
+            .resolve_incarnation(&config.workspace_id(), owner_id, "m", &revision, &|| Ok(()))
+            .expect("test: resolve incarnation")
+            .expect("test: admitted incarnation");
+
+        let hooks = Arc::new(
+            crate::hooks::HookManager::new(workspace.clone()).allowing_workspace_hooks(dir.path().join("hooks")),
+        );
+        let state = AppState {
+            rf_streams: Default::default(),
+            rf_approvals: Default::default(),
+            console_diy: Default::default(),
+            console_traces: Default::default(),
+            browser_live: Default::default(),
+            config: crate::config::new_shared(config),
+            provider: Arc::new(crate::providers::router::MockEnvProvider::from_env()),
+            model: "test-model".into(),
+            temperature: 0.0,
+            mem: memory,
+            auto_save: false,
+            tools_registry: Arc::new(vec![]),
+            mcp_tool: None,
+            turn_runtime: None,
+            hooks: Arc::clone(&hooks),
+            webhook_token_hash: None,
+            webhook_signing_secret: None,
+            pairing: Arc::new(crate::security::pairing::PairingGuard::new(true, &[token_hash])),
+            trust_forwarded_headers: false,
+            rate_limiter: Arc::new(crate::gateway::GatewayRateLimiter::new(100, 100, 100, 100)),
+            idempotency_store: Arc::new(crate::gateway::IdempotencyStore::new(Duration::from_secs(300), 1000)),
+            whatsapp: None,
+            signal: None,
+            whatsapp_app_secret: None,
+            linq: None,
+            linq_signing_secret: None,
+            nextcloud_talk: None,
+            nextcloud_talk_webhook_secret: None,
+            observer: Arc::new(crate::observability::NoopObserver),
+            start_time: std::time::Instant::now(),
+            gateway_port: 0,
+            logs_broadcast_tx: tokio::sync::broadcast::channel(16).0,
+            #[cfg(feature = "wasm-plugins")]
+            plugin_runtime: None,
+        };
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            header::HeaderValue::from_str(&format!("Bearer {token}")).expect("test: auth header"),
+        );
+        headers.insert(
+            "Idempotency-Key",
+            header::HeaderValue::from_static("erase-hook-test-idempotency-key-01"),
+        );
+        headers.insert(
+            header::IF_MATCH,
+            header::HeaderValue::from_str(&incarnation).expect("test: if-match header"),
+        );
+
+        let response = delete_history(
+            State(state),
+            Path((session_key.to_owned(), "main".to_owned())),
+            Extension(ApiPrincipal {
+                owner_id: owner_id.to_owned(),
+            }),
+            headers,
+            Uri::from_static("/api/sessions/rf-session-erase-hook-1/agents/main/history"),
+            Bytes::new(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        assert!(hooks.drain(Duration::from_secs(5)).await);
+        let raw = std::fs::read_to_string(&log_file).expect("test: read erasure hook log");
+        let events: Vec<serde_json::Value> = raw
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("test: json"))
+            .collect();
+        assert_eq!(events.len(), 1, "expected 1 session_ended event, got: {events:?}");
+        assert_eq!(events[0]["event"], "session_ended");
+        assert_eq!(events[0]["origin"], "gateway");
+        assert_eq!(events[0]["session"], session_key);
+        assert_eq!(events[0]["owner"], owner_id);
+        assert_eq!(events[0]["agent"], "main");
+        assert_eq!(events[0]["data"]["reason"], "history_erased");
+        assert_eq!(events[0]["data"]["surface"], "gateway");
+    }
 }

@@ -817,7 +817,8 @@ fn golden_constraints_and_effective_config_payloads() {
     );
 
     // Effective config: the metadata prefix is a literal; nested maps inserted
-    // out of order serialize sorted.
+    // out of order serialize sorted, and daemon/server/UI-only sections are
+    // stripped from the worker seal.
     let config = golden_effective_config();
     let binding = crate::config::generation::ProcessGenerationBinding {
         working_root: None,
@@ -831,27 +832,37 @@ fn golden_constraints_and_effective_config_payloads() {
             .with_timezone(&chrono::Utc),
         trigger: crate::config::generation::ConfigReloadTrigger::Startup,
         deferred_changes: Vec::new(),
+        section_digests: std::collections::BTreeMap::new(),
         seal: [0; 32],
     };
     let payload = binding
         .signing_payload(&config)
         .expect("test: effective config payload");
+    let mut scoped_golden: serde_json::Value =
+        serde_json::from_slice(GOLDEN_EFFECTIVE_CONFIG).expect("test: parse golden effective config");
+    if let Some(root) = scoped_golden.as_object_mut() {
+        for excluded in crate::config::generation::PROCESS_SEAL_EXCLUDED_SECTIONS {
+            root.remove(*excluded);
+        }
+    }
+    scoped_golden.sort_all_objects();
+    let scoped_golden_bytes = serde_json::to_vec(&scoped_golden).expect("test: encode scoped golden effective config");
     // The complete expected bytes are literals: the metadata prefix written
-    // here, the effective-config object established independently of the
-    // production encoder (sorted-key compact JSON per §2; nested maps
-    // inserted out of order appear sorted), and the closing bracket.
+    // here, the scoped effective-config object derived from the independent
+    // golden JSON (sorted-key compact JSON per §2; nested maps inserted out of
+    // order appear sorted), and the closing bracket.
     let prefix = format!(
-        r#"[7,{{"disk_generation":null,"fingerprint_sha256":"{}"}},"2026-01-02T03:04:05Z","startup",[],"","","#,
+        r#"[7,{{"disk_generation":null,"fingerprint_sha256":"{}"}},"2026-01-02T03:04:05Z","startup",[],{{}},"","","#,
         "f".repeat(64)
     );
-    let expected = [prefix.as_bytes(), GOLDEN_EFFECTIVE_CONFIG, b"]"].concat();
+    let expected = [prefix.as_bytes(), scoped_golden_bytes.as_slice(), b"]"].concat();
     assert_eq!(payload, expected, "effective-config payload differs from the literal");
-    let literal = std::str::from_utf8(GOLDEN_EFFECTIVE_CONFIG).expect("test: utf-8 literal");
+    let literal = std::str::from_utf8(&scoped_golden_bytes).expect("test: utf-8 literal");
     let alpha = literal.find(r#""alpha/model":{"#).expect("test: alpha price");
     let zeta = literal.find(r#""zeta/model":{"#).expect("test: zeta price");
     assert!(alpha < zeta, "the literal holds the nested maps sorted");
     // The seal is recomputed with `ring` over the literal and pinned.
-    const EFFECTIVE_CONFIG_SEAL: &str = "869f6b57bf87051031201c7620427b2c4d16232b91cec2cd16fada63c4964ed4";
+    const EFFECTIVE_CONFIG_SEAL: &str = "10674048441e628d5e119b7f75f90aeee1e2dc4aa6e219d36a9f0d63d0c04874";
     assert_eq!(
         golden_state_fingerprint(&k_child, &[b"process-effective-config-v1", &expected]),
         EFFECTIVE_CONFIG_SEAL
