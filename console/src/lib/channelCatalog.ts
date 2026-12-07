@@ -16,7 +16,7 @@ export type ChannelId =
   | "signal"
   | "imessage";
 
-export type ChannelGroup = "cn" | "global" | "protocol";
+export type ChannelGroup = "global" | "protocol";
 
 export type ChannelFieldKind = "text" | "secret" | "number" | "boolean" | "select" | "list";
 
@@ -66,167 +66,12 @@ export type ChannelGroupMeta = {
 };
 
 export const CHANNEL_GROUPS: readonly ChannelGroupMeta[] = [
-  { id: "cn", labelKey: "channels.group.cn" },
   { id: "global", labelKey: "channels.group.global" },
   { id: "protocol", labelKey: "channels.group.protocol" },
 ] as const;
 
 export const CHANNEL_SPECS: readonly ChannelSpec[] = [
-  // ── China Workplace & Social ──────────────────────────────────────
-  {
-    name: "lark",
-    group: "cn",
-    monogram: "FS",
-    titleKey: "channels.platform.lark.title",
-    summaryKey: "channels.platform.lark.summary",
-    transportKey: "channels.transport.websocket",
-    highlightKey: "app_id",
-    fields: [
-      {
-        key: "app_id",
-        kind: "text",
-        labelKey: "channels.field.appId",
-        placeholder: "cli_a1b2c3d4e5f6",
-        required: true,
-      },
-      {
-        key: "app_secret",
-        kind: "secret",
-        labelKey: "channels.field.appSecret",
-        required: true,
-      },
-      {
-        key: "use_feishu",
-        kind: "boolean",
-        labelKey: "channels.field.useFeishu",
-        defaultValue: true,
-      },
-      {
-        key: "receive_mode",
-        kind: "select",
-        labelKey: "channels.field.receiveMode",
-        defaultValue: "websocket",
-        options: [
-          { value: "websocket", labelKey: "channels.modeWebsocket" },
-          { value: "webhook", labelKey: "channels.modeWebhook" },
-        ],
-      },
-      {
-        key: "port",
-        kind: "number",
-        labelKey: "channels.field.port",
-        placeholder: "8081",
-        min: 1,
-        max: 65535,
-        visibleWhen: (v) => v.receive_mode === "webhook",
-        requiredWhen: (v) => v.receive_mode === "webhook",
-      },
-      {
-        key: "verification_token",
-        kind: "secret",
-        labelKey: "channels.field.verificationToken",
-        visibleWhen: (v) => v.receive_mode === "webhook",
-        requiredWhen: (v) => v.receive_mode === "webhook",
-      },
-      {
-        key: "encrypt_key",
-        kind: "secret",
-        labelKey: "channels.field.encryptKey",
-      },
-      {
-        key: "allowed_users",
-        kind: "list",
-        labelKey: "channels.field.allowedUsers",
-        hintKey: "channels.listHint",
-        placeholder: "*",
-        defaultValue: ["*"],
-      },
-      {
-        key: "mention_only",
-        kind: "boolean",
-        labelKey: "channels.field.mentionOnly",
-        defaultValue: false,
-      },
-    ],
-  },
-  {
-    name: "dingtalk",
-    group: "cn",
-    monogram: "DT",
-    titleKey: "channels.platform.dingtalk.title",
-    summaryKey: "channels.platform.dingtalk.summary",
-    transportKey: "channels.transport.websocket",
-    highlightKey: "client_id",
-    fields: [
-      {
-        key: "client_id",
-        kind: "text",
-        labelKey: "channels.field.clientId",
-        placeholder: "dingxxxxxxxx",
-        required: true,
-      },
-      {
-        key: "client_secret",
-        kind: "secret",
-        labelKey: "channels.field.clientSecret",
-        required: true,
-      },
-      {
-        key: "allowed_users",
-        kind: "list",
-        labelKey: "channels.field.allowedUsers",
-        hintKey: "channels.listHint",
-        placeholder: "*",
-        defaultValue: ["*"],
-      },
-      {
-        key: "mention_only",
-        kind: "boolean",
-        labelKey: "channels.field.mentionOnly",
-        defaultValue: false,
-      },
-    ],
-  },
-  {
-    name: "qq",
-    group: "cn",
-    monogram: "QQ",
-    titleKey: "channels.platform.qq.title",
-    summaryKey: "channels.platform.qq.summary",
-    transportKey: "channels.transport.websocket",
-    highlightKey: "app_id",
-    fields: [
-      {
-        key: "app_id",
-        kind: "text",
-        labelKey: "channels.field.appId",
-        placeholder: "102000000",
-        required: true,
-      },
-      {
-        key: "app_secret",
-        kind: "secret",
-        labelKey: "channels.field.appSecret",
-        required: true,
-      },
-      {
-        key: "allowed_users",
-        kind: "list",
-        labelKey: "channels.field.allowedUsers",
-        hintKey: "channels.listHint",
-        placeholder: "*",
-        defaultValue: ["*"],
-      },
-      {
-        key: "mention_only",
-        kind: "boolean",
-        labelKey: "channels.field.mentionOnly",
-        defaultValue: false,
-      },
-    ],
-  },
-
-  // ── Global IM ─────────────────────────────────────────────────────
+  // ── Messaging & Team Chat ─────────────────────────────────────────
   {
     name: "telegram",
     group: "global",
@@ -410,6 +255,158 @@ export const CHANNEL_SPECS: readonly ChannelSpec[] = [
         kind: "text",
         labelKey: "channels.field.pairPhone",
         placeholder: "15551234567",
+      },
+      {
+        key: "mention_only",
+        kind: "boolean",
+        labelKey: "channels.field.mentionOnly",
+        defaultValue: false,
+      },
+    ],
+  },
+  {
+    name: "lark",
+    group: "global",
+    monogram: "LK",
+    titleKey: "channels.platform.lark.title",
+    summaryKey: "channels.platform.lark.summary",
+    transportKey: "channels.transport.websocket",
+    highlightKey: "app_id",
+    fields: [
+      {
+        key: "app_id",
+        kind: "text",
+        labelKey: "channels.field.appId",
+        placeholder: "cli_a1b2c3d4e5f6",
+        required: true,
+      },
+      {
+        key: "app_secret",
+        kind: "secret",
+        labelKey: "channels.field.appSecret",
+        required: true,
+      },
+      {
+        key: "use_feishu",
+        kind: "boolean",
+        labelKey: "channels.field.useFeishu",
+        defaultValue: false,
+      },
+      {
+        key: "receive_mode",
+        kind: "select",
+        labelKey: "channels.field.receiveMode",
+        defaultValue: "websocket",
+        options: [
+          { value: "websocket", labelKey: "channels.modeWebsocket" },
+          { value: "webhook", labelKey: "channels.modeWebhook" },
+        ],
+      },
+      {
+        key: "port",
+        kind: "number",
+        labelKey: "channels.field.port",
+        placeholder: "8081",
+        min: 1,
+        max: 65535,
+        visibleWhen: (v) => v.receive_mode === "webhook",
+        requiredWhen: (v) => v.receive_mode === "webhook",
+      },
+      {
+        key: "verification_token",
+        kind: "secret",
+        labelKey: "channels.field.verificationToken",
+        visibleWhen: (v) => v.receive_mode === "webhook",
+        requiredWhen: (v) => v.receive_mode === "webhook",
+      },
+      {
+        key: "encrypt_key",
+        kind: "secret",
+        labelKey: "channels.field.encryptKey",
+      },
+      {
+        key: "allowed_users",
+        kind: "list",
+        labelKey: "channels.field.allowedUsers",
+        hintKey: "channels.listHint",
+        placeholder: "*",
+        defaultValue: ["*"],
+      },
+      {
+        key: "mention_only",
+        kind: "boolean",
+        labelKey: "channels.field.mentionOnly",
+        defaultValue: false,
+      },
+    ],
+  },
+  {
+    name: "dingtalk",
+    group: "global",
+    monogram: "DT",
+    titleKey: "channels.platform.dingtalk.title",
+    summaryKey: "channels.platform.dingtalk.summary",
+    transportKey: "channels.transport.websocket",
+    highlightKey: "client_id",
+    fields: [
+      {
+        key: "client_id",
+        kind: "text",
+        labelKey: "channels.field.clientId",
+        placeholder: "dingxxxxxxxx",
+        required: true,
+      },
+      {
+        key: "client_secret",
+        kind: "secret",
+        labelKey: "channels.field.clientSecret",
+        required: true,
+      },
+      {
+        key: "allowed_users",
+        kind: "list",
+        labelKey: "channels.field.allowedUsers",
+        hintKey: "channels.listHint",
+        placeholder: "*",
+        defaultValue: ["*"],
+      },
+      {
+        key: "mention_only",
+        kind: "boolean",
+        labelKey: "channels.field.mentionOnly",
+        defaultValue: false,
+      },
+    ],
+  },
+  {
+    name: "qq",
+    group: "global",
+    monogram: "QQ",
+    titleKey: "channels.platform.qq.title",
+    summaryKey: "channels.platform.qq.summary",
+    transportKey: "channels.transport.websocket",
+    highlightKey: "app_id",
+    fields: [
+      {
+        key: "app_id",
+        kind: "text",
+        labelKey: "channels.field.appId",
+        placeholder: "102000000",
+        required: true,
+      },
+      {
+        key: "app_secret",
+        kind: "secret",
+        labelKey: "channels.field.appSecret",
+        required: true,
+      },
+      {
+        key: "allowed_users",
+        kind: "list",
+        labelKey: "channels.field.allowedUsers",
+        hintKey: "channels.listHint",
+        placeholder: "*",
+        defaultValue: ["*"],
       },
       {
         key: "mention_only",

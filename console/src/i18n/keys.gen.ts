@@ -289,7 +289,6 @@ export type MessageKey =
   | "channels.filterAll"
   | "channels.filterConfigured"
   | "channels.filterUnconfigured"
-  | "channels.group.cn"
   | "channels.group.global"
   | "channels.group.protocol"
   | "channels.listHint"
