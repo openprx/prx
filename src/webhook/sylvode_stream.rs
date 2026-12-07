@@ -161,6 +161,8 @@ impl std::fmt::Debug for SylvodeEventFrame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SylvodeControlType {
+    /// Initial handshake frame emitted on OAuth v2 streams with initial cursor metadata.
+    Hello,
     /// Server cursor expired or is invalid; client clears cursor and resyncs.
     ResyncRequired,
     /// Server dropped intermediate events; client may continue or trigger catch-up.
@@ -169,6 +171,9 @@ pub enum SylvodeControlType {
     Revoked,
     /// Re-authentication is required; client stops reconnecting.
     Reauth,
+    /// Forward-compatible fallback for unrecognized non-terminal control frames.
+    #[serde(other)]
+    Unknown,
 }
 
 impl SylvodeControlType {
@@ -176,10 +181,12 @@ impl SylvodeControlType {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Hello => "hello",
             Self::ResyncRequired => "resync_required",
             Self::Lagged => "lagged",
             Self::Revoked => "revoked",
             Self::Reauth => "reauth",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -189,6 +196,8 @@ impl SylvodeControlType {
 pub struct SylvodeControlFrame {
     #[serde(rename = "type")]
     pub control_type: SylvodeControlType,
+    #[serde(default)]
+    pub cursor: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
@@ -1201,7 +1210,7 @@ impl SylvodeStreamClient {
                         on_item(SylvodeStreamItem::Control(control)).await?;
                         Ok(Some(StreamExit::Reconnect { wait }))
                     }
-                    SylvodeControlType::Lagged => {
+                    SylvodeControlType::Hello | SylvodeControlType::Lagged | SylvodeControlType::Unknown => {
                         on_item(SylvodeStreamItem::Control(control)).await?;
                         Ok(None)
                     }
@@ -1936,5 +1945,16 @@ mod tests {
                 serde_json::from_value(raw).expect("test: partial or null actor must deserialize cleanly");
             assert_eq!(frame.event_type, "approval.requested");
         }
+
+        let hello: SylvodeControlFrame = serde_json::from_str(
+            r#"{"cursor":"cur-hello","grant_id":"g-1","server_time":"2026-12-07T16:19:14Z","type":"hello","workspace_id":"w-1"}"#,
+        )
+        .expect("test: sv.control hello frame must deserialize cleanly");
+        assert_eq!(hello.control_type, SylvodeControlType::Hello);
+        assert_eq!(hello.cursor.as_deref(), Some("cur-hello"));
+
+        let unknown: SylvodeControlFrame =
+            serde_json::from_str(r#"{"type":"future_control_hint","extra":true}"#).expect("test: unknown control");
+        assert_eq!(unknown.control_type, SylvodeControlType::Unknown);
     }
 }
