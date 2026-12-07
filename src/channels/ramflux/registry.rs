@@ -150,6 +150,34 @@ pub(crate) fn live_channel_named(name: &str) -> Option<RamfluxChannel> {
         .map(|entry| entry.channel.clone())
 }
 
+/// Look up a live bridge instance of `workspace_dir` by either exact routing
+/// name (`ramflux:<hash>`) or named agent key (`[agents.<name>]`).
+#[must_use]
+pub(crate) fn live_channel_for_target(workspace_dir: &Path, target: &str) -> Option<RamfluxChannel> {
+    let run_dir = instances::run_dir(workspace_dir);
+    ENTRIES
+        .lock()
+        .iter()
+        .find(|(path, entry)| {
+            path.starts_with(&run_dir) && (entry.channel.inner.name == target || entry.fingerprint.agent == target)
+        })
+        .map(|(_, entry)| entry.channel.clone())
+}
+
+/// All live bridge instances of `workspace_dir`, sorted deterministically by agent name.
+#[must_use]
+pub(crate) fn live_channels_in_workspace(workspace_dir: &Path) -> Vec<RamfluxChannel> {
+    let run_dir = instances::run_dir(workspace_dir);
+    let mut live: Vec<(String, RamfluxChannel)> = ENTRIES
+        .lock()
+        .iter()
+        .filter(|(path, _)| path.starts_with(&run_dir))
+        .map(|(_, entry)| (entry.fingerprint.agent.clone(), entry.channel.clone()))
+        .collect();
+    live.sort_by(|left, right| left.0.cmp(&right.0));
+    live.into_iter().map(|(_, channel)| channel).collect()
+}
+
 /// Bring the workspace's instances in line with `config` and attach every
 /// live one to `memory` and `histories` (see the module docs). An instance
 /// that fails to build is skipped with a warning that names no account; the

@@ -1,3 +1,4 @@
+pub mod sylvode_bridge;
 pub mod sylvode_stream;
 
 use crate::config::Config;

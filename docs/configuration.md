@@ -1542,18 +1542,33 @@ PRX includes a native Server-Sent Events (SSE) connector for Sylvode bot streams
 enabled = true
 connector_id = "prx-main"
 base_url = "https://sylvode.example.com"
+# Optional bearer token (svb_... for bot mode, sva_... for oauth mode); encrypted at rest.
+# Falls back to OPENPRX_SYLVODE_TOKEN when omitted.
+# token = "sva_..."
 mode = "bot" # or "oauth" (/api/v1/oauth/events/stream?spec=v2)
 mcp_surface = "mcp_http"
 ca_cert_path = "/etc/ssl/sylvode-ca.pem"
 types = ["task.assigned", "approval.requested"]
 project_key = "PRX"
+# Optional Ramflux delivery target for interactive approval.requested Button cards:
+# ramflux_channel = "main"
+# ramflux_conversation_id = "conv-ops-1"
 
 [webhook.sylvode.project_routes]
 PRX = "proj-prx-local"
 ```
 
-Authentication uses `Authorization: Bearer <token>` and optional
-`X-Sylvode-Mcp-Surface` headers (tokens are never placed in query parameters).
+When `enabled = true` and `base_url` is set, `prx daemon` supervises the native
+Sylvode SSE stream under hot-reloading config generations. Authentication uses
+`Authorization: Bearer <token>` and optional `X-Sylvode-Mcp-Surface` headers
+(tokens are never placed in query parameters). In `oauth` (`delegated_event.v2`)
+mode with `ramflux_conversation_id` configured, incoming `approval.requested`
+events carrying an `action_token` are delivered as interactive Ramflux
+`reply.surface` cards with `Approve` (`primary`) and `Reject` (`danger`) buttons
+(without exposing `action_token` on the wire or binding Ramflux's internal
+`Approval` host slot). Clicking a button returns `inbound.surface_action` to PRX,
+which directly executes `POST /api/v1/oauth/actions/execute` with
+`{"action_token", "action", "payload"}` and a deterministic `Idempotency-Key`.
 Resumption cursors (`Last-Event-ID`) and a bounded 2,048-entry deduplication
 ring are persisted atomically to `<workspace_dir>/state/sylvode-cursors.json`
 under an exclusive `fs2` file lock. HTTP `429`/`503` `Retry-After` responses are
@@ -2297,7 +2312,7 @@ which is a file path), so the table stays complete.
 | Tool and storage | `composio.api_key`, `browser.computer_use.api_key`, `web_search.brave_api_key`, `storage.provider.config.db_url` (and its accepted aliases `dbURL`, `database_url`, `databaseUrl`) |
 | Gateway and MCP | `gateway.paired_tokens[]`, `mcp.servers.<name>.env.<var>` (every value, whatever the variable is called), `mcp.servers.<name>.headers.<header>` (every HTTP header value) |
 | Channels | `channels_config.telegram.bot_token`, `discord.bot_token`, `slack.bot_token`, `slack.app_token`, `mattermost.bot_token`, `dingtalk.client_secret`, `email.password`, `irc.server_password`, `irc.nickserv_password`, `irc.sasl_password`, `lark.app_secret`, `lark.encrypt_key`, `lark.verification_token`, `linq.api_token`, `linq.signing_secret`, `nextcloud_talk.app_token`, `nextcloud_talk.webhook_secret`, `qq.app_secret`, `wacli.webhook_secret`, `webhook.secret`, `whatsapp.access_token`, `whatsapp.app_secret`, `whatsapp.verify_token` (all under `channels_config.`) |
-| Webhook, tunnel, daemon | `webhook.token`, `webhook.signing_secret`, `tunnel.cloudflare.token`, `tunnel.ngrok.auth_token`, `chat.daemon.token` |
+| Webhook, tunnel, daemon | `webhook.token`, `webhook.signing_secret`, `webhook.sylvode.token`, `tunnel.cloudflare.token`, `tunnel.ngrok.auth_token`, `chat.daemon.token` |
 | Remote nodes | `nodes.nodes[].bearer_token`, `nodes.nodes[].hmac_secret`, `nodes.server.bearer_token`, `nodes.server.hmac_secret` (and the accepted alias `token` of both `bearer_token` fields) |
 
 Not recognized as **encrypted secret slots**: a credential inside MCP server

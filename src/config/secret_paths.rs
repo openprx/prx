@@ -294,6 +294,14 @@ pub static SECRET_PATHS: &[SecretPath] = &[
         used_as: SecretUse::AccessGrant,
     },
     SecretPath {
+        pattern: "webhook.sylvode.token",
+        segments: &[Key("webhook"), Key("sylvode"), Key("token")],
+        handling: EncryptedAtRest,
+        domain: SecretDomain::Other,
+        alias_of: None,
+        used_as: SecretUse::Credential,
+    },
+    SecretPath {
         pattern: "tunnel.cloudflare.token",
         segments: &[Key("tunnel"), Key("cloudflare"), Key("token")],
         handling: EncryptedAtRest,
@@ -1732,6 +1740,9 @@ verify_token = "sentinel-whatsapp-verify"
 [webhook]
 token = "sentinel-webhook"
 signing_secret = "sentinel-webhook-signing"
+
+[webhook.sylvode]
+token = "sentinel-sylvode-token"
 
 [tunnel.cloudflare]
 token = "sentinel-cloudflare"

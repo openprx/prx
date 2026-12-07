@@ -24,7 +24,9 @@
 
 use super::crypto::id_hash;
 use super::{Inner, RamfluxChannel};
-use crate::channels::rich::{RichReply, TextReply, TurnError, TurnState, TurnStatus};
+use crate::channels::rich::{
+    RichReply, SurfaceAction, SurfaceBlock, SurfaceOp, SurfaceReply, TextReply, TurnError, TurnState, TurnStatus,
+};
 use crate::channels::traits::{Channel, SendMessage};
 use crate::memory::MessageEventScope;
 use std::path::Path;
@@ -68,6 +70,53 @@ impl Unsolicited {
     }
 }
 
+/// Declarative surface payload for an unsolicited interactive card turn.
+#[derive(Debug, Clone)]
+pub(crate) struct UnsolicitedSurfaceSpec {
+    pub surface_id: String,
+    pub blocks: Vec<SurfaceBlock>,
+    pub actions: Vec<SurfaceAction>,
+    pub fallback_text: String,
+}
+
+/// Start an unsolicited interactive surface turn in `conversation_id` on a live
+/// bridge instance of `workspace_dir`. When `channel_target` is set, matches
+/// either the exact routing name (`ramflux:<hash>`) or the named agent key;
+/// otherwise probes all live instances of `workspace_dir` until one admits the
+/// conversation.
+pub(crate) fn start_surface_on(
+    workspace_dir: &Path,
+    channel_target: Option<&str>,
+    conversation_id: &str,
+    spec: UnsolicitedSurfaceSpec,
+) -> Unsolicited {
+    if let Some(target) = channel_target.map(str::trim).filter(|value| !value.is_empty()) {
+        return super::registry::live_channel_for_target(workspace_dir, target).map_or_else(
+            || {
+                tracing::info!(
+                    method = "reply.surface",
+                    conversation_id,
+                    outcome = "dropped",
+                    reason = Unsolicited::Unavailable.reason(),
+                    "ramflux unsolicited surface frame; target channel unavailable"
+                );
+                Unsolicited::Unavailable
+            },
+            |channel| channel.start_unsolicited_surface(conversation_id, spec),
+        );
+    }
+
+    let channels = super::registry::live_channels_in_workspace(workspace_dir);
+    let mut last_outcome = Unsolicited::Unavailable;
+    for channel in channels {
+        let outcome = channel.start_unsolicited_surface(conversation_id, spec.clone());
+        if outcome.is_started() {
+            return outcome;
+        }
+        last_outcome = outcome;
+    }
+    last_outcome
+}
 /// Start an unsolicited turn with `text` in `conversation_id` on the live
 /// bridge instance named `channel` (`ramflux:<id_hash(account)>`) of the
 /// workspace. Returns at once; the frames are written by a detached task.
@@ -192,6 +241,56 @@ impl RamfluxChannel {
                 reason = outcome.reason(),
                 "ramflux unsolicited frame; the delivery is recorded locally"
             );
+        }
+        outcome
+    }
+
+    /// Start an unsolicited interactive surface turn in `conversation_id`.
+    /// Pre-validates against `surface_limits` and `allowed_block_types` before
+    /// spawning the turn task so invalid surfaces never open a bridge turn.
+    pub(crate) fn start_unsolicited_surface(&self, conversation_id: &str, spec: UnsolicitedSurfaceSpec) -> Unsolicited {
+        let outcome = self.inner.admit_unsolicited(conversation_id);
+        if outcome.is_started() {
+            let turn_id = uuid::Uuid::new_v4().to_string();
+            let surface = SurfaceReply {
+                conversation_id: conversation_id.to_owned(),
+                turn_id: turn_id.clone(),
+                op: SurfaceOp::Create,
+                surface_id: spec.surface_id,
+                version: 1,
+                base_hash: None,
+                blocks: Some(spec.blocks),
+                actions: (!spec.actions.is_empty()).then_some(spec.actions),
+                ops: None,
+                block_id: None,
+                text_delta: None,
+                is_final: Some(true),
+                fallback_text: Some(spec.fallback_text),
+            };
+            if let Err(error) = super::surface_schema::validate(
+                &surface,
+                &self.inner.config.surface_limits,
+                &self.inner.config.allowed_block_types,
+            ) {
+                tracing::warn!(
+                    conversation_id = %conversation_id,
+                    surface_id = %surface.surface_id,
+                    %error,
+                    "ramflux unsolicited surface rejected by pre-validation"
+                );
+                return Unsolicited::Unavailable;
+            }
+            let inner = Arc::clone(&self.inner);
+            let conversation_id = conversation_id.to_owned();
+            tracing::info!(
+                conversation_id = %conversation_id,
+                turn_id = %turn_id,
+                surface_id = %surface.surface_id,
+                "ramflux unsolicited surface turn admitted; its frames follow"
+            );
+            tokio::spawn(Box::pin(async move {
+                write_surface_turn(&inner, &conversation_id, &turn_id, surface).await;
+            }));
         }
         outcome
     }
@@ -342,6 +441,68 @@ async fn write_turn(
     }
     // Every frame answered: nothing of the turn is left to replay. Otherwise
     // the next hello decides (see `Inner::settle_unsolicited_replay`).
+    if !inner.rpc.has_pending(turn_id) {
+        inner.unsolicited_turns.lock().remove(turn_id);
+    }
+}
+
+/// `started`, the final `reply.surface`, then the terminal `turn.status`.
+async fn write_surface_turn(inner: &Inner, conversation_id: &str, turn_id: &str, surface: SurfaceReply) {
+    inner
+        .unsolicited_turns
+        .lock()
+        .insert(turn_id.to_owned(), conversation_id.to_owned());
+    let token = CancellationToken::new();
+    inner.bind_turn(conversation_id, turn_id, token.clone());
+    let _bound = Bound {
+        inner,
+        conversation_id,
+        turn_id,
+    };
+    let status = |state: TurnState, error: Option<TurnError>| {
+        RichReply::Status(TurnStatus {
+            conversation_id: conversation_id.to_owned(),
+            turn_id: turn_id.to_owned(),
+            state,
+            error,
+            approval_id: None,
+        })
+    };
+    let started = Box::pin(super::outbound::send_reply(inner, &status(TurnState::Started, None))).await;
+    log_frame("turn.status", conversation_id, turn_id, &started, false);
+    if let Err(error) = started {
+        tracing::debug!(%error, "ramflux unsolicited surface turn start was not written");
+    }
+    let terminal = if token.is_cancelled() {
+        status(
+            TurnState::Failed,
+            Some(TurnError {
+                code: "cancelled".to_owned(),
+                message: "cancelled".to_owned(),
+            }),
+        )
+    } else {
+        let sent = Box::pin(super::outbound::send_reply(inner, &RichReply::Surface(surface))).await;
+        log_frame("reply.surface", conversation_id, turn_id, &sent, true);
+        match sent {
+            Ok(()) => {}
+            Err(error) => match error.downcast_ref::<super::rpc::RpcFailure>() {
+                Some(super::rpc::RpcFailure::ConnectionLost) => {
+                    tracing::debug!("ramflux unsolicited surface queued for replay");
+                }
+                _ => tracing::warn!(
+                    %error,
+                    "ramflux host refused an unsolicited surface turn"
+                ),
+            },
+        }
+        status(TurnState::Done, None)
+    };
+    let ended = Box::pin(super::outbound::send_reply(inner, &terminal)).await;
+    log_frame("turn.status", conversation_id, turn_id, &ended, true);
+    if let Err(error) = ended {
+        tracing::debug!(%error, "ramflux unsolicited surface turn status was not answered");
+    }
     if !inner.rpc.has_pending(turn_id) {
         inner.unsolicited_turns.lock().remove(turn_id);
     }

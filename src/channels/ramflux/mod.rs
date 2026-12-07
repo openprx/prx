@@ -24,11 +24,11 @@ mod registry;
 mod rpc;
 mod socket;
 mod storage;
-mod surface_schema;
+pub(crate) mod surface_schema;
 mod tool_events;
 pub(crate) mod turn_ids;
 mod turn_queue;
-mod unsolicited;
+pub(crate) mod unsolicited;
 mod waiting;
 
 pub(in crate::channels) use context::record_context_post;
@@ -1304,6 +1304,14 @@ impl Channel for RamfluxChannel {
                         continue;
                     }
                     RichInbound::SurfaceAction(action) => {
+                        if crate::webhook::sylvode_bridge::handle_surface_action(self, &action) {
+                            self.inner
+                                .derived_messages
+                                .lock()
+                                .remove(&MessageKey::new(&action.conversation_id, &action.derived_message_id));
+                            drop(action.reservation);
+                            continue;
+                        }
                         let chat = self.inner.conversations.lock().get(&action.conversation_id).cloned();
                         let Some(mut chat) = chat else {
                             tracing::warn!("ramflux action has no conversation metadata");

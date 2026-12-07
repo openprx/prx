@@ -565,6 +565,10 @@ pub struct SylvodeConnectorConfig {
     /// Base URL of the Sylvode server (for example `https://sylvode.example.com`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    /// Bearer token for authenticating to Sylvode (`svb_...` in bot mode or `sva_...` in oauth mode).
+    /// Encrypted at rest when stored in `config.toml`; falls back to `OPENPRX_SYLVODE_TOKEN` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
     /// Stream mode: `bot` (`/api/v1/bot/events/stream`) or `oauth` (`/api/v1/oauth/events/stream?spec=v2`).
     #[serde(default)]
     pub mode: SylvodeStreamMode,
@@ -586,6 +590,12 @@ pub struct SylvodeConnectorConfig {
     /// Map from Sylvode `project.key` (for example `"PRX"`) to local PRX `project_id`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub project_routes: BTreeMap<String, String>,
+    /// Optional Ramflux bridge target (routing name `ramflux:<hash>` or named agent key) for interactive approval cards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramflux_channel: Option<String>,
+    /// Optional Ramflux conversation ID where incoming Sylvode `approval.requested` cards are delivered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramflux_conversation_id: Option<String>,
 }
 
 pub(super) fn default_sylvode_connector_id() -> String {
@@ -602,6 +612,7 @@ impl Default for SylvodeConnectorConfig {
             enabled: false,
             connector_id: default_sylvode_connector_id(),
             base_url: None,
+            token: None,
             mode: SylvodeStreamMode::Bot,
             mcp_surface: default_sylvode_mcp_surface(),
             ca_cert_path: None,
@@ -609,6 +620,8 @@ impl Default for SylvodeConnectorConfig {
             project_id: None,
             project_key: None,
             project_routes: BTreeMap::new(),
+            ramflux_channel: None,
+            ramflux_conversation_id: None,
         }
     }
 }
@@ -618,6 +631,12 @@ impl SylvodeConnectorConfig {
     #[must_use]
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Whether the daemon should supervise the native Sylvode SSE connector.
+    #[must_use]
+    pub fn configured(&self) -> bool {
+        self.enabled && self.base_url.as_deref().is_some_and(|value| !value.trim().is_empty())
     }
 }
 

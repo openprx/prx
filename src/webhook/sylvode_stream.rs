@@ -52,6 +52,12 @@ pub const SPEC_BOT_EVENT_V1: &str = "sylvode.bot_event.v1";
 /// Wire spec identifier for user OAuth delegated stream events.
 pub const SPEC_DELEGATED_EVENT_V2: &str = "sylvode.delegated_event.v2";
 
+/// Canonical delegated actions accepted by `POST /api/v1/oauth/actions/execute`.
+pub const DELEGATED_ACTION_APPROVE_DRAFT: &str = "approve_draft";
+pub const DELEGATED_ACTION_REJECT_DRAFT: &str = "reject_draft";
+pub const DELEGATED_ACTION_TRANSITION_RECORD: &str = "transition_record";
+pub const DELEGATED_ACTION_SUBMIT_TASK_INPUT: &str = "submit_task_input";
+
 /// Maximum number of recent `event.id` values retained per connector for
 /// idempotent deduplication across reconnects and process restarts.
 pub const MAX_DEDUP_EVENT_IDS: usize = 2_048;
@@ -100,9 +106,11 @@ pub struct SylvodeProjectRef {
 }
 
 /// Actor metadata embedded in a Sylvode `sv.event` payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SylvodeActorRef {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub name: String,
 }
 
@@ -219,21 +227,41 @@ pub enum SylvodeStreamStopReason {
 
 /// Request payload for idempotent `delegated_event.v2` action writeback
 /// (`POST /api/v1/oauth/actions/execute`).
+///
+/// Matches Sylvode's frozen `#[serde(deny_unknown_fields)]` contract:
+/// `{"action_token": "sva1...", "action": "approve_draft | reject_draft | transition_record | submit_task_input", "payload": {...}}`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DelegatedActionRequest {
     pub action_token: String,
-    pub decision: String,
-    #[serde(flatten)]
-    pub extra: BTreeMap<String, serde_json::Value>,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<serde_json::Value>,
 }
 
 impl std::fmt::Debug for DelegatedActionRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DelegatedActionRequest")
             .field("action_token", &"[REDACTED]")
-            .field("decision", &self.decision)
-            .field("extra_keys", &self.extra.keys().collect::<Vec<_>>())
+            .field("action", &self.action)
+            .field("has_payload", &self.payload.is_some())
             .finish()
+    }
+}
+
+/// Non-2xx HTTP failure returned by [`SylvodeStreamClient::execute_delegated_action`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("sylvode delegated action failed with HTTP {status_code}")]
+pub struct DelegatedActionHttpError {
+    pub status_code: u16,
+}
+
+impl DelegatedActionHttpError {
+    /// Whether the HTTP status represents a terminal 4xx client/token rejection
+    /// (excluding 408 Request Timeout and 429 Too Many Requests).
+    #[must_use]
+    pub const fn is_terminal_client_error(self) -> bool {
+        self.status_code >= 400 && self.status_code < 500 && self.status_code != 408 && self.status_code != 429
     }
 }
 
@@ -847,8 +875,8 @@ impl SylvodeStreamClient {
         if request.action_token.trim().is_empty() {
             bail!("sylvode action_token must not be empty");
         }
-        if request.decision.trim().is_empty() {
-            bail!("sylvode action decision must not be empty");
+        if request.action.trim().is_empty() {
+            bail!("sylvode action must not be empty");
         }
 
         let url = self.action_execute_url()?;
@@ -878,8 +906,10 @@ impl SylvodeStreamClient {
         };
 
         if !status.is_success() {
-            let status_code = status.as_u16();
-            bail!("sylvode delegated action failed with HTTP {status_code}");
+            return Err(DelegatedActionHttpError {
+                status_code: status.as_u16(),
+            }
+            .into());
         }
 
         Ok(DelegatedActionResponse {
@@ -1432,6 +1462,7 @@ mod tests {
             enabled: true,
             connector_id: "prx-bot-main".to_string(),
             base_url: Some(base_url),
+            token: None,
             mode: SylvodeStreamMode::Bot,
             mcp_surface: "mcp_http".to_string(),
             ca_cert_path: None,
@@ -1439,6 +1470,8 @@ mod tests {
             project_id: None,
             project_key: Some("PRX".to_string()),
             project_routes: routes,
+            ramflux_channel: None,
+            ramflux_conversation_id: None,
         }
     }
 
@@ -1468,7 +1501,7 @@ mod tests {
         let mut oauth_cfg = base_connector_config("https://100.72.0.20".to_string());
         oauth_cfg.mode = SylvodeStreamMode::OAuth;
         oauth_cfg.project_id = Some("11111111-1111-4111-8111-111111111111".to_string());
-        let oauth_client = SylvodeStreamClient::new(oauth_cfg, "svo_secret_token", store).expect("test: oauth client");
+        let oauth_client = SylvodeStreamClient::new(oauth_cfg, "sva_secret_token", store).expect("test: oauth client");
         let oauth_url = oauth_client.stream_url().expect("test: oauth stream url");
         assert_eq!(oauth_url.path(), "/api/v1/oauth/events/stream");
         let oauth_query = oauth_url.query().unwrap_or_default();
@@ -1811,14 +1844,12 @@ mod tests {
         let store = SylvodeCursorStore::new(dir.path());
         let mut cfg = base_connector_config(format!("http://{addr}"));
         cfg.mode = SylvodeStreamMode::OAuth;
-        let client = SylvodeStreamClient::new(cfg, "svo_oauth_token", store).expect("test: oauth client");
+        let client = SylvodeStreamClient::new(cfg, "sva_oauth_token", store).expect("test: oauth client");
 
-        let mut extra = BTreeMap::new();
-        extra.insert("comment".to_string(), serde_json::json!("Approved by PRX"));
         let action_req = DelegatedActionRequest {
             action_token: "sva1.secret_action_payload".to_string(),
-            decision: "approve".to_string(),
-            extra,
+            action: DELEGATED_ACTION_APPROVE_DRAFT.to_string(),
+            payload: Some(serde_json::json!({ "comment": "Approved by PRX" })),
         };
         let debug_req = format!("{action_req:?}");
         assert!(
@@ -1846,24 +1877,64 @@ mod tests {
         assert_eq!(req.request_line, "POST /api/v1/oauth/actions/execute HTTP/1.1");
         assert_eq!(
             req.headers.get("authorization").map(String::as_str),
-            Some("Bearer svo_oauth_token")
+            Some("Bearer sva_oauth_token")
         );
         assert_eq!(
             req.headers.get("idempotency-key").map(String::as_str),
             Some("idem-key-42")
         );
         let parsed_body: serde_json::Value = serde_json::from_str(&req.body).expect("test: parse json body");
+        let obj = parsed_body.as_object().expect("test: json object body");
+        assert_eq!(obj.len(), 3, "only action_token, action, payload allowed: {obj:?}");
         assert_eq!(
-            parsed_body.get("action_token").and_then(serde_json::Value::as_str),
+            obj.get("action_token").and_then(serde_json::Value::as_str),
             Some("sva1.secret_action_payload")
         );
         assert_eq!(
-            parsed_body.get("decision").and_then(serde_json::Value::as_str),
-            Some("approve")
+            obj.get("action").and_then(serde_json::Value::as_str),
+            Some("approve_draft")
         );
         assert_eq!(
-            parsed_body.get("comment").and_then(serde_json::Value::as_str),
+            obj.get("payload")
+                .and_then(|value| value.get("comment"))
+                .and_then(serde_json::Value::as_str),
             Some("Approved by PRX")
         );
+        assert!(obj.get("decision").is_none(), "legacy decision field must not be sent");
+
+        let bare_req = DelegatedActionRequest {
+            action_token: "sva1.bare".to_string(),
+            action: DELEGATED_ACTION_REJECT_DRAFT.to_string(),
+            payload: None,
+        };
+        let bare_json = serde_json::to_value(&bare_req).expect("test: serialize bare req");
+        assert!(
+            bare_json.get("payload").is_none(),
+            "payload: None should be omitted on the wire"
+        );
+    }
+
+    #[test]
+    fn actor_ref_defaults_handle_partial_or_null_actors_and_sva_svb_tokens() {
+        for actor_json in [
+            serde_json::Value::Null,
+            serde_json::json!({}),
+            serde_json::json!({ "id": "u-1" }),
+            serde_json::json!({ "name": "Alice" }),
+        ] {
+            let raw = serde_json::json!({
+                "spec": SPEC_DELEGATED_EVENT_V2,
+                "id": "evt-actor-1",
+                "type": "approval.requested",
+                "occurred_at": "2026-12-07T12:00:00Z",
+                "workspace_id": "22222222-2222-4222-8222-222222222222",
+                "actor": actor_json,
+                "subject": { "draft_id": "dr-1" },
+                "action_token": "sva1.tok"
+            });
+            let frame: SylvodeEventFrame =
+                serde_json::from_value(raw).expect("test: partial or null actor must deserialize cleanly");
+            assert_eq!(frame.event_type, "approval.requested");
+        }
     }
 }

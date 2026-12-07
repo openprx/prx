@@ -311,7 +311,7 @@ pub async fn run(config: Config, host: String, port: u16, shutdown: Cancellation
         "webhook_receiver",
         "webhook",
         OPTIONAL_HEALTH_TTL_SECONDS,
-        initial_generation,
+        Arc::clone(&initial_generation),
         Arc::new(|field| field == "webhook" || crate::config::generation::is_rebuild_and_swap(field)),
         Arc::new(|cfg| cfg.webhook.configured()),
         {
@@ -340,6 +340,24 @@ pub async fn run(config: Config, host: String, port: u16, shutdown: Cancellation
     handles.push(webhook_handle);
     generation_controllers.push(webhook_controller);
 
+    let (sylvode_handle, sylvode_controller) = spawn_config_generation_supervisor(
+        "sylvode_stream",
+        "webhook",
+        OPTIONAL_HEALTH_TTL_SECONDS,
+        initial_generation,
+        Arc::new(|field| field == "webhook" || crate::config::generation::is_rebuild_and_swap(field)),
+        Arc::new(|cfg| cfg.webhook.sylvode.configured()),
+        Arc::new(move |generation, shutdown| {
+            Box::pin(async move {
+                let cfg = (*generation.effective).clone();
+                crate::webhook::sylvode_bridge::run_daemon_connector(&cfg, shutdown).await
+            })
+        }),
+        shutdown.clone(),
+    );
+    handles.push(sylvode_handle);
+    generation_controllers.push(sylvode_controller);
+
     let daemon_participant: Arc<dyn crate::config::ConfigGenerationParticipant> =
         Arc::new(DaemonConfigGenerationParticipant {
             controllers: generation_controllers,
@@ -357,7 +375,7 @@ pub async fn run(config: Config, host: String, port: u16, shutdown: Cancellation
     println!("🧠 OpenPRX daemon started");
     println!("   Gateway:  http://{host}:{port}");
     println!(
-        "   Components: gateway, channels, heartbeat, scheduler, xin, self_system_fitness, evolution_scheduler, webhook_receiver"
+        "   Components: gateway, channels, heartbeat, scheduler, xin, self_system_fitness, evolution_scheduler, webhook_receiver, sylvode_stream"
     );
     println!("   Ctrl+C to stop");
     crate::health::mark_component_ok("daemon");
