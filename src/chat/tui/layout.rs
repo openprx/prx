@@ -46,6 +46,10 @@ pub(super) fn wrapped_rows_for_lines(lines: &[Line<'_>], width: u16) -> u16 {
 pub trait BottomChromeView {
     fn provider(&self) -> &str;
     fn model(&self) -> &str;
+    /// Active reasoning effort / model level label for the status line, when explicitly set.
+    fn model_level(&self) -> Option<&str> {
+        None
+    }
     fn chat_mode(&self) -> ChatMode;
     fn autonomy_level(&self) -> AutonomyLevel;
     fn session_title(&self) -> &str;
@@ -106,6 +110,9 @@ impl BottomChromeView for TuiState {
     }
     fn model(&self) -> &str {
         &self.model
+    }
+    fn model_level(&self) -> Option<&str> {
+        self.model_level.as_deref()
     }
     fn chat_mode(&self) -> ChatMode {
         self.chat_mode
@@ -181,6 +188,9 @@ impl BottomChromeView for crate::chat::state::UiSnapshot {
     }
     fn model(&self) -> &str {
         &self.model
+    }
+    fn model_level(&self) -> Option<&str> {
+        self.model_level.as_deref()
     }
     fn chat_mode(&self) -> ChatMode {
         self.chat_mode

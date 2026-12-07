@@ -258,6 +258,16 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
             .kept(6),
         );
     }
+    if child_view.is_none()
+        && let Some(level) = state.model_level().map(str::trim).filter(|level| !level.is_empty())
+    {
+        let color = if level.contains("high") {
+            status_style::active()
+        } else {
+            base_color()
+        };
+        segments.push(Segment::new(format!("effort:{level}"), color, Drop::Never).kept(7));
+    }
     if let Some(view) = child_view {
         // The child's `provider / model · level` title, written like the main
         // chat's `provider/model`; its number and level are in the `Viewing` row.

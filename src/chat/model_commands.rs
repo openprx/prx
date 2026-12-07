@@ -9,6 +9,8 @@ use anyhow::{Context as _, Result};
 use serde_json::Value;
 use std::sync::Arc;
 
+pub(super) const CYCLE_EFFORT_COMMAND: &str = "/effort __cycle__";
+
 pub(super) const EFFORT_CANDIDATES: &[CommandArgCandidate] = &[
     CommandArgCandidate {
         value: "low",
@@ -109,6 +111,24 @@ pub(super) fn current_effort_display(
     });
     let primary = selected_level.or_else(|| effective.clone())?;
     Some((primary, effective))
+}
+
+pub(super) fn next_cycle_effort(provider: &str, model: &str, options: &ProviderRuntimeOptions) -> &'static str {
+    match current_effort_display(provider, model, options)
+        .as_ref()
+        .map(|(level, _)| level.as_str())
+    {
+        Some("low") => "medium",
+        Some("medium") => "high",
+        _ => "low",
+    }
+}
+
+pub(super) fn status_bar_effort_label(provider: &str, model: &str, options: &ProviderRuntimeOptions) -> Option<String> {
+    match current_effort_display(provider, model, options)? {
+        (level, Some(effective)) if effective != level => Some(format!("{level} ({effective})")),
+        (level, _) => Some(level),
+    }
 }
 
 pub(super) fn format_active_effort_line(

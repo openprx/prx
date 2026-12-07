@@ -18,7 +18,7 @@ mod exit_confirm;
 mod input;
 mod input_chips;
 mod keys;
-pub(crate) use keys::key_log_class;
+pub(crate) use keys::{is_cycle_reasoning_effort_key, key_log_class};
 mod layout;
 mod render_chrome;
 mod render_conversation;
@@ -183,6 +183,8 @@ pub struct TuiState {
     /// Provider/model displayed in the status line
     pub provider: String,
     pub model: String,
+    /// Active reasoning effort / model level displayed in the status line.
+    pub model_level: Option<String>,
     /// In-session chat mode displayed in the status line.
     pub chat_mode: ChatMode,
     /// Configured autonomy ceiling displayed in the status line. This is read-only
@@ -426,6 +428,7 @@ impl TuiState {
         Self {
             provider: provider.to_string(),
             model: model.to_string(),
+            model_level: None,
             chat_mode: ChatMode::default(),
             autonomy_level: AutonomyLevel::default(),
             session_title: String::new(),

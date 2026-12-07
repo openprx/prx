@@ -88,6 +88,9 @@ impl ChatState {
             return self.reduce_cancel_requested();
         }
 
+        if crate::chat::tui::is_cycle_reasoning_effort_key(key) {
+            return Vec::new();
+        }
         // Tab → fold/unfold the most recent visible ToolResult card. Reasoning only lives in the
         // verbose transcript and must not intercept Tab in the main conversation.
         if key.code == KeyCode::Tab && key.modifiers == KeyModifiers::NONE && self.ui.input.is_empty() {

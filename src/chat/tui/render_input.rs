@@ -356,6 +356,12 @@ pub(crate) fn key_help_text() -> String {
         let pad = 36usize.saturating_sub(UnicodeWidthStr::width(key.as_str()));
         out.push_str(&format!("\n  {key}{} {action}", " ".repeat(pad)));
     }
+    let effort_key = "Alt+T / F3";
+    let effort_pad = 36usize.saturating_sub(UnicodeWidthStr::width(effort_key));
+    out.push_str(&format!(
+        "\n  {effort_key}{} cycle reasoning effort: low, medium, high",
+        " ".repeat(effort_pad)
+    ));
     out
 }
 

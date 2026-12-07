@@ -338,6 +338,8 @@ pub enum Action {
     /// hot-swap slot of `EffectDeps` (same provider, different model). This only does bookkeeping plus
     /// RequestRedraw and produces no other side effects.
     ModelChanged { model: String },
+    /// Online reasoning effort / model level change (`/effort`, `/level`, `Alt+T`, `F3`).
+    ModelLevelChanged(Option<String>),
     /// Online provider switch (/provider <name> [model]) — Bug #3.
     ///
     /// The reducer updates `session.provider` (and `session.model` when needed) so the status bar and
@@ -805,6 +807,7 @@ impl Action {
             Self::SlashCommandIssued { .. } => "SlashCommandIssued",
             Self::ModeChanged(_) => "ModeChanged",
             Self::ModelChanged { .. } => "ModelChanged",
+            Self::ModelLevelChanged(_) => "ModelLevelChanged",
             Self::ProviderChanged { .. } => "ProviderChanged",
             Self::TurnStarted { .. } => "TurnStarted",
             Self::StartLLMTurn { .. } => "StartLLMTurn",

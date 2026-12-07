@@ -149,6 +149,8 @@ pub enum KeyDispatch {
     },
     /// P8: cycle the in-session chat mode via Shift+Tab.
     ModeChanged(ChatMode),
+    /// Cycle the in-session reasoning effort via Alt+T or F3.
+    CycleReasoningEffort,
     /// `Ctrl+L`: clear the terminal and repaint the whole frame.
     ForceRedraw,
 }
@@ -581,6 +583,9 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
         let _ = super::tool_rows::toggle_tool_output_expanded();
         return KeyDispatch::Consumed;
     }
+    if is_cycle_reasoning_effort_key(key) {
+        return KeyDispatch::CycleReasoningEffort;
+    }
     if key.code == KeyCode::Char('x') && key.modifiers == KeyModifiers::CONTROL {
         state.external_editor_prefix_armed = true;
         return KeyDispatch::Consumed;
@@ -698,6 +703,11 @@ pub fn open_task_panel(state: &mut TuiState) -> KeyDispatch {
 fn is_task_switcher_key(key: KeyEvent) -> bool {
     (matches!(key.code, KeyCode::Char('g' | 'G')) && matches!(key.modifiers, KeyModifiers::CONTROL | KeyModifiers::ALT))
         || (key.code == KeyCode::F(2) && key.modifiers == KeyModifiers::NONE)
+}
+
+pub(crate) fn is_cycle_reasoning_effort_key(key: KeyEvent) -> bool {
+    (matches!(key.code, KeyCode::Char('t' | 'T')) && key.modifiers == KeyModifiers::ALT)
+        || (key.code == KeyCode::F(3) && key.modifiers == KeyModifiers::NONE)
 }
 
 pub(super) fn dispatch_switcher_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {

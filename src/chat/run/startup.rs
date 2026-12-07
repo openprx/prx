@@ -22,6 +22,8 @@ pub(super) struct ChatStartupUi<'a> {
     pub(super) initial_saved_session_entries: &'a Vec<crate::chat::session::SavedSessionPickerEntry>,
     /// Recent history of a resumed session, printed by the plain front end.
     pub(super) resume_recap: Option<&'a str>,
+    /// Initial reasoning effort / model level badge for the status bar, when explicitly set.
+    pub(super) initial_model_level: Option<&'a str>,
 }
 pub(super) fn chat_tracing_guard() -> Option<TracingChatGuard> {
     // ── P3-1: Redirect tracing to ~/.openprx/chat.log ────────────────────
@@ -364,6 +366,7 @@ pub(super) async fn initial_tui_mirror(
     config: &Config,
     provider_name: &str,
     model_name: &str,
+    initial_model_level: Option<&str>,
 ) -> (
     Vec<crate::chat::session::SavedSessionPickerEntry>,
     Arc<parking_lot::Mutex<tui::TuiState>>,
@@ -394,6 +397,7 @@ pub(super) async fn initial_tui_mirror(
 
     let chat_mirror: Arc<parking_lot::Mutex<tui::TuiState>> = {
         let mut state = tui::TuiState::new(provider_name, model_name);
+        state.model_level = initial_model_level.map(str::to_owned);
         state.chat_mode = chat_session.mode;
         state.autonomy_level = config.autonomy.level;
         state.token_usage_summary = chat_session.token_usage_summary();
@@ -450,6 +454,7 @@ pub(super) fn initial_dispatcher(
     #[cfg(feature = "terminal-tui")]
     let dispatcher_shadow_state = {
         let mut state = dispatcher_shadow_state;
+        state.ui.model_level = ui_startup.initial_model_level.map(str::to_owned);
         state.ui.chat_mode = chat_session.mode;
         state.ui.autonomy_level = config.autonomy.level;
         state.ui.provider_model_catalog = tui::slash_provider_model_catalog_from_config(config);
@@ -467,6 +472,7 @@ pub(super) fn initial_snapshot_channel(
     chat_session: &session::ChatSession,
     config: &Config,
     top_redux_mode: super::ReduxMode,
+    initial_model_level: Option<&str>,
 ) -> (
     Option<tokio::sync::watch::Sender<Arc<crate::chat::state::UiSnapshot>>>,
     Option<tokio::sync::watch::Receiver<Arc<crate::chat::state::UiSnapshot>>>,
@@ -480,6 +486,7 @@ pub(super) fn initial_snapshot_channel(
     // rx is kept as an `Option` for spawn_tui_unified_loop to use.
     let mut initial =
         crate::chat::state::UiSnapshot::initial(std::sync::Arc::from(provider_name), std::sync::Arc::from(model_name));
+    initial.model_level = initial_model_level.map(str::to_owned);
     initial.chat_mode = chat_session.mode;
     initial.autonomy_level = config.autonomy.level;
     initial.token_usage_summary = chat_session.token_usage_summary();

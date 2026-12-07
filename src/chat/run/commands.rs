@@ -81,9 +81,20 @@
             }
             continue;
         }
-        let is_effort_command = super::model_commands::is_effort_command(&user_input);
+        let is_cycle_effort = synthetic_ui_command && user_input == super::model_commands::CYCLE_EFFORT_COMMAND;
+        let is_effort_command = is_cycle_effort || super::model_commands::is_effort_command(&user_input);
         if is_effort_command || user_input.starts_with("/model ") {
-            let (new_model, candidate_options) = match super::model_commands::selection(&user_input, &current_model_owned, provider_name, &provider_runtime_options) {
+            let effective_input = if is_cycle_effort {
+                let next = super::model_commands::next_cycle_effort(
+                    provider_name,
+                    &current_model_owned,
+                    &provider_runtime_options,
+                );
+                format!("/effort {next}")
+            } else {
+                user_input.clone()
+            };
+            let (new_model, candidate_options) = match super::model_commands::selection(&effective_input, &current_model_owned, provider_name, &provider_runtime_options) {
                 Ok(selection) => selection,
                 Err(error) => { emit_chat_output(&crate::security::redaction::redact_provider_text(&format!("{error:#}"))); continue; }
             };
@@ -127,9 +138,16 @@
                     if let Some(slot) = model_slot.as_ref() {
                         slot.set(Arc::from(new_model));
                     }
+                    let next_effort_badge = super::model_commands::status_bar_effort_label(
+                        provider_name,
+                        new_model,
+                        &provider_runtime_options,
+                    );
                     #[cfg(feature = "terminal-tui")]
                     {
-                        chat_mirror.lock().model = new_model.to_string();
+                        let mut mirror = chat_mirror.lock();
+                        mirror.model = new_model.to_string();
+                        mirror.model_level = next_effort_badge.clone();
                     }
                     if let Err(error) = await_metadata_change(
                         &chat_dispatcher,
@@ -144,6 +162,10 @@
                         emit_chat_output(&format!("Model switch was not saved: {error}"));
                         continue;
                     }
+                    let _ = chat_dispatcher.dispatch_or_log(
+                        crate::chat::action::Action::ModelLevelChanged(next_effort_badge),
+                        "chat.model_level_changed",
+                    );
                     // emit_chat_output already nudges the renderer (try_send on
                     // the TUI redraw channel) so the status bar repaints.
                     emit_chat_output(&super::model_commands::format_switch_confirmation(
@@ -237,6 +259,11 @@ Retry with a compatible model: /provider {shown} <model>",
                         }
                     }
                     current_provider_owned = new_provider.clone();
+                    let next_effort_badge = super::model_commands::status_bar_effort_label(
+                        &new_provider,
+                        &current_model_owned,
+                        &provider_runtime_options,
+                    );
                     #[cfg(feature = "terminal-tui")]
                     {
                         let mut mirror = chat_mirror.lock();
@@ -244,6 +271,7 @@ Retry with a compatible model: /provider {shown} <model>",
                         if model_changed {
                             mirror.model = candidate_model.clone();
                         }
+                        mirror.model_level = next_effort_badge.clone();
                     }
                     // (d) the session ledger: dispatch ProviderChanged so the reducer updates
                     // session.provider (and session.model when needed), making the status bar / UI
@@ -265,6 +293,10 @@ Retry with a compatible model: /provider {shown} <model>",
                         emit_chat_output(&format!("Provider switch was not saved: {error}"));
                         continue;
                     }
+                    let _ = chat_dispatcher.dispatch_or_log(
+                        crate::chat::action::Action::ModelLevelChanged(next_effort_badge),
+                        "chat.model_level_provider_switch",
+                    );
                     let model_note = if model_changed {
                         format!(" (model set to {candidate_model})")
                     } else {

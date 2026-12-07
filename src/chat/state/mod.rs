@@ -452,6 +452,8 @@ pub struct UiState {
     pub turn_count: usize,
     /// In-session chat mode displayed in the status bar.
     pub chat_mode: ChatMode,
+    /// Active reasoning effort / model level displayed in the status bar.
+    pub model_level: Option<String>,
     /// Configured autonomy ceiling displayed in the status bar. This is read-only
     /// UI metadata and does not mutate the security policy.
     pub autonomy_level: AutonomyLevel,
@@ -529,6 +531,8 @@ pub struct UiSnapshot {
     pub provider: Arc<str>,
     /// Current model name.
     pub model: Arc<str>,
+    /// Active reasoning effort / model level displayed in the status bar.
+    pub model_level: Option<String>,
     /// In-session chat mode displayed in the status bar.
     pub chat_mode: ChatMode,
     /// Configured autonomy ceiling displayed in the status bar.
@@ -593,6 +597,7 @@ impl UiSnapshot {
             revision: 0,
             provider,
             model,
+            model_level: None,
             chat_mode: ChatMode::default(),
             autonomy_level: AutonomyLevel::default(),
             session_title: Arc::from(""),
@@ -1018,6 +1023,7 @@ struct SnapshotDirtyFields {
     slash_menu_open: bool,
     slash_menu_selected: Option<usize>,
     chat_mode: ChatMode,
+    model_level: Option<String>,
     autonomy_level: AutonomyLevel,
     approval_visible: bool,
     focus: crate::chat::sessions::FocusTarget,
@@ -1056,6 +1062,7 @@ impl ChatState {
                 input: Self::new_input(),
                 turn_count: 0,
                 chat_mode: ChatMode::default(),
+                model_level: None,
                 autonomy_level: AutonomyLevel::default(),
                 ascii_fallback: false,
                 last_ctrlc_ms: 0,
@@ -1151,6 +1158,7 @@ impl ChatState {
             revision,
             provider: Arc::clone(&self.session.provider),
             model: Arc::clone(&self.session.model),
+            model_level: self.ui.model_level.clone(),
             chat_mode: self.ui.chat_mode,
             autonomy_level: self.ui.autonomy_level,
             session_title: Arc::from(self.session.title.as_str()),
@@ -1266,6 +1274,7 @@ impl ChatState {
             slash_menu_open: self.ui.slash_menu.is_some(),
             slash_menu_selected: self.ui.slash_menu.as_ref().map(|menu| menu.selected),
             chat_mode: self.ui.chat_mode,
+            model_level: self.ui.model_level.clone(),
             autonomy_level: self.ui.autonomy_level,
             approval_visible: self.ui.pending_tool_approval.is_some(),
             focus: self.ui.focus,
@@ -1339,6 +1348,10 @@ impl ChatState {
                 // by the main loop hot-swapping the EffectDeps slot (reducer keeps only the ledger).
                 self.session.model = Arc::from(model.as_str());
                 self.metadata_changed_effects(changed)
+            }
+            Action::ModelLevelChanged(level) => {
+                self.ui.model_level = level;
+                vec![Effect::RequestRedraw]
             }
             Action::ProviderChanged { provider, model } => {
                 let changed = self.session.provider.as_ref() != provider.as_str()
@@ -1610,6 +1623,8 @@ const fn ui_dirty_for(action: &Action) -> bool {
         Action::ModeChanged(_) => true,
         // BUG-07: a model switch writes session.model, which the status bar shows → dirty.
         Action::ModelChanged { .. } => true,
+        // Reasoning effort / model level badge lives in the status bar → dirty.
+        Action::ModelLevelChanged(_) => true,
         // Bug #3: a provider switch writes session.provider (shown in the status bar) → dirty.
         Action::ProviderChanged { .. } => true,
 

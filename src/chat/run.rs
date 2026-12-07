@@ -384,8 +384,18 @@ async fn run_internal(
                 .await;
 
             #[cfg(feature = "terminal-tui")]
-            let (initial_saved_session_entries, chat_mirror) =
-                startup::initial_tui_mirror(&mem, &initial_session, &config, provider_name, model_name).await;
+            let initial_model_level =
+                super::model_commands::status_bar_effort_label(provider_name, model_name, &provider_runtime_options);
+            #[cfg(feature = "terminal-tui")]
+            let (initial_saved_session_entries, chat_mirror) = startup::initial_tui_mirror(
+                &mem,
+                &initial_session,
+                &config,
+                provider_name,
+                model_name,
+                initial_model_level.as_deref(),
+            )
+            .await;
 
             // A resumed plain session shows its recent history on a terminal stdout.
             let resume_recap = (plain_mode
@@ -400,6 +410,7 @@ async fn run_internal(
                 session_id: &initial_session.id,
                 initial_saved_session_entries: &initial_saved_session_entries,
                 resume_recap: resume_recap.as_deref(),
+                initial_model_level: initial_model_level.as_deref(),
             };
 
             // ── Input channel ────────────────────────────────────────────
@@ -583,8 +594,14 @@ async fn run_internal(
             let _turn_cancellation_guard = turn_signal.cancel_turns_on_exit();
 
             #[cfg(feature = "terminal-tui")]
-            let (snapshot_tx_for_dispatcher, snapshot_rx_for_tui) =
-                startup::initial_snapshot_channel(provider_name, model_name, &initial_session, &config, top_redux_mode);
+            let (snapshot_tx_for_dispatcher, snapshot_rx_for_tui) = startup::initial_snapshot_channel(
+                provider_name,
+                model_name,
+                &initial_session,
+                &config,
+                top_redux_mode,
+                initial_model_level.as_deref(),
+            );
 
             // The session authority outlives `shutdown`: shutdown cancels turns, and
             // the exit sequence still settles them (and records the final usage and
