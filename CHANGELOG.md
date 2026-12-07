@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Aligned selectable effort levels 1-to-1 with each model's declared `parameters.reasoning_effort` levels in the release catalog (for example `low`, `medium`, `high`, `xhigh`, `max` on `openai-codex/gpt-6.2-sol`, and `none` through `max` on `openai/gpt-5.6`), sending exact `reasoning_effort` overrides and showing exact `effort:<level>` badges in the status bar.
   - Moved the Effort selector out of individual model rows into a dedicated high-contrast bottom footer bar inside the `/model` overlay (with a crisp divider, solid accent active pill, clear foreground inactive options, and narrow-terminal compact fallback).
 
+### Security
+
+- Upgraded `serde_json` from `1.0.151` to `1.0.157` to address `RUSTSEC-2026-0649` and `RUSTSEC-2026-0650`.
+
 ## [0.9.4] - 2026-12-07
 
 ### Added
