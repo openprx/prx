@@ -26,7 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added `[channels_config.ramflux].max_bot_hops` (default `4`, validated `>= 1`, synced `tests/fixtures/config-schema.json`), `sender.is_self` self-echo drop, and per-conversation consecutive `HeadlessAi` group hop limiting with automatic reset on any human post.
   - Added `render_ui` A2UI-to-`reply.surface` projection (`a2ui_surface.rs`) supporting all 8 A2UI kinds with complete `fallback_text`, concise human-readable `actions[].id`, safe `https://` domain filtering, and `surface_schema::validate` pre-validation.
 - **Complete 15-Locale Internationalization**:
-  - Expanded all 15 Console locales natively to `1,067` keys each (`+130` new browser live-view, recorder, and connectors keys) with 0 physical directional CSS classes and verified RTL parity.
+  - Expanded all 15 Console locales natively to `1,066` keys each (`+129` new browser live-view, recorder, and connectors keys) with 0 physical directional CSS classes, global neutral channel grouping, and verified RTL parity.
+- **TUI Reasoning Effort & Reliable Clipboard Copy**:
+  - Added `/effort` slash command (with `/level`, `/think`, and `/reasoning` aliases), `xhigh`/`max`/`default` support, one-key `Alt+T` / `F3` effort cycling, live `effort:<level>` status-bar indicator, and explicit switch feedback.
+  - Fixed TUI transcript copy: `arboard` native clipboard primary with `pbcopy`/OS fallback and tmux-wrapped SSH-only OSC 52, exact Ratatui buffer word-wrap extraction, high-contrast `Modifier::REVERSED` selection highlight, persistent drag highlight with copy notices, and live `Alt+M` / `/mouse` native terminal selection toggle.
 
 ## [0.9.3] - 2026-12-06
 
