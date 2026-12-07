@@ -406,6 +406,13 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         arg: NO_ARG,
     },
     CommandSpec {
+        name: "/mouse",
+        aliases: &[],
+        args_hint: "",
+        description: "Toggle native terminal mouse selection (Alt+M)",
+        arg: NO_ARG,
+    },
+    CommandSpec {
         name: "/theme",
         aliases: &[],
         args_hint: "[jade|cyber|amber|crimson|mono]",
@@ -599,7 +606,13 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
         )),
         "/cost" => CommandResult::HandledWithOutput(format_cost_feedback(ctx.chat_session)),
         "/workers" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.workers_none")),
-        "/model" => CommandResult::HandledWithOutput(format_model_feedback(ctx.provider_name, ctx.model_name)),
+        "/model" => CommandResult::HandledWithOutput(super::model_commands::format_model_feedback(
+            ctx.provider_name,
+            ctx.model_name,
+        )),
+        "/mouse" => CommandResult::HandledWithOutput(
+            "Mouse capture toggle is only available in interactive TUI mode.".to_string(),
+        ),
         "/effort" | "/level" | "/think" | "/reasoning" => {
             CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.level_usage"))
         }
@@ -836,20 +849,6 @@ pub(crate) fn format_cost_feedback(chat_session: &session::ChatSession) -> Strin
             ("cache", &cache_detail),
         ],
     )
-}
-
-pub(super) fn format_model_feedback(provider_name: &str, model_name: &str) -> String {
-    let mut feedback = crate::i18n::tr_args("chat.cmd.model_current", &[("model", model_name)]);
-    if let Ok(release) = crate::providers::catalog::ReleaseCatalog::embedded_ref() {
-        let mut models = release.listed_models(provider_name);
-        models.sort_by_key(|model| !model.is_active());
-        if !models.is_empty() {
-            let names = models.iter().map(|model| model.api_model.as_str()).collect::<Vec<_>>();
-            let provider = crate::providers::redact_endpoint_userinfo(provider_name);
-            feedback.push_str(&format!("\nAvailable ({provider}): {}", names.join(", ")));
-        }
-    }
-    feedback
 }
 
 /// Longest summary shown per tool in the compact `/tools` list, in terminal columns.

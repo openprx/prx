@@ -736,6 +736,18 @@ pub(super) fn run_tui_unified_loop(
         redraw_requested |= deferred_redraw_requested;
         deferred_redraw_requested = false;
         redraw_requested |= render_source.take_snapshot_changed();
+        let desired_captured = !render_source.with_view(|view| view.native_mouse_selection());
+        if desired_captured != super::terminal::CHAT_MOUSE_CAPTURE_ACTIVE.load(Ordering::Acquire) {
+            if let Err(err) = super::terminal::set_live_mouse_capture(desired_captured) {
+                tracing::warn!(
+                    error = %crate::agent::diagnostics::error_class(&err),
+                    "failed to sync terminal mouse capture state"
+                );
+            } else if !desired_captured {
+                transcript_selection = None;
+            }
+            redraw_requested = true;
+        }
         let periodic_redraw_active = render_source.with_view(|view| tui::periodic_redraw_active_for_view(view))
             || mirror.lock().periodic_redraw_active();
         if skip_next_draw && !redraw_requested {
@@ -783,16 +795,16 @@ pub(super) fn run_tui_unified_loop(
         log_tui_input_event(&ev);
         match ev {
             Event::Key(key) => {
-                let previous_selection = transcript_selection.take();
-                if previous_selection.is_some() {
-                    let _ = redraw_tx.try_send(());
-                }
                 // Skip key-release events: terminals with
                 // KeyboardEnhancement flags (Kitty et al.) fire both Press
                 // and Release for one physical keystroke. Only Press /
                 // Repeat are authoritative input.
                 if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
                     continue;
+                }
+                let previous_selection = transcript_selection.take();
+                if previous_selection.is_some() {
+                    let _ = redraw_tx.try_send(());
                 }
                 // Ctrl+V / Alt+V: an image from the clipboard, in the main
                 // input only (never while approval focus or the switcher
@@ -909,10 +921,14 @@ pub(super) fn run_tui_unified_loop(
                 match dispatch {
                     tui::KeyDispatch::CopySelectionOrLatest => {
                         if let Some(selection) = previous_selection.filter(|selection| selection.moved()) {
-                            let width = terminal.size().map_or(80, |size| size.width);
+                            transcript_selection = Some(selection);
+                            let (term_width, term_height) =
+                                terminal.size().map_or((80, 24), |size| (size.width, size.height));
+                            let width = render_source
+                                .with_view(|view| tui::fullscreen_transcript_area(view, term_width, term_height).width);
                             copy_transcript_selection(&render_source, selection, width, chat_dispatcher, &redraw_tx);
                         } else {
-                            super::copy_select::copy_latest_reply(&render_source);
+                            super::copy_select::copy_latest_reply(&render_source, chat_dispatcher, &redraw_tx);
                         }
                         let _ = redraw_tx.try_send(());
                     }
@@ -1206,6 +1222,33 @@ pub(super) fn run_tui_unified_loop(
                             return Ok(());
                         }
                     }
+                    tui::KeyDispatch::ToggleMouseCapture => {
+                        let next_captured = !super::terminal::CHAT_MOUSE_CAPTURE_ACTIVE.load(Ordering::Acquire);
+                        match super::terminal::set_live_mouse_capture(next_captured) {
+                            Ok(()) => {
+                                let native = !next_captured;
+                                transcript_selection = None;
+                                mirror.lock().native_mouse_selection = native;
+                                let _ = chat_dispatcher.dispatch_or_log(
+                                    crate::chat::action::Action::MouseCaptureChanged(native),
+                                    "chat.mouse_capture_toggled",
+                                );
+                                surface_session_message(
+                                    chat_dispatcher,
+                                    Some(&redraw_tx),
+                                    super::copy_select::mouse_mode_notice(native),
+                                );
+                            }
+                            Err(err) => {
+                                surface_session_message(
+                                    chat_dispatcher,
+                                    Some(&redraw_tx),
+                                    &format!("Cannot toggle mouse capture: {err}"),
+                                );
+                            }
+                        }
+                        let _ = redraw_tx.try_send(());
+                    }
                     tui::KeyDispatch::RequestDetach => {
                         // Esc on empty input while a session is focused → route a
                         // synthetic `/detach` so the main loop clears
@@ -1387,6 +1430,8 @@ pub(super) fn run_tui_unified_loop(
                             if let Some((row, column)) = point {
                                 transcript_selection = Some(tui::TranscriptSelection::new(row, column));
                                 let _ = redraw_tx.try_send(());
+                            } else if transcript_selection.take().is_some() {
+                                let _ = redraw_tx.try_send(());
                             }
                         }
                         crossterm::event::MouseEventKind::Drag(crossterm::event::MouseButton::Left) => {
@@ -1401,15 +1446,19 @@ pub(super) fn run_tui_unified_loop(
                                     selection.update(row, column);
                                 }
                                 if selection.moved() {
+                                    transcript_selection = Some(selection);
+                                    let width = render_source.with_view(|view| {
+                                        tui::fullscreen_transcript_area(view, size.width, size.height).width
+                                    });
                                     copy_transcript_selection(
                                         &render_source,
                                         selection,
-                                        size.width,
+                                        width,
                                         chat_dispatcher,
                                         &redraw_tx,
                                     );
                                 } else {
-                                    let toggled = {
+                                    let _ = {
                                         let mut guard = mirror.lock();
                                         tui::toggle_reasoning_at_fullscreen_point(
                                             &mut guard,
@@ -1420,10 +1469,8 @@ pub(super) fn run_tui_unified_loop(
                                             mouse.row,
                                         )
                                     };
-                                    if toggled {
-                                        let _ = redraw_tx.try_send(());
-                                    }
                                 }
+                                let _ = redraw_tx.try_send(());
                             }
                         }
                         _ => {}

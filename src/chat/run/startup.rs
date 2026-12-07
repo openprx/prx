@@ -553,6 +553,13 @@ pub(super) async fn terminal_input(
         // prompt.
         match TerminalGuard::enter() {
             Ok(guard) => {
+                if !crate::chat::terminal::CHAT_MOUSE_CAPTURE_ACTIVE.load(Ordering::Acquire) {
+                    chat_mirror.lock().native_mouse_selection = true;
+                    let _ = chat_dispatcher.dispatch_or_log(
+                        crate::chat::action::Action::MouseCaptureChanged(true),
+                        "chat.mouse_capture_init",
+                    );
+                }
                 // S4-B: the chat_mirror side write is deleted; in Pure mode the reducer is the
                 // single source that owns the banner.
                 // S2-C Step 3: dual-write into the Redux UI mirror. Under Off/Both/Redux

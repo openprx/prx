@@ -136,9 +136,13 @@ pub(super) fn copy_transcript_selection(
     }
     match terminal_proto::copy_to_clipboard(&content) {
         Ok(()) => {
-            let _ = truncated;
-            tracing::debug!("Copied selected transcript rows");
-            let _ = redraw_tx.try_send(());
+            let chars = content.chars().count();
+            let suffix = if truncated { " (truncated to 74 KiB)" } else { "" };
+            surface_session_message(
+                chat_dispatcher,
+                Some(redraw_tx),
+                &format!("Copied {chars} chars to clipboard{suffix}."),
+            );
         }
         Err(error) => surface_session_message(chat_dispatcher, Some(redraw_tx), &format!("Copy failed: {error}")),
     }
@@ -166,18 +170,41 @@ pub(super) fn slice_display_columns(input: &str, start: usize, end: usize) -> St
 }
 
 #[cfg(feature = "terminal-tui")]
-pub(super) fn copy_latest_reply(render_source: &RenderSource) {
-    let content = render_source.with_view(|view| {
+pub(super) fn copy_latest_reply(
+    render_source: &RenderSource,
+    chat_dispatcher: &dispatcher::ChatDispatcher,
+    redraw_tx: &mpsc::Sender<()>,
+) {
+    let selection = render_source.with_view(|view| {
         view.conversation_lines().iter().rev().find_map(|line| match line {
             tui::ConversationLine::Assistant { content } => {
-                Some(truncate_utf8_to_byte_cap(content, COPY_OSC52_MAX_BYTES).0)
+                Some(truncate_utf8_to_byte_cap(content, COPY_OSC52_MAX_BYTES))
             }
             _ => None,
         })
     });
-    if let Some(content) = content
-        && let Err(error) = terminal_proto::copy_to_clipboard(&content)
-    {
-        tracing::debug!(error = %crate::agent::diagnostics::error_class(&error), "Clipboard copy failed");
+    let Some((content, truncated)) = selection else {
+        surface_session_message(chat_dispatcher, Some(redraw_tx), "No assistant response to copy.");
+        return;
+    };
+    match terminal_proto::copy_to_clipboard(&content) {
+        Ok(()) => {
+            let suffix = if truncated { " (truncated to 74 KiB)" } else { "" };
+            surface_session_message(
+                chat_dispatcher,
+                Some(redraw_tx),
+                &format!("Copied latest assistant response to clipboard{suffix}."),
+            );
+        }
+        Err(error) => surface_session_message(chat_dispatcher, Some(redraw_tx), &format!("Copy failed: {error}")),
+    }
+}
+
+#[cfg(feature = "terminal-tui")]
+pub(super) const fn mouse_mode_notice(native: bool) -> &'static str {
+    if native {
+        "Native terminal selection ON — drag & Cmd+C natively. Press Alt+M to restore in-app scroll."
+    } else {
+        "In-app mouse mode ON — drag auto-copies selection & scroll wheel active. Press Alt+M for native terminal selection."
     }
 }

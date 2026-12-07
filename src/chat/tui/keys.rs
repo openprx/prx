@@ -151,6 +151,8 @@ pub enum KeyDispatch {
     ModeChanged(ChatMode),
     /// Cycle the in-session reasoning effort via Alt+T or F3.
     CycleReasoningEffort,
+    /// Toggle live terminal mouse capture (`Alt+M`) for native selection vs in-app scroll.
+    ToggleMouseCapture,
     /// `Ctrl+L`: clear the terminal and repaint the whole frame.
     ForceRedraw,
 }
@@ -586,6 +588,9 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
     if is_cycle_reasoning_effort_key(key) {
         return KeyDispatch::CycleReasoningEffort;
     }
+    if is_toggle_mouse_capture_key(key) {
+        return KeyDispatch::ToggleMouseCapture;
+    }
     if key.code == KeyCode::Char('x') && key.modifiers == KeyModifiers::CONTROL {
         state.external_editor_prefix_armed = true;
         return KeyDispatch::Consumed;
@@ -708,6 +713,10 @@ fn is_task_switcher_key(key: KeyEvent) -> bool {
 pub(crate) fn is_cycle_reasoning_effort_key(key: KeyEvent) -> bool {
     (matches!(key.code, KeyCode::Char('t' | 'T')) && key.modifiers == KeyModifiers::ALT)
         || (key.code == KeyCode::F(3) && key.modifiers == KeyModifiers::NONE)
+}
+
+pub(crate) fn is_toggle_mouse_capture_key(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char('m' | 'M')) && key.modifiers == KeyModifiers::ALT
 }
 
 pub(super) fn dispatch_switcher_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {

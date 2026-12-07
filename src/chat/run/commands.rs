@@ -7,6 +7,33 @@
             break 'chat;
         }
 
+        if user_input == "/mouse" || user_input.starts_with("/mouse ") {
+            let arg = user_input.strip_prefix("/mouse").unwrap_or_default().trim();
+            #[cfg(feature = "terminal-tui")]
+            if redraw_tx_for_main.is_some() {
+                let next_native = if arg.is_empty() {
+                    !chat_mirror.lock().native_mouse_selection
+                } else if arg.eq_ignore_ascii_case("native") || arg.eq_ignore_ascii_case("off") {
+                    true
+                } else if arg.eq_ignore_ascii_case("app") || arg.eq_ignore_ascii_case("on") {
+                    false
+                } else {
+                    emit_chat_output("Usage: /mouse [native|app]  (or press Alt+M to toggle)");
+                    continue;
+                };
+                chat_mirror.lock().native_mouse_selection = next_native;
+                let _ = chat_dispatcher.dispatch_or_log(
+                    crate::chat::action::Action::MouseCaptureChanged(next_native),
+                    "chat.mouse_capture_command",
+                );
+                emit_chat_output(super::copy_select::mouse_mode_notice(next_native));
+                continue;
+            }
+            let _ = arg;
+            emit_chat_output("Mouse capture toggle is only available in interactive TUI mode.");
+            continue;
+        }
+
         if is_copy_command(&user_input) {
             match select_copy_content(&chat_session.session(), &user_input) {
                 Ok(selection) if plain_mode => {
@@ -55,7 +82,7 @@
         // updates session.model → the status bar reflects it immediately. A bare `/model` (no
         // argument) is still handed to dispatch, which shows the current model.
         if user_input == "/model" {
-            let mut feedback = commands::format_model_feedback(provider_name, &current_model_owned);
+            let mut feedback = super::model_commands::format_model_feedback(provider_name, &current_model_owned);
             if let Some(line) =
                 super::model_commands::format_active_effort_line(provider_name, &current_model_owned, &provider_runtime_options)
             {

@@ -362,6 +362,12 @@ pub(crate) fn key_help_text() -> String {
         "\n  {effort_key}{} cycle reasoning effort: low, medium, high",
         " ".repeat(effort_pad)
     ));
+    let mouse_key = "Alt+M";
+    let mouse_pad = 36usize.saturating_sub(UnicodeWidthStr::width(mouse_key));
+    out.push_str(&format!(
+        "\n  {mouse_key}{} toggle native terminal mouse selection",
+        " ".repeat(mouse_pad)
+    ));
     out
 }
 

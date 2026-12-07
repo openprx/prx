@@ -159,6 +159,17 @@ pub(super) static CHAT_KEYBOARD_ENHANCEMENT_ACTIVE: std::sync::atomic::AtomicBoo
 pub(super) static CHAT_MOUSE_CAPTURE_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(feature = "terminal-tui")]
+pub(super) fn set_live_mouse_capture(enable: bool) -> std::io::Result<()> {
+    if enable {
+        crossterm::execute!(std::io::stdout(), crossterm::event::EnableMouseCapture)?;
+    } else {
+        crossterm::execute!(std::io::stdout(), crossterm::event::DisableMouseCapture)?;
+    }
+    CHAT_MOUSE_CAPTURE_ACTIVE.store(enable, Ordering::Release);
+    Ok(())
+}
+
+#[cfg(feature = "terminal-tui")]
 pub(super) fn enter_terminal_state_with_ops(ops: &mut impl TerminalModeOps) -> std::io::Result<TerminalGuardState> {
     let mouse_enabled = mouse_capture_enabled_by_env(std::env::var("PRX_TUI_DISABLE_MOUSE").ok().as_deref());
     enter_terminal_state_with_ops_inner(ops, mouse_enabled)
@@ -335,7 +346,8 @@ impl TerminalGuard {
                     std::sync::atomic::Ordering::AcqRel,
                     std::sync::atomic::Ordering::Acquire,
                 )
-                .is_ok(),
+                .is_ok()
+                || CHAT_MOUSE_CAPTURE_ACTIVE.swap(false, std::sync::atomic::Ordering::AcqRel),
             keyboard_enhancement_active: self
                 .keyboard_enhancement_active
                 .compare_exchange(

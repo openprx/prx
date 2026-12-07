@@ -340,6 +340,8 @@ pub enum Action {
     ModelChanged { model: String },
     /// Online reasoning effort / model level change (`/effort`, `/level`, `Alt+T`, `F3`).
     ModelLevelChanged(Option<String>),
+    /// Live native terminal mouse selection toggle (`Alt+M`, `/mouse`).
+    MouseCaptureChanged(bool),
     /// Online provider switch (/provider <name> [model]) — Bug #3.
     ///
     /// The reducer updates `session.provider` (and `session.model` when needed) so the status bar and
@@ -808,6 +810,7 @@ impl Action {
             Self::ModeChanged(_) => "ModeChanged",
             Self::ModelChanged { .. } => "ModelChanged",
             Self::ModelLevelChanged(_) => "ModelLevelChanged",
+            Self::MouseCaptureChanged(_) => "MouseCaptureChanged",
             Self::ProviderChanged { .. } => "ProviderChanged",
             Self::TurnStarted { .. } => "TurnStarted",
             Self::StartLLMTurn { .. } => "StartLLMTurn",

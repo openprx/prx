@@ -268,6 +268,9 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
         };
         segments.push(Segment::new(format!("effort:{level}"), color, Drop::Never).kept(7));
     }
+    if state.native_mouse_selection() {
+        segments.push(Segment::new("mouse:native (Alt+M)", status_style::attention(), Drop::Never).kept(8));
+    }
     if let Some(view) = child_view {
         // The child's `provider / model · level` title, written like the main
         // chat's `provider/model`; its number and level are in the `Viewing` row.

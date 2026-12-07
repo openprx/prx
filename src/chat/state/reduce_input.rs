@@ -88,7 +88,7 @@ impl ChatState {
             return self.reduce_cancel_requested();
         }
 
-        if crate::chat::tui::is_cycle_reasoning_effort_key(key) {
+        if crate::chat::tui::is_cycle_reasoning_effort_key(key) || crate::chat::tui::is_toggle_mouse_capture_key(key) {
             return Vec::new();
         }
         // Tab → fold/unfold the most recent visible ToolResult card. Reasoning only lives in the

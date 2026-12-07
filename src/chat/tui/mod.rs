@@ -18,7 +18,7 @@ mod exit_confirm;
 mod input;
 mod input_chips;
 mod keys;
-pub(crate) use keys::{is_cycle_reasoning_effort_key, key_log_class};
+pub(crate) use keys::{is_cycle_reasoning_effort_key, is_toggle_mouse_capture_key, key_log_class};
 mod layout;
 mod render_chrome;
 mod render_conversation;
@@ -48,6 +48,7 @@ use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 pub use draft_buffer::DraftLineBuffer;
 pub use input::{ReverseSearchState, TuiInput};
 pub use keys::{InputOutcome, KeyDispatch, dispatch_global_key, open_task_panel};
+pub(crate) use layout::fullscreen_transcript_area;
 pub use layout::{
     ACTIVE_SESSION_VIEW_DESIRED_ROWS, BOTTOM_CHROME_MAX_HEIGHT, BOTTOM_CHROME_MIN_HEIGHT, BottomChromeView,
     FullscreenTranscriptScroll, TranscriptSelection, fullscreen_bottom_chrome_height, fullscreen_session_view_rows,
@@ -185,6 +186,8 @@ pub struct TuiState {
     pub model: String,
     /// Active reasoning effort / model level displayed in the status line.
     pub model_level: Option<String>,
+    /// Whether native terminal mouse selection is active (in-app mouse capture disabled).
+    pub native_mouse_selection: bool,
     /// In-session chat mode displayed in the status line.
     pub chat_mode: ChatMode,
     /// Configured autonomy ceiling displayed in the status line. This is read-only
@@ -429,6 +432,7 @@ impl TuiState {
             provider: provider.to_string(),
             model: model.to_string(),
             model_level: None,
+            native_mouse_selection: false,
             chat_mode: ChatMode::default(),
             autonomy_level: AutonomyLevel::default(),
             session_title: String::new(),

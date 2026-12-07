@@ -454,6 +454,8 @@ pub struct UiState {
     pub chat_mode: ChatMode,
     /// Active reasoning effort / model level displayed in the status bar.
     pub model_level: Option<String>,
+    /// Whether native terminal mouse selection is active (in-app mouse capture disabled).
+    pub native_mouse_selection: bool,
     /// Configured autonomy ceiling displayed in the status bar. This is read-only
     /// UI metadata and does not mutate the security policy.
     pub autonomy_level: AutonomyLevel,
@@ -533,6 +535,8 @@ pub struct UiSnapshot {
     pub model: Arc<str>,
     /// Active reasoning effort / model level displayed in the status bar.
     pub model_level: Option<String>,
+    /// Whether native terminal mouse selection is active (in-app mouse capture disabled).
+    pub native_mouse_selection: bool,
     /// In-session chat mode displayed in the status bar.
     pub chat_mode: ChatMode,
     /// Configured autonomy ceiling displayed in the status bar.
@@ -598,6 +602,7 @@ impl UiSnapshot {
             provider,
             model,
             model_level: None,
+            native_mouse_selection: false,
             chat_mode: ChatMode::default(),
             autonomy_level: AutonomyLevel::default(),
             session_title: Arc::from(""),
@@ -1024,6 +1029,7 @@ struct SnapshotDirtyFields {
     slash_menu_selected: Option<usize>,
     chat_mode: ChatMode,
     model_level: Option<String>,
+    native_mouse_selection: bool,
     autonomy_level: AutonomyLevel,
     approval_visible: bool,
     focus: crate::chat::sessions::FocusTarget,
@@ -1063,6 +1069,7 @@ impl ChatState {
                 turn_count: 0,
                 chat_mode: ChatMode::default(),
                 model_level: None,
+                native_mouse_selection: false,
                 autonomy_level: AutonomyLevel::default(),
                 ascii_fallback: false,
                 last_ctrlc_ms: 0,
@@ -1159,6 +1166,7 @@ impl ChatState {
             provider: Arc::clone(&self.session.provider),
             model: Arc::clone(&self.session.model),
             model_level: self.ui.model_level.clone(),
+            native_mouse_selection: self.ui.native_mouse_selection,
             chat_mode: self.ui.chat_mode,
             autonomy_level: self.ui.autonomy_level,
             session_title: Arc::from(self.session.title.as_str()),
@@ -1275,6 +1283,7 @@ impl ChatState {
             slash_menu_selected: self.ui.slash_menu.as_ref().map(|menu| menu.selected),
             chat_mode: self.ui.chat_mode,
             model_level: self.ui.model_level.clone(),
+            native_mouse_selection: self.ui.native_mouse_selection,
             autonomy_level: self.ui.autonomy_level,
             approval_visible: self.ui.pending_tool_approval.is_some(),
             focus: self.ui.focus,
@@ -1351,6 +1360,10 @@ impl ChatState {
             }
             Action::ModelLevelChanged(level) => {
                 self.ui.model_level = level;
+                vec![Effect::RequestRedraw]
+            }
+            Action::MouseCaptureChanged(native) => {
+                self.ui.native_mouse_selection = native;
                 vec![Effect::RequestRedraw]
             }
             Action::ProviderChanged { provider, model } => {
@@ -1625,6 +1638,8 @@ const fn ui_dirty_for(action: &Action) -> bool {
         Action::ModelChanged { .. } => true,
         // Reasoning effort / model level badge lives in the status bar → dirty.
         Action::ModelLevelChanged(_) => true,
+        // Native mouse selection badge lives in the status bar → dirty.
+        Action::MouseCaptureChanged(_) => true,
         // Bug #3: a provider switch writes session.provider (shown in the status bar) → dirty.
         Action::ProviderChanged { .. } => true,
 

@@ -50,6 +50,10 @@ pub trait BottomChromeView {
     fn model_level(&self) -> Option<&str> {
         None
     }
+    /// Whether native terminal mouse selection is active (in-app mouse capture disabled).
+    fn native_mouse_selection(&self) -> bool {
+        false
+    }
     fn chat_mode(&self) -> ChatMode;
     fn autonomy_level(&self) -> AutonomyLevel;
     fn session_title(&self) -> &str;
@@ -113,6 +117,9 @@ impl BottomChromeView for TuiState {
     }
     fn model_level(&self) -> Option<&str> {
         self.model_level.as_deref()
+    }
+    fn native_mouse_selection(&self) -> bool {
+        self.native_mouse_selection
     }
     fn chat_mode(&self) -> ChatMode {
         self.chat_mode
@@ -191,6 +198,9 @@ impl BottomChromeView for crate::chat::state::UiSnapshot {
     }
     fn model_level(&self) -> Option<&str> {
         self.model_level.as_deref()
+    }
+    fn native_mouse_selection(&self) -> bool {
+        self.native_mouse_selection
     }
     fn chat_mode(&self) -> ChatMode {
         self.chat_mode
@@ -394,7 +404,7 @@ impl TranscriptSelection {
     }
 }
 
-pub(super) fn fullscreen_transcript_area<V: BottomChromeView + ?Sized>(
+pub(crate) fn fullscreen_transcript_area<V: BottomChromeView + ?Sized>(
     state: &V,
     total_width: u16,
     total_height: u16,
