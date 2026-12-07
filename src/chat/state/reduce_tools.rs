@@ -30,6 +30,15 @@ impl ChatState {
                 })
             ) {
                 self.ui.conversation_lines.remove(idx);
+                let shifted = self
+                    .ui
+                    .expanded_process_blocks
+                    .iter()
+                    .copied()
+                    .filter(|&anchor| anchor != idx)
+                    .map(|anchor| if anchor > idx { anchor.saturating_sub(1) } else { anchor })
+                    .collect();
+                self.ui.expanded_process_blocks = shifted;
             }
         }
     }
@@ -118,13 +127,20 @@ impl ChatState {
             ARGS_PREVIEW_ELLIPSIS,
         );
         let folded = !tool_result_defaults_expanded(&name);
+        for turn in &mut self.stream.visible_drafts {
+            if task_id.is_none() || turn.task_id == task_id {
+                turn.draft.reasoning_active = false;
+                turn.draft.reasoning_tail.clear();
+            }
+        }
         let tool_key = ToolTaskKey::from_task_id(task_id);
-        let invocation_key = ToolInvocationKey::new(tool_call_id, &name);
+        let invocation_key = ToolInvocationKey::new(tool_call_id.clone(), &name);
         self.control
             .tool_buffer_mut(tool_key)
             .tool_args
             .insert(invocation_key, stored_preview);
         self.ui.conversation_lines.push(ConversationLine::ToolResult {
+            tool_call_id,
             tool_name: name,
             args_preview,
             args_full: args,
@@ -155,6 +171,12 @@ impl ChatState {
         } else {
             stored_args
         };
+        for turn in &mut self.stream.visible_drafts {
+            if task_id.is_none() || turn.task_id == task_id {
+                turn.draft.reasoning_active = false;
+                turn.draft.reasoning_tail.clear();
+            }
+        }
         let tool_key = ToolTaskKey::from_task_id(task_id);
         let invocation_key = ToolInvocationKey::new(tool_call_id, &name);
         self.control
@@ -183,7 +205,7 @@ impl ChatState {
         use crate::chat::tui::{ConversationLine, ToolStatus};
         let tool_key = ToolTaskKey::from_task_id(task_id);
         let sequence = sequence.or_else(|| self.sequence_for_tool_key(tool_key));
-        let invocation_key = ToolInvocationKey::new(tool_call_id, &name);
+        let invocation_key = ToolInvocationKey::new(tool_call_id.clone(), &name);
         let buffer = self.control.tool_buffer_mut(tool_key);
         let args_preview = buffer.tool_args.remove(&invocation_key).unwrap_or_default();
         buffer.tool_calls.push(ToolCallSummary {
@@ -193,20 +215,53 @@ impl ChatState {
             task_id: task_id.map(crate::chat::turn_scheduler::TurnTaskId::get),
             sequence,
         });
-        // Step 1: scan pending_tool_cards backwards for the latest Running card with a matching name
-        // (it only borrows conversation_lines and holds no mut reference, avoiding a move conflict)
+        // Step 1: match by tool_call_id first when supplied (prevents parallel
+        // same-name tools finishing out of order from corrupting the wrong card),
+        // falling back to tool_name only when tool_call_id is absent.
         let target_pos = self.control.tool_buffers.get(&tool_key).and_then(|buffer| {
+            if let Some(ref wanted_id) = tool_call_id {
+                let by_id = buffer
+                    .pending_tool_cards
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(pos, &idx)| match self.ui.conversation_lines.get(idx) {
+                        Some(ConversationLine::ToolResult {
+                            tool_call_id: Some(card_id),
+                            status: ToolStatus::Running,
+                            ..
+                        }) if card_id == wanted_id => Some((pos, idx)),
+                        _ => None,
+                    });
+                if by_id.is_some() {
+                    return by_id;
+                }
+                return buffer
+                    .pending_tool_cards
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(pos, &idx)| match self.ui.conversation_lines.get(idx) {
+                        Some(ConversationLine::ToolResult {
+                            tool_call_id: None,
+                            tool_name,
+                            status: ToolStatus::Running,
+                            ..
+                        }) if tool_name == &name => Some((pos, idx)),
+                        _ => None,
+                    });
+            }
             buffer
                 .pending_tool_cards
                 .iter()
                 .enumerate()
                 .rev()
                 .find_map(|(pos, &idx)| match self.ui.conversation_lines.get(idx) {
-                    Some(ConversationLine::ToolResult { tool_name, status, .. })
-                        if tool_name == &name && *status == ToolStatus::Running =>
-                    {
-                        Some((pos, idx))
-                    }
+                    Some(ConversationLine::ToolResult {
+                        tool_name,
+                        status: ToolStatus::Running,
+                        ..
+                    }) if tool_name == &name => Some((pos, idx)),
                     _ => None,
                 })
         });

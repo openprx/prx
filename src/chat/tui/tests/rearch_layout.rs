@@ -334,6 +334,7 @@ fn execution_activity_active_tracks_streaming_and_running_tools() {
     assert!(!state.execution_activity_active());
 
     state.conversation_lines.push(ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "shell".to_string(),
         args_preview: String::new(),
         args_full: String::new(),
@@ -683,6 +684,7 @@ fn fullscreen_new_output_below_hint_appears_only_while_scrolled_up() {
         version: 1,
         reasoning_chars: 0,
         reasoning_tail: String::new(),
+        reasoning_active: false,
     });
     let hinted_rows = fullscreen_rows(&state, 70, 16, &mut scroll);
     assert!(
@@ -741,6 +743,7 @@ fn fullscreen_streaming_draft_renders_at_transcript_tail() {
         version: 1,
         reasoning_chars: 0,
         reasoning_tail: String::new(),
+        reasoning_active: false,
     });
     let mut scroll = FullscreenTranscriptScroll::default();
 

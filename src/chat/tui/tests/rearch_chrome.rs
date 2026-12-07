@@ -15,10 +15,10 @@ fn fullscreen_waiting_activity_is_clear_at_compact_and_wide_widths() {
         let rendered = rows.join("\n");
 
         assert!(
-            rendered.contains("Thinking · 2s · Esc to interrupt"),
+            rendered.contains("Working · 2s · Esc to interrupt"),
             "width {width}: {rows:?}"
         );
-        assert!(!rendered.contains("Working"), "width {width}: {rows:?}");
+        assert!(!rendered.contains("Thinking"), "width {width}: {rows:?}");
         assert!(!rendered.contains("● ▌"), "width {width}: {rows:?}");
         assert!(!rendered.contains("turns"), "width {width}: {rows:?}");
         assert!(rendered.contains("› "), "width {width}: main input prompt: {rows:?}");
@@ -34,9 +34,6 @@ fn fullscreen_thinking_progress_replaces_working_line() {
     let draft = state.streaming.as_mut().expect("test: draft present");
     crate::chat::state::apply_reasoning_progress(draft, "\u{ac00}\u{ac01}\u{ac02}\u{ac03} \u{2705} ");
     crate::chat::state::apply_reasoning_progress(draft, "\u{ac04}\u{ac05}\u{ac06}");
-    let expected_chars = "\u{ac00}\u{ac01}\u{ac02}\u{ac03} \u{2705} \u{ac04}\u{ac05}\u{ac06}"
-        .chars()
-        .count();
 
     let mut scroll = FullscreenTranscriptScroll::default();
     let rows = fullscreen_rows(&state, 100, 18, &mut scroll);
@@ -47,27 +44,35 @@ fn fullscreen_thinking_progress_replaces_working_line() {
         !rendered.contains("Working"),
         "Working must not be shown while thinking: {rows:?}"
     );
-    assert!(
-        rendered.contains(&format!("{expected_chars} chars")),
-        "live character count: {rows:?}"
-    );
     assert!(rendered.contains('~'), "estimated token count: {rows:?}");
     assert!(rendered.contains("tok"), "estimated token unit: {rows:?}");
     assert!(
         rendered.contains("Esc to interrupt"),
         "interrupt hint is preserved: {rows:?}"
     );
-    // Wide chars are expanded cell by cell when the test extracts rows, so strip
-    // whitespace before comparing.
+    // While collapsed, raw reasoning tail must NOT be dumped into the transcript.
     let compact: String = rendered.chars().filter(|ch| !ch.is_whitespace()).collect();
     assert!(
-        compact.contains("\u{ac04}\u{ac05}\u{ac06}"),
-        "single-line live preview: {rows:?}"
+        !compact.contains("\u{ac04}\u{ac05}\u{ac06}"),
+        "collapsed live thinking must not dump raw reasoning tail: {rows:?}"
+    );
+
+    // Expanding the live Turn Process block reveals the bounded reasoning preview.
+    let _ = state.toggle_latest_process_block();
+    let expanded_rows = fullscreen_rows(&state, 100, 18, &mut scroll);
+    let expanded_compact: String = expanded_rows
+        .join("\n")
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    assert!(
+        expanded_compact.contains("\u{ac04}\u{ac05}\u{ac06}"),
+        "expanded live block reveals bounded reasoning preview: {expanded_rows:?}"
     );
 }
 
 #[test]
-fn fullscreen_activity_line_stays_thinking_without_reasoning() {
+fn fullscreen_activity_line_stays_working_without_reasoning() {
     let mut state = TuiState::new("provider", "model");
     state.push_user_message("check service status");
     state.start_stream("draft-plain-wait");
@@ -78,16 +83,16 @@ fn fullscreen_activity_line_stays_thinking_without_reasoning() {
     let rendered = rows.join("\n");
 
     assert!(
-        rendered.contains("Thinking · 1s · Esc to interrupt"),
-        "plain timed Thinking label when there is no reasoning: {rows:?}"
+        rendered.contains("Working · 1s · Esc to interrupt"),
+        "plain timed Working label when waiting for first token: {rows:?}"
     );
     assert!(
-        !rendered.contains("Working"),
-        "the fixed Working label is gone: {rows:?}"
+        !rendered.contains("Thinking"),
+        "waiting without reasoning must not say Thinking: {rows:?}"
     );
     assert!(
-        !rendered.contains(" chars (~"),
-        "no thinking counter when there is no reasoning: {rows:?}"
+        !rendered.contains("~"),
+        "no thinking token counter when there is no reasoning: {rows:?}"
     );
 }
 
@@ -123,6 +128,7 @@ fn fullscreen_streaming_tail_is_not_duplicated_in_bottom_chrome() {
         version: 1,
         reasoning_chars: 0,
         reasoning_tail: String::new(),
+        reasoning_active: false,
     });
     let mut scroll = FullscreenTranscriptScroll::default();
 
@@ -679,7 +685,7 @@ fn status_bar_caps_context_budget_percent_at_100() {
 }
 
 #[test]
-fn waiting_stream_renders_thinking_activity_in_transcript() {
+fn waiting_stream_renders_working_activity_in_transcript() {
     let mut state = TuiState::new("provider", "model");
     state.stream_started_at_ms = Some(chrono::Utc::now().timestamp_millis().saturating_sub(3_000));
     state.start_stream("draft-1");
@@ -689,7 +695,7 @@ fn waiting_stream_renders_thinking_activity_in_transcript() {
     let rendered = rows.join("\n");
 
     assert!(
-        rendered.contains("Thinking · 3s · Esc to interrupt"),
+        rendered.contains("Working · 3s · Esc to interrupt"),
         "waiting state is explicit and timed: {rendered}"
     );
     assert!(

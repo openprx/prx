@@ -1,7 +1,8 @@
 use super::input::TuiInput;
+use super::process_block::FoldableHit;
 use super::render_conversation::{
-    fullscreen_bottom_chrome_base_height, fullscreen_bottom_chrome_height_for_width, fullscreen_content_areas,
-    measure_wrapped_rows, push_conversation_transcript_lines, push_live_turn_transcript_lines,
+    build_transcript_lines, fullscreen_bottom_chrome_base_height, fullscreen_bottom_chrome_height_for_width,
+    fullscreen_content_areas, measure_wrapped_rows,
 };
 use super::slash_menu::SlashMenuState;
 use super::{ConversationLine, StreamingDraft, TuiState};
@@ -106,6 +107,15 @@ pub trait BottomChromeView {
     fn slash_menu(&self) -> Option<&SlashMenuState>;
     /// Open saved chat-session picker overlay (P7c), or `None` when closed.
     fn saved_session_picker(&self) -> Option<&crate::chat::session::SavedSessionPickerState>;
+    /// Whether the Turn Process block anchored at `anchor_idx` is expanded.
+    fn is_process_block_expanded(&self, anchor_idx: usize) -> bool {
+        let _ = anchor_idx;
+        false
+    }
+    /// Whether global `Ctrl+T` process expansion is currently active.
+    fn all_process_expanded(&self) -> bool {
+        false
+    }
 }
 
 impl BottomChromeView for TuiState {
@@ -144,6 +154,9 @@ impl BottomChromeView for TuiState {
     }
     fn active_turn_started_at_ms(&self) -> Option<i64> {
         self.stream_started_at_ms
+    }
+    fn provider_wait(&self) -> Option<crate::chat::action::ProviderWaitCountdown> {
+        self.provider_wait
     }
     fn input(&self) -> &TuiInput {
         &self.input
@@ -186,6 +199,12 @@ impl BottomChromeView for TuiState {
     }
     fn saved_session_picker(&self) -> Option<&crate::chat::session::SavedSessionPickerState> {
         self.saved_session_picker.as_ref()
+    }
+    fn is_process_block_expanded(&self, anchor_idx: usize) -> bool {
+        self.all_process_expanded ^ self.expanded_process_blocks.contains(&anchor_idx)
+    }
+    fn all_process_expanded(&self) -> bool {
+        self.all_process_expanded
     }
 }
 
@@ -273,6 +292,12 @@ impl BottomChromeView for crate::chat::state::UiSnapshot {
     }
     fn saved_session_picker(&self) -> Option<&crate::chat::session::SavedSessionPickerState> {
         self.saved_session_picker.as_ref()
+    }
+    fn is_process_block_expanded(&self, anchor_idx: usize) -> bool {
+        self.all_process_expanded ^ self.expanded_process_blocks.contains(&anchor_idx)
+    }
+    fn all_process_expanded(&self) -> bool {
+        self.all_process_expanded
     }
 }
 
@@ -477,20 +502,89 @@ pub fn fullscreen_transcript_scroll_available<V: BottomChromeView + ?Sized>(stat
         && (!state.focus().is_child_view() || state.focus().is_session())
 }
 
-/// Legacy compatibility hook for reasoning-card clicks.
-///
-/// Reasoning is no longer rendered in the primary transcript, so no fullscreen
-/// coordinate can target it. The data remains available through the verbose
-/// transcript viewer.
-pub const fn toggle_reasoning_at_fullscreen_point(
-    _state: &mut TuiState,
-    _scroll: &FullscreenTranscriptScroll,
-    _total_width: u16,
-    _total_height: u16,
-    _column: u16,
-    _row: u16,
+/// Hit-test a fullscreen terminal coordinate `(column, row)` against the exact
+/// rendered/wrapped transcript rows of `state`. Returns the [`FoldableHit`]
+/// (Turn Process block header, nested tool card row, or nested reasoning row)
+/// when the click lands on an interactive row.
+pub fn hit_test_foldable_at_fullscreen_point<V: BottomChromeView + ?Sized>(
+    state: &V,
+    scroll: &FullscreenTranscriptScroll,
+    total_width: u16,
+    total_height: u16,
+    column: u16,
+    row: u16,
+) -> Option<FoldableHit> {
+    if state.switcher().is_some()
+        || state.saved_session_picker().is_some()
+        || state.slash_menu().is_some()
+        || state.pending_tool_approval().is_some()
+        || state.active_session_view().is_some_and(|view| view.kind == "agent")
+    {
+        return None;
+    }
+    let area = fullscreen_transcript_area(state, total_width, total_height);
+    if area.width == 0
+        || area.height == 0
+        || column < area.x
+        || column >= area.x.saturating_add(area.width)
+        || row < area.y
+        || row >= area.y.saturating_add(area.height)
+    {
+        return None;
+    }
+    let width = area.width.max(1);
+    let tagged = build_transcript_lines(state, width);
+    if tagged.is_empty() {
+        return None;
+    }
+    let plain_lines: Vec<Line<'_>> = tagged.iter().map(|item| item.line.clone()).collect();
+    let total_rows = usize::from(measure_wrapped_rows(&plain_lines, width));
+    let visible_rows = usize::from(area.height.max(1));
+    let max_scroll = total_rows.saturating_sub(visible_rows);
+    let top_scroll = if max_scroll == 0 {
+        0
+    } else if scroll.offset_from_bottom == 0 {
+        max_scroll
+    } else if let Some(anchor_top_row) = scroll.anchor_top_row {
+        anchor_top_row.min(max_scroll)
+    } else {
+        max_scroll.saturating_sub(scroll.offset_from_bottom.min(max_scroll))
+    };
+    let target_row = top_scroll.saturating_add(usize::from(row.saturating_sub(area.y)));
+    let mut cursor_row = 0usize;
+    for item in &tagged {
+        let row_span = usize::from(measure_wrapped_rows(std::slice::from_ref(&item.line), width));
+        let end_row = cursor_row.saturating_add(row_span);
+        if target_row >= cursor_row && target_row < end_row {
+            return item.hit;
+        }
+        cursor_row = end_row;
+    }
+    None
+}
+
+/// Apply a fullscreen click against `TuiState` directly (used by tests and
+/// mirror-mode helpers; live `tui_loop.rs` dispatches reducer `Action`s via
+/// [`hit_test_foldable_at_fullscreen_point`]).
+pub fn toggle_reasoning_at_fullscreen_point(
+    state: &mut TuiState,
+    scroll: &FullscreenTranscriptScroll,
+    total_width: u16,
+    total_height: u16,
+    column: u16,
+    row: u16,
 ) -> bool {
-    false
+    let Some(hit) = hit_test_foldable_at_fullscreen_point(state, scroll, total_width, total_height, column, row) else {
+        return false;
+    };
+    match hit {
+        FoldableHit::ProcessBlock { anchor_idx } => {
+            let _ = state.toggle_process_block(anchor_idx);
+            true
+        }
+        FoldableHit::ToolCard { line_idx } => state.toggle_tool_card_at(line_idx).is_some(),
+        FoldableHit::ReasoningCard { line_idx } => state.toggle_reasoning_card_at(line_idx).is_some(),
+    }
 }
 
 pub(super) fn fullscreen_transcript_top_scroll<V: BottomChromeView + ?Sized>(
@@ -501,9 +595,10 @@ pub(super) fn fullscreen_transcript_top_scroll<V: BottomChromeView + ?Sized>(
     if area.height == 0 {
         return 0;
     }
-    let mut lines: Vec<Line<'_>> = Vec::new();
-    push_conversation_transcript_lines(&mut lines, state, area.width.max(1));
-    push_live_turn_transcript_lines(&mut lines, state);
+    let mut lines: Vec<Line<'_>> = build_transcript_lines(state, area.width.max(1))
+        .into_iter()
+        .map(|item| item.line)
+        .collect();
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
             crate::i18n::tr("chat.transcript.empty"),

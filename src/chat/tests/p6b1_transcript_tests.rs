@@ -74,6 +74,7 @@ fn open_transcript_view_prefers_redux_snapshot_over_empty_mirror() {
         content: "redux-only user".to_string(),
     });
     state.ui.conversation_lines.push(tui::ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "shell".to_string(),
         args_preview: "echo ok".to_string(),
         args_full: "echo ok".to_string(),

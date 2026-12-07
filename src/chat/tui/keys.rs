@@ -151,6 +151,8 @@ pub enum KeyDispatch {
     ModeChanged(ChatMode),
     /// Toggle live terminal mouse capture (`Alt+M`) for native selection vs in-app scroll.
     ToggleMouseCapture,
+    /// `Ctrl+T`: toggle expanding all Turn Process blocks.
+    ToggleAllProcessExpanded,
     /// `Ctrl+L`: clear the terminal and repaint the whole frame.
     ForceRedraw,
 }
@@ -579,11 +581,10 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
     if key.code == KeyCode::Char('o') && key.modifiers == KeyModifiers::CONTROL {
         return KeyDispatch::OpenTranscriptViewer;
     }
-    // Ctrl+T toggles expanded tool output (every call with its input/output
-    // body) in the main transcript; a display preference only.
+    // Ctrl+T toggles expanding all Turn Process blocks in the main transcript.
     if key.code == KeyCode::Char('t') && key.modifiers == KeyModifiers::CONTROL {
-        let _ = super::tool_rows::toggle_tool_output_expanded();
-        return KeyDispatch::Consumed;
+        let _ = state.toggle_all_process_expanded();
+        return KeyDispatch::ToggleAllProcessExpanded;
     }
     if is_toggle_mouse_capture_key(key) {
         return KeyDispatch::ToggleMouseCapture;
@@ -592,11 +593,9 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
         state.external_editor_prefix_armed = true;
         return KeyDispatch::Consumed;
     }
-    // Tab → toggle the most recent visible tool-result card. Reasoning is
-    // retained for the verbose transcript but intentionally hidden from the
-    // primary conversation, so it must not intercept this shortcut.
+    // Tab (empty input) → toggle expand/collapse on the latest Turn Process block.
     if key.code == KeyCode::Tab && key.modifiers == KeyModifiers::NONE && state.input.is_empty() {
-        let _ = state.toggle_last_foldable_card();
+        let _ = state.toggle_latest_process_block();
         return KeyDispatch::Consumed;
     }
     // Ctrl+R → reverse-search submitted input history. Never falls through

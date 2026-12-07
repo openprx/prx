@@ -120,6 +120,7 @@ fn provider_worker_status_update_refreshes_open_worker_view_with_io() {
     let mut state = make_state();
     state.ui.focus = crate::chat::sessions::FocusTarget::Worker { sequence: 2 };
     state.ui.conversation_lines.push(ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "shell".to_string(),
         args_preview: "echo P6Z".to_string(),
         args_full: "{\"command\":\"echo P6Z\"}".to_string(),
@@ -177,6 +178,7 @@ fn provider_worker_status_update_enriches_running_rows_with_recent_tool_summary(
 
     let mut state = make_state();
     state.ui.conversation_lines.push(ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "shell".to_string(),
         args_preview: "ls /tmp/demo".to_string(),
         args_full: "{\"command\":\"ls /tmp/demo\"}".to_string(),

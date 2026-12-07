@@ -191,6 +191,16 @@ pub(super) fn transcript_lines_from_conversation(conversation: &[ConversationLin
                     }
                 }
             }
+            ConversationLine::Retry {
+                attempt,
+                label,
+                wait_ms,
+                ..
+            } => {
+                lines.push(super::process_block::format_retry_step_line(
+                    *attempt, label, *wait_ms, false,
+                ));
+            }
             ConversationLine::Reasoning {
                 content,
                 char_count,
@@ -270,6 +280,7 @@ pub fn latest_provider_worker_tool_summary_from_conversation(
             | ConversationLine::StreamingAssistant { .. }
             | ConversationLine::System { .. }
             | ConversationLine::Status { .. }
+            | ConversationLine::Retry { .. }
             | ConversationLine::Reasoning { .. } => None,
         })
 }
@@ -360,6 +371,16 @@ pub fn provider_worker_io_lines_from_conversation(
                         &[("text", &clipped)],
                     ));
                 }
+            }
+            ConversationLine::Retry {
+                attempt,
+                label,
+                wait_ms,
+                ..
+            } => {
+                lines.push(super::process_block::format_retry_step_line(
+                    *attempt, label, *wait_ms, true,
+                ));
             }
             ConversationLine::Reasoning { char_count, .. } => {
                 let count = char_count.to_string();

@@ -40,6 +40,8 @@ impl AdmissionId {
 /// the wait ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderWaitCountdown {
+    /// Retry attempt number (1-based; 0 omits `#N` from the live label).
+    pub attempt: u32,
     /// The words a person reads for the class of the wait.
     pub label: &'static str,
     pub retry_at: chrono::DateTime<chrono::Utc>,
@@ -674,6 +676,14 @@ pub enum Action {
     },
 
     // ── UI fold/unfold ──────────────────────────────────────────
+    /// Toggle expand/collapse of the Turn Process block anchored at `anchor_idx`.
+    ToggleProcessBlock { anchor_idx: usize },
+    /// Toggle expand/collapse of the `ToolResult` card at `conversation_lines[line_idx]`.
+    ToggleToolCard { line_idx: usize },
+    /// Toggle expand/collapse of the `Reasoning` card at `conversation_lines[line_idx]`.
+    ToggleReasoningCard { line_idx: usize },
+    /// `Ctrl+T` — toggle expanding all Turn Process blocks.
+    ToggleAllProcessExpanded,
     /// Tab — fold/unfold the tool card
     ToolCardFoldToggled,
     /// Legacy direct action for tests/tools that explicitly fold reasoning.
@@ -847,6 +857,10 @@ impl Action {
             Self::SetLeadingSystemPrompt { .. } => "SetLeadingSystemPrompt",
             Self::HistoryCompactionPatchApplied { .. } => "HistoryCompactionPatchApplied",
             Self::HistoryCompactionDegraded { .. } => "HistoryCompactionDegraded",
+            Self::ToggleProcessBlock { .. } => "ToggleProcessBlock",
+            Self::ToggleToolCard { .. } => "ToggleToolCard",
+            Self::ToggleReasoningCard { .. } => "ToggleReasoningCard",
+            Self::ToggleAllProcessExpanded => "ToggleAllProcessExpanded",
             Self::ToolCardFoldToggled => "ToolCardFoldToggled",
             Self::ReasoningFoldToggled => "ReasoningFoldToggled",
             Self::RedrawRequested => "RedrawRequested",

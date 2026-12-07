@@ -357,9 +357,10 @@ fn test_reduce_reasoning_fold_toggled_no_panic_when_absent() {
     assert!(has_request_redraw(&effects));
 }
 
-/// Hidden reasoning must not intercept Tab in the primary transcript.
+/// Tab on empty input toggles the latest Turn Process block (including a
+/// reasoning-only block) while leaving individual nested reasoning cards folded.
 #[test]
-fn test_tab_ignores_hidden_reasoning_card() {
+fn test_tab_toggles_latest_process_block_and_keeps_nested_reasoning_folded() {
     use crate::chat::tui::ConversationLine;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let mut state = s();
@@ -371,13 +372,17 @@ fn test_tab_ignores_hidden_reasoning_card() {
     let generation_before = state.ui.conversation_generation;
     let effects = state.reduce(Action::KeyPressed(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
     assert!(has_request_redraw(&effects));
+    assert!(
+        state.ui.expanded_process_blocks.contains(&0),
+        "Tab must expand the Turn Process block anchored at index 0"
+    );
     match state.ui.conversation_lines.last() {
         Some(ConversationLine::Reasoning { folded, .. }) => {
-            assert!(*folded, "Tab must leave hidden reasoning unchanged");
+            assert!(*folded, "individual nested reasoning body stays folded until clicked");
         }
         other => panic!("expected Reasoning card, got {other:?}"),
     }
-    assert_eq!(state.ui.conversation_generation, generation_before);
+    assert_eq!(state.ui.conversation_generation, generation_before + 1);
 }
 
 /// A visible tool fold toggle (KeyPressed Tab) must mark the reduce dirty so
@@ -390,6 +395,7 @@ fn test_fold_toggle_marks_snapshot_dirty_and_rebuilds() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let mut state = s();
     state.ui.conversation_lines.push(ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "shell".to_string(),
         args_preview: "{}".to_string(),
         args_full: "{}".to_string(),
@@ -400,7 +406,7 @@ fn test_fold_toggle_marks_snapshot_dirty_and_rebuilds() {
     });
     // Prime the snapshot cache.
     let _ = state.build_ui_snapshot(1);
-    // Toggle via tracked reduce — must report dirty and clear the cache.
+    // Toggle via tracked reduce — must report dirty and expand the latest process block.
     let crate::chat::state::TrackedReduction {
         effects: _effects,
         ui_dirty: dirty,
@@ -408,12 +414,10 @@ fn test_fold_toggle_marks_snapshot_dirty_and_rebuilds() {
     } = state.reduce_tracked(Action::KeyPressed(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
     assert!(dirty, "fold toggle must mark snapshot dirty");
     let snap = state.build_ui_snapshot(2);
-    match snap.conversation_lines.last() {
-        Some(ConversationLine::ToolResult { folded, .. }) => {
-            assert!(!folded, "rebuilt snapshot must reflect the expanded tool card");
-        }
-        other => panic!("expected ToolResult card in snapshot, got {other:?}"),
-    }
+    assert!(
+        snap.expanded_process_blocks.contains(&0),
+        "rebuilt snapshot must reflect the expanded Turn Process block"
+    );
 }
 
 /// BUG-01 round-2: a fold toggle must bump `conversation_generation` so
@@ -424,6 +428,7 @@ fn test_fold_toggle_bumps_conversation_generation() {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let mut state = s();
     state.ui.conversation_lines.push(ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "shell".to_string(),
         args_preview: "{}".to_string(),
         args_full: "{}".to_string(),

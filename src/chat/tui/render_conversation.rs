@@ -1,21 +1,24 @@
+use super::activity::{TurnActivity, turn_activity};
 use super::layout::{
     BOTTOM_CHROME_MAX_HEIGHT, BOTTOM_CHROME_MIN_HEIGHT, BottomChromeView, FullscreenTranscriptScroll,
     TRANSCRIPT_CHROME_GAP_HEIGHT, TranscriptSelection, fullscreen_tail_marker, fullscreen_transcript_area,
     fullscreen_transcript_top_scroll, wrapped_rows_for_lines,
 };
+use super::process_block::{
+    ProcessBlock, ProcessStep, TaggedTranscriptLine, format_retry_step_line, is_process_step, push_process_block_lines,
+};
 use super::render_chrome::{
-    current_animation_tick, format_turn_duration, render_active_session_view, render_fullscreen_overlays,
-    spinner_frame_for_tick, turn_elapsed_ms, viewing_header_style, viewing_header_text,
+    render_active_session_view, render_fullscreen_overlays, viewing_header_style, viewing_header_text,
 };
 use super::render_input::{input_visual_rows_for_width, render_approval, render_input, render_new_output_notice};
 use super::status_line::render_status_line;
 use super::status_style;
 use super::task_panel::{PanelRows, render_task_panel, task_panel_rows};
-use super::tool_card::{estimate_reasoning_tokens, render_reasoning_card, tool_card_glyphs};
+use super::tool_card::{render_reasoning_card, tool_card_glyphs};
 use super::tool_rows::{ToolCallView, push_tool_run};
 use super::{
     ASSISTANT_MARKDOWN_CACHE_CAPACITY, ConversationLine, INPUT_MAX_VISIBLE_ROWS,
-    STREAMING_MARKDOWN_HIGHLIGHT_MAX_BYTES, StreamingDraft, ToolStatus,
+    STREAMING_MARKDOWN_HIGHLIGHT_MAX_BYTES, ToolStatus,
 };
 use parking_lot::Mutex;
 use ratatui::Frame;
@@ -106,9 +109,10 @@ pub(crate) fn transcript_render_row_at_point<V: BottomChromeView + ?Sized>(
 
 pub(crate) fn transcript_plain_rows<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> Vec<String> {
     let w = width.max(1);
-    let mut lines: Vec<Line<'_>> = Vec::new();
-    push_conversation_transcript_lines(&mut lines, state, w);
-    push_live_turn_transcript_lines(&mut lines, state);
+    let mut lines: Vec<Line<'_>> = build_transcript_lines(state, w)
+        .into_iter()
+        .map(|item| item.line)
+        .collect();
     if lines.is_empty() {
         lines.push(Line::from(crate::i18n::tr("chat.transcript.empty_short")));
     }
@@ -169,94 +173,160 @@ pub(crate) fn transcript_plain_rows<V: BottomChromeView + ?Sized>(state: &V, wid
     rows
 }
 
-/// The transcript rows of the finalized conversation at `width` columns.
-///
-/// Consecutive tool calls are rendered together as compact rows
-/// ([`push_tool_run`]), which fold same-tool runs and give the last call of a
-/// turn its output preview.
-pub(super) fn push_conversation_transcript_lines<'a, V: BottomChromeView + ?Sized>(
-    lines: &mut Vec<Line<'a>>,
+/// Whether `line` is omitted from primary transcript grouping/rendering.
+pub(super) fn is_skipped_primary_line(line: &ConversationLine) -> bool {
+    queued_notice_text(line).is_some() || is_spawn_boilerplate(line)
+}
+
+fn push_plain_lines<'a>(out: &mut Vec<TaggedTranscriptLine<'a>>, plain: Vec<Line<'a>>) {
+    out.extend(plain.into_iter().map(TaggedTranscriptLine::plain));
+}
+
+fn push_blank_tagged_line_if_needed(out: &mut Vec<TaggedTranscriptLine<'_>>) {
+    let last_is_blank = out.last().is_none_or(|item| {
+        item.line
+            .spans
+            .iter()
+            .all(|span| span.content.as_ref().trim().is_empty())
+    });
+    if !last_is_blank {
+        out.push(TaggedTranscriptLine::plain(Line::from("")));
+    }
+}
+
+/// Build the authoritative transcript lines (and interactive click targets) at
+/// `width` columns. Shared by rendering, scrolling, plain-text extraction, and
+/// mouse click hit-testing so every pass agrees on exact row indices.
+pub(super) fn build_transcript_lines<'a, V: BottomChromeView + ?Sized>(
     state: &'a V,
     width: u16,
-) {
+) -> Vec<TaggedTranscriptLine<'a>> {
+    let mut out: Vec<TaggedTranscriptLine<'a>> = Vec::new();
     if let Some(view) = state.active_session_view().filter(|view| view.kind == "agent") {
+        let mut plain: Vec<Line<'a>> = Vec::new();
         for turn in &view.turns {
-            render_public_message_for_width(lines, &turn.role, &turn.content, width, state.ascii_fallback());
+            render_public_message_for_width(&mut plain, &turn.role, &turn.content, width, state.ascii_fallback());
         }
-        return;
+        if !view.lines.is_empty() {
+            let text = trim_blank_rows_before_closing_fence(&view.lines);
+            let running = state
+                .sessions_entries()
+                .iter()
+                .find(|entry| entry.seq == view.seq)
+                .is_some_and(|entry| entry.status == "running");
+            let rendered = if running {
+                render_streaming_assistant_markdown_lines(&text, state.ascii_fallback())
+            } else {
+                render_assistant_markdown_lines(&text)
+            };
+            push_assistant_rendered_lines(&mut plain, rendered, state.ascii_fallback());
+        }
+        push_plain_lines(&mut out, plain);
+        return out;
     }
+
     let conversation = state.conversation_lines();
     let ascii = state.ascii_fallback();
-    // For each line: does a later tool call follow within the same turn
-    // (before the next user message)?
-    let mut later_tool_in_turn = vec![false; conversation.len()];
-    let mut seen_tool = false;
-    for (idx, line) in conversation.iter().enumerate().rev() {
-        if let Some(slot) = later_tool_in_turn.get_mut(idx) {
-            *slot = seen_tool;
-        }
-        match line {
-            ConversationLine::User { .. } => seen_tool = false,
-            ConversationLine::ToolResult { .. } => seen_tool = true,
-            _ => {}
-        }
-    }
-    let turn_running = state.streaming().is_some();
-    let mut run: Vec<ToolCallView<'a>> = Vec::new();
-    let mut run_last_idx = 0usize;
+    let streaming = state.streaming();
+    let mut pending_steps: Vec<ProcessStep<'a>> = Vec::new();
+
     for (idx, line) in conversation.iter().enumerate() {
-        // Reasoning is diagnostic data, not a second completion summary. Keep
-        // it in the backing conversation for Ctrl+O's verbose transcript, but
-        // omit it from the primary conversation flow.
-        if matches!(line, ConversationLine::Reasoning { .. }) {
+        if is_skipped_primary_line(line) {
             continue;
         }
-        // A queued-prompt notice is drawn once, after the running turn's
-        // rows, while its prompt waits (`push_waiting_queued_lines`); once its
-        // turn has started the prompt's own user row replaces it.
-        if queued_notice_text(line).is_some() {
+        if is_process_step(line) {
+            pending_steps.push(ProcessStep { line_idx: idx, line });
             continue;
         }
-        // The spawn tool's `Sub-agent spawned (run_id: …)` text repeats the
-        // `agent #N started` row with an internal id; it is never drawn.
-        if is_spawn_boilerplate(line) {
-            continue;
+        if let Some(first) = pending_steps.first() {
+            let block = ProcessBlock {
+                anchor_idx: first.line_idx,
+                steps: std::mem::take(&mut pending_steps),
+                is_live: false,
+            };
+            push_process_block_lines(&mut out, &block, state, width);
         }
-        if let ConversationLine::ToolResult {
-            tool_name,
-            args_preview,
-            args_full,
-            result,
-            status,
-            elapsed_ms,
-            folded,
-        } = line
-        {
-            run.push(ToolCallView {
-                name: tool_name,
-                args_preview,
-                args_full,
-                result: result.as_deref().filter(|text| !is_spawn_boilerplate_text(text)),
-                status: *status,
-                elapsed_ms: *elapsed_ms,
-                folded: *folded,
+        let mut plain: Vec<Line<'a>> = Vec::new();
+        if matches!(
+            line,
+            ConversationLine::Assistant { .. } | ConversationLine::StreamingAssistant { .. }
+        ) {
+            push_blank_tagged_line_if_needed(&mut out);
+        }
+        render_conversation_line_for_width(&mut plain, line, width, ascii);
+        // `render_public_message_for_width` adds its own leading blank line only
+        // when its local vec is non-empty; we handled inter-block spacing above.
+        push_plain_lines(&mut out, plain);
+    }
+
+    if let Some(draft) = streaming {
+        if draft.accumulated.is_empty() {
+            let anchor_idx = pending_steps.first().map_or(conversation.len(), |step| step.line_idx);
+            let block = ProcessBlock {
+                anchor_idx,
+                steps: pending_steps,
+                is_live: true,
+            };
+            push_process_block_lines(&mut out, &block, state, width);
+        } else {
+            let has_running_tool = pending_steps.iter().any(|step| {
+                matches!(
+                    step.line,
+                    ConversationLine::ToolResult {
+                        status: ToolStatus::Running,
+                        ..
+                    }
+                )
             });
-            run_last_idx = idx;
-            continue;
+            if let Some(first) = pending_steps.first() {
+                let block = ProcessBlock {
+                    anchor_idx: first.line_idx,
+                    steps: pending_steps,
+                    is_live: has_running_tool,
+                };
+                push_process_block_lines(&mut out, &block, state, width);
+            }
+            push_blank_tagged_line_if_needed(&mut out);
+            let mut streaming_lines: Vec<Line<'a>> = Vec::new();
+            push_assistant_rendered_lines(
+                &mut streaming_lines,
+                render_streaming_assistant_markdown_lines(&draft.accumulated, ascii),
+                ascii,
+            );
+            streaming_lines.push(Line::from(""));
+            push_plain_lines(&mut out, streaming_lines);
+
+            if !has_running_tool {
+                let activity = turn_activity(state);
+                if matches!(
+                    activity,
+                    TurnActivity::ProviderWait { .. } | TurnActivity::WaitingForAgents(_) | TurnActivity::Thinking
+                ) {
+                    let block = ProcessBlock {
+                        anchor_idx: conversation.len(),
+                        steps: Vec::new(),
+                        is_live: true,
+                    };
+                    push_process_block_lines(&mut out, &block, state, width);
+                }
+            }
         }
-        if !run.is_empty() {
-            let last_of_turn = !later_tool_in_turn.get(run_last_idx).copied().unwrap_or(false);
-            push_tool_run(lines, &run, last_of_turn, width, ascii);
-            run.clear();
-        }
-        render_conversation_line_for_width(lines, line, width, ascii);
+    } else if let Some(first) = pending_steps.first() {
+        let block = ProcessBlock {
+            anchor_idx: first.line_idx,
+            steps: pending_steps,
+            is_live: false,
+        };
+        push_process_block_lines(&mut out, &block, state, width);
     }
-    if !run.is_empty() {
-        // A run at the very end belongs to a turn that is over only when no
-        // turn is streaming.
-        let last_of_turn = !turn_running && !later_tool_in_turn.get(run_last_idx).copied().unwrap_or(false);
-        push_tool_run(lines, &run, last_of_turn, width, ascii);
+
+    let mut queued: Vec<Line<'a>> = Vec::new();
+    push_waiting_queued_lines(&mut queued, state);
+    if !queued.is_empty() {
+        push_blank_tagged_line_if_needed(&mut out);
+        push_plain_lines(&mut out, queued);
     }
+    out
 }
 
 /// The spawn tool's start text surfaced as a notice.
@@ -319,14 +389,6 @@ fn push_waiting_queued_lines<'a, V: BottomChromeView + ?Sized>(lines: &mut Vec<L
     }
 }
 
-pub(super) fn push_live_turn_transcript_lines<'a, V: BottomChromeView + ?Sized>(
-    lines: &mut Vec<Line<'a>>,
-    state: &'a V,
-) {
-    push_live_turn_rows(lines, state);
-    push_waiting_queued_lines(lines, state);
-}
-
 /// The child's output joined into one text, without blank rows right before a
 /// closing code fence or at the end (they draw as an empty `|` row).
 fn trim_blank_rows_before_closing_fence(lines: &[String]) -> String {
@@ -349,210 +411,9 @@ fn trim_blank_rows_before_closing_fence(lines: &[String]) -> String {
     out.join("\n")
 }
 
-fn push_live_turn_rows<'a, V: BottomChromeView + ?Sized>(lines: &mut Vec<Line<'a>>, state: &'a V) {
-    if let Some(view) = state.active_session_view().filter(|view| view.kind == "agent") {
-        if !view.lines.is_empty() {
-            let text = trim_blank_rows_before_closing_fence(&view.lines);
-            // The stream cursor marks output still arriving: only while the
-            // child runs, not once its turn ended or for a finished child.
-            let running = state
-                .sessions_entries()
-                .iter()
-                .find(|entry| entry.seq == view.seq)
-                .is_some_and(|entry| entry.status == "running");
-            let rendered = if running {
-                render_streaming_assistant_markdown_lines(&text, state.ascii_fallback())
-            } else {
-                render_assistant_markdown_lines(&text)
-            };
-            push_assistant_rendered_lines(lines, rendered, state.ascii_fallback());
-        }
-        return;
-    }
-    let Some(streaming) = state.streaming() else {
-        return;
-    };
-    let activity = turn_activity(state);
-    if streaming.accumulated.is_empty() {
-        render_turn_activity_line(lines, state, streaming, &activity);
-        return;
-    }
-    push_blank_line_if_needed(lines);
-    push_assistant_rendered_lines(
-        lines,
-        render_streaming_assistant_markdown_lines(&streaming.accumulated, state.ascii_fallback()),
-        state.ascii_fallback(),
-    );
-    lines.push(Line::from(""));
-    // Streamed text is its own progress; the indicator returns once the turn
-    // runs a tool or waits for the provider after that text.
-    if !matches!(activity, TurnActivity::Thinking) {
-        render_turn_activity_line(lines, state, streaming, &activity);
-    }
-}
-
-/// What the active main turn is doing, from state the TUI already holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum TurnActivity {
-    /// A provider request is open (no tool runs, no wait).
-    Thinking,
-    /// One tool executes.
-    Running(String),
-    /// Several tools execute at once.
-    RunningTools(usize),
-    /// A rate-limit, overload or retry wait: its label and the seconds left.
-    WaitingForProvider { label: &'static str, seconds_left: u64 },
-    /// Every running tool only awaits child results.
-    WaitingForAgents(usize),
-}
-
-/// Whether a running tool call only waits for child results: `delegate`, or
-/// `sessions_spawn` with `action: "join"`.
-fn awaits_child_results(tool_name: &str, args_full: &str) -> bool {
-    match tool_name {
-        "delegate" => true,
-        "sessions_spawn" => serde_json::from_str::<serde_json::Value>(args_full)
-            .ok()
-            .and_then(|args| {
-                args.get("action")
-                    .and_then(serde_json::Value::as_str)
-                    .map(|action| action == "join")
-            })
-            .unwrap_or(false),
-        _ => false,
-    }
-}
-
-pub(super) fn turn_activity<V: BottomChromeView + ?Sized>(state: &V) -> TurnActivity {
-    if let Some(wait) = state.provider_wait()
-        && let Some(seconds_left) = wait.seconds_left(chrono::Utc::now())
-    {
-        return TurnActivity::WaitingForProvider {
-            label: wait.label,
-            seconds_left,
-        };
-    }
-    let running: Vec<(&str, &str)> = state
-        .conversation_lines()
-        .iter()
-        .filter_map(|line| match line {
-            ConversationLine::ToolResult {
-                tool_name,
-                args_full,
-                status: ToolStatus::Running,
-                ..
-            } => Some((tool_name.as_str(), args_full.as_str())),
-            _ => None,
-        })
-        .collect();
-    if !running.is_empty() && running.iter().all(|(name, args)| awaits_child_results(name, args)) {
-        let live_children = state
-            .sessions_entries()
-            .iter()
-            .filter(|entry| {
-                entry.kind == crate::chat::sessions::model::ManagedKind::Agent.as_str() && !entry.is_terminal()
-            })
-            .count();
-        return TurnActivity::WaitingForAgents(live_children.max(running.len()));
-    }
-    match running.as_slice() {
-        [] => TurnActivity::Thinking,
-        [(name, _)] => TurnActivity::Running((*name).to_owned()),
-        many => TurnActivity::RunningTools(many.len()),
-    }
-}
-
-impl TurnActivity {
-    fn label(&self) -> String {
-        match self {
-            Self::Thinking => crate::i18n::tr("chat.activity.thinking"),
-            Self::Running(name) => crate::i18n::tr_args("chat.activity.running_one", &[("tool", name)]),
-            Self::RunningTools(count) => {
-                let count_str = count.to_string();
-                crate::i18n::tr_args("chat.activity.running_many", &[("count", &count_str)])
-            }
-            Self::WaitingForProvider { .. } => crate::i18n::tr("chat.activity.waiting_provider"),
-            Self::WaitingForAgents(1) => crate::i18n::tr("chat.activity.waiting_agents_one"),
-            Self::WaitingForAgents(count) => {
-                let count_str = count.to_string();
-                crate::i18n::tr_args("chat.activity.waiting_agents_other", &[("count", &count_str)])
-            }
-        }
-    }
-}
-
-/// Render the turn indicator: a per-state label, the turn timer and
-/// `Esc to interrupt`.
-///
-/// `Thinking` while a provider request is open (with the live reasoning
-/// counters and a one-line preview when the model streams reasoning),
-/// `Running <tool>` / `Running <n> tools` while tools execute, `Waiting for
-/// provider` with the countdown during a provider wait, and `Waiting for <n>
-/// agents` while every running tool only awaits child results.
-pub(super) fn render_turn_activity_line<'a, V: BottomChromeView + ?Sized>(
-    lines: &mut Vec<Line<'a>>,
-    state: &V,
-    streaming: &StreamingDraft,
-    activity: &TurnActivity,
-) {
-    let spinner = spinner_frame_for_tick(state.ascii_fallback(), current_animation_tick());
-    let separator = if state.ascii_fallback() { " | " } else { " · " };
-    let thinking =
-        Some(streaming).filter(|draft| matches!(activity, TurnActivity::Thinking) && draft.reasoning_chars > 0);
-    let mut detail = String::new();
-    if let Some(started_at_ms) = state.active_turn_started_at_ms() {
-        detail.push_str(&format_turn_duration(turn_elapsed_ms(started_at_ms)));
-        detail.push_str(separator);
-    }
-    if let Some(draft) = thinking {
-        detail.push_str(&format_thinking_progress(draft.reasoning_chars));
-        detail.push_str(separator);
-    }
-    if let TurnActivity::WaitingForProvider { label, seconds_left } = activity {
-        let elapsed = crate::chat::sessions::model::format_elapsed_compact(*seconds_left);
-        detail.push_str(&crate::i18n::tr_args(
-            "chat.activity.wait_left",
-            &[("label", label), ("elapsed", &elapsed)],
-        ));
-        detail.push_str(separator);
-    }
-    detail.push_str(&crate::i18n::tr("chat.activity.esc_interrupt"));
-    lines.push(Line::from(vec![
-        Span::styled(format!("{spinner} "), Style::default().fg(status_style::active())),
-        Span::styled(
-            activity.label(),
-            Style::default().fg(status_style::active()).add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(" \u{00B7} {detail}"),
-            Style::default().fg(status_style::context()),
-        ),
-    ]));
-    if let Some(preview) = thinking.and_then(StreamingDraft::reasoning_preview) {
-        lines.push(Line::from(Span::styled(
-            format!(
-                "  {}",
-                crate::util::truncate_with_ellipsis(&preview, THINKING_PREVIEW_MAX_CHARS)
-            ),
-            Style::default().fg(Color::DarkGray).add_modifier(Modifier::ITALIC),
-        )));
-    }
-    lines.push(Line::from(""));
-}
-
-/// Maximum width of the live reasoning preview line.
+/// Maximum width of the live reasoning preview line (shown only inside expanded live blocks).
+#[cfg(test)]
 pub(super) const THINKING_PREVIEW_MAX_CHARS: usize = 96;
-
-/// `"1234 chars (~309 tok)"` — live thinking counters for the activity line.
-pub(super) fn format_thinking_progress(char_count: usize) -> String {
-    let tokens = estimate_reasoning_tokens(char_count);
-    let chars_str = char_count.to_string();
-    let tokens_str = tokens.to_string();
-    crate::i18n::tr_args(
-        "chat.activity.thinking_progress",
-        &[("chars", &chars_str), ("tokens", &tokens_str)],
-    )
-}
 
 /// Rows of the one status line under the input box.
 pub(super) const STATUS_LINE_HEIGHT: u16 = 1;
@@ -764,9 +625,10 @@ pub(super) fn render_fullscreen_transcript<V: BottomChromeView + ?Sized>(
         return;
     }
 
-    let mut lines: Vec<Line<'_>> = Vec::new();
-    push_conversation_transcript_lines(&mut lines, state, area.width.max(1));
-    push_live_turn_transcript_lines(&mut lines, state);
+    let mut lines: Vec<Line<'_>> = build_transcript_lines(state, area.width.max(1))
+        .into_iter()
+        .map(|item| item.line)
+        .collect();
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
             crate::i18n::tr("chat.transcript.empty"),
@@ -1006,6 +868,7 @@ pub(super) fn render_conversation_line_for_width<'a>(
             status,
             elapsed_ms,
             folded,
+            ..
         } => push_tool_run(
             lines,
             &[ToolCallView {
@@ -1021,6 +884,17 @@ pub(super) fn render_conversation_line_for_width<'a>(
             width,
             ascii,
         ),
+        ConversationLine::Retry {
+            attempt,
+            label,
+            wait_ms,
+            ..
+        } => {
+            lines.push(Line::from(Span::styled(
+                format_retry_step_line(*attempt, label, *wait_ms, ascii),
+                Style::default().fg(status_style::attention()),
+            )));
+        }
         ConversationLine::Reasoning {
             content,
             char_count,

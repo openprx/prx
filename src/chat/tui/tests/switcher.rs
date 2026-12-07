@@ -254,6 +254,7 @@ fn transcript_plain_rows_follow_rendered_wrapping() {
 #[test]
 fn provider_worker_switcher_title_appends_latest_tool_summary_for_running_rows() {
     let conversation = vec![ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "shell".to_string(),
         args_preview: "ls -la /tmp/demo".to_string(),
         args_full: "{\"command\":\"ls -la /tmp/demo\"}".to_string(),
@@ -362,6 +363,7 @@ fn transcript_view_is_full_and_handles_empty_history() {
 #[test]
 fn transcript_view_expands_folded_tool_and_reasoning_content() {
     let tool = ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "shell".to_string(),
         args_preview: "cmd=short".to_string(),
         args_full: "{\"cmd\":\"long\"}".to_string(),

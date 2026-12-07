@@ -158,6 +158,7 @@ fn tool_rows_of(
 fn render_folded_tool_card_shows_status_and_glyph() {
     let mut lines: Vec<Line<'_>> = Vec::new();
     let card = ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "shell".to_string(),
         args_preview: r#"command="ls""#.to_string(),
         args_full: r#"{"command":"ls"}"#.to_string(),
@@ -194,6 +195,7 @@ fn render_folded_tool_card_done_shows_compact_row_and_last_call_preview() {
     // call of a turn adds its output preview rows.
     let args = r#"{"command":"ls"}"#;
     let card = ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "shell".to_string(),
         args_preview: r#"command="ls""#.to_string(),
         args_full: args.to_string(),
@@ -288,6 +290,7 @@ fn folded_tool_card_preview_preserves_indent_and_shows_hidden_line_count() {
 fn render_folded_tool_card_error_shows_reason_and_red_marker() {
     let mut lines: Vec<Line<'_>> = Vec::new();
     let card = ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "file_write".to_string(),
         args_preview: "path=src/lib.rs, bytes=3B".to_string(),
         args_full: r#"{"path":"src/lib.rs","content":"abc"}"#.to_string(),
@@ -332,6 +335,7 @@ fn render_folded_tool_card_error_shows_reason_and_red_marker() {
 fn render_expanded_tool_card_shows_args_and_result() {
     let mut lines: Vec<Line<'_>> = Vec::new();
     let card = ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "shell".to_string(),
         args_preview: "ls".to_string(),
         args_full: "{\"command\":\"ls -la /tmp\"}".to_string(),
@@ -384,6 +388,7 @@ fn render_file_edit_diff_card_uses_colored_spans() {
     let mut lines: Vec<Line<'_>> = Vec::new();
     let diff = "Applied 1 replacement in src/lib.rs\n\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-old\n+new\n context\n";
     let card = ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "file_edit".to_string(),
         args_preview: "path=src/lib.rs".to_string(),
         args_full: r#"{"path":"src/lib.rs"}"#.to_string(),
@@ -709,6 +714,7 @@ fn expanded_shell_result_shows_stdout_then_stderr_only_when_present_and_no_envel
 fn transcript_viewer_uses_the_same_process_body_as_the_expanded_row() {
     let result = "Process exited with code 0\nProcess started: true\nOutput complete: true\nstdout:\nhello\nstderr:\n";
     let tool = ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "shell".to_string(),
         args_preview: String::new(),
         args_full: r#"{"command":"echo hello"}"#.to_string(),

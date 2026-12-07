@@ -294,6 +294,7 @@ fn conversation_line_variants() {
     assert!(!tool.is_tool_result());
 
     let tr = ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "shell".to_string(),
         args_preview: "ls".to_string(),
         args_full: "{\"command\":\"ls\"}".to_string(),

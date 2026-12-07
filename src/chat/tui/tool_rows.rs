@@ -26,7 +26,6 @@ use super::tool_card::{
 use super::{ARGS_PREVIEW_ELLIPSIS, ARGS_PREVIEW_ELLIPSIS_ASCII, ARGS_PREVIEW_MAX_CHARS, ToolStatus};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use std::sync::atomic::{AtomicBool, Ordering};
 use unicode_width::UnicodeWidthStr;
 
 /// Smallest run of consecutive same-tool calls that folds into one row.
@@ -46,25 +45,6 @@ const EXPANDED_MAX_LINES: usize = 40;
 
 /// Results above this size show it on the row.
 const SIZE_SHOWN_ABOVE_BYTES: usize = 10_000;
-
-/// Whether `Ctrl+T` expanded tool output is on (the status line names it).
-pub(super) fn tool_output_expanded_now() -> bool {
-    tool_output_expanded()
-}
-
-/// `Ctrl+T`: show every tool call with its input/output body. A display
-/// preference of this process's one chat screen, read by every transcript
-/// layout pass (drawing, scrolling, mouse mapping, copy) so they agree.
-static TOOL_OUTPUT_EXPANDED: AtomicBool = AtomicBool::new(false);
-
-/// Flip the expanded tool output view; returns the new state.
-pub(super) fn toggle_tool_output_expanded() -> bool {
-    !TOOL_OUTPUT_EXPANDED.fetch_xor(true, Ordering::AcqRel)
-}
-
-fn tool_output_expanded() -> bool {
-    TOOL_OUTPUT_EXPANDED.load(Ordering::Acquire)
-}
 
 /// One tool call card, borrowed from the conversation.
 #[derive(Clone, Copy)]
@@ -99,12 +79,6 @@ pub(super) fn push_tool_run<'a>(
     width: u16,
     ascii: bool,
 ) {
-    if tool_output_expanded() {
-        for call in calls {
-            push_expanded_call(lines, call, width, ascii);
-        }
-        return;
-    }
     let items = group_calls(calls);
     let last_item = items.len().saturating_sub(1);
     for (idx, item) in items.iter().enumerate() {

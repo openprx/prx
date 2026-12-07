@@ -248,7 +248,7 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
     if let Some(queue) = render_main_queue_status(state.main_queue_status()) {
         segments.push(Segment::new(queue, status_style::attention(), Drop::Never).kept(3));
     }
-    if super::tool_rows::tool_output_expanded_now() {
+    if state.all_process_expanded() {
         segments.push(
             Segment::new(
                 crate::i18n::tr("chat.status.tools_expanded"),

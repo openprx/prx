@@ -13,6 +13,7 @@
 //!
 //! Gated behind the `terminal-tui` feature.
 
+mod activity;
 mod draft_buffer;
 mod exit_confirm;
 mod input;
@@ -20,6 +21,7 @@ mod input_chips;
 mod keys;
 pub(crate) use keys::{is_toggle_mouse_capture_key, key_log_class};
 mod layout;
+mod process_block;
 mod render_chrome;
 mod render_conversation;
 mod render_input;
@@ -42,6 +44,7 @@ use crate::chat::session::MainSessionTokenUsageSummary;
 #[cfg(test)]
 use crate::chat::terminal_proto::{InlineDraftProtocol, LineProtocolError};
 use crate::security::AutonomyLevel;
+pub use activity::{ToolCategory, TurnActivity, classify_tool, classify_turn_activity};
 use crossterm::event::KeyEvent;
 #[cfg(test)]
 use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
@@ -52,10 +55,13 @@ pub(crate) use layout::fullscreen_transcript_area;
 pub use layout::{
     ACTIVE_SESSION_VIEW_DESIRED_ROWS, BOTTOM_CHROME_MAX_HEIGHT, BOTTOM_CHROME_MIN_HEIGHT, BottomChromeView,
     FullscreenTranscriptScroll, TranscriptSelection, fullscreen_bottom_chrome_height, fullscreen_session_view_rows,
-    fullscreen_transcript_page_rows, fullscreen_transcript_scroll_available, toggle_reasoning_at_fullscreen_point,
+    fullscreen_transcript_page_rows, fullscreen_transcript_scroll_available, hit_test_foldable_at_fullscreen_point,
+    toggle_reasoning_at_fullscreen_point,
 };
 #[cfg(test)]
 use parking_lot::Mutex;
+pub use process_block::FoldableHit;
+pub(crate) use process_block::latest_process_block_anchor;
 #[cfg(test)]
 use ratatui::buffer::Buffer;
 #[cfg(test)]
@@ -146,8 +152,12 @@ pub struct StreamingDraft {
     pub reasoning_chars: usize,
     /// Bounded tail of the reasoning stream (at most
     /// [`REASONING_TAIL_MAX_CHARS`] characters) used for the one-line live
-    /// preview under the thinking indicator.
+    /// preview inside an expanded live Turn Process block.
     pub reasoning_tail: String,
+    /// True while the model is actively streaming reasoning deltas for the
+    /// current step. Reset to `false` when a tool call starts or answer text
+    /// begins streaming.
+    pub reasoning_active: bool,
 }
 
 /// Maximum number of characters retained from the reasoning stream for the
@@ -164,6 +174,7 @@ impl StreamingDraft {
             version: 0,
             reasoning_chars: 0,
             reasoning_tail: String::new(),
+            reasoning_active: false,
         }
     }
 
@@ -266,6 +277,12 @@ pub struct TuiState {
     pub token_usage_summary: MainSessionTokenUsageSummary,
     /// First half of the `Ctrl+X Ctrl+E` external-editor chord.
     pub external_editor_prefix_armed: bool,
+    /// Turn Process block anchor indices explicitly toggled from the global default.
+    pub expanded_process_blocks: std::collections::BTreeSet<usize>,
+    /// Global `Ctrl+T` preference: expand all Turn Process blocks.
+    pub all_process_expanded: bool,
+    /// Active provider retry/wait countdown for live turn status.
+    pub provider_wait: Option<crate::chat::action::ProviderWaitCountdown>,
 }
 
 pub use crate::chat::slash_types::{AtPathCandidate, SlashModelCandidate, SlashProviderModelCatalog};
@@ -336,6 +353,7 @@ pub enum ConversationLine {
     /// raw JSON so the expanded view can show it verbatim. `result` is
     /// `None` while the tool is still running and `Some(_)` once finished.
     ToolResult {
+        tool_call_id: Option<String>,
         tool_name: String,
         args_preview: String,
         args_full: String,
@@ -343,6 +361,13 @@ pub enum ConversationLine {
         status: ToolStatus,
         elapsed_ms: Option<u64>,
         folded: bool,
+    },
+    /// Provider retry attempt recorded as a compact step inside a Turn Process block.
+    Retry {
+        attempt: u32,
+        label: String,
+        wait_ms: u64,
+        retry_at_ms: i64,
     },
     /// Reasoning / thinking-content card from reasoning-capable models
     /// (Anthropic `thinking`, OpenAI `reasoning_content`, Ollama `thinking`).
@@ -460,6 +485,9 @@ impl TuiState {
             context_window_tokens: None,
             token_usage_summary: MainSessionTokenUsageSummary::default(),
             external_editor_prefix_armed: false,
+            expanded_process_blocks: std::collections::BTreeSet::new(),
+            all_process_expanded: false,
+            provider_wait: None,
         }
     }
 
@@ -661,6 +689,12 @@ impl TuiState {
     /// preview is derived via [`build_args_preview`]. The card is folded by
     /// default — call [`Self::toggle_last_tool_result_folded`] to expand.
     pub fn push_tool_result_started(&mut self, tool_name: &str, args_full: &str) {
+        self.push_tool_result_started_with_id(None, tool_name, args_full);
+    }
+
+    /// Push a new `ToolResult` card in the `Running` state with an optional
+    /// provider `tool_call_id` for unambiguous parallel completion attribution.
+    pub fn push_tool_result_started_with_id(&mut self, tool_call_id: Option<String>, tool_name: &str, args_full: &str) {
         let preview_ellipsis = if self.ascii_fallback {
             ARGS_PREVIEW_ELLIPSIS_ASCII
         } else {
@@ -668,6 +702,7 @@ impl TuiState {
         };
         let args_preview = build_tool_args_preview(tool_name, args_full, ARGS_PREVIEW_MAX_CHARS, preview_ellipsis);
         self.conversation_lines.push(ConversationLine::ToolResult {
+            tool_call_id,
             tool_name: tool_name.to_string(),
             args_preview,
             args_full: args_full.to_string(),
@@ -678,18 +713,59 @@ impl TuiState {
         });
     }
 
-    /// Find the most recent `Running` tool card whose name matches and update
-    /// it with the terminal status (`Done` / `Error`), the elapsed time, and
-    /// an optional result. If no such card exists this is a no-op.
+    /// Find the matching `Running` tool card (by `tool_call_id` first when
+    /// supplied, falling back to `tool_name` only when `tool_call_id` is `None`
+    /// or targeting an untagged card) and update it with the terminal status,
+    /// elapsed time, and optional result.
     ///
     /// Returns `true` if a card was updated.
-    pub fn mark_last_tool_result_finished(
+    pub fn mark_tool_result_finished_with_id(
         &mut self,
+        tool_call_id: Option<&str>,
         tool_name: &str,
         success: bool,
         duration_ms: u64,
         result: Option<String>,
     ) -> bool {
+        if let Some(wanted_id) = tool_call_id {
+            for line in self.conversation_lines.iter_mut().rev() {
+                if let ConversationLine::ToolResult {
+                    tool_call_id: Some(card_id),
+                    status,
+                    elapsed_ms,
+                    result: r,
+                    ..
+                } = line
+                    && *status == ToolStatus::Running
+                    && card_id == wanted_id
+                {
+                    *status = if success { ToolStatus::Done } else { ToolStatus::Error };
+                    *elapsed_ms = Some(duration_ms);
+                    *r = result;
+                    return true;
+                }
+            }
+            for line in self.conversation_lines.iter_mut().rev() {
+                if let ConversationLine::ToolResult {
+                    tool_call_id: None,
+                    tool_name: name,
+                    status,
+                    elapsed_ms,
+                    result: r,
+                    ..
+                } = line
+                    && *status == ToolStatus::Running
+                    && name == tool_name
+                {
+                    *status = if success { ToolStatus::Done } else { ToolStatus::Error };
+                    *elapsed_ms = Some(duration_ms);
+                    *r = result;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         for line in self.conversation_lines.iter_mut().rev() {
             if let ConversationLine::ToolResult {
                 tool_name: name,
@@ -708,6 +784,63 @@ impl TuiState {
             }
         }
         false
+    }
+
+    /// Find the most recent `Running` tool card whose name matches and update
+    /// it with the terminal status (`Done` / `Error`), the elapsed time, and
+    /// an optional result. If no such card exists this is a no-op.
+    ///
+    /// Returns `true` if a card was updated.
+    pub fn mark_last_tool_result_finished(
+        &mut self,
+        tool_name: &str,
+        success: bool,
+        duration_ms: u64,
+        result: Option<String>,
+    ) -> bool {
+        self.mark_tool_result_finished_with_id(None, tool_name, success, duration_ms, result)
+    }
+
+    /// Toggle expand/collapse of the Turn Process block anchored at `anchor_idx`.
+    /// Returns whether the block is now expanded.
+    pub fn toggle_process_block(&mut self, anchor_idx: usize) -> bool {
+        if !self.expanded_process_blocks.remove(&anchor_idx) {
+            self.expanded_process_blocks.insert(anchor_idx);
+        }
+        self.all_process_expanded ^ self.expanded_process_blocks.contains(&anchor_idx)
+    }
+
+    /// Toggle the most recent Turn Process block (for `Tab` on empty input).
+    /// Returns `Some((anchor_idx, now_expanded))` if a process block exists.
+    pub fn toggle_latest_process_block(&mut self) -> Option<(usize, bool)> {
+        let anchor_idx = latest_process_block_anchor(&self.conversation_lines, self.streaming.is_some())?;
+        let expanded = self.toggle_process_block(anchor_idx);
+        Some((anchor_idx, expanded))
+    }
+
+    /// Toggle a specific `ToolResult` card at `conversation_lines[line_idx]`.
+    pub fn toggle_tool_card_at(&mut self, line_idx: usize) -> Option<bool> {
+        if let Some(ConversationLine::ToolResult { folded, .. }) = self.conversation_lines.get_mut(line_idx) {
+            *folded = !*folded;
+            return Some(*folded);
+        }
+        None
+    }
+
+    /// Toggle a specific `Reasoning` card at `conversation_lines[line_idx]`.
+    pub fn toggle_reasoning_card_at(&mut self, line_idx: usize) -> Option<bool> {
+        if let Some(ConversationLine::Reasoning { folded, .. }) = self.conversation_lines.get_mut(line_idx) {
+            *folded = !*folded;
+            return Some(*folded);
+        }
+        None
+    }
+
+    /// Toggle expanding all Turn Process blocks (`Ctrl+T`).
+    pub fn toggle_all_process_expanded(&mut self) -> bool {
+        self.all_process_expanded = !self.all_process_expanded;
+        self.expanded_process_blocks.clear();
+        self.all_process_expanded
     }
 
     /// Toggle the folded state of the last `ToolResult` line (if any).

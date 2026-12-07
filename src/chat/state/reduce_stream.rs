@@ -296,6 +296,9 @@ impl ChatState {
             // strictly monotonic: equal or smaller means out-of-order/duplicate, drop it
             return vec![];
         }
+        if !delta.is_empty() {
+            draft.reasoning_active = false;
+        }
         draft.accumulated.push_str(delta);
         draft.version = version;
         self.refresh_provider_worker_view_if_focused();
@@ -310,6 +313,9 @@ impl ChatState {
         let draft = &mut turn.draft;
         if version <= draft.version {
             return vec![];
+        }
+        if !delta.is_empty() {
+            draft.reasoning_active = false;
         }
         draft.accumulated.push_str(delta);
         draft.version = version;
@@ -387,11 +393,6 @@ impl ChatState {
             self.control.active_cancel = None;
             self.control.generating = false;
         }
-        if !final_text.is_empty() {
-            self.ui
-                .conversation_lines
-                .push(ConversationLine::Assistant { content: final_text });
-        }
         if !reasoning.trim().is_empty() {
             let char_count = reasoning.chars().count();
             self.ui.conversation_lines.push(ConversationLine::Reasoning {
@@ -399,6 +400,11 @@ impl ChatState {
                 char_count,
                 folded: true,
             });
+        }
+        if !final_text.is_empty() {
+            self.ui
+                .conversation_lines
+                .push(ConversationLine::Assistant { content: final_text });
         }
         self.refresh_provider_worker_view_if_focused();
         let effects = vec![Effect::SaveSession(self.session_commit()), Effect::RequestRedraw];
@@ -635,10 +641,21 @@ impl ChatState {
         retry_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Vec<Effect> {
         let text = super::context_view::retry_notice(attempt, class, wait_ms, retry_at);
+        #[cfg(feature = "terminal-tui")]
+        self.ui
+            .conversation_lines
+            .push(crate::chat::tui::ConversationLine::Retry {
+                attempt,
+                label: class.label().to_owned(),
+                wait_ms: wait_ms.unwrap_or(0),
+                retry_at_ms: retry_at.map_or(0, |dt| dt.timestamp_millis()),
+            });
+        #[cfg(not(feature = "terminal-tui"))]
         self.ui
             .conversation_lines
             .push(super::system_conversation_line(text.clone()));
         self.ui.provider_wait = retry_at.map(|retry_at| crate::chat::action::ProviderWaitCountdown {
+            attempt,
             label: class.label(),
             retry_at,
         });

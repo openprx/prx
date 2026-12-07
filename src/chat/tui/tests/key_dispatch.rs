@@ -5,25 +5,24 @@ use super::*;
 // ── P2-Integration: global key dispatch tests ────────────────────────────
 
 #[test]
-fn dispatch_tab_toggles_last_tool_result_card() {
+fn dispatch_tab_toggles_latest_turn_process_block() {
     let mut state = TuiState::new("p", "m");
-    // Without any foldable card the Tab keystroke is still consumed (no-op).
+    // Without any process block the Tab keystroke is still consumed (no-op).
     let out = dispatch_global_key(key(KeyCode::Tab), &mut state);
     assert_eq!(out, KeyDispatch::Consumed);
 
-    // Push a tool result and verify Tab flips its folded flag.
+    // Push a tool result and verify Tab expands then collapses its Turn Process block.
     state.push_tool_result_started("shell", "{}");
-    let folded_before = match state.conversation_lines.last() {
-        Some(ConversationLine::ToolResult { folded, .. }) => *folded,
-        _ => panic!("test: expected ToolResult at end"),
-    };
+    assert!(!state.is_process_block_expanded(0), "collapsed by default");
     let out = dispatch_global_key(key(KeyCode::Tab), &mut state);
     assert_eq!(out, KeyDispatch::Consumed);
-    let folded_after = match state.conversation_lines.last() {
-        Some(ConversationLine::ToolResult { folded, .. }) => *folded,
-        _ => panic!("test: expected ToolResult at end"),
-    };
-    assert_ne!(folded_before, folded_after, "Tab must flip folded state");
+    assert!(state.is_process_block_expanded(0), "Tab must expand the process block");
+    let out = dispatch_global_key(key(KeyCode::Tab), &mut state);
+    assert_eq!(out, KeyDispatch::Consumed);
+    assert!(
+        !state.is_process_block_expanded(0),
+        "second Tab collapses the process block"
+    );
     // Tab is consumed by the dispatcher → input buffer untouched.
     assert!(state.input.is_empty(), "Tab must not fall through to input box");
 }
@@ -139,15 +138,21 @@ fn dispatch_backtab_is_captured_by_modal_layers_before_mode_cycle() {
 }
 
 #[test]
-fn dispatch_tab_ignores_hidden_reasoning_and_toggles_tool() {
+fn dispatch_tab_toggles_contiguous_process_block_and_keeps_nested_cards_folded() {
     let mut state = TuiState::new("p", "m");
     state.push_tool_result_started("shell", "{}");
     assert!(state.push_reasoning("step 1\nstep 2"));
 
     let out = dispatch_global_key(key(KeyCode::Tab), &mut state);
     assert_eq!(out, KeyDispatch::Consumed);
+    assert!(
+        state.is_process_block_expanded(0),
+        "Tab expands the contiguous Turn Process block anchored at index 0"
+    );
     match state.conversation_lines.last() {
-        Some(ConversationLine::Reasoning { folded, .. }) => assert!(*folded, "hidden reasoning stays folded"),
+        Some(ConversationLine::Reasoning { folded, .. }) => {
+            assert!(*folded, "nested reasoning body stays folded until clicked");
+        }
         other => panic!("test: expected Reasoning at end, got {other:?}"),
     }
     let tool_idx = state
@@ -156,7 +161,9 @@ fn dispatch_tab_ignores_hidden_reasoning_and_toggles_tool() {
         .position(ConversationLine::is_tool_result)
         .expect("test: tool card exists");
     match state.conversation_lines.get(tool_idx).expect("test: tool idx valid") {
-        ConversationLine::ToolResult { folded, .. } => assert!(!*folded, "visible tool card toggled"),
+        ConversationLine::ToolResult { folded, .. } => {
+            assert!(*folded, "nested tool body stays folded until clicked");
+        }
         other => panic!("test: expected ToolResult, got {other:?}"),
     }
 }

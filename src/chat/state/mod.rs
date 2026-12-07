@@ -62,6 +62,7 @@ pub struct StreamingDraft {
     pub version: u64,
     pub reasoning_chars: usize,
     pub reasoning_tail: String,
+    pub reasoning_active: bool,
 }
 
 /// Placeholder: kept at the same value as the terminal-tui version.
@@ -78,6 +79,7 @@ impl StreamingDraft {
             version: 0,
             reasoning_chars: 0,
             reasoning_tail: String::new(),
+            reasoning_active: false,
         }
     }
 
@@ -512,6 +514,10 @@ pub struct UiState {
     /// The provider wait of the running turn, counted down in the status
     /// line; cleared when the turn goes on or ends.
     pub provider_wait: Option<ProviderWaitCountdown>,
+    /// Turn Process block anchor indices explicitly toggled from the global default.
+    pub expanded_process_blocks: std::collections::BTreeSet<usize>,
+    /// Global `Ctrl+T` preference: expand all Turn Process blocks.
+    pub all_process_expanded: bool,
 }
 
 /// Immutable UI snapshot (read-only for the renderer; built by the dispatcher when ui_dirty=true).
@@ -590,6 +596,10 @@ pub struct UiSnapshot {
     pub saved_session_picker: Option<crate::chat::session::SavedSessionPickerState>,
     /// The provider wait counted down in the status bar.
     pub provider_wait: Option<ProviderWaitCountdown>,
+    /// Turn Process block anchor indices explicitly toggled from the global default.
+    pub expanded_process_blocks: Arc<std::collections::BTreeSet<usize>>,
+    /// Global `Ctrl+T` preference: expand all Turn Process blocks.
+    pub all_process_expanded: bool,
 }
 
 #[cfg(feature = "terminal-tui")]
@@ -629,6 +639,8 @@ impl UiSnapshot {
             slash_menu: None,
             saved_session_picker: None,
             provider_wait: None,
+            expanded_process_blocks: Arc::new(std::collections::BTreeSet::new()),
+            all_process_expanded: false,
         }
     }
 }
@@ -798,6 +810,7 @@ pub fn apply_reasoning_progress(draft: &mut StreamingDraft, delta: &str) {
     if delta.is_empty() {
         return;
     }
+    draft.reasoning_active = true;
     draft.reasoning_chars = draft.reasoning_chars.saturating_add(delta.chars().count());
     draft.reasoning_tail.push_str(delta);
     let tail_len = draft.reasoning_tail.chars().count();
@@ -1037,6 +1050,8 @@ struct SnapshotDirtyFields {
     token_usage_summary: MainSessionTokenUsageSummary,
     main_queue_status: MainQueueStatus,
     provider_wait: Option<ProviderWaitCountdown>,
+    expanded_process_blocks: std::collections::BTreeSet<usize>,
+    all_process_expanded: bool,
 }
 
 impl ChatState {
@@ -1092,6 +1107,8 @@ impl ChatState {
                 at_path_candidates: Vec::new(),
                 saved_session_picker: None,
                 provider_wait: None,
+                expanded_process_blocks: std::collections::BTreeSet::new(),
+                all_process_expanded: false,
             },
             stream: StreamState {
                 visible_drafts: Vec::new(),
@@ -1198,6 +1215,8 @@ impl ChatState {
             slash_menu: self.ui.slash_menu.clone(),
             saved_session_picker: self.ui.saved_session_picker.clone(),
             provider_wait: self.ui.provider_wait,
+            expanded_process_blocks: Arc::new(self.ui.expanded_process_blocks.clone()),
+            all_process_expanded: self.ui.all_process_expanded,
         }
     }
 
@@ -1301,6 +1320,8 @@ impl ChatState {
             token_usage_summary: self.ui.token_usage_summary,
             main_queue_status: self.ui.main_queue_status,
             provider_wait: self.ui.provider_wait,
+            expanded_process_blocks: self.ui.expanded_process_blocks.clone(),
+            all_process_expanded: self.ui.all_process_expanded,
         }
     }
 
@@ -1544,6 +1565,10 @@ impl ChatState {
             Action::SetLeadingSystemPrompt { content } => self.reduce_set_leading_system_prompt(content),
 
             // ── UI fold/unfold ──────────────────────────────────
+            Action::ToggleProcessBlock { anchor_idx } => self.reduce_toggle_process_block(anchor_idx),
+            Action::ToggleToolCard { line_idx } => self.reduce_toggle_tool_card(line_idx),
+            Action::ToggleReasoningCard { line_idx } => self.reduce_toggle_reasoning_card(line_idx),
+            Action::ToggleAllProcessExpanded => self.reduce_toggle_all_process_expanded(),
             Action::ToolCardFoldToggled => self.reduce_tool_card_fold_toggled(),
             Action::ReasoningFoldToggled => self.reduce_reasoning_fold_toggled(),
             Action::RedrawRequested => vec![Effect::RequestRedraw],
@@ -1596,6 +1621,7 @@ const fn ends_provider_wait(action: &Action) -> bool {
         Action::TurnStarted { .. }
             | Action::StreamChunkReceived { .. }
             | Action::StreamReasoningReceived { .. }
+            | Action::ToolStarted { .. }
             | Action::StreamCompleted { .. }
             | Action::ProviderTurnReadyForCommit { .. }
             | Action::StreamFailed { .. }
@@ -1638,8 +1664,13 @@ const fn ui_dirty_for(action: &Action) -> bool {
         // A terminal resize changes no snapshot field; the redraw goes via Effect::RequestRedraw → redraw_tx
         Action::TerminalResized { .. } => false,
 
-        // UI fold/unfold: mutates conversation_lines directly → dirty
-        Action::ToolCardFoldToggled | Action::ReasoningFoldToggled => true,
+        // UI fold/unfold: mutates conversation_lines or process-block fold state → dirty
+        Action::ToggleProcessBlock { .. }
+        | Action::ToggleToolCard { .. }
+        | Action::ToggleReasoningCard { .. }
+        | Action::ToggleAllProcessExpanded
+        | Action::ToolCardFoldToggled
+        | Action::ReasoningFoldToggled => true,
 
         // The slash command itself is a reducer no-op (real execution lives in mod.rs), UI unchanged
         Action::SlashCommandIssued { .. } => false,

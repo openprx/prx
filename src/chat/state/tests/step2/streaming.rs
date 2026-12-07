@@ -227,18 +227,22 @@ fn test_redux_stream_completed_with_reasoning_preserves_transcript_data() {
         final_text: "ans".to_string(),
         reasoning: "thinking step".to_string(),
     });
-    // The completion duration does not enter the UI body; only Assistant + Reasoning are kept.
+    // Reasoning is pushed BEFORE Assistant so process steps form one contiguous
+    // Turn Process block above the assistant answer.
     assert_eq!(state.ui.conversation_lines.len(), 2);
-    assert!(matches!(
-        state.ui.conversation_lines.first(),
-        Some(crate::chat::tui::ConversationLine::Assistant { .. })
-    ));
+    assert!(
+        matches!(
+            state.ui.conversation_lines.first(),
+            Some(crate::chat::tui::ConversationLine::Reasoning { .. })
+        ),
+        "Reasoning must precede Assistant so it groups with turn tools/retries"
+    );
     assert!(
         matches!(
             state.ui.conversation_lines.last(),
-            Some(crate::chat::tui::ConversationLine::Reasoning { .. })
+            Some(crate::chat::tui::ConversationLine::Assistant { .. })
         ),
-        "the last line must be Reasoning"
+        "the last line must be Assistant"
     );
 }
 
@@ -428,7 +432,7 @@ fn test_reasoning_progress_leaves_final_card_unchanged() {
         format!("{:?}", without_progress.ui.conversation_lines),
         "the final transcript must be line-for-line identical with and without live progress"
     );
-    match with_progress.ui.conversation_lines.last() {
+    match with_progress.ui.conversation_lines.first() {
         Some(crate::chat::tui::ConversationLine::Reasoning {
             content,
             char_count,
@@ -438,8 +442,15 @@ fn test_reasoning_progress_leaves_final_card_unchanged() {
             assert_eq!(*char_count, full_reasoning.chars().count());
             assert!(*folded, "the final card is still folded by default");
         }
-        other => panic!("the last line must be a Reasoning card, got {other:?}"),
+        other => panic!("the first line must be a Reasoning card, got {other:?}"),
     }
+    assert!(
+        matches!(
+            with_progress.ui.conversation_lines.last(),
+            Some(crate::chat::tui::ConversationLine::Assistant { content }) if content == "ans"
+        ),
+        "Assistant must follow Reasoning"
+    );
     assert!(
         with_progress.stream.primary_streaming_draft().is_none(),
         "the draft must be cleared after completion"

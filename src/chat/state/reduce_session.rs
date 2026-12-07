@@ -82,6 +82,8 @@ impl ChatState {
         crate::agent::response_guard::strip_fabricated_tool_markers_from_assistant_turns(&mut self.session.history);
         self.ui.conversation_lines = conversation_lines_from_turns(&self.session.turns);
         self.ui.conversation_generation = self.ui.conversation_generation.saturating_add(1);
+        self.ui.expanded_process_blocks.clear();
+        self.ui.all_process_expanded = false;
         #[cfg(feature = "terminal-tui")]
         self.ui.input.clear_navigation_state();
         #[cfg(not(feature = "terminal-tui"))]

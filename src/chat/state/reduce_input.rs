@@ -93,10 +93,13 @@ impl ChatState {
         if crate::chat::tui::is_toggle_mouse_capture_key(key) {
             return Vec::new();
         }
-        // Tab → fold/unfold the most recent visible ToolResult card. Reasoning only lives in the
-        // verbose transcript and must not intercept Tab in the main conversation.
+        // Ctrl+T is dispatched explicitly as `Action::ToggleAllProcessExpanded` by the TUI loop.
+        if key.code == KeyCode::Char('t') && key.modifiers == KeyModifiers::CONTROL {
+            return Vec::new();
+        }
+        // Tab (empty input) → toggle expand/collapse on the most recent Turn Process block.
         if key.code == KeyCode::Tab && key.modifiers == KeyModifiers::NONE && self.ui.input.is_empty() {
-            return self.reduce_foldable_card_toggled();
+            return self.reduce_toggle_latest_process_block();
         }
         // Ctrl+R → reverse-search submitted input history. Tab is the sole
         // fold binding after P6b2.
@@ -384,30 +387,6 @@ impl ChatState {
     #[cfg(not(feature = "terminal-tui"))]
     #[allow(clippy::needless_pass_by_ref_mut)]
     pub(super) fn reduce_input_cancelled(&mut self) -> Vec<Effect> {
-        vec![Effect::RequestRedraw]
-    }
-
-    /// Handle Tab — fold/unfold the most recent visible ToolResult card.
-    ///
-    /// Reasoning data still lives in `conversation_lines` for the verbose transcript, but the main
-    /// conversation no longer renders it, so it does not take part in Tab folding either.
-    #[cfg(feature = "terminal-tui")]
-    pub(super) fn reduce_foldable_card_toggled(&mut self) -> Vec<Effect> {
-        use crate::chat::tui::ConversationLine;
-        let mut toggled = false;
-        for line in self.ui.conversation_lines.iter_mut().rev() {
-            if let ConversationLine::ToolResult { folded, .. } = line {
-                *folded = !*folded;
-                toggled = true;
-                break;
-            }
-        }
-        // A fold toggle must still mark the conversation as changed so the
-        // snapshot/repaint path observes the new fold state. Only bump when a
-        // card was toggled to avoid spurious redraw work on no-op key presses.
-        if toggled {
-            self.ui.conversation_generation = self.ui.conversation_generation.saturating_add(1);
-        }
         vec![Effect::RequestRedraw]
     }
 

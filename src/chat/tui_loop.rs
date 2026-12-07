@@ -1214,6 +1214,13 @@ pub(super) fn run_tui_unified_loop(
                             .dispatch_or_log(crate::chat::action::Action::ModeChanged(mode), "chat.mode_changed_key");
                         let _ = redraw_tx.try_send(());
                     }
+                    tui::KeyDispatch::ToggleAllProcessExpanded => {
+                        let _ = chat_dispatcher.dispatch_or_log(
+                            crate::chat::action::Action::ToggleAllProcessExpanded,
+                            "chat.toggle_all_process_expanded",
+                        );
+                        let _ = redraw_tx.try_send(());
+                    }
                     tui::KeyDispatch::ToggleMouseCapture => {
                         let next_captured = !super::terminal::CHAT_MOUSE_CAPTURE_ACTIVE.load(Ordering::Acquire);
                         match super::terminal::set_live_mouse_capture(next_captured) {
@@ -1450,17 +1457,34 @@ pub(super) fn run_tui_unified_loop(
                                         &redraw_tx,
                                     );
                                 } else {
-                                    let _ = {
-                                        let mut guard = mirror.lock();
-                                        tui::toggle_reasoning_at_fullscreen_point(
-                                            &mut guard,
+                                    let hit = render_source.with_view(|view| {
+                                        tui::hit_test_foldable_at_fullscreen_point(
+                                            view,
                                             &fullscreen_scroll,
                                             size.width,
                                             size.height,
                                             mouse.column,
                                             mouse.row,
                                         )
-                                    };
+                                    });
+                                    if let Some(hit) = hit {
+                                        let action = match hit {
+                                            tui::FoldableHit::ProcessBlock { anchor_idx } => {
+                                                let _ = mirror.lock().toggle_process_block(anchor_idx);
+                                                Action::ToggleProcessBlock { anchor_idx }
+                                            }
+                                            tui::FoldableHit::ToolCard { line_idx } => {
+                                                let _ = mirror.lock().toggle_tool_card_at(line_idx);
+                                                Action::ToggleToolCard { line_idx }
+                                            }
+                                            tui::FoldableHit::ReasoningCard { line_idx } => {
+                                                let _ = mirror.lock().toggle_reasoning_card_at(line_idx);
+                                                Action::ToggleReasoningCard { line_idx }
+                                            }
+                                        };
+                                        let _ =
+                                            chat_dispatcher.dispatch_or_log(action, "chat.tui_mouse_toggle_foldable");
+                                    }
                                 }
                                 let _ = redraw_tx.try_send(());
                             }

@@ -318,6 +318,7 @@ fn s4_a_2_transcript_view_and_switcher_parity() {
 fn s4_a_2_fullscreen_chrome_parity_tool_card() {
     let mut state = make_state_with_lines();
     state.ui.conversation_lines.push(ConversationLine::ToolResult {
+        tool_call_id: None,
         tool_name: "memory_recall".to_string(),
         args_preview: "{\"q\":\"x\"}".to_string(),
         args_full: "{\"query\":\"x\"}".to_string(),

@@ -43,6 +43,74 @@ impl ChatState {
         vec![Effect::RequestRedraw]
     }
 
+    /// `Action::ToggleProcessBlock` — expand or collapse the Turn Process block
+    /// anchored at `anchor_idx`.
+    pub(super) fn reduce_toggle_process_block(&mut self, anchor_idx: usize) -> Vec<Effect> {
+        if !self.ui.expanded_process_blocks.remove(&anchor_idx) {
+            self.ui.expanded_process_blocks.insert(anchor_idx);
+        }
+        self.ui.conversation_generation = self.ui.conversation_generation.saturating_add(1);
+        vec![Effect::RequestRedraw]
+    }
+
+    /// `Action::ToggleToolCard` — toggle expand/collapse on a specific
+    /// `ConversationLine::ToolResult` card inside an expanded Turn Process block.
+    #[cfg(feature = "terminal-tui")]
+    pub(super) fn reduce_toggle_tool_card(&mut self, line_idx: usize) -> Vec<Effect> {
+        if let Some(crate::chat::tui::ConversationLine::ToolResult { folded, .. }) =
+            self.ui.conversation_lines.get_mut(line_idx)
+        {
+            *folded = !*folded;
+            self.ui.conversation_generation = self.ui.conversation_generation.saturating_add(1);
+        }
+        vec![Effect::RequestRedraw]
+    }
+
+    #[cfg(not(feature = "terminal-tui"))]
+    #[allow(clippy::needless_pass_by_ref_mut)]
+    pub(super) fn reduce_toggle_tool_card(&mut self, _line_idx: usize) -> Vec<Effect> {
+        vec![Effect::RequestRedraw]
+    }
+
+    /// `Action::ToggleReasoningCard` — toggle expand/collapse on a specific
+    /// `ConversationLine::Reasoning` card inside an expanded Turn Process block.
+    #[cfg(feature = "terminal-tui")]
+    pub(super) fn reduce_toggle_reasoning_card(&mut self, line_idx: usize) -> Vec<Effect> {
+        if let Some(crate::chat::tui::ConversationLine::Reasoning { folded, .. }) =
+            self.ui.conversation_lines.get_mut(line_idx)
+        {
+            *folded = !*folded;
+            self.ui.conversation_generation = self.ui.conversation_generation.saturating_add(1);
+        }
+        vec![Effect::RequestRedraw]
+    }
+
+    #[cfg(not(feature = "terminal-tui"))]
+    #[allow(clippy::needless_pass_by_ref_mut)]
+    pub(super) fn reduce_toggle_reasoning_card(&mut self, _line_idx: usize) -> Vec<Effect> {
+        vec![Effect::RequestRedraw]
+    }
+
+    /// `Action::ToggleAllProcessExpanded` (`Ctrl+T`) — toggle expanding all Turn Process blocks.
+    pub(super) fn reduce_toggle_all_process_expanded(&mut self) -> Vec<Effect> {
+        self.ui.all_process_expanded = !self.ui.all_process_expanded;
+        self.ui.expanded_process_blocks.clear();
+        self.ui.conversation_generation = self.ui.conversation_generation.saturating_add(1);
+        vec![Effect::RequestRedraw]
+    }
+
+    /// `Tab` (empty input) — toggle expand/collapse on the most recent Turn Process block.
+    #[cfg(feature = "terminal-tui")]
+    pub(super) fn reduce_toggle_latest_process_block(&mut self) -> Vec<Effect> {
+        let Some(anchor_idx) = crate::chat::tui::latest_process_block_anchor(
+            &self.ui.conversation_lines,
+            self.stream.primary_streaming_draft().is_some(),
+        ) else {
+            return vec![Effect::RequestRedraw];
+        };
+        self.reduce_toggle_process_block(anchor_idx)
+    }
+
     /// `Action::SessionsStatusUpdated` — replace the persistent background-session
     /// status line (v1b). The main loop already dedups (only dispatches when the
     /// summary changed), but we still no-op an identical write so a stray
