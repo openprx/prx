@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-07
+
+### Added
+
+- **Persistent Browser Live View & One-Click Human Takeover**:
+  - Added native `src/browser_live/` persistent Chromium launcher (preserving cookies and logins across turns under `<workspace>/browser-profiles/<profile>`, with external `PRX_BROWSER_CDP_URL`, `PRX_BROWSER_PROFILE_DIR`, and `PRX_BROWSER_BIN` overrides for cloud VM deployments) and native `tokio-tungstenite` CDP screencast (`Page.startScreencast` + immediate ACK) and mouse/keyboard/navigation passthrough.
+  - Added authenticated REST and WebSocket endpoints (`/api/browser/sessions`, `/{id}/takeover`, `/{id}/release`, `/{id}/navigate`, `/{id}/ws` using Bearer or same-origin cookie auth with zero query-string tokens, rejecting path traversal and non-`http(s)` navigation schemes).
+  - Added native tools `browser_session_status` (read-only) and `browser_request_takeover` (for human-operated sign-in, 2FA, checkout, or verification in the visible UI, emitting AG-UI `browser.takeover_requested` / `browser.takeover_resolved` events and unblocking on release).
+  - Added the Console v2 Live Browser right-drawer tab (`BrowserLiveDrawer.tsx`) with aspect-ratio-preserving `<canvas>` streaming, pointer coordinate mapping, AI-control stray-input guard, one-click Take Over / Hand Back to AI controls, header status indicator, and chat takeover banner.
+- **Teach-a-Task Browser Action Recorder & Skill Synthesis**:
+  - Added CDP `Runtime.evaluate` element inspection (`selector`, `label`, `input_type`) during recording, automatic sensitive-field detection (`type="password"`, OTP/credit-card/secret fields) with zero-plaintext redaction to `{{secret_input}}`, keystroke/scroll coalescing, and atomic `SKILL.md` synthesis & activation (`/api/browser/sessions/{id}/record/{start,stop,save}`, `GET/DELETE .../record`).
+  - Added `BrowserRecorderPanel.tsx` in the Live Browser drawer with live recorded-steps timeline, secret-redacted badges, editable `SKILL.md` preview, and one-click save directly into `/skills`.
+- **Guided App & OAuth Connectors Center (`/connectors`)**:
+  - Added `ManagedChange` variants (`PutMcpServer`, `RemoveMcpServer`, `PutComposio`) and `/api/connectors` (`GET`, `PUT`, `DELETE` with `If-Match` revision guard, `SecretStore` `enc2:` encryption at rest, partial-update secret preservation, redaction-mask rejection, and live `POST /api/connectors/composio/accounts` probe).
+  - Built a 14-app Guided Connectors catalog (`Composio OAuth Hub`, `GitHub`, `Slack`, `Notion`, `Linear`, `Google Workspace`, `Jira`, `Figma`, `Stripe`, `Sentry`, `PostgreSQL`, `SQLite`, `Filesystem`, `Brave Search`) plus custom `stdio`/`http` MCP server setup in `/connectors` (pinned in the Console sidebar).
+- **Ramflux Group Multi-Bot Safety & A2UI Surface Projection**:
+  - Added `[channels_config.ramflux].max_bot_hops` (default `4`, validated `>= 1`, synced `tests/fixtures/config-schema.json`), `sender.is_self` self-echo drop, and per-conversation consecutive `HeadlessAi` group hop limiting with automatic reset on any human post.
+  - Added `render_ui` A2UI-to-`reply.surface` projection (`a2ui_surface.rs`) supporting all 8 A2UI kinds with complete `fallback_text`, concise human-readable `actions[].id`, safe `https://` domain filtering, and `surface_schema::validate` pre-validation.
+- **Complete 15-Locale Internationalization**:
+  - Expanded all 15 Console locales natively to `1,067` keys each (`+130` new browser live-view, recorder, and connectors keys) with 0 physical directional CSS classes and verified RTL parity.
+
 ## [0.9.3] - 2026-12-06
 
 ### Added
