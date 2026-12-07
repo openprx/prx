@@ -243,7 +243,7 @@ impl RecorderState {
         self.active
     }
 
-    pub fn step_count(&self) -> usize {
+    pub const fn step_count(&self) -> usize {
         self.steps.len()
     }
 
@@ -334,10 +334,10 @@ impl RecorderState {
         if !self.active || !x.is_finite() || !y.is_finite() || self.steps.len() >= self.max_steps {
             return false;
         }
-        let summary = match element.as_ref() {
-            Some(el) => format!("Click {}", describe_element(el)),
-            None => format!("Click at ({}, {})", x.round() as i64, y.round() as i64),
-        };
+        let summary = element.as_ref().map_or_else(
+            || format!("Click at ({}, {})", x.round() as i64, y.round() as i64),
+            |el| format!("Click {}", describe_element(el)),
+        );
         self.push_step(RecordedAction {
             seq: self.next_seq(),
             timestamp: now_rfc3339(),
@@ -419,10 +419,10 @@ impl RecorderState {
                 .or_else(|| (key.chars().count() == 1 && !key.chars().any(char::is_control)).then_some(key))
         };
 
-        let is_sensitive = match element.as_ref() {
-            Some(el) => el.is_sensitive,
-            None => self.last_step_is_sensitive_on_url(url.as_deref()),
-        };
+        let is_sensitive = element.as_ref().map_or_else(
+            || self.last_step_is_sensitive_on_url(url.as_deref()),
+            |el| el.is_sensitive,
+        );
 
         // Strict secret redaction: never persist any characters typed into a
         // sensitive element; coalesce all consecutive sensitive keystrokes into
@@ -455,10 +455,10 @@ impl RecorderState {
             if self.steps.len() >= self.max_steps {
                 return false;
             }
-            let summary = match element.as_ref() {
-                Some(el) => format!("Type sensitive value into {}", describe_element(el)),
-                None => "Type sensitive value".to_owned(),
-            };
+            let summary = element.as_ref().map_or_else(
+                || "Type sensitive value".to_owned(),
+                |el| format!("Type sensitive value into {}", describe_element(el)),
+            );
             return self.push_step(RecordedAction {
                 seq: self.next_seq(),
                 timestamp: now_rfc3339(),
@@ -561,7 +561,7 @@ impl RecorderState {
         })
     }
 
-    fn next_seq(&self) -> usize {
+    const fn next_seq(&self) -> usize {
         self.steps.len().saturating_add(1)
     }
 
@@ -824,7 +824,7 @@ fn same_target(prev: &RecordedAction, element: Option<&RecordedElement>, url: Op
     }
     match (prev.element.as_ref(), element) {
         (Some(a), Some(b)) => a.tag == b.tag && a.selector == b.selector && a.is_sensitive == b.is_sensitive,
-        (None, None) | (Some(_), None) => true,
+        (None | Some(_), None) => true,
         (None, Some(_)) => false,
     }
 }
@@ -840,10 +840,10 @@ fn describe_element(el: &RecordedElement) -> String {
 
 fn format_type_summary(text: &str, element: Option<&RecordedElement>) -> String {
     let preview = truncate_chars(text, MAX_SUMMARY_PREVIEW_LEN);
-    match element {
-        Some(el) => format!("Type \"{preview}\" into {}", describe_element(el)),
-        None => format!("Type \"{preview}\""),
-    }
+    element.map_or_else(
+        || format!("Type \"{preview}\""),
+        |el| format!("Type \"{preview}\" into {}", describe_element(el)),
+    )
 }
 
 fn format_key_combo(key: &str, modifiers: u32) -> String {
@@ -919,9 +919,8 @@ fn render_markdown_step(step: &RecordedAction) -> String {
         RecordedActionKind::Back => "Navigate back in browser history.".to_owned(),
         RecordedActionKind::Forward => "Navigate forward in browser history.".to_owned(),
         RecordedActionKind::Reload => "Reload the current page.".to_owned(),
-        RecordedActionKind::Click => match step.element.as_ref() {
-            Some(el) => format!("Click {}.", describe_element(el)),
-            None => match (step.x, step.y) {
+        RecordedActionKind::Click => step.element.as_ref().map_or_else(
+            || match (step.x, step.y) {
                 (Some(x), Some(y)) => format!(
                     "Click at viewport coordinates ({}, {}).",
                     x.round() as i64,
@@ -929,7 +928,8 @@ fn render_markdown_step(step: &RecordedAction) -> String {
                 ),
                 _ => "Click the target element.".to_owned(),
             },
-        },
+            |el| format!("Click {}.", describe_element(el)),
+        ),
         RecordedActionKind::Type => {
             if step.redacted || step.element.as_ref().is_some_and(|el| el.is_sensitive) {
                 let target = step
@@ -942,18 +942,18 @@ fn render_markdown_step(step: &RecordedAction) -> String {
             } else {
                 let text = step.text.as_deref().unwrap_or("");
                 let escaped = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned());
-                match step.element.as_ref() {
-                    Some(el) => format!("Type {escaped} into {}.", describe_element(el)),
-                    None => format!("Type {escaped}."),
-                }
+                step.element.as_ref().map_or_else(
+                    || format!("Type {escaped}."),
+                    |el| format!("Type {escaped} into {}.", describe_element(el)),
+                )
             }
         }
         RecordedActionKind::PressKey => {
             let key = step.key.as_deref().unwrap_or("Enter");
-            match step.element.as_ref() {
-                Some(el) => format!("Press `{key}` on {}.", describe_element(el)),
-                None => format!("Press `{key}`."),
-            }
+            step.element.as_ref().map_or_else(
+                || format!("Press `{key}`."),
+                |el| format!("Press `{key}` on {}.", describe_element(el)),
+            )
         }
         RecordedActionKind::Scroll => format!("{}.", step.summary),
     }
