@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-07
+
+### Changed
+
+- **Unified `/model` Reasoning Effort Picker in TUI**:
+  - Merged reasoning effort selection directly into the `/model` slash popup (`Up`/`Down` selects the model, `Left`/`Right` cycles reasoning effort, `Enter` applies both together) and removed the redundant standalone `/effort` slash command and `Alt+T` / `F3` shortcut.
+  - Aligned selectable effort levels 1-to-1 with each model's declared `parameters.reasoning_effort` levels in the release catalog (for example `low`, `medium`, `high`, `xhigh`, `max` on `openai-codex/gpt-6.2-sol`, and `none` through `max` on `openai/gpt-5.6`), sending exact `reasoning_effort` overrides and showing exact `effort:<level>` badges in the status bar.
+  - Moved the Effort selector out of individual model rows into a dedicated high-contrast bottom footer bar inside the `/model` overlay (with a crisp divider, solid accent active pill, clear foreground inactive options, and narrow-terminal compact fallback).
+
 ## [0.9.4] - 2026-12-07
 
 ### Added
