@@ -27,8 +27,8 @@ fn map_browser_error(err: BrowserLiveError) -> ApiError {
     let status = match &err {
         BrowserLiveError::InvalidInput(_) => StatusCode::BAD_REQUEST,
         BrowserLiveError::NotFound(_) => StatusCode::NOT_FOUND,
-        BrowserLiveError::Closed(_) => StatusCode::CONFLICT,
-        BrowserLiveError::LaunchFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        BrowserLiveError::Closed(_) | BrowserLiveError::Conflict(_) => StatusCode::CONFLICT,
+        BrowserLiveError::LaunchFailed(_) | BrowserLiveError::StorageFailed(_) => StatusCode::INTERNAL_SERVER_ERROR,
         BrowserLiveError::CdpFailed(_) => StatusCode::BAD_GATEWAY,
     };
     (status, Json(json!({ "error": err.to_string() })))

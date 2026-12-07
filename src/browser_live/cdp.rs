@@ -49,6 +49,10 @@ pub enum CdpCommand {
         text: Option<String>,
         modifiers: Option<u32>,
     },
+    Evaluate {
+        expression: String,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
     Close,
 }
 
@@ -67,6 +71,7 @@ enum PendingReply {
         reply: oneshot::Sender<Result<(), String>>,
     },
     TitleFetch,
+    Evaluate(oneshot::Sender<Result<Value, String>>),
 }
 
 /// Connect to the Chrome DevTools page target and spawn its background driver.
@@ -252,6 +257,25 @@ pub async fn spawn_cdp_actor(
                                 }
                             }
                         }
+                        CdpCommand::Evaluate { expression, reply } => {
+                            let id = alloc_id(&mut next_id);
+                            pending.insert(id, PendingReply::Evaluate(reply));
+                            let payload = json!({
+                                "id": id,
+                                "method": "Runtime.evaluate",
+                                "params": {
+                                    "expression": expression,
+                                    "returnByValue": true,
+                                    "awaitPromise": false,
+                                }
+                            });
+                            if send_json(&mut ws_sink, &payload).await.is_err() {
+                                if let Some(PendingReply::Evaluate(tx)) = pending.remove(&id) {
+                                    let _ = tx.send(Err("CDP connection lost".to_owned()));
+                                }
+                                break;
+                            }
+                        }
                         CdpCommand::Close => {
                             let id = alloc_id(&mut next_id);
                             let stop_payload = json!({
@@ -305,6 +329,9 @@ pub async fn spawn_cdp_actor(
                     let _ = tx.send(Err("CDP connection closed".to_owned()));
                 }
                 PendingReply::TitleFetch => {}
+                PendingReply::Evaluate(tx) => {
+                    let _ = tx.send(Err("CDP connection closed".to_owned()));
+                }
             }
         }
 
@@ -389,6 +416,28 @@ where
                             sink.update_page_info(None, Some(title.to_owned()));
                         }
                     }
+                }
+                PendingReply::Evaluate(tx) => {
+                    if let Some(err) = error_msg {
+                        let _ = tx.send(Err(err));
+                        return true;
+                    }
+                    if let Some(exc) = value
+                        .get("result")
+                        .and_then(|r| r.get("exceptionDetails"))
+                        .and_then(|d| d.get("text"))
+                        .and_then(Value::as_str)
+                    {
+                        let _ = tx.send(Err(exc.to_owned()));
+                        return true;
+                    }
+                    let eval_value = value
+                        .get("result")
+                        .and_then(|r| r.get("result"))
+                        .and_then(|r| r.get("value"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    let _ = tx.send(Ok(eval_value));
                 }
             }
         }

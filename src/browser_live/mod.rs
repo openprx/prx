@@ -60,6 +60,8 @@ impl SessionMeta {
             updated_at: self.updated_at.clone(),
             requested_at: self.requested_at.clone(),
             external_cdp: self.external_cdp,
+            recording: false,
+            recorded_steps: 0,
         }
     }
 }

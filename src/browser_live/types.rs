@@ -40,6 +40,79 @@ pub struct BrowserSessionSummary {
     pub updated_at: String,
     pub requested_at: Option<String>,
     pub external_cdp: bool,
+    pub recording: bool,
+    pub recorded_steps: usize,
+}
+
+/// DOM element metadata captured via CDP during Teach-a-Task recording.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedElement {
+    pub tag: String,
+    pub selector: Option<String>,
+    pub label: Option<String>,
+    pub input_type: Option<String>,
+    pub is_sensitive: bool,
+}
+
+/// Action kind captured during Teach-a-Task browser recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordedActionKind {
+    Navigate,
+    Click,
+    Type,
+    PressKey,
+    Scroll,
+    Back,
+    Forward,
+    Reload,
+}
+
+/// Single recorded browser action step.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordedAction {
+    pub seq: usize,
+    pub timestamp: String,
+    pub kind: RecordedActionKind,
+    pub url: Option<String>,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub text: Option<String>,
+    pub key: Option<String>,
+    pub redacted: bool,
+    pub element: Option<RecordedElement>,
+    pub summary: String,
+}
+
+/// Snapshot of a session's Teach-a-Task recording state and synthesized draft.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordingSnapshot {
+    pub session_id: String,
+    pub recording: bool,
+    pub started_at: Option<String>,
+    pub stopped_at: Option<String>,
+    pub start_url: Option<String>,
+    pub steps: Vec<RecordedAction>,
+    pub draft_markdown: String,
+}
+
+/// Request payload for `POST /api/browser/sessions/{id}/record/save`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SaveSkillRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub markdown: Option<String>,
+    pub overwrite: Option<bool>,
+}
+
+/// Response payload for `POST /api/browser/sessions/{id}/record/save`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveSkillResponse {
+    pub saved: bool,
+    pub name: String,
+    pub path: String,
+    pub markdown: String,
 }
 
 /// Request payload for `POST /api/browser/sessions`.
@@ -133,9 +206,13 @@ pub enum BrowserLiveError {
     #[error("browser session `{0}` is closed")]
     Closed(String),
     #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
     LaunchFailed(String),
     #[error("{0}")]
     CdpFailed(String),
+    #[error("{0}")]
+    StorageFailed(String),
 }
 
 /// Validate and normalize a browser profile name.
