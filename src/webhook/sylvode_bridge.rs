@@ -118,10 +118,39 @@ pub fn resolve_bearer_token(config: &Config) -> Option<Zeroizing<String>> {
 
 /// Supervise the configured Sylvode SSE connector inside `prx daemon`.
 ///
-/// Missing credentials or terminal auth/control stops park cleanly until
-/// `cancel` fires (for example on config hot-reload or daemon shutdown) so the
-/// supervisor never hot-loops against rejected credentials.
+/// Acknowledges component readiness immediately and maintains a periodic
+/// health heartbeat so config-generation updates (such as `/api/agents`)
+/// never block on remote stream availability. Missing credentials or terminal
+/// auth/control stops park cleanly until `cancel` fires (for example on config
+/// hot-reload or daemon shutdown) so the supervisor never hot-loops against
+/// rejected credentials.
 pub async fn run_daemon_connector(config: &Config, cancel: CancellationToken) -> Result<()> {
+    const COMPONENT: &str = "sylvode_stream";
+    const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
+
+    crate::health::mark_component_ok(COMPONENT);
+    let heartbeat_cancel = cancel.child_token();
+    let heartbeat_task = tokio::spawn({
+        let heartbeat_cancel = heartbeat_cancel.clone();
+        async move {
+            let mut ticker = tokio::time::interval(HEARTBEAT_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    () = heartbeat_cancel.cancelled() => break,
+                    _ = ticker.tick() => crate::health::mark_component_ok(COMPONENT),
+                }
+            }
+        }
+    });
+
+    let outcome = run_daemon_connector_inner(config, cancel).await;
+    heartbeat_cancel.cancel();
+    let _ = heartbeat_task.await;
+    outcome
+}
+
+async fn run_daemon_connector_inner(config: &Config, cancel: CancellationToken) -> Result<()> {
     let sylvode_cfg = &config.webhook.sylvode;
     if !sylvode_cfg.configured() {
         cancel.cancelled().await;
