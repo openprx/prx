@@ -283,14 +283,11 @@ pub fn slash_provider_model_catalog_from_config(config: &crate::config::Config) 
         let mut providers: Vec<_> = catalog.iter().map(|entry| entry.provider.clone()).collect();
         providers.extend(release.providers.keys().cloned());
         for provider in providers {
-            let mut models = release.listed_models(&provider);
-            models.sort_by_key(|model| !model.is_active());
-            for model in models {
-                let mut description = model.display_name.clone();
-                if !model.is_active() && !description.to_ascii_lowercase().contains("deprecated") {
-                    description.push_str(" (deprecated)");
+            for model in release.listed_models(&provider) {
+                if !model.is_active() {
+                    continue;
                 }
-                push_model_candidate(&mut catalog, &provider, &model.api_model, description);
+                push_model_candidate(&mut catalog, &provider, &model.api_model, model.display_name.clone());
             }
         }
     }
@@ -451,6 +448,16 @@ pub(super) fn argument_candidate_entries(
             )
         }
     };
+    if arg_index == 0 && !spec.arg.static_options.is_empty() {
+        for candidate in static_candidate_entries(spec.arg.static_options) {
+            if !entries
+                .iter()
+                .any(|existing| existing.insert_text == candidate.insert_text)
+            {
+                entries.push(candidate);
+            }
+        }
+    }
     if needle.is_empty() {
         return entries;
     }

@@ -12,6 +12,7 @@
 //! exercising `dispatch` requires a memory backend and tool registry.
 #![allow(clippy::print_stdout)]
 
+pub mod mcp;
 pub mod msg;
 
 use super::session;
@@ -143,6 +144,23 @@ pub enum CommandArgSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommandArgSpec {
     pub source: CommandArgSource,
+    /// Fixed argument options merged alongside dynamic candidates at arg index 0.
+    pub static_options: &'static [CommandArgCandidate],
+}
+
+impl CommandArgSpec {
+    #[must_use]
+    pub const fn new(source: CommandArgSource) -> Self {
+        Self {
+            source,
+            static_options: &[],
+        }
+    }
+
+    #[must_use]
+    pub const fn with_static_options(source: CommandArgSource, static_options: &'static [CommandArgCandidate]) -> Self {
+        Self { source, static_options }
+    }
 }
 
 impl CommandSpec {
@@ -165,54 +183,74 @@ impl CommandSpec {
     }
 
     #[must_use]
+    pub fn description_key(self) -> Option<&'static str> {
+        match self.name {
+            "/msg" => Some("chat.cmd.desc.msg"),
+            "/help" => Some("chat.cmd.desc.help"),
+            "/clear" => Some("chat.cmd.desc.clear"),
+            "/new" => Some("chat.cmd.desc.new"),
+            "/model" => Some("chat.cmd.desc.model"),
+            "/level" => Some("chat.cmd.desc.level"),
+            "/provider" => Some("chat.cmd.desc.provider"),
+            "/tools" => Some("chat.cmd.desc.tools"),
+            "/mcp" => Some("chat.cmd.desc.mcp"),
+            "/memory" => Some("chat.cmd.desc.memory"),
+            "/resume" => Some("chat.cmd.desc.resume"),
+            "/branch" => Some("chat.cmd.desc.branch"),
+            "/rewind" => Some("chat.cmd.desc.rewind"),
+            "/apply" => Some("chat.cmd.desc.apply"),
+            "/cost" => Some("chat.cmd.desc.cost"),
+            "/workers" => Some("chat.cmd.desc.workers"),
+            "/queue" => Some("chat.cmd.desc.queue"),
+            "/compact" => Some("chat.cmd.desc.compact"),
+            "/export" => Some("chat.cmd.desc.export"),
+            "/copy" => Some("chat.cmd.desc.copy"),
+            "/mouse" => Some("chat.cmd.desc.mouse"),
+            "/theme" => Some("chat.theme.description"),
+            "/lang" => Some("chat.lang.description"),
+            "/plan" => Some("chat.cmd.desc.plan"),
+            "/edit" => Some("chat.cmd.desc.edit"),
+            "/auto" => Some("chat.cmd.desc.auto"),
+            "/bg" => Some("chat.cmd.desc.bg"),
+            "/sessions" => Some("chat.cmd.desc.sessions"),
+            "/shell" => Some("chat.cmd.desc.shell"),
+            "/pty" => Some("chat.cmd.desc.pty"),
+            "/transcript" => Some("chat.cmd.desc.transcript"),
+            "/diff" => Some("chat.cmd.desc.diff"),
+            "/attach" => Some("chat.cmd.desc.attach"),
+            "/logs" => Some("chat.cmd.desc.logs"),
+            "/steer" => Some("chat.cmd.desc.steer"),
+            "/kill" => Some("chat.cmd.desc.kill"),
+            "/detach" => Some("chat.cmd.desc.detach"),
+            "/approve" => Some("chat.cmd.desc.approve"),
+            "/deny" => Some("chat.cmd.desc.deny"),
+            "/quit" => Some("chat.cmd.desc.quit"),
+            _ => None,
+        }
+    }
+
+    #[must_use]
     pub fn localized_description(self) -> String {
-        let key = match self.name {
-            "/msg" => "chat.cmd.desc.msg",
-            "/help" => "chat.cmd.desc.help",
-            "/clear" => "chat.cmd.desc.clear",
-            "/new" => "chat.cmd.desc.new",
-            "/model" => "chat.cmd.desc.model",
-            "/level" => "chat.cmd.desc.level",
-            "/provider" => "chat.cmd.desc.provider",
-            "/tools" => "chat.cmd.desc.tools",
-            "/memory" => "chat.cmd.desc.memory",
-            "/resume" => "chat.cmd.desc.resume",
-            "/branch" => "chat.cmd.desc.branch",
-            "/rewind" => "chat.cmd.desc.rewind",
-            "/apply" => "chat.cmd.desc.apply",
-            "/cost" => "chat.cmd.desc.cost",
-            "/workers" => "chat.cmd.desc.workers",
-            "/compact" => "chat.cmd.desc.compact",
-            "/export" => "chat.cmd.desc.export",
-            "/copy" => "chat.cmd.desc.copy",
-            "/theme" => "chat.theme.description",
-            "/lang" => "chat.lang.description",
-            "/plan" => "chat.cmd.desc.plan",
-            "/edit" => "chat.cmd.desc.edit",
-            "/auto" => "chat.cmd.desc.auto",
-            "/bg" => "chat.cmd.desc.bg",
-            "/sessions" => "chat.cmd.desc.sessions",
-            "/shell" => "chat.cmd.desc.shell",
-            "/pty" => "chat.cmd.desc.pty",
-            "/transcript" => "chat.cmd.desc.transcript",
-            "/diff" => "chat.cmd.desc.diff",
-            "/attach" => "chat.cmd.desc.attach",
-            "/logs" => "chat.cmd.desc.logs",
-            "/steer" => "chat.cmd.desc.steer",
-            "/kill" => "chat.cmd.desc.kill",
-            "/detach" => "chat.cmd.desc.detach",
-            "/approve" => "chat.cmd.desc.approve",
-            "/deny" => "chat.cmd.desc.deny",
-            "/quit" => "chat.cmd.desc.quit",
-            _ => return self.description.to_string(),
+        self.localized_description_in(crate::i18n::active_locale())
+    }
+
+    #[must_use]
+    pub fn localized_description_in(self, locale: crate::i18n::LocaleId) -> String {
+        let Some(key) = self.description_key() else {
+            return self.description.to_string();
         };
-        crate::i18n::tr(key)
+        crate::i18n::catalog::lookup(locale, key)
     }
 }
 
 impl CommandArgCandidate {
     #[must_use]
     pub fn localized_description(self) -> String {
+        self.localized_description_in(crate::i18n::active_locale())
+    }
+
+    #[must_use]
+    pub fn localized_description_in(self, locale: crate::i18n::LocaleId) -> String {
         let key = match self.value {
             "md" => "chat.cmd.arg.export_md",
             "json" => "chat.cmd.arg.export_json",
@@ -221,19 +259,52 @@ impl CommandArgCandidate {
             "low" => "chat.cmd.arg.level_low",
             "medium" => "chat.cmd.arg.level_medium",
             "high" => "chat.cmd.arg.level_high",
+            "save-default" => "chat.cmd.arg.model_save_default",
+            "status" => "chat.cmd.arg.status",
+            "cancel" => "chat.cmd.arg.workers_cancel",
+            "native" => "chat.cmd.arg.mouse_native",
+            "app" => "chat.cmd.arg.mouse_app",
             _ => return self.description.to_string(),
         };
-        crate::i18n::tr(key)
+        crate::i18n::catalog::lookup(locale, key)
     }
 }
 
-const NO_ARG: CommandArgSpec = CommandArgSpec {
-    source: CommandArgSource::None,
-};
+const NO_ARG: CommandArgSpec = CommandArgSpec::new(CommandArgSource::None);
 
-const FREE_TEXT_ARG: CommandArgSpec = CommandArgSpec {
-    source: CommandArgSource::FreeText,
-};
+const FREE_TEXT_ARG: CommandArgSpec = CommandArgSpec::new(CommandArgSource::FreeText);
+
+const MODEL_STATIC_CANDIDATES: &[CommandArgCandidate] = &[CommandArgCandidate {
+    value: "save-default",
+    description: "Save the current model and level as default",
+}];
+
+const QUEUE_CANDIDATES: &[CommandArgCandidate] = &[CommandArgCandidate {
+    value: "status",
+    description: "Show current status",
+}];
+
+const WORKERS_CANDIDATES: &[CommandArgCandidate] = &[
+    CommandArgCandidate {
+        value: "status",
+        description: "Show current status",
+    },
+    CommandArgCandidate {
+        value: "cancel",
+        description: "Cancel a running provider worker (w#N)",
+    },
+];
+
+const MOUSE_CANDIDATES: &[CommandArgCandidate] = &[
+    CommandArgCandidate {
+        value: "native",
+        description: "Use native terminal mouse selection",
+    },
+    CommandArgCandidate {
+        value: "app",
+        description: "Use in-app mouse scrolling and drag selection",
+    },
+];
 
 const EXPORT_CANDIDATES: &[CommandArgCandidate] = &[
     CommandArgCandidate {
@@ -257,6 +328,10 @@ const DAEMON_SCOPE_CANDIDATES: &[CommandArgCandidate] = &[CommandArgCandidate {
     value: "--daemon",
     description: "Address the daemon's tasks instead of this chat's sessions",
 }];
+
+/// Priority input prefixes accepted before message text by `input_queue`.
+/// These are message prefixes (requiring trailing content), not standalone slash commands.
+pub const INPUT_PREFIX_SPECS: &[&str] = &["/now", "/priority", "!!"];
 
 /// Single source of truth for user-visible chat slash commands.
 pub const COMMAND_SPECS: &[CommandSpec] = &[
@@ -293,34 +368,35 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         aliases: &[],
         args_hint: "[name [level]] | save-default",
         description: "Show or switch model",
-        arg: CommandArgSpec {
-            source: CommandArgSource::CurrentProviderModels,
-        },
+        arg: CommandArgSpec::with_static_options(CommandArgSource::CurrentProviderModels, MODEL_STATIC_CANDIDATES),
     },
     CommandSpec {
         name: "/level",
         aliases: &[],
         args_hint: "<low|medium|high|xhigh|default>",
         description: "Choose a model level for this session",
-        arg: CommandArgSpec {
-            source: CommandArgSource::Static(super::model_commands::EFFORT_CANDIDATES),
-        },
+        arg: CommandArgSpec::new(CommandArgSource::Static(super::model_commands::EFFORT_CANDIDATES)),
     },
     CommandSpec {
         name: "/provider",
         aliases: &[],
         args_hint: "[name [model]]",
         description: "Show or hot-switch provider",
-        arg: CommandArgSpec {
-            source: CommandArgSource::Providers,
-        },
+        arg: CommandArgSpec::new(CommandArgSource::Providers),
     },
     CommandSpec {
         name: "/tools",
         aliases: &[],
         args_hint: "[name]",
-        description: "List tools, or show one tool in full",
+        description: "List tools, or show a tool's description and availability",
         arg: FREE_TEXT_ARG,
+    },
+    CommandSpec {
+        name: "/mcp",
+        aliases: &[],
+        args_hint: "",
+        description: "Show configured MCP servers and status",
+        arg: NO_ARG,
     },
     CommandSpec {
         name: "/memory",
@@ -334,9 +410,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         aliases: &[],
         args_hint: "[last|id]",
         description: "List or switch saved chat sessions",
-        arg: CommandArgSpec {
-            source: CommandArgSource::SavedSessions,
-        },
+        arg: CommandArgSpec::new(CommandArgSource::SavedSessions),
     },
     CommandSpec {
         name: "/branch",
@@ -369,25 +443,30 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     CommandSpec {
         name: "/workers",
         aliases: &[],
-        args_hint: "",
+        args_hint: "[status | cancel w#N]",
         description: "Show main provider worker status",
-        arg: NO_ARG,
+        arg: CommandArgSpec::new(CommandArgSource::Static(WORKERS_CANDIDATES)),
+    },
+    CommandSpec {
+        name: "/queue",
+        aliases: &[],
+        args_hint: "[status]",
+        description: "Show queued input backlog status",
+        arg: CommandArgSpec::new(CommandArgSource::Static(QUEUE_CANDIDATES)),
     },
     CommandSpec {
         name: "/compact",
         aliases: &[],
-        args_hint: "",
+        args_hint: "[focus]",
         description: "Compact conversation context",
-        arg: NO_ARG,
+        arg: FREE_TEXT_ARG,
     },
     CommandSpec {
         name: "/export",
         aliases: &[],
         args_hint: "[md|json]",
         description: "Export conversation transcript",
-        arg: CommandArgSpec {
-            source: CommandArgSource::Static(EXPORT_CANDIDATES),
-        },
+        arg: CommandArgSpec::new(CommandArgSource::Static(EXPORT_CANDIDATES)),
     },
     CommandSpec {
         name: "/copy",
@@ -399,27 +478,23 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     CommandSpec {
         name: "/mouse",
         aliases: &[],
-        args_hint: "",
+        args_hint: "[native|app]",
         description: "Toggle native terminal mouse selection (Alt+M)",
-        arg: NO_ARG,
+        arg: CommandArgSpec::new(CommandArgSource::Static(MOUSE_CANDIDATES)),
     },
     CommandSpec {
         name: "/theme",
         aliases: &[],
         args_hint: "[jade|cyber|amber|crimson|mono]",
         description: "Show or switch terminal color theme live",
-        arg: CommandArgSpec {
-            source: CommandArgSource::Themes,
-        },
+        arg: CommandArgSpec::new(CommandArgSource::Themes),
     },
     CommandSpec {
         name: "/lang",
         aliases: &["/language"],
         args_hint: "[auto|en|zh-CN|...]",
         description: "Show or switch terminal display language live",
-        arg: CommandArgSpec {
-            source: CommandArgSource::Locales,
-        },
+        arg: CommandArgSpec::new(CommandArgSource::Locales),
     },
     CommandSpec {
         name: "/plan",
@@ -454,9 +529,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         aliases: &[],
         args_hint: "[--daemon]",
         description: "List child TUI sessions (--daemon: the daemon's tasks)",
-        arg: CommandArgSpec {
-            source: CommandArgSource::Static(DAEMON_SCOPE_CANDIDATES),
-        },
+        arg: CommandArgSpec::new(CommandArgSource::Static(DAEMON_SCOPE_CANDIDATES)),
     },
     CommandSpec {
         name: "/shell",
@@ -484,45 +557,35 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         aliases: &[],
         args_hint: "[--cached]",
         description: "Open the read-only workspace diff child TUI",
-        arg: CommandArgSpec {
-            source: CommandArgSource::Static(DIFF_CANDIDATES),
-        },
+        arg: CommandArgSpec::new(CommandArgSource::Static(DIFF_CANDIDATES)),
     },
     CommandSpec {
         name: "/attach",
         aliases: &[],
         args_hint: "<id>",
         description: "Show a child session's recent output",
-        arg: CommandArgSpec {
-            source: CommandArgSource::LiveSessions,
-        },
+        arg: CommandArgSpec::new(CommandArgSource::LiveSessions),
     },
     CommandSpec {
         name: "/logs",
         aliases: &[],
         args_hint: "<id>",
         description: "Dump a child session's buffered output",
-        arg: CommandArgSpec {
-            source: CommandArgSource::LiveSessions,
-        },
+        arg: CommandArgSpec::new(CommandArgSource::LiveSessions),
     },
     CommandSpec {
         name: "/steer",
         aliases: &[],
         args_hint: "[--daemon] <id> <msg>",
         description: "Send a steering instruction to a child session (--daemon: a daemon task)",
-        arg: CommandArgSpec {
-            source: CommandArgSource::LiveSessions,
-        },
+        arg: CommandArgSpec::with_static_options(CommandArgSource::LiveSessions, DAEMON_SCOPE_CANDIDATES),
     },
     CommandSpec {
         name: "/kill",
         aliases: &[],
         args_hint: "[--daemon] <id>",
         description: "Stop a child session (--daemon: a daemon task)",
-        arg: CommandArgSpec {
-            source: CommandArgSource::LiveSessions,
-        },
+        arg: CommandArgSpec::with_static_options(CommandArgSource::LiveSessions, DAEMON_SCOPE_CANDIDATES),
     },
     CommandSpec {
         name: "/detach",
@@ -536,18 +599,14 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         aliases: &[],
         args_hint: "<id>",
         description: "Approve a child session",
-        arg: CommandArgSpec {
-            source: CommandArgSource::LiveSessions,
-        },
+        arg: CommandArgSpec::new(CommandArgSource::LiveSessions),
     },
     CommandSpec {
         name: "/deny",
         aliases: &[],
         args_hint: "<id>",
         description: "Deny a child session",
-        arg: CommandArgSpec {
-            source: CommandArgSource::LiveSessions,
-        },
+        arg: CommandArgSpec::new(CommandArgSource::LiveSessions),
     },
     CommandSpec {
         name: "/quit",
@@ -565,13 +624,24 @@ pub const fn command_specs() -> &'static [CommandSpec] {
 
 #[must_use]
 pub fn help_text() -> String {
-    let mut out = crate::i18n::tr("chat.cmd.help_header");
+    help_text_for_locale(crate::i18n::active_locale())
+}
+
+#[must_use]
+pub fn help_text_for_locale(locale: crate::i18n::LocaleId) -> String {
+    let mut out = crate::i18n::catalog::lookup(locale, "chat.cmd.help_header");
     for spec in command_specs() {
         out.push('\n');
-        out.push_str(&format!("  {:<24} {}", spec.usage(), spec.localized_description()));
+        out.push_str(&format!(
+            "  {:<24} {}",
+            spec.usage(),
+            spec.localized_description_in(locale)
+        ));
     }
     out.push_str("\n\n");
-    out.push_str(&crate::i18n::tr("chat.cmd.help_history_footer"));
+    out.push_str(&crate::i18n::catalog::lookup(locale, "chat.cmd.help_input_prefixes"));
+    out.push_str("\n\n");
+    out.push_str(&crate::i18n::catalog::lookup(locale, "chat.cmd.help_history_footer"));
     #[cfg(feature = "terminal-tui")]
     out.push_str(&format!("\n\n{}", crate::chat::tui::key_help_text()));
     out
@@ -595,8 +665,18 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
             ctx.tools_registry,
             input["/tools ".len()..].trim(),
         )),
+        "/mcp" => CommandResult::HandledWithOutput(mcp::format_mcp_from_tools_registry(ctx.tools_registry)),
+        _ if input.starts_with("/mcp ") => {
+            let rest = input.strip_prefix("/mcp").unwrap_or_default().trim();
+            if rest.is_empty() {
+                CommandResult::HandledWithOutput(mcp::format_mcp_from_tools_registry(ctx.tools_registry))
+            } else {
+                CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.mcp_usage"))
+            }
+        }
         "/cost" => CommandResult::HandledWithOutput(format_cost_feedback(ctx.chat_session)),
-        "/workers" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.workers_none")),
+        "/workers" | "/workers status" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.workers_none")),
+        "/queue" | "/queue status" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.queue_empty")),
         "/model" => CommandResult::HandledWithOutput(super::model_commands::format_model_feedback(
             ctx.provider_name,
             ctx.model_name,
@@ -604,6 +684,21 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
         "/mouse" => CommandResult::HandledWithOutput(
             "Mouse capture toggle is only available in interactive TUI mode.".to_string(),
         ),
+        _ if input.starts_with("/mouse ") => {
+            let arg = input.strip_prefix("/mouse").unwrap_or_default().trim();
+            if arg.is_empty()
+                || arg.eq_ignore_ascii_case("native")
+                || arg.eq_ignore_ascii_case("app")
+                || arg.eq_ignore_ascii_case("on")
+                || arg.eq_ignore_ascii_case("off")
+            {
+                CommandResult::HandledWithOutput(
+                    "Mouse capture toggle is only available in interactive TUI mode.".to_string(),
+                )
+            } else {
+                CommandResult::HandledWithOutput("Usage: /mouse [native|app]  (or press Alt+M to toggle)".to_string())
+            }
+        }
         "/level" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.level_usage")),
         "/provider" => {
             let provider = crate::providers::redact_endpoint_userinfo(ctx.provider_name);
@@ -671,8 +766,9 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
                 &[("provider", redacted.as_ref())],
             ))
         }
+        "/memory" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.memory_usage")),
         _ if input.starts_with("/memory ") => {
-            let query = input["/memory ".len()..].trim();
+            let query = input.strip_prefix("/memory ").unwrap_or_default().trim();
             if query.is_empty() {
                 return CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.memory_usage"));
             }
@@ -1140,858 +1236,4 @@ fn format_export_usage_line(session: &session::ChatSession) -> Option<String> {
 }
 
 #[cfg(test)]
-mod mode_tests {
-    //! Parser-level coverage for `/plan` `/edit` `/auto`. The full dispatch
-    //! path needs a `CommandContext` (tools registry + memory backend) so
-    //! these tests exercise the pure mode-classification helpers, plus a
-    //! pattern-match shim that mirrors what `dispatch` returns for the three
-    //! mode-switching commands.
-    use super::CommandContext;
-    use super::{ChatMode, CommandResult, ResumeCommand};
-    use crate::memory::NoneMemory;
-    use crate::tools::Tool;
-    #[cfg(feature = "terminal-tui")]
-    use crate::tools::ToolResult;
-    #[cfg(feature = "terminal-tui")]
-    use async_trait::async_trait;
-    use parking_lot::Mutex;
-    use std::collections::BTreeSet;
-    use std::path::PathBuf;
-    use std::sync::OnceLock;
-
-    #[cfg(feature = "terminal-tui")]
-    struct TestTool;
-
-    struct TestCwdGuard {
-        original: PathBuf,
-    }
-
-    impl Drop for TestCwdGuard {
-        fn drop(&mut self) {
-            let _ = std::env::set_current_dir(&self.original);
-        }
-    }
-
-    fn export_session_body_in_unique_tempdir(session: &crate::chat::session::ChatSession, format: &str) -> String {
-        static EXPORT_TEST_CWD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        let _lock = EXPORT_TEST_CWD_LOCK.get_or_init(|| Mutex::new(())).lock();
-        let tempdir = tempfile::tempdir().expect("test: temp export dir should be created");
-        let original = std::env::current_dir().expect("test: current dir should be readable");
-        std::env::set_current_dir(tempdir.path()).expect("test: temp export dir should become cwd");
-        let _cwd_guard = TestCwdGuard { original };
-
-        let path = super::export_session(session, format).expect("test: export should succeed");
-        std::fs::read_to_string(&path).expect("test: exported file should be readable")
-    }
-
-    #[cfg(feature = "terminal-tui")]
-    #[async_trait]
-    impl Tool for TestTool {
-        fn name(&self) -> &str {
-            "test_tool"
-        }
-
-        fn description(&self) -> &str {
-            "Test tool description"
-        }
-
-        fn parameters_schema(&self) -> serde_json::Value {
-            serde_json::json!({"type": "object", "properties": {}})
-        }
-
-        async fn execute(&self, _args: serde_json::Value) -> anyhow::Result<ToolResult> {
-            Ok(ToolResult {
-                success: true,
-                output: String::new(),
-                error: None,
-            })
-        }
-    }
-
-    fn command_output(result: CommandResult) -> String {
-        match result {
-            CommandResult::HandledWithOutput(text) => text,
-            _ => panic!("expected slash command to produce user-visible output"),
-        }
-    }
-
-    #[cfg(feature = "terminal-tui")]
-    fn assert_system_message_added(text: String, expected: &str) {
-        use crate::chat::action::Action;
-        use crate::chat::state::ChatState;
-        use crate::chat::tui::ConversationLine;
-        use std::sync::Arc;
-        use tokio_util::sync::CancellationToken;
-
-        let mut state = ChatState::new(Arc::from("provider"), Arc::from("model"), CancellationToken::new());
-        let _ = state.reduce(Action::SystemMessageAdded { text });
-        assert!(
-            state
-                .ui
-                .conversation_lines
-                .iter()
-                .any(|line| matches!(line, ConversationLine::System { content } if content.contains(expected))),
-            "SystemMessageAdded should render expected slash feedback"
-        );
-    }
-
-    /// Pure classification helper mirroring the `dispatch` match arms for the
-    /// mode-switching commands. Returns `Some(mode)` for `/plan|/edit|/auto`,
-    /// `None` otherwise. Keeps the test independent of async `dispatch`
-    /// machinery (memory backend, tools registry).
-    fn classify_mode_command(input: &str) -> Option<ChatMode> {
-        match input {
-            "/plan" => Some(ChatMode::Plan),
-            "/edit" => Some(ChatMode::Edit),
-            "/auto" => Some(ChatMode::Auto),
-            _ => None,
-        }
-    }
-
-    #[test]
-    fn plan_command_parses_to_plan_mode() {
-        assert_eq!(classify_mode_command("/plan"), Some(ChatMode::Plan));
-    }
-
-    #[test]
-    fn edit_command_parses_to_edit_mode() {
-        assert_eq!(classify_mode_command("/edit"), Some(ChatMode::Edit));
-    }
-
-    #[test]
-    fn auto_command_parses_to_auto_mode() {
-        assert_eq!(classify_mode_command("/auto"), Some(ChatMode::Auto));
-    }
-
-    #[test]
-    fn unknown_slash_command_does_not_match_mode() {
-        assert_eq!(classify_mode_command("/banana"), None);
-        assert_eq!(classify_mode_command("/help"), None);
-        assert_eq!(classify_mode_command("/planz"), None);
-        assert_eq!(classify_mode_command(""), None);
-    }
-
-    #[test]
-    fn default_mode_is_edit() {
-        assert_eq!(ChatMode::default(), ChatMode::Edit);
-    }
-
-    #[test]
-    fn mode_labels_are_stable() {
-        assert_eq!(ChatMode::Plan.label(), "plan");
-        assert_eq!(ChatMode::Edit.label(), "edit");
-        assert_eq!(ChatMode::Auto.label(), "auto");
-    }
-
-    #[test]
-    fn only_plan_intercepts_writes() {
-        assert!(ChatMode::Plan.intercepts_writes());
-        assert!(!ChatMode::Edit.intercepts_writes());
-        assert!(!ChatMode::Auto.intercepts_writes());
-    }
-
-    /// Guard: ensure `CommandResult::SetMode` is publicly constructible — this
-    /// prevents accidental loss of the variant during future refactors.
-    #[test]
-    fn set_mode_variant_is_constructible() {
-        let r = CommandResult::SetMode(ChatMode::Plan);
-        match r {
-            CommandResult::SetMode(m) => assert_eq!(m, ChatMode::Plan),
-            _ => panic!("expected SetMode variant"),
-        }
-    }
-
-    /// Guard: ensure `CommandResult::HandledWithOutput` survives future
-    /// refactors. The P3 chat TUI rearch depends on this variant existing
-    /// so command output gets routed through the ratatui mirror instead of
-    /// raw `println!` (which corrupts the alt-screen under raw mode — see
-    /// `chat-tui-rootcause-2026-05-13.md` root cause B).
-    #[test]
-    fn handled_with_output_variant_is_constructible() {
-        let r = CommandResult::HandledWithOutput("hello".to_string());
-        match r {
-            CommandResult::HandledWithOutput(s) => assert_eq!(s, "hello"),
-            _ => panic!("expected HandledWithOutput variant"),
-        }
-    }
-
-    #[test]
-    fn command_registry_covers_all_known_parser_commands() {
-        let mut commands = BTreeSet::new();
-        for spec in super::command_specs() {
-            assert!(commands.insert(spec.name), "duplicate command spec: {}", spec.name);
-            for alias in spec.aliases {
-                assert!(commands.insert(*alias), "duplicate command alias: {alias}");
-            }
-        }
-        for cmd in [
-            "/help",
-            "/quit",
-            "/exit",
-            "/plan",
-            "/edit",
-            "/auto",
-            "/tools",
-            "/cost",
-            "/workers",
-            "/model",
-            "/provider",
-            "/resume",
-            "/branch",
-            "/rewind",
-            "/apply",
-            "/memory",
-            "/export",
-            "/copy",
-            "/theme",
-            "/lang",
-            "/language",
-            "/clear",
-            "/new",
-            "/compact",
-            "/bg",
-            "/sessions",
-            "/shell",
-            "/pty",
-            "/transcript",
-            "/diff",
-            "/attach",
-            "/logs",
-            "/steer",
-            "/kill",
-            "/detach",
-            "/approve",
-            "/deny",
-        ] {
-            assert!(commands.contains(cmd), "registry must list parser command {cmd}");
-        }
-    }
-
-    #[test]
-    fn help_text_is_generated_from_command_registry() {
-        let help = super::help_text();
-        for spec in super::command_specs() {
-            assert!(help.contains(spec.name), "/help must list {}: {help}", spec.name);
-            assert!(
-                help.contains(spec.description),
-                "/help must include description for {}: {help}",
-                spec.name
-            );
-            for alias in spec.aliases {
-                assert!(help.contains(alias), "/help must list alias {alias}: {help}");
-            }
-        }
-        assert!(help.contains("/theme"), "drift regression: /theme must be in help");
-        assert!(help.contains("/approve"), "drift regression: /approve must be in help");
-        assert!(help.contains("/deny"), "drift regression: /deny must be in help");
-        assert!(
-            help.contains("History view & copy"),
-            "help must explain history viewing and copy options: {help}"
-        );
-        assert!(
-            help.contains("mouse wheel")
-                && help.contains("Drag across transcript rows")
-                && help.contains("prx chat --plain")
-                && help.contains("/copy latest|N")
-                && help.contains("/export md|json"),
-            "help must mention mouse scrolling, drag selection, plain mode, /copy, and /export: {help}"
-        );
-    }
-
-    #[cfg(feature = "terminal-tui")]
-    #[tokio::test]
-    async fn slash_model_show_current_emits_system_message() {
-        let memory = NoneMemory::new();
-        let tools: Vec<Box<dyn Tool>> = Vec::new();
-        let session = crate::chat::session::ChatSession::new("kimi-code", "kimi-code");
-        let ctx = CommandContext {
-            model_name: "kimi-code",
-            provider_name: "kimi-code",
-            chat_session: &session,
-            tools_registry: &tools,
-            mem: &memory,
-        };
-
-        let text = command_output(super::dispatch("/model", &ctx).await);
-
-        assert!(text.contains("Current model: kimi-code"));
-        // BUG-07: bare `/model` now advertises the live-switch command.
-        assert!(text.contains("/model <name>"));
-        assert_system_message_added(text, "Current model: kimi-code");
-    }
-
-    #[tokio::test]
-    async fn slash_model_lists_release_catalog_models() {
-        let memory = NoneMemory::new();
-        let tools: Vec<Box<dyn Tool>> = Vec::new();
-        let session = crate::chat::session::ChatSession::new("openai-codex", "gpt-6.2-sol");
-        let ctx = CommandContext {
-            model_name: "gpt-6.2-sol",
-            provider_name: "openai-codex",
-            chat_session: &session,
-            tools_registry: &tools,
-            mem: &memory,
-        };
-        let text = command_output(super::dispatch("/model", &ctx).await);
-        let current = crate::i18n::tr_args("chat.cmd.model_current", &[("model", ctx.model_name)]);
-        assert_eq!(
-            text,
-            format!(
-                "{current}\nAvailable (openai-codex): gpt-6.2-sol, o4-mini, gpt-6.2-astra, gpt-6-astra, gpt-6.1-sol, gpt-6.1-terra, gpt-6-luna, gpt-5.3-codex, gpt-5.1"
-            ),
-            "current feedback and release order must be preserved"
-        );
-    }
-
-    /// Bug #3: the `dispatch` fallback for `/provider <name>` must no longer tell
-    /// the user to restart (hot-switch is now wired in the chat run loop). It
-    /// reports an in-session switch instead.
-    #[cfg(feature = "terminal-tui")]
-    #[tokio::test]
-    async fn slash_provider_switch_does_not_require_restart() {
-        let memory = NoneMemory::new();
-        let tools: Vec<Box<dyn Tool>> = Vec::new();
-        let session = crate::chat::session::ChatSession::new("kimi-code", "kimi-code");
-        let ctx = CommandContext {
-            model_name: "kimi-code",
-            provider_name: "kimi-code",
-            chat_session: &session,
-            tools_registry: &tools,
-            mem: &memory,
-        };
-
-        let text = command_output(super::dispatch("/provider openrouter", &ctx).await);
-
-        assert!(
-            !text.to_lowercase().contains("restart"),
-            "provider switch must not ask the user to restart: {text}"
-        );
-        assert!(
-            text.contains("openrouter"),
-            "feedback should name the target provider: {text}"
-        );
-    }
-
-    #[cfg(feature = "terminal-tui")]
-    #[tokio::test]
-    async fn slash_tools_lists_registered_emits_system_message() {
-        let memory = NoneMemory::new();
-        let tools: Vec<Box<dyn Tool>> = vec![Box::new(TestTool)];
-        let session = crate::chat::session::ChatSession::new("kimi-code", "kimi-code");
-        let ctx = CommandContext {
-            model_name: "kimi-code",
-            provider_name: "kimi-code",
-            chat_session: &session,
-            tools_registry: &tools,
-            mem: &memory,
-        };
-
-        let text = command_output(super::dispatch("/tools", &ctx).await);
-
-        assert!(text.contains("Ready tool capabilities (1):"));
-        assert!(text.contains("test_tool"));
-        assert!(text.contains("Test tool description"));
-        let detail = command_output(super::dispatch("/tools test_tool", &ctx).await);
-        assert!(detail.contains("Ready: executable native backend 'test_tool' is registered"));
-        assert_system_message_added(text, "Ready tool capabilities (1):");
-    }
-
-    /// BUG-08 round-2: `/export md` must contain the actual conversation bodies,
-    /// not just the header. Build a session with real turns (mirroring what the
-    /// ReduxDriver `Completed` arm now populates) and assert the exported
-    /// Markdown carries every user/assistant message body.
-    #[test]
-    fn export_md_includes_all_turn_bodies() {
-        let mut session = crate::chat::session::ChatSession::new("kimi-code", "kimi2.6");
-        session.add_user_turn("EXPORT_USER_MSG_ALPHA");
-        session.add_assistant_turn("EXPORT_ASSISTANT_MSG_BETA", Vec::new());
-        session.add_user_turn("EXPORT_USER_MSG_GAMMA");
-        session.add_assistant_turn("EXPORT_ASSISTANT_MSG_DELTA", Vec::new());
-
-        let body = export_session_body_in_unique_tempdir(&session, "md");
-
-        // Every turn body present (not just the Provider/Model/Date header).
-        assert!(body.contains("EXPORT_USER_MSG_ALPHA"), "user turn 1 missing: {body}");
-        assert!(body.contains("EXPORT_ASSISTANT_MSG_BETA"), "assistant turn 1 missing");
-        assert!(body.contains("EXPORT_USER_MSG_GAMMA"), "user turn 2 missing");
-        assert!(body.contains("EXPORT_ASSISTANT_MSG_DELTA"), "assistant turn 2 missing");
-        assert!(body.contains("**You**"), "user role label missing");
-        assert!(body.contains("**PRX**"), "assistant role label missing");
-        // Header present and file is materially larger than the empty-session case.
-        assert!(body.contains("kimi2.6"), "model header missing");
-        assert!(body.len() > 200, "export looks truncated/empty: {} bytes", body.len());
-    }
-
-    /// BUG-08 round-2: JSON export round-trips every turn body.
-    #[test]
-    fn export_json_includes_all_turn_bodies() {
-        let mut session = crate::chat::session::ChatSession::new("kimi-code", "kimi2.6");
-        session.add_user_turn("JSON_USER_EPSILON");
-        session.add_assistant_turn("JSON_ASSISTANT_ZETA", Vec::new());
-
-        let body = export_session_body_in_unique_tempdir(&session, "json");
-
-        assert!(body.contains("JSON_USER_EPSILON"));
-        assert!(body.contains("JSON_ASSISTANT_ZETA"));
-        let parsed = crate::chat::session::ChatSession::from_json(&body).expect("test: json must re-parse");
-        assert_eq!(parsed.turn_count(), 2);
-    }
-
-    #[test]
-    fn export_json_includes_usage_metadata_without_breaking_session_import() {
-        let mut session = crate::chat::session::ChatSession::new("openai", "gpt-4o-mini");
-        session.add_user_turn("usage json");
-        session.add_assistant_turn("metered response", Vec::new());
-        session
-            .token_usage_records
-            .push(crate::chat::session::MainSessionTokenUsageRecord {
-                root_agent: None,
-                settlement_id: None,
-                provider: "openai".to_string(),
-                model: "gpt-4o-mini".to_string(),
-                prompt_tokens: 1_000,
-                completion_tokens: 500,
-                total_tokens: 1_500,
-                cache_creation_input_tokens: 0,
-                cache_read_input_tokens: 0,
-                source: crate::llm::route_decision::TokenUsageSource::Reported,
-                cost_usd: Some(0.0105),
-                settlement_class: None,
-            });
-
-        let body = export_session_body_in_unique_tempdir(&session, "json");
-
-        let parsed = crate::chat::session::ChatSession::from_json(&body).expect("extra usage field must be ignored");
-        assert_eq!(parsed.turn_count(), 2);
-
-        let value: serde_json::Value = serde_json::from_str(&body).expect("json export should parse");
-        assert_eq!(
-            value
-                .pointer("/usage/totals/total_tokens")
-                .and_then(serde_json::Value::as_u64),
-            Some(1_500)
-        );
-        assert_eq!(
-            value
-                .pointer("/usage/totals/real_tokens")
-                .and_then(serde_json::Value::as_u64),
-            Some(1_500)
-        );
-        assert_eq!(
-            value
-                .pointer("/usage/totals/estimated_tokens")
-                .and_then(serde_json::Value::as_u64),
-            Some(0)
-        );
-        assert_eq!(
-            value
-                .pointer("/usage/turns/0/turn_index")
-                .and_then(serde_json::Value::as_u64),
-            Some(1)
-        );
-        assert_eq!(
-            value
-                .pointer("/usage/turns/0/source")
-                .and_then(serde_json::Value::as_str),
-            Some("reported")
-        );
-        assert_eq!(
-            value
-                .pointer("/usage/records/0/provider")
-                .and_then(serde_json::Value::as_str),
-            Some("openai")
-        );
-    }
-
-    #[test]
-    fn export_md_includes_compact_usage_totals_line() {
-        let mut session = crate::chat::session::ChatSession::new("ollama", "llama3");
-        session.add_user_turn("usage md");
-        session.add_assistant_turn("metered response", Vec::new());
-        session
-            .token_usage_records
-            .push(crate::chat::session::MainSessionTokenUsageRecord {
-                root_agent: None,
-                settlement_id: None,
-                provider: "ollama".to_string(),
-                model: "llama3".to_string(),
-                prompt_tokens: 1_000,
-                completion_tokens: 500,
-                total_tokens: 1_500,
-                cache_creation_input_tokens: 0,
-                cache_read_input_tokens: 0,
-                source: crate::llm::route_decision::TokenUsageSource::Estimated,
-                cost_usd: None,
-                settlement_class: None,
-            });
-
-        let body = export_session_body_in_unique_tempdir(&session, "md");
-
-        assert!(
-            body.contains("**Usage**: ~1.5k tok (real 0, est ~1.5k) | **Cost**: cost unknown"),
-            "usage line missing: {body}"
-        );
-    }
-
-    /// Phase 3: `/cost` reports metered prompt/completion/total tokens and cost,
-    /// not transcript chars/4.
-    #[cfg(feature = "terminal-tui")]
-    #[tokio::test]
-    async fn slash_cost_reports_metered_tokens_and_cost() {
-        let memory = NoneMemory::new();
-        let tools: Vec<Box<dyn Tool>> = Vec::new();
-        let mut session = crate::chat::session::ChatSession::new("kimi-code", "kimi2.6");
-        session.add_user_turn("a fairly long user question that should produce a measurable char count");
-        session.add_assistant_turn(
-            "an equally substantial assistant reply with plenty of characters",
-            Vec::new(),
-        );
-        session
-            .token_usage_records
-            .push(crate::chat::session::MainSessionTokenUsageRecord {
-                root_agent: None,
-                settlement_id: None,
-                provider: "openai".to_string(),
-                model: "gpt-4o-mini".to_string(),
-                prompt_tokens: 1_000,
-                completion_tokens: 500,
-                total_tokens: 1_500,
-                cache_creation_input_tokens: 0,
-                cache_read_input_tokens: 0,
-                source: crate::llm::route_decision::TokenUsageSource::Reported,
-                cost_usd: Some(0.0105),
-                settlement_class: None,
-            });
-        let ctx = CommandContext {
-            model_name: "kimi2.6",
-            provider_name: "kimi-code",
-            chat_session: &session,
-            tools_registry: &tools,
-            mem: &memory,
-        };
-
-        let text = command_output(super::dispatch("/cost", &ctx).await);
-
-        assert!(text.contains("Turns:        2"), "cost should report 2 turns: {text}");
-        assert!(
-            text.contains("Prompt tokens:     1.0k (incl. cache)"),
-            "prompt tokens missing: {text}"
-        );
-        assert!(
-            text.contains("Completion tokens: 500"),
-            "completion tokens missing: {text}"
-        );
-        assert!(text.contains("Total tokens:      1.5k"), "total tokens missing: {text}");
-        assert!(
-            text.contains("Source split:      real 1.5k, est ~0"),
-            "source split missing: {text}"
-        );
-        assert!(
-            text.contains("Cost:              $0.0105"),
-            "display cost missing: {text}"
-        );
-        assert!(
-            !text.contains("Total chars"),
-            "chars/4 estimate must not be reported: {text}"
-        );
-    }
-
-    #[cfg(feature = "terminal-tui")]
-    #[tokio::test]
-    async fn slash_cost_reports_cache_token_breakdown_when_present() {
-        let memory = NoneMemory::new();
-        let tools: Vec<Box<dyn Tool>> = Vec::new();
-        let mut session = crate::chat::session::ChatSession::new("anthropic", "claude-sonnet-4-20250514");
-        session
-            .token_usage_records
-            .push(crate::chat::session::MainSessionTokenUsageRecord {
-                root_agent: None,
-                settlement_id: None,
-                provider: "anthropic".to_string(),
-                model: "claude-sonnet-4-20250514".to_string(),
-                prompt_tokens: 1_500,
-                completion_tokens: 200,
-                total_tokens: 1_700,
-                cache_creation_input_tokens: 300,
-                cache_read_input_tokens: 700,
-                source: crate::llm::route_decision::TokenUsageSource::Reported,
-                cost_usd: Some(0.005_835),
-                settlement_class: None,
-            });
-        let ctx = CommandContext {
-            model_name: "claude-sonnet-4-20250514",
-            provider_name: "anthropic",
-            chat_session: &session,
-            tools_registry: &tools,
-            mem: &memory,
-        };
-
-        let text = command_output(super::dispatch("/cost", &ctx).await);
-
-        assert!(
-            text.contains("Prompt tokens:     1.5k (incl. cache)"),
-            "prompt total should include cache tokens: {text}"
-        );
-        assert!(text.contains("Cache write tokens: 300"), "cache write missing: {text}");
-        assert!(text.contains("Cache read tokens:  700"), "cache read missing: {text}");
-    }
-
-    /// Phase 3: estimated records are visibly marked with `~`.
-    #[cfg(feature = "terminal-tui")]
-    #[tokio::test]
-    async fn slash_cost_marks_estimated_usage() {
-        let memory = NoneMemory::new();
-        let tools: Vec<Box<dyn Tool>> = Vec::new();
-        let mut session = crate::chat::session::ChatSession::new("kimi-code", "kimi2.6");
-        session
-            .token_usage_records
-            .push(crate::chat::session::MainSessionTokenUsageRecord {
-                root_agent: None,
-                settlement_id: None,
-                provider: "other".to_string(),
-                model: "estimated-model".to_string(),
-                prompt_tokens: 0,
-                completion_tokens: 250,
-                total_tokens: 250,
-                cache_creation_input_tokens: 0,
-                cache_read_input_tokens: 0,
-                source: crate::llm::route_decision::TokenUsageSource::Estimated,
-                cost_usd: Some(0.0001),
-                settlement_class: None,
-            });
-        let ctx = CommandContext {
-            model_name: "kimi2.6",
-            provider_name: "kimi-code",
-            chat_session: &session,
-            tools_registry: &tools,
-            mem: &memory,
-        };
-
-        let text = command_output(super::dispatch("/cost", &ctx).await);
-
-        assert!(
-            text.contains("Total tokens:      ~250"),
-            "estimated total should be marked: {text}"
-        );
-        assert!(
-            text.contains("Source split:      real 0, est ~250"),
-            "estimated split missing: {text}"
-        );
-    }
-
-    /// Phase 3: no-price models surface unknown cost instead of `$0`.
-    #[cfg(feature = "terminal-tui")]
-    #[tokio::test]
-    async fn slash_cost_reports_unknown_for_unpriced_usage() {
-        let memory = NoneMemory::new();
-        let tools: Vec<Box<dyn Tool>> = Vec::new();
-        let mut session = crate::chat::session::ChatSession::new("ollama", "llama3");
-        session
-            .token_usage_records
-            .push(crate::chat::session::MainSessionTokenUsageRecord {
-                root_agent: None,
-                settlement_id: None,
-                provider: "ollama".to_string(),
-                model: "llama3".to_string(),
-                prompt_tokens: 100,
-                completion_tokens: 50,
-                total_tokens: 150,
-                cache_creation_input_tokens: 0,
-                cache_read_input_tokens: 0,
-                source: crate::llm::route_decision::TokenUsageSource::Reported,
-                cost_usd: None,
-                settlement_class: None,
-            });
-        let ctx = CommandContext {
-            model_name: "llama3",
-            provider_name: "ollama",
-            chat_session: &session,
-            tools_registry: &tools,
-            mem: &memory,
-        };
-
-        let text = command_output(super::dispatch("/cost", &ctx).await);
-
-        assert!(
-            text.contains("Cost:              cost unknown"),
-            "unknown cost missing: {text}"
-        );
-        assert!(
-            !text.contains("Cost:              $0"),
-            "unknown cost must not be rendered as zero: {text}"
-        );
-    }
-
-    /// BUG-06 round-2: empty session still reports zero.
-    #[cfg(feature = "terminal-tui")]
-    #[tokio::test]
-    async fn slash_cost_reports_zero_for_empty_session() {
-        let memory = NoneMemory::new();
-        let tools: Vec<Box<dyn Tool>> = Vec::new();
-        let session = crate::chat::session::ChatSession::new("kimi-code", "kimi2.6");
-        let ctx = CommandContext {
-            model_name: "kimi2.6",
-            provider_name: "kimi-code",
-            chat_session: &session,
-            tools_registry: &tools,
-            mem: &memory,
-        };
-
-        let text = command_output(super::dispatch("/cost", &ctx).await);
-
-        assert!(
-            text.contains("Turns:        0"),
-            "empty session cost must be 0 turns: {text}"
-        );
-        assert!(
-            text.contains("Total tokens:      0"),
-            "empty session should report 0 tokens: {text}"
-        );
-        assert!(
-            text.contains("Cost:              $0.0000"),
-            "empty session should report zero known cost: {text}"
-        );
-    }
-
-    #[tokio::test]
-    async fn slash_msg_stays_unregistered_in_command_dispatch() {
-        let memory = NoneMemory::new();
-        let tools: Vec<Box<dyn Tool>> = Vec::new();
-        let session = crate::chat::session::ChatSession::new("mock", "prx-model");
-        let ctx = CommandContext {
-            model_name: "prx-model",
-            provider_name: "mock",
-            chat_session: &session,
-            tools_registry: &tools,
-            mem: &memory,
-        };
-        assert!(matches!(
-            super::dispatch("/msg local prx-session hello", &ctx).await,
-            CommandResult::HandledWithOutput(text)
-                if text == "Unknown command: /msg local prx-session hello. Type /help for available commands."
-        ));
-    }
-
-    #[tokio::test]
-    async fn slash_resume_parses_list_last_and_id() {
-        let memory = NoneMemory::new();
-        let tools: Vec<Box<dyn Tool>> = Vec::new();
-        let session = crate::chat::session::ChatSession::new("kimi-code", "kimi2.6");
-        let ctx = CommandContext {
-            model_name: "kimi2.6",
-            provider_name: "kimi-code",
-            chat_session: &session,
-            tools_registry: &tools,
-            mem: &memory,
-        };
-
-        assert!(matches!(
-            super::dispatch("/resume", &ctx).await,
-            CommandResult::ResumeAction(ResumeCommand::List)
-        ));
-        assert!(matches!(
-            super::dispatch("/resume last", &ctx).await,
-            CommandResult::ResumeAction(ResumeCommand::Last)
-        ));
-        assert!(matches!(
-            super::dispatch("/resume abc-123", &ctx).await,
-            CommandResult::ResumeAction(ResumeCommand::Id(id)) if id == "abc-123"
-        ));
-    }
-
-    #[tokio::test]
-    async fn slash_branch_and_rewind_parse_history_actions() {
-        let memory = NoneMemory::new();
-        let tools: Vec<Box<dyn Tool>> = Vec::new();
-        let session = crate::chat::session::ChatSession::new("kimi-code", "kimi2.6");
-        let ctx = CommandContext {
-            model_name: "kimi2.6",
-            provider_name: "kimi-code",
-            chat_session: &session,
-            tools_registry: &tools,
-            mem: &memory,
-        };
-
-        assert!(matches!(
-            super::dispatch("/branch", &ctx).await,
-            CommandResult::HistoryAction(super::HistoryCommand::BranchList)
-        ));
-        assert!(matches!(
-            super::dispatch("/branch 2", &ctx).await,
-            CommandResult::HistoryAction(super::HistoryCommand::Branch(n)) if n == "2"
-        ));
-        assert!(matches!(
-            super::dispatch("/rewind 1", &ctx).await,
-            CommandResult::HistoryAction(super::HistoryCommand::Rewind(n)) if n == "1"
-        ));
-        assert!(matches!(
-            super::dispatch("/rewind", &ctx).await,
-            CommandResult::HistoryAction(super::HistoryCommand::Rewind(n)) if n.is_empty()
-        ));
-    }
-
-    #[test]
-    fn export_redacts_session_content_without_losing_unicode_or_tool_shape() {
-        let secret = "AKIAABCDEFGHIJKLMNOP";
-        let mut session = crate::chat::session::ChatSession::new("provider", "model");
-        session.title = format!("\u{42d}\u{43a}\u{441}\u{43f}\u{43e}\u{440}\u{442} {secret} ✅");
-        session.add_assistant_turn(
-            &format!("Unicode preserved: \u{41f}\u{440}\u{438}\u{432}\u{435}\u{442} 🌍; secret={secret}"),
-            vec![crate::chat::session::ToolCallSummary {
-                name: "shell".to_string(),
-                args_preview: format!(r#"{{"password":"tiny","cmd":"echo {secret} مرحبا","count":2}}"#),
-                success: true,
-                task_id: Some(3),
-                sequence: Some(4),
-            }],
-        );
-
-        let json = export_session_body_in_unique_tempdir(&session, "json");
-        let markdown = export_session_body_in_unique_tempdir(&session, "md");
-        assert!(!json.contains(secret));
-        assert!(!markdown.contains(secret));
-        assert!(json.contains("\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}"));
-        let decoded: crate::chat::session::ChatSession = serde_json::from_str(&json).unwrap();
-        let tool_call = decoded
-            .turns
-            .first()
-            .and_then(|turn| turn.tool_calls.first())
-            .expect("tool summary shape must round-trip");
-        assert_eq!(tool_call.task_id, Some(3));
-        assert_eq!(tool_call.sequence, Some(4));
-        assert!(tool_call.args_preview.contains("[REDACTED]"));
-        let args: serde_json::Value = serde_json::from_str(&tool_call.args_preview).unwrap();
-        assert_eq!(
-            args.get("password").and_then(serde_json::Value::as_str),
-            Some("[REDACTED]")
-        );
-        assert_eq!(args.get("count").and_then(serde_json::Value::as_i64), Some(2));
-    }
-
-    /// USERINFO-2: `/provider` and `/export` name the provider; a `custom:`
-    /// URL may carry `user:password@`.
-    #[tokio::test]
-    async fn provider_feedback_and_export_name_the_provider_without_url_userinfo() {
-        const LABEL: &str = "custom:http://u:SECRET-fixture-pw@127.0.0.1:1/v1";
-        let memory = NoneMemory::new();
-        let tools: Vec<Box<dyn Tool>> = Vec::new();
-        let session = crate::chat::session::ChatSession::new(LABEL, "fixture-model");
-        let ctx = CommandContext {
-            model_name: "fixture-model",
-            provider_name: LABEL,
-            chat_session: &session,
-            tools_registry: &tools,
-            mem: &memory,
-        };
-        let mut rendered = vec![
-            command_output(super::dispatch("/provider", &ctx).await),
-            command_output(super::dispatch(&format!("/provider {LABEL}"), &ctx).await),
-        ];
-        rendered.push(export_session_body_in_unique_tempdir(&session, "md"));
-        rendered.push(export_session_body_in_unique_tempdir(&session, "json"));
-        for text in rendered {
-            assert!(text.contains("[redacted]@127.0.0.1:1"), "{text}");
-            assert!(!text.contains("SECRET-fixture-pw"), "{text}");
-        }
-    }
-}
+mod mode_tests;

@@ -49,6 +49,17 @@
             continue;
         }
 
+        if user_input == "/mcp" || user_input.starts_with("/mcp ") {
+            let rest = user_input.strip_prefix("/mcp").unwrap_or_default().trim();
+            if rest.is_empty() {
+                let snapshot = commands::mcp::snapshot_from_mcp_tool(ctx.mcp_tool.as_deref());
+                emit_chat_output(&commands::mcp::format_mcp_status(&snapshot));
+            } else {
+                emit_chat_output(&crate::i18n::tr("chat.cmd.mcp_usage"));
+            }
+            continue;
+        }
+
         if is_queue_command(&user_input) {
             emit_chat_output(&format_input_backlog_report(&input_backlog, &turn_scheduler, 8));
             continue;

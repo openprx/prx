@@ -112,8 +112,11 @@ pub(super) fn status_bar_effort_label(provider: &str, model: &str, options: &Pro
 pub(super) fn format_model_feedback(provider_name: &str, model_name: &str) -> String {
     let mut feedback = crate::i18n::tr_args("chat.cmd.model_current", &[("model", model_name)]);
     if let Ok(release) = ReleaseCatalog::embedded_ref() {
-        let mut models = release.listed_models(provider_name);
-        models.sort_by_key(|model| !model.is_active());
+        let models: Vec<_> = release
+            .listed_models(provider_name)
+            .into_iter()
+            .filter(|model| model.is_active())
+            .collect();
         if !models.is_empty() {
             let names = models.iter().map(|model| model.api_model.as_str()).collect::<Vec<_>>();
             let provider = crate::providers::redact_endpoint_userinfo(provider_name);

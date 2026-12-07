@@ -473,7 +473,15 @@ fn slash_menu_navigation_and_enter_insert_command_name() {
     );
     assert_eq!(state.input.text(), "/model ");
     assert_eq!(state.input.cursor, (0, "/model ".len()));
-    assert!(state.slash_menu.is_none(), "selecting closes slash menu");
+    let arg_menu = state
+        .slash_menu
+        .as_ref()
+        .expect("selecting /model opens second-level menu with static save-default option");
+    assert!(
+        arg_menu.entries.iter().any(|entry| entry.label == "save-default"),
+        "static save-default option should remain available even with empty model catalog: {:?}",
+        arg_menu.entries
+    );
 }
 
 #[test]
@@ -811,13 +819,11 @@ fn slash_menu_model_release_catalog_candidates() {
         "gpt-6.1-sol",
         "gpt-6.1-terra",
         "gpt-6-luna",
-        "gpt-5.3-codex",
-        "gpt-5.1",
     ];
     assert_eq!(
         models.iter().map(|model| model.name.as_str()).collect::<Vec<_>>(),
         expected,
-        "configured default must remain first, with active then deprecated release models and no retired rows"
+        "configured default must remain first, with active release models only and no deprecated or retired rows"
     );
     assert_eq!(
         models.first().map(|model| model.description.clone()),
@@ -834,12 +840,16 @@ fn slash_menu_model_release_catalog_candidates() {
             );
         }
         let menu = state.slash_menu.as_ref().expect("release model menu");
+        let mut expected_labels = expected.to_vec();
+        if command == "/model " {
+            expected_labels.push("save-default");
+        }
         assert_eq!(
             menu.entries
                 .iter()
                 .map(|entry| entry.label.as_str())
                 .collect::<Vec<_>>(),
-            expected,
+            expected_labels,
             "release models must appear for {command}"
         );
     }
@@ -1020,5 +1030,367 @@ fn slash_model_menu_exposes_catalog_effort_levels_in_bottom_footer() {
     assert_eq!(
         dispatch_global_key(key(KeyCode::Enter), &mut state),
         KeyDispatch::Submitted("/model gpt-6.2-sol max".to_string())
+    );
+}
+
+#[test]
+fn slash_menu_mcp_completion_submit_and_narrow_wrap() {
+    use crate::chat::commands::mcp::{McpServerStatusEntry, McpStatusSnapshot, format_mcp_status_in};
+    use crate::i18n::LocaleId;
+
+    let mut state = TuiState::new("p", "m");
+    for ch in "/mc".chars() {
+        assert_eq!(
+            dispatch_global_key(key(KeyCode::Char(ch)), &mut state),
+            KeyDispatch::Consumed
+        );
+    }
+    let menu = state.slash_menu.as_ref().expect("/mc should open slash menu");
+    assert_eq!(
+        menu.entries.iter().map(|e| e.label.as_str()).collect::<Vec<_>>(),
+        vec!["/mcp"]
+    );
+    assert_eq!(
+        dispatch_global_key(key(KeyCode::Enter), &mut state),
+        KeyDispatch::Submitted("/mcp".to_string())
+    );
+    assert!(state.input.is_empty());
+    assert!(state.slash_menu.is_none());
+
+    // Render empty and populated MCP outputs in a narrow 36-column terminal (en + zh-CN).
+    let empty_snapshot = McpStatusSnapshot::Available {
+        servers: Vec::new(),
+        config_error: None,
+    };
+    let populated_snapshot = McpStatusSnapshot::Available {
+        servers: vec![
+            McpServerStatusEntry {
+                name: "alpha-docs-server".to_string(),
+                transport: "http".to_string(),
+                status: "connected".to_string(),
+                tool_count: 3,
+                last_error: None,
+            },
+            McpServerStatusEntry {
+                name: "local-files".to_string(),
+                transport: "stdio".to_string(),
+                status: "error".to_string(),
+                tool_count: 0,
+                last_error: Some("process exited before handshake".to_string()),
+            },
+        ],
+        config_error: None,
+    };
+
+    let zh_empty_prefix: String = crate::i18n::catalog::lookup(LocaleId::ZhCn, "chat.cmd.mcp_empty")
+        .chars()
+        .take(6)
+        .collect();
+    for (locale, expected_empty, expected_server) in [
+        (LocaleId::En, "No MCP servers".to_string(), "alpha-docs-server"),
+        (LocaleId::ZhCn, zh_empty_prefix, "alpha-docs-server"),
+    ] {
+        let mut narrow = TuiState::new("p", "m");
+        narrow.push_system_message(&format_mcp_status_in(&empty_snapshot, locale));
+        narrow.push_system_message(&format_mcp_status_in(&populated_snapshot, locale));
+        let mut scroll = FullscreenTranscriptScroll::default();
+        let rows = fullscreen_rows(&narrow, 36, 20, &mut scroll);
+        let joined = rows.join("\n");
+        let compact: String = joined.chars().filter(|ch| !ch.is_whitespace()).collect();
+        let expected_compact: String = expected_empty.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(
+            compact.contains(&expected_compact),
+            "narrow terminal must render MCP empty state ({locale:?}): {joined}"
+        );
+        assert!(
+            joined.contains(expected_server),
+            "narrow terminal must render MCP server row ({locale:?}): {joined}"
+        );
+    }
+}
+
+#[test]
+fn slash_menu_discovers_queue_workers_mouse_and_compact_options() {
+    // TUI-02: /queue and /queue status
+    let mut queue_state = TuiState::new("p", "m");
+    for ch in "/qu".chars() {
+        assert_eq!(
+            dispatch_global_key(key(KeyCode::Char(ch)), &mut queue_state),
+            KeyDispatch::Consumed
+        );
+    }
+    assert!(
+        queue_state
+            .slash_menu
+            .as_ref()
+            .expect("/qu menu")
+            .entries
+            .iter()
+            .any(|e| e.label == "/queue")
+    );
+    assert_eq!(
+        dispatch_global_key(key(KeyCode::Tab), &mut queue_state),
+        KeyDispatch::Consumed
+    );
+    assert_eq!(queue_state.input.text(), "/queue ");
+    assert!(
+        queue_state
+            .slash_menu
+            .as_ref()
+            .expect("/queue arg menu")
+            .entries
+            .iter()
+            .any(|e| e.label == "status")
+    );
+
+    // TUI-03: /workers status, /mouse native|app, /compact [focus]
+    let mut workers_state = TuiState::new("p", "m");
+    for ch in "/workers ".chars() {
+        assert_eq!(
+            dispatch_global_key(key(KeyCode::Char(ch)), &mut workers_state),
+            KeyDispatch::Consumed
+        );
+    }
+    assert!(
+        workers_state
+            .slash_menu
+            .as_ref()
+            .expect("/workers arg menu")
+            .entries
+            .iter()
+            .any(|e| e.label == "status")
+    );
+
+    let mut mouse_state = TuiState::new("p", "m");
+    for ch in "/mouse ".chars() {
+        assert_eq!(
+            dispatch_global_key(key(KeyCode::Char(ch)), &mut mouse_state),
+            KeyDispatch::Consumed
+        );
+    }
+    let mouse_labels: Vec<_> = mouse_state
+        .slash_menu
+        .as_ref()
+        .expect("/mouse arg menu")
+        .entries
+        .iter()
+        .map(|e| e.label.as_str())
+        .collect();
+    assert_eq!(mouse_labels, vec!["native", "app"]);
+
+    let mut compact_state = TuiState::new("p", "m");
+    for ch in "/compact".chars() {
+        assert_eq!(
+            dispatch_global_key(key(KeyCode::Char(ch)), &mut compact_state),
+            KeyDispatch::Consumed
+        );
+    }
+    let compact_entry = compact_state
+        .slash_menu
+        .as_ref()
+        .expect("/compact command menu")
+        .entries
+        .iter()
+        .find(|e| e.label == "/compact")
+        .expect("/compact entry");
+    assert_eq!(compact_entry.args_hint, "[focus]");
+    assert_eq!(
+        dispatch_global_key(key(KeyCode::Char(' ')), &mut compact_state),
+        KeyDispatch::Consumed
+    );
+    assert!(
+        compact_state.slash_menu.is_none(),
+        "/compact free-text focus should not force static candidates"
+    );
+}
+
+#[test]
+fn slash_menu_merges_static_options_with_dynamic_candidates() {
+    // TUI-06: /model save-default with empty catalog AND non-empty catalog + prefix filter
+    let mut empty_model_state = TuiState::new("openai", "gpt-5.2");
+    for ch in "/model ".chars() {
+        assert_eq!(
+            dispatch_global_key(key(KeyCode::Char(ch)), &mut empty_model_state),
+            KeyDispatch::Consumed
+        );
+    }
+    let empty_labels: Vec<_> = empty_model_state
+        .slash_menu
+        .as_ref()
+        .expect("/model menu open even when catalog empty")
+        .entries
+        .iter()
+        .map(|e| e.label.as_str())
+        .collect();
+    assert_eq!(empty_labels, vec!["save-default"]);
+
+    let mut populated_model_state = TuiState::new("openai", "gpt-5.2");
+    populated_model_state.provider_model_catalog = vec![SlashProviderModelCatalog {
+        provider: "openai".to_string(),
+        models: vec![SlashModelCandidate {
+            name: "gpt-5-mini".to_string(),
+            description: "Fast model".to_string(),
+        }],
+    }];
+    for ch in "/model ".chars() {
+        assert_eq!(
+            dispatch_global_key(key(KeyCode::Char(ch)), &mut populated_model_state),
+            KeyDispatch::Consumed
+        );
+    }
+    let labels: Vec<_> = populated_model_state
+        .slash_menu
+        .as_ref()
+        .expect("/model populated menu")
+        .entries
+        .iter()
+        .map(|e| e.label.as_str())
+        .collect();
+    assert_eq!(labels, vec!["gpt-5-mini", "save-default"]);
+
+    for ch in "sa".chars() {
+        assert_eq!(
+            dispatch_global_key(key(KeyCode::Char(ch)), &mut populated_model_state),
+            KeyDispatch::Consumed
+        );
+    }
+    let filtered_labels: Vec<_> = populated_model_state
+        .slash_menu
+        .as_ref()
+        .expect("/model sa filtered menu")
+        .entries
+        .iter()
+        .map(|e| e.label.as_str())
+        .collect();
+    assert_eq!(filtered_labels, vec!["save-default"]);
+
+    // TUI-06: /steer and /kill include --daemon with empty AND non-empty live sessions + prefix filter
+    for cmd in ["/steer ", "/kill "] {
+        let mut empty_sess = TuiState::new("p", "m");
+        for ch in cmd.chars() {
+            assert_eq!(
+                dispatch_global_key(key(KeyCode::Char(ch)), &mut empty_sess),
+                KeyDispatch::Consumed
+            );
+        }
+        let empty_entries: Vec<_> = empty_sess
+            .slash_menu
+            .as_ref()
+            .unwrap_or_else(|| panic!("{cmd} should open menu with --daemon even when live sessions empty"))
+            .entries
+            .iter()
+            .map(|e| e.label.as_str())
+            .collect();
+        assert_eq!(empty_entries, vec!["--daemon"]);
+
+        let mut live_sess = TuiState::new("p", "m");
+        live_sess.sessions_cache = vec![entry(3)];
+        for ch in cmd.chars() {
+            assert_eq!(
+                dispatch_global_key(key(KeyCode::Char(ch)), &mut live_sess),
+                KeyDispatch::Consumed
+            );
+        }
+        let live_entries: Vec<_> = live_sess
+            .slash_menu
+            .as_ref()
+            .unwrap_or_else(|| panic!("{cmd} live menu open"))
+            .entries
+            .iter()
+            .map(|e| e.label.as_str())
+            .collect();
+        assert_eq!(live_entries, vec!["#3", "--daemon"]);
+
+        for ch in "--d".chars() {
+            assert_eq!(
+                dispatch_global_key(key(KeyCode::Char(ch)), &mut live_sess),
+                KeyDispatch::Consumed
+            );
+        }
+        let daemon_filtered: Vec<_> = live_sess
+            .slash_menu
+            .as_ref()
+            .unwrap_or_else(|| panic!("{cmd}--d filtered menu"))
+            .entries
+            .iter()
+            .map(|e| e.label.as_str())
+            .collect();
+        assert_eq!(daemon_filtered, vec!["--daemon"]);
+    }
+}
+
+#[test]
+fn slash_menu_lists_all_registered_commands() {
+    let menu = SlashMenuState::new("");
+    let labels: std::collections::BTreeSet<&str> = menu.entries.iter().map(|e| e.label.as_str()).collect();
+    for spec in crate::chat::commands::command_specs() {
+        assert!(
+            labels.contains(spec.name),
+            "slash menu must expose registered command {}",
+            spec.name
+        );
+    }
+}
+
+#[test]
+fn slash_menu_model_catalog_excludes_deprecated_and_retired_release_models() {
+    let config = crate::config::Config {
+        default_provider: Some("openai-codex".into()),
+        default_model: Some("gpt-6.2-sol".into()),
+        model_routes: vec![crate::config::ModelRouteConfig {
+            settings: Default::default(),
+            hint: "fast-custom".into(),
+            provider: "openai-codex".into(),
+            model: "custom-route-model".into(),
+            api_key: None,
+            credential_ref: None,
+        }],
+        router: Default::default(),
+        ..Default::default()
+    };
+    let catalog = slash_provider_model_catalog_from_config(&config);
+    let mut state = TuiState::new("openai-codex", "gpt-6.2-sol");
+    state.provider_model_catalog = catalog;
+
+    for ch in "/model ".chars() {
+        assert_eq!(
+            dispatch_global_key(key(KeyCode::Char(ch)), &mut state),
+            KeyDispatch::Consumed
+        );
+    }
+
+    let menu = state.slash_menu.as_ref().expect("/model menu open");
+    let labels: Vec<&str> = menu.entries.iter().map(|e| e.label.as_str()).collect();
+    assert!(
+        labels.contains(&"gpt-6.2-sol"),
+        "active default must appear: {labels:?}"
+    );
+    assert!(
+        labels.contains(&"o4-mini"),
+        "active release model must appear: {labels:?}"
+    );
+    assert!(
+        labels.contains(&"custom-route-model"),
+        "configured [[model_routes]] model must still appear: {labels:?}"
+    );
+    assert!(
+        menu.entries
+            .iter()
+            .any(|e| e.label == "custom-route-model" && e.description.contains("fast-custom")),
+        "configured [[model_routes]] hint description must remain intact: {:?}",
+        menu.entries
+    );
+    for excluded in ["gpt-5.3-codex", "gpt-5.1", "gpt-5.2-codex", "gpt-5-codex"] {
+        assert!(
+            !labels.contains(&excluded),
+            "deprecated or retired release model `{excluded}` must not appear in /model menu: {labels:?}"
+        );
+    }
+    assert!(
+        menu.entries
+            .iter()
+            .all(|e| !e.description.to_ascii_lowercase().contains("deprecated")),
+        "no candidate should carry a deprecated marker: {:?}",
+        menu.entries
     );
 }
