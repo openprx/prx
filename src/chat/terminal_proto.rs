@@ -289,28 +289,67 @@ fn display_image_iterm2(data: &[u8], name: &str) -> io::Result<()> {
     stdout.flush()
 }
 
-/// Copy text to clipboard using OSC 52 escape sequence.
+/// Copy text to the system clipboard.
 ///
-/// Works in terminals that support OSC 52 (xterm, kitty, iTerm2, WezTerm, etc.).
+/// Prefers the in-process native clipboard (`arboard`), falls back to platform
+/// clipboard utilities (`pbcopy`, `wl-copy`, `xclip`, `xsel`, `clip.exe`), syncs
+/// the tmux paste buffer when inside tmux, and emits OSC 52 only when native
+/// clipboard backends fail or when running over SSH.
 pub fn copy_to_clipboard(text: &str) -> io::Result<()> {
     let text = without_inert_marker_breaks(text);
     let text = text.as_ref();
-    let commands = native_clipboard_commands(
-        std::env::consts::OS,
-        std::env::var_os("WAYLAND_DISPLAY").is_some(),
-        std::env::var_os("WSL_INTEROP").is_some() || std::env::var_os("WSL_DISTRO_NAME").is_some(),
-    );
-    for (program, args) in commands {
-        if copy_to_command(program, args, text).is_ok() {
-            break;
+    let mut native_ok = copy_via_arboard(text);
+    if !native_ok {
+        let commands = native_clipboard_commands(
+            std::env::consts::OS,
+            std::env::var_os("WAYLAND_DISPLAY").is_some(),
+            std::env::var_os("WSL_INTEROP").is_some() || std::env::var_os("WSL_DISTRO_NAME").is_some(),
+        );
+        for (program, args) in commands {
+            if copy_to_command(program, args, text).is_ok() {
+                native_ok = true;
+                break;
+            }
         }
     }
-    if let Err(error) = copy_to_tmux_buffer(text) {
-        tracing::debug!(error = %crate::agent::diagnostics::error_class(&error), "tmux clipboard handoff failed; falling back to OSC 52");
+    let in_tmux = std::env::var_os("TMUX").is_some();
+    if in_tmux && let Err(error) = copy_to_tmux_buffer(text) {
+        tracing::debug!(error = %crate::agent::diagnostics::error_class(&error), "tmux clipboard handoff failed");
     }
-    let mut stdout = io::stdout().lock();
-    write!(stdout, "{}", osc52_clipboard_sequence(text))?;
-    stdout.flush()
+    let over_ssh = std::env::var_os("SSH_TTY").is_some() || std::env::var_os("SSH_CONNECTION").is_some();
+    if !native_ok || over_ssh {
+        let seq = osc52_clipboard_sequence(text);
+        let wire = if in_tmux {
+            format!("\x1bPtmux;\x1b{seq}\x1b\\")
+        } else {
+            seq
+        };
+        let mut stdout = io::stdout().lock();
+        write!(stdout, "{wire}")?;
+        stdout.flush()?;
+    }
+    Ok(())
+}
+
+fn copy_via_arboard(text: &str) -> bool {
+    #[cfg(feature = "terminal-tui")]
+    {
+        match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text.to_owned())) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::debug!(
+                    error = %crate::agent::diagnostics::error_class(&error),
+                    "arboard clipboard write failed; falling back to native command"
+                );
+                false
+            }
+        }
+    }
+    #[cfg(not(feature = "terminal-tui"))]
+    {
+        let _ = text;
+        false
+    }
 }
 
 /// `text` without the zero-width space that makes a pasted media marker inert

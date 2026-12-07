@@ -56,12 +56,6 @@ pub(super) fn ink_bg() -> Color {
     rgb(ui_theme::active_palette().select_bg)
 }
 
-/// Subtle surface wash for transcript drag-selection.
-#[inline]
-pub(super) fn ink_tint() -> Color {
-    rgb(ui_theme::active_palette().tint_bg)
-}
-
 /// Dark foreground for text placed on bright accent pills.
 #[inline]
 pub(super) fn ink_dark() -> Color {

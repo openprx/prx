@@ -7,9 +7,7 @@ use super::render_chrome::{
     current_animation_tick, format_turn_duration, render_active_session_view, render_fullscreen_overlays,
     spinner_frame_for_tick, turn_elapsed_ms, viewing_header_style, viewing_header_text,
 };
-use super::render_input::{
-    input_visual_rows_for_width, render_approval, render_input, render_new_output_notice, wrap_line_ranges,
-};
+use super::render_input::{input_visual_rows_for_width, render_approval, render_input, render_new_output_notice};
 use super::status_line::render_status_line;
 use super::status_style;
 use super::task_panel::{PanelRows, render_task_panel, task_panel_rows};
@@ -107,22 +105,68 @@ pub(crate) fn transcript_render_row_at_point<V: BottomChromeView + ?Sized>(
 }
 
 pub(crate) fn transcript_plain_rows<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> Vec<String> {
+    let w = width.max(1);
     let mut lines: Vec<Line<'_>> = Vec::new();
-    push_conversation_transcript_lines(&mut lines, state, width.max(1));
+    push_conversation_transcript_lines(&mut lines, state, w);
     push_live_turn_transcript_lines(&mut lines, state);
     if lines.is_empty() {
         lines.push(Line::from(crate::i18n::tr("chat.transcript.empty_short")));
     }
 
-    lines
+    let trailing_blank = lines
         .iter()
-        .flat_map(|line| {
-            let text: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
-            wrap_line_ranges(&text, usize::from(width.max(1)))
-                .into_iter()
-                .map(move |(start, end)| text.get(start..end).unwrap_or("").to_string())
-        })
-        .collect()
+        .rev()
+        .take_while(|line| line.spans.iter().all(|span| span.content.as_ref().trim().is_empty()))
+        .count();
+    let char_rows = usize::from(wrapped_rows_for_lines(&lines, w));
+    let cap = u16::try_from(char_rows.saturating_add(lines.len()).saturating_add(2))
+        .unwrap_or(u16::MAX)
+        .max(1);
+    let area = Rect::new(0, 0, w, cap);
+    let mut buf = Buffer::empty(area);
+    let line_count = lines.len();
+    Paragraph::new(Text::from(lines))
+        .wrap(Wrap { trim: false })
+        .render(area, &mut buf);
+
+    let mut last_non_empty: Option<u16> = None;
+    for y in 0..cap {
+        for x in 0..w {
+            if let Some(cell) = buf.cell((x, y))
+                && !cell.symbol().trim().is_empty()
+            {
+                last_non_empty = Some(y);
+                break;
+            }
+        }
+    }
+    let total_rows = last_non_empty.map_or_else(
+        || line_count.min(usize::from(cap)).max(1),
+        |last| {
+            usize::from(last)
+                .saturating_add(1)
+                .saturating_add(trailing_blank)
+                .min(usize::from(cap))
+        },
+    );
+
+    let mut rows = Vec::with_capacity(total_rows);
+    for y in 0..u16::try_from(total_rows).unwrap_or(cap) {
+        let mut row = String::new();
+        let mut x: u16 = 0;
+        while x < w {
+            if let Some(cell) = buf.cell((x, y)) {
+                let sym = cell.symbol();
+                row.push_str(sym);
+                let step = u16::try_from(unicode_width::UnicodeWidthStr::width(sym).max(1)).unwrap_or(1);
+                x = x.saturating_add(step);
+            } else {
+                x = x.saturating_add(1);
+            }
+        }
+        rows.push(row.trim_end().to_owned());
+    }
+    rows
 }
 
 /// The transcript rows of the finalized conversation at `width` columns.
@@ -782,7 +826,7 @@ pub(super) fn render_fullscreen_transcript<V: BottomChromeView + ?Sized>(
     frame.render_widget(paragraph, area);
     if let Some(selection) = selection {
         let top_scroll = usize::from(top_scroll);
-        let highlight = Style::default().bg(status_style::ink_tint());
+        let highlight = Style::default().add_modifier(Modifier::REVERSED);
         for screen_row in 0..area.height {
             let rendered_row = top_scroll.saturating_add(usize::from(screen_row));
             if let Some((start, end)) = selection.columns_for_row(rendered_row, usize::from(area.width)) {
