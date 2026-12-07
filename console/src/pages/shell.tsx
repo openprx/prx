@@ -42,6 +42,7 @@ import { Changes } from "./changes";
 import { Channels } from "./channels";
 import { Chat } from "./chat";
 import { Config } from "./config";
+import { Connectors } from "./connectors";
 import { Cost } from "./cost";
 import { DecisionEngine } from "./decision-engine";
 import { Diy } from "./diy";
@@ -177,6 +178,7 @@ export function Shell() {
     "/sessions": Sessions,
     "/terminals": Terminals,
     "/channels": Channels,
+    "/connectors": Connectors,
     "/runtime": Runtime,
     "/approvals": Approvals,
     "/xin": Xin,

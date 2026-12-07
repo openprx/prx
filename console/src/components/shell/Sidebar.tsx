@@ -8,6 +8,7 @@ import {
   Palette,
   PanelLeft,
   PanelLeftClose,
+  Plug,
   Plus,
   Search,
   Settings,
@@ -37,6 +38,7 @@ import { toast } from "../ui/toast";
 const PINNED_PANELS = [
   { path: "/agents", label: "nav.agents" as MessageKey, icon: Users },
   { path: "/channels", label: "nav.channels" as MessageKey, icon: Network },
+  { path: "/connectors", label: "nav.connectors" as MessageKey, icon: Plug },
   { path: "/schedules", label: "nav.schedules" as MessageKey, icon: Clock },
   { path: "/market", label: "nav.market" as MessageKey, icon: Store },
   { path: "/diy", label: "nav.diy" as MessageKey, icon: Palette },

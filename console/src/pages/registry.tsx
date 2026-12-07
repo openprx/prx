@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Network,
   Palette,
+  Plug,
   ScrollText,
   Server,
   Settings,
@@ -67,6 +68,7 @@ export const groups = [
   {
     label: "group.ecosystem",
     pages: [
+      ["connectors", Plug],
       ["market", Store],
       ["diy", Palette],
     ],

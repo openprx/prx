@@ -42,6 +42,7 @@ import {
 import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
 import { toast } from "../ui/toast";
+import { BrowserRecorderPanel } from "./BrowserRecorderPanel";
 
 const DEFAULT_VIEWPORT_WIDTH = 1280;
 const DEFAULT_VIEWPORT_HEIGHT = 800;
@@ -900,6 +901,9 @@ export function BrowserLiveDrawer() {
                   </Show>
                 </Show>
               </form>
+
+              {/* Phase 2B Teach Task recorder toolbar, timeline, and Save as Skill modal */}
+              <BrowserRecorderPanel session={session()} onSessionUpdated={upsertSession} />
 
               {/* Notice / Error strip */}
               <Show when={streamError() || streamNotice()}>
