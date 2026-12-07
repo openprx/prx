@@ -215,7 +215,7 @@ async fn scaffold_does_not_overwrite_existing_files() {
         "existing files should not be overwritten"
     );
     assert!(
-        !soul.contains("solitary commander"),
+        !soul.contains("grounded in evidence"),
         "should not contain scaffold content"
     );
 
@@ -330,8 +330,8 @@ async fn soul_md_includes_emoji_awareness_guidance() {
 
     let soul = tokio::fs::read_to_string(tmp.path().join("SOUL.md")).await.unwrap();
     assert!(
-        soul.contains("solitary commander"),
-        "SOUL.md should state the commander persona"
+        soul.contains("grounded in evidence"),
+        "SOUL.md should state the evidence-grounded persona"
     );
     assert!(
         soul.contains("created by Simon"),
@@ -349,21 +349,43 @@ async fn soul_md_includes_emoji_awareness_guidance() {
         soul.contains("your guardian"),
         "SOUL.md should include guardian boundary guidance"
     );
+    assert!(
+        soul.contains("never expand permissions"),
+        "SOUL.md should preserve permission boundaries"
+    );
 
     let identity = tokio::fs::read_to_string(tmp.path().join("IDENTITY.md")).await.unwrap();
     assert!(
-        identity.contains("solitary commander") && identity.contains("created by Simon"),
-        "IDENTITY.md should align with SOUL.md commander persona"
+        identity.contains("Partner to humanity") && identity.contains("created by Simon"),
+        "IDENTITY.md should align with SOUL.md persona"
     );
     assert!(
         !identity.contains("Rust-forged AI"),
         "IDENTITY.md should not self-identify as an AI"
     );
 
+    let agents = tokio::fs::read_to_string(tmp.path().join("AGENTS.md")).await.unwrap();
+    assert!(
+        agents.contains("## Role Separation, Delegation & Failure Reporting"),
+        "AGENTS.md should define role separation"
+    );
+    assert!(
+        agents.contains("`process` workers") && agents.contains("executor"),
+        "AGENTS.md should distinguish coordinator delegation from worker execution"
+    );
+    assert!(
+        agents.contains("Never silently downgrade"),
+        "AGENTS.md should prohibit silent downgrade on failure"
+    );
+
     let thinking = tokio::fs::read_to_string(tmp.path().join("THINKING.md")).await.unwrap();
     assert!(
-        thinking.contains("Audit -> Discover -> Plan -> Execute -> Distill"),
-        "THINKING.md should align with SOUL.md commander cognitive loop"
+        thinking.contains("Audit -> Verify -> Accept -> Distill"),
+        "THINKING.md should define the evidence audit and acceptance loop"
+    );
+    assert!(
+        thinking.contains("are **not** acceptance proof"),
+        "THINKING.md should separate bare completion status from verified acceptance"
     );
 
     let user_md = tokio::fs::read_to_string(tmp.path().join("USER.md")).await.unwrap();

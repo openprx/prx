@@ -120,4 +120,51 @@ mod tests {
             "Managed persona sentinel"
         );
     }
+
+    #[test]
+    fn fresh_initialize_writes_role_separated_templates_and_never_overwrites_existing_files() {
+        let root = tempfile::tempdir().unwrap();
+        initialize(root.path(), &ProjectContext::default()).unwrap();
+
+        let main = root.path().join("identities/main");
+        let soul = std::fs::read_to_string(main.join("SOUL.md")).unwrap();
+        let agents = std::fs::read_to_string(main.join("AGENTS.md")).unwrap();
+        let thinking = std::fs::read_to_string(main.join("THINKING.md")).unwrap();
+
+        assert!(soul.contains("concise communication"));
+        assert!(soul.contains("never expand permissions"));
+        assert!(!soul.contains("solitary commander"));
+
+        assert!(agents.contains("## Role Separation, Delegation & Failure Reporting"));
+        assert!(agents.contains("Main Session (Coordinator)"));
+        assert!(agents.contains("Child / Worker Sessions (Executors)"));
+        assert!(agents.contains("`process` workers"));
+        assert!(agents.contains("do **not** inherit the main session's obligation to delegate further"));
+        assert!(agents.contains("Never silently downgrade"));
+        assert!(agents.contains("never expand permissions or bypass authorization checks"));
+
+        assert!(thinking.contains("Audit -> Verify -> Accept -> Distill"));
+        assert!(thinking.contains("are **not** acceptance proof"));
+        assert!(thinking.contains("distills concise results"));
+
+        // Customize all three active role files and verify re-initialization never overwrites them.
+        std::fs::write(main.join("SOUL.md"), "# Custom SOUL\n").unwrap();
+        std::fs::write(main.join("AGENTS.md"), "# Custom AGENTS\n").unwrap();
+        std::fs::write(main.join("THINKING.md"), "# Custom THINKING\n").unwrap();
+
+        initialize(root.path(), &ProjectContext::default()).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(main.join("SOUL.md")).unwrap(),
+            "# Custom SOUL\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(main.join("AGENTS.md")).unwrap(),
+            "# Custom AGENTS\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(main.join("THINKING.md")).unwrap(),
+            "# Custom THINKING\n"
+        );
+    }
 }
