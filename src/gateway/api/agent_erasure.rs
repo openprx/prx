@@ -671,12 +671,25 @@ mod tests {
             .map(|line| serde_json::from_str(line).expect("test: json"))
             .collect();
         assert_eq!(events.len(), 1, "expected 1 session_ended event, got: {events:?}");
-        assert_eq!(events[0]["event"], "session_ended");
-        assert_eq!(events[0]["origin"], "gateway");
-        assert_eq!(events[0]["session"], session_key);
-        assert_eq!(events[0]["owner"], owner_id);
-        assert_eq!(events[0]["agent"], "main");
-        assert_eq!(events[0]["data"]["reason"], "history_erased");
-        assert_eq!(events[0]["data"]["surface"], "gateway");
+        let event = events.first().expect("test: session_ended event");
+        assert_eq!(
+            event.get("event").and_then(serde_json::Value::as_str),
+            Some("session_ended")
+        );
+        assert_eq!(event.get("origin").and_then(serde_json::Value::as_str), Some("gateway"));
+        assert_eq!(
+            event.get("session").and_then(serde_json::Value::as_str),
+            Some(session_key)
+        );
+        assert_eq!(event.get("owner").and_then(serde_json::Value::as_str), Some(owner_id));
+        assert_eq!(event.get("agent").and_then(serde_json::Value::as_str), Some("main"));
+        assert_eq!(
+            event.pointer("/data/reason").and_then(serde_json::Value::as_str),
+            Some("history_erased")
+        );
+        assert_eq!(
+            event.pointer("/data/surface").and_then(serde_json::Value::as_str),
+            Some("gateway")
+        );
     }
 }

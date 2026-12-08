@@ -1480,3 +1480,35 @@ fn extract_think_tags_concats_multiple_blocks() {
 fn extract_think_tags_returns_none_when_no_blocks() {
     assert!(extract_think_tags("no tags here").is_none());
 }
+
+#[test]
+fn requires_http1_only_includes_dashscope_coding_intl_and_maas_aliyuncs() {
+    let maas = OpenAiCompatibleProvider::new(
+        "BailianMaas",
+        "https://maas.aliyuncs.com/compatible-mode/v1",
+        None,
+        AuthStyle::Bearer,
+    );
+    assert!(maas.requires_http1_only());
+    assert!(maas.should_skip_warmup());
+
+    let dashscope = OpenAiCompatibleProvider::new(
+        "DashScope",
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        None,
+        AuthStyle::Bearer,
+    );
+    assert!(dashscope.requires_http1_only());
+
+    let coding_intl = OpenAiCompatibleProvider::new(
+        "CodingIntl",
+        "https://coding-intl.dashscope.aliyuncs.com/v1",
+        None,
+        AuthStyle::Bearer,
+    );
+    assert!(coding_intl.requires_http1_only());
+
+    let standard = OpenAiCompatibleProvider::new("OpenAI", "https://api.openai.com/v1", None, AuthStyle::Bearer);
+    assert!(!standard.requires_http1_only());
+    assert!(!standard.should_skip_warmup());
+}

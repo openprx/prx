@@ -326,9 +326,9 @@ fn s5_release_p0_1_gemini_cancel_midstream_via_real_path() {
     read_until_with_dsr(session, "mock/mock", PHASE_CAP);
     drain_with_dsr(session, Duration::from_millis(200));
     session.send("hi\r").expect("send hi");
-    // Reasoning progress proves the stream started. Final-answer text is
-    // buffered until the no-result check accepts it, so it is not a cancel signal.
-    read_until_with_dsr(session, "CANCEL_STREAM_READY", PHASE_CAP);
+    // Live categorized Thinking status (`~5 tok` from `"CANCEL_STREAM_READY"`)
+    // proves the reasoning chunk arrived while collapsed Turn Process hides raw reasoning text.
+    read_until_with_dsr(session, "Thinking · ~5 tok", PHASE_CAP);
     session
         .send(expectrl::ControlCode::EndOfText)
         .expect("mid-stream Ctrl+C");

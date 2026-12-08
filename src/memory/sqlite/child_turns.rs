@@ -451,8 +451,9 @@ mod tests {
 
         let before = sessions(&memory, &workspace, owner)?;
         assert_eq!(before.len(), 1);
-        assert_eq!(before[0].status, "running");
-        assert!(before[0].ended_at.is_none());
+        let before_row = before.first().expect("test: running child session");
+        assert_eq!(before_row.status, "running");
+        assert!(before_row.ended_at.is_none());
 
         let fabric = MemoryFabric::new(Arc::clone(&memory) as Arc<dyn Memory>, &workspace)
             .with_event_recording(MemoryEventRecording::default());
@@ -467,8 +468,9 @@ mod tests {
 
         let after = sessions(&memory, &workspace, owner)?;
         assert_eq!(after.len(), 1);
-        assert_eq!(after[0].status, "failed");
-        assert!(after[0].ended_at.is_some(), "ended_at must be set on startup failure");
+        let after_row = after.first().expect("test: failed child session");
+        assert_eq!(after_row.status, "failed");
+        assert!(after_row.ended_at.is_some(), "ended_at must be set on startup failure");
         Ok(())
     }
 
@@ -494,8 +496,9 @@ mod tests {
 
         let after = sessions(&memory, &workspace, owner)?;
         assert_eq!(after.len(), 1);
-        assert_eq!(after[0].status, "cancelled");
-        assert!(after[0].ended_at.is_some());
+        let after_row = after.first().expect("test: cancelled child session");
+        assert_eq!(after_row.status, "cancelled");
+        assert!(after_row.ended_at.is_some());
         Ok(())
     }
 
@@ -519,8 +522,9 @@ mod tests {
             )
             .await?;
         let finalized = sessions(&memory, &workspace, owner)?;
-        assert_eq!(finalized[0].status, "completed");
-        let finalized_ended_at = finalized[0].ended_at.expect("turn.finalized sets ended_at");
+        let finalized_row = finalized.first().expect("test: finalized child session");
+        assert_eq!(finalized_row.status, "completed");
+        let finalized_ended_at = finalized_row.ended_at.expect("turn.finalized sets ended_at");
 
         // A later worker.result.created must not clobber turn.finalized's status or ended_at.
         fabric
@@ -532,8 +536,9 @@ mod tests {
             )
             .await?;
         let after = sessions(&memory, &workspace, owner)?;
-        assert_eq!(after[0].status, "completed");
-        assert_eq!(after[0].ended_at, Some(finalized_ended_at));
+        let after_row = after.first().expect("test: child session after late worker result");
+        assert_eq!(after_row.status, "completed");
+        assert_eq!(after_row.ended_at, Some(finalized_ended_at));
         Ok(())
     }
 }

@@ -1194,7 +1194,7 @@ mod pinned_parent_process_binding_tests {
         assert_eq!(runtime_changed.drifted_sections, vec!["runtime".to_owned()]);
 
         // Tampering with section_digests itself must invalidate the HMAC seal.
-        let mut tampered_digests = binding.clone();
+        let mut tampered_digests = binding;
         tampered_digests
             .section_digests
             .insert("agent".to_owned(), "0000000000000000".to_owned());

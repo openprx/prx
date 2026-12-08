@@ -169,7 +169,7 @@ fn reduce_tool_started_resets_reasoning_active_and_tail_and_clears_provider_wait
     });
     let draft = state.stream.primary_streaming_draft().expect("test: draft exists");
     assert!(draft.reasoning_active);
-    assert!(!draft.reasoning_tail.is_empty());
+    assert_ne!(draft.reasoning_tail, "");
     assert!(state.ui.provider_wait.is_some());
 
     let _ = state.reduce(Action::ToolStarted {

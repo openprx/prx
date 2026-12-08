@@ -422,14 +422,16 @@ mod tests {
 
         let batch1 = inbox.poll()?;
         assert_eq!(batch1.len(), 1);
-        assert!(batch1[0].auto_start());
-        assert!(batch1[0].text.contains("first result"));
+        let first_item = batch1.first().expect("test: first batch item");
+        assert!(first_item.auto_start());
+        assert!(first_item.text.contains("first result"));
 
         // Second poll succeeds immediately without waiting for another notification or tick.
         let batch2 = inbox.poll()?;
         assert_eq!(batch2.len(), 1);
-        assert!(batch2[0].auto_start());
-        assert!(batch2[0].text.contains("second result"));
+        let second_item = batch2.first().expect("test: second batch item");
+        assert!(second_item.auto_start());
+        assert!(second_item.text.contains("second result"));
         Ok(())
     }
 }

@@ -91,7 +91,7 @@ fn fullscreen_activity_line_stays_working_without_reasoning() {
         "waiting without reasoning must not say Thinking: {rows:?}"
     );
     assert!(
-        !rendered.contains("~"),
+        !rendered.contains('~'),
         "no thinking token counter when there is no reasoning: {rows:?}"
     );
 }

@@ -124,7 +124,9 @@ pub enum AuthStyle {
 impl OpenAiCompatibleProvider {
     fn requires_http1_only(&self) -> bool {
         let normalized = self.base_url.to_ascii_lowercase();
-        normalized.contains("dashscope") || normalized.contains("coding-intl")
+        normalized.contains("dashscope")
+            || normalized.contains("coding-intl")
+            || normalized.contains("maas.aliyuncs.com")
     }
 
     fn should_skip_warmup(&self) -> bool {

@@ -1466,10 +1466,23 @@ mod tests {
             .map(|line| serde_json::from_str(line).expect("test: json"))
             .collect();
         assert_eq!(events.len(), 1, "expected 1 session_ended event, got: {events:?}");
-        assert_eq!(events[0]["event"], "session_ended");
-        assert_eq!(events[0]["origin"], "gateway");
-        assert_eq!(events[0]["session"], session_id);
-        assert_eq!(events[0]["data"]["reason"], "deregistered");
-        assert_eq!(events[0]["data"]["surface"], "chat_sessions");
+        let event = events.first().expect("test: session_ended event");
+        assert_eq!(
+            event.get("event").and_then(serde_json::Value::as_str),
+            Some("session_ended")
+        );
+        assert_eq!(event.get("origin").and_then(serde_json::Value::as_str), Some("gateway"));
+        assert_eq!(
+            event.get("session").and_then(serde_json::Value::as_str),
+            Some(session_id.as_str())
+        );
+        assert_eq!(
+            event.pointer("/data/reason").and_then(serde_json::Value::as_str),
+            Some("deregistered")
+        );
+        assert_eq!(
+            event.pointer("/data/surface").and_then(serde_json::Value::as_str),
+            Some("chat_sessions")
+        );
     }
 }

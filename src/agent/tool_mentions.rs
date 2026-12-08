@@ -323,7 +323,7 @@ mod tests {
         let changed = fit_system_prompt_to_tools(&mut messages, &tools);
 
         assert!(changed);
-        let content = &messages[0].content;
+        let content = &messages.first().expect("test: system message").content;
         assert!(
             !content.contains("delegate independent work to sessions or agents when useful"),
             "delegation clause must be stripped when neither sessions_spawn nor delegate is exposed: {content}"
@@ -343,7 +343,9 @@ mod tests {
             fit_system_prompt_to_tools(&mut messages, &tools);
 
             assert!(
-                messages[0]
+                messages
+                    .first()
+                    .expect("test: system message")
                     .content
                     .contains("delegate independent work to sessions or agents when useful"),
                 "delegation clause should stay when `{delegation_tool}` is exposed"
@@ -358,6 +360,12 @@ mod tests {
         let changed = fit_system_prompt_to_tools(&mut messages, &[]);
 
         assert!(changed);
-        assert!(!messages[0].content.contains("For complex work,"));
+        assert!(
+            !messages
+                .first()
+                .expect("test: system message")
+                .content
+                .contains("For complex work,")
+        );
     }
 }

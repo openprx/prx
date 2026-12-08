@@ -267,7 +267,7 @@ fn slash_menu_sources_match_legacy_and_redux_for_same_keys() {
         .collect::<Vec<_>>();
 
     assert_eq!(legacy_labels, redux_labels);
-    assert_eq!(redux_labels, vec!["gpt-parity"]);
+    assert_eq!(redux_labels, vec!["gpt-parity", "save-default"]);
 }
 
 #[cfg(feature = "terminal-tui")]
