@@ -39,7 +39,7 @@ unsuppressed advisory blocks `main` merges.
 
 Instead, please report them responsibly:
 
-1. **Email**: Send details to info@sylvode.org
+1. **Email**: Send details to soc@sylvode.org
 2. **GitHub**: Use [GitHub Security Advisories](https://github.com/openprx/prx/security/advisories/new)
 
 ### What to Include
