@@ -150,6 +150,11 @@ const STATE_RUNNING: u8 = 0;
 const STATE_KILL_REQUESTED: u8 = 1;
 const STATE_ABANDONED: u8 = 2;
 
+const OUTCOME_UNSET: u8 = 0;
+const OUTCOME_COMPLETED: u8 = 1;
+const OUTCOME_FAILED: u8 = 2;
+const OUTCOME_CANCELLED: u8 = 3;
+
 /// Stable identifier of one registered work item.
 ///
 /// Ids are monotonic for the life of the process and are never reused, so an
@@ -228,6 +233,7 @@ struct Slot {
     started: Instant,
     started_wall: SystemTime,
     state: AtomicU8,
+    terminal_outcome: AtomicU8,
     /// Cooperative cancellation for tool calls and sub-agent runs.
     cancel: Option<CancellationToken>,
     /// Set after `tokio::spawn` for sub-agent runs whose task may be aborted.
@@ -433,17 +439,137 @@ impl WorkGuard {
     pub fn kill_requested(&self) -> bool {
         self.slot.stored_state() == STATE_KILL_REQUESTED
     }
+
+    /// Record an explicit terminal disposition before this guard drops (`AWARE-03`).
+    pub fn mark_terminal_status(&self, status: crate::observability::awareness::WorkerLifecycleStatus) {
+        let code = encode_terminal_outcome(status);
+        if code != OUTCOME_UNSET {
+            self.slot.terminal_outcome.store(code, Ordering::Release);
+        }
+    }
+}
+
+const fn encode_terminal_outcome(status: crate::observability::awareness::WorkerLifecycleStatus) -> u8 {
+    use crate::observability::awareness::WorkerLifecycleStatus;
+    match status {
+        WorkerLifecycleStatus::Completed => OUTCOME_COMPLETED,
+        WorkerLifecycleStatus::Failed => OUTCOME_FAILED,
+        WorkerLifecycleStatus::Cancelled => OUTCOME_CANCELLED,
+        WorkerLifecycleStatus::Running | WorkerLifecycleStatus::NeedsInput | WorkerLifecycleStatus::Orphaned => {
+            OUTCOME_UNSET
+        }
+    }
+}
+
+/// Mark the terminal disposition of any live work item carrying `run_id` so its RAII `Drop`
+/// emits `Completed` vs `Failed` vs `Cancelled` distinctly (`AWARE-03`, `AW-T05`).
+pub fn mark_run_terminal_status(run_id: &str, status: crate::observability::awareness::WorkerLifecycleStatus) {
+    let trimmed = run_id.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let code = encode_terminal_outcome(status);
+    if code == OUTCOME_UNSET {
+        return;
+    }
+    for slot in REGISTRY.slots() {
+        if slot.run_id.as_deref() == Some(trimmed) {
+            slot.terminal_outcome.store(code, Ordering::Release);
+        }
+    }
+}
+
+fn infer_worker_origin(kind: WorkKind, name: &str) -> &'static str {
+    if name.starts_with("cron ") || name.starts_with("xin ") {
+        "schedule"
+    } else if name.starts_with("channel:") || name.starts_with("channel_send") {
+        "channel"
+    } else {
+        match kind {
+            WorkKind::Turn => "user",
+            WorkKind::ToolCall | WorkKind::SubAgent | WorkKind::Process => "model",
+        }
+    }
+}
+
+fn publish_slot_worker_state(
+    slot: &Slot,
+    status: crate::observability::awareness::WorkerLifecycleStatus,
+    detail_override: Option<String>,
+) {
+    use crate::observability::awareness::{
+        AwarenessEntityScope, AwarenessHub, AwarenessPublishInput, ErasureTag, RedactedOperationalState,
+        WorkerStateSnapshot, sanitize_awareness_text,
+    };
+    let entity_id = format!("work:w{}", slot.id);
+    let parent_run_id = slot.parent.and_then(|pid| {
+        REGISTRY
+            .get(pid)
+            .and_then(|parent_slot| parent_slot.run_id.clone())
+            .or_else(|| Some(Arc::from(format!("w{pid}"))))
+    });
+    let elapsed_ms = u64::try_from(slot.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let detail = detail_override.or_else(|| {
+        if slot.kind == WorkKind::Process {
+            // Keep only the executable token for OS child processes so raw command arguments never enter awareness.
+            let prog = slot.name.split_whitespace().next().unwrap_or("process");
+            let base = prog.rsplit('/').next().unwrap_or(prog);
+            Some(sanitize_awareness_text(base))
+        } else {
+            Some(sanitize_awareness_text(&slot.name))
+        }
+    });
+    let mut scope =
+        AwarenessEntityScope::system_global(None).with_erasure_tag(ErasureTag::Run(Arc::from(format!("w{}", slot.id))));
+    if let Some(run_id) = slot.run_id.as_ref() {
+        scope = scope.with_erasure_tag(ErasureTag::Run(Arc::clone(run_id)));
+    }
+    let snap = WorkerStateSnapshot {
+        work_kind: Arc::from(slot.kind.as_str()),
+        status,
+        run_id: slot.run_id.clone(),
+        parent_run_id,
+        agent_id: None,
+        origin: Arc::from(infer_worker_origin(slot.kind, &slot.name)),
+        elapsed_ms,
+        detail,
+    };
+    let mut input = AwarenessPublishInput::new(
+        "runtime_registry",
+        entity_id,
+        scope,
+        RedactedOperationalState::Worker(snap),
+    )
+    .without_coalesce();
+    if let Some(run_id) = slot.run_id.as_ref() {
+        input = input.with_correlation_id(Arc::clone(run_id));
+    }
+    AwarenessHub::global().publish(input);
 }
 
 impl Drop for WorkGuard {
     fn drop(&mut self) {
+        use crate::observability::awareness::WorkerLifecycleStatus;
         if self.cleanup_pending || (self.slot.kind == WorkKind::Process && !self.reaped) {
             // The Rust owner is gone but the OS process may not be. Keep the
             // row; `snapshot_all` classifies it against the OS and retires it
             // once the pid is genuinely gone.
             self.slot.state.store(STATE_ABANDONED, Ordering::Relaxed);
+            publish_slot_worker_state(&self.slot, WorkerLifecycleStatus::Orphaned, None);
         } else {
             REGISTRY.remove(self.slot.id);
+            let terminal_status = match self.slot.terminal_outcome.load(Ordering::Acquire) {
+                OUTCOME_COMPLETED => WorkerLifecycleStatus::Completed,
+                OUTCOME_FAILED => WorkerLifecycleStatus::Failed,
+                OUTCOME_CANCELLED => WorkerLifecycleStatus::Cancelled,
+                _ if self.slot.stored_state() == STATE_KILL_REQUESTED
+                    || self.slot.cancel.as_ref().is_some_and(CancellationToken::is_cancelled) =>
+                {
+                    WorkerLifecycleStatus::Cancelled
+                }
+                _ => WorkerLifecycleStatus::Completed,
+            };
+            publish_slot_worker_state(&self.slot, terminal_status, None);
         }
         if self.slot.kind == WorkKind::SubAgent {
             // Removed or abandoned: either way no longer live.
@@ -473,6 +599,7 @@ fn register(
         started: Instant::now(),
         started_wall: SystemTime::now(),
         state: AtomicU8::new(STATE_RUNNING),
+        terminal_outcome: AtomicU8::new(OUTCOME_UNSET),
         cancel,
         abort: RwLock::new(None),
         steer: RwLock::new(None),
@@ -483,6 +610,11 @@ fn register(
         warnings: AtomicU32::new(0),
     });
     REGISTRY.insert(Arc::clone(&slot));
+    publish_slot_worker_state(
+        &slot,
+        crate::observability::awareness::WorkerLifecycleStatus::Running,
+        None,
+    );
     WorkGuard {
         slot,
         reaped: false,
@@ -820,7 +952,14 @@ pub fn snapshot_all() -> Vec<WorkSnapshot> {
     for slot in REGISTRY.slots() {
         match slot.reported_state() {
             Some(state) => snapshots.push(slot.snapshot(state)),
-            None => REGISTRY.remove(slot.id),
+            None => {
+                REGISTRY.remove(slot.id);
+                publish_slot_worker_state(
+                    &slot,
+                    crate::observability::awareness::WorkerLifecycleStatus::Completed,
+                    Some("orphan_reclaimed".to_owned()),
+                );
+            }
         }
     }
     snapshots.sort_by_key(|snapshot| snapshot.id);

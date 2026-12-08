@@ -616,9 +616,10 @@ async fn submit_console_message_inner(
             ));
         }
     };
-    if let Err(error) = mailbox::register(&state, mailbox_envelope, mailbox_principal) {
+    if let Err(error) = mailbox::register(&state, mailbox_envelope.clone(), mailbox_principal) {
         tracing::warn!(error=%crate::agent::diagnostics::error_class(&error),"Console mailbox registration refused");
     }
+    publish_console_flow_ingress(&mailbox_envelope, message.len(), async_mode || rf.is_some());
 
     // Establish monitor ownership synchronously, before constructing work that
     // cancellation or registry abortion can drop without ever polling.
@@ -837,6 +838,7 @@ async fn run_console_message_job_work(
         } => (proof, Some(guard), owner_authenticated),
     };
     let runtime_envelope = source_proof.envelope().clone();
+    let mut console_flow_guard = ConsoleFlowTurnGuard::enter(&runtime_envelope);
     let runtime =
         crate::messaging::runtime::MessagingRuntime::for_config(&turn_runtime.config_generation.effective).ok();
     let address = runtime.as_ref().map(|runtime| {
@@ -1225,10 +1227,11 @@ async fn run_console_message_job_work(
         } else {
             serde_json::to_value(SendMessageResponse {
                 status: "ok".to_string(),
-                reply,
+                reply: reply.clone(),
             })
             .map_err(|error| format!("Failed to encode session reply: {error}"))?
         };
+        console_flow_guard.complete_delivered(reply.len());
         Ok(jobs::JobOutput::new(StatusCode::OK, body))
     };
     let result = child_cleanup
@@ -1239,6 +1242,7 @@ async fn run_console_message_job_work(
         .await
         .map_err(|error| crate::providers::sanitize_api_error(&error.to_string()));
     if let Err(error) = &result {
+        console_flow_guard.fail(cancellation.is_cancelled(), Some(error.as_str()));
         terminal_guard
             .finish_failure(&anyhow::anyhow!(error.clone()), cancellation.is_cancelled())
             .await
@@ -1248,8 +1252,206 @@ async fn run_console_message_job_work(
                     terminal_guard.failure_reason()
                 )
             })?;
+    } else if !console_flow_guard.is_settled() {
+        console_flow_guard.fail(cancellation.is_cancelled(), Some("console_turn_refused"));
     }
     result
+}
+
+fn build_console_flow_scope(envelope: &RuntimeEnvelope, run_id: &str, owner_id: &str) -> crate::observability::awareness::AwarenessEntityScope {
+    use crate::observability::awareness::{AwarenessEntityScope, ErasureTag};
+    let session_arc: std::sync::Arc<str> = std::sync::Arc::from(envelope.session_key.as_str());
+    let mut scope = AwarenessEntityScope::for_owner(envelope.workspace_id.as_str(), owner_id)
+        .with_session(std::sync::Arc::clone(&session_arc))
+        .with_erasure_tag(ErasureTag::Session(session_arc))
+        .with_erasure_tag(ErasureTag::Run(std::sync::Arc::from(run_id)));
+    if let Some(agent) = envelope.agent_id.as_deref().filter(|s| !s.is_empty()) {
+        let agent_arc: std::sync::Arc<str> = std::sync::Arc::from(agent);
+        scope = scope
+            .with_agent(std::sync::Arc::clone(&agent_arc))
+            .with_erasure_tag(ErasureTag::Agent(agent_arc));
+    }
+    scope
+}
+
+fn emit_console_flow_event(
+    envelope: &RuntimeEnvelope,
+    stage: crate::observability::awareness::MessageFlowStage,
+    payload_bytes: Option<u64>,
+    transport_ack: crate::observability::awareness::AckStatus,
+    latency_ms: Option<u64>,
+    error_code: Option<String>,
+) {
+    use crate::observability::awareness::{
+        AckStatus, AwarenessHub, AwarenessPublishInput, FlowDirection, MessageFlowSnapshot, RedactedOperationalState,
+    };
+    let Some(run_id) = envelope.run_id.as_deref().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let owner_id = envelope.resolved_owner_id();
+    let peer_fp = crate::security::op_id::ref_for_channel_recipient("web_console", &owner_id);
+    let scope = build_console_flow_scope(envelope, run_id, &owner_id);
+    let snap = MessageFlowSnapshot {
+        channel: std::sync::Arc::from("web_console"),
+        direction: FlowDirection::Bidirectional,
+        stage,
+        peer_fingerprint: std::sync::Arc::from(peer_fp),
+        transport_ack,
+        recipient_read: AckStatus::Unknown,
+        payload_bytes,
+        latency_ms,
+        retry_count: 0,
+        error_code,
+    };
+    AwarenessHub::global().publish(
+        AwarenessPublishInput::new(
+            "web_console",
+            format!("flow:{run_id}"),
+            scope,
+            RedactedOperationalState::MessageFlow(snap),
+        )
+        .with_correlation_id(run_id.to_owned())
+        .without_coalesce(),
+    );
+}
+
+fn publish_console_flow_ingress(envelope: &RuntimeEnvelope, payload_len: usize, queued: bool) {
+    use crate::observability::awareness::{AckStatus, MessageFlowStage};
+    let bytes = u64::try_from(payload_len).ok();
+    emit_console_flow_event(
+        envelope,
+        MessageFlowStage::InboundReceived,
+        bytes,
+        AckStatus::Unknown,
+        Some(0),
+        None,
+    );
+    emit_console_flow_event(
+        envelope,
+        MessageFlowStage::Routed,
+        bytes,
+        AckStatus::Unknown,
+        Some(0),
+        None,
+    );
+    if queued {
+        emit_console_flow_event(
+            envelope,
+            MessageFlowStage::Queued,
+            bytes,
+            AckStatus::Unknown,
+            Some(0),
+            None,
+        );
+    }
+}
+
+struct ConsoleFlowTurnGuard {
+    envelope: RuntimeEnvelope,
+    started_at: std::time::Instant,
+    settled: bool,
+}
+
+impl ConsoleFlowTurnGuard {
+    fn enter(envelope: &RuntimeEnvelope) -> Self {
+        use crate::observability::awareness::{AckStatus, MessageFlowStage};
+        emit_console_flow_event(
+            envelope,
+            MessageFlowStage::Processing,
+            None,
+            AckStatus::Unknown,
+            Some(0),
+            None,
+        );
+        Self {
+            envelope: envelope.clone(),
+            started_at: std::time::Instant::now(),
+            settled: false,
+        }
+    }
+
+    const fn is_settled(&self) -> bool {
+        self.settled
+    }
+
+    fn elapsed_ms(&self) -> Option<u64> {
+        u64::try_from(self.started_at.elapsed().as_millis()).ok()
+    }
+
+    fn complete_delivered(&mut self, reply_len: usize) {
+        use crate::observability::awareness::{AckStatus, DeliveryAckKind, FlowTerminalOutcome, MessageFlowStage};
+        if self.settled {
+            return;
+        }
+        self.settled = true;
+        let bytes = u64::try_from(reply_len).ok();
+        let latency = self.elapsed_ms();
+        emit_console_flow_event(
+            &self.envelope,
+            MessageFlowStage::ResponseGenerated,
+            bytes,
+            AckStatus::Unknown,
+            latency,
+            None,
+        );
+        emit_console_flow_event(
+            &self.envelope,
+            MessageFlowStage::OutboundSubmitted,
+            bytes,
+            AckStatus::Unknown,
+            latency,
+            None,
+        );
+        emit_console_flow_event(
+            &self.envelope,
+            MessageFlowStage::DeliveryAck {
+                kind: DeliveryAckKind::TransportAccepted,
+            },
+            bytes,
+            AckStatus::Accepted,
+            latency,
+            None,
+        );
+        emit_console_flow_event(
+            &self.envelope,
+            MessageFlowStage::TerminalOutcome {
+                outcome: FlowTerminalOutcome::Completed,
+            },
+            bytes,
+            AckStatus::Accepted,
+            latency,
+            None,
+        );
+    }
+
+    fn fail(&mut self, cancelled: bool, reason: Option<&str>) {
+        use crate::observability::awareness::{AckStatus, FlowTerminalOutcome, MessageFlowStage};
+        if self.settled {
+            return;
+        }
+        self.settled = true;
+        let outcome = if cancelled {
+            FlowTerminalOutcome::Cancelled
+        } else {
+            FlowTerminalOutcome::Failed
+        };
+        emit_console_flow_event(
+            &self.envelope,
+            MessageFlowStage::TerminalOutcome { outcome },
+            None,
+            AckStatus::Unknown,
+            self.elapsed_ms(),
+            reason.map(str::to_owned),
+        );
+    }
+}
+
+impl Drop for ConsoleFlowTurnGuard {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.fail(true, Some("console_turn_aborted"));
+        }
+    }
 }
 
 pub(super) async fn get_session_media(
@@ -1312,6 +1514,18 @@ pub(super) async fn get_session_media(
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+#[cfg(test)]
+pub(crate) fn drive_console_awareness_flow_for_test(
+    envelope: &RuntimeEnvelope,
+    inbound_len: usize,
+    queued: bool,
+    reply_len: usize,
+) {
+    publish_console_flow_ingress(envelope, inbound_len, queued);
+    let mut guard = ConsoleFlowTurnGuard::enter(envelope);
+    guard.complete_delivered(reply_len);
 }
 
 #[cfg(test)]

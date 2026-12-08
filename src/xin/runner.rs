@@ -174,8 +174,10 @@ pub(crate) fn runner_interval_minutes(config: &Config) -> u32 {
 /// persistence path used by the dispatcher, on a task of its own
 /// ([`own_task::run_on_own_task`]); the caller awaits the result.
 pub async fn run_task_now(config: &Config, security: &SecurityPolicy, task_id: &str) -> Result<XinManualRun> {
+    use crate::observability::awareness::ScheduleRunStatus;
     let task = store::get_task(config, task_id)?;
     if task.status == crate::xin::types::TaskStatus::Running {
+        publish_xin_schedule_awareness(config, &task.id, ScheduleRunStatus::Skipped, None);
         return Ok(XinManualRun::already_running(task.id));
     }
     if task.status == crate::xin::types::TaskStatus::Cancelled {
@@ -183,6 +185,7 @@ pub async fn run_task_now(config: &Config, security: &SecurityPolicy, task_id: &
     }
     let (success, output) = match task_run::claim(config, &task.id, true) {
         Ok(Some(lease)) => {
+            publish_xin_schedule_awareness(config, &task.id, ScheduleRunStatus::Claimed, None);
             let run_config = config.clone();
             let run_security = security.clone();
             let run_task = task.clone();
@@ -193,6 +196,7 @@ pub async fn run_task_now(config: &Config, security: &SecurityPolicy, task_id: &
             .await
             .unwrap_or_else(|error| {
                 tracing::warn!(target: "xin", task_id = %task.id, "manual xin run did not complete: {error}");
+                publish_xin_schedule_awareness(config, &task.id, ScheduleRunStatus::Failed, Some("xin_run_aborted"));
                 (false, format!("xin run did not complete: {error}"))
             })
         }
@@ -201,11 +205,16 @@ pub async fn run_task_now(config: &Config, security: &SecurityPolicy, task_id: &
             if store::get_task(config, &task.id)
                 .is_ok_and(|current| current.status == crate::xin::types::TaskStatus::Running) =>
         {
+            publish_xin_schedule_awareness(config, &task.id, ScheduleRunStatus::Skipped, None);
             return Ok(XinManualRun::already_running(task.id));
         }
-        Ok(None) => (false, "task is already running, disabled, or cancelled".to_string()),
+        Ok(None) => {
+            publish_xin_schedule_awareness(config, &task.id, ScheduleRunStatus::Skipped, Some("not_claimable"));
+            (false, "task is already running, disabled, or cancelled".to_string())
+        }
         Err(e) => {
             tracing::warn!(target: "xin", task_id = %task.id, "failed to claim task: {e}");
+            publish_xin_schedule_awareness(config, &task.id, ScheduleRunStatus::Failed, Some("claim_failed"));
             (false, format!("failed to claim task: {e}"))
         }
     };
@@ -215,6 +224,36 @@ pub async fn run_task_now(config: &Config, security: &SecurityPolicy, task_id: &
         output,
         state: XinManualRunState::Ran,
     })
+}
+
+fn publish_xin_schedule_awareness(
+    config: &Config,
+    task_id: &str,
+    status: crate::observability::awareness::ScheduleRunStatus,
+    error_code: Option<&str>,
+) {
+    use crate::observability::awareness::{
+        AwarenessEntityScope, AwarenessHub, AwarenessPublishInput, RedactedOperationalState, ScheduleEngine,
+        ScheduleStateSnapshot,
+    };
+    let workspace_id: Arc<str> = Arc::from(config.workspace_id().into_owned());
+    let snap = ScheduleStateSnapshot {
+        engine: ScheduleEngine::Xin,
+        job_or_task_id: Arc::from(task_id),
+        status,
+        duration_ms: None,
+        next_run_at_ms: None,
+        error_code: error_code.map(str::to_owned),
+    };
+    AwarenessHub::global().publish(
+        AwarenessPublishInput::new(
+            "xin",
+            format!("schedule:xin:{task_id}"),
+            AwarenessEntityScope::system_global(Some(workspace_id)),
+            RedactedOperationalState::Schedule(snap),
+        )
+        .without_coalesce(),
+    );
 }
 
 /// Claim `task_id` as a manual run, exactly as [`run_task_now`] does, and
@@ -237,6 +276,12 @@ pub(crate) fn start_task_run(config: Config, security: Arc<SecurityPolicy>, task
     let Some(lease) = task_run::claim(&config, &task.id, true)? else {
         return Ok(None);
     };
+    publish_xin_schedule_awareness(
+        &config,
+        &task.id,
+        crate::observability::awareness::ScheduleRunStatus::Claimed,
+        None,
+    );
     let epoch = lease.epoch;
     let db_path = store::xin_db_path(&config);
     let key = dispatch::task_key(&task.id);

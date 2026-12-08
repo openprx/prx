@@ -26,83 +26,19 @@ use super::supervisor::{
     channel_progress_line, channel_turn_label, finalize_draft_recording_activity, log_worker_join_result,
     send_recording_activity, spawn_scoped_typing_task,
 };
+use super::turn_awareness::{
+    ChannelFlowTurnGuard, decision_id_from_approval_reply, ensure_notice_before_channel_output,
+    finish_active_channel_flow, mark_channel_session_opened, on_active_channel_response_generated, scope_channel_flow,
+    with_provider_wait_status,
+};
+pub(super) use super::turn_awareness::{forget_channel_sessions, register_workspace_hooks, workspace_hooks};
 use super::turn_failure::{classify_turn_failure, turn_error_id, turn_failure_notice};
 use super::{
-    Arc, CancellationToken, Channel, ChannelRouteSelection, ChannelRuntimeContext, ChatKind, ChatMessage,
-    DocumentIngestRuntime, Instant, MemoryFabric, MemoryWriteContext, Result, SIGNAL_IMAGE_UNCERTAINTY_FALLBACK,
-    ScopeContext, SendMessage, memory, pre_gate, providers, traits, truncate_with_ellipsis, turn_source,
+    Arc, CancellationToken, ChannelRouteSelection, ChannelRuntimeContext, ChatKind, ChatMessage, DocumentIngestRuntime,
+    Instant, MemoryFabric, MemoryWriteContext, Result, SIGNAL_IMAGE_UNCERTAINTY_FALLBACK, ScopeContext, SendMessage,
+    memory, pre_gate, providers, traits, truncate_with_ellipsis, turn_source,
 };
 use sha2::{Digest, Sha256};
-
-/// Live channel `HookManager` handles indexed by workspace id so out-of-turn
-/// channel lifecycle events (such as Ramflux conversation erasure) can emit
-/// `HookEvent::SessionEnded` without owning a second dispatcher.
-static CHANNEL_HOOKS_BY_WORKSPACE: std::sync::LazyLock<
-    parking_lot::Mutex<std::collections::HashMap<String, std::sync::Weak<crate::hooks::HookManager>>>,
-> = std::sync::LazyLock::new(Default::default);
-
-/// Channel sessions that have already emitted `HookEvent::SessionOpened` under
-/// a given `HookManager`, keyed by `(hooks_addr, workspace_id, session_key)`.
-static OPENED_CHANNEL_SESSIONS: std::sync::LazyLock<
-    parking_lot::Mutex<std::collections::HashSet<(usize, String, String)>>,
-> = std::sync::LazyLock::new(Default::default);
-
-const MAX_TRACKED_OPENED_CHANNEL_SESSIONS: usize = 16_384;
-
-pub(super) fn register_workspace_hooks(workspace_id: &str, hooks: &Arc<crate::hooks::HookManager>) {
-    if workspace_id.is_empty() {
-        return;
-    }
-    let mut map = CHANNEL_HOOKS_BY_WORKSPACE.lock();
-    map.retain(|_, weak| weak.strong_count() > 0);
-    map.insert(workspace_id.to_owned(), Arc::downgrade(hooks));
-}
-
-pub(super) fn workspace_hooks(workspace_id: &str) -> Option<Arc<crate::hooks::HookManager>> {
-    let mut map = CHANNEL_HOOKS_BY_WORKSPACE.lock();
-    let hooks = map.get(workspace_id).and_then(std::sync::Weak::upgrade);
-    if hooks.is_none() {
-        map.remove(workspace_id);
-    }
-    hooks
-}
-
-fn mark_channel_session_opened(hooks: &Arc<crate::hooks::HookManager>, workspace_id: &str, session_key: &str) -> bool {
-    if session_key.is_empty() {
-        return false;
-    }
-    let mut opened = OPENED_CHANNEL_SESSIONS.lock();
-    if opened.len() >= MAX_TRACKED_OPENED_CHANNEL_SESSIONS {
-        opened.clear();
-    }
-    opened.insert((
-        Arc::as_ptr(hooks) as usize,
-        workspace_id.to_owned(),
-        session_key.to_owned(),
-    ))
-}
-
-pub(super) fn forget_channel_sessions(workspace_id: &str, session_keys: &[String]) {
-    if session_keys.is_empty() {
-        return;
-    }
-    let mut opened = OPENED_CHANNEL_SESSIONS.lock();
-    opened.retain(|(_, ws, key)| !(ws == workspace_id && session_keys.iter().any(|ended| ended == key)));
-}
-
-/// Authenticated pending approval id returned by the execution ledger.
-/// The channel keeps the same turn.status payload for run-keyed approvals and
-/// retained legacy decision receipts. This is called only for typed waits.
-fn decision_id_from_approval_reply(reply: &str) -> Option<String> {
-    if let Some(id) = reply.strip_prefix("Error: awaiting approval: ") {
-        let id = id.trim();
-        crate::security::approval_ledger::keys::RunCallAuthority::parse_call_id(id).ok()?;
-        return Some(id.to_owned());
-    }
-    let rest = reply.strip_prefix("Approval is required for decision ")?;
-    let id = rest.split('.').next().map(str::trim).filter(|id| !id.is_empty())?;
-    Some(id.to_string())
-}
 
 /// Handle one inbound channel message as a registered agent turn.
 ///
@@ -143,6 +79,8 @@ pub(super) async fn process_channel_message(
             }
         }
     }
+    let flow_guard = ChannelFlowTurnGuard::enter(&ctx, &msg, &turn_run_id);
+    let active_flow = flow_guard.flow();
     let guard = crate::runtime::registry::register_turn(
         &channel_turn_label(&msg),
         &turn_run_id,
@@ -194,7 +132,10 @@ pub(super) async fn process_channel_message(
         &turn_run_id,
         crate::runtime::registry::scoped(
             guard,
-            boxed_channel_work(ctx, msg, cancellation_token, turn_run_id.clone()),
+            scope_channel_flow(
+                active_flow,
+                boxed_channel_work(ctx, msg, cancellation_token, turn_run_id.clone()),
+            ),
         ),
     );
     let work = Box::pin(async move {
@@ -208,106 +149,6 @@ pub(super) async fn process_channel_message(
         Ok(Some(memory)) => crate::memory::active_view::scope(memory, work).await,
         Ok(None) => work.await,
         Err(error) => tracing::error!(%error, "channel memory scope refused"),
-    }
-}
-
-/// Provider waits queued for a turn's status; a wait that finds the queue
-/// full is not shown (the provider still waits it out).
-const PROVIDER_WAIT_STATUS_QUEUE: usize = 8;
-
-/// Run `work`, the model work of a channel turn, under a turn wait sink that
-/// shows every provider wait as the rich channel's `provider_waiting` state,
-/// when the peer of `conversation_id` shows it, followed by `thinking` once
-/// the wait is over. The statuses run beside `work` and end with it, so none
-/// follows the turn's terminal status. Another channel, or a peer that does
-/// not show provider waits, gets no new frame. While the turn waits on a
-/// silent provider and has sent no frame for the channel's keepalive
-/// interval, `thinking` is repeated ([`super::turn_keepalive`]); while a
-/// shown `provider_waiting` lasts, that same frame is repeated instead.
-/// `work` is a boxed future: the
-/// wrappers here hold it by value, and a large state machine copied through
-/// each of them overflows the worker stack in debug builds.
-async fn with_provider_wait_status<F: std::future::Future>(
-    channel: Option<&Arc<dyn Channel>>,
-    conversation_id: &str,
-    turn_id: &str,
-    work: F,
-) -> F::Output {
-    let Some(channel) = channel.filter(|channel| channel.as_rich().is_some()) else {
-        return work.await;
-    };
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<(u64, chrono::DateTime<chrono::Utc>)>(PROVIDER_WAIT_STATUS_QUEUE);
-    let sink: crate::runtime::operator_notice::ProviderWaitSink = Arc::new(move |wait| {
-        if tx.try_send((wait.wait_ms, wait.retry_at)).is_err() {
-            tracing::debug!("provider wait status not shown: the turn's status queue is full or closed");
-        }
-    });
-    let calls = Arc::new(crate::runtime::provider_activity::TurnProviderCalls::default());
-    let work = crate::runtime::provider_activity::scope(
-        Arc::clone(&calls),
-        crate::runtime::operator_notice::with_turn_wait_sink(Some(sink), work),
-    );
-    tokio::pin!(work);
-    let statuses = async {
-        let mut resume_at: Option<tokio::time::Instant> = None;
-        let mut shown_wait: Option<super::turn_keepalive::ShownWait> = None;
-        let keepalive = channel.as_rich().map(|rich| super::turn_keepalive::TurnKeepalive {
-            rich,
-            conversation_id,
-            turn_id,
-            calls: &calls,
-        });
-        let mut keepalive_at = keepalive
-            .as_ref()
-            .and_then(super::turn_keepalive::TurnKeepalive::next_check);
-        loop {
-            tokio::select! {
-                biased;
-                wait = rx.recv() => {
-                    let (Some((wait_ms, retry_at)), Some(rich)) = (wait, channel.as_rich()) else {
-                        return;
-                    };
-                    if !rich.shows_provider_waits(conversation_id) {
-                        continue;
-                    }
-                    if let Err(error) = rich.send_provider_wait(conversation_id, turn_id, wait_ms, retry_at).await {
-                        tracing::warn!(%error, "provider wait status was not sent");
-                    }
-                    resume_at = tokio::time::Instant::now().checked_add(std::time::Duration::from_millis(wait_ms));
-                    shown_wait = Some((wait_ms, retry_at));
-                    keepalive_at = keepalive.as_ref().and_then(super::turn_keepalive::TurnKeepalive::next_check);
-                }
-                () = tokio::time::sleep_until(resume_at.unwrap_or_else(tokio::time::Instant::now)), if resume_at.is_some() => {
-                    resume_at = None;
-                    shown_wait = None;
-                    crate::channels::rich_turn::emit_status(
-                        channel.as_ref(),
-                        conversation_id,
-                        turn_id,
-                        crate::channels::rich::TurnState::Thinking,
-                    )
-                    .await;
-                    keepalive_at = keepalive.as_ref().and_then(super::turn_keepalive::TurnKeepalive::next_check);
-                }
-                () = calls.call_started(), if keepalive.is_some() => {
-                    keepalive_at = keepalive.as_ref().and_then(super::turn_keepalive::TurnKeepalive::next_check);
-                }
-                () = tokio::time::sleep_until(keepalive_at.unwrap_or_else(tokio::time::Instant::now)),
-                    if keepalive_at.is_some() =>
-                {
-                    keepalive_at = match keepalive.as_ref() {
-                        Some(keepalive) => keepalive.tick(shown_wait).await,
-                        None => None,
-                    };
-                }
-            }
-        }
-    };
-    tokio::pin!(statuses);
-    tokio::select! {
-        biased;
-        () = &mut statuses => work.await,
-        output = &mut work => output,
     }
 }
 
@@ -1643,6 +1484,10 @@ pub(super) async fn run_channel_turn(
                     tracing::debug!("Failed to cancel draft on {}: {err}", channel.name());
                 }
             }
+            finish_active_channel_flow(
+                crate::observability::awareness::FlowTerminalOutcome::Cancelled,
+                Some(cancel_reason),
+            );
         }
         LlmFinalOutcome::Success {
             response,
@@ -1656,6 +1501,7 @@ pub(super) async fn run_channel_turn(
             } else {
                 sanitized_response
             };
+            on_active_channel_response_generated(delivered_response.len());
 
             let provider_outcome =
                 crate::agent::terminal::provider_outcome_from_trace(&route_decision, provider_started_at, trace);
@@ -1801,6 +1647,7 @@ pub(super) async fn run_channel_turn(
             if smart_group && !mentioned {
                 record_smart_proactive_reply(ctx.as_ref(), &msg);
             }
+            finish_active_channel_flow(crate::observability::awareness::FlowTerminalOutcome::Completed, None);
         }
         LlmFinalOutcome::Silent { reason, trace } => {
             let provider_outcome =
@@ -1866,6 +1713,7 @@ pub(super) async fn run_channel_turn(
                     );
                 }
             }
+            finish_active_channel_flow(crate::observability::awareness::FlowTerminalOutcome::Completed, None);
         }
         LlmFinalOutcome::Error(e) => {
             if let Err(error) = decision_turn.fail(&e, false).await {
@@ -1935,41 +1783,10 @@ pub(super) async fn run_channel_turn(
                     .await;
                 }
             }
+            finish_active_channel_flow(
+                crate::observability::awareness::FlowTerminalOutcome::Failed,
+                Some(failure_kind.log_label()),
+            );
         }
     }
-}
-
-pub(super) async fn ensure_notice_before_channel_output(
-    ctx: &ChannelRuntimeContext,
-    config_generation: &crate::config::ConfigGeneration,
-    msg: &traits::ChannelMessage,
-    target_channel: Option<&Arc<dyn Channel>>,
-) -> bool {
-    let Some(channel) = target_channel else {
-        return true;
-    };
-    // The client of this channel marks the agent as an AI itself: send nothing
-    // and write no acknowledgement record.
-    if channel.client_marks_ai() {
-        return true;
-    }
-    let memory = crate::memory::active_view::select(&ctx.memory);
-    if let Err(error) = crate::compliance::interaction_notice::ensure_interaction_notice(
-        &config_generation.effective.compliance.interaction_notice,
-        &memory,
-        channel,
-        &msg.channel,
-        &msg.reply_target,
-        msg.thread_ts.clone(),
-    )
-    .await
-    {
-        tracing::error!(
-            channel = %msg.channel,
-            error = %error,
-            "required AI interaction notice could not be completed; rejecting turn"
-        );
-        return false;
-    }
-    true
 }

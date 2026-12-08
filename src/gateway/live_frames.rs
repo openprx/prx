@@ -68,18 +68,21 @@ impl StreamQueue {
         self.state.lock().gap(run);
         self.notify.notify_one();
     }
-    fn push(&self, frame: Value) {
+    fn push(&self, frame: Value) -> bool {
+        let mut gapped = false;
         let mut state = self.state.lock();
         if state.frames.len() == CONNECTION_FRAMES {
             if let Some(old) = state.frames.pop_front() {
                 if let Some(run) = old.get("run_id").and_then(Value::as_str) {
                     state.gap(run);
+                    gapped = true;
                 }
             }
         }
         state.frames.push_back(frame);
         drop(state);
         self.notify.notify_one();
+        gapped
     }
 }
 impl StreamHub {
@@ -92,38 +95,74 @@ impl StreamHub {
     }
     pub(crate) fn connect(&self, owner: &str) -> Arc<StreamQueue> {
         let queue = Arc::new(StreamQueue::default());
-        let mut state = self.state.lock();
-        for ((run_owner, run), emitted) in &state.runs {
-            if run_owner == owner && *emitted {
-                queue.gap(run);
+        let (ws_clients, in_flight) = {
+            let mut state = self.state.lock();
+            for ((run_owner, run), emitted) in &state.runs {
+                if run_owner == owner && *emitted {
+                    queue.gap(run);
+                }
             }
-        }
-        state.connections.insert(owner.to_owned(), Arc::clone(&queue));
+            state.connections.insert(owner.to_owned(), Arc::clone(&queue));
+            (
+                state.connections.values().filter(|q| !q.failed()).count(),
+                state.runs.len(),
+            )
+        };
+        publish_web_console_channel_state(ws_clients, in_flight, false);
         queue
     }
     pub(crate) fn disconnect(&self, owner: &str, queue: &Arc<StreamQueue>) {
-        let mut state = self.state.lock();
-        if state.connections.get(owner).is_some_and(|old| Arc::ptr_eq(old, queue)) {
-            state.connections.remove(owner);
+        let mut changed = false;
+        let (ws_clients, in_flight) = {
+            let mut state = self.state.lock();
+            if state.connections.get(owner).is_some_and(|old| Arc::ptr_eq(old, queue)) {
+                state.connections.remove(owner);
+                changed = true;
+            }
+            (
+                state.connections.values().filter(|q| !q.failed()).count(),
+                state.runs.len(),
+            )
+        };
+        if changed {
+            publish_web_console_channel_state(ws_clients, in_flight, false);
         }
     }
     fn publish(&self, owner: &str, run: &str, value: Value) {
-        let mut state = self.state.lock();
-        if let Some(emitted) = state.runs.get_mut(&(owner.to_owned(), run.to_owned())) {
-            *emitted = true;
+        let mut gapped_stats = None;
+        {
+            let mut state = self.state.lock();
+            if let Some(emitted) = state.runs.get_mut(&(owner.to_owned(), run.to_owned())) {
+                *emitted = true;
+            }
+            if let Some(queue) = state.connections.get(owner)
+                && queue.push(value)
+            {
+                gapped_stats = Some((
+                    state.connections.values().filter(|q| !q.failed()).count(),
+                    state.runs.len(),
+                ));
+            }
         }
-        if let Some(queue) = state.connections.get(owner) {
-            queue.push(value);
+        if let Some((ws_clients, in_flight)) = gapped_stats {
+            publish_web_console_channel_state(ws_clients, in_flight, true);
         }
     }
     fn gap(&self, owner: &str, run: &str) {
-        let mut state = self.state.lock();
-        if let Some(emitted) = state.runs.get_mut(&(owner.to_owned(), run.to_owned())) {
-            *emitted = true;
-        }
-        if let Some(queue) = state.connections.get(owner) {
-            queue.gap(run);
-        }
+        let (ws_clients, in_flight) = {
+            let mut state = self.state.lock();
+            if let Some(emitted) = state.runs.get_mut(&(owner.to_owned(), run.to_owned())) {
+                *emitted = true;
+            }
+            if let Some(queue) = state.connections.get(owner) {
+                queue.gap(run);
+            }
+            (
+                state.connections.values().filter(|q| !q.failed()).count(),
+                state.runs.len(),
+            )
+        };
+        publish_web_console_channel_state(ws_clients, in_flight, true);
     }
     pub(crate) fn producer(
         self: &Arc<Self>,
@@ -369,4 +408,49 @@ async fn coalesce(
     let mut state = hub.state.lock();
     state.runs.remove(&(owner.clone(), run.clone()));
     state.producers.remove(&(owner, run));
+}
+
+fn publish_web_console_channel_state(ws_clients: usize, in_flight_turns: usize, stream_gap: bool) {
+    use crate::observability::awareness::{
+        AwarenessEntityScope, AwarenessHub, AwarenessPublishInput, ChannelConnectionState, ChannelStateSnapshot,
+        RedactedOperationalState,
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let state = if stream_gap {
+        ChannelConnectionState::Degraded
+    } else {
+        ChannelConnectionState::Connected
+    };
+    let detail = if stream_gap {
+        format!("stream_gap; ws_clients={ws_clients}")
+    } else {
+        format!("ws_clients={ws_clients}")
+    };
+    let snap = ChannelStateSnapshot {
+        channel: Arc::from("web_console"),
+        account_label: None,
+        bound_agent: Some(Arc::from("main")),
+        state,
+        source: Arc::from("stream_hub"),
+        observed_at_ms: now_ms,
+        freshness_ttl_ms: 60_000,
+        delivery_ack_supported: true,
+        recipient_read_supported: false,
+        last_ok_at_ms: (!stream_gap).then_some(now_ms),
+        last_inbound_ms_ago: None,
+        last_outbound_ms_ago: None,
+        outbox_pending: None,
+        in_flight_turns,
+        restart_count: 0,
+        detail: Some(detail),
+    };
+    AwarenessHub::global().publish(
+        AwarenessPublishInput::new(
+            "stream_hub",
+            "channel:web_console",
+            AwarenessEntityScope::system_global(None),
+            RedactedOperationalState::Channel(snap),
+        )
+        .without_coalesce(),
+    );
 }

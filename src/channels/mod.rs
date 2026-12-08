@@ -87,6 +87,7 @@ mod smart_gate;
 mod startup;
 mod supervisor;
 mod turn;
+pub(crate) mod turn_awareness;
 mod turn_failure;
 mod turn_keepalive;
 

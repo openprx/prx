@@ -513,3 +513,855 @@ fn replaceable_channel_coalescing_and_two_period_staleness_degradation() {
         RedactedOperationalState::Channel(c) if c.state == ChannelConnectionState::Stale
     ));
 }
+
+#[cfg(unix)]
+async fn read_rf_json_line(
+    reader: &mut tokio::io::BufReader<tokio::net::unix::OwnedReadHalf>,
+) -> anyhow::Result<serde_json::Value> {
+    use tokio::io::AsyncBufReadExt;
+    let mut line = Vec::new();
+    let n = tokio::time::timeout(Duration::from_secs(5), reader.read_until(b'\n', &mut line)).await??;
+    anyhow::ensure!(n > 0, "ramflux test socket EOF while waiting for JSON-RPC frame");
+    Ok(serde_json::from_slice(&line)?)
+}
+
+#[cfg(unix)]
+async fn write_rf_json_line(
+    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    value: &serde_json::Value,
+) -> anyhow::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let bytes = serde_json::to_vec(value)?;
+    writer.write_all(&bytes).await?;
+    writer.write_all(b"\n").await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn aw_t01_ramflux_socket_lifecycle_disconnect_replay_and_transport_ack_without_body_leak() -> anyhow::Result<()> {
+    use crate::channels::ramflux::RamfluxChannel;
+    use crate::channels::rich::{RichChannel, RichReply, TurnState, TurnStatus};
+    use crate::channels::traits::{Channel, SendMessage};
+    use crate::config::RamfluxConfig;
+    use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+    use tokio_util::sync::CancellationToken;
+
+    let dir = tempfile::tempdir()?;
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+    let sock_path = dir.path().join("rf-awt01.sock");
+    let raw_account = "rf-awt01-secret-account-7711";
+    let acc_hash = crate::security::ramflux_aead::id_hash(raw_account);
+    let rf_entity_id = format!("channel:ramflux:{acc_hash}");
+    let ws_id = (crate::config::Config {
+        workspace_dir: dir.path().to_path_buf(),
+        ..crate::config::Config::default()
+    })
+    .workspace_id()
+    .into_owned();
+
+    let hub = AwarenessHub::global();
+    let caller = AwarenessCallerScope::tier1_owner(ws_id.clone(), "api:install:awt01");
+    let mut sub = hub.snapshot_and_subscribe(&caller, None)?;
+    let _ = sub.try_recv();
+
+    let rf_cfg = RamfluxConfig {
+        socket_path: Some(sock_path.clone()),
+        ..RamfluxConfig::default()
+    };
+    let channel = RamfluxChannel::new(rf_cfg, dir.path())?;
+    let memory = Arc::new(crate::memory::SqliteMemory::new(dir.path())?);
+    channel.attach_stores(
+        memory,
+        Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
+    );
+    channel.start().await?;
+
+    // Before hello, socket bind emits `Connecting` on `channel:ramflux:unbound`.
+    let unbound_snap = hub
+        .channel_snapshot("channel:ramflux:unbound")
+        .ok_or_else(|| anyhow::anyhow!("missing Connecting snapshot after RamfluxChannel::start"))?;
+    assert_eq!(unbound_snap.state, ChannelConnectionState::Connecting);
+    assert_eq!(unbound_snap.source.as_ref(), "ramflux_bridge");
+    assert!(unbound_snap.delivery_ack_supported);
+    assert!(!unbound_snap.recipient_read_supported);
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let listening = channel.clone();
+    let listen_handle = tokio::spawn(async move {
+        let _ = listening.listen_rich(tx).await;
+    });
+
+    let stream = tokio::net::UnixStream::connect(&sock_path).await?;
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = tokio::io::BufReader::new(read_half);
+
+    // 1. bridge.hello -> Connected on `channel:ramflux:<acc_hash>`.
+    write_rf_json_line(
+        &mut write_half,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "bridge.hello",
+            "params": {
+                "protocol_version": "1",
+                "agent_account_id": raw_account,
+                "capabilities": ["bridge"],
+                "authorization": "full"
+            }
+        }),
+    )
+    .await?;
+    let hello_ack = read_rf_json_line(&mut reader).await?;
+    assert_eq!(
+        hello_ack.pointer("/result/ok").and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+
+    let connected_snap = hub
+        .channel_snapshot(&rf_entity_id)
+        .ok_or_else(|| anyhow::anyhow!("missing Connected snapshot after bridge.hello"))?;
+    assert_eq!(connected_snap.state, ChannelConnectionState::Connected);
+    assert_eq!(connected_snap.source.as_ref(), "ramflux_bridge");
+
+    // 2. bridge.ping -> refreshes freshness via coalesced replaceable update.
+    write_rf_json_line(
+        &mut write_half,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "bridge.ping",
+            "params": {}
+        }),
+    )
+    .await?;
+    let ping_ack = read_rf_json_line(&mut reader).await?;
+    assert_eq!(
+        ping_ack.pointer("/result/ok").and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+
+    // 3. inbound.message with confidential text & raw sender principal -> InboundReceived without leaking either.
+    let secret_inbound_body = "TOP_SECRET_RF_INBOUND_BODY_9911";
+    let raw_sender_principal = "human-raw-principal-7788";
+    let conv_id = "conv-awt01";
+    let msg_id = "msg-awt01-1";
+    write_rf_json_line(
+        &mut write_half,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "inbound.message",
+            "params": {
+                "conversation_id": conv_id,
+                "message_id": msg_id,
+                "sender": {
+                    "principal_id": raw_sender_principal,
+                    "device_id": "device-awt01",
+                    "kind": "human",
+                    "trust": "verified",
+                    "is_self": false
+                },
+                "chat": {
+                    "conversation_id": conv_id,
+                    "kind": "dm",
+                    "member_count": 2,
+                    "mentioned": true
+                },
+                "text": secret_inbound_body,
+                "timestamp_ms": 100,
+                "idempotency_key": "idem-awt01-1"
+            }
+        }),
+    )
+    .await?;
+    let _admitted = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("missing RichInbound message"))?;
+
+    // 4. Claim turn, bind, mark Started (`Routed` -> `Processing`).
+    let turn_id = "turn-awt01-1";
+    assert!(channel.claim_admitted(conv_id, msg_id, turn_id));
+    let flow_id = crate::channels::ramflux::awareness::flow_id_for_turn(turn_id)
+        .ok_or_else(|| anyhow::anyhow!("missing correlated flow_id for claimed Ramflux turn"))?;
+    channel.bind_turn(conv_id, turn_id, CancellationToken::new());
+    let started_channel = channel.clone();
+    let started_task = tokio::spawn(async move {
+        started_channel
+            .send_rich(&RichReply::Status(TurnStatus {
+                conversation_id: conv_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+                state: TurnState::Started,
+                error: None,
+                approval_id: None,
+            }))
+            .await
+    });
+    let started_ack_req = read_rf_json_line(&mut reader).await?;
+    let started_id = started_ack_req.get("id").cloned().unwrap_or(serde_json::Value::Null);
+    write_rf_json_line(
+        &mut write_half,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": started_id,
+            "result": {"ok": true}
+        }),
+    )
+    .await?;
+    tokio::time::timeout(Duration::from_secs(5), started_task).await???;
+
+    let during_turn = hub
+        .channel_snapshot(&rf_entity_id)
+        .ok_or_else(|| anyhow::anyhow!("missing channel snapshot during turn"))?;
+    assert_eq!(during_turn.in_flight_turns, 1);
+
+    // 5. Submit final reply, read `reply.text` WITHOUT acknowledging, then drop socket to force `on_bridge_lost` + outbox replay!
+    let secret_reply_body = "TOP_SECRET_RF_REPLY_BODY_8822";
+    let send_channel = channel.clone();
+    let send_task = tokio::spawn(crate::channels::rich_turn::scope(conv_id, turn_id, async move {
+        send_channel.send(&SendMessage::new(secret_reply_body, conv_id)).await
+    }));
+    let first_reply_req = loop {
+        let frame = read_rf_json_line(&mut reader).await?;
+        if frame.get("method").and_then(serde_json::Value::as_str) == Some("reply.text") {
+            break frame;
+        }
+    };
+    assert_eq!(
+        first_reply_req
+            .pointer("/params/final")
+            .and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+
+    // Drop peer socket before sending JSON-RPC response -> triggers `on_bridge_lost` (`Reconnecting`, `Retrying`).
+    drop(reader);
+    drop(write_half);
+
+    let mut saw_reconnecting = false;
+    for _ in 0..100 {
+        if let Some(snap) = hub.channel_snapshot(&rf_entity_id)
+            && snap.state == ChannelConnectionState::Reconnecting
+        {
+            assert!(
+                snap.outbox_pending.unwrap_or(0) >= 1,
+                "expected pending outbox frames while disconnected"
+            );
+            assert!(snap.restart_count >= 1);
+            saw_reconnecting = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(saw_reconnecting, "bridge drop must transition channel to Reconnecting");
+
+    // 6. Reconnect fresh UnixStream, send bridge.hello -> RpcHub replays unacked `reply.text`, peer acks -> DeliveryAck(TransportAccepted)!
+    let stream2 = tokio::net::UnixStream::connect(&sock_path).await?;
+    let (read_half2, mut write_half2) = stream2.into_split();
+    let mut reader2 = tokio::io::BufReader::new(read_half2);
+    write_rf_json_line(
+        &mut write_half2,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "bridge.hello",
+            "params": {
+                "protocol_version": "1",
+                "agent_account_id": raw_account,
+                "capabilities": ["bridge"],
+                "authorization": "full"
+            }
+        }),
+    )
+    .await?;
+
+    // Drain frames on reconnected socket until both hello response and replayed `reply.text` are acked.
+    let mut hello2_ok = false;
+    let mut replayed_reply_acked = false;
+    while !(hello2_ok && replayed_reply_acked) {
+        let frame = read_rf_json_line(&mut reader2).await?;
+        if frame.get("id").and_then(serde_json::Value::as_i64) == Some(10)
+            && frame.pointer("/result/ok").and_then(serde_json::Value::as_bool) == Some(true)
+        {
+            hello2_ok = true;
+        } else if frame.get("method").and_then(serde_json::Value::as_str) == Some("reply.text") {
+            let frame_id = frame.get("id").cloned().unwrap_or(serde_json::Value::Null);
+            write_rf_json_line(
+                &mut write_half2,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": frame_id,
+                    "result": {"ok": true}
+                }),
+            )
+            .await?;
+            replayed_reply_acked = true;
+        } else if frame.get("method").is_some()
+            && let Some(frame_id) = frame.get("id").cloned()
+        {
+            write_rf_json_line(
+                &mut write_half2,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": frame_id,
+                    "result": {"ok": true}
+                }),
+            )
+            .await?;
+        }
+    }
+    let send_outcome = tokio::time::timeout(Duration::from_secs(5), send_task).await??;
+    assert!(
+        send_outcome.is_err(),
+        "mid-flight socket drop releases the waiter while keeping replayable reply.text queued in outbox"
+    );
+
+    // 7. Complete terminal `turn.status` (`done`) and ack it -> `TerminalOutcome { Completed }`.
+    let status_channel = channel.clone();
+    let status_task = tokio::spawn(async move {
+        status_channel
+            .send_rich(&RichReply::Status(TurnStatus {
+                conversation_id: conv_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+                state: TurnState::Done,
+                error: None,
+                approval_id: None,
+            }))
+            .await
+    });
+    loop {
+        let frame = read_rf_json_line(&mut reader2).await?;
+        if frame.get("method").is_some()
+            && let Some(frame_id) = frame.get("id").cloned()
+        {
+            let is_completed_status = frame.get("method").and_then(serde_json::Value::as_str) == Some("turn.status")
+                && frame.pointer("/params/state").and_then(serde_json::Value::as_str) == Some("done");
+            write_rf_json_line(
+                &mut write_half2,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": frame_id,
+                    "result": {"ok": true}
+                }),
+            )
+            .await?;
+            if is_completed_status {
+                break;
+            }
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(5), status_task).await???;
+    channel.unbind_turn(conv_id, turn_id);
+
+    let reconnected_snap = hub
+        .channel_snapshot(&rf_entity_id)
+        .ok_or_else(|| anyhow::anyhow!("missing Connected snapshot after reconnect + replay"))?;
+    assert_eq!(reconnected_snap.state, ChannelConnectionState::Connected);
+    assert_eq!(reconnected_snap.outbox_pending, Some(0));
+    assert_eq!(reconnected_snap.in_flight_turns, 0);
+
+    // Collect every frame observed for our flow:<flow_id> and channel:ramflux:<acc_hash> and verify full lifecycle + zero leaks!
+    let flow_entity = format!("flow:{flow_id}");
+    let mut flow_stages = Vec::new();
+    let mut raw_envelopes = Vec::new();
+    while let Some(frame) = sub.try_recv() {
+        if let ServerAwarenessFrame::Event { envelope } = frame {
+            if envelope.entity_id.as_ref() == flow_entity
+                && let RedactedOperationalState::MessageFlow(flow) = &envelope.redacted_state
+            {
+                assert_eq!(
+                    flow.recipient_read,
+                    AckStatus::Unknown,
+                    "Ramflux transport ack must NEVER fabricate recipient_read"
+                );
+                if matches!(
+                    flow.stage,
+                    MessageFlowStage::DeliveryAck {
+                        kind: DeliveryAckKind::TransportAccepted
+                    }
+                ) {
+                    assert_eq!(flow.transport_ack, AckStatus::Accepted);
+                }
+                flow_stages.push(flow.stage.clone());
+            }
+            raw_envelopes.push(envelope);
+        }
+    }
+
+    for expected_stage in [
+        MessageFlowStage::InboundReceived,
+        MessageFlowStage::Routed,
+        MessageFlowStage::Processing,
+        MessageFlowStage::ResponseGenerated,
+        MessageFlowStage::OutboundSubmitted,
+        MessageFlowStage::Retrying,
+        MessageFlowStage::DeliveryAck {
+            kind: DeliveryAckKind::TransportAccepted,
+        },
+        MessageFlowStage::TerminalOutcome {
+            outcome: FlowTerminalOutcome::Completed,
+        },
+    ] {
+        assert!(
+            flow_stages.contains(&expected_stage),
+            "missing expected Ramflux flow stage {expected_stage:?} in observed {flow_stages:?}"
+        );
+    }
+
+    let final_snap = hub.snapshot(&caller);
+    let dumped = format!(
+        "{}\n{}",
+        serde_json::to_string(&raw_envelopes)?,
+        serde_json::to_string(&final_snap)?
+    );
+    for forbidden in [
+        secret_inbound_body,
+        secret_reply_body,
+        raw_sender_principal,
+        raw_account,
+    ] {
+        assert!(
+            !dumped.contains(forbidden),
+            "AW-T01 leaked raw body or principal `{forbidden}` in awareness stream/snapshot"
+        );
+    }
+
+    channel.shutdown();
+    let _ = listen_handle.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn aw_t02_t03_supervised_channel_lifecycle_and_correlated_message_flow() -> anyhow::Result<()> {
+    use crate::channels::traits::{ChannelMessage, ChatKind};
+    use crate::channels::turn_awareness::{
+        ChannelFlowTurnGuard, finish_active_channel_flow, on_active_channel_outbound_result,
+        on_active_channel_outbound_submitted, on_active_channel_response_generated, on_dispatch_inbound_for_workspace,
+        publish_supervised_channel_state, scope_channel_flow,
+    };
+
+    let hub = AwarenessHub::global();
+    let ws_id = "ws-awt02-supervised";
+    let chan_name = "telegram_awt02";
+    let chan_entity = format!("channel:{chan_name}");
+    let caller = AwarenessCallerScope::tier1_owner(ws_id, "api:install:awt02");
+    let mut sub = hub.snapshot_and_subscribe(&caller, None)?;
+    let _ = sub.try_recv();
+
+    // 1. Supervised listener 9-state lifecycle: Connecting -> Connected -> Degraded -> Reconnecting -> Disconnected.
+    for (state, retries, detail) in [
+        (ChannelConnectionState::Connecting, 0, None),
+        (ChannelConnectionState::Connected, 0, None),
+        (
+            ChannelConnectionState::Degraded,
+            0,
+            Some("inbound_outbound_stalled".to_owned()),
+        ),
+        (
+            ChannelConnectionState::Reconnecting,
+            1,
+            Some("retry_backoff_secs=2".to_owned()),
+        ),
+    ] {
+        publish_supervised_channel_state(chan_name, state, Duration::from_secs(30), retries, detail, false);
+        let snap = hub
+            .channel_snapshot(&chan_entity)
+            .ok_or_else(|| anyhow::anyhow!("missing supervised channel snapshot"))?;
+        assert_eq!(snap.state, state);
+        assert_eq!(snap.source.as_ref(), "channel_supervisor");
+        assert!(snap.delivery_ack_supported);
+        assert!(!snap.recipient_read_supported);
+    }
+    publish_supervised_channel_state(
+        chan_name,
+        ChannelConnectionState::Connected,
+        Duration::from_secs(30),
+        1,
+        None,
+        false,
+    );
+
+    // 2. Correlated message flow across dispatch -> turn -> outbound send -> transport ack -> completed.
+    let raw_phone = "+15557654321";
+    let secret_msg_text = "SECRET_SUPERVISED_MESSAGE_BODY_3344";
+    let secret_reply_text = "SECRET_SUPERVISED_REPLY_BODY_5566";
+    let msg = ChannelMessage {
+        id: "tg-msg-42".to_owned(),
+        sender: raw_phone.to_owned(),
+        reply_target: raw_phone.to_owned(),
+        content: secret_msg_text.to_owned(),
+        channel: chan_name.to_owned(),
+        timestamp: 1_700_000_000,
+        chat_kind: ChatKind::Dm,
+        chat_title: None,
+        sender_display: None,
+        thread_ts: None,
+        mentioned_uuids: Vec::new(),
+        mentioned: false,
+        is_group_hint: false,
+        sender_is_bot: false,
+    };
+
+    on_dispatch_inbound_for_workspace(ws_id, &msg);
+    let turn_guard = ChannelFlowTurnGuard::enter_for_workspace(ws_id, &msg, "run-awt02-42");
+    assert_eq!(
+        hub.channel_snapshot(&chan_entity).map(|c| c.in_flight_turns),
+        Some(1),
+        "active ChannelFlowTurnGuard must increment supervised channel in_flight_turns"
+    );
+
+    scope_channel_flow(turn_guard.flow(), async {
+        on_active_channel_response_generated(secret_reply_text.len());
+        on_active_channel_outbound_submitted(chan_name, secret_reply_text.len());
+        on_active_channel_outbound_result(chan_name, true);
+        finish_active_channel_flow(FlowTerminalOutcome::Completed, None);
+    })
+    .await;
+    drop(turn_guard);
+    assert_eq!(
+        hub.channel_snapshot(&chan_entity).map(|c| c.in_flight_turns),
+        Some(0),
+        "dropping settled ChannelFlowTurnGuard must decrement in_flight_turns back to 0"
+    );
+
+    // 3. Unsettled guard dropped on abrupt task cancellation settles cleanly as `Dropped`.
+    let dropped_msg = ChannelMessage {
+        id: "tg-msg-dropped-43".to_owned(),
+        ..msg.clone()
+    };
+    let dropped_guard = ChannelFlowTurnGuard::enter_for_workspace(ws_id, &dropped_msg, "run-awt02-dropped-43");
+    drop(dropped_guard);
+
+    publish_supervised_channel_state(
+        chan_name,
+        ChannelConnectionState::Disconnected,
+        Duration::from_secs(30),
+        1,
+        Some("shutdown".to_owned()),
+        false,
+    );
+
+    let expected_fp = crate::security::op_id::ref_for_channel_recipient(chan_name, raw_phone);
+    let mut completed_stages = Vec::new();
+    let mut saw_dropped = false;
+    let mut collected = Vec::new();
+    while let Some(frame) = sub.try_recv() {
+        if let ServerAwarenessFrame::Event { envelope } = frame {
+            if let RedactedOperationalState::MessageFlow(flow) = &envelope.redacted_state
+                && flow.channel.as_ref() == chan_name
+            {
+                assert_eq!(flow.peer_fingerprint.as_ref(), expected_fp);
+                assert_eq!(flow.recipient_read, AckStatus::Unknown);
+                if flow.stage
+                    == (MessageFlowStage::TerminalOutcome {
+                        outcome: FlowTerminalOutcome::Dropped,
+                    })
+                {
+                    saw_dropped = true;
+                } else {
+                    completed_stages.push(flow.stage.clone());
+                }
+            }
+            collected.push(envelope);
+        }
+    }
+
+    for stage in [
+        MessageFlowStage::InboundReceived,
+        MessageFlowStage::Routed,
+        MessageFlowStage::Processing,
+        MessageFlowStage::ResponseGenerated,
+        MessageFlowStage::OutboundSubmitted,
+        MessageFlowStage::DeliveryAck {
+            kind: DeliveryAckKind::TransportAccepted,
+        },
+        MessageFlowStage::TerminalOutcome {
+            outcome: FlowTerminalOutcome::Completed,
+        },
+    ] {
+        assert!(
+            completed_stages.contains(&stage),
+            "missing supervised channel stage {stage:?} in {completed_stages:?}"
+        );
+    }
+    assert!(
+        saw_dropped,
+        "unsettled dropped turn guard must emit TerminalOutcome::Dropped"
+    );
+
+    let serialized = serde_json::to_string(&collected)?;
+    for forbidden in [raw_phone, secret_msg_text, secret_reply_text] {
+        assert!(
+            !serialized.contains(forbidden),
+            "AW-T02/03 leaked raw sender or message body `{forbidden}`"
+        );
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn aw_t05_worker_schedule_observer_memory_and_daemon_system_producers_redacted() -> anyhow::Result<()> {
+    use crate::config::{Config, ObservabilityConfig, new_shared};
+    use crate::hooks::{ChildRun, ScheduleRun};
+    use crate::memory::{DocumentIngestInput, Memory, MemoryCategory, MemoryFabric, MemoryVisibility, SqliteMemory};
+    use crate::observability::{ObserverEvent, create_observer};
+    use tokio_util::sync::CancellationToken;
+
+    let dir = tempfile::tempdir()?;
+    let config = Config {
+        config_path: dir.path().join("config.toml"),
+        workspace_dir: dir.path().join("workspace"),
+        ..Config::default()
+    };
+    std::fs::create_dir_all(&config.workspace_dir)?;
+    let ws_id = config.workspace_id().into_owned();
+
+    let hub = AwarenessHub::global();
+    let caller = AwarenessCallerScope::tier1_owner(ws_id.clone(), "api:install:awt05");
+    let mut sub = hub.snapshot_and_subscribe(&caller, None)?;
+    let _ = sub.try_recv();
+
+    // 1. Workers (`runtime::registry` + `ChildRun`): Completed, Failed, Cancelled, and Orphaned kept distinct!
+    {
+        let turn_ok = crate::runtime::registry::register_turn("turn:awt05-ok", "run-awt05-ok", None);
+        drop(turn_ok);
+
+        let tool_fail = crate::runtime::registry::register_tool_call("shell", Some("run-awt05-fail"), None);
+        crate::runtime::registry::mark_run_terminal_status("run-awt05-fail", WorkerLifecycleStatus::Failed);
+        drop(tool_fail);
+
+        let cancel_tok = CancellationToken::new();
+        let sub_cancel = crate::runtime::registry::register_sub_agent(
+            "subagent:awt05-cancel",
+            "run-awt05-cancel",
+            None,
+            None,
+            Some(cancel_tok),
+        );
+        let _ = crate::runtime::registry::kill(sub_cancel.id(), false).await;
+        drop(sub_cancel);
+
+        // Un-reaped OS child process with secret CLI flags -> emits `Orphaned` and strips flags to executable basename!
+        let proc_orphan = crate::runtime::registry::register_process(
+            "/usr/local/bin/python3 --token sk-proc-secret-1234567890abcdef",
+            None,
+            None,
+        );
+        drop(proc_orphan);
+        let _ = crate::runtime::registry::snapshot_all();
+
+        let child_ok = ChildRun::started("sess:awt05-c1", Some("child-awt05-ok"), "delegate", Some("coder"), 40);
+        child_ok.finished(120);
+        let child_fail = ChildRun::started(
+            "sess:awt05-c2",
+            Some("child-awt05-fail"),
+            "sessions_spawn",
+            Some("coder"),
+            40,
+        );
+        child_fail.failed(false, "failed with Bearer sk-child-secret-9876543210fedcba");
+        let child_cancel = ChildRun::started(
+            "sess:awt05-c3",
+            Some("child-awt05-cancel"),
+            "sessions_spawn",
+            Some("coder"),
+            40,
+        );
+        child_cancel.failed(true, "cancelled by caller");
+    }
+
+    // 2. Schedules (`ScheduleRun` for Cron and Xin): Running -> Completed / Failed / Skipped.
+    let cron_run = ScheduleRun::start(&config, "cron", "cron-job-awt05", "agent", Some("nightly")).await;
+    cron_run
+        .finish("success", "SECRET_CRON_OUTPUT_DO_NOT_EXPOSE_1111")
+        .await;
+
+    let xin_run = ScheduleRun::start(&config, "xin", "xin-task-awt05", "shell", Some("probe")).await;
+    xin_run
+        .finish("failed", "upstream error Bearer sk-xin-secret-1234567890abcdef")
+        .await;
+
+    let skipped_run = ScheduleRun::start(&config, "cron", "cron-skip-awt05", "shell", None).await;
+    skipped_run.finish("skipped", "").await;
+
+    // 3. `create_observer` (`AwarenessObserver` hooked via `RedactingObserver`): URL userinfo & secret redaction + latency.
+    let obs = create_observer(&ObservabilityConfig {
+        backend: "noop".to_owned(),
+        ..ObservabilityConfig::default()
+    });
+    assert_eq!(obs.name(), "noop");
+    let raw_byo_provider =
+        "custom:https://alice:SuperSecretUrlPass99@llm.awt05.internal:8443/v1?api_key=sk-1234567890abcdefghijklmnop";
+    obs.record_event(&ObserverEvent::LlmResponse {
+        provider: raw_byo_provider.to_owned(),
+        model: "gpt-4.1-mini".to_owned(),
+        duration: Duration::from_millis(142),
+        success: false,
+        error_message: Some("HTTP 429 Too Many Requests for Bearer sk-obs-secret-1234567890abcdef".to_owned()),
+    });
+    obs.record_event(&ObserverEvent::LlmResponse {
+        provider: raw_byo_provider.to_owned(),
+        model: "gpt-4.1-mini".to_owned(),
+        duration: Duration::from_millis(88),
+        success: true,
+        error_message: None,
+    });
+
+    // 4. Metadata-only Memory & Document Index producers (`MemoryFabric` + `SqliteMemory::ingest_document`).
+    let secret_mem_body = "CONFIDENTIAL_SEMANTIC_MEMORY_TEXT_7711";
+    let secret_doc_chunk = "CONFIDENTIAL_INGESTED_DOCUMENT_BODY_3322";
+    let sqlite = Arc::new(SqliteMemory::new(&config.workspace_dir)?);
+    let fabric = MemoryFabric::new(Arc::clone(&sqlite) as Arc<dyn Memory>, ws_id.clone());
+    fabric
+        .record_semantic_memory(
+            "awt05-secret-note-key",
+            secret_mem_body,
+            MemoryCategory::Core,
+            Some("chat:awt05-s1"),
+        )
+        .await?;
+    let _ = fabric.forget_memory("awt05-secret-note-key", None).await?;
+    let doc_rec = sqlite
+        .ingest_document(DocumentIngestInput {
+            document_id: Some("doc-awt05-secret".to_owned()),
+            workspace_id: ws_id.clone(),
+            owner_id: None,
+            topic_id: None,
+            task_id: None,
+            source_message_event_id: None,
+            source_kind: "note".to_owned(),
+            source_uri: None,
+            title: Some("CONFIDENTIAL_DOC_TITLE_4455".to_owned()),
+            content: format!("# Section\n{secret_doc_chunk}"),
+            mime_type: Some("text/markdown".to_owned()),
+            visibility: MemoryVisibility::Workspace,
+            metadata_json: None,
+            session_key: None,
+            agent_id: None,
+            persona_id: None,
+            agent_partition: None,
+        })
+        .await?;
+    assert!(doc_rec.chunk_count >= 1);
+    MemoryFabric::record_retention_trimmed(Some(&ws_id), 4, Duration::from_millis(7), true);
+
+    // 5. Daemon `SystemStateSnapshot` producer + replaceable coalescing on unchanged tick.
+    let shared_cfg = new_shared(config.clone());
+    crate::daemon::publish_daemon_system_state(hub, &shared_cfg);
+    let seq_after_first_sys = hub.watermark_hub_seq();
+    crate::daemon::publish_daemon_system_state(hub, &shared_cfg);
+    assert_eq!(
+        hub.watermark_hub_seq(),
+        seq_after_first_sys,
+        "unchanged daemon status tick must coalesce without advancing hub_seq"
+    );
+
+    // Drain events and verify all 4 terminal worker states, schedule transitions, observer provider outcomes, and memory ops!
+    let mut worker_statuses = BTreeSet::new();
+    let mut schedule_statuses = Vec::new();
+    let mut memory_ops = Vec::new();
+    let mut saw_rate_limited_provider = false;
+    let mut saw_recovered_provider = false;
+    let mut envelopes = Vec::new();
+
+    while let Some(frame) = sub.try_recv() {
+        if let ServerAwarenessFrame::Event { envelope } = frame {
+            match &envelope.redacted_state {
+                RedactedOperationalState::Worker(w) => {
+                    let key = match w.status {
+                        WorkerLifecycleStatus::Running => "running",
+                        WorkerLifecycleStatus::NeedsInput => "needs_input",
+                        WorkerLifecycleStatus::Orphaned => "orphaned",
+                        WorkerLifecycleStatus::Completed => "completed",
+                        WorkerLifecycleStatus::Failed => "failed",
+                        WorkerLifecycleStatus::Cancelled => "cancelled",
+                    };
+                    worker_statuses.insert(key);
+                }
+                RedactedOperationalState::Schedule(s) => {
+                    schedule_statuses.push((s.engine, s.status));
+                }
+                RedactedOperationalState::Provider(p) if p.provider.contains("llm.awt05.internal") => {
+                    if p.last_outcome_ok == Some(false) {
+                        assert_eq!(p.latency_ms, Some(142));
+                        assert!(p.rate_limited);
+                        assert!(p.consecutive_failures >= 1);
+                        saw_rate_limited_provider = true;
+                    } else if p.last_outcome_ok == Some(true) {
+                        assert_eq!(p.latency_ms, Some(88));
+                        assert_eq!(p.consecutive_failures, 0);
+                        saw_recovered_provider = true;
+                    }
+                }
+                RedactedOperationalState::MemoryIndex(m) => {
+                    if let Some(prefix) = &m.content_digest_prefix {
+                        assert_eq!(prefix.len(), 12);
+                        assert!(prefix.chars().all(|c| c.is_ascii_hexdigit()));
+                    }
+                    memory_ops.push(m.operation);
+                }
+                _ => {}
+            }
+            envelopes.push(envelope);
+        }
+    }
+
+    for expected_worker in ["running", "orphaned", "completed", "failed", "cancelled"] {
+        assert!(
+            worker_statuses.contains(expected_worker),
+            "missing distinct worker status `{expected_worker}` in {worker_statuses:?}"
+        );
+    }
+    assert!(schedule_statuses.contains(&(ScheduleEngine::Cron, ScheduleRunStatus::Completed)));
+    assert!(schedule_statuses.contains(&(ScheduleEngine::Xin, ScheduleRunStatus::Failed)));
+    assert!(schedule_statuses.contains(&(ScheduleEngine::Cron, ScheduleRunStatus::Skipped)));
+    assert!(saw_rate_limited_provider, "expected 429 LlmResponse provider snapshot");
+    assert!(
+        saw_recovered_provider,
+        "expected recovered LlmResponse provider snapshot"
+    );
+    for expected_mem_op in [
+        MemoryIndexOperation::MemoryStored,
+        MemoryIndexOperation::MemoryForgotten,
+        MemoryIndexOperation::DocumentIndexed,
+        MemoryIndexOperation::RetentionTrimmed,
+    ] {
+        assert!(
+            memory_ops.contains(&expected_mem_op),
+            "missing memory index operation {expected_mem_op:?} in {memory_ops:?}"
+        );
+    }
+
+    let snap = hub.snapshot(&caller);
+    assert!(snap.system.is_some());
+    let all_json = format!(
+        "{}\n{}",
+        serde_json::to_string(&envelopes)?,
+        serde_json::to_string(&snap)?
+    );
+    for forbidden in [
+        "SuperSecretUrlPass99",
+        "alice:",
+        "sk-1234567890",
+        "sk-obs-secret",
+        "sk-proc-secret",
+        "sk-child-secret",
+        "sk-xin-secret",
+        "SECRET_CRON_OUTPUT_DO_NOT_EXPOSE_1111",
+        secret_mem_body,
+        secret_doc_chunk,
+        "CONFIDENTIAL_DOC_TITLE_4455",
+        "awt05-secret-note-key",
+        "doc-awt05-secret",
+    ] {
+        assert!(
+            !all_json.contains(forbidden),
+            "AW-T05 leaked secret or memory/document content `{forbidden}` in awareness output"
+        );
+    }
+
+    Ok(())
+}

@@ -67,6 +67,7 @@ pub async fn on_frame(inner: &std::sync::Arc<Inner>, bytes: &[u8]) -> Result<(),
     match envelope {
         Envelope::Response { id, body } => {
             inner.rpc.complete(&id, body);
+            super::awareness::sync_bridge_state(inner, super::awareness::BridgeStateHint::TurnOrOutboxChanged);
             Ok(())
         }
         Envelope::Notification { method, params } => {
@@ -312,6 +313,7 @@ fn on_hello(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     *inner.object_dir.lock() = object_dir;
     inner.hello_done.store(true, Ordering::Release);
     inner.paused.store(false, Ordering::Release);
+    super::awareness::sync_bridge_state(inner, super::awareness::BridgeStateHint::HelloOk);
     let ack = BridgeHelloAck {
         ok: true,
         prx_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -326,6 +328,7 @@ fn on_hello(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
 
 fn on_ping(inner: &Inner) -> Result<Value, InboundError> {
     inner.note_ping(unix_ms());
+    super::awareness::sync_bridge_state(inner, super::awareness::BridgeStateHint::Ping);
     Ok(json!({"ok": true}))
 }
 
@@ -613,6 +616,8 @@ fn admit(
     let conversation = message.conversation_id.clone();
     let message_id = message.message_id.clone();
     let host_id = message.turn_id.clone();
+    let sender_principal = message.sender.principal_id.clone();
+    let text_bytes = message.text.len();
     let rich = rich_message(message, reservation);
     if let Some(target) = rich.reply_target.clone() {
         inner.remember_reply_target(&rich.conversation_id, &target);
@@ -656,6 +661,15 @@ fn admit(
     {
         inner.note_slot_message(&message.conversation_id, &message.message_id);
     }
+    let is_queued = matches!(admission, super::turn_queue::Admission::Queued);
+    super::awareness::on_inbound_admitted(
+        inner,
+        &conversation,
+        &message_id,
+        &sender_principal,
+        text_bytes,
+        is_queued,
+    );
     Ok(Admitted::Admission(Box::new(admission)))
 }
 
@@ -855,6 +869,7 @@ async fn on_control(inner: &Inner, params: &Value) -> Result<Value, InboundError
         }
         ControlKind::MemberJoined | ControlKind::MemberLeft | ControlKind::ConversationRenamed => {}
     }
+    super::awareness::sync_bridge_state(inner, super::awareness::BridgeStateHint::ControlChanged);
     inner
         .emit_inbound(RichInbound::Control(ControlInbound {
             conversation_id: control.conversation_id,

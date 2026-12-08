@@ -684,11 +684,26 @@ impl MemoryFabric {
         persona_id: Option<&str>,
         agent_partition: Option<crate::memory::AgentPartition>,
     ) -> anyhow::Result<()> {
+        let op_started = std::time::Instant::now();
+        let digest_prefix = sha256_digest_prefix(content);
+        let owner_id = agent_partition.as_ref().map(|partition| partition.owner_id.clone());
         if agent_partition.is_some() && session_id.is_none() {
+            publish_memory_index_awareness(
+                Some(&self.workspace_id),
+                owner_id.as_deref(),
+                session_id,
+                agent_id,
+                Some(key),
+                crate::observability::awareness::MemoryIndexOperation::MemoryStored,
+                0,
+                None,
+                op_started.elapsed(),
+                crate::observability::awareness::MemoryIndexOutcome::Conflict,
+                Some(digest_prefix),
+            );
             return Err(crate::memory::AgentScopeRefused.into());
         }
         let category_label = category.to_string();
-        let owner_id = agent_partition.as_ref().map(|partition| partition.owner_id.clone());
         let write_ctx = agent_partition.as_ref().map(|partition| MemoryWriteContext {
             workspace_id: Some(self.workspace_id.clone()),
             owner_id: owner_id.clone(),
@@ -697,7 +712,7 @@ impl MemoryFabric {
             ..MemoryWriteContext::default()
         });
         let memory = crate::memory::write_provenance::apply(&self.memory);
-        memory
+        if let Err(err) = memory
             .store_with_context_and_metadata(
                 key,
                 content,
@@ -715,7 +730,28 @@ impl MemoryFabric {
                     channel: None,
                 },
             )
-            .await?;
+            .await
+        {
+            let outcome = if err.is::<crate::memory::AgentScopeRefused>() {
+                crate::observability::awareness::MemoryIndexOutcome::Conflict
+            } else {
+                crate::observability::awareness::MemoryIndexOutcome::Error
+            };
+            publish_memory_index_awareness(
+                Some(&self.workspace_id),
+                owner_id.as_deref(),
+                session_id,
+                agent_id,
+                Some(key),
+                crate::observability::awareness::MemoryIndexOperation::MemoryStored,
+                0,
+                None,
+                op_started.elapsed(),
+                outcome,
+                Some(digest_prefix),
+            );
+            return Err(err);
+        }
         let _event = memory
             .append_memory_event(MemoryEventInput {
                 agent_partition: agent_partition.clone(),
@@ -774,6 +810,19 @@ impl MemoryFabric {
                 );
             }
         }
+        publish_memory_index_awareness(
+            Some(&self.workspace_id),
+            owner_id.as_deref(),
+            session_id,
+            agent_id,
+            Some(key),
+            crate::observability::awareness::MemoryIndexOperation::MemoryStored,
+            1,
+            None,
+            op_started.elapsed(),
+            crate::observability::awareness::MemoryIndexOutcome::Ok,
+            Some(digest_prefix),
+        );
         Ok(())
     }
 
@@ -850,7 +899,47 @@ impl MemoryFabric {
         principal: &MemoryPrincipal,
         draft_id: &str,
     ) -> anyhow::Result<Option<MemoryDraft>> {
-        self.memory.merge_memory_draft(principal, draft_id).await
+        let started = std::time::Instant::now();
+        let res = self.memory.merge_memory_draft(principal, draft_id).await;
+        match &res {
+            Ok(Some(draft)) => {
+                publish_memory_index_awareness(
+                    Some(&self.workspace_id),
+                    draft.owner_id.as_deref(),
+                    draft.session_key.as_deref(),
+                    draft.agent_id.as_deref(),
+                    Some(draft.key.as_str()),
+                    crate::observability::awareness::MemoryIndexOperation::MemoryStored,
+                    1,
+                    None,
+                    started.elapsed(),
+                    crate::observability::awareness::MemoryIndexOutcome::Ok,
+                    Some(sha256_digest_prefix(&draft.content)),
+                );
+            }
+            Ok(None) => {}
+            Err(err) => {
+                let outcome = if err.is::<crate::memory::AgentScopeRefused>() {
+                    crate::observability::awareness::MemoryIndexOutcome::Conflict
+                } else {
+                    crate::observability::awareness::MemoryIndexOutcome::Error
+                };
+                publish_memory_index_awareness(
+                    Some(&self.workspace_id),
+                    principal.owner_id.as_deref(),
+                    principal.session_key.as_deref(),
+                    principal.agent_id.as_deref(),
+                    None,
+                    crate::observability::awareness::MemoryIndexOperation::MemoryStored,
+                    0,
+                    None,
+                    started.elapsed(),
+                    outcome,
+                    None,
+                );
+            }
+        }
+        res
     }
 
     pub async fn reject_memory_draft(
@@ -859,7 +948,98 @@ impl MemoryFabric {
         draft_id: &str,
         reason: Option<&str>,
     ) -> anyhow::Result<Option<MemoryDraft>> {
-        self.memory.reject_memory_draft(principal, draft_id, reason).await
+        let started = std::time::Instant::now();
+        let res = self.memory.reject_memory_draft(principal, draft_id, reason).await;
+        if let Ok(Some(draft)) = &res {
+            crate::observability::awareness::AwarenessHub::global().purge_erased(&[
+                crate::observability::awareness::ErasureTag::MemoryKey(Arc::from(sha256_digest_prefix(&draft.key))),
+            ]);
+            publish_memory_index_awareness(
+                Some(&self.workspace_id),
+                draft.owner_id.as_deref(),
+                draft.session_key.as_deref(),
+                draft.agent_id.as_deref(),
+                None,
+                crate::observability::awareness::MemoryIndexOperation::MemoryForgotten,
+                1,
+                None,
+                started.elapsed(),
+                crate::observability::awareness::MemoryIndexOutcome::Ok,
+                None,
+            );
+        }
+        res
+    }
+
+    /// Forget a memory key through the fabric, purging any awareness entries tagged with that key
+    /// and emitting a metadata-only `MemoryForgotten` operational event (`AWARE-03`, `AWARE-05`).
+    pub async fn forget_memory(&self, key: &str, context: Option<&MemoryWriteContext>) -> anyhow::Result<bool> {
+        let started = std::time::Instant::now();
+        let owner_id = context.and_then(|c| c.owner_id.as_deref());
+        let session_key = context.and_then(|c| c.session_key.as_deref());
+        match self.memory.forget_with_context(key, context).await {
+            Ok(removed) => {
+                crate::observability::awareness::AwarenessHub::global().purge_erased(&[
+                    crate::observability::awareness::ErasureTag::MemoryKey(Arc::from(sha256_digest_prefix(key))),
+                ]);
+                publish_memory_index_awareness(
+                    Some(&self.workspace_id),
+                    owner_id,
+                    session_key,
+                    None,
+                    None,
+                    crate::observability::awareness::MemoryIndexOperation::MemoryForgotten,
+                    u64::from(removed),
+                    None,
+                    started.elapsed(),
+                    crate::observability::awareness::MemoryIndexOutcome::Ok,
+                    Some(sha256_digest_prefix(key)),
+                );
+                Ok(removed)
+            }
+            Err(err) => {
+                publish_memory_index_awareness(
+                    Some(&self.workspace_id),
+                    owner_id,
+                    session_key,
+                    None,
+                    None,
+                    crate::observability::awareness::MemoryIndexOperation::MemoryForgotten,
+                    0,
+                    None,
+                    started.elapsed(),
+                    crate::observability::awareness::MemoryIndexOutcome::Error,
+                    None,
+                );
+                Err(err)
+            }
+        }
+    }
+
+    /// Emit a metadata-only `RetentionTrimmed` operational event (`AWARE-03`).
+    pub fn record_retention_trimmed(
+        workspace_id: Option<&str>,
+        items_affected: u64,
+        duration: std::time::Duration,
+        ok: bool,
+    ) {
+        publish_memory_index_awareness(
+            workspace_id,
+            None,
+            None,
+            None,
+            None,
+            crate::observability::awareness::MemoryIndexOperation::RetentionTrimmed,
+            items_affected,
+            None,
+            duration,
+            if ok {
+                crate::observability::awareness::MemoryIndexOutcome::Ok
+            } else {
+                crate::observability::awareness::MemoryIndexOutcome::Error
+            },
+            None,
+        );
     }
 
     pub async fn poll_memory_events(
@@ -1072,6 +1252,69 @@ impl MemoryFabric {
             updated_at: now,
         }
     }
+}
+
+fn sha256_digest_prefix(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hex_str = hex::encode(Sha256::digest(raw.as_bytes()));
+    hex_str.chars().take(12).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn publish_memory_index_awareness(
+    workspace_id: Option<&str>,
+    owner_id: Option<&str>,
+    session_key: Option<&str>,
+    agent_id: Option<&str>,
+    memory_key_tag: Option<&str>,
+    operation: crate::observability::awareness::MemoryIndexOperation,
+    items_affected: u64,
+    chunk_count: Option<usize>,
+    duration: std::time::Duration,
+    outcome: crate::observability::awareness::MemoryIndexOutcome,
+    content_digest_prefix: Option<String>,
+) {
+    use crate::observability::awareness::{
+        AwarenessEntityScope, AwarenessHub, AwarenessPublishInput, ErasureTag, MemoryIndexSnapshot,
+        RedactedOperationalState,
+    };
+    let mut scope = match (workspace_id, owner_id) {
+        (Some(ws), Some(owner)) if !owner.is_empty() => AwarenessEntityScope::for_owner(ws, owner),
+        (ws, _) => AwarenessEntityScope::system_global(ws.map(Arc::from)),
+    };
+    if let Some(sk) = session_key.filter(|s| !s.is_empty()) {
+        let sk_arc: Arc<str> = Arc::from(sk);
+        scope = scope
+            .with_session(Arc::clone(&sk_arc))
+            .with_erasure_tag(ErasureTag::Session(sk_arc));
+    }
+    if let Some(ag) = agent_id.filter(|s| !s.is_empty()) {
+        let ag_arc: Arc<str> = Arc::from(ag);
+        scope = scope
+            .with_agent(Arc::clone(&ag_arc))
+            .with_erasure_tag(ErasureTag::Agent(ag_arc));
+    }
+    let key_digest = memory_key_tag.filter(|s| !s.is_empty()).map(sha256_digest_prefix);
+    if let Some(digest) = key_digest.as_deref() {
+        scope = scope.with_erasure_tag(ErasureTag::MemoryKey(Arc::from(digest)));
+    }
+    let entity_id = key_digest.map_or_else(
+        || format!("memory_index:{operation:?}").to_ascii_lowercase(),
+        |digest| format!("memory:{digest}"),
+    );
+    let duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+    let snap = MemoryIndexSnapshot {
+        operation,
+        items_affected,
+        chunk_count,
+        duration_ms,
+        outcome,
+        content_digest_prefix,
+    };
+    AwarenessHub::global().publish(
+        AwarenessPublishInput::new("memory", entity_id, scope, RedactedOperationalState::MemoryIndex(snap))
+            .without_coalesce(),
+    );
 }
 
 impl MemoryEventWatcher {

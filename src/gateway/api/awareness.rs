@@ -481,35 +481,46 @@ pub(super) fn sync_baseline_instance_state(hub: &AwarenessHub, state: &AppState)
         component_summaries.push(format!("{name}={}", comp.status));
         if let Some(channel_name) = name.strip_prefix("channel:") {
             seen_channels.insert(channel_name.to_owned());
+            let entity_id = format!("channel:{channel_name}");
+            if hub.has_live_channel(&entity_id) {
+                continue;
+            }
             let mapped = map_health_to_channel_state(comp);
             let snap = build_channel_from_health(channel_name, None, None, mapped, comp, now_ms);
             hub.publish(AwarenessPublishInput::new(
                 "health",
-                format!("channel:{channel_name}"),
+                entity_id,
                 global_scope.clone(),
                 RedactedOperationalState::Channel(snap),
             ));
         } else if let Some(rf_hash) = name.strip_prefix("ramflux:") {
             let key = format!("ramflux:{rf_hash}");
-            seen_channels.insert(key.clone());
+            seen_channels.insert(key);
+            let entity_id = format!("channel:ramflux:{rf_hash}");
+            if hub.has_live_channel(&entity_id) {
+                continue;
+            }
             let short_label: String = rf_hash.chars().take(12).collect();
             let mapped = map_health_to_channel_state(comp);
             let snap = build_channel_from_health("ramflux", Some(Arc::from(short_label)), None, mapped, comp, now_ms);
             hub.publish(AwarenessPublishInput::new(
                 "health",
-                format!("channel:ramflux:{rf_hash}"),
+                entity_id,
                 global_scope.clone().with_account_hash(rf_hash.to_owned()),
                 RedactedOperationalState::Channel(snap),
             ));
         } else if name == "channels" {
-            let mapped = map_health_to_channel_state(comp);
-            let snap = build_channel_from_health("channels_supervisor", None, None, mapped, comp, now_ms);
-            hub.publish(AwarenessPublishInput::new(
-                "health",
-                "channel:channels",
-                global_scope.clone(),
-                RedactedOperationalState::Channel(snap),
-            ));
+            let entity_id = "channel:channels";
+            if !hub.has_live_channel(entity_id) {
+                let mapped = map_health_to_channel_state(comp);
+                let snap = build_channel_from_health("channels_supervisor", None, None, mapped, comp, now_ms);
+                hub.publish(AwarenessPublishInput::new(
+                    "health",
+                    entity_id,
+                    global_scope.clone(),
+                    RedactedOperationalState::Channel(snap),
+                ));
+            }
         } else if name == "scheduler" || name == "xin" {
             let engine = if name == "scheduler" {
                 ScheduleEngine::Cron
@@ -540,8 +551,9 @@ pub(super) fn sync_baseline_instance_state(hub: &AwarenessHub, state: &AppState)
         }
     }
 
-    // Always project Web Console operational availability from the running gateway.
-    if !seen_channels.contains("web_console") {
+    // Always project Web Console operational availability from the running gateway
+    // without clobbering richer live StreamHub WS client counts or stream_gap state.
+    if !seen_channels.contains("web_console") && !hub.has_live_channel("channel:web_console") {
         let console_snap = ChannelStateSnapshot {
             channel: Arc::from("web_console"),
             account_label: None,
@@ -568,11 +580,35 @@ pub(super) fn sync_baseline_instance_state(hub: &AwarenessHub, state: &AppState)
         ));
     }
 
-    // Project configured Ramflux agent bridges not yet present in process-local health::snapshot().
+    // Project configured Ramflux agent bridges not yet present in hub, or backfill `bound_agent`
+    // onto an existing live `ramflux_bridge` snapshot without overwriting its live fields.
     for (agent_name, agent_cfg) in &config.agents {
         if let Some(rf_account) = agent_cfg.rf_account_id.as_deref().filter(|s| !s.trim().is_empty()) {
             let acc_hash = crate::security::ramflux_aead::id_hash(rf_account);
             let key = format!("ramflux:{acc_hash}");
+            let entity_id = format!("channel:ramflux:{acc_hash}");
+            let rf_scope = global_scope
+                .clone()
+                .with_agent(agent_name.as_str())
+                .with_account_hash(acc_hash.clone())
+                .with_erasure_tag(ErasureTag::Agent(Arc::from(agent_name.as_str())))
+                .with_erasure_tag(ErasureTag::Account(Arc::from(acc_hash.clone())));
+            if hub.has_live_channel(&entity_id)
+                && let Some(mut existing) = hub.channel_snapshot(&entity_id)
+            {
+                seen_channels.insert(key);
+                if existing.bound_agent.is_none() {
+                    existing.bound_agent = Some(Arc::from(agent_name.as_str()));
+                    let source_tag = Arc::clone(&existing.source);
+                    hub.publish(AwarenessPublishInput::new(
+                        source_tag,
+                        entity_id,
+                        rf_scope,
+                        RedactedOperationalState::Channel(existing),
+                    ));
+                }
+                continue;
+            }
             if seen_channels.insert(key) {
                 let short_label: String = acc_hash.chars().take(12).collect();
                 let rf_state = if agent_cfg.enabled {
@@ -598,15 +634,9 @@ pub(super) fn sync_baseline_instance_state(hub: &AwarenessHub, state: &AppState)
                     restart_count: 0,
                     detail: None,
                 };
-                let rf_scope = global_scope
-                    .clone()
-                    .with_agent(agent_name.as_str())
-                    .with_account_hash(acc_hash.clone())
-                    .with_erasure_tag(ErasureTag::Agent(Arc::from(agent_name.as_str())))
-                    .with_erasure_tag(ErasureTag::Account(Arc::from(acc_hash.clone())));
                 hub.publish(AwarenessPublishInput::new(
                     "config",
-                    format!("channel:ramflux:{acc_hash}"),
+                    entity_id,
                     rf_scope,
                     RedactedOperationalState::Channel(rf_snap),
                 ));
@@ -614,9 +644,14 @@ pub(super) fn sync_baseline_instance_state(hub: &AwarenessHub, state: &AppState)
         }
     }
 
-    // Project configured channels not yet in health::snapshot().
+    // Project configured channels not yet in health::snapshot() or live producers.
     for configured_name in super::configured_channel_names(config) {
         if configured_name == "cli" {
+            continue;
+        }
+        let entity_id = format!("channel:{configured_name}");
+        if hub.has_live_channel(&entity_id) {
+            seen_channels.insert(configured_name);
             continue;
         }
         if seen_channels.insert(configured_name.clone()) {
@@ -640,14 +675,14 @@ pub(super) fn sync_baseline_instance_state(hub: &AwarenessHub, state: &AppState)
             };
             hub.publish(AwarenessPublishInput::new(
                 "config",
-                format!("channel:{configured_name}"),
+                entity_id,
                 global_scope.clone(),
                 RedactedOperationalState::Channel(chan_snap),
             ));
         }
     }
 
-    // Project provider circuit breakers (provider labels redacted automatically by ProviderStateSnapshot).
+    // Project provider circuit breakers while preserving richer live AwarenessObserver latency/outcome fields.
     let default_model = config.default_model.clone().unwrap_or_else(|| state.model.clone());
     for (provider_label, row) in crate::providers::circuit_breaker::snapshot() {
         let circuit_state = match row.state {
@@ -656,21 +691,26 @@ pub(super) fn sync_baseline_instance_state(hub: &AwarenessHub, state: &AppState)
             _ => CircuitBreakerState::Closed,
         };
         let sanitized_key = sanitize_awareness_text(&provider_label);
+        let entity_id = format!("provider:{sanitized_key}");
+        let existing = hub.provider_snapshot(&entity_id);
         let prov_snap = ProviderStateSnapshot {
             provider: sanitized_key.clone(),
-            model: default_model.clone(),
+            model: existing
+                .as_ref()
+                .filter(|prev| !prev.model.is_empty() && prev.model != "unknown")
+                .map_or_else(|| default_model.clone(), |prev| prev.model.clone()),
             circuit_state,
             available: circuit_state != CircuitBreakerState::Open,
-            last_outcome_ok: None,
-            latency_ms: None,
-            rate_limited: false,
+            last_outcome_ok: existing.as_ref().and_then(|prev| prev.last_outcome_ok),
+            latency_ms: existing.as_ref().and_then(|prev| prev.latency_ms),
+            rate_limited: existing.as_ref().is_some_and(|prev| prev.rate_limited),
             retry_in_ms: row.retry_in_ms,
             consecutive_failures: row.consecutive_failures,
-            error_class: None,
+            error_class: existing.and_then(|prev| prev.error_class),
         };
         hub.publish(AwarenessPublishInput::new(
             "circuit_breaker",
-            format!("provider:{sanitized_key}"),
+            entity_id,
             global_scope.clone(),
             RedactedOperationalState::Provider(prov_snap),
         ));
@@ -1026,6 +1066,186 @@ mod tests {
 
         let _ = ws_resumed.close(None).await;
         server.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn baseline_sync_preserves_live_ramflux_stream_hub_and_observer_fields_and_web_console_flows()
+    -> anyhow::Result<()> {
+        use crate::config::DelegateAgentConfig;
+        use crate::observability::awareness::{
+            AckStatus, AwarenessCallerScope, CircuitBreakerState, DeliveryAckKind, FlowTerminalOutcome,
+            MessageFlowStage, ProviderStateSnapshot,
+        };
+        use crate::runtime::envelope::RuntimeEnvelope;
+
+        let dir = tempfile::TempDir::new()?;
+        let mut config = Config {
+            config_path: dir.path().join("config.toml"),
+            workspace_dir: dir.path().join("workspace"),
+            ..Config::default()
+        };
+        let rf_raw_acc = "rf-live-preserve-acc-1";
+        let rf_hash = crate::security::ramflux_aead::id_hash(rf_raw_acc);
+        let agent_cfg: DelegateAgentConfig = serde_json::from_value(json!({
+            "provider": "openrouter",
+            "model": "test-model",
+            "enabled": true,
+            "rf_account_id": rf_raw_acc,
+        }))?;
+        config.agents.insert("researcher".to_owned(), agent_cfg);
+        let ws_id = config.workspace_id().into_owned();
+
+        let hub = AwarenessHub::new();
+        let (state, _app) = build_isolated_app(config, Arc::clone(&hub));
+
+        // 1. Seed richer live `ramflux_bridge` snapshot (`outbox_pending = Some(4)`, `in_flight_turns = 2`, `bound_agent = None`)
+        // and live `stream_hub` web_console snapshot (`detail = Some("ws_clients=2")`), plus live observer provider latency.
+        let rf_entity = format!("channel:ramflux:{rf_hash}");
+        let now_ms = Utc::now().timestamp_millis();
+        hub.publish(AwarenessPublishInput::new(
+            "ramflux",
+            rf_entity.clone(),
+            AwarenessEntityScope::system_global(Some(Arc::from(ws_id.as_str()))),
+            RedactedOperationalState::Channel(ChannelStateSnapshot {
+                channel: Arc::from("ramflux"),
+                account_label: Some(Arc::from(rf_hash.chars().take(12).collect::<String>())),
+                bound_agent: None,
+                state: ChannelConnectionState::Reconnecting,
+                source: Arc::from("ramflux_bridge"),
+                observed_at_ms: now_ms,
+                freshness_ttl_ms: 30_000,
+                delivery_ack_supported: true,
+                recipient_read_supported: false,
+                last_ok_at_ms: Some(now_ms - 1_000),
+                last_inbound_ms_ago: None,
+                last_outbound_ms_ago: None,
+                outbox_pending: Some(4),
+                in_flight_turns: 2,
+                restart_count: 1,
+                detail: Some("bridge_lost; outbox_pending=4".to_owned()),
+            }),
+        ));
+        hub.publish(AwarenessPublishInput::new(
+            "stream_hub",
+            "channel:web_console",
+            AwarenessEntityScope::system_global(None),
+            RedactedOperationalState::Channel(ChannelStateSnapshot {
+                channel: Arc::from("web_console"),
+                account_label: None,
+                bound_agent: Some(Arc::from("main")),
+                state: ChannelConnectionState::Connected,
+                source: Arc::from("stream_hub"),
+                observed_at_ms: now_ms,
+                freshness_ttl_ms: 30_000,
+                delivery_ack_supported: true,
+                recipient_read_supported: false,
+                last_ok_at_ms: Some(now_ms),
+                last_inbound_ms_ago: None,
+                last_outbound_ms_ago: None,
+                outbox_pending: None,
+                in_flight_turns: 1,
+                restart_count: 0,
+                detail: Some("ws_clients=2".to_owned()),
+            }),
+        ));
+        hub.publish(AwarenessPublishInput::new(
+            "observer",
+            "provider:openrouter",
+            AwarenessEntityScope::system_global(None),
+            RedactedOperationalState::Provider(ProviderStateSnapshot {
+                provider: "openrouter".to_owned(),
+                model: "anthropic/claude-sonnet-4".to_owned(),
+                circuit_state: CircuitBreakerState::Closed,
+                available: true,
+                last_outcome_ok: Some(true),
+                latency_ms: Some(93),
+                rate_limited: false,
+                retry_in_ms: None,
+                consecutive_failures: 0,
+                error_class: None,
+            }),
+        ));
+
+        // Run baseline sync -> MUST NOT overwrite `source`, `outbox_pending`, `in_flight_turns`, or `ws_clients=2`,
+        // AND MUST backfill `bound_agent = Some("researcher")` onto the live Ramflux entry!
+        sync_baseline_instance_state(&hub, &state);
+
+        let rf_after = hub
+            .channel_snapshot(&rf_entity)
+            .ok_or_else(|| anyhow::anyhow!("missing rf channel after baseline sync"))?;
+        assert_eq!(rf_after.source.as_ref(), "ramflux_bridge");
+        assert_eq!(rf_after.state, ChannelConnectionState::Reconnecting);
+        assert_eq!(rf_after.outbox_pending, Some(4));
+        assert_eq!(rf_after.in_flight_turns, 2);
+        assert_eq!(rf_after.bound_agent.as_deref(), Some("researcher"));
+
+        let wc_after = hub
+            .channel_snapshot("channel:web_console")
+            .ok_or_else(|| anyhow::anyhow!("missing web_console after baseline sync"))?;
+        assert_eq!(wc_after.source.as_ref(), "stream_hub");
+        assert_eq!(wc_after.in_flight_turns, 1);
+        assert_eq!(wc_after.detail.as_deref(), Some("ws_clients=2"));
+
+        let prov_after = hub
+            .provider_snapshot("provider:openrouter")
+            .ok_or_else(|| anyhow::anyhow!("missing openrouter provider after baseline sync"))?;
+        assert_eq!(prov_after.latency_ms, Some(93));
+        assert_eq!(prov_after.last_outcome_ok, Some(true));
+
+        // 2. Verify global `StreamHub` Web Console `Connected` -> `Degraded` on `stream_gap` + Web Console session flow correlation!
+        let global_hub = AwarenessHub::global();
+        let owner_id = "api:install:wc-awt02";
+        let caller = AwarenessCallerScope::tier1_owner(ws_id.clone(), owner_id);
+        let mut sub = global_hub.snapshot_and_subscribe(&caller, None)?;
+        let _ = sub.try_recv();
+
+        let stream_hub = Arc::new(crate::gateway::live_frames::StreamHub::default());
+        let queue = stream_hub.connect(owner_id);
+        let wc_connected = global_hub
+            .channel_snapshot("channel:web_console")
+            .ok_or_else(|| anyhow::anyhow!("StreamHub::connect must publish channel:web_console"))?;
+        assert_eq!(wc_connected.source.as_ref(), "stream_hub");
+        assert_eq!(wc_connected.state, ChannelConnectionState::Connected);
+        assert_eq!(wc_connected.detail.as_deref(), Some("ws_clients=1"));
+        stream_hub.disconnect(owner_id, &queue);
+
+        let mut env = RuntimeEnvelope::console(ws_id, "console-sess-awt02");
+        env.owner_id = Some(owner_id.to_owned());
+        env.run_id = Some("console-run-awt02".to_owned());
+        super::super::sessions::drive_console_awareness_flow_for_test(&env, 64, true, 256);
+
+        let mut console_stages = Vec::new();
+        while let Some(frame) = sub.try_recv() {
+            if let ServerAwarenessFrame::Event { envelope } = frame
+                && envelope.entity_id.as_ref() == "flow:console-run-awt02"
+                && let RedactedOperationalState::MessageFlow(flow) = &envelope.redacted_state
+            {
+                assert_eq!(flow.channel.as_ref(), "web_console");
+                assert_eq!(flow.recipient_read, AckStatus::Unknown);
+                console_stages.push(flow.stage.clone());
+            }
+        }
+        for stage in [
+            MessageFlowStage::InboundReceived,
+            MessageFlowStage::Routed,
+            MessageFlowStage::Queued,
+            MessageFlowStage::Processing,
+            MessageFlowStage::ResponseGenerated,
+            MessageFlowStage::OutboundSubmitted,
+            MessageFlowStage::DeliveryAck {
+                kind: DeliveryAckKind::TransportAccepted,
+            },
+            MessageFlowStage::TerminalOutcome {
+                outcome: FlowTerminalOutcome::Completed,
+            },
+        ] {
+            assert!(
+                console_stages.contains(&stage),
+                "missing Web Console flow stage {stage:?} in {console_stages:?}"
+            );
+        }
+
         Ok(())
     }
 }

@@ -403,6 +403,7 @@ async fn write_turn(
         .insert(turn_id.to_owned(), conversation_id.to_owned());
     let token = CancellationToken::new();
     inner.bind_turn(conversation_id, turn_id, token.clone());
+    super::awareness::on_unsolicited_turn_started(inner, conversation_id, turn_id, text.len());
     let _bound = Bound {
         inner,
         conversation_id,
@@ -480,6 +481,12 @@ async fn write_surface_turn(inner: &Inner, conversation_id: &str, turn_id: &str,
         .insert(turn_id.to_owned(), conversation_id.to_owned());
     let token = CancellationToken::new();
     inner.bind_turn(conversation_id, turn_id, token.clone());
+    super::awareness::on_unsolicited_turn_started(
+        inner,
+        conversation_id,
+        turn_id,
+        surface.fallback_text.as_ref().map_or(0, String::len),
+    );
     let _bound = Bound {
         inner,
         conversation_id,

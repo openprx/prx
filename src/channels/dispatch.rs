@@ -86,6 +86,7 @@ pub(super) async fn run_message_dispatch_loop_with_cleanup(
                     // The single point every channel's inbound traffic passes
                     // through, webhook-delivered messages included.
                     activity::record_inbound(&msg.channel);
+                    super::turn_awareness::on_dispatch_inbound(&ctx, &msg);
                     msg
                 }
                 None => break,

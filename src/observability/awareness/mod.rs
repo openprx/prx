@@ -6,6 +6,7 @@
 //! system configuration generations, and observation-pipeline self-health.
 
 pub mod hub;
+pub mod observer_bridge;
 pub mod scope;
 pub mod types;
 
@@ -13,6 +14,7 @@ pub mod types;
 mod tests;
 
 pub use hub::{AwarenessHub, AwarenessSubscription, PublishOutcome, SubscribeError};
+pub use observer_bridge::AwarenessObserver;
 pub use scope::{
     AwarenessAccessTier, AwarenessCallerScope, AwarenessEntityScope, ErasureTag, MAX_AWARENESS_TEXT_CHARS,
     sanitize_awareness_text, sanitize_optional_text,

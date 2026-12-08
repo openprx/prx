@@ -7,6 +7,7 @@ mod a2ui_surface;
 mod accounts;
 mod approval;
 mod authorization;
+pub(crate) mod awareness;
 mod context;
 pub mod crypto;
 mod erase;
@@ -405,6 +406,7 @@ impl Inner {
         drop(turns);
         self.note_stopped_unbound(turn_id);
         self.turns_changed.notify_waiters();
+        awareness::sync_bridge_state(self, awareness::BridgeStateHint::TurnOrOutboxChanged);
         if let Some(message_id) = message_id {
             self.message_memories.lock().remove(&message_id.key);
             self.pump_next(conversation_id, &message_id.key.message);
@@ -598,6 +600,8 @@ impl Inner {
     /// stays bound, so it ends and releases its slot as usual. Every other
     /// turn is cancelled and reported `bridge_lost` after the next hello.
     fn on_bridge_lost(&self) {
+        let mut lost_turn_ids = Vec::new();
+        let mut kept_turn_ids = Vec::new();
         let kept = {
             let mut turns = self.turns.lock();
             let mut lost_turns = self.lost_turns.lock();
@@ -605,9 +609,11 @@ impl Inner {
             for slots in turns.values_mut() {
                 slots.retain(|slot| {
                     if slot.final_output {
+                        kept_turn_ids.push(slot.turn_id.clone());
                         return true;
                     }
                     slot.token.cancel();
+                    lost_turn_ids.push(slot.turn_id.clone());
                     lost_turns.insert(slot.turn_id.clone());
                     lost.push(LostTurn {
                         conversation_id: slot.conversation_id.clone(),
@@ -632,6 +638,7 @@ impl Inner {
         self.queue.drain_all_except(&kept);
         self.rpc.turn_ids.release_unbound(None);
         self.slot_messages.lock().clear();
+        awareness::on_bridge_lost(self, &lost_turn_ids, &kept_turn_ids);
     }
 
     fn memory_scope(&self, account_id: &str, conversation_id: &str) -> String {
@@ -1030,6 +1037,7 @@ impl RamfluxChannel {
         }
         self.join_eraser().await;
         self.join_task_updater().await;
+        awareness::sync_bridge_state(&self.inner, awareness::BridgeStateHint::Stopped);
     }
 
     /// Admit the stored waiting input again after a new listener replaced a
@@ -1154,6 +1162,7 @@ impl RamfluxChannel {
             drop(admission);
             // A bound turn is never resumed: its stored waiting row goes now.
             self.inner.forget_waiting(conversation_id, message_id);
+            let _ = awareness::on_turn_claimed(&self.inner, conversation_id, message_id, turn_id);
             return true;
         }
         false
@@ -1246,6 +1255,7 @@ impl RamfluxChannel {
                 socket::accept_loop(inner, listener).await;
             }));
             self.inner.started.store(true, Ordering::Release);
+            awareness::sync_bridge_state(&self.inner, awareness::BridgeStateHint::SocketBound);
             Ok(())
         }
     }

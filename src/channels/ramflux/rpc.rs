@@ -492,6 +492,13 @@ impl RpcHub {
                 final_reply,
                 terminal,
             });
+            super::awareness::on_rpc_replayable_queued(
+                std::ptr::from_ref(self) as usize,
+                &key,
+                turn_id,
+                method != protocol::METHOD_TURN_STATUS,
+                terminal,
+            );
         }
         let content = replayable && method != protocol::METHOD_TURN_STATUS;
         if deferred {
@@ -551,6 +558,12 @@ impl RpcHub {
         self.pending.lock().values().any(|entry| entry.turn_id == internal)
     }
 
+    /// Total number of unacknowledged replayable outbox frames currently tracked.
+    #[must_use]
+    pub(super) fn replayable_pending_count(&self) -> usize {
+        self.pending.lock().values().filter(|entry| entry.replayable).count()
+    }
+
     /// Sequence numbers of the unacknowledged replayable frames of `internal`.
     pub(super) fn replayable_seqs(&self, internal: &str) -> Vec<u64> {
         self.pending
@@ -600,6 +613,7 @@ impl RpcHub {
         if let (Some(row), Some(log)) = (entry.durable.as_ref(), self.log()) {
             log.forget(row);
         }
+        let is_ok = body.is_ok();
         let result = match body {
             Ok(value) => Ok(value),
             Err(error) => Err(RpcFailure::Remote {
@@ -610,6 +624,9 @@ impl RpcHub {
         if let Some(waiter) = entry.waiter {
             let _ = waiter.send(result);
         }
+        super::awareness::on_rpc_completed(std::ptr::from_ref(self) as usize, &key, is_ok, |tid| {
+            self.has_pending(tid)
+        });
     }
 
     /// Remove reply bodies and prevent later emissions for erased turns.
@@ -635,6 +652,7 @@ impl RpcHub {
         self.replay.lock().retain(|id| pending.contains_key(id));
         drop(pending);
         drop(erased);
+        super::awareness::on_turns_fenced(std::ptr::from_ref(self) as usize, runs);
         // The erase removes these rows itself; removing them here as well
         // keeps a fence without a completed erase from replaying them. The
         // removal writes to the store, so it runs off the caller: a fence on

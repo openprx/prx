@@ -192,6 +192,23 @@ impl HookManager {
             std::borrow::Cow::Borrowed(_) => None,
         };
         let data = owned.unwrap_or(data);
+        if matches!(event, HookEvent::SessionEnded)
+            && data
+                .get("reason")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|r| matches!(r, "agent_removed" | "agent_revoked" | "purged"))
+            && let Some(id) = identity
+        {
+            let mut tags = Vec::new();
+            if let Some(sk) = id.session.as_deref().filter(|s| !s.is_empty()) {
+                tags.push(crate::observability::awareness::ErasureTag::Session(
+                    std::sync::Arc::from(sk),
+                ));
+            }
+            if !tags.is_empty() {
+                crate::observability::awareness::AwarenessHub::global().purge_erased(&tags);
+            }
+        }
         let payload = super::envelope::build(event, &self.workspace_dir, identity, data);
         let sent = self.sender().map_or(Err("no async runtime"), |sender| {
             sender

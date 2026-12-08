@@ -148,10 +148,66 @@ pub async fn execute_job_now_with_runtime_approval_for_tool(
     _tool_name: &str,
     approval_grant: Option<ApprovalGrant>,
 ) -> (bool, String) {
+    use crate::observability::awareness::ScheduleRunStatus;
     // FIX-P1-31: honour the configured `security.audit` block on the gate audit path.
     let security = SecurityPolicy::from_config(&config.autonomy, &config.workspace_dir)
         .with_audit_config(config.security.audit.clone());
-    execute_job_with_retry(config, &security, job, approval_grant.as_ref()).await
+    let started = std::time::Instant::now();
+    publish_cron_schedule_awareness(
+        config,
+        &job.id,
+        ScheduleRunStatus::Running,
+        None,
+        Some(job.next_run.timestamp_millis()),
+        None,
+    );
+    let (success, output) = execute_job_with_retry(config, &security, job, approval_grant.as_ref()).await;
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).ok();
+    publish_cron_schedule_awareness(
+        config,
+        &job.id,
+        if success {
+            ScheduleRunStatus::Completed
+        } else {
+            ScheduleRunStatus::Failed
+        },
+        duration_ms,
+        Some(job.next_run.timestamp_millis()),
+        (!success).then(|| "cron_job_failed".to_owned()),
+    );
+    (success, output)
+}
+
+fn publish_cron_schedule_awareness(
+    config: &Config,
+    job_id: &str,
+    status: crate::observability::awareness::ScheduleRunStatus,
+    duration_ms: Option<u64>,
+    next_run_at_ms: Option<i64>,
+    error_code: Option<String>,
+) {
+    use crate::observability::awareness::{
+        AwarenessEntityScope, AwarenessHub, AwarenessPublishInput, RedactedOperationalState, ScheduleEngine,
+        ScheduleStateSnapshot,
+    };
+    let workspace_id: Arc<str> = Arc::from(config.workspace_id().into_owned());
+    let snap = ScheduleStateSnapshot {
+        engine: ScheduleEngine::Cron,
+        job_or_task_id: Arc::from(job_id),
+        status,
+        duration_ms,
+        next_run_at_ms,
+        error_code,
+    };
+    AwarenessHub::global().publish(
+        AwarenessPublishInput::new(
+            "cron",
+            format!("schedule:cron:{job_id}"),
+            AwarenessEntityScope::system_global(Some(workspace_id)),
+            RedactedOperationalState::Schedule(snap),
+        )
+        .without_coalesce(),
+    );
 }
 
 async fn execute_job_with_retry(
@@ -311,8 +367,30 @@ pub(super) fn spawn_due_jobs(
         let execution = async move {
             tokio::select! {
                 biased;
-                () = cancel.cancelled() => (job_id, JobCycleOutcome::Killed),
+                () = cancel.cancelled() => {
+                    crate::runtime::registry::mark_run_terminal_status(
+                        &job_id,
+                        crate::observability::awareness::WorkerLifecycleStatus::Cancelled,
+                    );
+                    publish_cron_schedule_awareness(
+                        &config,
+                        &job_id,
+                        crate::observability::awareness::ScheduleRunStatus::Cancelled,
+                        None,
+                        None,
+                        Some("killed".to_owned()),
+                    );
+                    (job_id, JobCycleOutcome::Killed)
+                }
                 (job_id, success) = execute_and_persist_job(&config, security.as_ref(), &job, &component, &worker_id) => {
+                    crate::runtime::registry::mark_run_terminal_status(
+                        &job_id,
+                        if success {
+                            crate::observability::awareness::WorkerLifecycleStatus::Completed
+                        } else {
+                            crate::observability::awareness::WorkerLifecycleStatus::Failed
+                        },
+                    );
                     (job_id, JobCycleOutcome::Finished(success))
                 }
             }
@@ -384,13 +462,39 @@ async fn execute_and_persist_job(
     // Atomically claim the job to prevent double-execution across instances.
     let lease_duration = ChronoDuration::seconds(config.scheduler.claim_lease_secs as i64);
     let claim = match claim_job_if_current(config, job, worker_id, Utc::now(), lease_duration) {
-        Ok(Some(claim)) => claim,
+        Ok(Some(claim)) => {
+            publish_cron_schedule_awareness(
+                config,
+                &job.id,
+                crate::observability::awareness::ScheduleRunStatus::Claimed,
+                None,
+                Some(job.next_run.timestamp_millis()),
+                None,
+            );
+            claim
+        }
         Ok(None) => {
             tracing::debug!(job_id = %job.id, "cron job already claimed, skipping");
+            publish_cron_schedule_awareness(
+                config,
+                &job.id,
+                crate::observability::awareness::ScheduleRunStatus::Skipped,
+                Some(0),
+                Some(job.next_run.timestamp_millis()),
+                None,
+            );
             return (job.id.clone(), true);
         }
         Err(e) => {
             tracing::warn!(job_id = %job.id, "failed to claim cron job: {e}");
+            publish_cron_schedule_awareness(
+                config,
+                &job.id,
+                crate::observability::awareness::ScheduleRunStatus::Failed,
+                Some(0),
+                Some(job.next_run.timestamp_millis()),
+                Some("claim_failed".to_owned()),
+            );
             return (job.id.clone(), false);
         }
     };

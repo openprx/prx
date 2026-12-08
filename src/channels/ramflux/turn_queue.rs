@@ -152,6 +152,12 @@ impl TurnQueue {
                 .is_some_and(|queued| queued.iter().any(|waiting| waiting.message_id == message_id))
     }
 
+    /// Total number of messages currently queued behind in-flight conversation slots.
+    #[must_use]
+    pub fn queued_count(&self) -> usize {
+        self.state.lock().queued.values().map(VecDeque::len).sum()
+    }
+
     /// Only the owner may release a slot, at most once.
     #[must_use]
     pub fn finish_owned(&self, conversation_id: &str, message_id: &str) -> Option<Waiting> {

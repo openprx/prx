@@ -200,6 +200,10 @@ async fn accept_until_shutdown(inner: &Arc<Inner>, listener: &tokio::net::UnixLi
                             reject_second(stream).await;
                             continue;
                         }
+                        super::awareness::sync_bridge_state(
+                            inner,
+                            super::awareness::BridgeStateHint::Accepted,
+                        );
                         let session = Arc::clone(inner);
                         tokio::spawn(async move {
                             if let Err(error) = connection(Arc::clone(&session), stream).await {
@@ -290,6 +294,7 @@ async fn connection(inner: Arc<Inner>, stream: UnixStream) -> Result<(), SocketE
     inner.on_bridge_lost();
     inner.rpc.clear_writer();
     inner.writer_ready.store(false, Ordering::Release);
+    super::awareness::sync_bridge_state(&inner, super::awareness::BridgeStateHint::BridgeLost);
     // Queued frames, including the error for a truncated read,
     // have to reach the socket before this task ends. Abort only if the peer
     // never accepts them.

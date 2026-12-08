@@ -54,6 +54,66 @@ fn normalize_bm25_score(raw_bm25: f32) -> f32 {
     magnitude / (1.0 + magnitude)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn publish_document_indexed_awareness(
+    workspace_id: &str,
+    owner_id: Option<&str>,
+    project_id: Option<&str>,
+    session_key: Option<&str>,
+    agent_id: Option<&str>,
+    document_id: &str,
+    chunk_count: usize,
+    content_digest_prefix: Option<String>,
+    duration: std::time::Duration,
+    outcome: crate::observability::awareness::MemoryIndexOutcome,
+) {
+    use crate::observability::awareness::{
+        AwarenessEntityScope, AwarenessHub, AwarenessPublishInput, ErasureTag, MemoryIndexOperation,
+        MemoryIndexOutcome, MemoryIndexSnapshot, RedactedOperationalState,
+    };
+    use std::sync::Arc;
+
+    let mut scope = owner_id.filter(|s| !s.is_empty()).map_or_else(
+        || AwarenessEntityScope::system_global(Some(Arc::from(workspace_id))),
+        |owner| AwarenessEntityScope::for_owner(workspace_id, owner),
+    );
+    if let Some(proj) = project_id.filter(|s| !s.is_empty()) {
+        scope = scope.with_project(proj);
+    }
+    if let Some(sk) = session_key.filter(|s| !s.is_empty()) {
+        let sk_arc: Arc<str> = Arc::from(sk);
+        scope = scope
+            .with_session(Arc::clone(&sk_arc))
+            .with_erasure_tag(ErasureTag::Session(sk_arc));
+    }
+    if let Some(ag) = agent_id.filter(|s| !s.is_empty()) {
+        let ag_arc: Arc<str> = Arc::from(ag);
+        scope = scope
+            .with_agent(Arc::clone(&ag_arc))
+            .with_erasure_tag(ErasureTag::Agent(ag_arc));
+    }
+    let items_affected = u64::from(outcome == MemoryIndexOutcome::Ok);
+    let duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+    let doc_hash_prefix: String = SqliteMemory::content_sha256_hex(document_id).chars().take(12).collect();
+    let snap = MemoryIndexSnapshot {
+        operation: MemoryIndexOperation::DocumentIndexed,
+        items_affected,
+        chunk_count: Some(chunk_count),
+        duration_ms,
+        outcome,
+        content_digest_prefix,
+    };
+    AwarenessHub::global().publish(
+        AwarenessPublishInput::new(
+            "memory_documents",
+            format!("document:{doc_hash_prefix}"),
+            scope,
+            RedactedOperationalState::MemoryIndex(snap),
+        )
+        .without_coalesce(),
+    );
+}
+
 impl SqliteMemory {
     fn document_owner_for_principal(principal: &MemoryPrincipal) -> Option<String> {
         // C03 / V02-R4: an owner-isolated principal's channel/sender pair is the
@@ -132,6 +192,12 @@ impl SqliteMemory {
     }
 
     pub(super) async fn ingest_document_impl(&self, input: DocumentIngestInput) -> anyhow::Result<DocumentRecord> {
+        let ingest_started = std::time::Instant::now();
+        let aware_ws = input.workspace_id.clone();
+        let aware_owner = input.owner_id.clone();
+        let aware_session = input.session_key.clone();
+        let aware_agent = input.agent_id.clone();
+        let aware_project = self.effective_read_scope().0;
         let embedding_provider = self.embedding_provider_name();
         let embedding_model = self.embedding_model_name();
         let embedding_dimensions = self.embedding_dimensions_i64();
@@ -390,11 +456,51 @@ impl SqliteMemory {
             })
             .await??;
             match outcome {
-                IngestOutcome::Done(document) => return Ok(*document),
+                IngestOutcome::Done(document) => {
+                    publish_document_indexed_awareness(
+                        &aware_ws,
+                        aware_owner.as_deref(),
+                        aware_project.as_deref(),
+                        aware_session.as_deref(),
+                        aware_agent.as_deref(),
+                        &document.document_id,
+                        document.chunk_count,
+                        Some(document.content_sha256.chars().take(12).collect()),
+                        ingest_started.elapsed(),
+                        crate::observability::awareness::MemoryIndexOutcome::Ok,
+                    );
+                    return Ok(*document);
+                }
                 IngestOutcome::Retry if attempt == 0 => continue,
-                IngestOutcome::Retry => return Err(AgentScopeRefused.into()),
+                IngestOutcome::Retry => {
+                    publish_document_indexed_awareness(
+                        &aware_ws,
+                        aware_owner.as_deref(),
+                        aware_project.as_deref(),
+                        aware_session.as_deref(),
+                        aware_agent.as_deref(),
+                        "refused",
+                        0,
+                        None,
+                        ingest_started.elapsed(),
+                        crate::observability::awareness::MemoryIndexOutcome::Conflict,
+                    );
+                    return Err(AgentScopeRefused.into());
+                }
             }
         }
+        publish_document_indexed_awareness(
+            &aware_ws,
+            aware_owner.as_deref(),
+            aware_project.as_deref(),
+            aware_session.as_deref(),
+            aware_agent.as_deref(),
+            "refused",
+            0,
+            None,
+            ingest_started.elapsed(),
+            crate::observability::awareness::MemoryIndexOutcome::Conflict,
+        );
         Err(AgentScopeRefused.into())
     }
 

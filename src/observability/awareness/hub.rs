@@ -4,9 +4,10 @@
 use super::scope::{AwarenessCallerScope, AwarenessEntityScope, ErasureTag};
 use super::types::{
     AwarenessEnvelope, AwarenessPublishInput, AwarenessSnapshot, AwarenessStream, AwarenessSummaryCounts,
-    CoalesceFingerprint, DEFAULT_RING_CAPACITY, FLOW_TTL_MS, MAX_ENTITIES_PER_CATEGORY, MAX_RECENT_HISTORY,
-    MAX_SUBSCRIBERS, MAX_TRACKED_FLOWS, PipelineSelfHealth, REPLACEABLE_HEARTBEAT_EMIT_MS, RedactedOperationalState,
-    ResyncReason, SCHEMA_VERSION, SUBSCRIBER_QUEUE_CAPACITY, format_awareness_cursor,
+    ChannelStateSnapshot, CoalesceFingerprint, DEFAULT_RING_CAPACITY, FLOW_TTL_MS, MAX_ENTITIES_PER_CATEGORY,
+    MAX_RECENT_HISTORY, MAX_SUBSCRIBERS, MAX_TRACKED_FLOWS, MessageFlowSnapshot, PipelineSelfHealth,
+    ProviderStateSnapshot, REPLACEABLE_HEARTBEAT_EMIT_MS, RedactedOperationalState, ResyncReason, SCHEMA_VERSION,
+    SUBSCRIBER_QUEUE_CAPACITY, format_awareness_cursor,
 };
 use super::types::{MessageFlowStage, ServerAwarenessFrame};
 use chrono::Utc;
@@ -603,6 +604,67 @@ impl AwarenessHub {
     #[must_use]
     pub fn watermark_hub_seq(&self) -> u64 {
         self.inner.lock().watermark_hub_seq
+    }
+
+    /// Return the current live [`ChannelStateSnapshot`] for `entity_id`, if present.
+    #[must_use]
+    pub fn channel_snapshot(&self, entity_id: &str) -> Option<ChannelStateSnapshot> {
+        let inner = self.inner.lock();
+        match &inner.channels.get(entity_id)?.envelope.redacted_state {
+            RedactedOperationalState::Channel(snap) => Some(snap.clone()),
+            _ => None,
+        }
+    }
+
+    /// Return the producer `source` tag of a tracked channel entity (e.g. `"ramflux_bridge"`,
+    /// `"stream_hub"`, `"channel_supervisor"`, `"health_registry"`, `"config_inventory"`).
+    #[must_use]
+    pub fn channel_source(&self, entity_id: &str) -> Option<Arc<str>> {
+        self.channel_snapshot(entity_id).map(|snap| snap.source)
+    }
+
+    /// Whether `entity_id` is currently backed by a live runtime channel producer rather than
+    /// a coarse baseline backfill (`"health_registry"`, `"config_inventory"`, or `"gateway"`).
+    #[must_use]
+    pub fn has_live_channel(&self, entity_id: &str) -> bool {
+        self.channel_source(entity_id)
+            .is_some_and(|src| !matches!(src.as_ref(), "health_registry" | "config_inventory" | "gateway"))
+    }
+
+    /// Return all tracked channel snapshots with staleness evaluated at `now_ms`.
+    #[must_use]
+    pub fn all_channel_snapshots(&self, now_ms: i64) -> Vec<(Arc<str>, ChannelStateSnapshot)> {
+        let inner = self.inner.lock();
+        inner
+            .channels
+            .iter()
+            .filter_map(|(entity_id, rec)| match &rec.envelope.redacted_state {
+                RedactedOperationalState::Channel(snap) => {
+                    Some((Arc::clone(entity_id), snap.clone().with_evaluated_freshness(now_ms)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Return the current live [`ProviderStateSnapshot`] for `entity_id`, if present.
+    #[must_use]
+    pub fn provider_snapshot(&self, entity_id: &str) -> Option<ProviderStateSnapshot> {
+        let inner = self.inner.lock();
+        match &inner.providers.get(entity_id)?.envelope.redacted_state {
+            RedactedOperationalState::Provider(snap) => Some(snap.clone()),
+            _ => None,
+        }
+    }
+
+    /// Return the current active [`MessageFlowSnapshot`] for `entity_id`, if non-terminal.
+    #[must_use]
+    pub fn active_flow_snapshot(&self, entity_id: &str) -> Option<MessageFlowSnapshot> {
+        let inner = self.inner.lock();
+        match &inner.active_flows.get(entity_id)?.redacted_state {
+            RedactedOperationalState::MessageFlow(snap) => Some(snap.clone()),
+            _ => None,
+        }
     }
 
     /// Process-level observation-pipeline self-health metrics (`AWARE-04`, `AW-T08`).

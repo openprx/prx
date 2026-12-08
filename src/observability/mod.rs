@@ -21,10 +21,12 @@ use crate::config::ObservabilityConfig;
 /// Factory: create the right observer from config.
 ///
 /// Every backend is wrapped so it sees provider labels with URL userinfo
-/// redacted; see [`RedactingObserver`].
+/// redacted (see [`RedactingObserver`]) and mirrors redacted LLM outcomes
+/// and errors into [`awareness::AwarenessHub::global`] via [`awareness::AwarenessObserver`].
 pub fn create_observer(config: &ObservabilityConfig) -> Box<dyn Observer> {
     Box::new(RedactingObserver {
         inner: create_backend(config),
+        awareness: awareness::AwarenessObserver::global(),
     })
 }
 
@@ -78,22 +80,31 @@ fn create_backend(config: &ObservabilityConfig) -> Box<dyn Observer> {
 /// the one place all of them pass through.
 struct RedactingObserver {
     inner: Box<dyn Observer>,
+    awareness: awareness::AwarenessObserver,
 }
 
 impl Observer for RedactingObserver {
     fn record_event(&self, event: &ObserverEvent) {
         match redacted_event(event) {
-            Some(redacted) => self.inner.record_event(&redacted),
-            None => self.inner.record_event(event),
+            Some(redacted) => {
+                self.inner.record_event(&redacted);
+                self.awareness.record_event(&redacted);
+            }
+            None => {
+                self.inner.record_event(event);
+                self.awareness.record_event(event);
+            }
         }
     }
 
     fn record_metric(&self, metric: &ObserverMetric) {
         self.inner.record_metric(metric);
+        self.awareness.record_metric(metric);
     }
 
     fn flush(&self) {
         self.inner.flush();
+        self.awareness.flush();
     }
 
     fn name(&self) -> &str {

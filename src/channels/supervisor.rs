@@ -55,13 +55,30 @@ pub(super) fn spawn_supervised_listener_with_health_interval(
         let mut backoff = initial_backoff_secs.max(1);
         let max_backoff = max_backoff_secs.max(backoff);
         let mut consecutive_failures = 0_u32;
+        let mut restart_count = 0_u64;
 
         loop {
+            super::turn_awareness::publish_supervised_channel_state(
+                ch.name(),
+                crate::observability::awareness::ChannelConnectionState::Connecting,
+                health_interval,
+                restart_count,
+                None,
+                false,
+            );
             // Declare how this incarnation of the listener proves liveness and
             // reset its activity baseline, so a restarted listener is not judged
             // on the silence of the one it replaced.
             activity::register(ch.name(), ch.liveness_expectation());
             crate::health::mark_component_ok(&component);
+            super::turn_awareness::publish_supervised_channel_state(
+                ch.name(),
+                crate::observability::awareness::ChannelConnectionState::Connected,
+                health_interval,
+                restart_count,
+                None,
+                false,
+            );
             let mut health = tokio::time::interval(health_interval);
             health.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let outcome = {
@@ -73,6 +90,22 @@ pub(super) fn spawn_supervised_listener_with_health_interval(
                         () = shutdown.cancelled() => break ListenerOutcome::Shutdown,
                         _ = health.tick() => {
                             publish_listener_health(ch.name(), &component);
+                            let stalled_detail = activity::status(ch.name())
+                                .filter(|s| s.stalled)
+                                .map(|s| s.stall_summary());
+                            let tick_state = if stalled_detail.is_some() {
+                                crate::observability::awareness::ChannelConnectionState::Degraded
+                            } else {
+                                crate::observability::awareness::ChannelConnectionState::Connected
+                            };
+                            super::turn_awareness::publish_supervised_channel_state(
+                                ch.name(),
+                                tick_state,
+                                health_interval,
+                                restart_count,
+                                stalled_detail,
+                                true,
+                            );
                         }
                         result = &mut listen_future => break ListenerOutcome::Listen(result),
                     }
@@ -83,11 +116,29 @@ pub(super) fn spawn_supervised_listener_with_health_interval(
             // owning `handles.await` in start_channels can complete even when
             // `listen()` would otherwise block indefinitely.
             let result = match outcome {
-                ListenerOutcome::Shutdown => break,
+                ListenerOutcome::Shutdown => {
+                    super::turn_awareness::publish_supervised_channel_state(
+                        ch.name(),
+                        crate::observability::awareness::ChannelConnectionState::Disconnected,
+                        health_interval,
+                        restart_count,
+                        Some("shutdown".to_owned()),
+                        false,
+                    );
+                    break;
+                }
                 ListenerOutcome::Listen(result) => result,
             };
 
             if tx.is_closed() {
+                super::turn_awareness::publish_supervised_channel_state(
+                    ch.name(),
+                    crate::observability::awareness::ChannelConnectionState::Disconnected,
+                    health_interval,
+                    restart_count,
+                    Some("dispatcher_closed".to_owned()),
+                    false,
+                );
                 break;
             }
 
@@ -112,20 +163,39 @@ pub(super) fn spawn_supervised_listener_with_health_interval(
                 }
             }
 
+            restart_count = restart_count.saturating_add(1);
             crate::health::bump_component_restart(&component);
             let sleep_duration = channel_supervisor_sleep_duration(consecutive_failures, backoff, max_backoff);
-            if consecutive_failures >= CHANNEL_CIRCUIT_BREAKER_FAILURES {
+            let reconnect_detail = if consecutive_failures >= CHANNEL_CIRCUIT_BREAKER_FAILURES {
                 tracing::warn!(
                     channel = %ch.name(),
                     consecutive_failures,
                     sleep_secs = sleep_duration.as_secs(),
                     "Channel supervisor circuit open; diluting restart attempts"
                 );
+                let msg = format!(
+                    "listener circuit open after {consecutive_failures} consecutive failures; retry_in={}s",
+                    sleep_duration.as_secs()
+                );
                 crate::health::mark_component_error(
                     &component,
                     format!("listener circuit open after {consecutive_failures} consecutive failures"),
                 );
-            }
+                msg
+            } else {
+                format!(
+                    "reconnecting; retry_in={}s; consecutive_failures={consecutive_failures}",
+                    sleep_duration.as_secs()
+                )
+            };
+            super::turn_awareness::publish_supervised_channel_state(
+                ch.name(),
+                crate::observability::awareness::ChannelConnectionState::Reconnecting,
+                health_interval,
+                restart_count,
+                Some(reconnect_detail),
+                false,
+            );
             tokio::time::sleep(sleep_duration).await;
             // Double backoff AFTER sleeping so first error uses initial_backoff
             backoff = backoff.saturating_mul(2).min(max_backoff);
@@ -172,10 +242,12 @@ pub(super) fn publish_listener_health(channel: &str, component: &str) {
 /// channel can keep answering perfectly while its listener is deaf, and masking
 /// that with outbound traffic is exactly the false-health this design removes.
 pub(super) async fn send_recording_activity(channel: &dyn Channel, message: &SendMessage) -> anyhow::Result<()> {
+    super::turn_awareness::on_active_channel_outbound_submitted(channel.name(), message.content.len());
     let result = channel.send(message).await;
     if result.is_ok() {
         activity::record_outbound(channel.name());
     }
+    super::turn_awareness::on_active_channel_outbound_result(channel.name(), result.is_ok());
     result
 }
 
@@ -186,10 +258,12 @@ pub(super) async fn finalize_draft_recording_activity(
     message_id: &str,
     text: &str,
 ) -> anyhow::Result<()> {
+    super::turn_awareness::on_active_channel_outbound_submitted(channel.name(), text.len());
     let result = channel.finalize_draft(recipient, message_id, text).await;
     if result.is_ok() {
         activity::record_outbound(channel.name());
     }
+    super::turn_awareness::on_active_channel_outbound_result(channel.name(), result.is_ok());
     result
 }
 

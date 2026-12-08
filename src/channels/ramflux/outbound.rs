@@ -47,6 +47,7 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
         RichReply::Text(text) => {
             if text.is_final {
                 inner.note_final_output(&text.conversation_id, &text.turn_id, false);
+                super::awareness::on_outbound_reply_submitted(inner, &text.turn_id, text.text.len());
             }
             let mut text = text.clone();
             if text.reply_target.is_none() {
@@ -59,6 +60,7 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
             if matches!(status.state, TurnState::Started) {
                 inner.note_turn_started(&status.conversation_id, &status.turn_id);
                 open_outputs(inner, &status.conversation_id, &status.turn_id);
+                super::awareness::on_turn_processing(inner, &status.turn_id);
             }
             let terminal = terminal_status;
             if terminal && !inner.note_final_output(&status.conversation_id, &status.turn_id, true) {
@@ -93,14 +95,39 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
             let sent = send_status(&inner.rpc, status).await;
             if terminal {
                 inner.terminal_left(&status.conversation_id, &status.turn_id);
+                record_terminal_flow_status(inner, status);
             }
             sent
         }
         RichReply::Surface(surface) => send_surface(inner, surface).await,
         RichReply::TaskUpdate(update) => send_task_update(&inner.rpc, update).await,
         RichReply::TaskPropose(propose) => send_task_propose(&inner.rpc, propose).await,
-        RichReply::Attachment(attachment) => send_attachment(&inner.rpc, attachment).await,
+        RichReply::Attachment(attachment) => {
+            super::awareness::on_outbound_reply_submitted(
+                inner,
+                &attachment.turn_id,
+                attachment.bytes_b64.as_ref().map_or(0, String::len),
+            );
+            send_attachment(&inner.rpc, attachment).await
+        }
     }
+}
+
+fn record_terminal_flow_status(inner: &Inner, status: &TurnStatus) {
+    use crate::observability::awareness::FlowTerminalOutcome;
+    let (outcome, err_code) = match status.state {
+        TurnState::Done => (FlowTerminalOutcome::Completed, None),
+        TurnState::Failed => {
+            let code = status.error.as_ref().map(|err| err.code.as_str());
+            if code.is_some_and(|c| matches!(c, "cancelled" | "turn_aborted" | "agent_updated")) {
+                (FlowTerminalOutcome::Cancelled, code)
+            } else {
+                (FlowTerminalOutcome::Failed, code)
+            }
+        }
+        _ => return,
+    };
+    super::awareness::on_turn_terminal(inner, &status.turn_id, outcome, err_code);
 }
 
 /// The conversation and turn a reply belongs to.
@@ -141,6 +168,7 @@ async fn send_stopped_terminal(inner: &Inner, status: &TurnStatus) -> anyhow::Re
     }
     let sent = post_status(inner, &status).await;
     inner.terminal_left(&status.conversation_id, &status.turn_id);
+    record_terminal_flow_status(inner, &status);
     sent
 }
 
@@ -191,6 +219,13 @@ pub async fn send_surface(inner: &super::Inner, surface: &SurfaceReply) -> anyho
         // path re-enters `send_reply`.
         Box::pin(send_reply(inner, &RichReply::Status(status))).await?;
         anyhow::bail!("surface rejected: {error}");
+    }
+    if surface.is_final.unwrap_or(true) {
+        super::awareness::on_outbound_reply_submitted(
+            inner,
+            &surface.turn_id,
+            surface.fallback_text.as_ref().map_or(0, String::len),
+        );
     }
     send_surface_frame(&inner.rpc, surface).await
 }
@@ -492,6 +527,7 @@ pub(super) async fn send_provider_wait(
         wait_ms,
         retry_at: retry_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
     };
+    super::awareness::on_turn_provider_waiting(turn_id);
     request(&inner.rpc, protocol::METHOD_TURN_STATUS, &params).await
 }
 

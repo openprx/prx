@@ -1,6 +1,11 @@
 use super::{AppState, authorize_operator_mutation};
 use crate::channels::outbound_registry;
 use crate::channels::traits::{Channel, ChannelMessage, SendMessage};
+use crate::observability::awareness::{
+    AckStatus, AwarenessEntityScope, AwarenessHub, AwarenessPublishInput, ChannelConnectionState, ChannelStateSnapshot,
+    DeliveryAckKind, ErasureTag, FlowDirection, FlowTerminalOutcome, MessageFlowSnapshot, MessageFlowStage,
+    RedactedOperationalState,
+};
 use crate::security::policy::ResourceRiskLevel;
 use crate::tools::MessageSendTool;
 use crate::tools::message_send::{MESSAGE_SEND_EXECUTION_CONTEXT, MessageSendExecutionContext};
@@ -8,19 +13,46 @@ use crate::tools::traits::Tool;
 use async_trait::async_trait;
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
+use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Instant;
 
-#[derive(Serialize)]
+#[derive(Debug, Default, Deserialize)]
+pub struct ChannelsStatusQuery {
+    #[serde(default)]
+    pub all: Option<bool>,
+    #[serde(default)]
+    pub include_unconfigured: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 struct ChannelStatus {
     name: String,
     enabled: bool,
     #[serde(rename = "type")]
     channel_type: String,
     status: String,
+    connection_state: ChannelConnectionState,
+    source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bound_agent: Option<String>,
+    in_flight_turns: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outbox_pending: Option<usize>,
+    delivery_ack_supported: bool,
+    recipient_read_supported: bool,
+    observed_at_ms: i64,
+    freshness_ttl_ms: u64,
+    restart_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -28,38 +60,263 @@ pub(super) struct ChannelsStatusResponse {
     channels: Vec<ChannelStatus>,
 }
 
-pub async fn get_channels_status(State(state): State<AppState>) -> Json<ChannelsStatusResponse> {
-    let config = state.config.load_full();
-    let mut channels = Vec::new();
+fn channel_status_from_snapshot(
+    name: String,
+    channel_type: &str,
+    enabled: bool,
+    status: &str,
+    snap: &ChannelStateSnapshot,
+) -> ChannelStatus {
+    ChannelStatus {
+        name,
+        enabled,
+        channel_type: channel_type.to_owned(),
+        status: status.to_owned(),
+        connection_state: snap.state,
+        source: snap.source.to_string(),
+        account_label: snap.account_label.as_ref().map(ToString::to_string),
+        bound_agent: snap.bound_agent.as_ref().map(ToString::to_string),
+        in_flight_turns: snap.in_flight_turns,
+        outbox_pending: snap.outbox_pending,
+        delivery_ack_supported: snap.delivery_ack_supported,
+        recipient_read_supported: snap.recipient_read_supported,
+        observed_at_ms: snap.observed_at_ms,
+        freshness_ttl_ms: snap.freshness_ttl_ms,
+        restart_count: snap.restart_count,
+        detail: snap.detail.clone(),
+    }
+}
 
-    let mut push_channel = |name: &str, enabled: bool| {
-        if enabled {
+pub async fn get_channels_status(
+    State(state): State<AppState>,
+    Query(query): Query<ChannelsStatusQuery>,
+) -> Json<ChannelsStatusResponse> {
+    build_channels_status_response(&state, AwarenessHub::global(), &query)
+}
+
+pub(super) fn build_channels_status_response(
+    state: &AppState,
+    hub: &AwarenessHub,
+    query: &ChannelsStatusQuery,
+) -> Json<ChannelsStatusResponse> {
+    super::awareness::sync_baseline_instance_state(hub, state);
+    let show_all = query.all.unwrap_or(false) || query.include_unconfigured.unwrap_or(false);
+    let now_ms = Utc::now().timestamp_millis();
+    let config = state.config.load_full();
+    let live_map: BTreeMap<String, ChannelStateSnapshot> = hub
+        .all_channel_snapshots(now_ms)
+        .into_iter()
+        .map(|(entity_id, snap)| (entity_id.to_string(), snap))
+        .collect();
+
+    let mut channels = Vec::new();
+    let mut emitted_rf_entities = BTreeSet::new();
+
+    let static_specs: [(&str, bool); 17] = [
+        ("cli", config.channels_config.cli),
+        ("telegram", config.channels_config.telegram.is_some()),
+        ("discord", config.channels_config.discord.is_some()),
+        ("slack", config.channels_config.slack.is_some()),
+        ("mattermost", config.channels_config.mattermost.is_some()),
+        ("webhook", config.channels_config.webhook.is_some()),
+        ("imessage", config.channels_config.imessage.is_some()),
+        ("signal", config.channels_config.signal.is_some()),
+        ("whatsapp", config.channels_config.whatsapp.is_some()),
+        ("wacli", config.channels_config.wacli.is_some()),
+        ("linq", config.channels_config.linq.is_some()),
+        ("nextcloud_talk", config.channels_config.nextcloud_talk.is_some()),
+        ("email", config.channels_config.email.is_some()),
+        ("irc", config.channels_config.irc.is_some()),
+        ("lark", config.channels_config.lark.is_some()),
+        ("dingtalk", config.channels_config.dingtalk.is_some()),
+        ("qq", config.channels_config.qq.is_some()),
+    ];
+
+    for (name, configured) in static_specs {
+        let entity_id = format!("channel:{name}");
+        if configured {
+            if let Some(snap) = live_map.get(&entity_id) {
+                channels.push(channel_status_from_snapshot(
+                    name.to_owned(),
+                    name,
+                    true,
+                    "configured",
+                    snap,
+                ));
+            } else {
+                channels.push(ChannelStatus {
+                    name: name.to_owned(),
+                    enabled: true,
+                    channel_type: name.to_owned(),
+                    status: "configured".to_owned(),
+                    connection_state: if name == "cli" {
+                        ChannelConnectionState::Connected
+                    } else {
+                        ChannelConnectionState::Unknown
+                    },
+                    source: "config_inventory".to_owned(),
+                    account_label: None,
+                    bound_agent: None,
+                    in_flight_turns: 0,
+                    outbox_pending: None,
+                    delivery_ack_supported: true,
+                    recipient_read_supported: false,
+                    observed_at_ms: now_ms,
+                    freshness_ttl_ms: 60_000,
+                    restart_count: 0,
+                    detail: None,
+                });
+            }
+        } else if show_all {
             channels.push(ChannelStatus {
-                name: name.to_string(),
-                enabled,
-                channel_type: name.to_string(),
-                status: "configured".to_string(),
+                name: name.to_owned(),
+                enabled: false,
+                channel_type: name.to_owned(),
+                status: "unconfigured".to_owned(),
+                connection_state: ChannelConnectionState::Unconfigured,
+                source: "config_inventory".to_owned(),
+                account_label: None,
+                bound_agent: None,
+                in_flight_turns: 0,
+                outbox_pending: None,
+                delivery_ack_supported: true,
+                recipient_read_supported: false,
+                observed_at_ms: now_ms,
+                freshness_ttl_ms: 0,
+                restart_count: 0,
+                detail: None,
             });
         }
-    };
+    }
 
-    push_channel("cli", config.channels_config.cli);
-    push_channel("telegram", config.channels_config.telegram.is_some());
-    push_channel("discord", config.channels_config.discord.is_some());
-    push_channel("slack", config.channels_config.slack.is_some());
-    push_channel("mattermost", config.channels_config.mattermost.is_some());
-    push_channel("webhook", config.channels_config.webhook.is_some());
-    push_channel("imessage", config.channels_config.imessage.is_some());
-    push_channel("signal", config.channels_config.signal.is_some());
-    push_channel("whatsapp", config.channels_config.whatsapp.is_some());
-    push_channel("wacli", config.channels_config.wacli.is_some());
-    push_channel("linq", config.channels_config.linq.is_some());
-    push_channel("nextcloud_talk", config.channels_config.nextcloud_talk.is_some());
-    push_channel("email", config.channels_config.email.is_some());
-    push_channel("irc", config.channels_config.irc.is_some());
-    push_channel("lark", config.channels_config.lark.is_some());
-    push_channel("dingtalk", config.channels_config.dingtalk.is_some());
-    push_channel("qq", config.channels_config.qq.is_some());
+    // Configured Ramflux accounts (per named agent binding) + any live ramflux bridge instances.
+    for (agent_name, agent_cfg) in &config.agents {
+        let Some(rf_account) = agent_cfg.rf_account_id.as_deref().filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        let acc_hash = crate::security::ramflux_aead::id_hash(rf_account);
+        let entity_id = format!("channel:ramflux:{acc_hash}");
+        emitted_rf_entities.insert(entity_id.clone());
+        let instance_name = format!("ramflux:{acc_hash}");
+        let legacy_status = if agent_cfg.enabled { "configured" } else { "disabled" };
+        if let Some(mut snap) = live_map.get(&entity_id).cloned() {
+            if !agent_cfg.enabled {
+                snap.state = ChannelConnectionState::Disabled;
+            }
+            if snap.bound_agent.is_none() {
+                snap.bound_agent = Some(Arc::from(agent_name.as_str()));
+            }
+            channels.push(channel_status_from_snapshot(
+                instance_name,
+                "ramflux",
+                agent_cfg.enabled,
+                legacy_status,
+                &snap,
+            ));
+        } else {
+            let short_label: String = acc_hash.chars().take(12).collect();
+            channels.push(ChannelStatus {
+                name: instance_name,
+                enabled: agent_cfg.enabled,
+                channel_type: "ramflux".to_owned(),
+                status: legacy_status.to_owned(),
+                connection_state: if agent_cfg.enabled {
+                    ChannelConnectionState::Unknown
+                } else {
+                    ChannelConnectionState::Disabled
+                },
+                source: "config_inventory".to_owned(),
+                account_label: Some(short_label),
+                bound_agent: Some(agent_name.clone()),
+                in_flight_turns: 0,
+                outbox_pending: None,
+                delivery_ack_supported: true,
+                recipient_read_supported: false,
+                observed_at_ms: now_ms,
+                freshness_ttl_ms: 60_000,
+                restart_count: 0,
+                detail: None,
+            });
+        }
+    }
+
+    for (entity_id, snap) in &live_map {
+        if let Some(rf_hash) = entity_id.strip_prefix("channel:ramflux:")
+            && emitted_rf_entities.insert(entity_id.clone())
+        {
+            let enabled = snap.state != ChannelConnectionState::Disabled;
+            let legacy_status = if enabled { "configured" } else { "disabled" };
+            channels.push(channel_status_from_snapshot(
+                format!("ramflux:{rf_hash}"),
+                "ramflux",
+                enabled,
+                legacy_status,
+                snap,
+            ));
+        }
+    }
+
+    if show_all && emitted_rf_entities.is_empty() {
+        channels.push(ChannelStatus {
+            name: "ramflux".to_owned(),
+            enabled: false,
+            channel_type: "ramflux".to_owned(),
+            status: "unconfigured".to_owned(),
+            connection_state: ChannelConnectionState::Unconfigured,
+            source: "config_inventory".to_owned(),
+            account_label: None,
+            bound_agent: None,
+            in_flight_turns: 0,
+            outbox_pending: None,
+            delivery_ack_supported: true,
+            recipient_read_supported: false,
+            observed_at_ms: now_ms,
+            freshness_ttl_ms: 0,
+            restart_count: 0,
+            detail: None,
+        });
+    }
+
+    // Web Console operational surface (always live when gateway serves HTTP/WS).
+    if let Some(snap) = live_map.get("channel:web_console") {
+        channels.push(channel_status_from_snapshot(
+            "web_console".to_owned(),
+            "web_console",
+            true,
+            "configured",
+            snap,
+        ));
+    }
+
+    // Terminal (`prx chat`) operational surface when active or when `?all=true` is requested.
+    if let Some(snap) = live_map.get("channel:terminal") {
+        channels.push(channel_status_from_snapshot(
+            "terminal".to_owned(),
+            "terminal",
+            true,
+            "configured",
+            snap,
+        ));
+    } else if show_all {
+        channels.push(ChannelStatus {
+            name: "terminal".to_owned(),
+            enabled: true,
+            channel_type: "terminal".to_owned(),
+            status: "configured".to_owned(),
+            connection_state: ChannelConnectionState::Disconnected,
+            source: "terminal_heartbeat".to_owned(),
+            account_label: None,
+            bound_agent: Some("main".to_owned()),
+            in_flight_turns: 0,
+            outbox_pending: None,
+            delivery_ack_supported: true,
+            recipient_read_supported: false,
+            observed_at_ms: now_ms,
+            freshness_ttl_ms: 30_000,
+            restart_count: 0,
+            detail: None,
+        });
+    }
 
     channels.sort_by(|a, b| a.name.cmp(&b.name));
     Json(ChannelsStatusResponse { channels })
@@ -282,12 +539,44 @@ pub async fn post_channel_send(
     // put the recipient back in the clear and
     // `a_registered_send_names_the_channel_but_fingerprints_the_recipient` fails.
     let send_cancel = tokio_util::sync::CancellationToken::new();
-    let work_name = format!(
-        "channel_send → {channel_name} {}",
-        crate::security::op_id::ref_for_channel_recipient(&channel_name, &recipient)
-    );
+    let peer_fingerprint = crate::security::op_id::ref_for_channel_recipient(&channel_name, &recipient);
+    let work_name = format!("channel_send → {channel_name} {peer_fingerprint}");
     let work = crate::runtime::registry::register_tool_call(&work_name, None, Some(send_cancel.clone()));
     let work_id = work.id();
+    let flow_corr_id: Arc<str> = Arc::from(format!("channel_send:{work_id}"));
+    let flow_entity_id: Arc<str> = Arc::from(format!("flow:{flow_corr_id}"));
+    let workspace_id: Arc<str> = Arc::from(config.workspace_id().into_owned());
+    let flow_scope = AwarenessEntityScope::system_global(Some(workspace_id))
+        .with_erasure_tag(ErasureTag::Conversation(Arc::from(peer_fingerprint.as_str())))
+        .with_erasure_tag(ErasureTag::Run(Arc::clone(&flow_corr_id)));
+    let payload_bytes = u64::try_from(message.len()).ok();
+    let send_started = Instant::now();
+    let publish_send_flow = |stage: MessageFlowStage, ack: AckStatus, error_code: Option<&str>| {
+        let latency_ms = u64::try_from(send_started.elapsed().as_millis()).ok();
+        AwarenessHub::global().publish(
+            AwarenessPublishInput::new(
+                "gateway_channel_send",
+                Arc::clone(&flow_entity_id),
+                flow_scope.clone(),
+                RedactedOperationalState::MessageFlow(MessageFlowSnapshot {
+                    channel: Arc::from(channel_name.as_str()),
+                    direction: FlowDirection::Outbound,
+                    stage,
+                    peer_fingerprint: Arc::from(peer_fingerprint.as_str()),
+                    transport_ack: ack,
+                    recipient_read: AckStatus::Unknown,
+                    payload_bytes,
+                    latency_ms,
+                    retry_count: 0,
+                    error_code: error_code.map(str::to_owned),
+                }),
+            )
+            .with_correlation_id(Arc::clone(&flow_corr_id))
+            .without_coalesce(),
+        );
+    };
+    publish_send_flow(MessageFlowStage::OutboundSubmitted, AckStatus::Unknown, None);
+
     let settled = tokio::select! {
         biased;
         // A finished send wins a tie: once the channel has answered, the
@@ -302,6 +591,13 @@ pub async fn post_channel_send(
     drop(work);
 
     let Some(outcome) = settled else {
+        publish_send_flow(
+            MessageFlowStage::TerminalOutcome {
+                outcome: FlowTerminalOutcome::Cancelled,
+            },
+            AckStatus::Unknown,
+            Some("operator_cancelled"),
+        );
         // Deliberately not reported as "not sent". The send was interrupted
         // while the channel had it, so whether any bytes reached the platform
         // is unknowable from here, and claiming either way would be a lie the
@@ -315,14 +611,38 @@ pub async fn post_channel_send(
         ));
     };
 
-    let result = outcome.map_err(|error| {
-        refusal(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("outbound send failed: {error}"),
-        )
-    })?;
+    let result = match outcome {
+        Ok(res) => res,
+        Err(error) => {
+            publish_send_flow(
+                MessageFlowStage::TerminalOutcome {
+                    outcome: FlowTerminalOutcome::Failed,
+                },
+                AckStatus::Unknown,
+                Some("outbound_send_failed"),
+            );
+            return Err(refusal(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("outbound send failed: {error}"),
+            ));
+        }
+    };
 
     if result.success {
+        publish_send_flow(
+            MessageFlowStage::DeliveryAck {
+                kind: DeliveryAckKind::TransportAccepted,
+            },
+            AckStatus::Accepted,
+            None,
+        );
+        publish_send_flow(
+            MessageFlowStage::TerminalOutcome {
+                outcome: FlowTerminalOutcome::Completed,
+            },
+            AckStatus::Accepted,
+            None,
+        );
         return Ok(Json(ChannelSendResponse {
             channel: channel_name,
             delivered: true,
@@ -336,15 +656,22 @@ pub async fn post_channel_send(
     // The order mirrors the tool's gate order: an unknown destination is not a
     // policy question, and a policy refusal outranks a media one so a denied
     // send is never reported as a formatting problem.
-    let status = if unknown_channel {
-        StatusCode::NOT_FOUND
+    let (status, err_code) = if unknown_channel {
+        (StatusCode::NOT_FOUND, "unknown_channel")
     } else if denied_by_policy {
-        StatusCode::FORBIDDEN
+        (StatusCode::FORBIDDEN, "denied_by_policy")
     } else if media_refused {
-        StatusCode::BAD_REQUEST
+        (StatusCode::BAD_REQUEST, "media_refused")
     } else {
-        StatusCode::BAD_GATEWAY
+        (StatusCode::BAD_GATEWAY, "channel_refused")
     };
+    publish_send_flow(
+        MessageFlowStage::TerminalOutcome {
+            outcome: FlowTerminalOutcome::Failed,
+        },
+        AckStatus::Unknown,
+        Some(err_code),
+    );
     Err(refusal(status, detail))
 }
 
@@ -1140,6 +1467,220 @@ mod tests {
         let killed = crate::runtime::registry::kill(row.id, true).await;
         assert!(!killed.is_empty(), "test: the parked send must be killable");
         let _ = tokio::time::timeout(Duration::from_secs(30), caller).await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    #[serial(outbound_channels)]
+    async fn channels_status_unifies_live_awareness_and_outbound_send_emits_correlated_flow() {
+        use crate::config::{DelegateAgentConfig, TelegramConfig};
+        use crate::observability::awareness::{
+            AckStatus, AwarenessCallerScope, AwarenessEntityScope, AwarenessHub, AwarenessPublishInput,
+            ChannelConnectionState, ChannelStateSnapshot, DeliveryAckKind, FlowTerminalOutcome, MessageFlowStage,
+            RedactedOperationalState, ServerAwarenessFrame,
+        };
+
+        let workspace = TempDir::new().expect("test: workspace");
+        let recorder = RecordingChannel::new(false);
+        let _publication = published(&recorder);
+        let mut config = scoped_config(workspace.path(), &[&format!("{CHANNEL}:*")], None);
+        config.channels_config.telegram = Some(
+            serde_json::from_value::<TelegramConfig>(serde_json::json!({
+                "bot_token": "test-bot-token",
+                "allowed_users": ["*"],
+            }))
+            .expect("test: deserialize TelegramConfig"),
+        );
+        let rf_acc = "rf-channels-api-acc-99";
+        let rf_hash = crate::security::ramflux_aead::id_hash(rf_acc);
+        let ops_agent_cfg: DelegateAgentConfig = serde_json::from_value(serde_json::json!({
+            "provider": "openrouter",
+            "model": "test-model",
+            "enabled": true,
+            "rf_account_id": rf_acc,
+        }))
+        .expect("test: deserialize DelegateAgentConfig");
+        config.agents.insert("ops_agent".to_owned(), ops_agent_cfg);
+        let ws_id = config.workspace_id().into_owned();
+
+        // Seed live Ramflux channel state in AwarenessHub::global().
+        let hub = AwarenessHub::global();
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        hub.publish(AwarenessPublishInput::new(
+            "ramflux",
+            format!("channel:ramflux:{rf_hash}"),
+            AwarenessEntityScope::system_global(Some(Arc::from(ws_id.as_str()))),
+            RedactedOperationalState::Channel(ChannelStateSnapshot {
+                channel: Arc::from("ramflux"),
+                account_label: Some(Arc::from(rf_hash.chars().take(12).collect::<String>())),
+                bound_agent: None,
+                state: ChannelConnectionState::Reconnecting,
+                source: Arc::from("ramflux_bridge"),
+                observed_at_ms: now_ms,
+                freshness_ttl_ms: 30_000,
+                delivery_ack_supported: true,
+                recipient_read_supported: false,
+                last_ok_at_ms: Some(now_ms),
+                last_inbound_ms_ago: None,
+                last_outbound_ms_ago: None,
+                outbox_pending: Some(2),
+                in_flight_turns: 1,
+                restart_count: 3,
+                detail: Some("bridge_lost; outbox_pending=2".to_owned()),
+            }),
+        ));
+
+        let caller = AwarenessCallerScope::tier1_owner(ws_id, "api:install:chan-api-test");
+        let mut sub = hub.snapshot_and_subscribe(&caller, None).expect("test: subscribe");
+        let _ = sub.try_recv();
+
+        let (base_url, _port, server) = serve(test_app_state(config)).await;
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .expect("test: client");
+
+        // 1. Default GET /api/channels includes configured telegram + configured/live ramflux:<hash>, omitting unconfigured discord.
+        let resp = client
+            .get(format!("{base_url}/api/channels"))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .expect("test: GET /api/channels");
+        assert_eq!(resp.status().as_u16(), 200);
+        let body_json: serde_json::Value = resp.json().await.expect("test: json");
+        let rows = body_json
+            .get("channels")
+            .and_then(serde_json::Value::as_array)
+            .expect("test: channels array");
+        assert!(
+            rows.iter().any(|r| {
+                r.get("name").and_then(serde_json::Value::as_str) == Some("telegram")
+                    && r.get("status").and_then(serde_json::Value::as_str) == Some("configured")
+                    && r.get("enabled").and_then(serde_json::Value::as_bool) == Some(true)
+            }),
+            "expected configured telegram row in {rows:?}"
+        );
+        let rf_name = format!("ramflux:{rf_hash}");
+        let rf_row = rows
+            .iter()
+            .find(|r| r.get("name").and_then(serde_json::Value::as_str) == Some(rf_name.as_str()))
+            .expect("expected live ramflux row in GET /api/channels");
+        assert_eq!(rf_row.get("type").and_then(serde_json::Value::as_str), Some("ramflux"));
+        assert_eq!(
+            rf_row.get("status").and_then(serde_json::Value::as_str),
+            Some("configured")
+        );
+        assert_eq!(
+            rf_row.get("connection_state").and_then(serde_json::Value::as_str),
+            Some("reconnecting")
+        );
+        assert_eq!(
+            rf_row.get("bound_agent").and_then(serde_json::Value::as_str),
+            Some("ops_agent")
+        );
+        assert_eq!(
+            rf_row.get("outbox_pending").and_then(serde_json::Value::as_u64),
+            Some(2)
+        );
+        assert_eq!(
+            rf_row.get("in_flight_turns").and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            rf_row
+                .get("delivery_ack_supported")
+                .and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            rf_row
+                .get("recipient_read_supported")
+                .and_then(serde_json::Value::as_bool),
+            Some(false)
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.get("name").and_then(serde_json::Value::as_str) == Some("discord")),
+            "default GET /api/channels must omit unconfigured channels for backward compatibility"
+        );
+
+        // 2. GET /api/channels?all=true surfaces unconfigured channels explicitly as `unconfigured`.
+        let all_resp = client
+            .get(format!("{base_url}/api/channels?all=true"))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .expect("test: GET /api/channels?all=true");
+        assert_eq!(all_resp.status().as_u16(), 200);
+        let all_json: serde_json::Value = all_resp.json().await.expect("test: all json");
+        let all_rows = all_json
+            .get("channels")
+            .and_then(serde_json::Value::as_array)
+            .expect("test: all channels array");
+        let discord_row = all_rows
+            .iter()
+            .find(|r| r.get("name").and_then(serde_json::Value::as_str) == Some("discord"))
+            .expect("expected unconfigured discord row with ?all=true");
+        assert_eq!(
+            discord_row.get("enabled").and_then(serde_json::Value::as_bool),
+            Some(false)
+        );
+        assert_eq!(
+            discord_row.get("status").and_then(serde_json::Value::as_str),
+            Some("unconfigured")
+        );
+        assert_eq!(
+            discord_row.get("connection_state").and_then(serde_json::Value::as_str),
+            Some("unconfigured")
+        );
+
+        // 3. POST /api/channels/{name}/send emits correlated OutboundSubmitted -> DeliveryAck(TransportAccepted) -> Completed without PII/body leak!
+        let secret_send_body = "SECRET_OPERATOR_OUTBOUND_BODY_6655";
+        let raw_recipient = "+15559876543";
+        let (send_status, _send_body) = post_raw(
+            &base_url,
+            CHANNEL,
+            Some(TOKEN),
+            serde_json::json!({"recipient": raw_recipient, "message": secret_send_body}),
+        )
+        .await;
+        assert_eq!(send_status, 200);
+
+        let expected_fp = crate::security::op_id::ref_for_channel_recipient(CHANNEL, raw_recipient);
+        let mut stages = Vec::new();
+        let mut envelopes = Vec::new();
+        while let Some(frame) = sub.try_recv() {
+            if let ServerAwarenessFrame::Event { envelope } = frame {
+                if let RedactedOperationalState::MessageFlow(flow) = &envelope.redacted_state
+                    && flow.channel.as_ref() == CHANNEL
+                    && flow.peer_fingerprint.as_ref() == expected_fp
+                {
+                    assert_eq!(flow.recipient_read, AckStatus::Unknown);
+                    stages.push(flow.stage.clone());
+                }
+                envelopes.push(envelope);
+            }
+        }
+        for expected in [
+            MessageFlowStage::OutboundSubmitted,
+            MessageFlowStage::DeliveryAck {
+                kind: DeliveryAckKind::TransportAccepted,
+            },
+            MessageFlowStage::TerminalOutcome {
+                outcome: FlowTerminalOutcome::Completed,
+            },
+        ] {
+            assert!(
+                stages.contains(&expected),
+                "missing operator send stage {expected:?} in {stages:?}"
+            );
+        }
+        let dumped = serde_json::to_string(&envelopes).expect("test: serialize envelopes");
+        assert!(!dumped.contains(raw_recipient));
+        assert!(!dumped.contains(secret_send_body));
+
         server.abort();
     }
 }
