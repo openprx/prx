@@ -2,7 +2,7 @@
 
 This page describes current runtime boundaries in this tree. It does not claim
 release acceptance. Vulnerability reporting and supported versions belong to
-[Security Policy](../SECURITY.md). Report vulnerabilities to info@sylvode.org;
+[Security Policy](../SECURITY.md). Report vulnerabilities to soc@sylvode.org;
 do not open a public issue.
 
 For configuration and secret handling, see
