@@ -19,7 +19,6 @@ use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 /// Discrete lifecycle hint passed to [`sync_bridge_state`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,11 +187,10 @@ pub(crate) fn sync_bridge_state_with_hub(hub: &AwarenessHub, inner: &Inner, hint
     let outbox_pending = inner.rpc.replayable_pending_count();
 
     let existing = hub.channel_snapshot(&entity_id);
-    let ever_connected = existing
-        .as_ref()
-        .is_some_and(|s| s.last_ok_at_ms.is_some() || s.restart_count > 0);
+    let prior_bridge = existing.as_ref().filter(|s| s.source.as_ref() == "ramflux_bridge");
+    let ever_connected = prior_bridge.is_some_and(|s| s.last_ok_at_ms.is_some() || s.restart_count > 0);
     let bound_agent = existing.as_ref().and_then(|s| s.bound_agent.clone());
-    let mut restart_count = existing.as_ref().map_or(0, |s| s.restart_count);
+    let mut restart_count = prior_bridge.map_or(0, |s| s.restart_count);
     if hint == BridgeStateHint::BridgeLost && !stopping {
         restart_count = restart_count.saturating_add(1);
     }
@@ -229,52 +227,10 @@ pub(crate) fn sync_bridge_state_with_hub(hub: &AwarenessHub, inner: &Inner, hint
     }
     let detail = (!detail_parts.is_empty()).then(|| detail_parts.join("; "));
 
-    if let Some(hash) = acc_hash.as_deref() {
-        let comp = format!("ramflux:{hash}");
-        match state {
-            ChannelConnectionState::Connected => {
-                crate::health::mark_component_ok(&comp);
-            }
-            ChannelConnectionState::Connecting => {
-                crate::health::mark_component_starting(&comp);
-            }
-            ChannelConnectionState::Reconnecting => {
-                if hint == BridgeStateHint::BridgeLost {
-                    crate::health::bump_component_restart(&comp);
-                }
-                crate::health::mark_component_error(
-                    &comp,
-                    detail
-                        .as_deref()
-                        .unwrap_or("bridge connection lost; awaiting reconnect"),
-                );
-            }
-            ChannelConnectionState::Degraded | ChannelConnectionState::Stale => {
-                crate::health::mark_component_degraded(
-                    &comp,
-                    detail.as_deref().unwrap_or("bridge ping stale or outbox backlog"),
-                );
-            }
-            ChannelConnectionState::Disabled => {
-                crate::health::register_component(
-                    &comp,
-                    "channels",
-                    false,
-                    Duration::from_secs(60),
-                    crate::health::ComponentState::Disabled,
-                );
-            }
-            ChannelConnectionState::Disconnected => {
-                crate::health::mark_component_stopped(&comp);
-            }
-            ChannelConnectionState::Unconfigured | ChannelConnectionState::Unknown => {}
-        }
-    }
-
     let last_ok_at_ms = if state == ChannelConnectionState::Connected {
         Some(now_ms)
     } else {
-        existing.as_ref().and_then(|s| s.last_ok_at_ms)
+        prior_bridge.and_then(|s| s.last_ok_at_ms)
     };
 
     let snap = ChannelStateSnapshot {
