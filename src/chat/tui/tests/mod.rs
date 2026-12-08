@@ -205,4 +205,5 @@ mod s4_a_5;
 mod streaming_draft;
 mod subagent_cards;
 mod switcher;
+mod task_panel_separation;
 mod tool_result_cards;

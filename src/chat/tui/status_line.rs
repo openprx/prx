@@ -203,13 +203,26 @@ fn usage_segments(summary: Option<MainSessionTokenUsageSummary>) -> [Segment; 2]
     ]
 }
 
-fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
+fn status_segments_for_height<V: BottomChromeView + ?Sized>(state: &V, total_height: u16) -> Vec<Segment> {
     let mut segments = vec![
         Segment::new(chat_mode_label(state.chat_mode()), base_color(), Drop::Never).kept(0),
         Segment::new(access_label(state.autonomy_level()), base_color(), Drop::Never).kept(4),
     ];
     let background = background_task_count(state);
-    if background > 0 {
+    let active_agents = super::task_panel::passive_task_entries(state.sessions_entries()).len();
+    let passive_panel_hidden = total_height < super::task_panel::MIN_BLOCK_TERMINAL_ROWS;
+    if passive_panel_hidden && active_agents > 0 {
+        let total_active = background.saturating_add(active_agents);
+        let count_str = total_active.to_string();
+        segments.push(
+            Segment::new(
+                crate::i18n::tr_args("chat.status.active_tasks_compact", &[("count", &count_str)]),
+                status_style::active(),
+                Drop::Never,
+            )
+            .kept(1),
+        );
+    } else if background > 0 {
         let count_str = background.to_string();
         let bg_key = if background == 1 {
             "chat.status.bg_task_one"
@@ -234,6 +247,20 @@ fn status_segments<V: BottomChromeView + ?Sized>(state: &V) -> Vec<Segment> {
         );
     }
     let child_view = state.active_session_view().filter(|view| view.kind == "agent");
+    if background == 0 && active_agents == 0 && child_view.is_none() {
+        let history_count = super::task_panel::history_task_entries(state.sessions_entries()).len();
+        if history_count > 0 {
+            let count_str = history_count.to_string();
+            segments.push(
+                Segment::new(
+                    crate::i18n::tr_args("chat.status.task_history_hint", &[("count", &count_str)]),
+                    base_color(),
+                    Drop::Never,
+                )
+                .kept(3),
+            );
+        }
+    }
     if child_view.is_none() {
         // `ctx:–` only for restored turns not yet measured (a resume before its
         // first turn). A typed command (`/bg`, `/help`) is echoed as a user
@@ -323,13 +350,13 @@ fn joined_width(segments: &[Segment], sep: &str) -> usize {
 /// room remains, the mode's key hint, tokens, the model (full, then its last
 /// path segment, then elided in the middle) and the cost, each skipped when
 /// it does not fit.
-fn fitted_segments<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> Vec<Segment> {
+fn fitted_segments<V: BottomChromeView + ?Sized>(state: &V, width: u16, total_height: u16) -> Vec<Segment> {
     let sep = separator(state.ascii_fallback());
     let sep_width = UnicodeWidthStr::width(sep);
     let width = usize::from(width);
     let mut optional: Vec<Segment> = Vec::new();
     let mut shown: Vec<Segment> = Vec::new();
-    for segment in status_segments(state) {
+    for segment in status_segments_for_height(state, total_height) {
         if segment.drop == Drop::Never {
             shown.push(segment);
         } else {
@@ -384,9 +411,19 @@ fn fitted_segments<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> Vec<S
 }
 
 /// Plain text of the status line at `width` (never wider than `width`).
+#[cfg(test)]
 pub(super) fn render_status_bar_text<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> String {
+    render_status_bar_text_for_height(state, width, 24)
+}
+
+/// Plain text of the status line at `(width, total_height)`.
+pub(super) fn render_status_bar_text_for_height<V: BottomChromeView + ?Sized>(
+    state: &V,
+    width: u16,
+    total_height: u16,
+) -> String {
     let sep = separator(state.ascii_fallback());
-    let segments = fitted_segments(state, width);
+    let segments = fitted_segments(state, width, total_height);
     let text = format!(
         " {}",
         segments
@@ -399,13 +436,17 @@ pub(super) fn render_status_bar_text<V: BottomChromeView + ?Sized>(state: &V, wi
 }
 
 /// The status line with per-segment colours.
-pub(super) fn render_status_bar_line<V: BottomChromeView + ?Sized>(state: &V, width: u16) -> Line<'static> {
+pub(super) fn render_status_bar_line_for_height<V: BottomChromeView + ?Sized>(
+    state: &V,
+    width: u16,
+    total_height: u16,
+) -> Line<'static> {
     let sep = separator(state.ascii_fallback());
-    let segments = fitted_segments(state, width);
+    let segments = fitted_segments(state, width, total_height);
     if joined_width(&segments, sep) > usize::from(width) {
         // Last resort: the kept segments alone are too wide; one truncated span.
         return Line::from(Span::styled(
-            render_status_bar_text(state, width),
+            render_status_bar_text_for_height(state, width, total_height),
             Style::default().fg(base_color()),
         ));
     }
@@ -445,5 +486,12 @@ pub(super) fn render_status_line<V: BottomChromeView + ?Sized>(frame: &mut Frame
         );
         return;
     }
-    frame.render_widget(Paragraph::new(render_status_bar_line(state, area.width)), area);
+    frame.render_widget(
+        Paragraph::new(render_status_bar_line_for_height(
+            state,
+            area.width,
+            frame.area().height,
+        )),
+        area,
+    );
 }

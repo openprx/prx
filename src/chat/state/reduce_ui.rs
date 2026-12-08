@@ -307,15 +307,39 @@ impl ChatState {
         let Some(switcher) = self.ui.switcher.as_mut() else {
             return Vec::new();
         };
+        if selected == crate::chat::sessions::focus::SWITCHER_SELECT_EMPTY_ACTIVE_TAB {
+            if switcher.tab == crate::chat::sessions::focus::SwitcherTab::Active && switcher.selected == 0 {
+                return Vec::new();
+            }
+            switcher.tab = crate::chat::sessions::focus::SwitcherTab::Active;
+            switcher.selected = 0;
+            return vec![Effect::RequestRedraw];
+        }
+        if selected == crate::chat::sessions::focus::SWITCHER_SELECT_EMPTY_HISTORY_TAB {
+            if switcher.tab == crate::chat::sessions::focus::SwitcherTab::History && switcher.selected == 0 {
+                return Vec::new();
+            }
+            switcher.tab = crate::chat::sessions::focus::SwitcherTab::History;
+            switcher.selected = 0;
+            return vec![Effect::RequestRedraw];
+        }
         let clamped = if switcher.entries.is_empty() {
             0
         } else {
             selected.min(switcher.entries.len().saturating_sub(1))
         };
-        if switcher.selected == clamped {
+        let inferred_tab = switcher.entries.get(clamped).map_or(switcher.tab, |entry| {
+            if entry.is_terminal() {
+                crate::chat::sessions::focus::SwitcherTab::History
+            } else {
+                crate::chat::sessions::focus::SwitcherTab::Active
+            }
+        });
+        if switcher.selected == clamped && switcher.tab == inferred_tab {
             return Vec::new();
         }
         switcher.selected = clamped;
+        switcher.tab = inferred_tab;
         vec![Effect::RequestRedraw]
     }
 

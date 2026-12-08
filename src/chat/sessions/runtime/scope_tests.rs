@@ -103,12 +103,93 @@ async fn parent_session_scope_hides_foreign_recovered_runs_while_keeping_live_an
     assert_eq!(old_ids, vec!["recovered-old-1", "recovered-old-persisted"]);
     let newly_observed: Vec<&str> = old_views
         .iter()
-        .filter(|v| resumed_announced.insert(v.id.as_str().to_string()))
+        .filter(|v| {
+            !handle.is_non_live_history_id(v.id.as_str()) && resumed_announced.insert(v.id.as_str().to_string())
+        })
         .map(|v| v.id.as_str())
         .collect();
-    assert_eq!(
-        newly_observed,
-        vec!["recovered-old-1"],
-        "resumed session must announce only unpersisted recovered child once via observed"
+    assert!(
+        newly_observed.is_empty(),
+        "resumed session must never replay historic `observed` spawn announcements for recovered runs"
     );
+}
+
+#[tokio::test]
+#[allow(clippy::indexing_slicing)]
+async fn cross_chat_switch_isolates_chat_a_history_from_chat_b_and_restores_chat_a_on_resume() {
+    let chat_a_key = crate::runtime::envelope::RuntimeEnvelope::chat_canonical_session_key("chat-a-id");
+    let chat_b_key = crate::runtime::envelope::RuntimeEnvelope::chat_canonical_session_key("chat-b-id");
+
+    // Chat A spawns two live runs (one announce=true, one announce=false) and both complete.
+    let mut run_a1 = make_finished_run("run-a1-loud");
+    run_a1.parent_session_key = Some(chat_a_key.clone());
+    run_a1.set_announce_result(true);
+
+    let mut run_a2 = make_finished_run("run-a2-silent");
+    run_a2.parent_session_key = Some(chat_a_key.clone());
+    run_a2.set_announce_result(false);
+
+    // Also include a live unfinalized process run owned by Chat A so we verify live runs
+    // with parent_session_key = Chat A never leak into Chat B either.
+    let control = crate::tools::sessions_spawn::ProcessRunControl::new_for_test();
+    let mut run_a3_unfinalized = make_finished_run("run-a3-stuck");
+    run_a3_unfinalized.status = SubAgentStatus::Running;
+    run_a3_unfinalized.finished_at = None;
+    run_a3_unfinalized.process_control = Some(control);
+    run_a3_unfinalized.parent_session_key = Some(chat_a_key.clone());
+
+    let runs = Arc::new(RwLock::new(vec![run_a1, run_a2, run_a3_unfinalized]));
+    let mut handle = ChatSessionsHandle::new(Arc::clone(&runs));
+    handle.set_parent_session_scope("chat-a-id", &chat_a_key);
+
+    let mut reported_a = HashSet::new();
+    let finished_a = handle.poll_finished(&mut reported_a).await;
+    assert_eq!(finished_a.len(), 2);
+    let fin_loud = finished_a.iter().find(|f| f.run_id == "run-a1-loud").expect("loud");
+    let fin_silent = finished_a.iter().find(|f| f.run_id == "run-a2-silent").expect("silent");
+    assert!(fin_loud.announce_result(), "announce=true emits transcript summary");
+    assert!(
+        !fin_silent.announce_result(),
+        "announce=false suppresses only transcript summary while keeping lifecycle visibility"
+    );
+
+    // Save Chat A's persisted summaries before `/new` switch to Chat B.
+    let chat_a_saved_summaries = handle
+        .persisted_summaries_snapshot()
+        .await
+        .into_iter()
+        .filter(|s| s.id == "run-a1-loud" || s.id == "run-a2-silent")
+        .collect::<Vec<_>>();
+    assert_eq!(chat_a_saved_summaries.len(), 2);
+    assert!(
+        chat_a_saved_summaries.iter().all(|s| !s.summary.is_empty()),
+        "persisted summaries preserve completion body across chat switch"
+    );
+
+    // Switch to brand-new Chat B (`/new`): Chat A's completed and unfinalized runs
+    // MUST NOT appear in Chat B's Active or History snapshot.
+    let _ = handle.detach_for_chat_session_switch().await;
+    handle.set_parent_session_scope("chat-b-id", &chat_b_key);
+    handle.set_persisted_history(Vec::new());
+    assert!(
+        handle.snapshot().await.is_empty(),
+        "Chat B starts completely clean with zero leaked rows from Chat A"
+    );
+
+    // Switch back to Chat A (`/resume chat-a-id`): Chat A's persisted history is restored
+    // and marked non-live so zero historic announcements replay.
+    let _ = handle.detach_for_chat_session_switch().await;
+    handle.set_parent_session_scope("chat-a-id", &chat_a_key);
+    handle.set_persisted_history(chat_a_saved_summaries);
+
+    let restored_a_views = handle
+        .snapshot()
+        .await
+        .into_iter()
+        .filter(|v| v.status == ManagedStatus::Completed)
+        .collect::<Vec<_>>();
+    let restored_ids: Vec<&str> = restored_a_views.iter().map(|v| v.id.as_str()).collect();
+    assert_eq!(restored_ids, vec!["run-a1-loud", "run-a2-silent"]);
+    assert!(handle.is_non_live_history_id("run-a1-loud"));
+    assert!(handle.is_non_live_history_id("run-a2-silent"));
 }

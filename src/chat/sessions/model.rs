@@ -309,11 +309,23 @@ pub fn project_run(run: &SubAgentRun, seq: u64) -> ManagedSessionView {
     } else {
         run.finished_at.unwrap_or(run.started_at)
     };
+    let origin = SessionOrigin::from_parent_run_id(run.parent_run_id.as_ref());
+    super::focus::register_view_scoped_identity(
+        seq,
+        run.started_at,
+        ManagedKind::Agent.as_str(),
+        super::focus::ScopedSessionIdentity {
+            logical_id: run.id.clone(),
+            parent_session_key: run.parent_session_key.clone(),
+            agent_id: run.agent_id(),
+            origin: Some(origin.as_str().to_string()),
+        },
+    );
     ManagedSessionView {
         id: SessionId::from_run_id(&run.id),
         seq,
         kind: ManagedKind::Agent,
-        origin: SessionOrigin::from_parent_run_id(run.parent_run_id.as_ref()),
+        origin,
         title,
         status,
         created_at: run.started_at,
@@ -340,6 +352,15 @@ pub const fn project_shell_status(status: &ShellStatus) -> ManagedStatus {
 /// status line treat agents and shells uniformly (one seq space).
 #[must_use]
 pub fn project_shell(session: &ShellSession, seq: u64) -> ManagedSessionView {
+    project_shell_with_parent(session, seq, None)
+}
+
+#[must_use]
+pub fn project_shell_with_parent(
+    session: &ShellSession,
+    seq: u64,
+    parent_session_key: Option<&str>,
+) -> ManagedSessionView {
     let title = display_title(&session.command);
     let status = project_shell_status(&session.status());
     let updated_at = if matches!(status, ManagedStatus::Running | ManagedStatus::NeedsInput) {
@@ -347,14 +368,26 @@ pub fn project_shell(session: &ShellSession, seq: u64) -> ManagedSessionView {
     } else {
         session.finished_at().unwrap_or_else(Utc::now)
     };
+    let origin = match session.origin {
+        ShellOrigin::User => SessionOrigin::User,
+        ShellOrigin::Model => SessionOrigin::Model,
+    };
+    super::focus::register_view_scoped_identity(
+        seq,
+        session.started_at,
+        ManagedKind::Shell.as_str(),
+        super::focus::ScopedSessionIdentity {
+            logical_id: session.id.as_str().to_string(),
+            parent_session_key: parent_session_key.map(str::to_string),
+            agent_id: None,
+            origin: Some(origin.as_str().to_string()),
+        },
+    );
     ManagedSessionView {
         id: session.id.clone(),
         seq,
         kind: ManagedKind::Shell,
-        origin: match session.origin {
-            ShellOrigin::User => SessionOrigin::User,
-            ShellOrigin::Model => SessionOrigin::Model,
-        },
+        origin,
         title,
         status,
         created_at: session.started_at,
@@ -374,6 +407,16 @@ pub fn project_shell(session: &ShellSession, seq: u64) -> ManagedSessionView {
 #[cfg(feature = "terminal-tui")]
 #[must_use]
 pub fn project_pty(session: &super::pty::PtyShellSession, seq: u64) -> ManagedSessionView {
+    project_pty_with_parent(session, seq, None)
+}
+
+#[cfg(feature = "terminal-tui")]
+#[must_use]
+pub fn project_pty_with_parent(
+    session: &super::pty::PtyShellSession,
+    seq: u64,
+    parent_session_key: Option<&str>,
+) -> ManagedSessionView {
     let title = display_title(&session.command);
     let status = if session.has_exited() {
         ManagedStatus::Completed
@@ -381,6 +424,17 @@ pub fn project_pty(session: &super::pty::PtyShellSession, seq: u64) -> ManagedSe
         ManagedStatus::Running
     };
     let updated_at = Utc::now();
+    super::focus::register_view_scoped_identity(
+        seq,
+        session.started_at,
+        ManagedKind::Pty.as_str(),
+        super::focus::ScopedSessionIdentity {
+            logical_id: session.id.as_str().to_string(),
+            parent_session_key: parent_session_key.map(str::to_string),
+            agent_id: None,
+            origin: Some(SessionOrigin::User.as_str().to_string()),
+        },
+    );
     ManagedSessionView {
         id: session.id.clone(),
         seq,
@@ -393,6 +447,61 @@ pub fn project_pty(session: &super::pty::PtyShellSession, seq: u64) -> ManagedSe
         created_at: session.started_at,
         updated_at,
         token_usage_records: Vec::new(),
+    }
+}
+
+/// Project a persisted terminal summary back into a read-only [`ManagedSessionView`]
+/// for the owning chat session's History tab after `/resume` or reaping.
+#[must_use]
+pub fn project_persisted_summary(
+    summary: &PersistedSessionSummary,
+    seq: u64,
+    parent_session_key: Option<&str>,
+    updated_at_override: Option<DateTime<Utc>>,
+) -> ManagedSessionView {
+    let kind = match summary.kind.as_str() {
+        "shell" => ManagedKind::Shell,
+        "pty" => ManagedKind::Pty,
+        _ => ManagedKind::Agent,
+    };
+    let origin = if summary.origin == "model" {
+        SessionOrigin::Model
+    } else {
+        SessionOrigin::User
+    };
+    let status = match summary.status.as_str() {
+        "failed" => ManagedStatus::Failed,
+        "cancelled" | STATUS_INTERRUPTED => ManagedStatus::Cancelled,
+        _ => ManagedStatus::Completed,
+    };
+    let raw_title = if summary.title.trim().is_empty() {
+        &summary.summary
+    } else {
+        &summary.title
+    };
+    let title = display_title(raw_title);
+    let updated_at = updated_at_override.unwrap_or(summary.created_at);
+    super::focus::register_view_scoped_identity(
+        seq,
+        summary.created_at,
+        kind.as_str(),
+        super::focus::ScopedSessionIdentity {
+            logical_id: summary.id.clone(),
+            parent_session_key: parent_session_key.map(str::to_string),
+            agent_id: crate::tools::sessions_spawn::run_agent_id(&summary.id),
+            origin: Some(origin.as_str().to_string()),
+        },
+    );
+    ManagedSessionView {
+        id: SessionId::from_run_id(&summary.id),
+        seq,
+        kind,
+        origin,
+        title,
+        status,
+        created_at: summary.created_at,
+        updated_at,
+        token_usage_records: summary.token_usage_records.clone(),
     }
 }
 

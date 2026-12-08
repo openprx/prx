@@ -1125,10 +1125,10 @@ fn dispatch_directional_session_switching_obeys_focus_input_matrix() {
 
     dispatch_global_key(key_mod(KeyCode::Char('g'), KeyModifiers::CONTROL), &mut state);
     assert!(state.switcher.is_some());
-    assert_eq!(
-        dispatch_global_key(key(KeyCode::Right), &mut state),
-        KeyDispatch::Consumed,
-        "switcher-open keys must not leak to directional session switching"
+    let right_in_switcher = dispatch_global_key(key(KeyCode::Right), &mut state);
+    assert!(
+        matches!(right_in_switcher, KeyDispatch::SwitcherMoved { .. }),
+        "switcher-open Right toggles Active/History tab and never leaks to SwitchSession: {right_in_switcher:?}"
     );
 }
 

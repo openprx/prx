@@ -187,11 +187,22 @@ fn viewing_state_label(status: &str) -> String {
     }
 }
 
+fn short_parent_header_tag(parent_key: &str) -> Option<String> {
+    let trimmed = parent_key.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let tail = trimmed.rsplit_once(':').map_or(trimmed, |(_, rest)| rest);
+    let decoded = tail.replace("%3A", ":");
+    let short: String = decoded.chars().take(8).collect();
+    (!short.is_empty()).then(|| format!("parent:{short}"))
+}
+
 /// The one highlighted row that opens a child view: ` Viewing #<n> <kind> ·
-/// <state> · <elapsed> · ←→ switch · Esc back to main chat`, padded to `width`.
-/// When the width is short, parts go from the right: the switch hint, the
-/// elapsed time, then `Esc back to main chat` shortens to `Esc back`; the
-/// `Viewing #<n>` part stays.
+/// [<child_id> · <agent> · <origin>] · parent:<chat_id> · <state> · <elapsed> ·
+/// ←→ switch · Esc back to main chat`, padded to `width`.
+/// When the width is short, parts drop from the right while keeping explicit
+/// child/parent identity whenever space permits.
 pub(super) fn viewing_header_text(
     seq: u64,
     kind: &str,
@@ -199,9 +210,34 @@ pub(super) fn viewing_header_text(
     width: u16,
     ascii: bool,
 ) -> String {
-    let dot = format!(" {} ", if ascii { "|" } else { "\u{00B7}" });
+    let sep_char = if ascii { "|" } else { "\u{00B7}" };
+    let dot = format!(" {sep_char} ");
     let seq_str = seq.to_string();
     let head = crate::i18n::tr_args("chat.view.viewing_head", &[("seq", &seq_str), ("kind", kind)]);
+    let identity = entry
+        .and_then(crate::chat::sessions::SwitcherEntry::scoped_identity)
+        .or_else(|| crate::chat::sessions::focus::lookup_active_view_identity(seq, kind));
+    let (child_full, child_short) = identity.as_ref().map_or((None, None), |id| {
+        if id.logical_id.trim().is_empty() {
+            return (None, None);
+        }
+        let short_id: String = id.logical_id.chars().take(8).collect();
+        let short_tag = format!("[{short_id}]");
+        let mut detail_parts = vec![short_id];
+        if let Some(agent) = id.agent_id.as_deref().filter(|a| !a.is_empty()) {
+            detail_parts.push(agent.to_string());
+        }
+        if let Some(origin) = id.origin.as_deref().filter(|o| !o.is_empty()) {
+            detail_parts.push(origin.to_string());
+        }
+        let full_tag = format!("[{}]", detail_parts.join(&dot));
+        (Some(full_tag), Some(short_tag))
+    });
+    let parent_tag = identity
+        .as_ref()
+        .and_then(|id| id.parent_session_key.as_deref())
+        .and_then(short_parent_header_tag);
+
     let state = entry.map(|entry| viewing_state_label(entry.status));
     let elapsed = entry.map(crate::chat::sessions::SwitcherEntry::elapsed_label);
     let switch_keys = if ascii { "Left/Right" } else { "\u{2190}\u{2192}" };
@@ -218,7 +254,31 @@ pub(super) fn viewing_header_text(
     };
     let state = state.as_deref();
     let elapsed = elapsed.as_deref();
+    let child_full = child_full.as_deref();
+    let child_short = child_short.as_deref();
+    let parent_tag = parent_tag.as_deref();
     let candidates = [
+        join(&[
+            child_full,
+            parent_tag,
+            state,
+            elapsed,
+            Some(switch.as_str()),
+            Some(esc_main.as_str()),
+        ]),
+        join(&[
+            child_short,
+            parent_tag,
+            state,
+            elapsed,
+            Some(switch.as_str()),
+            Some(esc_main.as_str()),
+        ]),
+        join(&[child_full, parent_tag, state, elapsed, Some(esc_main.as_str())]),
+        join(&[child_short, parent_tag, state, elapsed, Some(esc_main.as_str())]),
+        join(&[child_short, parent_tag, state, Some(esc_main.as_str())]),
+        join(&[child_short, parent_tag, state, Some(esc_back.as_str())]),
+        join(&[child_short, parent_tag, Some(esc_back.as_str())]),
         join(&[state, elapsed, Some(switch.as_str()), Some(esc_main.as_str())]),
         join(&[state, elapsed, Some(esc_main.as_str())]),
         join(&[state, Some(esc_main.as_str())]),

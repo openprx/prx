@@ -324,6 +324,167 @@ impl SubAgentRun {
             .and_then(|idle| Utc::now().checked_sub_signed(idle))
             .map_or(self.started_at, |at| at.max(self.started_at))
     }
+
+    /// Whether completion of this run should emit a parent-transcript notice.
+    /// Lifecycle visibility in active/history panels is unaffected when `false`.
+    #[must_use]
+    pub fn announce_result(&self) -> bool {
+        run_announce_result(&self.id)
+    }
+
+    pub fn set_announce_result(&self, announce_result: bool) {
+        run_ui_meta_store().lock().update(&self.id, |meta| {
+            meta.announce_result = announce_result;
+        });
+    }
+
+    #[must_use]
+    pub fn agent_id(&self) -> Option<String> {
+        run_agent_id(&self.id)
+    }
+
+    pub fn set_agent_id(&self, agent_id: Option<String>) {
+        run_ui_meta_store().lock().update(&self.id, |meta| {
+            meta.agent_id = agent_id;
+        });
+    }
+
+    #[must_use]
+    pub fn model_summary(&self) -> Option<String> {
+        run_model_summary(&self.id)
+    }
+
+    pub fn set_model_summary(&self, model_summary: Option<String>) {
+        run_ui_meta_store().lock().update(&self.id, |meta| {
+            meta.model_summary = model_summary;
+        });
+    }
+}
+
+const MAX_RUN_UI_META_ENTRIES: usize = 4_096;
+
+#[derive(Debug, Clone)]
+struct RunUiMeta {
+    announce_result: bool,
+    agent_id: Option<String>,
+    model_summary: Option<String>,
+}
+
+impl Default for RunUiMeta {
+    fn default() -> Self {
+        Self {
+            announce_result: true,
+            agent_id: None,
+            model_summary: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct RunUiMetaStore {
+    order: std::collections::VecDeque<String>,
+    entries: std::collections::HashMap<String, RunUiMeta>,
+}
+
+impl RunUiMetaStore {
+    fn update(&mut self, run_id: &str, f: impl FnOnce(&mut RunUiMeta)) {
+        if !self.entries.contains_key(run_id) {
+            while self.entries.len() >= MAX_RUN_UI_META_ENTRIES {
+                let Some(oldest) = self.order.pop_front() else {
+                    break;
+                };
+                self.entries.remove(&oldest);
+            }
+            self.order.push_back(run_id.to_string());
+            self.entries.insert(run_id.to_string(), RunUiMeta::default());
+        }
+        if let Some(meta) = self.entries.get_mut(run_id) {
+            f(meta);
+        }
+    }
+}
+
+fn run_ui_meta_store() -> &'static parking_lot::Mutex<RunUiMetaStore> {
+    static STORE: std::sync::OnceLock<parking_lot::Mutex<RunUiMetaStore>> = std::sync::OnceLock::new();
+    STORE.get_or_init(|| parking_lot::Mutex::new(RunUiMetaStore::default()))
+}
+
+#[must_use]
+pub(crate) fn run_announce_result(run_id: &str) -> bool {
+    run_ui_meta_store()
+        .lock()
+        .entries
+        .get(run_id)
+        .map_or(true, |meta| meta.announce_result)
+}
+
+#[must_use]
+pub(crate) fn run_agent_id(run_id: &str) -> Option<String> {
+    run_ui_meta_store()
+        .lock()
+        .entries
+        .get(run_id)
+        .and_then(|meta| meta.agent_id.clone())
+}
+
+#[must_use]
+pub(crate) fn run_model_summary(run_id: &str) -> Option<String> {
+    run_ui_meta_store()
+        .lock()
+        .entries
+        .get(run_id)
+        .and_then(|meta| meta.model_summary.clone())
+}
+
+/// Read a bounded, secret-redacted tail of a process worker's log file for read-only child TUI inspection.
+#[must_use]
+pub(crate) fn read_worker_log_tail(
+    config_dir: &std::path::Path,
+    run_id: &str,
+    max_lines: usize,
+    max_bytes: usize,
+) -> Vec<String> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+
+    if max_lines == 0 || max_bytes == 0 {
+        return Vec::new();
+    }
+    let safe_name: String = run_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let path = worker_log::worker_log_dir(config_dir).join(format!("{safe_name}.log"));
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let len = file.metadata().map_or(0, |meta| meta.len());
+    let cap = u64::try_from(max_bytes).unwrap_or(16_384);
+    let offset = len.saturating_sub(cap);
+    if offset > 0 && file.seek(SeekFrom::Start(offset)).is_err() {
+        return Vec::new();
+    }
+    let mut buf = Vec::new();
+    if file.take(cap).read_to_end(&mut buf).is_err() || buf.is_empty() {
+        return Vec::new();
+    }
+    let raw = String::from_utf8_lossy(&buf);
+    let mut iter = raw.lines();
+    if offset > 0 {
+        let _ = iter.next();
+    }
+    let all_lines: Vec<String> = iter
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .map(crate::security::redaction::redact_secrets)
+        .collect();
+    let skip = all_lines.len().saturating_sub(max_lines);
+    all_lines.into_iter().skip(skip).collect()
 }
 
 /// Count the runs that are still live, for the spawn-time visibility log.

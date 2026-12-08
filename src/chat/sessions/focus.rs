@@ -99,6 +99,134 @@ pub struct PendingToolApprovalView {
     pub selected_approval: bool,
 }
 
+/// Scoped logical child/task identity associated with a view or switcher row.
+///
+/// Kept out-of-band so existing `SwitcherEntry` and `ActiveSessionView` struct
+/// initializers across the workspace remain compatible while task panels and
+/// child headers deduplicate and label rows by `(parent_session_key, logical_id)`
+/// rather than display `#seq` alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedSessionIdentity {
+    pub logical_id: String,
+    pub parent_session_key: Option<String>,
+    pub agent_id: Option<String>,
+    pub origin: Option<String>,
+}
+
+const MAX_SCOPED_IDENTITIES: usize = 4_096;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct EntryIdentityKey {
+    seq: u64,
+    created_at_nanos: i64,
+    kind: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ActiveViewIdentityKey {
+    seq: u64,
+    kind: String,
+}
+
+#[derive(Default)]
+struct ScopedIdentityStore {
+    entry_order: std::collections::VecDeque<EntryIdentityKey>,
+    entries: std::collections::HashMap<EntryIdentityKey, ScopedSessionIdentity>,
+    view_order: std::collections::VecDeque<ActiveViewIdentityKey>,
+    views: std::collections::HashMap<ActiveViewIdentityKey, ScopedSessionIdentity>,
+}
+
+impl ScopedIdentityStore {
+    fn insert_entry(&mut self, key: EntryIdentityKey, identity: ScopedSessionIdentity) {
+        if !self.entries.contains_key(&key) {
+            while self.entries.len() >= MAX_SCOPED_IDENTITIES {
+                let Some(oldest) = self.entry_order.pop_front() else {
+                    break;
+                };
+                self.entries.remove(&oldest);
+            }
+            self.entry_order.push_back(key.clone());
+        }
+        self.entries.insert(key, identity);
+    }
+
+    fn insert_view(&mut self, key: ActiveViewIdentityKey, identity: ScopedSessionIdentity) {
+        if !self.views.contains_key(&key) {
+            while self.views.len() >= MAX_SCOPED_IDENTITIES {
+                let Some(oldest) = self.view_order.pop_front() else {
+                    break;
+                };
+                self.views.remove(&oldest);
+            }
+            self.view_order.push_back(key.clone());
+        }
+        self.views.insert(key, identity);
+    }
+}
+
+fn scoped_identity_store() -> &'static parking_lot::Mutex<ScopedIdentityStore> {
+    static STORE: std::sync::OnceLock<parking_lot::Mutex<ScopedIdentityStore>> = std::sync::OnceLock::new();
+    STORE.get_or_init(|| parking_lot::Mutex::new(ScopedIdentityStore::default()))
+}
+
+fn timestamp_nanos_key(ts: DateTime<Utc>) -> i64 {
+    ts.timestamp_nanos_opt().unwrap_or_else(|| ts.timestamp_millis())
+}
+
+pub fn register_view_scoped_identity(
+    seq: u64,
+    created_at: DateTime<Utc>,
+    kind: &'static str,
+    identity: ScopedSessionIdentity,
+) {
+    let key = EntryIdentityKey {
+        seq,
+        created_at_nanos: timestamp_nanos_key(created_at),
+        kind,
+    };
+    scoped_identity_store().lock().insert_entry(key, identity);
+}
+
+pub fn register_active_view_identity(seq: u64, kind: &str, identity: ScopedSessionIdentity) {
+    let key = ActiveViewIdentityKey {
+        seq,
+        kind: kind.to_string(),
+    };
+    scoped_identity_store().lock().insert_view(key, identity);
+}
+
+#[must_use]
+pub fn lookup_active_view_identity(seq: u64, kind: &str) -> Option<ScopedSessionIdentity> {
+    let key = ActiveViewIdentityKey {
+        seq,
+        kind: kind.to_string(),
+    };
+    scoped_identity_store().lock().views.get(&key).cloned()
+}
+
+/// Active vs History tab inside the focused Ctrl+G task switcher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SwitcherTab {
+    #[default]
+    Active,
+    History,
+}
+
+impl SwitcherTab {
+    #[must_use]
+    pub const fn toggled(self) -> Self {
+        match self {
+            Self::Active => Self::History,
+            Self::History => Self::Active,
+        }
+    }
+}
+
+/// Sentinel selection values sent via `Action::SwitcherMoved` when toggling
+/// into an empty `Active` or `History` tab so snapshot and mirror stay in sync.
+pub const SWITCHER_SELECT_EMPTY_ACTIVE_TAB: usize = usize::MAX - 1;
+pub const SWITCHER_SELECT_EMPTY_HISTORY_TAB: usize = usize::MAX;
+
 /// One row in the Ctrl+G session switcher. A plain display snapshot (no async,
 /// no registry handle) so the synchronous key thread can render and navigate it.
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +303,15 @@ impl ActiveSessionView {
         self.scroll_offset = self.scroll_offset.saturating_sub(lines);
         self
     }
+
+    pub fn set_scoped_identity(&self, identity: ScopedSessionIdentity) {
+        register_active_view_identity(self.seq, &self.kind, identity);
+    }
+
+    #[must_use]
+    pub fn scoped_identity(&self) -> Option<ScopedSessionIdentity> {
+        lookup_active_view_identity(self.seq, &self.kind)
+    }
 }
 
 impl SwitcherEntry {
@@ -239,6 +376,68 @@ impl SwitcherEntry {
     pub fn is_transcript(&self) -> bool {
         self.kind == ManagedKind::Transcript.as_str()
     }
+
+    /// Bind an explicit `(parent_session_key, logical_id)` to this switcher row.
+    /// Adjusts sub-second nanoseconds by +1ns if an identical `(seq, created_at, kind)`
+    /// was already bound to a different logical identity in synthetic unit tests.
+    pub fn bind_scoped_identity(&mut self, parent_session_key: Option<&str>, logical_id: &str) {
+        let desired = ScopedSessionIdentity {
+            logical_id: logical_id.to_string(),
+            parent_session_key: parent_session_key.map(str::to_string),
+            agent_id: None,
+            origin: Some(self.origin.to_string()),
+        };
+        let mut store = scoped_identity_store().lock();
+        for _ in 0..64 {
+            let key = EntryIdentityKey {
+                seq: self.seq,
+                created_at_nanos: timestamp_nanos_key(self.created_at),
+                kind: self.kind,
+            };
+            let conflict = store.entries.get(&key).is_some_and(|existing| {
+                existing.logical_id != desired.logical_id || existing.parent_session_key != desired.parent_session_key
+            });
+            if !conflict {
+                store.insert_entry(key, desired);
+                return;
+            }
+            self.created_at += chrono::Duration::nanoseconds(1);
+        }
+        let key = EntryIdentityKey {
+            seq: self.seq,
+            created_at_nanos: timestamp_nanos_key(self.created_at),
+            kind: self.kind,
+        };
+        store.insert_entry(key, desired);
+    }
+
+    #[must_use]
+    pub fn scoped_identity(&self) -> Option<ScopedSessionIdentity> {
+        let key = EntryIdentityKey {
+            seq: self.seq,
+            created_at_nanos: timestamp_nanos_key(self.created_at),
+            kind: self.kind,
+        };
+        scoped_identity_store().lock().entries.get(&key).cloned()
+    }
+
+    /// Stable logical deduplication and selection key `(parent_session_key, logical_id)`.
+    /// Falls back to `("", "seq:<kind>:<seq>")` only for raw synthetic test literals.
+    #[must_use]
+    pub fn scoped_key(&self) -> (String, String) {
+        if let Some(id) = self.scoped_identity().filter(|id| !id.logical_id.is_empty()) {
+            (id.parent_session_key.unwrap_or_default(), id.logical_id)
+        } else {
+            (String::new(), format!("seq:{}:{}", self.kind, self.seq))
+        }
+    }
+
+    #[must_use]
+    pub fn short_logical_id(&self) -> Option<String> {
+        self.scoped_identity()
+            .filter(|id| !id.logical_id.is_empty())
+            .map(|id| id.logical_id.chars().take(8).collect())
+    }
 }
 
 /// Directional child-session navigation used by P3 Left/Right switching.
@@ -287,13 +486,34 @@ pub struct SwitcherState {
     /// Currently highlighted row index into `entries`. Always clamped to a
     /// valid index when `entries` is non-empty.
     pub selected: usize,
+    /// Active vs History view tab inside the focused switcher.
+    pub tab: SwitcherTab,
 }
 
 impl SwitcherState {
-    /// Open the switcher over a session snapshot, selecting the first row.
+    /// Open the switcher over a session snapshot. Defaults to `SwitcherTab::Active`
+    /// whenever at least one task is active (`!is_terminal()`), otherwise opens
+    /// directly on `SwitcherTab::History` when completed history exists.
     #[must_use]
-    pub const fn new(entries: Vec<SwitcherEntry>) -> Self {
-        Self { entries, selected: 0 }
+    pub fn new(entries: Vec<SwitcherEntry>) -> Self {
+        let has_active = entries.iter().any(|e| !e.is_terminal() && !e.is_transcript());
+        let has_history = entries.iter().any(|e| e.is_terminal() && !e.is_transcript());
+        let tab = if has_active || !has_history {
+            SwitcherTab::Active
+        } else {
+            SwitcherTab::History
+        };
+        Self::new_with_tab(entries, tab)
+    }
+
+    /// Open the switcher on an explicit tab, selecting the first matching row.
+    #[must_use]
+    pub fn new_with_tab(entries: Vec<SwitcherEntry>, tab: SwitcherTab) -> Self {
+        let selected = entries
+            .iter()
+            .position(|e| !e.is_transcript() && e.is_terminal() == (tab == SwitcherTab::History))
+            .unwrap_or(0);
+        Self { entries, selected, tab }
     }
 
     /// Whether the switcher has no sessions to show.

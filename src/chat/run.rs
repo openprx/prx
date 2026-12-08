@@ -780,6 +780,7 @@ async fn run_internal(
             // mode as shells; `last_sessions_summary` dedups the persistent status-line
             // action so we only dispatch on change. The 1s timer is a read-only poll of
             // the registry (no event bus until v1.1).
+            chat_sessions.set_persisted_history(chat_session.session().background_sessions.clone());
             let initial_persisted_bg_ids: Vec<String> = chat_session
                 .session()
                 .background_sessions

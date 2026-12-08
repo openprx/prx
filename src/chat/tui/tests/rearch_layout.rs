@@ -266,8 +266,8 @@ fn fullscreen_footer_hides_completed_sessions_from_active_bottom_list() {
         "history-only sessions leave the plain status line at the bottom: {rows:?}"
     );
     assert!(
-        !joined.contains("Ctrl+G") && !joined.contains("background"),
-        "no background task is live, so no background count or manage hint is shown: {rows:?}"
+        !joined.contains("background") && joined.contains("history: 1 (Ctrl+G)"),
+        "no background task is live, while completed history exposes a compact Ctrl+G entry point: {rows:?}"
     );
 }
 

@@ -213,12 +213,7 @@ pub(super) async fn record_child_summaries_awaited(
     chat_dispatcher: &dispatcher::ChatDispatcher,
     commits: &dispatcher::TurnCompletionSignal,
 ) -> Result<()> {
-    let summaries = chat_sessions
-        .snapshot()
-        .await
-        .iter()
-        .map(|view| crate::chat::sessions::PersistedSessionSummary::from_view(view, String::new()))
-        .collect::<Vec<_>>();
+    let summaries = chat_sessions.persisted_summaries_snapshot().await;
     for summary in summaries {
         match chat_dispatcher
             .dispatch_awaited(
@@ -360,10 +355,17 @@ pub(super) async fn apply_chat_session_switch(
     *ctx.chat_session_key = crate::runtime::envelope::RuntimeEnvelope::chat_canonical_session_key(&loaded.id);
     ctx.chat_sessions
         .set_parent_session_scope(&loaded.id, ctx.chat_session_key);
+    ctx.chat_sessions
+        .set_persisted_history(loaded.background_sessions.clone());
     for summary in &loaded.background_sessions {
         ctx.reported_sessions.insert(summary.id.clone());
         ctx.announced_started_sessions.insert(summary.id.clone());
     }
+    let switched_views = ctx.chat_sessions.snapshot().await;
+    let switched_summary = crate::chat::sessions::status_summary(&switched_views);
+    let switched_entries = crate::chat::sessions::focus::switcher_entries(&switched_views);
+    *ctx.last_sessions_summary = switched_summary.clone();
+    *ctx.last_sessions_entries = switched_entries.clone();
     *ctx.fabric_turn_seq = loaded
         .turns
         .iter()
@@ -395,11 +397,15 @@ pub(super) async fn apply_chat_session_switch(
         "chat.session_switch_clear_active_session_view",
     );
     let _ = ctx.chat_dispatcher.dispatch_or_log(
-        crate::chat::action::Action::SessionsStatusUpdated { summary: String::new() },
+        crate::chat::action::Action::SessionsStatusUpdated {
+            summary: switched_summary.clone(),
+        },
         "chat.session_switch_clear_sessions_status",
     );
     let _ = ctx.chat_dispatcher.dispatch_or_log(
-        crate::chat::action::Action::SessionsEntriesUpdated { entries: Vec::new() },
+        crate::chat::action::Action::SessionsEntriesUpdated {
+            entries: switched_entries.clone(),
+        },
         "chat.session_switch_clear_sessions_entries",
     );
     let _ = ctx.chat_dispatcher.dispatch_or_log(
@@ -420,8 +426,8 @@ pub(super) async fn apply_chat_session_switch(
         mirror.autonomy_level = ctx.config.autonomy.level;
         mirror.conversation_lines = conversation_lines_for_resumed_session(&loaded);
         mirror.streaming = None;
-        mirror.sessions_status.clear();
-        mirror.sessions_cache.clear();
+        mirror.sessions_status = switched_summary;
+        mirror.sessions_cache = switched_entries;
         mirror.active_session_view = None;
         mirror.pending_tool_approval = None;
         mirror.context_used_tokens = None;

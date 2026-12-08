@@ -565,7 +565,8 @@ loop {
                 // 2) Persistent status line: recompute and dispatch only on change.
                 let views = chat_sessions.snapshot().await;
                 for fin in &finished {
-                    if !fin.recovered_from_restart {
+                    chat_sessions.record_terminal_timestamp(&fin.run_id, fin.updated_at);
+                    if !fin.recovered_from_restart && fin.announce_result() {
                         let line = format_finished_session_announcement(fin);
                         surface_session_message(
                             &chat_dispatcher,
@@ -668,7 +669,9 @@ loop {
                     if view.kind != crate::chat::sessions::model::ManagedKind::Agent {
                         continue;
                     }
-                    if announced_started_sessions.insert(view.id.as_str().to_string()) {
+                    if !chat_sessions.is_non_live_history_id(view.id.as_str())
+                        && announced_started_sessions.insert(view.id.as_str().to_string())
+                    {
                         let line = format_observed_session_announcement(view);
                         surface_session_message(&chat_dispatcher, sessions_redraw_handle.as_ref(), &line);
                     }

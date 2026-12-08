@@ -556,9 +556,7 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
         && key.modifiers == KeyModifiers::NONE
         && matches!(state.focus, crate::chat::sessions::FocusTarget::Main)
         && state.input.cursor.0.saturating_add(1) >= state.input.lines.len()
-        && super::task_panel::session_task_entries(&state.sessions_cache)
-            .iter()
-            .any(|entry| entry.status == "running")
+        && !super::task_panel::active_task_entries(&state.sessions_cache).is_empty()
     {
         return KeyDispatch::TaskPanelDown;
     }
@@ -712,6 +710,20 @@ pub(crate) fn is_toggle_mouse_capture_key(key: KeyEvent) -> bool {
 
 pub(super) fn dispatch_switcher_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    // Tab / Left / Right toggles between Active and History tabs (Shift+Tab /
+    // BackTab stays Consumed so modal layers never trigger mode cycling).
+    let toggle_tab = (!ctrl && !alt) && matches!(key.code, KeyCode::Tab | KeyCode::Left | KeyCode::Right);
+    if toggle_tab {
+        if key.kind == KeyEventKind::Repeat {
+            return KeyDispatch::Consumed;
+        }
+        let Some(switcher) = state.switcher.as_mut() else {
+            return KeyDispatch::Consumed;
+        };
+        let selected = super::task_panel::switch_panel_tab(switcher, &state.sessions_cache);
+        return KeyDispatch::SwitcherMoved { selected };
+    }
     // Up / Ctrl+P → previous; Down / Ctrl+N → next.
     let up = key.code == KeyCode::Up || (ctrl && key.code == KeyCode::Char('p'));
     let down = key.code == KeyCode::Down || (ctrl && key.code == KeyCode::Char('n'));
@@ -729,9 +741,13 @@ pub(super) fn dispatch_switcher_key(key: KeyEvent, state: &mut TuiState) -> KeyD
             }
         };
     }
-    // Enter → attach the highlighted session, then close. Empty list → just close.
+    // Enter → attach the highlighted session in the active tab, then close.
+    // Empty tab → just close.
     if key.code == KeyCode::Enter {
-        let selected = state.switcher.as_ref().and_then(|s| s.selected_entry().cloned());
+        let selected = state
+            .switcher
+            .as_ref()
+            .and_then(|s| super::task_panel::selected_panel_entry(s, &state.sessions_cache));
         state.switcher = None;
         return selected.map_or(KeyDispatch::SwitcherClosed, |entry| {
             if entry.is_transcript() {

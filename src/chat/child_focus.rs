@@ -41,13 +41,29 @@ impl ChildFocusContext<'_> {
         &self,
         target: &str,
         seq: u64,
-        lines: Vec<String>,
+        mut lines: Vec<String>,
         scroll_offset: usize,
     ) -> anyhow::Result<super::sessions::ActiveSessionView> {
-        let record = self.record(target)?;
-        let store = self.memory.child_session_store().context("child storage unavailable")?;
-        let mut turns = store.history(&record)?;
-        if let Some(run) = self.sessions.child_run(&record.session_key).await {
+        const PROCESS_WORKER_LOG_TAIL_LINES: usize = 64;
+        const PROCESS_WORKER_LOG_TAIL_BYTES: usize = 16 * 1024;
+
+        let opt_record = self.record(target).ok();
+        let mut opt_run = self.sessions.child_run(target).await;
+        if opt_run.is_none()
+            && let Some(record) = opt_record.as_ref()
+        {
+            opt_run = self.sessions.child_run(&record.session_key).await;
+        }
+        let opt_persisted = self.sessions.persisted_summary(target);
+        if opt_record.is_none() && opt_run.is_none() && opt_persisted.is_none() {
+            anyhow::bail!("child_session_unknown");
+        }
+
+        let mut turns = match (opt_record.as_ref(), self.memory.child_session_store()) {
+            (Some(record), Some(store)) => store.history(record).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        if let Some(run) = opt_run.as_ref() {
             let live = run.history.read().await;
             if live.len() > turns.len() {
                 turns = live
@@ -62,19 +78,180 @@ impl ChildFocusContext<'_> {
                     .collect();
             }
         }
-        // The same rules whether the child runs or has finished: the turns are
-        // what the user and the model said, the lines are the run's retained
-        // output (text and tool rows), kept after the task ends.
-        let turns = public_child_turns(turns, !lines.is_empty());
-        Ok(super::sessions::ActiveSessionView {
+        if turns.is_empty() {
+            if let Some(run) = opt_run.as_ref()
+                && !run.task.trim().is_empty()
+            {
+                turns.push(ChildTurn {
+                    role: "user".into(),
+                    content: run.task.clone(),
+                    timestamp: run.started_at,
+                    event_id: None,
+                });
+            } else if let Some(summary) = opt_persisted.as_ref()
+                && !summary.title.trim().is_empty()
+            {
+                turns.push(ChildTurn {
+                    role: "user".into(),
+                    content: summary.title.clone(),
+                    timestamp: summary.created_at,
+                    event_id: None,
+                });
+            }
+        }
+
+        let mut turns = public_child_turns(turns, !lines.is_empty());
+        let has_non_user_output = !lines.is_empty() || turns.iter().any(|turn| turn.role != "user");
+
+        // Process-worker live & terminal output fallback: isolated/hybrid process
+        // workers commit final output to `SubAgentStatus` / `worker.result.created`
+        // rather than parent `message.created` rows, and write live redacted progress
+        // to `<config_dir>/logs/workers/<run_id>.log` while running.
+        if !has_non_user_output {
+            let config_dir = self
+                .generation
+                .effective
+                .config_path
+                .parent()
+                .unwrap_or(self.generation.effective.workspace_dir.as_path());
+            if let Some(run) = opt_run.as_ref() {
+                match &run.status {
+                    SubAgentStatus::Completed(output) if !output.trim().is_empty() => {
+                        turns.push(ChildTurn {
+                            role: "assistant".into(),
+                            content: output.clone(),
+                            timestamp: run.finished_at.unwrap_or_else(chrono::Utc::now),
+                            event_id: None,
+                        });
+                    }
+                    SubAgentStatus::Completed(_) => {
+                        let log_tail = crate::tools::sessions_spawn::read_worker_log_tail(
+                            config_dir,
+                            &run.id,
+                            PROCESS_WORKER_LOG_TAIL_LINES,
+                            PROCESS_WORKER_LOG_TAIL_BYTES,
+                        );
+                        if !log_tail.is_empty() {
+                            lines = log_tail;
+                        }
+                    }
+                    SubAgentStatus::Failed(reason) => {
+                        turns.push(ChildTurn {
+                            role: "assistant".into(),
+                            content: format!("[failed] {reason}"),
+                            timestamp: run.finished_at.unwrap_or_else(chrono::Utc::now),
+                            event_id: None,
+                        });
+                    }
+                    SubAgentStatus::Cancelled(reason) => {
+                        turns.push(ChildTurn {
+                            role: "assistant".into(),
+                            content: format!("[cancelled] {reason}"),
+                            timestamp: run.finished_at.unwrap_or_else(chrono::Utc::now),
+                            event_id: None,
+                        });
+                    }
+                    SubAgentStatus::AwaitingInput { prompt } => {
+                        let mut log_tail = crate::tools::sessions_spawn::read_worker_log_tail(
+                            config_dir,
+                            &run.id,
+                            PROCESS_WORKER_LOG_TAIL_LINES,
+                            PROCESS_WORKER_LOG_TAIL_BYTES,
+                        );
+                        log_tail.push(format!("[needs-input] {prompt}"));
+                        lines = log_tail;
+                    }
+                    SubAgentStatus::Running => {
+                        let log_tail = crate::tools::sessions_spawn::read_worker_log_tail(
+                            config_dir,
+                            &run.id,
+                            PROCESS_WORKER_LOG_TAIL_LINES,
+                            PROCESS_WORKER_LOG_TAIL_BYTES,
+                        );
+                        if !log_tail.is_empty() {
+                            lines = log_tail;
+                        } else {
+                            let elapsed = super::sessions::model::format_elapsed_compact(
+                                super::sessions::model::elapsed_seconds_between(run.started_at, chrono::Utc::now()),
+                            );
+                            let model_hint = run
+                                .model_summary()
+                                .or_else(|| opt_record.as_ref().map(|r| format!("{} / {}", r.provider, r.model)))
+                                .unwrap_or_else(|| "worker".to_string());
+                            lines = vec![format!(
+                                "[process worker running \u{00B7} {model_hint} \u{00B7} elapsed {elapsed}]"
+                            )];
+                        }
+                    }
+                }
+            } else if let Some(summary) = opt_persisted.as_ref()
+                && !summary.summary.trim().is_empty()
+            {
+                turns.push(ChildTurn {
+                    role: "assistant".into(),
+                    content: summary.summary.clone(),
+                    timestamp: summary.created_at,
+                    event_id: None,
+                });
+            }
+        }
+
+        let kind = opt_persisted
+            .as_ref()
+            .map_or_else(|| "agent".to_string(), |summary| summary.kind.clone());
+        let title = opt_record
+            .as_ref()
+            .map(|record| format!("{} / {} \u{00B7} {:?}", record.provider, record.model, record.level))
+            .or_else(|| {
+                opt_run
+                    .as_ref()
+                    .and_then(SubAgentRun::model_summary)
+                    .map(|model_summary| format!("{model_summary} \u{00B7} {:?}", self.security.autonomy))
+            })
+            .or_else(|| opt_run.as_ref().map(|run| run.task.clone()))
+            .or_else(|| opt_persisted.as_ref().map(|summary| summary.title.clone()))
+            .unwrap_or_default();
+
+        let logical_id = opt_run
+            .as_ref()
+            .map(|r| r.id.clone())
+            .or_else(|| opt_record.as_ref().and_then(|r| r.runs.last().cloned()))
+            .or_else(|| opt_persisted.as_ref().map(|s| s.id.clone()))
+            .unwrap_or_else(|| target.to_string());
+        let parent_session_key = opt_run
+            .as_ref()
+            .and_then(|r| r.parent_session_key.clone())
+            .or_else(|| opt_record.as_ref().map(|r| r.parent_session.clone()))
+            .or_else(|| (!self.parent.is_empty()).then(|| self.parent.to_string()));
+        let agent_id = opt_run
+            .as_ref()
+            .and_then(SubAgentRun::agent_id)
+            .or_else(|| opt_record.as_ref().map(|r| r.agent.clone()));
+        let origin = opt_run
+            .as_ref()
+            .map(|r| {
+                super::sessions::model::SessionOrigin::from_parent_run_id(r.parent_run_id.as_ref())
+                    .as_str()
+                    .to_string()
+            })
+            .or_else(|| opt_persisted.as_ref().map(|s| s.origin.clone()));
+
+        let active_view = super::sessions::ActiveSessionView {
             seq,
-            kind: "agent".into(),
-            title: format!("{} / {} · {:?}", record.provider, record.model, record.level),
+            kind,
+            title,
             turns,
             lines,
             truncated: false,
             scroll_offset,
-        })
+        };
+        active_view.set_scoped_identity(super::sessions::focus::ScopedSessionIdentity {
+            logical_id,
+            parent_session_key,
+            agent_id,
+            origin,
+        });
+        Ok(active_view)
     }
     pub(super) async fn restore(&self) -> anyhow::Result<()> {
         let workspace = self.generation.effective.workspace_id();
@@ -94,46 +271,47 @@ impl ChildFocusContext<'_> {
                 .rev()
                 .find(|turn| turn.role == "assistant")
                 .map_or_else(String::new, |turn| turn.content.clone());
-            self.sessions
-                .restore_child(SubAgentRun {
-                    id,
-                    task: history
-                        .first()
-                        .map_or_else(|| "Child session".into(), |turn| turn.content.clone()),
-                    owner_id: Some(owner.clone()),
-                    topic_id: None,
-                    source_message_event_id: None,
-                    started_at: record.created_at,
-                    finished_at: record.ended_at.or_else(|| Some(chrono::Utc::now())),
-                    status: SubAgentStatus::Completed(output),
-                    recipient: None,
-                    channel_name: Some("terminal".into()),
-                    abort_handle: None,
-                    process_control: None,
-                    task_control: None,
-                    history: Arc::new(tokio::sync::RwLock::new(
-                        history
-                            .into_iter()
-                            .map(|turn| crate::tools::sessions_spawn::HistoryEntry {
-                                role: turn.role,
-                                content: turn.content,
-                                timestamp: turn.timestamp,
-                            })
-                            .collect(),
-                    )),
-                    steer_tx: None,
-                    parent_run_id: Some(record.parent_run),
-                    parent_session_key: Some(record.parent_session),
-                    recovered_from_restart: true,
-                    session_scope_key: record.session_key,
-                    spawn_depth: 0,
-                    delegation: None,
-                    token_usage_records: Vec::new(),
-                    progress: crate::agent::idle::child_beat(),
-                    batch_id: None,
-                    agent_partition: None,
-                })
-                .await;
+            let restored_run = SubAgentRun {
+                id,
+                task: history
+                    .first()
+                    .map_or_else(|| "Child session".into(), |turn| turn.content.clone()),
+                owner_id: Some(owner.clone()),
+                topic_id: None,
+                source_message_event_id: None,
+                started_at: record.created_at,
+                finished_at: record.ended_at.or_else(|| Some(chrono::Utc::now())),
+                status: SubAgentStatus::Completed(output),
+                recipient: None,
+                channel_name: Some("terminal".into()),
+                abort_handle: None,
+                process_control: None,
+                task_control: None,
+                history: Arc::new(tokio::sync::RwLock::new(
+                    history
+                        .into_iter()
+                        .map(|turn| crate::tools::sessions_spawn::HistoryEntry {
+                            role: turn.role,
+                            content: turn.content,
+                            timestamp: turn.timestamp,
+                        })
+                        .collect(),
+                )),
+                steer_tx: None,
+                parent_run_id: Some(record.parent_run),
+                parent_session_key: Some(record.parent_session),
+                recovered_from_restart: true,
+                session_scope_key: record.session_key,
+                spawn_depth: 0,
+                delegation: None,
+                token_usage_records: Vec::new(),
+                progress: crate::agent::idle::child_beat(),
+                batch_id: None,
+                agent_partition: None,
+            };
+            restored_run.set_agent_id(Some(record.agent));
+            restored_run.set_model_summary(Some(format!("{} / {}", record.provider, record.model)));
+            self.sessions.restore_child(restored_run).await;
         }
         Ok(())
     }
@@ -1028,5 +1206,130 @@ mod tests {
             .expect("test: submit /mcp extra to shared child")
             .expect("test: /mcp extra must return usage");
         assert_eq!(usage, crate::i18n::tr("chat.cmd.mcp_usage"));
+    }
+
+    #[tokio::test]
+    async fn process_worker_view_renders_live_redacted_log_and_terminal_output_with_scoped_identity() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut config = Config::default();
+        config.config_path = tmp.path().join("config.toml");
+        config.workspace_dir = tmp.path().join("workspace");
+        std::fs::create_dir_all(&config.workspace_dir).expect("create workspace");
+
+        let log_dir = tmp.path().join("logs").join("workers");
+        std::fs::create_dir_all(&log_dir).expect("create worker log dir");
+        let run_id = "a92913d8-1234-4000-8000-abcdef012345";
+        std::fs::write(
+            log_dir.join(format!("{run_id}.log")),
+            "step 1: scanning modules\nAuthorization: Bearer sk-secret-token-1234567890abcdef\nstep 2: half done\n",
+        )
+        .expect("write worker log");
+
+        let run = SubAgentRun {
+            agent_partition: None,
+            progress: crate::agent::idle::child_beat(),
+            batch_id: None,
+            id: run_id.to_string(),
+            task: "analyze repository layout".to_string(),
+            owner_id: None,
+            topic_id: None,
+            source_message_event_id: None,
+            started_at: chrono::Utc::now() - chrono::Duration::seconds(9),
+            finished_at: None,
+            status: SubAgentStatus::Running,
+            recipient: None,
+            channel_name: Some("terminal".to_string()),
+            abort_handle: None,
+            process_control: None,
+            task_control: None,
+            history: Arc::new(tokio::sync::RwLock::new(Vec::new())),
+            steer_tx: None,
+            parent_run_id: Some("turn-42".to_string()),
+            parent_session_key: Some("chat:parent-a".to_string()),
+            recovered_from_restart: false,
+            session_scope_key: format!("worker:{run_id}"),
+            spawn_depth: 1,
+            delegation: None,
+            token_usage_records: Vec::new(),
+        };
+        run.set_agent_id(Some("auditor".to_string()));
+        run.set_model_summary(Some("openrouter / qwen-coder".to_string()));
+
+        let runs = Arc::new(tokio::sync::RwLock::new(vec![run]));
+        let mut sessions = crate::chat::sessions::ChatSessionsHandle::new(Arc::clone(&runs));
+        sessions.set_parent_session_scope("parent-a", "chat:parent-a");
+
+        // No ChildSessionRecord exists in StubChildMemory (typical model-spawned process worker).
+        let memory: Arc<dyn Memory> = Arc::new(StubChildMemory { records: Vec::new() });
+        let generation = ConfigGeneration::for_child(&config).expect("ConfigGeneration::for_child");
+        let security = Arc::new(SecurityPolicy::default());
+        let service = crate::runtime::turn_publication::TurnPublication {
+            security: Arc::clone(&security),
+            hooks: Arc::new(crate::hooks::HookManager::new(tmp.path().to_path_buf())),
+            generation: Arc::clone(&generation),
+            registry: Arc::new(Vec::new()),
+            mcp_tool: None,
+            observer: Arc::new(crate::observability::noop::NoopObserver),
+            memory: Arc::clone(&memory),
+            plugin_generation: 0,
+        }
+        .publish(crate::tools::capability::turn_state::TurnSurfaceKind::Interactive)
+        .await
+        .expect("publish TurnRuntimeService");
+        let approvals = crate::chat::sessions::PendingApprovals::default();
+        let tools: Vec<Box<dyn crate::tools::Tool>> = Vec::new();
+        let ctx = ChildFocusContext {
+            memory: &memory,
+            generation: &generation,
+            parent: "chat:parent-a",
+            security: &security,
+            service: &service,
+            tools: &tools,
+            sessions: &sessions,
+            approvals: &approvals,
+        };
+
+        // 1) While Running: renders user task prompt + redacted live WorkerLog lines + scoped identity.
+        let running_view = ctx
+            .view(run_id, 5105, Vec::new(), 0)
+            .await
+            .expect("process worker view while running");
+        assert_eq!(running_view.turns.len(), 1);
+        assert_eq!(running_view.turns.first().map(|t| t.role.as_str()), Some("user"));
+        assert_eq!(
+            running_view.turns.first().map(|t| t.content.as_str()),
+            Some("analyze repository layout")
+        );
+        let joined_lines = running_view.lines.join("\n");
+        assert!(joined_lines.contains("step 1: scanning modules"), "{joined_lines}");
+        assert!(joined_lines.contains("step 2: half done"), "{joined_lines}");
+        assert!(
+            !joined_lines.contains("sk-secret-token-1234567890abcdef"),
+            "WorkerLog tail must be secret-redacted: {joined_lines}"
+        );
+        let identity = running_view.scoped_identity().expect("scoped identity attached");
+        assert_eq!(identity.logical_id, run_id);
+        assert_eq!(identity.parent_session_key.as_deref(), Some("chat:parent-a"));
+        assert_eq!(identity.agent_id.as_deref(), Some("auditor"));
+        assert_eq!(identity.origin.as_deref(), Some("model"));
+
+        // 2) After Completed: renders prompt + final assistant result output cleanly.
+        {
+            let mut guard = runs.write().await;
+            if let Some(first) = guard.first_mut() {
+                first.status = SubAgentStatus::Completed("final process worker report".to_string());
+                first.finished_at = Some(chrono::Utc::now());
+            }
+        }
+        let completed_view = ctx
+            .view(run_id, 5105, Vec::new(), 0)
+            .await
+            .expect("process worker view after completion");
+        assert_eq!(completed_view.turns.len(), 2);
+        assert_eq!(completed_view.turns.get(1).map(|t| t.role.as_str()), Some("assistant"));
+        assert_eq!(
+            completed_view.turns.get(1).map(|t| t.content.as_str()),
+            Some("final process worker report")
+        );
     }
 }

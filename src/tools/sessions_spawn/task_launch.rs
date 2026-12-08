@@ -332,37 +332,42 @@ impl SessionsSpawnTool {
         // `abort_handle` is filled in right after `tokio::spawn` returns.
         {
             let mut runs = self.active_runs.write().await;
-            super::continuation::register(
-                &mut runs,
-                SubAgentRun {
-                    agent_partition: spawn_scope_for_event.agent_partition.clone(),
-                    id: run_id.clone(),
-                    task: task.to_string(),
-                    owner_id: run_lineage.owner_id.clone(),
-                    topic_id: run_lineage.topic_id.clone(),
-                    source_message_event_id: run_lineage.source_message_event_id.clone(),
-                    started_at: Utc::now(),
-                    finished_at: None,
-                    status: SubAgentStatus::Running,
-                    recipient: recipient.clone(),
-                    channel_name: run_channel_name.clone(),
-                    abort_handle: None,
-                    process_control: None,
-                    task_control: Some(Arc::clone(&task_control)),
-                    history: history_arc.clone(),
-                    steer_tx: Some(steer_tx.clone()),
-                    parent_run_id: parent_run_id.clone(),
-                    parent_session_key: spawn_scope_for_event.parent_session_key.clone(),
-                    recovered_from_restart: false,
-                    session_scope_key: session_scope_key.clone(),
-                    spawn_depth,
-                    // Recursive delegation status is issued by no parent (P2-G4).
-                    delegation: None,
-                    token_usage_records: Vec::new(),
-                    progress: Arc::clone(&task_progress),
-                    batch_id: batch_id.map(str::to_string),
-                },
-            )?;
+            let run = SubAgentRun {
+                agent_partition: spawn_scope_for_event.agent_partition.clone(),
+                id: run_id.clone(),
+                task: task.to_string(),
+                owner_id: run_lineage.owner_id.clone(),
+                topic_id: run_lineage.topic_id.clone(),
+                source_message_event_id: run_lineage.source_message_event_id.clone(),
+                started_at: Utc::now(),
+                finished_at: None,
+                status: SubAgentStatus::Running,
+                recipient: recipient.clone(),
+                channel_name: run_channel_name.clone(),
+                abort_handle: None,
+                process_control: None,
+                task_control: Some(Arc::clone(&task_control)),
+                history: history_arc.clone(),
+                steer_tx: Some(steer_tx.clone()),
+                parent_run_id: parent_run_id.clone(),
+                parent_session_key: spawn_scope_for_event.parent_session_key.clone(),
+                recovered_from_restart: false,
+                session_scope_key: session_scope_key.clone(),
+                spawn_depth,
+                // Recursive delegation status is issued by no parent (P2-G4).
+                delegation: None,
+                token_usage_records: Vec::new(),
+                progress: Arc::clone(&task_progress),
+                batch_id: batch_id.map(str::to_string),
+            };
+            run.set_announce_result(announce_result);
+            run.set_agent_id(agent_label_for_registry.clone());
+            run.set_model_summary(Some(format!(
+                "{} / {}",
+                crate::providers::redact_endpoint_userinfo(&provider_name),
+                model
+            )));
+            super::continuation::register(&mut runs, run)?;
         }
 
         // Registry row for this run. Parent captured on the spawning task, which

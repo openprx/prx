@@ -184,6 +184,13 @@ impl SessionsSpawnTool {
             });
             run.agent_partition = spawn_scope_for_event.agent_partition.clone();
             run.parent_session_key = spawn_scope_for_event.parent_session_key.clone();
+            run.set_announce_result(announce_result);
+            run.set_agent_id(selected_agent.as_ref().map(|(name, _)| name.clone()));
+            run.set_model_summary(Some(format!(
+                "{} / {}",
+                crate::providers::redact_endpoint_userinfo(&resolved_provider_name),
+                resolved_model
+            )));
             super::continuation::register(&mut runs, run)?;
         }
 
