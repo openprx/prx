@@ -330,11 +330,12 @@ async fn inbound_rejects_delimiter_injection_in_conversation_and_principal_ids()
     host.hello("full").await;
 
     let cases = [
-        (201, "room1:e1", "human-1"),
+        (201, "room1", "human:1"),
         (202, "room1", "#group:room1"),
         (203, "room1", "#group"),
         (204, "room1#2", "human-1"),
         (205, "room1", "alice\0bob"),
+        (206, "dm:abc/def", "human-1"),
     ];
     for (id, conv, principal) in cases {
         host.send(&json!({
@@ -368,6 +369,111 @@ async fn inbound_rejects_delimiter_injection_in_conversation_and_principal_ids()
             "expected -32602 for conv={conv:?} principal={principal:?}, got {reply}"
         );
     }
+}
+
+#[tokio::test]
+async fn inbound_accepts_colon_prefixed_dm_conversation_id_across_message_surface_and_approval() {
+    let mut host = Host::connect(RamfluxConfig::default()).await;
+    host.hello("full").await;
+
+    let dm_conv = "dm:02mxJIojwbhCvD9mZNIGoVpyN5426Ef9Etqzpjsui3Q";
+    host.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 301,
+        "method": "inbound.message",
+        "params": {
+            "conversation_id": dm_conv,
+            "message_id": "m-dm-1",
+            "sender": {
+                "principal_id": "owner-principal-1",
+                "device_id": "device-1",
+                "kind": "human",
+                "trust": "verified",
+                "is_self": false
+            },
+            "chat": {
+                "conversation_id": dm_conv,
+                "kind": "dm",
+                "member_count": 2,
+                "mentioned": false
+            },
+            "text": "hello agent",
+            "timestamp_ms": 301
+        }
+    }))
+    .await;
+    let msg_reply = host.recv().await;
+    assert_eq!(msg_reply["result"]["ok"], true, "dm inbound.message reply: {msg_reply}");
+    let event = tokio::time::timeout(Duration::from_secs(2), host.inbound.recv())
+        .await
+        .expect("test: inbound")
+        .expect("test: event");
+    let crate::channels::rich::RichInbound::Message(message) = event else {
+        panic!("test: expected a message");
+    };
+    let delivered = message.to_channel_message();
+    assert_eq!(delivered.reply_target, dm_conv);
+    let key = crate::channels::inbound_policy::ConversationKey::from_message(&delivered);
+    assert!(
+        key.canonical
+            .ends_with(":owner-principal-1:dm%3A02mxJIojwbhCvD9mZNIGoVpyN5426Ef9Etqzpjsui3Q"),
+        "unexpected canonical session key: {}",
+        key.canonical
+    );
+
+    host.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 302,
+        "method": "inbound.surface_action",
+        "params": {
+            "conversation_id": dm_conv,
+            "message_id": "m-card-1",
+            "surface_id": "sv-approval-1",
+            "version": 1,
+            "surface_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "action_id": "approve",
+            "values": {},
+            "args_hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "sender": {
+                "principal_id": "owner-principal-1",
+                "device_id": "device-1",
+                "kind": "human",
+                "trust": "verified",
+                "is_self": false
+            }
+        }
+    }))
+    .await;
+    let surface_reply = host.recv().await;
+    assert_eq!(
+        surface_reply["result"]["ok"], true,
+        "dm inbound.surface_action reply: {surface_reply}"
+    );
+
+    host.send(&json!({
+        "jsonrpc": "2.0",
+        "id": 303,
+        "method": "approval.decision",
+        "params": {
+            "conversation_id": dm_conv,
+            "approval_id": "appr-none",
+            "decision": "approved",
+            "decided_by": {
+                "principal_id": "owner-principal-1",
+                "device_id": "device-1",
+                "kind": "human",
+                "trust": "verified",
+                "is_self": false
+            },
+            "decided_at_ms": 303
+        }
+    }))
+    .await;
+    let decision_reply = host.recv().await;
+    assert_eq!(
+        decision_reply["result"]["ok"], false,
+        "dm approval.decision should succeed without -32602: {decision_reply}"
+    );
 }
 
 #[tokio::test]

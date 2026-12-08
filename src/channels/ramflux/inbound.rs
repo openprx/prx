@@ -129,7 +129,7 @@ pub async fn on_frame(inner: &std::sync::Arc<Inner>, bytes: &[u8]) -> Result<(),
                     })
                 } else {
                     parse::<SurfaceActionParams>(&params).and_then(|action| {
-                        protocol::validate_bridge_id("conversation_id", &action.conversation_id)
+                        protocol::validate_conversation_id("conversation_id", &action.conversation_id)
                             .map_err(InboundError::InvalidParam)?;
                         protocol::validate_bridge_id("sender.principal_id", &action.sender.principal_id)
                             .map_err(InboundError::InvalidParam)?;
@@ -709,7 +709,8 @@ pub(super) async fn on_message(inner: &std::sync::Arc<Inner>, params: &Value) ->
 
 async fn on_surface(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     let action: SurfaceActionParams = parse(params)?;
-    protocol::validate_bridge_id("conversation_id", &action.conversation_id).map_err(InboundError::InvalidParam)?;
+    protocol::validate_conversation_id("conversation_id", &action.conversation_id)
+        .map_err(InboundError::InvalidParam)?;
     protocol::validate_bridge_id("sender.principal_id", &action.sender.principal_id)
         .map_err(InboundError::InvalidParam)?;
     ensure_running(inner, &action.conversation_id)?;
@@ -769,7 +770,8 @@ async fn on_surface(inner: &Inner, params: &Value) -> Result<Value, InboundError
 
 async fn on_task(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     let event: TaskEventParams = parse(params)?;
-    protocol::validate_bridge_id("conversation_id", &event.conversation_id).map_err(InboundError::InvalidParam)?;
+    protocol::validate_conversation_id("conversation_id", &event.conversation_id)
+        .map_err(InboundError::InvalidParam)?;
     protocol::validate_bridge_id("sender.principal_id", &event.sender.principal_id)
         .map_err(InboundError::InvalidParam)?;
     ensure_running(inner, &event.conversation_id)?;
@@ -788,7 +790,7 @@ async fn on_task(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
 
 async fn on_control(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     let control: ControlParams = parse(params)?;
-    protocol::validate_bridge_id_chars("conversation_id", &control.conversation_id)
+    protocol::validate_conversation_id_chars("conversation_id", &control.conversation_id)
         .map_err(InboundError::InvalidParam)?;
     if let Some(actor) = control.actor.as_ref() {
         protocol::validate_bridge_id("actor.principal_id", &actor.principal_id).map_err(InboundError::InvalidParam)?;
@@ -894,7 +896,11 @@ fn collect_erased_sessions(inner: &Inner, conversation_id: &str, whole_account: 
             let epoch = inner.group_epochs.lock().get(conv).copied().unwrap_or(0);
             super::super::turn_source::group_session_key(&inner.name, conv, epoch)
         } else {
-            format!("{}:{conv}", inner.name)
+            format!(
+                "{}:{}",
+                inner.name,
+                super::super::turn_source::encode_bridge_component(conv)
+            )
         }
     };
     if sessions.is_empty() && across {
@@ -960,7 +966,8 @@ fn schedule_delete(
         return Err(InboundError::HelloRequired);
     }
     let deleted: MessageDeletedParams = parse(params)?;
-    protocol::validate_bridge_id("conversation_id", &deleted.conversation_id).map_err(InboundError::InvalidParam)?;
+    protocol::validate_conversation_id("conversation_id", &deleted.conversation_id)
+        .map_err(InboundError::InvalidParam)?;
     protocol::validate_bridge_id("deleted_by.principal_id", &deleted.deleted_by.principal_id)
         .map_err(InboundError::InvalidParam)?;
     ensure_running(inner, &deleted.conversation_id)?;
@@ -1041,7 +1048,8 @@ fn schedule_delete(
 
 fn on_decision(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     let decision: ApprovalDecisionParams = parse(params)?;
-    protocol::validate_bridge_id("conversation_id", &decision.conversation_id).map_err(InboundError::InvalidParam)?;
+    protocol::validate_conversation_id("conversation_id", &decision.conversation_id)
+        .map_err(InboundError::InvalidParam)?;
     protocol::validate_bridge_id("decided_by.principal_id", &decision.decided_by.principal_id)
         .map_err(InboundError::InvalidParam)?;
     tracing::info!(
@@ -1062,7 +1070,8 @@ fn on_decision(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
 
 fn on_cancel(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
     let cancel: TurnCancelParams = parse(params)?;
-    protocol::validate_bridge_id("conversation_id", &cancel.conversation_id).map_err(InboundError::InvalidParam)?;
+    protocol::validate_conversation_id("conversation_id", &cancel.conversation_id)
+        .map_err(InboundError::InvalidParam)?;
     tracing::info!(
         account = %inner_account_hash(inner),
         conversation_id = %cancel.conversation_id,
@@ -1096,8 +1105,9 @@ fn ensure_running(inner: &Inner, conversation_id: &str) -> Result<(), InboundErr
 }
 
 fn validate_inbound_message_ids(message: &InboundMessageParams) -> Result<(), InboundError> {
-    protocol::validate_bridge_id("conversation_id", &message.conversation_id).map_err(InboundError::InvalidParam)?;
-    protocol::validate_bridge_id_chars("chat.conversation_id", &message.chat.conversation_id)
+    protocol::validate_conversation_id("conversation_id", &message.conversation_id)
+        .map_err(InboundError::InvalidParam)?;
+    protocol::validate_conversation_id_chars("chat.conversation_id", &message.chat.conversation_id)
         .map_err(InboundError::InvalidParam)?;
     protocol::validate_bridge_id("sender.principal_id", &message.sender.principal_id)
         .map_err(InboundError::InvalidParam)?;

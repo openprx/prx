@@ -428,12 +428,19 @@ impl ConversationKey {
     pub(super) fn from_message(msg: &traits::ChannelMessage) -> Self {
         // The recipient component mirrors RuntimeEnvelope::channel's recipient
         // (the chat_id / reply_target), so a channel turn and its envelope agree
-        // on the canonical key.
+        // on the canonical key. Bridge conversation_ids such as `dm:<id>` are
+        // percent-encoded at the colon-delimited session-key boundary while
+        // `msg.reply_target` remains verbatim for outbound delivery.
+        let recipient_key = if super::ramflux::is_bridge_channel(&msg.channel) {
+            super::turn_source::encode_bridge_component(&msg.reply_target)
+        } else {
+            msg.reply_target.clone()
+        };
         let canonical = RuntimeEnvelope::channel(
             String::new(),
             msg.channel.clone(),
             msg.sender.clone(),
-            Some(msg.reply_target.clone()),
+            Some(recipient_key),
         )
         .canonical_session_key();
         Self {

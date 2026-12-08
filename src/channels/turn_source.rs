@@ -25,7 +25,10 @@ pub(in crate::channels) fn is_bridge_group_message(message: &super::traits::Chan
         && super::chat_kind_from_message(message) == super::ChatKind::Group
 }
 
-fn encode_group_component(value: &str) -> String {
+/// Percent-encode `%`, `:`, and `#` when embedding a bridge `conversation_id`
+/// into a colon-delimited session or owner key so identifiers like `dm:<id>` or
+/// `room1:e1` remain injective and never collide with key delimiters.
+pub(in crate::channels) fn encode_bridge_component(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for ch in value.chars() {
         match ch {
@@ -40,13 +43,13 @@ fn encode_group_component(value: &str) -> String {
 
 /// Shared owner id for all members of a bridge group conversation.
 pub(in crate::channels) fn group_owner_id(workspace_id: &str, channel: &str, conversation_id: &str) -> String {
-    let encoded = encode_group_component(conversation_id);
+    let encoded = encode_bridge_component(conversation_id);
     format!("owner:{workspace_id}:{channel}:#group:{encoded}")
 }
 
 /// Shared session key for a bridge group conversation at `epoch`.
 pub(in crate::channels) fn group_session_key(channel: &str, conversation_id: &str, epoch: u64) -> String {
-    let encoded = encode_group_component(conversation_id);
+    let encoded = encode_bridge_component(conversation_id);
     if epoch == 0 {
         format!("channel:{channel}:#group:{encoded}")
     } else {

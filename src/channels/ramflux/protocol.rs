@@ -759,9 +759,10 @@ pub fn idempotency_key(params: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Validate characters of a bridge routing identifier (`conversation_id` or
-/// `sender.principal_id`): disallows `:`, `#`, and ASCII control bytes so
-/// identifiers cannot collide with session-key or owner-id delimiters.
+/// Validate characters of a bridge principal identifier (`sender.principal_id`,
+/// `actor.principal_id`, `deleted_by.principal_id`, `decided_by.principal_id`):
+/// disallows `:`, `#`, `/`, `\`, and ASCII control bytes so principal ids
+/// cannot collide with session-key, owner-id, or memory-namespace delimiters.
 ///
 /// # Errors
 ///
@@ -770,23 +771,58 @@ pub fn idempotency_key(params: &Value) -> Option<String> {
 pub fn validate_bridge_id_chars(field: &str, value: &str) -> Result<(), String> {
     if value
         .bytes()
-        .any(|byte| byte == b':' || byte == b'#' || byte < 0x20 || byte == 0x7f)
+        .any(|byte| matches!(byte, b':' | b'#' | b'/' | b'\\') || byte < 0x20 || byte == 0x7f)
     {
-        return Err(format!("{field} must not contain ':', '#', or control characters"));
+        return Err(format!(
+            "{field} must not contain ':', '#', '/', '\\', or control characters"
+        ));
     }
     Ok(())
 }
 
-/// Validate a non-empty bridge routing identifier (`conversation_id` or
-/// `sender.principal_id`).
+/// Validate a non-empty bridge principal identifier (`sender.principal_id`, etc.).
 ///
 /// # Errors
 ///
 /// Returns a human-readable validation message when `value` is empty or
-/// contains `:`, `#`, or ASCII control bytes.
+/// contains `:`, `#`, `/`, `\`, or ASCII control bytes.
 pub fn validate_bridge_id(field: &str, value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!("{field} must not be empty"));
     }
     validate_bridge_id_chars(field, value)
+}
+
+/// Validate characters of a Ramflux `conversation_id` (such as `dm:<id>` or
+/// `group:<id>`): allows `:` while disallowing `#`, `/`, `\`, and ASCII control
+/// bytes. Session-key and owner-id builders percent-encode `:` at composition
+/// boundaries so `dm:<id>` and `room:e1` remain collision-free.
+///
+/// # Errors
+///
+/// Returns a human-readable validation message when `value` contains a
+/// forbidden character.
+pub fn validate_conversation_id_chars(field: &str, value: &str) -> Result<(), String> {
+    if value
+        .bytes()
+        .any(|byte| matches!(byte, b'#' | b'/' | b'\\') || byte < 0x20 || byte == 0x7f)
+    {
+        return Err(format!(
+            "{field} must not contain '#', '/', '\\', or control characters"
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a non-empty Ramflux `conversation_id` (e.g. `dm:<id>`).
+///
+/// # Errors
+///
+/// Returns a human-readable validation message when `value` is empty or
+/// contains `#`, `/`, `\`, or ASCII control bytes.
+pub fn validate_conversation_id(field: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!("{field} must not be empty"));
+    }
+    validate_conversation_id_chars(field, value)
 }
