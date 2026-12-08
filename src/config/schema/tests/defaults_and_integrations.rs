@@ -571,6 +571,7 @@ async fn interaction_notice_not_applicable_requires_reviewed_exception() {
 async fn chat_config_roundtrips_without_renderer_mode() {
     let config = ChatConfig {
         max_concurrent_visible_turns: 3,
+        awareness_enabled: false,
         daemon: ChatDaemonConfig::default(),
     };
 
@@ -581,9 +582,11 @@ async fn chat_config_roundtrips_without_renderer_mode() {
     );
     let decoded: ChatConfig = toml::from_str(&encoded).unwrap();
     assert_eq!(decoded.max_concurrent_visible_turns, 3);
+    assert!(!decoded.awareness_enabled);
 
     let defaulted: ChatConfig = toml::from_str("").unwrap();
     assert_eq!(defaulted.max_concurrent_visible_turns, 1);
+    assert!(defaulted.awareness_enabled);
 }
 
 // ── Serde round-trip ─────────────────────────────────────

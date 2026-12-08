@@ -17,7 +17,18 @@ loop {
             message_inbox=super::message_inbox::ChatInbox::open(&config,&chat_session_key)?;
         }
         #[cfg(feature="terminal-tui")]
-        let message_idle = per_turn_contexts.is_empty() && input_backlog.is_empty();
+        let active_in_flight_turns = per_turn_contexts.len();
+        #[cfg(not(feature="terminal-tui"))]
+        let active_in_flight_turns = 0usize;
+        if last_reported_awareness_turn_state
+            .as_ref()
+            .is_none_or(|(prev_key, prev_count)| prev_key != &chat_session_key || *prev_count != active_in_flight_turns)
+        {
+            last_reported_awareness_turn_state = Some((chat_session_key.clone(), active_in_flight_turns));
+            awareness_client.notify_turn_state(&chat_session_key, active_in_flight_turns);
+        }
+        #[cfg(feature="terminal-tui")]
+        let message_idle = active_in_flight_turns == 0 && input_backlog.is_empty();
         #[cfg(not(feature="terminal-tui"))]
         let message_idle = input_backlog.is_empty();
         if let Some(inbox)=message_inbox.as_mut().filter(|_| message_idle) {
@@ -735,6 +746,27 @@ loop {
                     #[cfg(feature = "terminal-tui")]
                     attached_follow.as_ref(),
                 ).await;
+                continue;
+            }
+            changed = awareness_rx.changed(), if awareness_events_open => {
+                if changed.is_err() {
+                    awareness_events_open = false;
+                    continue;
+                }
+                let latest_view = awareness_rx.borrow_and_update().clone();
+                #[cfg(feature = "terminal-tui")]
+                {
+                    let mut mirror = chat_mirror.lock();
+                    mirror.awareness_view = latest_view.clone();
+                    mirror.awareness_disable_reason = awareness_client.disable_reason();
+                }
+                let _ = chat_dispatcher.dispatch_or_log(
+                    crate::chat::action::Action::AwarenessViewUpdated { view: latest_view },
+                    "chat.awareness_view_updated",
+                );
+                if let Some(tx) = sessions_redraw_handle.as_ref() {
+                    let _ = tx.try_send(());
+                }
                 continue;
             }
         }

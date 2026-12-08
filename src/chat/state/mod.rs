@@ -518,6 +518,8 @@ pub struct UiState {
     pub expanded_process_blocks: std::collections::BTreeSet<usize>,
     /// Global `Ctrl+T` preference: expand all Turn Process blocks.
     pub all_process_expanded: bool,
+    /// Instance-wide operational awareness snapshot (`None` when disabled).
+    pub awareness_view: Option<Arc<crate::chat::awareness_client::AwarenessViewState>>,
 }
 
 /// Immutable UI snapshot (read-only for the renderer; built by the dispatcher when ui_dirty=true).
@@ -600,6 +602,8 @@ pub struct UiSnapshot {
     pub expanded_process_blocks: Arc<std::collections::BTreeSet<usize>>,
     /// Global `Ctrl+T` preference: expand all Turn Process blocks.
     pub all_process_expanded: bool,
+    /// Instance-wide operational awareness snapshot (`None` when disabled).
+    pub awareness_view: Option<Arc<crate::chat::awareness_client::AwarenessViewState>>,
 }
 
 #[cfg(feature = "terminal-tui")]
@@ -641,6 +645,7 @@ impl UiSnapshot {
             provider_wait: None,
             expanded_process_blocks: Arc::new(std::collections::BTreeSet::new()),
             all_process_expanded: false,
+            awareness_view: None,
         }
     }
 }
@@ -1109,6 +1114,7 @@ impl ChatState {
                 provider_wait: None,
                 expanded_process_blocks: std::collections::BTreeSet::new(),
                 all_process_expanded: false,
+                awareness_view: None,
             },
             stream: StreamState {
                 visible_drafts: Vec::new(),
@@ -1217,6 +1223,7 @@ impl ChatState {
             provider_wait: self.ui.provider_wait,
             expanded_process_blocks: Arc::new(self.ui.expanded_process_blocks.clone()),
             all_process_expanded: self.ui.all_process_expanded,
+            awareness_view: self.ui.awareness_view.clone(),
         }
     }
 
@@ -1601,6 +1608,7 @@ impl ChatState {
             Action::SavedSessionPickerOpened { entries } => self.reduce_saved_session_picker_opened(entries),
             Action::SavedSessionPickerMoved { selected } => self.reduce_saved_session_picker_moved(selected),
             Action::SavedSessionPickerClosed => self.reduce_saved_session_picker_closed(),
+            Action::AwarenessViewUpdated { view } => self.reduce_awareness_view_updated(view),
 
             // ── Exit ──────────────────────────────────────────────
             Action::CancelRequested => self.reduce_cancel_requested(),
@@ -1754,7 +1762,8 @@ const fn ui_dirty_for(action: &Action) -> bool {
         | Action::SwitcherClosed
         | Action::SavedSessionPickerOpened { .. }
         | Action::SavedSessionPickerMoved { .. }
-        | Action::SavedSessionPickerClosed => true,
+        | Action::SavedSessionPickerClosed
+        | Action::AwarenessViewUpdated { .. } => true,
         // RedrawRequested only produces a RequestRedraw Effect and changes no snapshot field itself,
         // but semantically a redraw is needed — mark it dirty so it takes the watch path.
         Action::RedrawRequested => true,

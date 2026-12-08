@@ -12,6 +12,7 @@
 //! exercising `dispatch` requires a memory backend and tool registry.
 #![allow(clippy::print_stdout)]
 
+pub mod aware;
 pub mod mcp;
 pub mod msg;
 pub mod project;
@@ -196,6 +197,7 @@ impl CommandSpec {
             "/tools" => Some("chat.cmd.desc.tools"),
             "/mcp" => Some("chat.cmd.desc.mcp"),
             "/project" => Some("chat.cmd.desc.project"),
+            "/aware" => Some("chat.cmd.desc.aware"),
             "/memory" => Some("chat.cmd.desc.memory"),
             "/resume" => Some("chat.cmd.desc.resume"),
             "/branch" => Some("chat.cmd.desc.branch"),
@@ -270,6 +272,8 @@ impl CommandArgCandidate {
             "switch" => "chat.cmd.arg.project_switch",
             "trust" => "chat.cmd.arg.project_trust",
             "revoke" => "chat.cmd.arg.project_revoke",
+            "on" => "chat.cmd.arg.aware_on",
+            "off" => "chat.cmd.arg.aware_off",
             _ => return self.description.to_string(),
         };
         crate::i18n::catalog::lookup(locale, key)
@@ -410,6 +414,13 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         args_hint: "[status|list|switch <target>|trust [path]|revoke [target]]",
         description: "Inspect, switch, trust, or revoke external project context",
         arg: CommandArgSpec::new(CommandArgSource::Static(project::PROJECT_CANDIDATES)),
+    },
+    CommandSpec {
+        name: "/aware",
+        aliases: &[],
+        args_hint: "[status|on|off]",
+        description: "Open read-only instance overview drawer or toggle operational awareness",
+        arg: CommandArgSpec::new(CommandArgSource::Static(aware::AWARE_CANDIDATES)),
     },
     CommandSpec {
         name: "/memory",
@@ -690,6 +701,7 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
         _ if project::is_project_command(input) => {
             CommandResult::HandledWithOutput(crate::i18n::tr("chat.project.usage"))
         }
+        _ if aware::is_aware_command(input) => CommandResult::HandledWithOutput(crate::i18n::tr("chat.aware.usage")),
         "/cost" => CommandResult::HandledWithOutput(format_cost_feedback(ctx.chat_session)),
         "/workers" | "/workers status" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.workers_none")),
         "/queue" | "/queue status" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.queue_empty")),

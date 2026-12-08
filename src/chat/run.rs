@@ -112,7 +112,6 @@ use crate::channels::SendMessage;
 use crate::channels::TerminalChannel;
 use crate::channels::sanitize_channel_response;
 use crate::channels::traits::extract_outgoing_media;
-use crate::chat::terminal_proto::DraftVersionCounter;
 use crate::config::Config;
 use crate::hooks::HookEvent;
 use crate::hooks::payload_error;
@@ -138,6 +137,7 @@ use tokio_util::sync::CancellationToken;
 
 mod entry;
 mod one_shot;
+pub(super) mod provider_turn_awareness;
 pub(super) mod startup;
 mod transcript;
 pub use entry::{run, run_controlled};
@@ -932,6 +932,30 @@ async fn run_internal(
                 None
             };
 
+            let awareness_client =
+                super::awareness_client::DaemonAwarenessClient::start(&config, &chat_session_key, one_shot.is_some());
+            let mut awareness_rx = awareness_client.subscribe();
+            let mut awareness_events_open = true;
+            let mut last_reported_awareness_turn_state: Option<(String, usize)> = None;
+            let mut last_awareness_turn_fingerprint: Option<String> = None;
+            {
+                let initial_awareness_view = awareness_client.current_view();
+                #[cfg(feature = "terminal-tui")]
+                {
+                    let mut guard = chat_mirror.lock();
+                    guard.awareness_view = initial_awareness_view.clone();
+                    guard.awareness_disable_reason = awareness_client.disable_reason();
+                }
+                if initial_awareness_view.is_some() {
+                    let _ = chat_dispatcher.dispatch_or_log(
+                        crate::chat::action::Action::AwarenessViewUpdated {
+                            view: initial_awareness_view,
+                        },
+                        "chat.awareness_initial",
+                    );
+                }
+            }
+
             super::child_focus::ChildFocusContext {
                 memory: &mem,
                 generation: &current_generation,
@@ -1190,6 +1214,7 @@ async fn run_internal(
                 sessions_redraw_handle.as_ref(),
             )
             .await;
+            awareness_client.shutdown().await;
 
             // The one-shot outcome is read before teardown; its failure is reported
             // as that outcome, not as the interactive "turns failed" summary.

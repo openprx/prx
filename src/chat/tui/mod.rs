@@ -14,6 +14,7 @@
 //! Gated behind the `terminal-tui` feature.
 
 mod activity;
+pub mod awareness_panel;
 mod draft_buffer;
 mod exit_confirm;
 mod input;
@@ -283,6 +284,10 @@ pub struct TuiState {
     pub all_process_expanded: bool,
     /// Active provider retry/wait countdown for live turn status.
     pub provider_wait: Option<crate::chat::action::ProviderWaitCountdown>,
+    /// Instance-wide operational awareness snapshot (`None` when disabled).
+    pub awareness_view: Option<Arc<crate::chat::awareness_client::AwarenessViewState>>,
+    /// Why awareness is disabled (when `awareness_view` is `None`).
+    pub awareness_disable_reason: Option<crate::chat::awareness_client::AwarenessDisableReason>,
 }
 
 pub use crate::chat::slash_types::{AtPathCandidate, SlashModelCandidate, SlashProviderModelCatalog};
@@ -488,6 +493,8 @@ impl TuiState {
             expanded_process_blocks: std::collections::BTreeSet::new(),
             all_process_expanded: false,
             provider_wait: None,
+            awareness_view: None,
+            awareness_disable_reason: None,
         }
     }
 

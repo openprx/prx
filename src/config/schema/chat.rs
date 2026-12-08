@@ -7,6 +7,12 @@ pub struct ChatConfig {
     /// visible turn at a time and queues later prompts; 2 or more restores concurrent turns.
     #[serde(default = "default_chat_max_concurrent_visible_turns")]
     pub max_concurrent_visible_turns: usize,
+    /// Enable instance-wide operational awareness in `prx chat` (`INSTANCE` ribbon,
+    /// `Alt+A` / `/aware` read-only overview drawer, loopback daemon subscription, and
+    /// bounded turn-boundary operational delta notes). Can also be disabled per process
+    /// via `PRX_DISABLE_AWARENESS=1` or per session via `/aware off`.
+    #[serde(default = "default_chat_awareness_enabled")]
+    pub awareness_enabled: bool,
     /// How this chat process reaches the daemon it borrows channels from.
     #[serde(default)]
     pub daemon: ChatDaemonConfig,
@@ -16,6 +22,7 @@ impl Default for ChatConfig {
     fn default() -> Self {
         Self {
             max_concurrent_visible_turns: default_chat_max_concurrent_visible_turns(),
+            awareness_enabled: default_chat_awareness_enabled(),
             daemon: ChatDaemonConfig::default(),
         }
     }
@@ -29,6 +36,10 @@ impl ChatConfig {
 
 pub(super) const fn default_chat_max_concurrent_visible_turns() -> usize {
     1
+}
+
+pub(super) const fn default_chat_awareness_enabled() -> bool {
+    true
 }
 
 /// Where `prx chat` sends its outbound messages (`[chat.daemon]`).

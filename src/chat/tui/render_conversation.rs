@@ -7,9 +7,7 @@ use super::layout::{
 use super::process_block::{
     ProcessBlock, ProcessStep, TaggedTranscriptLine, format_retry_step_line, is_process_step, push_process_block_lines,
 };
-use super::render_chrome::{
-    render_active_session_view, render_fullscreen_overlays, viewing_header_style, viewing_header_text,
-};
+use super::render_chrome::{render_fullscreen_overlays, viewing_header_style, viewing_header_text};
 use super::render_input::{input_visual_rows_for_width, render_approval, render_input, render_new_output_notice};
 use super::status_line::render_status_line;
 use super::status_style;
@@ -516,19 +514,36 @@ pub fn render_fullscreen_chat_with_selection<V: BottomChromeView + ?Sized>(
     let (Some(&content_area), Some(&chrome_area)) = (chunks.first(), chunks.get(1)) else {
         return;
     };
-    let (transcript_area, panel_area) = fullscreen_content_areas(content_area, state);
+    let (ribbon_area, inner_content_area) =
+        super::awareness_panel::split_content_with_awareness_ribbon(content_area, frame_area.height, state);
+    if let (Some(ribbon_area), Some(awareness_view)) = (ribbon_area, state.awareness_view()) {
+        super::awareness_panel::render_awareness_ribbon(
+            frame,
+            ribbon_area,
+            awareness_view,
+            chrono::Utc::now().timestamp_millis(),
+            state.ascii_fallback(),
+        );
+    }
+    let (transcript_area, panel_area) = fullscreen_content_areas(inner_content_area, state);
     render_fullscreen_transcript(frame, transcript_area, state, scroll, selection);
     render_fullscreen_panel(frame, panel_area, state);
     if let Some(view) = state.active_session_view().filter(|view| view.kind == "agent")
-        && content_area.height >= 2
+        && inner_content_area.height >= 2
     {
         let entry = state.sessions_entries().iter().find(|entry| entry.seq == view.seq);
-        let text = viewing_header_text(view.seq, &view.kind, entry, content_area.width, state.ascii_fallback());
+        let text = viewing_header_text(
+            view.seq,
+            &view.kind,
+            entry,
+            inner_content_area.width,
+            state.ascii_fallback(),
+        );
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(text, viewing_header_style()))),
             Rect {
                 height: 1,
-                ..content_area
+                ..inner_content_area
             },
         );
     }
@@ -556,12 +571,13 @@ pub(super) fn fullscreen_content_areas<V: BottomChromeView + ?Sized>(area: Rect,
             None,
         );
     }
-    // The transcript viewer (Ctrl+O) takes the whole area above the input, so
-    // the live chat is not shown twice.
+    // The transcript viewer (Ctrl+O) and read-only instance awareness drawer (Alt+A / /aware)
+    // take the whole area above the input, so the live chat is not shown twice.
     if state.pending_tool_approval().is_none()
-        && state
-            .active_session_view()
-            .is_some_and(|view| view.kind == crate::chat::sessions::model::ManagedKind::Transcript.as_str())
+        && state.active_session_view().is_some_and(|view| {
+            view.kind == crate::chat::sessions::model::ManagedKind::Transcript.as_str()
+                || view.kind == super::awareness_panel::AWARENESS_VIEW_KIND
+        })
     {
         return (Rect { height: 0, ..area }, Some(area));
     }
@@ -608,7 +624,14 @@ pub(super) fn render_fullscreen_panel<V: BottomChromeView + ?Sized>(frame: &mut 
         );
     } else if let Some(view) = state.active_session_view() {
         let entry = state.sessions_entries().iter().find(|entry| entry.seq == view.seq);
-        render_active_session_view(frame, area, view, entry, state.ascii_fallback());
+        super::render_chrome::render_active_session_view_with_awareness(
+            frame,
+            area,
+            view,
+            entry,
+            state.awareness_view(),
+            state.ascii_fallback(),
+        );
     }
 }
 

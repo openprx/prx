@@ -35,8 +35,9 @@ use super::session_switch::ChatControlEvent;
 use super::tui;
 #[cfg(feature = "terminal-tui")]
 use super::views::{
-    TRANSCRIPT_COMMAND, apply_optimistic_focus, attach_command_for_seq, close_diff_view, close_provider_worker_view,
-    close_transcript_view, open_provider_worker_view, scroll_active_session_view,
+    TRANSCRIPT_COMMAND, apply_optimistic_focus, attach_command_for_seq, close_awareness_view, close_diff_view,
+    close_provider_worker_view, close_transcript_view, open_provider_worker_view, scroll_active_session_view,
+    switch_awareness_section, toggle_awareness_view,
 };
 #[cfg(feature = "terminal-tui")]
 use super::{DOUBLE_CTRLC_WINDOW_MS, SYNTHETIC_UI_COMMAND_SENDER, dispatcher};
@@ -285,12 +286,14 @@ pub(super) fn sync_key_mirror_observation_state(
     let conversation_lines = snapshot.conversation_lines.as_ref().clone();
     let streaming = snapshot.streaming.clone();
     let visible_streaming_drafts = Arc::clone(&snapshot.visible_streaming_drafts);
+    let awareness_view = snapshot.awareness_view.clone();
     drop(snapshot);
     let mut guard = mirror.lock();
     guard.provider_worker_status = status.clone();
     guard.conversation_lines = conversation_lines;
     guard.streaming = streaming;
     guard.visible_streaming_drafts = visible_streaming_drafts;
+    guard.awareness_view = awareness_view;
     if let crate::chat::sessions::FocusTarget::Worker { sequence } = guard.focus {
         let previous_view = guard
             .active_session_view
@@ -309,6 +312,22 @@ pub(super) fn sync_key_mirror_observation_state(
                 io_lines,
             ),
         );
+    } else if let Some(section) = guard.focus.awareness_section() {
+        if guard.awareness_view.as_ref().is_some_and(|v| v.enabled) {
+            let prev = guard
+                .active_session_view
+                .as_ref()
+                .filter(|view| view.kind == tui::awareness_panel::AWARENESS_VIEW_KIND);
+            guard.active_session_view = Some(tui::awareness_panel::build_awareness_active_view_preserving_scroll(
+                guard.awareness_view.as_deref(),
+                section,
+                chrono::Utc::now().timestamp_millis(),
+                prev,
+            ));
+        } else {
+            guard.focus = crate::chat::sessions::FocusTarget::Main;
+            guard.active_session_view = None;
+        }
     }
 }
 
@@ -1158,6 +1177,15 @@ pub(super) fn run_tui_unified_loop(
                     }
                     tui::KeyDispatch::CloseDiffViewer => {
                         close_diff_view(&mirror, chat_dispatcher, &redraw_tx);
+                    }
+                    tui::KeyDispatch::ToggleAwarenessView => {
+                        toggle_awareness_view(&mirror, chat_dispatcher, &redraw_tx);
+                    }
+                    tui::KeyDispatch::CloseAwarenessView => {
+                        close_awareness_view(&mirror, chat_dispatcher, Some(&redraw_tx));
+                    }
+                    tui::KeyDispatch::SelectAwarenessSection { section } => {
+                        switch_awareness_section(&mirror, chat_dispatcher, &redraw_tx, section);
                     }
                     tui::KeyDispatch::ExternalEditorRequested => {
                         if controlled.is_some() {

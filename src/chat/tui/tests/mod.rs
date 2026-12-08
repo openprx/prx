@@ -192,6 +192,7 @@ fn render_conversation_line_to_buffer(buf: &mut Buffer, line: &ConversationLine,
     paragraph.render(buf.area, buf);
 }
 
+mod awareness_panel;
 mod cjk;
 mod draft_and_reasoning;
 mod images_and_folds;

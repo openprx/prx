@@ -60,6 +60,90 @@
             continue;
         }
 
+        if let Some(aware_cmd) = commands::aware::parse_aware_slash_command(&user_input) {
+            match aware_cmd {
+                commands::aware::AwareSlashCommand::OpenOrStatus => {
+                    #[cfg(feature = "terminal-tui")]
+                    if redraw_tx_for_main.is_some() && awareness_client.is_enabled() {
+                        super::views::open_awareness_view(
+                            &chat_mirror,
+                            &chat_dispatcher,
+                            redraw_tx_for_main.as_ref(),
+                            super::awareness_client::AwarenessSection::All,
+                        );
+                        continue;
+                    }
+                    let latest = awareness_client.current_view();
+                    let report = commands::aware::format_awareness_status_report(
+                        awareness_client.is_enabled(),
+                        awareness_client.disable_reason(),
+                        latest.as_deref(),
+                        chrono::Utc::now().timestamp_millis(),
+                    );
+                    emit_chat_output(&report);
+                }
+                commands::aware::AwareSlashCommand::Status => {
+                    let latest = awareness_client.current_view();
+                    let report = commands::aware::format_awareness_status_report(
+                        awareness_client.is_enabled(),
+                        awareness_client.disable_reason(),
+                        latest.as_deref(),
+                        chrono::Utc::now().timestamp_millis(),
+                    );
+                    emit_chat_output(&report);
+                }
+                commands::aware::AwareSlashCommand::On => {
+                    match awareness_client.set_session_enabled(true) {
+                        super::awareness_client::AwarenessToggleResult::Enabled => {
+                            let latest = awareness_client.current_view();
+                            #[cfg(feature = "terminal-tui")]
+                            {
+                                let mut guard = chat_mirror.lock();
+                                guard.awareness_view = latest.clone();
+                                guard.awareness_disable_reason = None;
+                            }
+                            let _ = chat_dispatcher.dispatch_or_log(
+                                crate::chat::action::Action::AwarenessViewUpdated { view: latest },
+                                "chat.awareness_session_on",
+                            );
+                            emit_chat_output(&crate::i18n::tr("chat.aware.enabled_notice"));
+                        }
+                        super::awareness_client::AwarenessToggleResult::BlockedByEnv => {
+                            emit_chat_output(&crate::i18n::tr("chat.aware.blocked_by_env"));
+                        }
+                        super::awareness_client::AwarenessToggleResult::BlockedByOneShot
+                        | super::awareness_client::AwarenessToggleResult::Disabled => {
+                            emit_chat_output(&crate::i18n::tr("chat.aware.disabled_notice"));
+                        }
+                    }
+                }
+                commands::aware::AwareSlashCommand::Off => {
+                    let _ = awareness_client.set_session_enabled(false);
+                    last_awareness_turn_fingerprint = None;
+                    #[cfg(feature = "terminal-tui")]
+                    {
+                        super::views::close_awareness_view(
+                            &chat_mirror,
+                            &chat_dispatcher,
+                            redraw_tx_for_main.as_ref(),
+                        );
+                        let mut guard = chat_mirror.lock();
+                        guard.awareness_view = None;
+                        guard.awareness_disable_reason = awareness_client.disable_reason();
+                    }
+                    let _ = chat_dispatcher.dispatch_or_log(
+                        crate::chat::action::Action::AwarenessViewUpdated { view: None },
+                        "chat.awareness_session_off",
+                    );
+                    emit_chat_output(&crate::i18n::tr("chat.aware.disabled_notice"));
+                }
+                commands::aware::AwareSlashCommand::Invalid => {
+                    emit_chat_output(&crate::i18n::tr("chat.aware.usage"));
+                }
+            }
+            continue;
+        }
+
         if commands::project::is_project_command(&user_input) {
             let config_for_switch = Arc::clone(&config);
             let output = super::project_trust::handle_live_chat_project_command(

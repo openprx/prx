@@ -46,6 +46,11 @@ pub enum FocusTarget {
     /// Read-only main provider worker detail viewer. It is a child TUI surface
     /// but never a steerable managed session.
     Worker { sequence: u64 },
+    /// Read-only instance-wide operational awareness drawer (`Alt+A` / `/aware`).
+    /// Strictly separated from the current conversation (`AWARE-06`).
+    Awareness {
+        section: crate::chat::awareness_client::AwarenessSection,
+    },
 }
 
 impl FocusTarget {
@@ -60,7 +65,12 @@ impl FocusTarget {
     pub const fn is_child_view(self) -> bool {
         matches!(
             self,
-            Self::Session { .. } | Self::Transcript | Self::Approval | Self::Diff | Self::Worker { .. }
+            Self::Session { .. }
+                | Self::Transcript
+                | Self::Approval
+                | Self::Diff
+                | Self::Worker { .. }
+                | Self::Awareness { .. }
         )
     }
 
@@ -68,7 +78,12 @@ impl FocusTarget {
     #[must_use]
     pub const fn session_seq(self) -> Option<u64> {
         match self {
-            Self::Main | Self::Transcript | Self::Approval | Self::Diff | Self::Worker { .. } => None,
+            Self::Main
+            | Self::Transcript
+            | Self::Approval
+            | Self::Diff
+            | Self::Worker { .. }
+            | Self::Awareness { .. } => None,
             Self::Session { seq } => Some(seq),
         }
     }
@@ -78,7 +93,26 @@ impl FocusTarget {
     pub const fn worker_sequence(self) -> Option<u64> {
         match self {
             Self::Worker { sequence } => Some(sequence),
-            Self::Main | Self::Session { .. } | Self::Transcript | Self::Approval | Self::Diff => None,
+            Self::Main
+            | Self::Session { .. }
+            | Self::Transcript
+            | Self::Approval
+            | Self::Diff
+            | Self::Awareness { .. } => None,
+        }
+    }
+
+    /// The focused instance awareness drawer section, if any.
+    #[must_use]
+    pub const fn awareness_section(self) -> Option<crate::chat::awareness_client::AwarenessSection> {
+        match self {
+            Self::Awareness { section } => Some(section),
+            Self::Main
+            | Self::Session { .. }
+            | Self::Transcript
+            | Self::Approval
+            | Self::Diff
+            | Self::Worker { .. } => None,
         }
     }
 }
@@ -585,6 +619,8 @@ pub enum EscAction {
     CloseDiff,
     /// Input is empty and the read-only provider worker viewer is focused → close it.
     CloseWorker,
+    /// Input is empty and the read-only instance awareness drawer is focused → close it.
+    CloseAwareness,
     /// Input is empty and focus is main → the existing cancel semantics.
     Cancel,
 }
@@ -614,6 +650,9 @@ pub const fn resolve_esc(input_empty: bool, focus: FocusTarget, switcher_open: b
     if matches!(focus, FocusTarget::Worker { .. }) && input_empty {
         return EscAction::CloseWorker;
     }
+    if matches!(focus, FocusTarget::Awareness { .. }) && input_empty {
+        return EscAction::CloseAwareness;
+    }
     // Leaving a child must not cancel an unrelated parent mailbox turn.
     if matches!(focus, FocusTarget::Session { .. }) {
         return if input_empty {
@@ -634,6 +673,7 @@ pub const fn resolve_esc(input_empty: bool, focus: FocusTarget, switcher_open: b
         FocusTarget::Approval => {}
         FocusTarget::Diff => return EscAction::CloseDiff,
         FocusTarget::Worker { .. } => return EscAction::CloseWorker,
+        FocusTarget::Awareness { .. } => return EscAction::CloseAwareness,
         FocusTarget::Main => {}
     }
     EscAction::Cancel

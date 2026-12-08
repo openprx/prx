@@ -303,6 +303,7 @@ pub(super) fn viewing_header_style() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
+#[allow(dead_code)]
 pub(super) fn render_active_session_view(
     frame: &mut Frame,
     area: Rect,
@@ -310,11 +311,48 @@ pub(super) fn render_active_session_view(
     entry: Option<&crate::chat::sessions::SwitcherEntry>,
     ascii: bool,
 ) {
+    render_active_session_view_with_awareness(frame, area, view, entry, None, ascii);
+}
+
+pub(super) fn render_active_session_view_with_awareness(
+    frame: &mut Frame,
+    area: Rect,
+    view: &crate::chat::sessions::ActiveSessionView,
+    entry: Option<&crate::chat::sessions::SwitcherEntry>,
+    awareness_view: Option<&crate::chat::awareness_client::AwarenessViewState>,
+    ascii: bool,
+) {
     if area.height == 0 || area.width == 0 {
         return;
     }
     let mut lines: Vec<Line<'_>> = Vec::new();
     let max_width = area.width.saturating_sub(1);
+    if view.kind == super::awareness_panel::AWARENESS_VIEW_KIND {
+        let section_idx = usize::try_from(view.seq.saturating_sub(1)).unwrap_or(0);
+        let section = crate::chat::awareness_client::AwarenessSection::ALL
+            .get(section_idx)
+            .copied()
+            .unwrap_or_default();
+        let header = super::awareness_panel::awareness_header_text(
+            section,
+            awareness_view,
+            chrono::Utc::now().timestamp_millis(),
+            area.width,
+            ascii,
+        );
+        lines.push(Line::from(Span::styled(header, viewing_header_style())));
+        let body_rows = usize::from(area.height.saturating_sub(1));
+        for line in active_session_visible_lines(view, body_rows) {
+            let fg = super::awareness_panel::awareness_body_line_color(&line);
+            lines.push(Line::from(Span::styled(
+                truncate_chars_with_ellipsis(&line, max_width, ascii),
+                Style::default().fg(fg),
+            )));
+        }
+        let widget = Paragraph::new(Text::from(lines)).style(Style::default().bg(Color::Black));
+        frame.render_widget(widget, area);
+        return;
+    }
     let marker = if ascii { ">" } else { "\u{25B8}" };
     let prefix = if view.kind == crate::chat::sessions::model::ManagedKind::Transcript.as_str() {
         let rule = if ascii { "-" } else { "\u{2500}" };

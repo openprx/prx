@@ -116,6 +116,10 @@ pub trait BottomChromeView {
     fn all_process_expanded(&self) -> bool {
         false
     }
+    /// Instance-wide operational awareness snapshot (`None` when disabled).
+    fn awareness_view(&self) -> Option<&crate::chat::awareness_client::AwarenessViewState> {
+        None
+    }
 }
 
 impl BottomChromeView for TuiState {
@@ -205,6 +209,9 @@ impl BottomChromeView for TuiState {
     }
     fn all_process_expanded(&self) -> bool {
         self.all_process_expanded
+    }
+    fn awareness_view(&self) -> Option<&crate::chat::awareness_client::AwarenessViewState> {
+        self.awareness_view.as_deref()
     }
 }
 
@@ -298,6 +305,9 @@ impl BottomChromeView for crate::chat::state::UiSnapshot {
     }
     fn all_process_expanded(&self) -> bool {
         self.all_process_expanded
+    }
+    fn awareness_view(&self) -> Option<&crate::chat::awareness_client::AwarenessViewState> {
+        self.awareness_view.as_deref()
     }
 }
 
@@ -442,7 +452,9 @@ pub(crate) fn fullscreen_transcript_area<V: BottomChromeView + ?Sized>(
         width: total_width,
         height: total_height.saturating_sub(chrome_height.saturating_add(panel_height)),
     };
-    fullscreen_content_areas(content_area, state).0
+    let (_, inner_content) =
+        super::awareness_panel::split_content_with_awareness_ribbon(content_area, total_height, state);
+    fullscreen_content_areas(inner_content, state).0
 }
 
 pub(super) fn fullscreen_tail_marker<V: BottomChromeView + ?Sized>(state: &V) -> usize {
@@ -464,11 +476,13 @@ pub fn fullscreen_bottom_chrome_height<V: BottomChromeView + ?Sized>(state: &V) 
 pub fn fullscreen_transcript_page_rows<V: BottomChromeView + ?Sized>(state: &V, total_height: u16) -> usize {
     let chrome_height = fullscreen_bottom_chrome_height(state).min(total_height);
     let panel_height = super::task_panel::task_panel_rows(state, total_height, chrome_height).total();
-    usize::from(
-        total_height
-            .saturating_sub(chrome_height.saturating_add(panel_height))
-            .max(1),
-    )
+    let content_height = total_height.saturating_sub(chrome_height.saturating_add(panel_height));
+    let ribbon_row = u16::from(super::awareness_panel::awareness_ribbon_visible(
+        state,
+        total_height,
+        content_height,
+    ));
+    usize::from(content_height.saturating_sub(ribbon_row).max(1))
 }
 
 /// Body rows of the focused viewport (the Ctrl+O transcript, a child session) at
@@ -487,7 +501,9 @@ pub fn fullscreen_session_view_rows<V: BottomChromeView + ?Sized>(
         width: total_width,
         height: total_height.saturating_sub(chrome_height.saturating_add(panel_height)),
     };
-    fullscreen_content_areas(content_area, state).1.map_or_else(
+    let (_, inner_content) =
+        super::awareness_panel::split_content_with_awareness_ribbon(content_area, total_height, state);
+    fullscreen_content_areas(inner_content, state).1.map_or_else(
         || usize::from(ACTIVE_SESSION_VIEW_DESIRED_ROWS),
         |area| usize::from(area.height.saturating_sub(1)).max(1),
     )

@@ -321,81 +321,12 @@
             );
         }
 
-        // Spawn background task: accumulate deltas → channel.update_draft()
-        // Follows the exact same pattern as process_channel_message in channels/mod.rs.
-        //
-        // P1-6 — Monotonic draft version protocol (Step 3 update). The
-        // sender-side counter still stamps each accumulated snapshot with a
-        // strictly monotonic `u64` (kept for `update_draft` downstream
-        // consumers and the inline-redraw protocol). The receiver-side stale
-        // check formerly performed here by `DraftVersionTracker.accept()` has
-        // been DELETED — its protection is now owned end-to-end by the
-        // Redux-style reducer in `chat::state` via `StreamState::draft.version`
-        // (see `ChatState::reduce_stream_chunk_received`).
-        //
-        // Why this is safe to remove:
-        //   1. `delta_rx` is a single-task tokio mpsc; FIFO is guaranteed at
-        //      the runtime layer (no parallel accumulators).
-        //   2. The counter is incremented atomically inside the same task,
-        //      producing a strictly monotonic sequence by construction. The
-        //      old tracker call was over-defence ("unreachable here" per the
-        //      original comment).
-        //   3. The reducer's `StreamChunkReceived` arm now enforces
-        //      strict-monotonic version + draft_id matching + finalize-state
-        //      check as the single source of truth. Once Step 5 makes the
-        //      reducer the renderer source, this task disappears entirely.
-        //
-        // Terminal TUI now relies on the reducer for the visible stream; the
-        // non-TUI fallback still forwards full accumulated drafts to the
-        // channel implementation.
-        let draft_updater = if let Some(ref d_id) = draft_id {
-            #[cfg(not(feature = "terminal-tui"))]
-            let channel: Arc<TerminalChannel> = Arc::clone(&terminal);
-            #[cfg(not(feature = "terminal-tui"))]
-            let reply_target = "user".to_string();
-            #[cfg(not(feature = "terminal-tui"))]
-            let draft_id_owned = d_id.clone();
-            let mut rx = delta_rx;
-            let version_counter = Arc::new(DraftVersionCounter::new());
-            // Step 5b dual write: send every delta through the coalescer as
-            // Action::StreamChunkReceived. When the bounded(2048) action_tx is full the coalescer
-            // merges deltas, so nothing grows without bound.
-            let coalescer_sender = chat_dispatcher.sender();
-            let coalescer_draft_id = d_id.clone();
-            Some(tokio::spawn(async move {
-                #[cfg(not(feature = "terminal-tui"))]
-                let mut accumulated = String::new();
-                let mut coalescer = dispatcher::StreamChunkCoalescer::new(coalescer_sender);
-                while let Some(delta) = rx.recv().await {
-                    // Counter still ticks for downstream consumers (UiActor's
-                    // inline-redraw protocol uses it). No tracker.accept() —
-                    // see comment block above.
-                    let version = version_counter.next();
-                    #[cfg(not(feature = "terminal-tui"))]
-                    {
-                        accumulated.push_str(&delta);
-                        if let Err(e) = channel.update_draft(&reply_target, &draft_id_owned, &accumulated).await {
-                            tracing::debug!(error = %crate::agent::diagnostics::error_class(&e), "Draft update failed");
-                        }
-                    }
-                    // Step 5b shadow: forward the **incremental** delta into
-                    // the reducer via the coalescer. The reducer accumulates
-                    // its own `draft.accumulated` mirror — feeding the full
-                    // `accumulated` string here would cause double-accumulation.
-                    // Backpressure or close are silently tolerated (legacy
-                    // path remains the renderer source; shadow path observes).
-                    let _ = coalescer.try_send_chunk(coalescer_draft_id.clone(), delta, version);
-                }
-                // Stream ended — flush pending coalescer state, counter goes
-                // out of scope; reducer-side version state is cleared on
-                // StreamCompleted/Failed/Cancelled (dispatched from the chat::run main loop).
-                let _ = coalescer.flush();
-            }))
-        } else {
-            // No draft — consume delta_rx so the sender doesn't block
-            let mut rx = delta_rx;
-            Some(tokio::spawn(async move { while rx.recv().await.is_some() {} }))
-        };
+        let draft_updater = provider_turn_awareness::spawn_draft_updater_task(
+            draft_id.as_ref(),
+            delta_rx,
+            &chat_dispatcher,
+            &terminal,
+        );
 
         #[cfg(not(feature = "terminal-tui"))]
         {
@@ -409,46 +340,11 @@
         // mirror every tool event into a `TuiState` instance behind a
         // `parking_lot::Mutex`. The ratatui renderer in `chat/tui.rs` reads
         // from this mirror; full renderer wiring lands in P2-12.
-        let (tool_event_tx, mut tool_event_rx) = mpsc::channel::<ToolCallNotification>(TOOL_EVENT_CHANNEL_CAPACITY);
-        let terminal_for_tools = Arc::clone(&terminal);
-        // P3-3: every producer in this turn now shares the chat-scoped
-        // `chat_mirror` (created once at the top of `run`). The previous
-        // per-turn `tui_mirror` instance is gone — keeping a per-turn alias
-        // here so downstream code that already says `tui_mirror.lock()` keeps
-        // compiling, but the underlying `Arc` is the same one the render
-        // task and the input task hold.
+        let (tool_event_tx, tool_event_rx) = mpsc::channel::<ToolCallNotification>(TOOL_EVENT_CHANNEL_CAPACITY);
         #[cfg(feature = "terminal-tui")]
         let tui_mirror: Arc<parking_lot::Mutex<tui::TuiState>> = Arc::clone(&chat_mirror);
-        // P0-5 fix: tool start/finish events now have a single mirror path.
-        // The UiActor in `channels/terminal.rs::handle_event_tui` is the sole
-        // writer of tool cards into `TuiState` (it sanitises name/args via
-        // `sanitize_terminal_output` and calls `notify_redraw()` on the same
-        // 1-slot channel as `redraw_tx_for_main`). The previous double-mirror
-        // here pushed a second card and could reorder Running/Done with the
-        // UiActor path under load — the forwarder now just relays the event
-        // to the UiActor and lets that path own the mirror mutation.
-        let tool_event_forwarder = tokio::spawn(async move {
-            while let Some(notif) = tool_event_rx.recv().await {
-                match notif {
-                    ToolCallNotification::Started { name, args_summary, .. } => {
-                        terminal_for_tools.notify_tool_started(&name, &args_summary).await;
-                    }
-                    ToolCallNotification::Finished {
-                        name,
-                        success,
-                        duration_ms,
-                        ..
-                    } => {
-                        terminal_for_tools
-                            .notify_tool_finished(&name, success, duration_ms)
-                            .await;
-                    }
-                    ToolCallNotification::Progress { iteration } => {
-                        terminal_for_tools.notify_progress(iteration).await;
-                    }
-                }
-            }
-        });
+        let tool_event_forwarder =
+            provider_turn_awareness::spawn_tool_event_forwarder(tool_event_rx, Arc::clone(&terminal));
         // Log a trace stat so the mirror is observably wired (also keeps the
         // `tui_mirror` binding from being flagged as unused when the renderer
         // wiring lands in P2-12).
@@ -502,6 +398,17 @@
                 target.clone_from(stubbed);
             }
         }
+        let ephemeral_awareness_summary = provider_turn_awareness::build_turn_boundary_operational_summary(
+            awareness_client.current_view().as_deref(),
+            !synthetic_ui_command && mailbox_input.is_none() && is_local_operator_input(&msg) && !msg.sender_is_bot,
+            &mut last_awareness_turn_fingerprint,
+            chrono::Utc::now().timestamp_millis(),
+        );
+        #[cfg(feature = "terminal-tui")]
+        provider_turn_awareness::attach_ephemeral_turn_awareness_summary(
+            &mut history_for_provider,
+            ephemeral_awareness_summary.as_deref(),
+        );
         #[cfg(feature = "terminal-tui")]
         refresh_context_budget_for_tui(
             &history_for_provider,
@@ -1314,6 +1221,10 @@
         // appending (a compaction, a projection trim, a middleware rewrite)
         // rebuilds it from the session when it ends.
         let inline_view_before_turn = super::compaction::ViewPrefix::of(&history);
+        provider_turn_awareness::attach_ephemeral_turn_awareness_summary(
+            &mut history,
+            ephemeral_awareness_summary.as_deref(),
+        );
         // Keep the large trace inline outside the small outcome discriminator.
         let (turn_outcome, successful_trace) = {
             #[cfg(feature = "terminal-tui")]
@@ -1383,6 +1294,9 @@
                     }),
                 )
                 .await;
+            if ephemeral_awareness_summary.is_some() {
+                provider_turn_awareness::restore_leading_system_prompt(&mut history, &system_prompt);
+            }
 
             match result {
                 // ── Success ───────────────────────────────────────
@@ -1589,70 +1503,14 @@
         if let Some(binding) = chat_turn_binding.as_ref() {
             binding.capture_trace(&turn_trace)?;
         }
-        // FIX-P0-30/31: build the provider outcome from the loop's real
-        // attribution trace. When the trace carries the actual serving
-        // provider/model + attempts (the `ReliableProvider` path), use them so a
-        // retry/fallback is recorded as `FallbackSuccess` and `final_model`
-        // reflects what truly executed. Fall back to the routed
-        // `decision.selected.{provider,model}` only when no trace is available
-        // (e.g. a provider whose `chat_traced` default produced a synthetic
-        // attribution).
-        let provider_outcome = {
-            let has_trace = turn_trace.final_model.is_some() && !turn_trace.attempts.is_empty();
-            if has_trace {
-                let final_provider = turn_trace
-                    .final_provider
-                    .unwrap_or_else(|| route_decision.selected.provider.clone());
-                let final_model = turn_trace
-                    .final_model
-                    .unwrap_or_else(|| route_decision.selected.model.clone());
-                ProviderExecutionOutcome::from_trace_with_usage(
-                    &route_decision,
-                    turn_trace.attempts,
-                    final_provider,
-                    final_model,
-                    provider_started_at,
-                    chrono::Utc::now(),
-                    // FIX #2: a fallback on any earlier (tool-call) turn must
-                    // surface as FallbackSuccess even when the final turn is clean.
-                    turn_trace.any_turn_had_fallback,
-                    turn_trace.tokens_used,
-                )
-            } else {
-                ProviderExecutionOutcome::success_for_decision_with_usage(
-                    &route_decision,
-                    provider_started_at,
-                    turn_trace.tokens_used,
-                )
-            }
-        };
-        surface_turn_elapsed_message(
+        let provider_outcome = provider_turn_awareness::build_and_trace_provider_outcome(
+            turn_trace,
+            &route_decision,
+            provider_started_at,
+            std::path::Path::new(&config.workspace_dir),
             &chat_dispatcher,
             sessions_redraw_handle.as_ref(),
-            "completed",
-            provider_outcome.started_at,
-            provider_outcome.finished_at,
         );
-        // d04 §10 G7: emit a control-ladder trace carrying the structured
-        // decision_id / final_provider / final_model / attempts_count so a
-        // `decision_id` join links the routing decision to the provider that
-        // actually served the request. Best-effort (failures logged, not fatal).
-        {
-            let status_label = match &provider_outcome.status {
-                crate::llm::route_decision::ExecutionStatus::Success => "success",
-                crate::llm::route_decision::ExecutionStatus::FallbackSuccess => "fallback_success",
-                crate::llm::route_decision::ExecutionStatus::AllFailed { .. } => "all_failed",
-            };
-            let attempts_count = u8::try_from(provider_outcome.attempts.len()).unwrap_or(u8::MAX);
-            crate::runtime::control_ladder::append_provider_outcome_trace(
-                std::path::Path::new(&config.workspace_dir),
-                &provider_outcome.decision_id,
-                &provider_outcome.final_provider,
-                &provider_outcome.final_model,
-                attempts_count,
-                status_label,
-            );
-        }
 
         // ── P2-12: Mirror reasoning content into the TUI as a folded card. ──
         //

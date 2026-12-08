@@ -290,6 +290,38 @@ impl ChatState {
         vec![Effect::RequestRedraw]
     }
 
+    pub(super) fn reduce_awareness_view_updated(
+        &mut self,
+        view: Option<std::sync::Arc<crate::chat::awareness_client::AwarenessViewState>>,
+    ) -> Vec<Effect> {
+        if self.ui.awareness_view == view {
+            return Vec::new();
+        }
+        #[cfg(feature = "terminal-tui")]
+        if let Some(section) = self.ui.focus.awareness_section() {
+            if view.as_ref().is_some_and(|v| v.enabled) {
+                let prev = self
+                    .ui
+                    .active_session_view
+                    .as_ref()
+                    .filter(|v| v.kind == crate::chat::tui::awareness_panel::AWARENESS_VIEW_KIND);
+                self.ui.active_session_view = Some(
+                    crate::chat::tui::awareness_panel::build_awareness_active_view_preserving_scroll(
+                        view.as_deref(),
+                        section,
+                        chrono::Utc::now().timestamp_millis(),
+                        prev,
+                    ),
+                );
+            } else {
+                self.ui.focus = crate::chat::sessions::FocusTarget::Main;
+                self.ui.active_session_view = None;
+            }
+        }
+        self.ui.awareness_view = view;
+        vec![Effect::RequestRedraw]
+    }
+
     /// `Action::SwitcherOpened` (v1.1b) — open the Ctrl+G switcher overlay over
     /// the supplied session snapshot, highlighting the first row.
     pub(super) fn reduce_switcher_opened(&mut self, entries: Vec<crate::chat::sessions::SwitcherEntry>) -> Vec<Effect> {

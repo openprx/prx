@@ -53,6 +53,7 @@
 
 pub mod acked_session;
 pub mod action;
+pub mod awareness_client;
 pub(crate) mod binding;
 pub mod commands;
 pub mod compact_tool;

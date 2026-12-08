@@ -159,6 +159,7 @@ pub(super) fn scroll_active_session_view(
     let Some(current) = mirror.lock().active_session_view.clone() else {
         return;
     };
+    let current = current.clamped_for_height(visible_rows);
     let view = if up {
         current.scrolled_up(lines, visible_rows)
     } else {
@@ -561,4 +562,123 @@ pub(super) fn close_provider_worker_view(
         "chat.provider_worker_view_close",
     );
     let _ = redraw_tx.try_send(());
+}
+
+#[cfg(feature = "terminal-tui")]
+pub(super) fn open_awareness_view(
+    mirror: &Arc<parking_lot::Mutex<tui::TuiState>>,
+    chat_dispatcher: &dispatcher::ChatDispatcher,
+    redraw_tx: Option<&mpsc::Sender<()>>,
+    section: crate::chat::awareness_client::AwarenessSection,
+) {
+    let maybe_opened = {
+        let mut guard = mirror.lock();
+        guard
+            .awareness_view
+            .clone()
+            .filter(|v| v.enabled)
+            .map(|awareness_view| {
+                let view = tui::awareness_panel::build_awareness_active_view(
+                    Some(awareness_view.as_ref()),
+                    section,
+                    chrono::Utc::now().timestamp_millis(),
+                );
+                let focus = crate::chat::sessions::FocusTarget::Awareness { section };
+                guard.focus = focus;
+                guard.active_session_view = Some(view.clone());
+                (view, focus)
+            })
+    };
+    let Some((view, focus)) = maybe_opened else {
+        let disable_reason = mirror.lock().awareness_disable_reason;
+        let notice = crate::chat::commands::aware::format_awareness_status_report(
+            false,
+            disable_reason,
+            None,
+            chrono::Utc::now().timestamp_millis(),
+        );
+        super::session_glue::surface_session_message(chat_dispatcher, redraw_tx, &notice);
+        return;
+    };
+    let _ = chat_dispatcher.dispatch_or_log(
+        crate::chat::action::Action::SwitcherClosed,
+        "chat.switcher_closed_awareness_view",
+    );
+    let _ = chat_dispatcher.dispatch_or_log(
+        crate::chat::action::Action::SessionFocusChanged { focus },
+        "chat.awareness_focus_open",
+    );
+    let _ = chat_dispatcher.dispatch_or_log(
+        crate::chat::action::Action::ActiveSessionViewUpdated { view: Some(view) },
+        "chat.awareness_view_open",
+    );
+    if let Some(tx) = redraw_tx {
+        let _ = tx.try_send(());
+    }
+}
+
+#[cfg(feature = "terminal-tui")]
+pub(super) fn toggle_awareness_view(
+    mirror: &Arc<parking_lot::Mutex<tui::TuiState>>,
+    chat_dispatcher: &dispatcher::ChatDispatcher,
+    redraw_tx: &mpsc::Sender<()>,
+) {
+    let already_open = matches!(
+        mirror.lock().focus,
+        crate::chat::sessions::FocusTarget::Awareness { .. }
+    );
+    if already_open {
+        close_awareness_view(mirror, chat_dispatcher, Some(redraw_tx));
+    } else {
+        open_awareness_view(
+            mirror,
+            chat_dispatcher,
+            Some(redraw_tx),
+            crate::chat::awareness_client::AwarenessSection::All,
+        );
+    }
+}
+
+#[cfg(feature = "terminal-tui")]
+pub(super) fn switch_awareness_section(
+    mirror: &Arc<parking_lot::Mutex<tui::TuiState>>,
+    chat_dispatcher: &dispatcher::ChatDispatcher,
+    redraw_tx: &mpsc::Sender<()>,
+    section: crate::chat::awareness_client::AwarenessSection,
+) {
+    open_awareness_view(mirror, chat_dispatcher, Some(redraw_tx), section);
+}
+
+#[cfg(feature = "terminal-tui")]
+pub(super) fn close_awareness_view(
+    mirror: &Arc<parking_lot::Mutex<tui::TuiState>>,
+    chat_dispatcher: &dispatcher::ChatDispatcher,
+    redraw_tx: Option<&mpsc::Sender<()>>,
+) {
+    {
+        let mut guard = mirror.lock();
+        if !matches!(guard.focus, crate::chat::sessions::FocusTarget::Awareness { .. })
+            && guard
+                .active_session_view
+                .as_ref()
+                .is_none_or(|view| view.kind != tui::awareness_panel::AWARENESS_VIEW_KIND)
+        {
+            return;
+        }
+        guard.focus = crate::chat::sessions::FocusTarget::Main;
+        guard.active_session_view = None;
+    }
+    let _ = chat_dispatcher.dispatch_or_log(
+        crate::chat::action::Action::SessionFocusChanged {
+            focus: crate::chat::sessions::FocusTarget::Main,
+        },
+        "chat.awareness_focus_close",
+    );
+    let _ = chat_dispatcher.dispatch_or_log(
+        crate::chat::action::Action::ActiveSessionViewUpdated { view: None },
+        "chat.awareness_view_close",
+    );
+    if let Some(tx) = redraw_tx {
+        let _ = tx.try_send(());
+    }
 }

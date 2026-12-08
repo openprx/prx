@@ -785,6 +785,10 @@ pub enum Action {
     SavedSessionPickerMoved { selected: usize },
     /// P7c: close the saved chat-session picker.
     SavedSessionPickerClosed,
+    /// Instance-wide operational awareness snapshot updated (`PRX-REQ-AWARE-01`).
+    AwarenessViewUpdated {
+        view: Option<std::sync::Arc<crate::chat::awareness_client::AwarenessViewState>>,
+    },
 
     // ── Exit ────────────────────────────────────────────────────
     /// A single Ctrl+C — cancel the current generation
@@ -883,6 +887,7 @@ impl Action {
             Self::SavedSessionPickerOpened { .. } => "SavedSessionPickerOpened",
             Self::SavedSessionPickerMoved { .. } => "SavedSessionPickerMoved",
             Self::SavedSessionPickerClosed => "SavedSessionPickerClosed",
+            Self::AwarenessViewUpdated { .. } => "AwarenessViewUpdated",
             Self::CancelRequested => "CancelRequested",
             Self::CancelProviderTurn { .. } => "CancelProviderTurn",
             Self::ShutdownRequested => "ShutdownRequested",

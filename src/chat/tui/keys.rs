@@ -137,6 +137,14 @@ pub enum KeyDispatch {
     CloseProviderWorkerView,
     /// P6c2: close the read-only diff child TUI.
     CloseDiffViewer,
+    /// Open or toggle closed the read-only instance awareness drawer (`Alt+A`).
+    ToggleAwarenessView,
+    /// Close the read-only instance awareness drawer (`Esc`).
+    CloseAwarenessView,
+    /// Switch the section filter (`1..5`, `Tab`, `Left`, `Right`) inside the awareness drawer.
+    SelectAwarenessSection {
+        section: crate::chat::awareness_client::AwarenessSection,
+    },
     /// P6b2: open the current draft in an external editor.
     ExternalEditorRequested,
     /// P6c1: resolve the foreground tool approval prompt.
@@ -300,6 +308,7 @@ pub(super) fn dispatch_child_bottom_switch(
             crate::chat::sessions::FocusTarget::Worker { .. } => KeyDispatch::CloseProviderWorkerView,
             crate::chat::sessions::FocusTarget::Transcript => KeyDispatch::CloseTranscriptViewer,
             crate::chat::sessions::FocusTarget::Diff => KeyDispatch::CloseDiffViewer,
+            crate::chat::sessions::FocusTarget::Awareness { .. } => KeyDispatch::CloseAwarenessView,
             crate::chat::sessions::FocusTarget::Session { .. } => KeyDispatch::RequestDetach,
             crate::chat::sessions::FocusTarget::Main | crate::chat::sessions::FocusTarget::Approval => {
                 KeyDispatch::Consumed
@@ -514,6 +523,47 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
         }
         return KeyDispatch::Consumed;
     }
+    if is_toggle_awareness_key(key) {
+        return KeyDispatch::ToggleAwarenessView;
+    }
+    if let Some(current_section) = state.focus.awareness_section()
+        && state.input.is_empty()
+    {
+        if key.code == KeyCode::BackTab && (key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT)
+        {
+            if key.kind == KeyEventKind::Repeat {
+                return KeyDispatch::Consumed;
+            }
+            return KeyDispatch::SelectAwarenessSection {
+                section: current_section.prev(),
+            };
+        }
+        if key.modifiers == KeyModifiers::NONE {
+            match key.code {
+                KeyCode::Char(ch) if crate::chat::awareness_client::AwarenessSection::from_digit(ch).is_some() => {
+                    let section = crate::chat::awareness_client::AwarenessSection::from_digit(ch).unwrap_or_default();
+                    return KeyDispatch::SelectAwarenessSection { section };
+                }
+                KeyCode::Tab | KeyCode::Right => {
+                    if key.kind == KeyEventKind::Repeat {
+                        return KeyDispatch::Consumed;
+                    }
+                    return KeyDispatch::SelectAwarenessSection {
+                        section: current_section.next(),
+                    };
+                }
+                KeyCode::Left => {
+                    if key.kind == KeyEventKind::Repeat {
+                        return KeyDispatch::Consumed;
+                    }
+                    return KeyDispatch::SelectAwarenessSection {
+                        section: current_section.prev(),
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
     if key.code == KeyCode::BackTab
         && (key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT)
         && state.input.is_empty()
@@ -656,6 +706,7 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
             }
             EscAction::CloseDiff => return KeyDispatch::CloseDiffViewer,
             EscAction::CloseWorker => return KeyDispatch::CloseProviderWorkerView,
+            EscAction::CloseAwareness => return KeyDispatch::CloseAwarenessView,
             EscAction::Cancel => {
                 // Empty buffer + main focus → unchanged legacy cancel semantics.
                 let _ = state.handle_input_key(key);
@@ -670,6 +721,7 @@ pub fn dispatch_global_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {
         crate::chat::sessions::FocusTarget::Transcript
             | crate::chat::sessions::FocusTarget::Diff
             | crate::chat::sessions::FocusTarget::Worker { .. }
+            | crate::chat::sessions::FocusTarget::Awareness { .. }
     ) && key.code == KeyCode::Enter
         && key.modifiers == KeyModifiers::NONE
     {
@@ -706,6 +758,10 @@ fn is_task_switcher_key(key: KeyEvent) -> bool {
 
 pub(crate) fn is_toggle_mouse_capture_key(key: KeyEvent) -> bool {
     matches!(key.code, KeyCode::Char('m' | 'M')) && key.modifiers == KeyModifiers::ALT
+}
+
+pub(crate) fn is_toggle_awareness_key(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char('a' | 'A')) && key.modifiers == KeyModifiers::ALT
 }
 
 pub(super) fn dispatch_switcher_key(key: KeyEvent, state: &mut TuiState) -> KeyDispatch {

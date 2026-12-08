@@ -93,6 +93,19 @@ pub(super) fn prompt_indicator(
             );
             (span, width)
         }
+        crate::chat::sessions::FocusTarget::Awareness { section } => {
+            let arrow = if ascii { ">" } else { "\u{25B8}" }; // ▸
+            let tab = section.number().to_string();
+            let label = crate::i18n::tr_args("chat.prompt.awareness", &[("tab", &tab), ("arrow", arrow)]);
+            let width = UnicodeWidthStr::width(label.as_str());
+            let span = Span::styled(
+                label,
+                Style::default()
+                    .fg(super::status_style::emerald())
+                    .add_modifier(Modifier::BOLD),
+            );
+            (span, width)
+        }
     }
 }
 
@@ -295,7 +308,7 @@ pub(super) fn render_input<V: BottomChromeView + ?Sized>(frame: &mut Frame, area
 /// this list is where they are documented.
 #[must_use]
 pub(crate) fn key_help_text() -> String {
-    let rows: [(String, &str); 26] = [
+    let rows: [(String, &str); 27] = [
         ("Enter".to_owned(), "chat.keys.action.enter"),
         ("Shift+Enter / Ctrl+J".to_owned(), "chat.keys.action.newline"),
         (
@@ -322,6 +335,7 @@ pub(crate) fn key_help_text() -> String {
             "chat.keys.action.switch_session",
         ),
         ("Ctrl+G / Alt+G / F2".to_owned(), "chat.keys.action.sessions"),
+        ("Alt+A / /aware".to_owned(), "chat.keys.action.awareness"),
         ("Ctrl+O".to_owned(), "chat.keys.action.transcript"),
         ("Ctrl+T".to_owned(), "chat.keys.action.toggle_tools"),
         ("Ctrl+X Ctrl+E".to_owned(), "chat.keys.action.external_editor"),

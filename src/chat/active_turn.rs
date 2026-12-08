@@ -53,6 +53,7 @@ pub(super) fn is_active_turn_local_command(input: &str) -> bool {
         || is_cost_command(&content)
         || is_mcp_command(&content)
         || commands::project::is_read_only_project_command(&content)
+        || commands::aware::is_read_only_aware_command(&content)
         || is_workers_command(&content)
         || local_session_command(&content).is_some()
         || matches!(
@@ -107,6 +108,38 @@ pub(super) async fn active_turn_local_command_output(
             }
             _ => None,
         };
+    }
+    if commands::aware::is_read_only_aware_command(&content) {
+        let env_disabled = super::awareness_client::is_awareness_disabled_by_env();
+        let enabled = !env_disabled && daemon.config.chat.awareness_enabled;
+        let reason = if env_disabled {
+            Some(super::awareness_client::AwarenessDisableReason::EnvOverride)
+        } else if !daemon.config.chat.awareness_enabled {
+            Some(super::awareness_client::AwarenessDisableReason::ConfigDisabled)
+        } else {
+            None
+        };
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let fallback_view = enabled.then(|| {
+            let mut model = super::awareness_client::AwarenessLiveModel::new(false);
+            let scope = crate::observability::awareness::AwarenessCallerScope::tier1_owner(
+                daemon.config.workspace_id().into_owned(),
+                "local_process",
+            );
+            model.mark_daemon_unreachable(
+                super::awareness_client::DaemonConnectionStatus::OfflineLocal,
+                None,
+                crate::observability::awareness::AwarenessHub::global().snapshot(&scope),
+                now_ms,
+            );
+            model.snapshot_view()
+        });
+        return Some(commands::aware::format_awareness_status_report(
+            enabled,
+            reason,
+            fallback_view.as_deref(),
+            now_ms,
+        ));
     }
     if is_workers_command(&content) {
         return Some(format_provider_worker_report(&provider_worker_status(
@@ -180,8 +213,36 @@ pub(super) async fn process_active_turn_input_message(
         dispatch_provider_worker_cancel_signal(chat_dispatcher, signal_cancel);
         return;
     }
-    if let Some(focus_handle) = focus
-        && super::session_glue::try_handle_active_turn_focus_command(
+    if let Some(focus_handle) = focus {
+        let (_priority, content) = classify_input_priority(msg);
+        if commands::aware::is_read_only_aware_command(&content) && is_local_operator_input(msg) {
+            let parsed = commands::aware::parse_aware_slash_command(&content);
+            let (live_view, disable_reason) = {
+                let guard = focus_handle.chat_mirror.lock();
+                (guard.awareness_view.clone(), guard.awareness_disable_reason)
+            };
+            if parsed == Some(commands::aware::AwareSlashCommand::OpenOrStatus)
+                && focus_handle.sessions_redraw_handle.is_some()
+                && live_view.as_ref().is_some_and(|v| v.enabled)
+            {
+                super::views::open_awareness_view(
+                    focus_handle.chat_mirror,
+                    chat_dispatcher,
+                    focus_handle.sessions_redraw_handle,
+                    super::awareness_client::AwarenessSection::All,
+                );
+                return;
+            }
+            let report = commands::aware::format_awareness_status_report(
+                live_view.as_ref().is_some_and(|v| v.enabled),
+                disable_reason,
+                live_view.as_deref(),
+                chrono::Utc::now().timestamp_millis(),
+            );
+            emit_chat_output(&report);
+            return;
+        }
+        if super::session_glue::try_handle_active_turn_focus_command(
             msg,
             focus_handle,
             chat_dispatcher,
@@ -190,8 +251,9 @@ pub(super) async fn process_active_turn_input_message(
             emit_chat_output,
         )
         .await
-    {
-        return;
+        {
+            return;
+        }
     }
     if let Some(output) = active_turn_local_command_output(
         &msg,
