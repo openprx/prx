@@ -15,7 +15,7 @@ use reqwest013::header::{HeaderName, HeaderValue};
 use rmcp::model::{CallToolRequestParams, Tool};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -46,7 +46,7 @@ impl DiscoveredToolMeta {
 }
 
 /// Per-tool metadata shown on the status API.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpToolDetail {
     pub name: String,
     pub title: Option<String>,

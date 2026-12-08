@@ -513,6 +513,13 @@ impl TuiState {
             return;
         }
         self.at_path_candidates = candidates;
+        self.sync_slash_menu();
+    }
+
+    /// Synchronize `self.slash_menu` with the current `self.input` and cached
+    /// completion sources. Must be called whenever `self.input` is mutated
+    /// outside [`Self::handle_input_key`] (paste/burst, external editor, unsent restore).
+    pub(crate) fn sync_slash_menu(&mut self) {
         let sources = SlashMenuSources {
             live_sessions: &self.sessions_cache,
             saved_sessions: &self.saved_sessions_cache,
@@ -612,18 +619,7 @@ impl TuiState {
         let outcome = self.input.handle_key(key);
         match &outcome {
             InputOutcome::Submitted(_) | InputOutcome::Cancelled => self.slash_menu = None,
-            InputOutcome::Consumed | InputOutcome::Unhandled => {
-                let sources = SlashMenuSources {
-                    live_sessions: &self.sessions_cache,
-                    saved_sessions: &self.saved_sessions_cache,
-                    provider_model_catalog: &self.provider_model_catalog,
-                    at_path_candidates: &self.at_path_candidates,
-                    current_provider: &self.provider,
-                    current_model: &self.model,
-                    current_level: self.model_level.as_deref(),
-                };
-                sync_slash_menu_for_sources(&self.input, &mut self.slash_menu, sources);
-            }
+            InputOutcome::Consumed | InputOutcome::Unhandled => self.sync_slash_menu(),
             InputOutcome::Ignored => {}
         }
         outcome

@@ -230,6 +230,7 @@ impl ChildFocus {
                 | "/compact"
                 | "/model"
                 | "/tools"
+                | "/mcp"
                 | "/cost"
                 | "/export"
                 | "/copy"
@@ -463,6 +464,15 @@ impl ChildFocus {
             super::terminal_proto::copy_to_clipboard(&selected.content)?;
             return Ok(Some(super::copy_select::copy_success_message(&selected)));
         }
+        if command == "/mcp" {
+            return Ok(Some(format_child_mcp_output_in(
+                &record,
+                &ctx.generation.effective,
+                ctx.tools,
+                &message.content,
+                crate::i18n::active_locale(),
+            )));
+        }
         let context = super::commands::CommandContext {
             model_name: &record.model,
             provider_name: &record.provider,
@@ -675,4 +685,346 @@ fn public_child_turns(turns: Vec<ChildTurn>, has_output: bool) -> Vec<ChildTurn>
     let at = out.last().map_or_else(chrono::Utc::now, |turn| turn.timestamp);
     flush(&mut out, &mut rows, at);
     out
+}
+
+fn format_child_mcp_output_in(
+    record: &ChildSessionRecord,
+    effective: &crate::config::Config,
+    tools: &[Box<dyn crate::tools::Tool>],
+    message_content: &str,
+    locale: crate::i18n::LocaleId,
+) -> String {
+    use crate::i18n::catalog;
+
+    let rest = message_content.trim().strip_prefix("/mcp").unwrap_or_default().trim();
+    if !rest.is_empty() {
+        return catalog::lookup(locale, "chat.cmd.mcp_usage");
+    }
+    let configured = effective.agents.get(&record.agent);
+    let mcp_allowed = record.level == crate::security::AutonomyLevel::Full
+        || configured.is_none_or(|agent| {
+            agent.allowed_tools.is_empty() || agent.allowed_tools.iter().any(|name| name == "*" || name == "mcp_call")
+        });
+    if !mcp_allowed {
+        return catalog::lookup_args(locale, "chat.cmd.mcp_child_disallowed", &[("agent", &record.agent)]);
+    }
+    let body = super::commands::mcp::format_mcp_from_tools_registry_in(tools, locale);
+    let scope_note = if record.mode == "process" {
+        catalog::lookup_args(locale, "chat.cmd.mcp_scope_process_worker", &[("agent", &record.agent)])
+    } else {
+        catalog::lookup_args(locale, "chat.cmd.mcp_scope_shared_child", &[("agent", &record.agent)])
+    };
+    format!("{scope_note}\n{body}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::channels::traits::ChatKind;
+    use crate::config::{Config, ConfigGeneration, DelegateAgentConfig, McpConfig, McpServerConfig, McpTransport};
+    use crate::i18n::LocaleId;
+    use crate::memory::child_sessions::{ChildSessionContext, ChildSessionStore, ScopedChildRecord};
+    use crate::memory::{MemoryCategory, MemoryEntry};
+    use crate::security::{AutonomyLevel, SecurityPolicy};
+    use crate::tools::{McpTool, Tool};
+    use async_trait::async_trait;
+    use std::collections::{BTreeMap, HashMap};
+
+    struct StubChildMemory {
+        records: Vec<ChildSessionRecord>,
+    }
+
+    impl ChildSessionStore for StubChildMemory {
+        fn sessions(&self, _workspace: &str, _owner: &str) -> anyhow::Result<Vec<ChildSessionRecord>> {
+            Ok(self.records.clone())
+        }
+
+        fn history(&self, _record: &ChildSessionRecord) -> anyhow::Result<Vec<ChildTurn>> {
+            Ok(Vec::new())
+        }
+
+        fn partition(&self, _record: &ChildSessionRecord) -> anyhow::Result<Option<crate::memory::AgentPartition>> {
+            Ok(None)
+        }
+
+        fn replace_context(&self, _record: &ChildSessionRecord, _turns: &[ChildTurn]) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        fn load(&self, _key: &str, _context: &ChildSessionContext) -> anyhow::Result<Option<ScopedChildRecord>> {
+            Ok(None)
+        }
+
+        fn update(
+            &self,
+            _key: &str,
+            _context: &ChildSessionContext,
+            _update: &mut dyn FnMut(Option<&str>) -> anyhow::Result<String>,
+        ) -> anyhow::Result<ScopedChildRecord> {
+            anyhow::bail!("stub store is read-only")
+        }
+    }
+
+    #[async_trait]
+    impl Memory for StubChildMemory {
+        fn name(&self) -> &str {
+            "stub-child"
+        }
+
+        fn child_session_store(&self) -> Option<&dyn ChildSessionStore> {
+            Some(self)
+        }
+
+        async fn store(
+            &self,
+            _key: &str,
+            _content: &str,
+            _category: MemoryCategory,
+            _session_id: Option<&str>,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn recall(
+            &self,
+            _query: &str,
+            _limit: usize,
+            _session_id: Option<&str>,
+        ) -> anyhow::Result<Vec<MemoryEntry>> {
+            Ok(Vec::new())
+        }
+
+        async fn get(&self, _key: &str) -> anyhow::Result<Option<MemoryEntry>> {
+            Ok(None)
+        }
+
+        async fn list(
+            &self,
+            _category: Option<&MemoryCategory>,
+            _session_id: Option<&str>,
+        ) -> anyhow::Result<Vec<MemoryEntry>> {
+            Ok(Vec::new())
+        }
+
+        async fn forget(&self, _key: &str) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+
+        async fn count(&self) -> anyhow::Result<usize> {
+            Ok(0)
+        }
+
+        async fn increment_useful_count(&self, _id: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn health_check(&self) -> bool {
+            true
+        }
+
+        fn supports_document_ingest(&self) -> bool {
+            false
+        }
+    }
+
+    fn make_child_record(session_key: &str, agent: &str, mode: &str, level: AutonomyLevel) -> ChildSessionRecord {
+        ChildSessionRecord {
+            workspace: "ws-1".to_string(),
+            owner: "owner-1".to_string(),
+            session_key: session_key.to_string(),
+            parent_session: "parent-1".to_string(),
+            parent_run: "run-parent".to_string(),
+            parent_operation_id: None,
+            agent: agent.to_string(),
+            mode: mode.to_string(),
+            provider: "ollama".to_string(),
+            model: "prx-local-model".to_string(),
+            level,
+            created_at: chrono::Utc::now(),
+            ended_at: None,
+            status: "completed".to_string(),
+            runs: vec!["run-1".to_string()],
+            context_after: 0,
+            context: Vec::new(),
+            workflow: None,
+        }
+    }
+
+    fn terminal_msg(content: &str) -> ChannelMessage {
+        ChannelMessage {
+            id: "m1".to_string(),
+            sender: "user".to_string(),
+            reply_target: "user".to_string(),
+            content: content.to_string(),
+            channel: "terminal".to_string(),
+            timestamp: 1,
+            thread_ts: None,
+            chat_kind: ChatKind::Dm,
+            chat_title: None,
+            sender_display: None,
+            mentioned_uuids: Vec::new(),
+            mentioned: false,
+            is_group_hint: false,
+            sender_is_bot: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn child_focus_mcp_distinguishes_shared_process_and_disallowed_scopes() {
+        let tmp = tempfile::tempdir().expect("test: tempdir");
+        let mut config = Config::default();
+        config.workspace_dir = tmp.path().to_path_buf();
+        config.config_path = tmp.path().join("config.toml");
+        config.default_provider = Some("ollama".to_string());
+        config.default_model = Some("prx-local-model".to_string());
+        let mut restricted_agent = DelegateAgentConfig::on("ollama".to_string(), "prx-local-model".to_string());
+        restricted_agent.allowed_tools = vec!["file_read".to_string()];
+        config.agents.insert("reader_bot".to_string(), restricted_agent);
+
+        let mut mcp_cfg = McpConfig::default();
+        mcp_cfg.servers.insert(
+            "fixture".to_string(),
+            McpServerConfig {
+                transport: McpTransport::Stdio,
+                command: None,
+                args: Vec::new(),
+                url: None,
+                env: HashMap::new(),
+                startup_timeout_ms: 10_000,
+                request_timeout_ms: None,
+                tool_name_prefix: "mcp".to_string(),
+                allow_tools: Vec::new(),
+                deny_tools: Vec::new(),
+                working_dir: None,
+                headers: BTreeMap::new(),
+                ca_cert_path: None,
+            },
+        );
+        let mcp_tool = McpTool::new(Arc::new(SecurityPolicy::default()), mcp_cfg, tmp.path().to_path_buf());
+        mcp_tool
+            .test_publish_tools("fixture", &["read_doc"])
+            .expect("test: publish tools");
+        let tools: Vec<Box<dyn Tool>> = vec![Box::new(mcp_tool)];
+
+        let shared_child = make_child_record("child-shared", "coder", "task", AutonomyLevel::Full);
+        let process_child = make_child_record("child-proc", "worker_a", "process", AutonomyLevel::Full);
+        let disallowed_child = make_child_record("child-restricted", "reader_bot", "task", AutonomyLevel::Supervised);
+        let full_overrides_allowlist =
+            make_child_record("child-full-override", "reader_bot", "task", AutonomyLevel::Full);
+
+        // Bilingual unit checks on all scope variants (en + zh-CN)
+        let en_shared = format_child_mcp_output_in(&shared_child, &config, &tools, "/mcp", LocaleId::En);
+        assert!(
+            en_shared.starts_with("Child session coder (shared runtime MCP cache):\n"),
+            "{en_shared}"
+        );
+        assert!(en_shared.contains("fixture (stdio, healthy, 1 tool)"), "{en_shared}");
+
+        let zh_shared = format_child_mcp_output_in(&shared_child, &config, &tools, "/mcp", LocaleId::ZhCn);
+        let expected_zh_shared_prefix = format!(
+            "{}\n",
+            crate::i18n::catalog::lookup_args(LocaleId::ZhCn, "chat.cmd.mcp_scope_shared_child", &[("agent", "coder")])
+        );
+        assert!(zh_shared.starts_with(&expected_zh_shared_prefix), "{zh_shared}");
+        let zh_healthy = crate::i18n::catalog::lookup(LocaleId::ZhCn, "chat.cmd.mcp_status_healthy");
+        let zh_one_tool = crate::i18n::catalog::lookup(LocaleId::ZhCn, "chat.cmd.mcp_tools_one");
+        assert_ne!(zh_healthy, "healthy");
+        assert!(
+            zh_shared.contains(&format!("fixture (stdio, {zh_healthy}, {zh_one_tool})")),
+            "{zh_shared}"
+        );
+
+        let en_proc = format_child_mcp_output_in(&process_child, &config, &tools, "/mcp", LocaleId::En);
+        assert!(
+            en_proc.starts_with(
+                "Child session worker_a (isolated worker process; showing parent cached MCP configuration):\n"
+            ),
+            "{en_proc}"
+        );
+        assert!(en_proc.contains("fixture (stdio, healthy, 1 tool)"), "{en_proc}");
+
+        let zh_proc = format_child_mcp_output_in(&process_child, &config, &tools, "/mcp", LocaleId::ZhCn);
+        let expected_zh_proc_prefix = format!(
+            "{}\n",
+            crate::i18n::catalog::lookup_args(
+                LocaleId::ZhCn,
+                "chat.cmd.mcp_scope_process_worker",
+                &[("agent", "worker_a")]
+            )
+        );
+        assert!(zh_proc.starts_with(&expected_zh_proc_prefix), "{zh_proc}");
+        assert_ne!(zh_proc, en_proc);
+
+        let en_disallowed = format_child_mcp_output_in(&disallowed_child, &config, &tools, "/mcp", LocaleId::En);
+        assert_eq!(
+            en_disallowed,
+            "Child session reader_bot: MCP tools are not enabled in allowed_tools."
+        );
+        let zh_disallowed = format_child_mcp_output_in(&disallowed_child, &config, &tools, "/mcp", LocaleId::ZhCn);
+        assert_eq!(
+            zh_disallowed,
+            crate::i18n::catalog::lookup_args(
+                LocaleId::ZhCn,
+                "chat.cmd.mcp_child_disallowed",
+                &[("agent", "reader_bot")]
+            )
+        );
+        assert_ne!(zh_disallowed, en_disallowed);
+
+        // At Full autonomy, allowed_tools never gates MCP (PRX unrestricted-by-default rule)
+        let en_full_override =
+            format_child_mcp_output_in(&full_overrides_allowlist, &config, &tools, "/mcp", LocaleId::En);
+        assert!(
+            en_full_override.contains("fixture (stdio, healthy, 1 tool)"),
+            "{en_full_override}"
+        );
+
+        // End-to-end ChildFocus::submit routing check (`scoped` includes `/mcp` and `/mcp extra`)
+        let memory: Arc<dyn Memory> = Arc::new(StubChildMemory {
+            records: vec![shared_child, process_child, disallowed_child],
+        });
+        let generation = ConfigGeneration::for_child(&config).expect("test: ConfigGeneration::for_child");
+        let security = Arc::new(SecurityPolicy::default());
+        let service = crate::runtime::turn_publication::TurnPublication {
+            security: Arc::clone(&security),
+            hooks: Arc::new(crate::hooks::HookManager::new(tmp.path().to_path_buf())),
+            generation: Arc::clone(&generation),
+            registry: Arc::new(Vec::new()),
+            mcp_tool: None,
+            observer: Arc::new(crate::observability::noop::NoopObserver),
+            memory: Arc::clone(&memory),
+            plugin_generation: 0,
+        }
+        .publish(crate::tools::capability::turn_state::TurnSurfaceKind::Interactive)
+        .await
+        .expect("test: publish TurnRuntimeService");
+        let sessions = crate::chat::sessions::ChatSessionsHandle::new(Arc::new(tokio::sync::RwLock::new(Vec::new())));
+        let approvals = crate::chat::sessions::PendingApprovals::default();
+        let ctx = ChildFocusContext {
+            memory: &memory,
+            generation: &generation,
+            parent: "parent-1",
+            security: &security,
+            service: &service,
+            tools: &tools,
+            sessions: &sessions,
+            approvals: &approvals,
+        };
+
+        let mut focus = ChildFocus::default();
+        let submitted = focus
+            .submit("child-proc", terminal_msg("/mcp"), &ctx)
+            .await
+            .expect("test: submit /mcp to process child")
+            .expect("test: /mcp must be handled as scoped child command");
+        assert!(submitted.contains("worker_a"), "{submitted}");
+        assert!(submitted.contains("fixture"), "{submitted}");
+
+        let usage = focus
+            .submit("child-shared", terminal_msg("/mcp extra"), &ctx)
+            .await
+            .expect("test: submit /mcp extra to shared child")
+            .expect("test: /mcp extra must return usage");
+        assert_eq!(usage, crate::i18n::tr("chat.cmd.mcp_usage"));
+    }
 }

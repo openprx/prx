@@ -328,6 +328,12 @@ pub trait Tool: Send + Sync {
         ))
     }
 
+    /// Read-only cached MCP runtime snapshot, implemented by `McpTool` so
+    /// local `/mcp` surfaces can inspect server rows without starting servers.
+    fn mcp_runtime_snapshot(&self) -> Option<crate::tools::mcp::McpRuntimeSnapshot> {
+        None
+    }
+
     /// Fresh availability projection used by catalog parity. An override
     /// must equal the configured-level or legacy empty-reason result of
     /// `availability()` on the same live state; schema validity is separate.

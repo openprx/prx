@@ -63,7 +63,12 @@ pub(super) fn return_refused_input(
     if !input_box_shown {
         return RefusedInputReturn::Nowhere;
     }
-    let into_box = mirror.lock().input.restore_unsent(input);
+    let into_box = {
+        let mut guard = mirror.lock();
+        let into_box = guard.input.restore_unsent(input);
+        guard.sync_slash_menu();
+        into_box
+    };
     let _ = chat_dispatcher.dispatch_or_log(
         crate::chat::action::Action::UnsentInputRestored(input.to_string()),
         "chat.image_input_refused",

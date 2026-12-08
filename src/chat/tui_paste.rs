@@ -112,6 +112,7 @@ pub(super) fn take_back_typed_run(
         for _ in typed.chars() {
             let _ = guard.input.handle_key(backspace);
         }
+        guard.sync_slash_menu();
     }
     for _ in typed.chars() {
         let _ = chat_dispatcher.dispatch_or_log(
@@ -257,10 +258,18 @@ pub(super) fn insert_pasted_text(
     use crate::chat::action::Action;
 
     if let Some(images) = attachments.attach_pasted_paths(&text) {
-        mirror.lock().input.insert_image_chips(&images);
+        {
+            let mut guard = mirror.lock();
+            guard.input.insert_image_chips(&images);
+            guard.sync_slash_menu();
+        }
         let _ = chat_dispatcher.dispatch_or_log(Action::ImageChipsInserted(images), site);
     } else {
-        mirror.lock().input.paste(&text);
+        {
+            let mut guard = mirror.lock();
+            guard.input.paste(&text);
+            guard.sync_slash_menu();
+        }
         let _ = chat_dispatcher.dispatch_or_log(Action::PasteReceived(text), site);
     }
 }

@@ -1061,13 +1061,15 @@ fn slash_menu_mcp_completion_submit_and_narrow_wrap() {
     let empty_snapshot = McpStatusSnapshot::Available {
         servers: Vec::new(),
         config_error: None,
+        initialized: false,
+        last_refresh_at: None,
     };
     let populated_snapshot = McpStatusSnapshot::Available {
         servers: vec![
             McpServerStatusEntry {
                 name: "alpha-docs-server".to_string(),
                 transport: "http".to_string(),
-                status: "connected".to_string(),
+                status: "healthy".to_string(),
                 tool_count: 3,
                 last_error: None,
             },
@@ -1080,6 +1082,8 @@ fn slash_menu_mcp_completion_submit_and_narrow_wrap() {
             },
         ],
         config_error: None,
+        initialized: true,
+        last_refresh_at: Some("2026-12-08T09:00:00Z".to_string()),
     };
 
     let zh_empty_prefix: String = crate::i18n::catalog::lookup(LocaleId::ZhCn, "chat.cmd.mcp_empty")

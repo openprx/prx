@@ -49,8 +49,8 @@
             continue;
         }
 
-        if user_input == "/mcp" || user_input.starts_with("/mcp ") {
-            let rest = user_input.strip_prefix("/mcp").unwrap_or_default().trim();
+        if is_mcp_command(&user_input) {
+            let rest = user_input.trim().strip_prefix("/mcp").unwrap_or_default().trim();
             if rest.is_empty() {
                 let snapshot = commands::mcp::snapshot_from_mcp_tool(ctx.mcp_tool.as_deref());
                 emit_chat_output(&commands::mcp::format_mcp_status(&snapshot));

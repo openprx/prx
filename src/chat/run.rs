@@ -4,8 +4,8 @@ use super::DELTA_CHANNEL_CAPACITY;
 #[cfg(feature = "terminal-tui")]
 use super::active_turn::process_active_turn_input_batch;
 use super::active_turn::{
-    dispatch_provider_worker_cancel_signal, format_provider_worker_report, is_queue_command, is_workers_command,
-    provider_workers_cancel_output_for_input,
+    dispatch_provider_worker_cancel_signal, format_provider_worker_report, is_mcp_command, is_queue_command,
+    is_workers_command, provider_workers_cancel_output_for_input,
 };
 use super::bootstrap::{chat_model_switch, chat_provider_chain, initial_chat_dispatcher_state, startup_banner};
 #[cfg(feature = "terminal-tui")]

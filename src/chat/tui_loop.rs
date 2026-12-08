@@ -943,6 +943,8 @@ pub(super) fn run_tui_unified_loop(
                         if trimmed.is_empty() {
                             continue;
                         }
+                        fullscreen_scroll.jump_bottom();
+                        transcript_selection = None;
                         // `/exit` uses the same input queue as every other
                         // submitted command. The async owner can therefore
                         // hold it behind an in-flight turn's persistence
@@ -1172,6 +1174,7 @@ pub(super) fn run_tui_unified_loop(
                                     let mut guard = mirror.lock();
                                     guard.input.set_text(&text);
                                     guard.input.clear_navigation_state();
+                                    guard.sync_slash_menu();
                                 }
                                 let _ = chat_dispatcher.dispatch_or_log(
                                     crate::chat::action::Action::InputReplaced(text),

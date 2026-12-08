@@ -174,6 +174,7 @@ fn insert_images(
             return;
         }
         guard.input.insert_image_chips(&images);
+        guard.sync_slash_menu();
     }
     let _ = chat_dispatcher.dispatch_or_log(
         crate::chat::action::Action::ImageChipsInserted(images),

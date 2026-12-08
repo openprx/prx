@@ -7,7 +7,7 @@ use anyhow::bail;
 use async_trait::async_trait;
 use parking_lot::{Mutex, RwLock};
 use rmcp::transport::TokioChildProcess;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -240,7 +240,7 @@ impl StdioSession {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerRuntimeInfo {
     pub name: String,
     pub transport: String,
@@ -254,6 +254,14 @@ pub struct McpServerRuntimeInfo {
     /// `resources/list_changed`; absent until such a relist ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource_count: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpRuntimeSnapshot {
+    pub servers: Vec<McpServerRuntimeInfo>,
+    pub config_error: Option<String>,
+    pub initialized: bool,
+    pub last_refresh_at: Option<String>,
 }
 
 /// One sentence per workspace `mcp.json` entry under `workspace_dir` that
@@ -674,7 +682,7 @@ impl McpTool {
         (snapshot, server_bindings)
     }
 
-    pub fn server_runtime_info(&self) -> Vec<McpServerRuntimeInfo> {
+    pub fn runtime_snapshot(&self) -> McpRuntimeSnapshot {
         let state = self.state.read();
         let last_refresh_at = state
             .last_refresh_attempt
@@ -724,7 +732,16 @@ impl McpTool {
             })
             .collect::<Vec<_>>();
         servers.sort_by(|left, right| left.name.cmp(&right.name));
-        servers
+        McpRuntimeSnapshot {
+            servers,
+            config_error: state.config_error.clone(),
+            initialized: state.initialized,
+            last_refresh_at,
+        }
+    }
+
+    pub fn server_runtime_info(&self) -> Vec<McpServerRuntimeInfo> {
+        self.runtime_snapshot().servers
     }
 
     pub fn config_error(&self) -> Option<String> {
@@ -1783,6 +1800,10 @@ impl Tool for McpTool {
                 state.effective_config.servers.len()
             ))
         }
+    }
+
+    fn mcp_runtime_snapshot(&self) -> Option<McpRuntimeSnapshot> {
+        Some(self.runtime_snapshot())
     }
 }
 

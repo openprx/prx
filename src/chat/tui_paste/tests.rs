@@ -105,3 +105,86 @@ fn another_key_ends_the_typed_run() {
     assert_eq!(take_back_typed_run(&mut run, at(base, 2), &mirror, &dispatcher), "");
     assert_eq!(mirror.lock().input.text(), "a");
 }
+
+#[test]
+fn pasted_slash_prefix_syncs_mirror_slash_menu_for_enter_and_tab_completion() {
+    use crate::chat::tui::{KeyDispatch, TuiState, dispatch_global_key};
+
+    let tmp = tempfile::tempdir().expect("test: tempdir");
+    let mut attachments = super::super::attachments::AttachmentStore::new(tmp.path());
+
+    // Case 1: burst/paste "/mc" -> mirror.slash_menu opens -> Enter submits "/mcp" (not "/mc")
+    let mirror = Arc::new(parking_lot::Mutex::new(TuiState::new("p", "m")));
+    let (dispatcher, mut action_rx) = super::super::dispatcher::ChatDispatcher::new();
+    insert_pasted_text(
+        "/mc".to_string(),
+        &mirror,
+        &dispatcher,
+        &mut attachments,
+        "test.paste_mcp_enter",
+    );
+    assert!(
+        mirror.lock().slash_menu.is_some(),
+        "pasting '/mc' must open slash_menu on the key mirror"
+    );
+    match action_rx.try_recv().expect("test: expected PasteReceived action") {
+        crate::chat::action::Action::PasteReceived(pasted) => assert_eq!(pasted, "/mc"),
+        other => panic!("test: unexpected action {other:?}"),
+    }
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    let dispatched = dispatch_global_key(enter, &mut mirror.lock());
+    assert_eq!(
+        dispatched,
+        KeyDispatch::Submitted("/mcp".to_string()),
+        "Enter after pasting '/mc' must complete and submit '/mcp'"
+    );
+    assert!(mirror.lock().slash_menu.is_none());
+
+    // Case 2: burst/paste "/mc" -> Tab completes mirror.input to "/mcp" in sync
+    let mirror_tab = Arc::new(parking_lot::Mutex::new(TuiState::new("p", "m")));
+    let (dispatcher_tab, _rx_tab) = super::super::dispatcher::ChatDispatcher::new();
+    insert_pasted_text(
+        "/mc".to_string(),
+        &mirror_tab,
+        &dispatcher_tab,
+        &mut attachments,
+        "test.paste_mcp_tab",
+    );
+    let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(dispatch_global_key(tab, &mut mirror_tab.lock()), KeyDispatch::Consumed);
+    assert_eq!(mirror_tab.lock().input.text(), "/mcp ");
+    assert_eq!(
+        dispatch_global_key(enter, &mut mirror_tab.lock()),
+        KeyDispatch::Submitted("/mcp ".to_string())
+    );
+
+    // Case 3: take_back_typed_run after typed '/' closes slash_menu before burst paste re-opens it
+    let base = Instant::now();
+    let mut run = TypedRun::default();
+    let mirror_burst = Arc::new(parking_lot::Mutex::new(TuiState::new("p", "m")));
+    let (dispatcher_burst, _rx_burst) = super::super::dispatcher::ChatDispatcher::new();
+    let slash_key = KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE);
+    assert_eq!(
+        dispatch_global_key(slash_key, &mut mirror_burst.lock()),
+        KeyDispatch::Consumed
+    );
+    assert!(mirror_burst.lock().slash_menu.is_some());
+    run.note('/', at(base, 0));
+    let taken = take_back_typed_run(&mut run, at(base, 4), &mirror_burst, &dispatcher_burst);
+    assert_eq!(taken, "/");
+    assert!(
+        mirror_burst.lock().slash_menu.is_none(),
+        "taking back typed '/' must clear stale slash_menu on mirror"
+    );
+    insert_pasted_text(
+        format!("{taken}mc"),
+        &mirror_burst,
+        &dispatcher_burst,
+        &mut attachments,
+        "test.burst_join_mcp",
+    );
+    assert_eq!(
+        dispatch_global_key(enter, &mut mirror_burst.lock()),
+        KeyDispatch::Submitted("/mcp".to_string())
+    );
+}

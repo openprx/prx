@@ -1,4 +1,4 @@
-//! Operator commands handled while a provider turn is active (`/queue`, `/workers`, `/cost`) and worker reports.
+//! Operator commands handled while a provider turn is active (`/queue`, `/workers`, `/cost`, `/mcp`) and worker reports.
 
 use super::input_queue::is_local_operator_input;
 #[cfg(feature = "terminal-tui")]
@@ -33,6 +33,11 @@ fn is_cost_command(input: &str) -> bool {
     input.trim() == "/cost"
 }
 
+pub(super) fn is_mcp_command(input: &str) -> bool {
+    let trimmed = input.trim();
+    trimmed == "/mcp" || trimmed.starts_with("/mcp ")
+}
+
 pub(super) fn is_workers_command(input: &str) -> bool {
     matches!(input.trim(), "/workers" | "/workers status")
         || !matches!(
@@ -46,6 +51,7 @@ pub(super) fn is_active_turn_local_command(input: &str) -> bool {
     let (_priority, content) = input_priority_from_text(input);
     is_queue_command(&content)
         || is_cost_command(&content)
+        || is_mcp_command(&content)
         || is_workers_command(&content)
         || local_session_command(&content).is_some()
         || matches!(
@@ -82,6 +88,13 @@ pub(super) async fn active_turn_local_command_output(
     }
     if is_cost_command(&content) {
         return Some(commands::format_cost_feedback(chat_session));
+    }
+    if is_mcp_command(&content) {
+        let rest = content.trim().strip_prefix("/mcp").unwrap_or_default().trim();
+        if rest.is_empty() {
+            return Some(commands::mcp::format_mcp_from_tools_registry(tools_registry));
+        }
+        return Some(crate::i18n::tr("chat.cmd.mcp_usage"));
     }
     if is_workers_command(&content) {
         return Some(format_provider_worker_report(&provider_worker_status(
@@ -526,4 +539,133 @@ pub(super) fn format_worker_tokens_compact(tokens: u64) -> String {
 
 pub(super) fn rollback_cancelled_turn_history(history: &mut Vec<ChatMessage>, len_before_user_turn: usize) {
     history.truncate(len_before_user_turn);
+}
+
+#[cfg(all(test, feature = "terminal-tui"))]
+mod tests {
+    use super::*;
+    use crate::channels::traits::{ChannelMessage, ChatKind};
+    use crate::chat::dispatcher::ChatDispatcher;
+    use crate::chat::input_queue::enqueue_input_message_and_return_priority;
+    use crate::config::{Config, McpConfig, McpServerConfig, McpTransport};
+    use crate::security::SecurityPolicy;
+    use crate::tools::McpTool;
+    use std::collections::{BTreeMap, HashMap, VecDeque};
+    use std::sync::Arc;
+
+    fn local_terminal_msg(content: &str) -> ChannelMessage {
+        ChannelMessage {
+            id: "test-msg".to_string(),
+            sender: "user".to_string(),
+            reply_target: "user".to_string(),
+            content: content.to_string(),
+            channel: "terminal".to_string(),
+            timestamp: 1,
+            thread_ts: None,
+            chat_kind: ChatKind::Dm,
+            chat_title: None,
+            sender_display: None,
+            mentioned_uuids: Vec::new(),
+            mentioned: false,
+            is_group_hint: false,
+            sender_is_bot: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn active_turn_mcp_command_returns_cached_snapshot_without_queueing() {
+        assert!(is_mcp_command("/mcp"));
+        assert!(is_mcp_command("  /mcp  "));
+        assert!(is_mcp_command("/mcp extra"));
+        assert!(!is_mcp_command("/mcpx"));
+        assert!(is_active_turn_local_command("/mcp"));
+        assert!(is_active_turn_local_command("/mcp extra"));
+        assert!(is_active_turn_local_command("/now /mcp"));
+        assert_eq!(format_active_turn_local_notice("/now /mcp"), "local > /mcp");
+
+        let tmp = tempfile::tempdir().expect("test: tempdir");
+        let mut mcp_cfg = McpConfig::default();
+        mcp_cfg.servers.insert(
+            "docs".to_string(),
+            McpServerConfig {
+                transport: McpTransport::Http,
+                command: None,
+                args: Vec::new(),
+                url: None,
+                env: HashMap::new(),
+                startup_timeout_ms: 10_000,
+                request_timeout_ms: None,
+                tool_name_prefix: "mcp".to_string(),
+                allow_tools: Vec::new(),
+                deny_tools: Vec::new(),
+                working_dir: None,
+                headers: BTreeMap::new(),
+                ca_cert_path: None,
+            },
+        );
+        let mcp_tool = McpTool::new(Arc::new(SecurityPolicy::default()), mcp_cfg, tmp.path().to_path_buf());
+        mcp_tool
+            .test_publish_tools("docs", &["lookup"])
+            .expect("test: publish fixture tools");
+        let tools_registry: Vec<Box<dyn Tool>> = vec![Box::new(mcp_tool)];
+
+        let mut backlog = VecDeque::new();
+        let _ = enqueue_input_message_and_return_priority(&mut backlog, local_terminal_msg("queued prompt"));
+        let scheduler = crate::chat::turn_scheduler::TurnScheduler::new();
+        let chat_session = session::ChatSession::new("mock", "prx-model");
+        let provider_turn_workers = crate::chat::turn_worker::ProviderTurnWorkerRegistry::new();
+        let mut chat_sessions =
+            crate::chat::sessions::ChatSessionsHandle::new(Arc::new(tokio::sync::RwLock::new(Vec::new())));
+        let session_rings = HashMap::new();
+        let mut reaped_log_archive = ReapedSessionLogArchive::default();
+        let reap_policy = crate::chat::sessions::runtime::ReapPolicy::default();
+        let daemon_config = Config::default();
+        let (daemon_dispatcher, _daemon_rx) = ChatDispatcher::new();
+
+        let out = active_turn_local_command_output(
+            &local_terminal_msg("/mcp"),
+            &backlog,
+            &scheduler,
+            &chat_session,
+            &provider_turn_workers,
+            &mut chat_sessions,
+            &session_rings,
+            &mut reaped_log_archive,
+            &reap_policy,
+            &tools_registry,
+            DaemonControl {
+                config: &daemon_config,
+                dispatcher: &daemon_dispatcher,
+                redraw_tx: None,
+            },
+        )
+        .await
+        .expect("test: /mcp should return immediate output during active turn");
+
+        let expected_header = crate::i18n::tr_args("chat.cmd.mcp_header", &[("count", "1")]);
+        assert!(out.contains(&expected_header), "{out}");
+        assert!(out.contains("docs (http,"), "{out}");
+        assert_eq!(backlog.len(), 1, "/mcp must not mutate queued input backlog");
+
+        let usage = active_turn_local_command_output(
+            &local_terminal_msg("/mcp extra"),
+            &backlog,
+            &scheduler,
+            &chat_session,
+            &provider_turn_workers,
+            &mut chat_sessions,
+            &session_rings,
+            &mut reaped_log_archive,
+            &reap_policy,
+            &tools_registry,
+            DaemonControl {
+                config: &daemon_config,
+                dispatcher: &daemon_dispatcher,
+                redraw_tx: None,
+            },
+        )
+        .await
+        .expect("test: /mcp extra should return immediate usage");
+        assert_eq!(usage, crate::i18n::tr("chat.cmd.mcp_usage"));
+    }
 }

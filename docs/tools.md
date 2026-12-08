@@ -1751,9 +1751,13 @@ Markdown hydration uses stable content anchors instead of line-number keys.
 `mcp_status` performs discovery without calling a remote tool and reports each
 server's transport, tool list, last refresh, and retained configuration or
 discovery error. In interactive `prx chat`, the `/mcp` slash command is a
-separate, strictly read-only operator view that renders the currently cached
-MCP server status (or an explicit empty/error notice) without triggering
-discovery, starting external servers, or invoking the `mcp_status` agent tool.
+separate, strictly read-only operator view that answers immediately (including
+during active provider turns and inside focused child sessions, with an explicit
+shared-runtime vs isolated-worker scope note) and renders the currently cached
+MCP server snapshot, cache refresh timestamp (or pre-discovery notice), and
+unprobed (`not discovered, tools unprobed`) vs discovered `0 tools` status
+without triggering discovery, starting external servers, or invoking the
+`mcp_status` agent tool.
 `mcp_call` also accepts `action: list|status|refresh`; its
 backward-compatible default action is `call`, and omitting `action` is still a
 valid call that is validated against the `call` contract. Discovery runs before the
