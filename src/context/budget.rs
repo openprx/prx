@@ -378,7 +378,24 @@ pub(crate) fn estimate_history_tokens_with_source(history: &[ChatMessage]) -> To
     let mut source = TokenMeasurementSource::Cl100kProxy;
     let tokens = history.iter().fold(0usize, |total, msg| {
         let role = count_tokens_with_source(&msg.role);
-        let content = count_tokens_with_source(&msg.content);
+        let (content, image_tokens) = if msg.role == "user" && msg.content.contains("[IMAGE:") {
+            let (cleaned, refs) = crate::multimodal::parse_image_markers(&msg.content);
+            if refs.is_empty() {
+                (count_tokens_with_source(&msg.content), 0usize)
+            } else {
+                let text_measurement = if cleaned.is_empty() {
+                    TokenMeasurement::NONE
+                } else {
+                    count_tokens_with_source(&cleaned)
+                };
+                (
+                    text_measurement,
+                    refs.len().saturating_mul(crate::multimodal::ESTIMATED_TOKENS_PER_IMAGE),
+                )
+            }
+        } else {
+            (count_tokens_with_source(&msg.content), 0usize)
+        };
         if matches!(role.source, TokenMeasurementSource::Heuristic)
             || matches!(content.source, TokenMeasurementSource::Heuristic)
         {
@@ -387,6 +404,7 @@ pub(crate) fn estimate_history_tokens_with_source(history: &[ChatMessage]) -> To
         total
             .saturating_add(role.tokens)
             .saturating_add(content.tokens)
+            .saturating_add(image_tokens)
             .saturating_add(PER_MESSAGE_FRAMING_TOKENS)
     });
     TokenMeasurement { tokens, source }

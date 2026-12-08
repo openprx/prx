@@ -1512,3 +1512,21 @@ fn requires_http1_only_includes_dashscope_coding_intl_and_maas_aliyuncs() {
     assert!(!standard.requires_http1_only());
     assert!(!standard.should_skip_warmup());
 }
+
+#[test]
+fn build_responses_prompt_serializes_user_image_markers_as_input_image() {
+    let messages = vec![
+        ChatMessage::system("policy"),
+        ChatMessage::user("check bar [IMAGE:data:image/png;base64,iVBORw0KGgo=]"),
+    ];
+    let (_instructions, input) = build_responses_prompt(&messages);
+    assert_eq!(input.len(), 1);
+    let wire = serde_json::to_value(&input[0]).expect("test: serialize responses input");
+    assert_eq!(wire["role"], "user");
+    let parts = wire["content"].as_array().expect("test: content array");
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0]["type"], "input_text");
+    assert_eq!(parts[0]["text"], "check bar");
+    assert_eq!(parts[1]["type"], "input_image");
+    assert_eq!(parts[1]["image_url"], "data:image/png;base64,iVBORw0KGgo=");
+}

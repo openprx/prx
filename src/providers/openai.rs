@@ -92,11 +92,32 @@ struct NativeChatRequest {
 struct NativeMessage {
     role: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    content: Option<String>,
+    content: Option<NativeMessageContent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_calls: Option<Vec<NativeToolCall>>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum NativeMessageContent {
+    Text(String),
+    Parts(Vec<NativeContentPart>),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type")]
+enum NativeContentPart {
+    #[serde(rename = "text")]
+    Text { text: String },
+    #[serde(rename = "image_url")]
+    ImageUrl { image_url: NativeImageUrl },
+}
+
+#[derive(Debug, Serialize)]
+struct NativeImageUrl {
+    url: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -356,7 +377,7 @@ impl OpenAiProvider {
                                 let content = value
                                     .get("content")
                                     .and_then(serde_json::Value::as_str)
-                                    .map(ToString::to_string);
+                                    .map(|text| NativeMessageContent::Text(text.to_string()));
                                 return NativeMessage {
                                     role: "assistant".to_string(),
                                     content,
@@ -377,7 +398,7 @@ impl OpenAiProvider {
                         let content = value
                             .get("content")
                             .and_then(serde_json::Value::as_str)
-                            .map(ToString::to_string);
+                            .map(|text| NativeMessageContent::Text(text.to_string()));
                         return NativeMessage {
                             role: "tool".to_string(),
                             content,
@@ -387,14 +408,49 @@ impl OpenAiProvider {
                     }
                 }
 
+                if m.role == "user" {
+                    return NativeMessage {
+                        role: "user".to_string(),
+                        content: Some(Self::convert_user_content(&m.content)),
+                        tool_call_id: None,
+                        tool_calls: None,
+                    };
+                }
+
                 NativeMessage {
                     role: m.role.clone(),
-                    content: Some(m.content.clone()),
+                    content: Some(NativeMessageContent::Text(m.content.clone())),
                     tool_call_id: None,
                     tool_calls: None,
                 }
             })
             .collect()
+    }
+
+    fn convert_user_content(content: &str) -> NativeMessageContent {
+        let (cleaned_text, image_refs) = crate::multimodal::parse_image_markers(content);
+        if image_refs.is_empty() {
+            return NativeMessageContent::Text(content.to_string());
+        }
+
+        let mut parts = Vec::with_capacity(image_refs.len().saturating_add(1));
+        let trimmed = cleaned_text.trim();
+        if !trimmed.is_empty() {
+            parts.push(NativeContentPart::Text {
+                text: trimmed.to_string(),
+            });
+        }
+        for url in image_refs {
+            parts.push(NativeContentPart::ImageUrl {
+                image_url: NativeImageUrl { url },
+            });
+        }
+
+        if parts.is_empty() {
+            NativeMessageContent::Text(content.to_string())
+        } else {
+            NativeMessageContent::Parts(parts)
+        }
     }
 
     fn parse_native_response(message: NativeResponseMessage) -> ProviderChatResponse {
@@ -824,6 +880,25 @@ impl Provider for OpenAiProvider {
         model: &str,
         temperature: f64,
     ) -> anyhow::Result<String> {
+        if !crate::multimodal::parse_image_markers(message).1.is_empty() {
+            let mut chat_messages = Vec::with_capacity(if system_prompt.is_some() { 2 } else { 1 });
+            if let Some(sys) = system_prompt {
+                chat_messages.push(ChatMessage::system(sys));
+            }
+            chat_messages.push(ChatMessage::user(message));
+            let (resp, _, _) = self
+                .chat_metered(
+                    ProviderChatRequest {
+                        messages: &chat_messages,
+                        tools: None,
+                    },
+                    model,
+                    temperature,
+                )
+                .await?;
+            return Ok(resp.text.unwrap_or_default());
+        }
+
         let credential = self.credential.as_ref().ok_or_else(|| {
             anyhow::anyhow!(
                 "OpenAI API key not set. Set `api_key` in config.toml or run `prx auth paste-token --provider openai`."

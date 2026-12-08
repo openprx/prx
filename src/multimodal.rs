@@ -8,6 +8,12 @@ use std::path::Path;
 const IMAGE_MARKER_PREFIX: &str = "[IMAGE:";
 const ALLOWED_IMAGE_MIME_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"];
 
+/// Bounded vision token budget per attached image (~4 high-detail 512x512 tiles
+/// on OpenAI/Codex `85 + 4 * 170 = 765`), used by context budget and send
+/// admission so inline `data:image/...;base64,...` markers are never tokenized
+/// as tens or hundreds of thousands of BPE text tokens.
+pub(crate) const ESTIMATED_TOKENS_PER_IMAGE: usize = 768;
+
 /// Marker kinds that something downstream acts on: `[IMAGE:...]` is resolved
 /// into a provider image payload by [`prepare_messages_for_provider`], the rest
 /// are turned into channel attachments by
@@ -229,6 +235,23 @@ pub fn project_image_markers_for_routing(content: &str) -> Cow<'_, str> {
     })
 }
 
+/// Pull a byte cut offset back to the opening `[` if it lands inside a
+/// complete actionable media marker, so truncation never leaves a half-sliced
+/// `[IMAGE:...` fragment.
+pub(crate) fn pull_back_before_straddled_media_marker(content: &str, cut: usize) -> usize {
+    let mut scan = 0usize;
+    while let Some(span) = find_media_marker(content, scan) {
+        if span.start >= cut {
+            break;
+        }
+        if span.end > cut {
+            return span.start;
+        }
+        scan = span.end;
+    }
+    cut
+}
+
 /// Truncate to `max_chars` characters without ever emitting half a marker.
 ///
 /// Compacted channel history is replayed to the provider verbatim, so a plain
@@ -247,18 +270,7 @@ fn truncate_preserving_media_markers(content: &str, max_chars: usize) -> Cow<'_,
 
     // Pull the cut back to the opening bracket of a straddled marker so the
     // whole marker lands in the dropped tail instead of being sliced.
-    let mut cut = char_cut;
-    let mut scan = 0usize;
-    while let Some(span) = find_media_marker(content, scan) {
-        if span.start >= cut {
-            break;
-        }
-        if span.end > cut {
-            cut = span.start;
-            break;
-        }
-        scan = span.end;
-    }
+    let cut = pull_back_before_straddled_media_marker(content, char_cut);
 
     let mut out = String::with_capacity(cut + TRUNCATION_ELLIPSIS.len());
     out.push_str(content.get(..cut).unwrap_or_default().trim_end());
@@ -938,5 +950,43 @@ mod tests {
             .expect_err("outside-workspace image must be rejected");
 
         assert!(error.to_string().contains("outside the active workspace"));
+    }
+
+    #[test]
+    fn context_token_accounting_bounds_large_base64_image_data_uri_markers() {
+        // 192 KiB synthetic base64 payload (~256 KiB characters): raw ASCII/BPE
+        // tokenization would count ~64,000+ tokens for a single screenshot.
+        let synthetic_b64 = STANDARD.encode(vec![0x5a_u8; 192 * 1024]);
+        let path_msg = vec![ChatMessage::user(
+            "[Image #1 clipboard 1718x256] [IMAGE:/state/chat-attachments/run/shot.png] Read bottom bar",
+        )];
+        let (cleaned_text, _) = parse_image_markers(&path_msg[0].content);
+        let data_uri_msg = vec![ChatMessage::user(compose_multimodal_message(
+            &cleaned_text,
+            &[format!("data:image/png;base64,{synthetic_b64}")],
+        ))];
+
+        let path_tokens = crate::context::budget::estimate_history_tokens_with_source(&path_msg).tokens;
+        let data_uri_tokens = crate::context::budget::estimate_history_tokens_with_source(&data_uri_msg).tokens;
+
+        assert_eq!(
+            path_tokens, data_uri_tokens,
+            "pre-multimodal path marker and post-multimodal base64 data URI must budget identically"
+        );
+        assert!(
+            (ESTIMATED_TOKENS_PER_IMAGE..ESTIMATED_TOKENS_PER_IMAGE + 64).contains(&data_uri_tokens),
+            "image token estimate must stay bounded (~768 + short prose), got {data_uri_tokens}"
+        );
+    }
+
+    #[test]
+    fn pull_back_before_straddled_media_marker_never_slices_an_image_marker() {
+        let prefix = "x".repeat(120);
+        let marker = "[IMAGE:/state/chat-attachments/run/abc-clipboard.png]";
+        let full = format!("{prefix}{marker} trailing");
+        let mid_marker_cut = prefix.len() + 15;
+        let safe_cut = pull_back_before_straddled_media_marker(&full, mid_marker_cut);
+        assert_eq!(safe_cut, prefix.len());
+        assert!(!full[..safe_cut].contains("[IMAGE:"));
     }
 }

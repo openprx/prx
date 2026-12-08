@@ -279,3 +279,109 @@ async fn file_mention_truncates_utf8_on_char_boundary() {
             .contains("@big.txt: content truncated to 64 KiB")
     );
 }
+
+#[tokio::test]
+async fn file_mention_resolves_image_across_personal_workspace_and_external_workdir() {
+    let state_dir = tempfile::tempdir().expect("test: state dir");
+    let personal_workspace = state_dir.path().join("workspace");
+    std::fs::create_dir_all(&personal_workspace).expect("test: create workspace");
+    let external_workdir = tempfile::tempdir().expect("test: external workdir");
+
+    let png = [
+        0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D', b'R', 0x00, 0x00,
+        0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x02, 0x00, 0x00, 0x00, 0xfd, 0xd4, 0x9a, 0x73,
+    ];
+    let personal_png = personal_workspace.join("personal.png");
+    std::fs::write(&personal_png, png).expect("test: write personal png");
+    let external_png = external_workdir.path().join("external.png");
+    std::fs::write(&external_png, png).expect("test: write external png");
+
+    // 1. Personal workspace @personal.png
+    let personal_registry = file_read_registry(&personal_workspace, false);
+    let enriched_personal = enrich_file_mentions_for_prompt(
+        "inspect @personal.png",
+        &personal_registry,
+        AutonomyLevel::Supervised,
+        &personal_workspace,
+    )
+    .await;
+    assert!(
+        enriched_personal.prompt.contains("[IMAGE:"),
+        "personal @personal.png must attach an [IMAGE:...] marker"
+    );
+    assert!(enriched_personal.visible_note.is_none());
+
+    // 2. External runtime.workdir @external.png (under TurnCallContext working_dir)
+    let security = Arc::new(SecurityPolicy {
+        autonomy: AutonomyLevel::ReadOnly,
+        workspace_dir: personal_workspace.clone(),
+        ..SecurityPolicy::default()
+    });
+    let external_registry: Vec<Box<dyn Tool>> = vec![Box::new(
+        FileReadTool::new(security, false).with_workdir(Some(external_workdir.path().to_path_buf())),
+    )];
+    let call_ctx = Arc::new(crate::context::call::TurnCallContext {
+        identity: crate::context::call::CallIdentity {
+            owner_id: "local".into(),
+            session_key: "s1".into(),
+            run_id: "r1".into(),
+            agent_id: None,
+            surface: crate::tools::capability::turn_state::TurnSurfaceKind::Interactive,
+            channel: "terminal".into(),
+            task_id: None,
+        },
+        authority: crate::context::call::CallAuthority {
+            level: AutonomyLevel::ReadOnly,
+            reason: crate::context::call::LevelReason::ServicePolicy,
+        },
+        place: crate::context::call::CallPlace {
+            workspace_root: personal_workspace.clone(),
+            working_dir: external_workdir.path().to_path_buf(),
+        },
+        model: crate::context::call::CallModel {
+            provider: "openai-codex".into(),
+            model: "gpt-6.2-sol".into(),
+            window_tokens: 200_000,
+            can_call_tools: true,
+        },
+        catalog_generation: crate::tools::capability::contract::CatalogGeneration([0_u8; 32]),
+        memory_partition: None,
+    });
+    let enriched_external = crate::context::call::scope(
+        Some(call_ctx.clone()),
+        enrich_file_mentions_for_prompt(
+            "inspect @external.png",
+            &external_registry,
+            AutonomyLevel::ReadOnly,
+            &personal_workspace,
+        ),
+    )
+    .await;
+    assert!(
+        enriched_external.prompt.contains("[IMAGE:"),
+        "external workdir @external.png must attach an [IMAGE:...] marker instead of UTF-8 file_read failure: {}",
+        enriched_external.prompt
+    );
+    assert!(enriched_external.visible_note.is_none());
+
+    // Verify prepare_messages_for_provider resolves the external workdir image under ReadOnly call context
+    let artifacts = crate::media::MediaArtifactOwner::for_workspace(&personal_workspace);
+    let prepared = crate::context::call::scope(
+        Some(call_ctx),
+        crate::multimodal::prepare_messages_for_provider(
+            &[crate::providers::ChatMessage::user(enriched_external.prompt)],
+            &crate::config::MultimodalConfig::default(),
+            artifacts.as_ref(),
+        ),
+    )
+    .await
+    .expect("test: external workdir @image resolves to data URI");
+    assert!(prepared.contains_images);
+    let first_msg = prepared.messages.first().expect("test: one prepared message");
+    let (_, refs) = crate::multimodal::parse_image_markers(&first_msg.content);
+    assert_eq!(refs.len(), 1);
+    assert!(
+        refs.first()
+            .is_some_and(|uri| uri.starts_with("data:image/png;base64,"))
+    );
+}

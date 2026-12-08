@@ -80,13 +80,29 @@ struct NativeMessage {
     tool_calls: Option<Vec<NativeToolCall>>,
 }
 
-/// Message content as sent on the wire. Unmarked messages keep the plain
-/// string form; only messages that carry a cache breakpoint use the array form.
+/// Message content as sent on the wire. Unmarked text messages keep the plain
+/// string form; messages with a cache breakpoint use `Marked`, and user
+/// messages carrying `[IMAGE:...]` markers use `Multimodal` parts.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 enum MessageContent {
     Text(String),
     Marked(Vec<MarkedTextBlock>),
+    Multimodal(Vec<MultimodalContentPart>),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type")]
+enum MultimodalContentPart {
+    #[serde(rename = "text")]
+    Text { text: String },
+    #[serde(rename = "image_url")]
+    ImageUrl { image_url: MultimodalImageUrl },
+}
+
+#[derive(Debug, Serialize)]
+struct MultimodalImageUrl {
+    url: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -399,6 +415,15 @@ impl OpenRouterProvider {
                     }
                 }
 
+                if m.role == "user" {
+                    return NativeMessage {
+                        role: "user".to_string(),
+                        content: Some(Self::convert_user_content(&m.content)),
+                        tool_call_id: None,
+                        tool_calls: None,
+                    };
+                }
+
                 NativeMessage {
                     role: m.role.clone(),
                     content: Some(MessageContent::Text(m.content.clone())),
@@ -407,6 +432,32 @@ impl OpenRouterProvider {
                 }
             })
             .collect()
+    }
+
+    fn convert_user_content(content: &str) -> MessageContent {
+        let (cleaned_text, image_refs) = crate::multimodal::parse_image_markers(content);
+        if image_refs.is_empty() {
+            return MessageContent::Text(content.to_string());
+        }
+
+        let mut parts = Vec::with_capacity(image_refs.len().saturating_add(1));
+        let trimmed = cleaned_text.trim();
+        if !trimmed.is_empty() {
+            parts.push(MultimodalContentPart::Text {
+                text: trimmed.to_string(),
+            });
+        }
+        for url in image_refs {
+            parts.push(MultimodalContentPart::ImageUrl {
+                image_url: MultimodalImageUrl { url },
+            });
+        }
+
+        if parts.is_empty() {
+            MessageContent::Text(content.to_string())
+        } else {
+            MessageContent::Multimodal(parts)
+        }
     }
 
     /// `convert_messages`, plus the cache breakpoints for `anthropic/` models.
@@ -551,6 +602,25 @@ impl Provider for OpenRouterProvider {
         model: &str,
         temperature: f64,
     ) -> anyhow::Result<String> {
+        if !crate::multimodal::parse_image_markers(message).1.is_empty() {
+            let mut chat_messages = Vec::with_capacity(if system_prompt.is_some() { 2 } else { 1 });
+            if let Some(sys) = system_prompt {
+                chat_messages.push(ChatMessage::system(sys));
+            }
+            chat_messages.push(ChatMessage::user(message));
+            let (resp, _, _) = self
+                .chat_metered(
+                    ProviderChatRequest {
+                        messages: &chat_messages,
+                        tools: None,
+                    },
+                    model,
+                    temperature,
+                )
+                .await?;
+            return Ok(resp.text.unwrap_or_default());
+        }
+
         let credential = self.credential.as_ref().ok_or_else(|| {
             anyhow::anyhow!("OpenRouter API key not set. Set `api_key` in config.toml or run `prx auth paste-token --provider openrouter`.")
         })?;
@@ -610,6 +680,13 @@ impl Provider for OpenRouterProvider {
         model: &str,
         temperature: f64,
     ) -> anyhow::Result<String> {
+        if crate::multimodal::count_image_markers(messages) > 0 {
+            let (resp, _, _) = self
+                .chat_metered(ProviderChatRequest { messages, tools: None }, model, temperature)
+                .await?;
+            return Ok(resp.text.unwrap_or_default());
+        }
+
         let credential = self.credential.as_ref().ok_or_else(|| {
             anyhow::anyhow!("OpenRouter API key not set. Set `api_key` in config.toml or run `prx auth paste-token --provider openrouter`.")
         })?;
@@ -1296,6 +1373,28 @@ mod tests {
     fn supports_streaming_returns_true() {
         let provider = OpenRouterProvider::new(Some("openrouter-test-credential"));
         assert!(provider.supports_streaming());
+    }
+
+    #[test]
+    fn convert_messages_serializes_user_image_markers_as_image_url_parts() {
+        let messages = vec![
+            ChatMessage::user("inspect status [IMAGE:data:image/png;base64,iVBORw0KGgo=]"),
+            ChatMessage::user("plain follow-up"),
+        ];
+        let converted = OpenRouterProvider::convert_messages(&messages);
+        assert_eq!(converted.len(), 2);
+
+        let first = serde_json::to_value(&converted[0]).expect("test: serialize image message");
+        assert_eq!(first["role"], "user");
+        let parts = first["content"].as_array().expect("test: parts array");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[0]["text"], "inspect status");
+        assert_eq!(parts[1]["type"], "image_url");
+        assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,iVBORw0KGgo=");
+
+        let second = serde_json::to_value(&converted[1]).expect("test: serialize plain message");
+        assert_eq!(second["content"], "plain follow-up");
     }
 }
 

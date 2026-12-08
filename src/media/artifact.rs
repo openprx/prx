@@ -130,6 +130,20 @@ impl MediaArtifactOwner {
         &self.artifact_dir
     }
 
+    /// Register a trusted local TUI `chat-attachments` root (`<state_dir>/chat-attachments`)
+    /// so user-attached clipboard and file-path copies remain readable by
+    /// [`Self::load`] even when `workspace_dir` or an external `runtime.workdir`
+    /// lives outside `<state_dir>` and autonomy is clamped below `Full` (such as
+    /// `ReadOnly` external-project inspection).
+    pub(crate) fn register_trusted_attachment_root(root: &Path) {
+        let registry = trusted_attachment_roots();
+        let mut guard = registry.lock();
+        push_unique_path(&mut guard, root.to_path_buf());
+        if let Ok(canon) = root.canonicalize() {
+            push_unique_path(&mut guard, canon);
+        }
+    }
+
     /// Admit a local file by copying the bytes read through a descriptor-safe
     /// workspace traversal into the owner-managed artifact store.
     pub async fn admit_workspace_file(&self, source: &str, max_bytes: usize) -> Result<PathBuf, ArtifactError> {
@@ -206,12 +220,15 @@ impl MediaArtifactOwner {
             }
         }
         let (bytes, resolved) = if full {
-            let resolved = crate::security::approval_operation::resolve_full_target(&self.workspace_dir, source)
+            let active_root = crate::context::call::working_dir().unwrap_or_else(|| self.workspace_dir.clone());
+            let resolved = crate::security::approval_operation::resolve_full_target(&active_root, source)
                 .await
                 .map_err(|_| ArtifactError::InvalidLocalFile(source.to_string()))?;
             (read_file_bounded(&resolved, max_bytes).await?, resolved)
-        } else {
+        } else if sandbox.is_some() {
             read_workspace_source_bounded(&self.workspace_dir, source, max_bytes).await?
+        } else {
+            self.read_below_full_bounded(source, max_bytes).await?
         };
         Ok(LoadedArtifact {
             bytes,
@@ -219,6 +236,67 @@ impl MediaArtifactOwner {
             content_type_hint: None,
             path_hint: Some(resolved),
         })
+    }
+
+    async fn read_below_full_bounded(
+        &self,
+        source: &str,
+        max_bytes: usize,
+    ) -> Result<(Vec<u8>, PathBuf), ArtifactError> {
+        let is_abs = Path::new(source).is_absolute();
+        let mut candidate_roots: Vec<(PathBuf, bool)> = Vec::new();
+        if let Some(working_dir) = crate::context::call::working_dir() {
+            let canon = working_dir.canonicalize().unwrap_or(working_dir);
+            if canon != self.workspace_dir {
+                candidate_roots.push((canon, false));
+            }
+        }
+        candidate_roots.push((self.workspace_dir.clone(), false));
+
+        if self.workspace_dir.file_name().is_some_and(|name| name == "workspace")
+            && let Some(parent) = self.workspace_dir.parent()
+        {
+            let sibling_attachments = parent.join("chat-attachments");
+            let canon = sibling_attachments.canonicalize().unwrap_or(sibling_attachments);
+            if !candidate_roots.iter().any(|(existing, _)| existing == &canon) {
+                candidate_roots.push((canon, true));
+            }
+        }
+        {
+            let registered = trusted_attachment_roots().lock().clone();
+            for root in registered {
+                let canon = root.canonicalize().unwrap_or(root);
+                if !candidate_roots.iter().any(|(existing, _)| existing == &canon) {
+                    candidate_roots.push((canon, true));
+                }
+            }
+        }
+
+        let mut first_non_outside: Option<ArtifactError> = None;
+        for (root, absolute_only) in candidate_roots {
+            if absolute_only && !is_abs {
+                continue;
+            }
+            if absolute_only && !root.exists() {
+                if Path::new(source).starts_with(&root) {
+                    return Err(ArtifactError::InvalidLocalFile(source.to_string()));
+                }
+                continue;
+            }
+            match read_workspace_source_bounded(&root, source, max_bytes).await {
+                Ok(found) => return Ok(found),
+                Err(ArtifactError::OutsideWorkspace(_)) => {}
+                Err(other) => {
+                    if is_abs {
+                        return Err(other);
+                    }
+                    if first_non_outside.is_none() {
+                        first_non_outside = Some(other);
+                    }
+                }
+            }
+        }
+        Err(first_non_outside.unwrap_or_else(|| ArtifactError::OutsideWorkspace(source.to_string())))
     }
 
     async fn fetch_remote(&self, source: &str, max_bytes: usize) -> Result<LoadedArtifact, ArtifactError> {
@@ -698,6 +776,17 @@ fn sanitize_extension(extension: &str) -> String {
         .collect::<String>()
         .to_ascii_lowercase();
     if value.is_empty() { "bin".to_string() } else { value }
+}
+
+fn trusted_attachment_roots() -> &'static RegistryMutex<Vec<PathBuf>> {
+    static TRUSTED_ATTACHMENT_ROOTS: OnceLock<RegistryMutex<Vec<PathBuf>>> = OnceLock::new();
+    TRUSTED_ATTACHMENT_ROOTS.get_or_init(|| RegistryMutex::new(Vec::new()))
+}
+
+fn push_unique_path(list: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if !list.iter().any(|existing| existing == &candidate) {
+        list.push(candidate);
+    }
 }
 
 fn io_error(path: &Path, error: std::io::Error) -> ArtifactError {

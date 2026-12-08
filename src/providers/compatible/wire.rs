@@ -254,7 +254,29 @@ pub(super) struct ResponsesRequest {
 #[derive(Debug, Serialize)]
 pub(super) struct ResponsesInput {
     pub(super) role: String,
-    pub(super) content: String,
+    pub(super) content: ResponsesInputContent,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub(super) enum ResponsesInputContent {
+    Text(String),
+    Parts(Vec<ResponsesInputPart>),
+}
+
+impl PartialEq<&str> for ResponsesInputContent {
+    fn eq(&self, other: &&str) -> bool {
+        matches!(self, Self::Text(text) if text == *other)
+    }
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "type")]
+pub(super) enum ResponsesInputPart {
+    #[serde(rename = "input_text")]
+    InputText { text: String },
+    #[serde(rename = "input_image")]
+    InputImage { image_url: String },
 }
 
 #[derive(Debug, Deserialize)]

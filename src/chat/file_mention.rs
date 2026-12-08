@@ -104,10 +104,18 @@ pub(super) async fn enrich_file_mentions_for_prompt(
     let mut sections = Vec::new();
     let mut visible_notes = Vec::new();
     let file_read = tools_registry.iter().find(|tool| tool.supports_name("file_read"));
+    let call_working_dir = crate::context::call::working_dir();
+    let effective_dir = call_working_dir.as_deref().unwrap_or(workspace_dir);
 
     let full = autonomy == crate::security::AutonomyLevel::Full;
     for mention in mentions.iter().take(FILE_MENTION_MAX_FILES) {
-        if let Some(image_path) = super::attachments::mentioned_image_path(&mention.path, workspace_dir, full) {
+        let resolved_image =
+            super::attachments::mentioned_image_path(&mention.path, effective_dir, full).or_else(|| {
+                (effective_dir != workspace_dir)
+                    .then(|| super::attachments::mentioned_image_path(&mention.path, workspace_dir, full))
+                    .flatten()
+            });
+        if let Some(image_path) = resolved_image {
             sections.push(format!(
                 "### {}\nPath: {}\n\n[IMAGE:{image_path}]",
                 mention.token, mention.path

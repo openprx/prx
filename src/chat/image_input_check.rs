@@ -37,7 +37,9 @@ pub(super) fn refuses_image_input(
     workspace_dir: &Path,
     autonomy: crate::security::AutonomyLevel,
 ) -> bool {
-    if !carries_image(input, workspace_dir, autonomy == crate::security::AutonomyLevel::Full) {
+    let full = autonomy == crate::security::AutonomyLevel::Full;
+    let effective_dir = service.publication_scope().generation.effective.effective_working_dir();
+    if !carries_image(input, effective_dir, workspace_dir, full) {
         return false;
     }
     let mode = if cfg!(feature = "terminal-tui") {
@@ -98,10 +100,152 @@ pub(super) fn refusal_notice(model: &str, returned: RefusedInputReturn) -> Strin
 
 /// Whether `input` carries an image: a live `[IMAGE:...]` marker, or an
 /// `@path` mention (within the per-message mention limit) of an image file.
-fn carries_image(input: &str, workspace_dir: &Path, full: bool) -> bool {
+fn carries_image(input: &str, effective_dir: &Path, workspace_dir: &Path, full: bool) -> bool {
     !crate::multimodal::parse_image_markers(input).1.is_empty()
         || super::file_mention::extract_file_mentions(input)
             .iter()
             .take(super::file_mention::FILE_MENTION_MAX_FILES)
-            .any(|mention| super::attachments::mentioned_image_path(&mention.path, workspace_dir, full).is_some())
+            .any(|mention| {
+                super::attachments::mentioned_image_path(&mention.path, effective_dir, full).is_some()
+                    || (effective_dir != workspace_dir
+                        && super::attachments::mentioned_image_path(&mention.path, workspace_dir, full).is_some())
+            })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::traits::{ChatMessage, Provider, ProviderCapabilities};
+    use async_trait::async_trait;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingVisionAdapterProvider {
+        http_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Provider for CountingVisionAdapterProvider {
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities {
+                native_tool_calling: true,
+                vision: true,
+            }
+        }
+
+        fn supports_streaming(&self) -> bool {
+            true
+        }
+
+        async fn chat_with_system(
+            &self,
+            _system_prompt: Option<&str>,
+            _message: &str,
+            _model: &str,
+            _temperature: f64,
+        ) -> anyhow::Result<String> {
+            self.http_calls.fetch_add(1, Ordering::SeqCst);
+            Ok("ok".to_string())
+        }
+    }
+
+    fn tiny_png() -> [u8; 33] {
+        [
+            0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D', b'R', 0x00,
+            0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde,
+        ]
+    }
+
+    #[tokio::test]
+    async fn text_only_model_refuses_clipboard_and_external_workdir_image_before_provider_call_and_preserves_draft() {
+        let workspace = tempfile::tempdir().expect("test: workspace");
+        let external_workdir = tempfile::tempdir().expect("test: external workdir");
+        std::fs::write(external_workdir.path().join("shot.png"), tiny_png()).expect("test: write shot.png");
+
+        let mut config = crate::config::Config::default();
+        config.workspace_dir = workspace.path().to_path_buf();
+        config.runtime.workdir = Some(external_workdir.path().to_path_buf());
+        let admission =
+            crate::agent::turn_tests::admission::AdmittedTurn::with_config(config, "hello", Arc::new(Vec::new())).await;
+        let service = admission.decision().service;
+
+        let http_calls = Arc::new(AtomicUsize::new(0));
+        let provider = CountingVisionAdapterProvider {
+            http_calls: Arc::clone(&http_calls),
+        };
+
+        let codex_provider = crate::providers::openai_codex::OpenAiCodexProvider::new(
+            &crate::providers::ProviderRuntimeOptions::default(),
+        );
+
+        // 1. Vision-capable openai-codex/gpt-6.2-sol accepts both clipboard marker and @shot.png
+        assert!(!refuses_image_input(
+            "[Image #1 clipboard 4x3] [IMAGE:/state/chat-attachments/run/abc.png] inspect",
+            &codex_provider,
+            "openai-codex",
+            "gpt-6.2-sol",
+            service,
+            workspace.path(),
+            crate::security::AutonomyLevel::Full,
+        ));
+        assert!(!refuses_image_input(
+            "inspect @shot.png",
+            &codex_provider,
+            "openai-codex",
+            "gpt-6.2-sol",
+            service,
+            workspace.path(),
+            crate::security::AutonomyLevel::ReadOnly,
+        ));
+
+        // 2. Text-only catalog model (deepseek/deepseek-flash is active with vision_input = false)
+        //    refuses both clipboard marker and external-workdir @shot.png, with zero HTTP calls
+        //    and draft preserved!
+        assert!(refuses_image_input(
+            "[Image #1 clipboard 4x3] [IMAGE:/state/chat-attachments/run/abc.png] inspect",
+            &provider,
+            "deepseek",
+            "deepseek-flash",
+            service,
+            workspace.path(),
+            crate::security::AutonomyLevel::Full,
+        ));
+        assert!(refuses_image_input(
+            "inspect @shot.png",
+            &provider,
+            "deepseek",
+            "deepseek-flash",
+            service,
+            workspace.path(),
+            crate::security::AutonomyLevel::ReadOnly,
+        ));
+        assert!(!refuses_image_input(
+            "ordinary text turn without images",
+            &provider,
+            "deepseek",
+            "deepseek-flash",
+            service,
+            workspace.path(),
+            crate::security::AutonomyLevel::Full,
+        ));
+        assert_eq!(
+            http_calls.load(Ordering::SeqCst),
+            0,
+            "capability refusal must happen before any provider transport call"
+        );
+
+        #[cfg(feature = "terminal-tui")]
+        {
+            let mirror = parking_lot::Mutex::new(crate::chat::tui::TuiState::new("deepseek", "deepseek-flash"));
+            let (dispatcher, _rx) = crate::chat::dispatcher::ChatDispatcher::new();
+            let draft_text = "inspect @shot.png";
+            let returned = return_refused_input(draft_text, true, &mirror, &dispatcher);
+            assert_eq!(returned, RefusedInputReturn::InputBox);
+            assert_eq!(mirror.lock().input.text(), draft_text);
+            let notice = refusal_notice("deepseek/deepseek-flash", returned);
+            assert!(notice.contains("cannot read images"), "{notice}");
+        }
+
+        let _ = ChatMessage::user("keep import live without terminal-tui");
+    }
 }

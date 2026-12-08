@@ -2,7 +2,8 @@
 
 use super::usage::OpenAiCompatibleUsage;
 use super::wire::{
-    ApiChatResponse, ResponsesInput, ResponsesResponse, SseEvent, StreamChunkResponse, StreamSseToolCall,
+    ApiChatResponse, ResponsesInput, ResponsesInputContent, ResponsesInputPart, ResponsesResponse, SseEvent,
+    StreamChunkResponse, StreamSseToolCall,
 };
 use super::{MAX_STREAMED_TOOL_CALL_INDEX, STREAM_DECODER_LABEL};
 use crate::providers::liveness;
@@ -621,9 +622,15 @@ pub(super) fn build_responses_prompt(messages: &[ChatMessage]) -> (Option<String
             continue;
         }
 
+        let content = if message.role == "user" {
+            build_responses_user_content(&message.content)
+        } else {
+            ResponsesInputContent::Text(message.content.clone())
+        };
+
         input.push(ResponsesInput {
             role: normalize_responses_role(&message.role).to_string(),
-            content: message.content.clone(),
+            content,
         });
     }
 
@@ -634,6 +641,30 @@ pub(super) fn build_responses_prompt(messages: &[ChatMessage]) -> (Option<String
     };
 
     (instructions, input)
+}
+
+fn build_responses_user_content(content: &str) -> ResponsesInputContent {
+    let (cleaned_text, image_refs) = crate::multimodal::parse_image_markers(content);
+    if image_refs.is_empty() {
+        return ResponsesInputContent::Text(content.to_string());
+    }
+
+    let mut parts = Vec::with_capacity(image_refs.len().saturating_add(1));
+    let trimmed = cleaned_text.trim();
+    if !trimmed.is_empty() {
+        parts.push(ResponsesInputPart::InputText {
+            text: trimmed.to_string(),
+        });
+    }
+    for image_url in image_refs {
+        parts.push(ResponsesInputPart::InputImage { image_url });
+    }
+
+    if parts.is_empty() {
+        ResponsesInputContent::Text(content.to_string())
+    } else {
+        ResponsesInputContent::Parts(parts)
+    }
 }
 
 pub(super) fn extract_responses_text(response: ResponsesResponse) -> Option<String> {

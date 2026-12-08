@@ -1448,3 +1448,25 @@ async fn openai_stream_done_without_finish_reason_refuses_a_name_only_call() {
     assert!(error.to_string().contains("incomplete"), "got {error}");
     assert_eq!(openai_completed_calls(&results), 0);
 }
+
+#[test]
+fn convert_messages_serializes_user_image_markers_as_image_url_parts() {
+    let messages = vec![
+        ChatMessage::user("inspect status [IMAGE:data:image/png;base64,iVBORw0KGgo=]"),
+        ChatMessage::user("plain follow-up"),
+    ];
+    let converted = OpenAiProvider::convert_messages(&messages);
+    assert_eq!(converted.len(), 2);
+
+    let first = serde_json::to_value(&converted[0]).expect("test: serialize image message");
+    assert_eq!(first["role"], "user");
+    let parts = first["content"].as_array().expect("test: parts array");
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0]["type"], "text");
+    assert_eq!(parts[0]["text"], "inspect status");
+    assert_eq!(parts[1]["type"], "image_url");
+    assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,iVBORw0KGgo=");
+
+    let second = serde_json::to_value(&converted[1]).expect("test: serialize plain message");
+    assert_eq!(second["content"], "plain follow-up");
+}

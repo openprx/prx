@@ -41,6 +41,7 @@ fn truncate_to_cap(content: &str, original_len: usize, cap: usize) -> String {
     while end > 0 && !content.is_char_boundary(end) {
         end -= 1;
     }
+    end = crate::multimodal::pull_back_before_straddled_media_marker(content, end);
     let truncated = &content[..end];
     format!("{truncated}{marker}")
 }

@@ -307,8 +307,10 @@ pub(super) struct AttachmentStore {
 #[cfg(feature = "terminal-tui")]
 impl AttachmentStore {
     pub(super) fn new(state_dir: &Path) -> Self {
+        let root = state_dir.join("chat-attachments");
+        crate::media::MediaArtifactOwner::register_trusted_attachment_root(&root);
         Self {
-            root: state_dir.join("chat-attachments"),
+            root,
             run_dir: None,
             lock: None,
             created: Vec::new(),
@@ -404,6 +406,7 @@ impl AttachmentStore {
             return Ok(dir.clone());
         }
         crate::util::create_private_dir_all(&self.root)?;
+        crate::media::MediaArtifactOwner::register_trusted_attachment_root(&self.root);
         let run_id = format!("{}-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"), std::process::id());
         let dir = self.root.join(run_id);
         crate::util::create_private_dir_all(&dir)?;
@@ -517,7 +520,9 @@ fn create_private_file(path: &Path, reuse: bool) -> std::io::Result<std::fs::Fil
 /// copies stored messages name is not known. Run at chat start.
 #[cfg(feature = "terminal-tui")]
 pub(super) fn sweep_dead_runs(state_dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(state_dir.join("chat-attachments")) else {
+    let attachments_root = state_dir.join("chat-attachments");
+    crate::media::MediaArtifactOwner::register_trusted_attachment_root(&attachments_root);
+    let Ok(entries) = std::fs::read_dir(attachments_root) else {
         return;
     };
     let mut removed = 0usize;
