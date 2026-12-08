@@ -69,7 +69,10 @@ pub(super) fn context_handoff_has_one_production_owner_and_exact_lookup_is_regis
     assert!(tools.contains("TranscriptHistoryLookupTool::new(memory.clone())"));
     let policy =
         fs::read_to_string(repository_root().join("src/security/policy.rs")).expect("read src/security/policy.rs");
-    assert!(policy.contains("\"transcript_history_lookup\""));
+    assert!(policy.contains("pub use read_only_tools::{READ_ONLY_TOOLS, is_read_only_tool};"));
+    let read_only_tools = fs::read_to_string(repository_root().join("src/security/policy/read_only_tools.rs"))
+        .expect("read src/security/policy/read_only_tools.rs");
+    assert!(read_only_tools.contains("\"transcript_history_lookup\""));
 
     for relative in [
         "src/agent/turn_engine.rs",

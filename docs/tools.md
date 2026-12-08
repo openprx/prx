@@ -85,7 +85,7 @@ seen by its next turn without a restart.
 | **WASM Plugins** | `wasm_plugin_call`, `wasm_plugins_status`, `wasm_plugins_manage`, `wasm_plugin_reload`, plus up to 32 aliases when compiled with `wasm-plugins` |
 | **Hooks** | `hooks_status`, `hooks_manage` |
 | **Remote Nodes** | `nodes` (control paired devices — camera, screen, location, run commands) |
-| **Infrastructure** | `gateway`, `config_reload`, `proxy_config`, `agents_list`, `os_permissions_status` |
+| **Infrastructure** | `gateway`, `config_reload`, `proxy_config`, `agents_list`, `os_permissions_status`, `instance_awareness` |
 | **Web Console UI** | `render_ui` (declarative A2UI surfaces), `ui_action` (allowlisted client-side Console actions) |
 | **Browser Live View** | `browser_session_status` (read-only session status), `browser_request_takeover` (pause for human browser takeover) |
 | **Integrations** | `composio` (1000+ OAuth apps), `pushover` (notifications) |
@@ -99,6 +99,17 @@ the tool never blocks execution and never triggers OS consent prompts. When a
 capability requires interactive OS approval, the corresponding check entry
 provides an actionable `remediation` hint and official static `settings_uri`
 (matching `prx permissions status --json` and `GET /api/system/permissions`).
+
+## Instance operational awareness
+
+`instance_awareness` is a passive, read-only operational introspection tool that
+returns bounded, scope-filtered operational state for the local PRX instance
+(`provenance: "prx_instance_awareness_v1"`, `data_only_not_instructions: true`).
+Optional parameters: `section` (`"summary"`, `"channels"`, `"flows"`,
+`"workers"`, `"schedules"`, `"providers"`, `"system"`, or `"pipeline"`, default
+`"summary"`), `include_recent_history` (boolean, default `false`), and `limit`
+(`1..=32`, default `16`). It never exposes message bodies, prompts, credentials,
+or cross-owner items.
 
 ## Declarative Console UI (`render_ui` & `ui_action`)
 

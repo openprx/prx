@@ -43,6 +43,7 @@ pub mod gateway;
 pub mod http_request;
 pub mod image;
 pub mod image_info;
+pub mod instance_awareness;
 mod limits;
 pub(crate) mod owner_filesystem;
 mod owner_filesystem_dispatch;
@@ -121,6 +122,7 @@ pub use gateway::GatewayTool;
 pub use http_request::HttpRequestTool;
 pub use image::ImageTool;
 pub use image_info::ImageInfoTool;
+pub use instance_awareness::{INSTANCE_AWARENESS_TOOL_NAME, InstanceAwarenessTool};
 pub use mcp::{McpStatusTool, McpTool};
 pub use memory_forget::MemoryForgetTool;
 pub use memory_get::MemoryGetTool;
@@ -212,6 +214,7 @@ pub const STATIC_PUBLIC_TOOL_NAMES: &[&str] = &[
     "proxy_config",
     "agents_list",
     "os_permissions_status",
+    "instance_awareness",
     "render_ui",
     "ui_action",
     "browser_session_status",
@@ -599,6 +602,7 @@ pub fn all_tools_with_runtime_ext_and_extensions(
     // Vision tools are always available
     tool_arcs.push(Arc::new(ImageInfoTool::new(security.clone())));
     tool_arcs.push(Arc::new(OsPermissionsStatusTool::new()));
+    tool_arcs.push(Arc::new(InstanceAwarenessTool::new(shared_config.clone())));
     tool_arcs.push(Arc::new(RenderUiTool::new()));
     tool_arcs.push(Arc::new(UiActionTool::new()));
     tool_arcs.push(Arc::new(BrowserSessionStatusTool::new()));
@@ -798,8 +802,8 @@ mod tests {
 
     #[test]
     fn static_public_tool_inventory_is_complete_unique_and_documented() {
-        // 62 since `browser_session_status` and `browser_request_takeover`.
-        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 62);
+        // 63 since `instance_awareness`.
+        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 63);
         let unique = STATIC_PUBLIC_TOOL_NAMES.iter().copied().collect::<HashSet<_>>();
         assert_eq!(unique.len(), STATIC_PUBLIC_TOOL_NAMES.len());
 
