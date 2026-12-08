@@ -42,12 +42,42 @@ fn scaffold_creates_all_md_files() {
 
 #[test]
 fn scaffold_creates_all_subdirectories() {
-    let tmp = TempDir::new().unwrap();
+    let tmp = TempDir::new().expect("test: tempdir");
     let ctx = ProjectContext::default();
-    scaffold_workspace(tmp.path(), &ctx).unwrap();
+    scaffold_workspace(tmp.path(), &ctx).expect("test: scaffold workspace");
 
-    for dir in &["sessions", "memory", "state", "cron", "skills"] {
+    for dir in &[
+        "sessions",
+        "memory",
+        "state",
+        "cron",
+        "skills",
+        "projects",
+        "docs",
+        "artifacts",
+        "tmp",
+    ] {
         assert!(tmp.path().join(dir).is_dir(), "missing subdirectory: {dir}");
+    }
+
+    for stray in &["reports", "handoffs", "scratch", "runtime", "workers"] {
+        assert!(
+            !tmp.path().join(stray).exists(),
+            "scaffold must not create stray root directory: {stray}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        for private_dir in &["memory", "state"] {
+            let mode = fs::metadata(tmp.path().join(private_dir))
+                .expect("test: private dir metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700, "{private_dir} must keep 0700 permissions");
+        }
     }
 }
 
@@ -465,4 +495,189 @@ async fn scaffold_full_personalization() {
         .await
         .unwrap();
     assert!(heartbeat.contains("Claw"));
+}
+
+#[test]
+fn agents_md_defines_workspace_organization_for_main_and_workers() {
+    let tmp = TempDir::new().expect("test: tempdir");
+    scaffold_workspace(tmp.path(), &ProjectContext::default()).expect("test: scaffold workspace");
+
+    let agents = fs::read_to_string(tmp.path().join("AGENTS.md")).expect("test: read AGENTS.md");
+    let write_pos = agents
+        .find("### Write It Down")
+        .expect("test: Write It Down heading present");
+    let org_pos = agents
+        .find("## Workspace Organization (main and workers)")
+        .expect("test: Workspace Organization heading present");
+    let guardian_pos = agents
+        .find("## Guardian Boundaries & Privacy")
+        .expect("test: Guardian Boundaries heading present");
+    assert!(
+        write_pos < org_pos && org_pos < guardian_pos,
+        "Workspace Organization section must sit between Write It Down and Guardian Boundaries"
+    );
+    for expected in &[
+        "`projects/<project_id>/`",
+        "`docs/`",
+        "`artifacts/`",
+        "`tmp/`",
+        "Explicit user-provided paths take precedence within authorized boundaries.",
+        "`expected_sha256`",
+        "Workers follow the exact same rules.",
+        "Keep legacy user files readable in place; never automatically move, reorganize, or delete existing user files",
+    ] {
+        assert!(
+            agents.contains(expected),
+            "AGENTS.md missing expected guidance: {expected}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn full_init_creates_org_subdirs_is_idempotent_and_preserves_legacy_files_and_permissions() {
+    let tmp = TempDir::new().expect("test: tempdir");
+    let target_dir = tmp.path();
+    let workspace_dir = target_dir.join("workspace");
+
+    crate::config::init::Spec::Full
+        .generate(target_dir, false)
+        .await
+        .expect("test: initial full init");
+
+    for dir in &[
+        "sessions",
+        "memory",
+        "state",
+        "cron",
+        "skills",
+        "identities",
+        "projects",
+        "docs",
+        "artifacts",
+        "tmp",
+    ] {
+        assert!(
+            workspace_dir.join(dir).is_dir(),
+            "missing workspace dir after init: {dir}"
+        );
+    }
+    let main_agents_path = workspace_dir.join("identities/main/AGENTS.md");
+    let initial_agents = fs::read_to_string(&main_agents_path).expect("test: read managed AGENTS.md");
+    assert!(
+        initial_agents.contains("## Workspace Organization (main and workers)"),
+        "fresh init AGENTS.md must include Workspace Organization"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        for private_path in [
+            workspace_dir.clone(),
+            workspace_dir.join("memory"),
+            workspace_dir.join("state"),
+        ] {
+            let mode = fs::metadata(&private_path)
+                .expect("test: private path metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700, "{} must remain 0700", private_path.display());
+        }
+    }
+
+    let snapshot_entries = |root: &std::path::Path| -> std::collections::BTreeMap<String, Vec<u8>> {
+        let mut entries = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(root).expect("test: read workspace root") {
+            let entry = entry.expect("test: workspace entry");
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            if path.is_file() {
+                entries.insert(name, fs::read(&path).expect("test: read file"));
+            } else if path.is_dir() {
+                entries.insert(format!("{name}/"), Vec::new());
+            }
+        }
+        entries
+    };
+
+    let tree_v1 = snapshot_entries(&workspace_dir);
+    crate::config::init::Spec::Full
+        .generate(target_dir, true)
+        .await
+        .expect("test: repeated full init");
+    let tree_v2 = snapshot_entries(&workspace_dir);
+    assert_eq!(
+        tree_v1, tree_v2,
+        "repeated init must keep workspace entries byte-identical"
+    );
+    assert_eq!(
+        fs::read_to_string(&main_agents_path).expect("test: read managed AGENTS.md after repeat"),
+        initial_agents,
+        "repeated init must keep managed AGENTS.md byte-identical"
+    );
+
+    // Simulate an upgraded workspace with customized AGENTS.md, legacy root report, and legacy index.
+    let custom_agents = "# Custom Operating Protocol\nKeep custom operator instructions untouched.\n";
+    fs::write(&main_agents_path, custom_agents).expect("test: write custom AGENTS.md");
+    let legacy_report_path = workspace_dir.join("PRX-LEGACY-REPORT.md");
+    let legacy_report = "# Legacy Report\nBuild: v0.9.0\n";
+    fs::write(&legacy_report_path, legacy_report).expect("test: write legacy root report");
+    let legacy_index_path = workspace_dir.join("LEGACY-INDEX.md");
+    let legacy_index = "- [Legacy Report](PRX-LEGACY-REPORT.md)\n";
+    fs::write(&legacy_index_path, legacy_index).expect("test: write legacy root index");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&legacy_report_path, fs::Permissions::from_mode(0o640))
+            .expect("test: set custom legacy file mode");
+        fs::set_permissions(workspace_dir.join("docs"), fs::Permissions::from_mode(0o750))
+            .expect("test: set custom docs dir mode");
+    }
+
+    crate::config::init::Spec::Full
+        .generate(target_dir, true)
+        .await
+        .expect("test: upgrade full init");
+    crate::identity::root::initialize(&workspace_dir, &ProjectContext::default())
+        .expect("test: upgrade root::initialize");
+
+    assert_eq!(
+        fs::read_to_string(&main_agents_path).expect("test: custom AGENTS.md preserved"),
+        custom_agents,
+        "upgrade init must never overwrite custom AGENTS.md"
+    );
+    assert_eq!(
+        fs::read_to_string(&legacy_report_path).expect("test: legacy root report preserved"),
+        legacy_report,
+        "upgrade init must never move or alter legacy root report"
+    );
+    assert_eq!(
+        fs::read_to_string(&legacy_index_path).expect("test: legacy root index preserved"),
+        legacy_index,
+        "upgrade init must keep legacy index references valid"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let report_mode = fs::metadata(&legacy_report_path)
+            .expect("test: legacy report metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            report_mode, 0o640,
+            "existing user file permissions must remain unchanged"
+        );
+        let docs_mode = fs::metadata(workspace_dir.join("docs"))
+            .expect("test: docs metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            docs_mode, 0o750,
+            "existing user directory permissions must remain unchanged"
+        );
+    }
 }

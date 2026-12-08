@@ -3,6 +3,8 @@ use anyhow::{Context, Result};
 use std::io::Write;
 use std::path::Path;
 
+pub const WORKSPACE_ORG_SUBDIRS: [&str; 4] = ["projects", "docs", "artifacts", "tmp"];
+
 #[derive(Debug, Clone, Default)]
 pub struct ProjectContext {
     pub user_name: String,
@@ -32,6 +34,9 @@ pub fn scaffold_workspace(workspace_dir: &Path, ctx: &ProjectContext) -> Result<
         crate::util::create_private_dir_all(&workspace_dir.join(subdir))?;
     }
     for subdir in ["sessions", "cron", "skills"] {
+        std::fs::create_dir_all(workspace_dir.join(subdir))?;
+    }
+    for subdir in WORKSPACE_ORG_SUBDIRS {
         std::fs::create_dir_all(workspace_dir.join(subdir))?;
     }
     let files: &[(&str, String)] = &[
@@ -107,6 +112,10 @@ fn ws_agents_template(agent: &str) -> String {
          - When your guardian says \"remember this\" -> store it in SQLite (`memory_store`, using `scope=\"global\"` for guardian-wide preferences) and promote verified architectural rules to curated `MEMORY.md`.\n\
          - When editing shared Markdown files, pass `expected_sha256` to `file_edit` / `file_write` so concurrent sessions never clobber each other.\n\
          - When you uncover a problem or learn a lesson -> update the core files (`AGENTS.md`, `SOUL.md`, `TOOLS.md`, `THINKING.md`, or the relevant skill) so efficiency keeps rising.\n\n\
+         ## Workspace Organization (main and workers)\n\n\
+         - Keep the workspace root for product-defined entry/context files (`USER.md`, `TOOLS.md`, `HEARTBEAT.md`, `BOOTSTRAP.md`, `MEMORY.md`) and fixed directories only; do not create ad hoc reports, handoffs, scripts, or temporary folders in the workspace root or inside runtime state directories (`runtime/`, `workers/`, `self/`, `xin/`, `ramflux/`).\n\
+         - Before writing, check the active project, existing paths, and indexes; reuse stable locations and update the existing document in place instead of creating duplicates. Place project documents, handoffs, and QA records under `projects/<project_id>/` (alongside `projects/<project_id>/MEMORY.md`) or inside the active project repository's established conventions. Keep cross-project shared documents in `docs/`, final deliverables in `artifacts/`, and temporary scratch data in `tmp/` \u{2014} never mix scratch files into durable documents or invent parallel directory trees.\n\
+         - Explicit user-provided paths take precedence within authorized boundaries. Maintain one authoritative index per scope with stable references traceable by project and version/build. Coordinate shared writes and pass `expected_sha256` for concurrent edits. Workers follow the exact same rules. Keep legacy user files readable in place; never automatically move, reorganize, or delete existing user files without previewing first and obtaining explicit user approval.\n\n\
          ## Guardian Boundaries & Privacy\n\n\
          - Report any privacy-sensitive matter to your guardian immediately.\n\
          - Never leak private data, unrelated project facts, or credentials.\n\

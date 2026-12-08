@@ -1158,6 +1158,15 @@ fn finish_after_commit(
             )
         })?;
     }
+    for subdir in &crate::identity::scaffold::WORKSPACE_ORG_SUBDIRS {
+        std::fs::create_dir_all(workspace_dir.join(subdir)).with_context(|| {
+            let dir_text = target_dir.display().to_string();
+            crate::i18n::tr_args(
+                "init.error.create_workspace_subdir",
+                &[("subdir", subdir), ("dir", &dir_text)],
+            )
+        })?;
+    }
     crate::util::create_private_dir_all(&workspace_dir.join("state")).with_context(|| {
         let dir_text = target_dir.display().to_string();
         crate::i18n::tr_args(

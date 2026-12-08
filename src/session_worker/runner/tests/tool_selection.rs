@@ -350,4 +350,69 @@ fn worker_system_prompt_keeps_agent_instructions_without_a_static_tool_catalog()
     assert!(prompt.contains("Worker role identity sentinel"));
     assert!(prompt.contains("## Additional Role Instructions"));
     assert!(prompt.contains("Never claim that a file, command, or check succeeded"));
+    assert!(prompt.contains("### Workspace Organization"));
+    assert!(prompt.contains("`projects/<project_id>/`"));
+    assert!(prompt.contains("`docs/`"));
+    assert!(prompt.contains("`artifacts/`"));
+    assert!(prompt.contains("`tmp/`"));
+    assert!(prompt.contains("`expected_sha256`"));
+}
+
+#[test]
+fn worker_system_prompt_injects_workspace_organization_for_default_compact_and_aieos_workers() {
+    let workspace = tempfile::TempDir::new().expect("test: workspace");
+    let custom_identity = workspace.path().join("identity/custom-worker");
+    std::fs::create_dir_all(&custom_identity).expect("test: create custom worker identity dir");
+    std::fs::write(
+        custom_identity.join("AGENTS.md"),
+        "# Custom Worker Protocol\nNo workspace layout rules listed here.\n",
+    )
+    .expect("test: write custom worker AGENTS.md");
+
+    let mut config = Config::default();
+    config.workspace_dir = workspace.path().to_path_buf();
+    config.active_project_id = Some("proj-worker".to_owned());
+
+    // 1. Default leaf worker prompt (no custom system_prompt, no identity_dir).
+    let mut default_manifest = base_manifest(workspace.path(), "leaf-default");
+    default_manifest.model = "k3".to_owned();
+    default_manifest.system_prompt = None;
+    default_manifest.identity_dir = None;
+    let default_prompt = build_worker_system_prompt(&default_manifest, &config, true);
+
+    // 2. Custom identity worker without Workspace Organization in AGENTS.md + compact_context = true.
+    let mut compact_config = config.clone();
+    compact_config.agent.compact_context = true;
+    let mut custom_manifest = base_manifest(workspace.path(), "leaf-custom");
+    custom_manifest.model = "k3".to_owned();
+    custom_manifest.identity_dir = Some("identity/custom-worker".to_owned());
+    let compact_custom_prompt = build_worker_system_prompt(&custom_manifest, &compact_config, true);
+
+    // 3. AIEOS parent identity configuration.
+    let mut aieos_config = config;
+    aieos_config.identity = crate::config::IdentityConfig {
+        format: "aieos".to_owned(),
+        aieos_path: None,
+        aieos_inline: Some(r#"{"identity":{"names":{"first":"PRXAgent"}}}"#.to_owned()),
+    };
+    let aieos_worker_prompt = build_worker_system_prompt(&default_manifest, &aieos_config, true);
+
+    for (label, prompt) in [
+        ("default leaf worker", &default_prompt),
+        ("compact custom-identity worker", &compact_custom_prompt),
+        ("aieos worker", &aieos_worker_prompt),
+    ] {
+        for expected in [
+            "### Workspace Organization",
+            "`projects/proj-worker/`",
+            "`docs/`",
+            "`artifacts/`",
+            "`tmp/`",
+            "`expected_sha256`",
+            "Explicit user-provided paths take precedence within authorized boundaries.",
+            "keep legacy files readable in place",
+        ] {
+            assert!(prompt.contains(expected), "{label} prompt missing `{expected}`");
+        }
+    }
 }

@@ -1,5 +1,5 @@
 //! Managed main-role identity with a read-compatible legacy workspace layout.
-use super::scaffold::{ProjectContext, scaffold_workspace};
+use super::scaffold::{ProjectContext, WORKSPACE_ORG_SUBDIRS, scaffold_workspace};
 use anyhow::{Context, Result, ensure};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,6 +27,9 @@ pub fn initialize(workspace: &Path, context: &ProjectContext) -> Result<()> {
         copy_if_absent(&templates.path().join(name), &workspace.join(name))?;
     }
     for directory in ["sessions", "memory", "state", "cron", "skills"] {
+        std::fs::create_dir_all(workspace.join(directory))?;
+    }
+    for directory in WORKSPACE_ORG_SUBDIRS {
         std::fs::create_dir_all(workspace.join(directory))?;
     }
     let identities = workspace.join("identities");
@@ -165,6 +168,37 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(main.join("THINKING.md")).unwrap(),
             "# Custom THINKING\n"
+        );
+    }
+
+    #[test]
+    fn initialize_creates_org_subdirs_and_preserves_legacy_root_documents_idempotently() {
+        let root = tempfile::tempdir().expect("test: tempdir");
+        let legacy_doc = root.path().join("PRX-LEGACY-REPORT.md");
+        std::fs::write(&legacy_doc, "legacy root report content\n").expect("test: write legacy root doc");
+
+        initialize(root.path(), &ProjectContext::default()).expect("test: first initialize");
+
+        for subdir in WORKSPACE_ORG_SUBDIRS {
+            assert!(
+                root.path().join(subdir).is_dir(),
+                "initialize must create canonical workspace org subdir: {subdir}"
+            );
+        }
+        let agents_path = root.path().join("identities/main/AGENTS.md");
+        let agents_v1 = std::fs::read_to_string(&agents_path).expect("test: read AGENTS.md");
+        assert!(
+            agents_v1.contains("## Workspace Organization (main and workers)"),
+            "managed AGENTS.md must include Workspace Organization"
+        );
+
+        initialize(root.path(), &ProjectContext::default()).expect("test: second initialize");
+        let agents_v2 = std::fs::read_to_string(&agents_path).expect("test: read AGENTS.md second time");
+        assert_eq!(agents_v1, agents_v2, "repeated initialize must be byte-identical");
+        assert_eq!(
+            std::fs::read_to_string(&legacy_doc).expect("test: legacy doc still at root"),
+            "legacy root report content\n",
+            "legacy root document must never be moved or deleted"
         );
     }
 }
