@@ -13,6 +13,7 @@ use axum::{
 
 mod agent_erasure;
 mod agents;
+mod awareness;
 mod browser_live;
 pub(in crate::gateway) mod capabilities;
 mod causal;
@@ -415,15 +416,15 @@ pub fn router(state: AppState) -> Router<AppState> {
         )
         .route(
             "/sessions/{id}/runs/{run_id}/reply/delete",
-            post(sessions::post_reply_delete).fallback(capabilities::method_not_allowed),
+            post(sessions::post_reply_delete_aware).fallback(capabilities::method_not_allowed),
         )
         .route(
             "/sessions/{id}/messages/delete",
-            post(sessions::post_batch_delete).fallback(capabilities::method_not_allowed),
+            post(sessions::post_batch_delete_aware).fallback(capabilities::method_not_allowed),
         )
         .route(
             "/sessions/{id}/messages/{client_message_id}/delete",
-            post(sessions::post_message_delete).fallback(capabilities::method_not_allowed),
+            post(sessions::post_message_delete_aware).fallback(capabilities::method_not_allowed),
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), capabilities::guard));
 
@@ -452,6 +453,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/chat-sessions/{id}/result", post(chat_sessions::post_result))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth_middleware));
 
+    let awareness_routes = awareness::router(state.clone());
     let sync_routes = Router::new()
         .route(
             "/sync/snapshot",
@@ -474,6 +476,7 @@ pub fn router(state: AppState) -> Router<AppState> {
             api_rate_limit_middleware,
         ))
         .merge(mailbox_routes)
+        .merge(awareness_routes)
         .merge(sync_routes)
 }
 

@@ -368,6 +368,7 @@ pub(super) async fn forget(
         Ok(key) => key,
         Err(response) => return response,
     };
+    let erased_key: Arc<str> = Arc::from(key.as_str());
     let mut fields = Map::new();
     fields.insert("key".to_string(), json!(key));
     let config = state.config.load_full();
@@ -390,6 +391,8 @@ pub(super) async fn forget(
     };
     match tool_output(executed) {
         Ok(output) if output.starts_with("Forgot memory:") => {
+            crate::observability::awareness::AwarenessHub::global()
+                .purge_erased(&[crate::observability::awareness::ErasureTag::MemoryKey(erased_key)]);
             let mut extra = Map::new();
             extra.insert("forgotten".to_string(), json!(true));
             (StatusCode::OK, Json(viewed(&source_name(&state), extra)))

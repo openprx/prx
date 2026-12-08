@@ -45,3 +45,11 @@ mod webhook_dedup;
 include!("implementation/state.rs");
 include!("implementation/server.rs");
 include!("implementation/webhooks.rs");
+
+impl AppState {
+    /// Shared process-level instance awareness hub (`PRX-REQ-AWARE-01`).
+    #[must_use]
+    pub fn awareness(&self) -> &'static std::sync::Arc<crate::observability::awareness::AwarenessHub> {
+        crate::observability::awareness::AwarenessHub::global()
+    }
+}

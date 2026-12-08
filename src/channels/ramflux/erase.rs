@@ -42,6 +42,10 @@ pub fn erase_message(
         storage::secure_remove(&draft)?;
         report.drafts = 1;
     }
+    crate::observability::awareness::AwarenessHub::global().purge_erased(&[
+        crate::observability::awareness::ErasureTag::Message(message_id.into()),
+        crate::observability::awareness::ErasureTag::rf_conversation(conversation_id),
+    ]);
     Ok(report)
 }
 
@@ -100,6 +104,9 @@ pub fn erase_conversation(
     }
     // A content erase never restores authorization. Only agent_added clears
     // the independent conversation revocation marker.
+    crate::observability::awareness::AwarenessHub::global().purge_erased(&[
+        crate::observability::awareness::ErasureTag::rf_conversation(conversation_id),
+    ]);
     Ok(report)
 }
 
@@ -127,6 +134,8 @@ pub fn erase_account(
         .destroy(account_id)
         .map_err(|error| StorageError::Io(error.to_string()))?;
     report.key_material = true;
+    crate::observability::awareness::AwarenessHub::global()
+        .purge_erased(&[crate::observability::awareness::ErasureTag::rf_account(account_id)]);
     Ok(report)
 }
 

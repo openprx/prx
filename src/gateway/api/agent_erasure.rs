@@ -260,6 +260,9 @@ async fn history(
     let work = match prepared {
         Ok(Ok(ErasePrepared::Replay(receipt))) => {
             state.rf_approvals.end_session_allowances(&owner, &session);
+            crate::observability::awareness::AwarenessHub::global().purge_erased(&[
+                crate::observability::awareness::ErasureTag::Session(session.as_str().into()),
+            ]);
             return Json(receipt).into_response();
         }
         Ok(Ok(ErasePrepared::Work(work))) => work,
@@ -270,6 +273,7 @@ async fn history(
     if let Err(error) = drain(&work).await.context(ErasureStep::DrainJobs) {
         return failure(&error, false);
     }
+    let history_runs = work.runs.clone();
     let memory = std::sync::Arc::clone(&state.mem);
     match crate::runtime::blocking::spawn_blocking(move || {
         memory
@@ -281,6 +285,14 @@ async fn history(
     .await
     {
         Ok(Ok(receipt)) => {
+            let mut erase_tags = Vec::with_capacity(1 + history_runs.len());
+            erase_tags.push(crate::observability::awareness::ErasureTag::Session(
+                session.as_str().into(),
+            ));
+            for run_id in &history_runs {
+                erase_tags.push(crate::observability::awareness::ErasureTag::Run(run_id.as_str().into()));
+            }
+            crate::observability::awareness::AwarenessHub::global().purge_erased(&erase_tags);
             // The erased session starts without usage anchors if it is created again.
             crate::context::budget::session_reserves::forget_session_tool_surface_reserve(&session);
             let surface = if terminal { "terminal" } else { "gateway" };
@@ -435,6 +447,9 @@ pub(super) async fn post_purge(
     let work = match prepared {
         Ok(Ok(ErasePrepared::Replay(receipt))) => {
             state.rf_approvals.end_agent_allowances(&owner, &agent);
+            crate::observability::awareness::AwarenessHub::global().purge_erased(&[
+                crate::observability::awareness::ErasureTag::Agent(agent.as_str().into()),
+            ]);
             return Json(receipt).into_response();
         }
         Ok(Ok(ErasePrepared::Work(work))) => work,
@@ -487,6 +502,7 @@ pub(super) async fn post_purge(
     if let Err(response) = super::agents::purge_config(&state, &agent, &headers).await {
         return *response;
     }
+    let purge_runs = work.runs.clone();
     let memory = std::sync::Arc::clone(&state.mem);
     let agent_key = crate::gateway::agent_lifecycle::agent_key(&agent);
     match crate::runtime::blocking::spawn_blocking(move || {
@@ -500,7 +516,20 @@ pub(super) async fn post_purge(
     })
     .await
     {
-        Ok(Ok(receipt)) => Json(receipt).into_response(),
+        Ok(Ok(receipt)) => {
+            let mut erase_tags = Vec::with_capacity(1 + accounts.len() + purge_runs.len());
+            erase_tags.push(crate::observability::awareness::ErasureTag::Agent(
+                agent.as_str().into(),
+            ));
+            for account in &accounts {
+                erase_tags.push(crate::observability::awareness::ErasureTag::rf_account(account));
+            }
+            for run_id in &purge_runs {
+                erase_tags.push(crate::observability::awareness::ErasureTag::Run(run_id.as_str().into()));
+            }
+            crate::observability::awareness::AwarenessHub::global().purge_erased(&erase_tags);
+            Json(receipt).into_response()
+        }
         Ok(Err(error)) => failure(&error, true),
         Err(error) => failure(&error.into(), true),
     }
