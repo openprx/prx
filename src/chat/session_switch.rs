@@ -284,8 +284,8 @@ pub(super) async fn start_new_chat_session(ctx: ChatSwitchCtx<'_>) -> Result<Str
     let mut new_session = fresh_chat_session(ctx.provider_name, ctx.model_name, current.mode);
     bind_session_project_attribution(&mut new_session, ctx.config);
     let new_id = new_session.id.clone();
-    // The new session is persisted by its load (`persist: true`).
-    if let Err(e) = apply_chat_session_switch(ctx, new_session, true).await {
+    let persist_new = !ctx.config.is_read_only_external_project();
+    if let Err(e) = apply_chat_session_switch(ctx, new_session, persist_new).await {
         anyhow::bail!("New session aborted: failed to persist new session: {e}");
     }
     Ok(format!(
@@ -315,7 +315,9 @@ pub(super) async fn apply_chat_session_switch(
     bind_session_to_runtime_provider_model(&mut loaded_session, ctx.provider_name, ctx.model_name);
     bind_session_project_attribution(&mut loaded_session, ctx.config);
     let key = crate::runtime::envelope::RuntimeEnvelope::chat_canonical_session_key(&loaded_session.id);
-    super::message_inbox::pin_epoch(ctx.config, &key).await?;
+    if !ctx.config.is_read_only_external_project() {
+        super::message_inbox::pin_epoch(ctx.config, &key).await?;
+    }
     // The reducer history and the provider view open with the same system
     // prompt from the acknowledged load on.
     let acked = match ctx
@@ -362,7 +364,9 @@ pub(super) async fn apply_chat_session_switch(
         .filter(|turn| turn.role == "user")
         .fold(0_u64, |acc, _| acc.saturating_add(1));
     *ctx.history = provider_view_for_session(&loaded, None);
-    if let Some(schedule_handle) = ctx.scheduled_input_handle {
+    if !ctx.config.is_read_only_external_project()
+        && let Some(schedule_handle) = ctx.scheduled_input_handle
+    {
         let schedule_db_path = ctx.config.workspace_dir.join("state").join("chat-schedule.db");
         if let Err(err) =
             schedule_handle.rebind_session_store(schedule_db_path, &loaded.id, loaded.project_key.as_deref())

@@ -4,10 +4,10 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use dialoguer::{Input, Password};
 use openprx::{
     CHAT_TRACING_RELOAD, ChannelCommands, ChatFmtLayer, Config, CronCommands, EvolutionCommands, FitnessCommands,
-    IntegrationCommands, MigrateCommands, PermissionsCommands, ServiceCommands, SkillCommands, XinCommands, acl, agent,
-    auth, channels, chat, cli_tracing, config, cron, daemon, doctor, evolution_cli, fitness_cli, gateway,
-    handle_xin_command, integrations, memory, migration, platform, providers, runtime, security, service,
-    session_worker, skills,
+    IntegrationCommands, MigrateCommands, PermissionsCommands, ProjectCommands, ServiceCommands, SkillCommands,
+    XinCommands, acl, agent, auth, channels, chat, cli_tracing, config, cron, daemon, doctor, evolution_cli,
+    fitness_cli, gateway, handle_xin_command, integrations, memory, migration, platform, providers, runtime, security,
+    service, session_worker, skills,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,7 @@ const fn cli_tracing_command(command: &Commands) -> cli_tracing::CliCommand {
         Commands::Daemon { .. } => cli_tracing::CliCommand::Daemon,
         Commands::Service { .. } => cli_tracing::CliCommand::Service,
         Commands::Permissions { .. } => cli_tracing::CliCommand::Permissions,
+        Commands::Project { .. } => cli_tracing::CliCommand::Project,
         Commands::Doctor { .. } => cli_tracing::CliCommand::Doctor,
         Commands::A2a { .. } => cli_tracing::CliCommand::Status,
         Commands::Status { .. } => cli_tracing::CliCommand::Status,
@@ -627,6 +628,12 @@ Examples:
     Permissions {
         #[command(subcommand)]
         permissions_command: PermissionsCommands,
+    },
+
+    /// Inspect, confirm, or revoke external project trust decisions
+    Project {
+        #[command(subcommand)]
+        project_command: ProjectCommands,
     },
 
     /// Run diagnostics for daemon/scheduler/channel freshness
@@ -1270,6 +1277,12 @@ const fn read_only_management_command(command: &Commands) -> bool {
             matches!(
                 model_command,
                 None | Some(ModelCommands::List { .. } | ModelCommands::Show { .. })
+            )
+        }
+        Commands::Project { project_command } => {
+            matches!(
+                project_command,
+                ProjectCommands::Status { .. } | ProjectCommands::List { .. }
             )
         }
         _ => false,

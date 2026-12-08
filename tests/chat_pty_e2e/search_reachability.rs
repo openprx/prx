@@ -73,6 +73,7 @@ async fn drive(input: &str, advice: bool, skill: bool, native: bool, deadline: T
     std::fs::write(&config.config_path, toml::to_string_pretty(&config)?)?;
     let mut command = Command::new(prx_binary());
     command
+        .current_dir(&guard.workspace_dir)
         .arg("--config-dir")
         .arg(&guard.config_dir)
         .arg("chat")

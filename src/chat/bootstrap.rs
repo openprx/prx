@@ -91,3 +91,23 @@ pub(super) fn startup_banner(provider_name: &str, model_name: &str) -> String {
         providers::redact_endpoint_userinfo(provider_name)
     )
 }
+
+/// Startup banner decorated with active external project name, canonical root,
+/// and trust badge (`[trusted]` / `[read-only]`) when bound to an external project.
+///
+/// Personal workspace sessions return [`startup_banner`] byte-identically.
+pub(super) fn startup_banner_for_config(config: &Config, provider_name: &str, model_name: &str) -> String {
+    let base = startup_banner(provider_name, model_name);
+    let Some(ctx) = config.runtime_project_context.as_ref() else {
+        return base;
+    };
+    if ctx.access == crate::config::project_identity::ProjectSessionAccess::PersonalWorkspace {
+        return base;
+    }
+    let badge = super::commands::project::localized_session_access_in(ctx.access, crate::i18n::active_locale());
+    format!(
+        "{base} \u{00B7} {} ({}) [{badge}]",
+        ctx.project_name,
+        ctx.project_root.display()
+    )
+}

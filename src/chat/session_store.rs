@@ -324,6 +324,9 @@ pub(super) async fn load_latest_session_for_config(
     mem: &dyn Memory,
     config: &Config,
 ) -> Result<Option<session::ChatSession>> {
+    if config.is_read_only_external_project() {
+        return Ok(None);
+    }
     let (project_key, _) = resolve_session_project_key(config);
     let entries = mem
         .list(Some(&MemoryCategory::Conversation), None)
@@ -358,6 +361,19 @@ pub(super) async fn load_latest_session_reconciled_for_config(
 /// ensuring `ChatSession`, `chat-schedule.db`, `brain.db`, and `xin/tasks.db` share one
 /// canonical `project_id`.
 pub(super) fn resolve_session_project_key(config: &Config) -> (Option<String>, Option<String>) {
+    if let Some(ctx) = config.runtime_project_context.as_ref() {
+        match ctx.access {
+            crate::config::project_identity::ProjectSessionAccess::PersonalWorkspace
+            | crate::config::project_identity::ProjectSessionAccess::ReadOnly => {
+                return (None, None);
+            }
+            crate::config::project_identity::ProjectSessionAccess::Trusted => {
+                if let Some(pid) = ctx.project_id.as_ref().filter(|s| !s.trim().is_empty()) {
+                    return (Some(pid.clone()), Some(ctx.project_root.to_string_lossy().into_owned()));
+                }
+            }
+        }
+    }
     let effective = config.effective_working_dir();
     let canonical_effective = std::fs::canonicalize(effective).unwrap_or_else(|_| effective.to_path_buf());
     if let Some(active_id) = config.active_project_id() {
@@ -647,6 +663,30 @@ pub(super) async fn saved_chat_sessions(mem: &dyn Memory) -> Result<Vec<session:
     let mut sessions = collect_valid_sessions(&entries)?;
     sort_saved_sessions_newest_first(&mut sessions);
     Ok(sessions)
+}
+
+/// Saved chat sessions visible to `config`'s active project scope (`PersonalWorkspace`
+/// sees unattributed personal sessions; `Trusted` sees sessions attributed to
+/// `project_id`; `ReadOnly` untrusted project inspection returns an empty index).
+pub(super) async fn saved_chat_sessions_for_config(
+    mem: &dyn Memory,
+    config: &Config,
+) -> Result<Vec<session::ChatSession>> {
+    if config.is_read_only_external_project() {
+        return Ok(Vec::new());
+    }
+    let (project_key, _) = resolve_session_project_key(config);
+    let sessions = saved_chat_sessions(mem).await?;
+    Ok(match project_key {
+        Some(pk) => sessions
+            .into_iter()
+            .filter(|session| session.project_key.as_deref() == Some(pk.as_str()))
+            .collect(),
+        None => sessions
+            .into_iter()
+            .filter(|session| session.project_key.is_none())
+            .collect(),
+    })
 }
 
 fn sort_saved_sessions_newest_first(sessions: &mut [session::ChatSession]) {

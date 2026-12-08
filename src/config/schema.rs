@@ -82,6 +82,10 @@ pub struct Config {
     /// Computed on load, not serialized.
     #[serde(skip)]
     pub active_project_id: Option<String>,
+    /// Active runtime project session context selected by `prx chat` project trust gate
+    /// or `/project switch`. In-memory only, not serialized.
+    #[serde(skip)]
+    pub runtime_project_context: Option<crate::config::project_identity::RuntimeProjectContext>,
     /// Path to config.toml - computed from home, not serialized
     #[serde(skip)]
     pub config_path: PathBuf,
@@ -442,6 +446,7 @@ impl Default for Config {
             workspace_dir: openprx_dir.join("workspace"),
             workspace_identity: None,
             active_project_id: None,
+            runtime_project_context: None,
             config_path: openprx_dir.join("config.toml"),
             api_key: None,
             api_url: None,

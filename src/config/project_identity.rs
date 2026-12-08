@@ -19,6 +19,9 @@ use sha2::{Digest, Sha256};
 use super::schema::Config;
 pub use super::workspace_identity::ResolveMode;
 
+mod trust;
+pub use trust::*;
+
 /// Environment variable allowing an explicit project identity override for a process.
 pub const PROJECT_ID_ENV_VAR: &str = "PRX_PROJECT_ID";
 
@@ -66,6 +69,14 @@ pub struct ProjectRegistryEntry {
     pub git_common_dir: Option<PathBuf>,
     #[serde(default)]
     pub known_roots: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub trust_status: ProjectTrustStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_root: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_updated_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -423,11 +434,10 @@ fn read_registry_unlocked(reg_path: &Path) -> Result<Option<ProjectRegistryFile>
     Ok(Some(parsed))
 }
 
-fn persist_registry_entry(
-    workspace_dir: &Path,
-    identity: &ProjectIdentity,
-    canonical_anchor: &Path,
-) -> Result<String, ProjectIdentityError> {
+fn with_locked_registry_mut<T, F>(workspace_dir: &Path, mutate: F) -> Result<T, ProjectIdentityError>
+where
+    F: FnOnce(&mut ProjectRegistryFile) -> Result<T, ProjectIdentityError>,
+{
     let state_dir = workspace_dir.join("state");
     if let Ok(meta) = fs::symlink_metadata(&state_dir)
         && meta.file_type().is_symlink()
@@ -464,45 +474,20 @@ fn persist_registry_entry(
         projects: BTreeMap::new(),
     });
 
-    // If no marker existed yet, check whether the canonical anchor was already registered
-    // under an existing project_id in this workspace.
-    let resolved_id = if registry.projects.contains_key(&identity.project_id) {
-        identity.project_id.clone()
-    } else if let Some(existing) = registry.projects.values().find(|entry| {
-        entry.canonical_anchor == canonical_anchor
-            || (identity.git_common_dir.is_some() && entry.git_common_dir == identity.git_common_dir)
-    }) {
-        existing.project_id.clone()
-    } else {
-        identity.project_id.clone()
+    let outcome = match mutate(&mut registry) {
+        Ok(val) => val,
+        Err(err) => {
+            let _ = lock_file.unlock();
+            return Err(err);
+        }
     };
 
-    let now = Utc::now().to_rfc3339();
-    let entry = registry
-        .projects
-        .entry(resolved_id.clone())
-        .or_insert_with(|| ProjectRegistryEntry {
-            project_id: resolved_id.clone(),
-            anchor_kind: identity.anchor_kind,
-            canonical_anchor: canonical_anchor.to_path_buf(),
-            project_root: identity.project_root.clone(),
-            git_common_dir: identity.git_common_dir.clone(),
-            known_roots: Vec::new(),
-            created_at: now.clone(),
-            updated_at: now.clone(),
-        });
-    entry.anchor_kind = identity.anchor_kind;
-    entry.canonical_anchor = canonical_anchor.to_path_buf();
-    entry.project_root = identity.project_root.clone();
-    entry.git_common_dir = identity.git_common_dir.clone();
-    entry.updated_at = now;
-    if !entry.known_roots.iter().any(|p| p == &identity.project_root) {
-        entry.known_roots.push(identity.project_root.clone());
-    }
-
-    let serialized = serde_json::to_vec_pretty(&registry).map_err(|source| ProjectIdentityError::Json {
-        path: reg_path.clone(),
-        source,
+    let serialized = serde_json::to_vec_pretty(&registry).map_err(|source| {
+        let _ = lock_file.unlock();
+        ProjectIdentityError::Json {
+            path: reg_path.clone(),
+            source,
+        }
     })?;
     let tmp_path = state_dir.join(format!(
         ".projects.json.tmp.{}.{}",
@@ -529,7 +514,60 @@ fn persist_registry_entry(
         let _ = fs::remove_file(&tmp_path);
         return Err(ProjectIdentityError::Io { path: reg_path, source });
     }
-    Ok(resolved_id)
+    Ok(outcome)
+}
+
+fn persist_registry_entry(
+    workspace_dir: &Path,
+    identity: &ProjectIdentity,
+    canonical_anchor: &Path,
+) -> Result<String, ProjectIdentityError> {
+    with_locked_registry_mut(workspace_dir, |registry| {
+        // If no marker existed yet, check whether the canonical anchor was already registered
+        // under an existing project_id in this workspace.
+        let resolved_id = if registry.projects.contains_key(&identity.project_id) {
+            identity.project_id.clone()
+        } else if let Some(existing) = registry.projects.values().find(|entry| {
+            entry.canonical_anchor == canonical_anchor
+                || (identity.git_common_dir.is_some() && entry.git_common_dir == identity.git_common_dir)
+        }) {
+            existing.project_id.clone()
+        } else {
+            identity.project_id.clone()
+        };
+
+        let now = Utc::now().to_rfc3339();
+        let derived_name = derive_project_display_name(&identity.project_root);
+        let entry = registry
+            .projects
+            .entry(resolved_id.clone())
+            .or_insert_with(|| ProjectRegistryEntry {
+                project_id: resolved_id.clone(),
+                anchor_kind: identity.anchor_kind,
+                canonical_anchor: canonical_anchor.to_path_buf(),
+                project_root: identity.project_root.clone(),
+                git_common_dir: identity.git_common_dir.clone(),
+                known_roots: Vec::new(),
+                display_name: Some(derived_name.clone()),
+                trust_status: ProjectTrustStatus::Untrusted,
+                trusted_root: None,
+                trust_updated_at: None,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            });
+        entry.anchor_kind = identity.anchor_kind;
+        entry.canonical_anchor = canonical_anchor.to_path_buf();
+        entry.project_root.clone_from(&identity.project_root);
+        entry.git_common_dir.clone_from(&identity.git_common_dir);
+        if entry.display_name.as_deref().map(str::trim).is_none_or(str::is_empty) {
+            entry.display_name = Some(derived_name);
+        }
+        entry.updated_at = now;
+        if !entry.known_roots.iter().any(|p| p == &identity.project_root) {
+            entry.known_roots.push(identity.project_root.clone());
+        }
+        Ok(resolved_id)
+    })
 }
 
 fn explicit_override_project_id(config: &Config) -> Result<Option<String>, ProjectIdentityError> {
@@ -625,11 +663,41 @@ impl Config {
         self.runtime.workdir.as_deref().unwrap_or(&self.workspace_dir)
     }
 
+    /// Whether this configuration runs a read-only inspection session on an
+    /// untrusted external project (`ProjectSessionAccess::ReadOnly`).
+    #[must_use]
+    pub fn is_read_only_external_project(&self) -> bool {
+        matches!(
+            self.runtime_project_context.as_ref().map(|ctx| ctx.access),
+            Some(ProjectSessionAccess::ReadOnly)
+        )
+    }
+
+    /// Whether this configuration runs against an external project (`Trusted` or `ReadOnly`)
+    /// rather than the personal PRX workspace.
+    #[must_use]
+    pub fn is_external_project_session(&self) -> bool {
+        matches!(
+            self.runtime_project_context.as_ref().map(|ctx| ctx.access),
+            Some(ProjectSessionAccess::Trusted | ProjectSessionAccess::ReadOnly)
+        )
+    }
+
     /// Return the active `project_id` (`Some("proj-...")`) when bound to a repository, explicit
     /// `runtime.workdir`, `.prx-project-id` marker, or explicit override; `None` for bare
-    /// unanchored workspace directories.
+    /// unanchored workspace directories or read-only untrusted external project sessions.
     #[must_use]
     pub fn active_project_id(&self) -> Option<String> {
+        if let Some(ctx) = self.runtime_project_context.as_ref() {
+            match ctx.access {
+                ProjectSessionAccess::PersonalWorkspace | ProjectSessionAccess::ReadOnly => return None,
+                ProjectSessionAccess::Trusted => {
+                    if let Some(pid) = ctx.project_id.as_ref().filter(|s| !s.trim().is_empty()) {
+                        return Some(pid.clone());
+                    }
+                }
+            }
+        }
         if let Ok(Some(override_id)) = explicit_override_project_id(self) {
             return Some(override_id);
         }

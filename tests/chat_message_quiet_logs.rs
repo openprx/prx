@@ -85,6 +85,7 @@ cache_read = 0.0
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_prx"));
     command
+        .current_dir(home.path())
         .arg("--config-dir")
         .arg(&config_dir)
         .arg("chat")

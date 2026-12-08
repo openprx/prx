@@ -300,6 +300,7 @@ fn exercise(status: u16) {
     }
     let mut command = Command::new(env!("CARGO_BIN_EXE_prx"));
     command
+        .current_dir(root.path())
         .args(["--config-dir"])
         .arg(&config_dir)
         .args(["chat", "-t", "0.25", "--message", "What is 2 + 2?"])

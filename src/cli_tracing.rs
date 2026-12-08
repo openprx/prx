@@ -17,6 +17,7 @@ pub enum CliCommand {
     Daemon,
     Service,
     Permissions,
+    Project,
     Doctor,
     Status,
     Tasks,
@@ -87,7 +88,7 @@ impl CliCommand {
 mod tests {
     use super::{CliCommand, CliTracingDefaults};
 
-    fn all_commands() -> [CliCommand; 34] {
+    fn all_commands() -> [CliCommand; 35] {
         [
             CliCommand::Init,
             CliCommand::Go,
@@ -97,6 +98,7 @@ mod tests {
             CliCommand::Daemon,
             CliCommand::Service,
             CliCommand::Permissions,
+            CliCommand::Project,
             CliCommand::Doctor,
             CliCommand::Status,
             CliCommand::Tasks,
@@ -137,6 +139,7 @@ mod tests {
             | CliCommand::ChatMessage
             | CliCommand::Service
             | CliCommand::Permissions
+            | CliCommand::Project
             | CliCommand::Doctor
             | CliCommand::Status
             | CliCommand::Tasks

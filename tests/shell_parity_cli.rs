@@ -23,6 +23,7 @@ async fn run_program(
     use tokio::io::AsyncWriteExt;
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_prx"));
     command
+        .current_dir(config.parent().expect("test: home"))
         .arg("--config-dir")
         .arg(config)
         .args(args)

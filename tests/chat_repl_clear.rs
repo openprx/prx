@@ -191,7 +191,11 @@ fn start_repl(root: &std::path::Path, provider: &str) -> (Repl, std::path::PathB
     .expect("write config");
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_prx"));
-    command.arg("--config-dir").arg(&config_dir).args(["chat", "--plain"]);
+    command
+        .current_dir(&home)
+        .arg("--config-dir")
+        .arg(&config_dir)
+        .args(["chat", "--plain"]);
     let mut child = command
         .env("HOME", &home)
         .env("XDG_DATA_HOME", home.join("data"))

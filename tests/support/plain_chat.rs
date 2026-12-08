@@ -61,7 +61,11 @@ impl Sandbox {
     /// `prx --config-dir <config> <args…>` with the rebuilt environment.
     pub fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_prx"));
-        command.arg("--config-dir").arg(&self.config_dir).args(args);
+        command
+            .current_dir(&self.workspace)
+            .arg("--config-dir")
+            .arg(&self.config_dir)
+            .args(args);
         command
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())

@@ -182,9 +182,12 @@ impl Config {
             .as_deref()
             .map(super::RuntimeConfig::validate_workdir)
             .transpose()?;
-        config.active_project_id = crate::config::project_identity::resolve_for_config(&config, identity_mode)
-            .context("Failed to resolve project identity")?
-            .map(|identity| identity.project_id);
+        config.active_project_id = crate::config::project_identity::resolve_for_config(
+            &config,
+            crate::config::workspace_identity::ResolveMode::ReadOnly,
+        )
+        .context("Failed to resolve project identity")?
+        .map(|identity| identity.project_id);
         config.validate()?;
         Ok(config)
     }
@@ -321,7 +324,7 @@ impl Config {
             config.workspace_identity = Some(workspace_id);
             config.active_project_id = crate::config::project_identity::resolve_for_config(
                 &config,
-                crate::config::workspace_identity::ResolveMode::Write,
+                crate::config::workspace_identity::ResolveMode::ReadOnly,
             )
             .context("Failed to resolve project identity")?
             .map(|identity| identity.project_id);

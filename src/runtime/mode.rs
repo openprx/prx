@@ -99,8 +99,13 @@ impl ModeRunner for ChatRunner {
             return chat::print_transcript(me.config, &session, me.last_run).await;
         }
         // The fullscreen, `--plain` and `--message` sessions host the Xin
-        // dispatcher; a listing or a controlled experiment session does not.
-        if me.list_sessions || me.h2_limits.is_some() || me.h2_authority_seconds.is_some() {
+        // dispatcher; a listing, read-only external project inspection, or
+        // controlled experiment session does not.
+        if me.list_sessions
+            || me.config.is_read_only_external_project()
+            || me.h2_limits.is_some()
+            || me.h2_authority_seconds.is_some()
+        {
             return me.run_session(shutdown).await;
         }
         let interactive = me.message.is_none();
@@ -597,6 +602,9 @@ pub async fn dispatch(command: Commands, config: Config) -> Result<()> {
             Ok(())
         }
         Commands::Permissions { permissions_command } => handle_permissions_command(permissions_command).await,
+        Commands::Project { project_command } => {
+            chat::project_trust::handle_project_cli_command(project_command, &config)
+        }
         Commands::Memory { memory_command } => handle_memory_command(memory_command, &config).await,
 
         Commands::Evolution {

@@ -52,6 +52,7 @@ pub(super) fn is_active_turn_local_command(input: &str) -> bool {
     is_queue_command(&content)
         || is_cost_command(&content)
         || is_mcp_command(&content)
+        || commands::project::is_read_only_project_command(&content)
         || is_workers_command(&content)
         || local_session_command(&content).is_some()
         || matches!(
@@ -95,6 +96,17 @@ pub(super) async fn active_turn_local_command_output(
             return Some(commands::mcp::format_mcp_from_tools_registry(tools_registry));
         }
         return Some(crate::i18n::tr("chat.cmd.mcp_usage"));
+    }
+    if commands::project::is_read_only_project_command(&content) {
+        return match commands::project::parse_project_slash_command(&content) {
+            Some(commands::project::ProjectSlashCommand::List) => {
+                Some(commands::project::format_project_list_for_config(daemon.config))
+            }
+            Some(commands::project::ProjectSlashCommand::Status) => {
+                Some(commands::project::format_project_status_for_config(daemon.config))
+            }
+            _ => None,
+        };
     }
     if is_workers_command(&content) {
         return Some(format_provider_worker_report(&provider_worker_status(

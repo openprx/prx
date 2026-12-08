@@ -90,6 +90,7 @@ pub fn parent_environment(command: &mut Command, home: &Path) {
         ("XDG_CONFIG_HOME", home.join("xdg-config")),
     ];
     command
+        .current_dir(home)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", home);

@@ -1151,6 +1151,48 @@ impl ConfigGenerationManager {
         self.apply_config(desired, revision, trigger)
     }
 
+    /// Publish an in-memory project context switch for an interactive `prx chat`
+    /// session (`runtime.workdir`, `active_project_id`, and `runtime_project_context`),
+    /// preserving all other configuration fields and `#[serde(skip)]` metadata.
+    pub(crate) fn publish_chat_project_context(
+        &self,
+        workdir: Option<PathBuf>,
+        active_project_id: Option<String>,
+        runtime_project_context: Option<crate::config::project_identity::RuntimeProjectContext>,
+    ) -> anyhow::Result<Arc<ConfigGeneration>> {
+        self.ensure_runtime_writable()?;
+        let _reload_guard = self.reload_lock.lock();
+        let old_generation = self.active.load_full();
+        let mut next_config = (*old_generation.effective).clone();
+        next_config.runtime.workdir = workdir;
+        next_config.active_project_id = active_project_id;
+        next_config.runtime_project_context = runtime_project_context;
+        next_config.validate()?;
+
+        let source_revision =
+            ConfigSourceRevision::from_config(&next_config).unwrap_or_else(|_| old_generation.source_revision.clone());
+        let id = ConfigGenerationId(
+            self.next_generation
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |next| next.checked_add(1))
+                .map_err(|_| anyhow::anyhow!("configuration generation counter is exhausted"))?,
+        );
+        let generation = Arc::new(ConfigGeneration {
+            id,
+            source_revision,
+            effective: Arc::new(next_config),
+            applied_at: Utc::now(),
+            trigger: ConfigReloadTrigger::Tool,
+            deferred_changes: Arc::clone(&old_generation.deferred_changes),
+        });
+        {
+            let mut published = self.published.lock();
+            published.retain(|_, entry| entry.strong_count() > 0);
+            published.insert(generation.id, Arc::downgrade(&generation));
+        }
+        self.active.store(Arc::clone(&generation));
+        Ok(generation)
+    }
+
     fn record_failure(
         &self,
         trigger: ConfigReloadTrigger,

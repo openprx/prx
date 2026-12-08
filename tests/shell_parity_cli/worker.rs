@@ -33,10 +33,11 @@ async fn cli_workdir_reaches_shell_and_unset_keeps_workspace() {
 
 async fn root_pwd(worker: bool, override_root: bool) {
     let root = tempfile::tempdir().expect("test: fixture root");
-    let config_dir = root.path().join("config");
+    let base = root.path().canonicalize().expect("test: canonical fixture root");
+    let config_dir = base.join("config");
     let workspace = config_dir.join("workspace");
-    let workdir = root.path().join("working-root");
-    let workers = root.path().join("workers");
+    let workdir = base.join("working-root");
+    let workers = base.join("workers");
 
     for dir in [&config_dir, &workspace, &workdir, &workers] {
         std::fs::create_dir_all(dir).expect("test: fixture directory");
@@ -188,6 +189,13 @@ async fn root_pwd(worker: bool, override_root: bool) {
     )
     .expect("test: config write");
     let workdir_str = workdir.to_str().expect("test: workdir UTF-8");
+    if override_root {
+        let (trust_status, trust_out) = run_program(&config_dir, &["project", "trust", workdir_str], None).await;
+        assert!(
+            trust_status.success(),
+            "test: pre-confirm project trust failed: {trust_out}"
+        );
+    }
     let (status, output) = if worker {
         run_program(
             &config_dir,
@@ -236,7 +244,12 @@ async fn root_pwd(worker: bool, override_root: bool) {
         .and_then(|(_, output)| output.rsplit_once("\nstderr:").map(|(stdout, _)| stdout))
         .expect("test: native process stdout on wire");
     if override_root {
-        assert_eq!(actual.trim(), workdir_str, "test: selected root reaches native shell");
+        let canonical_workdir = workdir.canonicalize().expect("test: canonical workdir");
+        assert_eq!(
+            std::path::Path::new(actual.trim()),
+            canonical_workdir.as_path(),
+            "test: selected root reaches native shell"
+        );
     } else if worker {
         const MAX_WORKER_DIRECTORIES: usize = 2;
         let directories: Vec<_> = std::fs::read_dir(&workers)

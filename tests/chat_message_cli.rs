@@ -253,6 +253,25 @@ fn workdir_applies() {
         }),
     );
     let workdir_arg = workdir.to_str().expect("test: UTF-8 workdir");
+    let untrusted = run(
+        &sandbox,
+        &["chat", "--workdir", workdir_arg, "--message", "Run shell pwd"],
+    );
+    assert!(
+        !untrusted.status.success(),
+        "untrusted external --workdir in non-interactive --message mode must stop safely; stdout={}, stderr={}",
+        untrusted.stdout,
+        untrusted.stderr
+    );
+    assert!(
+        untrusted.stderr.contains(workdir_arg) && untrusted.stderr.contains("prx project trust"),
+        "non-interactive refusal must report normalized root and trust instruction: {}",
+        untrusted.stderr
+    );
+
+    let trusted = run(&sandbox, &["project", "trust", workdir_arg]);
+    assert!(trusted.status.success(), "prx project trust stderr: {}", trusted.stderr);
+
     let output = run(
         &sandbox,
         &["chat", "--workdir", workdir_arg, "--message", "Run shell pwd"],

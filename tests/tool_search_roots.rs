@@ -83,6 +83,7 @@ fn config(
 fn command(config_dir: &Path, workspace: &Path, home: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_prx"));
     command
+        .current_dir(workspace)
         .arg("--config-dir")
         .arg(config_dir)
         .env_clear()

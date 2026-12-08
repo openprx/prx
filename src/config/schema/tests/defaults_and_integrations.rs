@@ -594,6 +594,7 @@ async fn config_toml_roundtrip() {
         workspace_dir: PathBuf::from("/tmp/test/workspace"),
         workspace_identity: None,
         active_project_id: None,
+        runtime_project_context: None,
         config_path: PathBuf::from("/tmp/test/config.toml"),
         api_key: Some("sk-test-key".into()),
         api_url: None,

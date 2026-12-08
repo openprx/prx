@@ -3,11 +3,12 @@ use super::{
     Arc, AtomicU64, Channel, Config, DOUBLE_CTRLC_WINDOW_MS, Memory, Ordering, Result, TerminalChannel, Tool,
     TracingChatGuard, bind_session_project_attribution, dispatcher, ensure_chat_tracing_to_file,
     initial_chat_dispatcher_state, load_latest_session_reconciled_for_config, load_session_by_id_reconciled, mpsc,
-    now_ms, provider_view_for_session, providers, session, startup_banner,
+    now_ms, provider_view_for_session, providers, session, startup_banner_for_config,
 };
 #[cfg(feature = "terminal-tui")]
 use super::{
-    ChatControlEvent, Duration, TerminalGuard, saved_chat_sessions, select_chat_tui, spawn_tui_unified_loop, tui,
+    ChatControlEvent, Duration, TerminalGuard, saved_chat_sessions_for_config, select_chat_tui, spawn_tui_unified_loop,
+    tui,
 };
 #[cfg(feature = "terminal-tui")]
 use std::io::Write as _;
@@ -48,8 +49,11 @@ pub(super) fn chat_memory(
         .memory
         .clone()
         .ok_or_else(|| anyhow::anyhow!("bootstrap did not build a memory backend for chat"))?;
-    let fabric = super::MemoryFabric::new(memory.clone(), config.workspace_id())
-        .with_event_recording(config.memory.event_recording_config());
+    let mut recording = config.memory.event_recording_config();
+    if config.is_read_only_external_project() {
+        recording.enabled = false;
+    }
+    let fabric = super::MemoryFabric::new(memory.clone(), config.workspace_id()).with_event_recording(recording);
     Ok((memory, fabric))
 }
 
@@ -326,7 +330,7 @@ pub(in crate::chat) async fn resume_session_with_recovery(
 
 pub(super) fn initial_conversation(
     chat_session: &session::ChatSession,
-    _config: &Config,
+    config: &Config,
     provider_name: &str,
     model_name: &str,
 ) -> (String, u64, String, Vec<super::ChatMessage>) {
@@ -351,7 +355,7 @@ pub(super) fn initial_conversation(
     // The previous multi-line "PRX Chat — ... \n Type /help for commands"
     // hint has moved to the persistent footer instead. `chat_session` is no
     // longer queried for the banner but stays in scope for downstream use.
-    let banner = startup_banner(provider_name, model_name);
+    let banner = startup_banner_for_config(config, provider_name, model_name);
 
     // ── Conversation history ─────────────────────────────────────
     let history = provider_view_for_session(chat_session, None);
@@ -384,7 +388,7 @@ pub(super) async fn initial_tui_mirror(
     // Replacing the previous two-instance design (`mirror_for_input` +
     // per-turn `tui_mirror`) collapses all observable mutations into a
     // single state machine so the renderer sees a consistent view.
-    let initial_saved_session_entries = match saved_chat_sessions(mem.as_ref()).await {
+    let initial_saved_session_entries = match saved_chat_sessions_for_config(mem.as_ref(), config).await {
         Ok(sessions) => sessions
             .iter()
             .map(|session| crate::chat::session::SavedSessionPickerEntry::from_session(session, &chat_session.id))

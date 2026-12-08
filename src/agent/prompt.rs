@@ -113,6 +113,21 @@ impl SystemPromptBuilder {
         self
     }
 
+    /// Replace the workspace prompt slot with an explicit effective working directory,
+    /// active `project_id`, and runtime project trust session context.
+    #[must_use]
+    pub fn with_runtime_project_context(
+        mut self,
+        working_dir: std::path::PathBuf,
+        project_id: Option<String>,
+        runtime_project: Option<crate::config::project_identity::RuntimeProjectContext>,
+    ) -> Self {
+        self.layout = self.layout.place(Box::new(
+            ConfiguredWorkspaceSection::new(working_dir, project_id).with_runtime_project(runtime_project),
+        ));
+        self
+    }
+
     /// Exclude `MEMORY.md` (and first-run `BOOTSTRAP.md`) from the identity slot
     /// on group or shared public channel turns.
     #[must_use]

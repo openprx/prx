@@ -7,7 +7,9 @@ use super::active_turn::{
     dispatch_provider_worker_cancel_signal, format_provider_worker_report, is_mcp_command, is_queue_command,
     is_workers_command, provider_workers_cancel_output_for_input,
 };
-use super::bootstrap::{chat_model_switch, chat_provider_chain, initial_chat_dispatcher_state, startup_banner};
+use super::bootstrap::{
+    chat_model_switch, chat_provider_chain, initial_chat_dispatcher_state, startup_banner_for_config,
+};
 #[cfg(feature = "terminal-tui")]
 use super::chat_events::{ReduxMode, collect_reasoning_from_history_slice};
 use super::chat_events::{
@@ -70,7 +72,7 @@ use super::session_store::{
     bind_session_project_attribution, bind_session_to_runtime_provider_model, branched_chat_session_from,
     format_saved_chat_sessions, format_turn_boundaries, list_saved_sessions, load_latest_session_reconciled_for_config,
     load_session_by_id_reconciled, parse_turn_boundary, persisted_history_for_current_turn, provider_view_for_session,
-    save_session, saved_chat_sessions, session_turns_to_history, upsert_leading_system_prompt,
+    save_session, saved_chat_sessions_for_config, session_turns_to_history, upsert_leading_system_prompt,
 };
 #[cfg(feature = "terminal-tui")]
 use super::session_switch::request_diff_apply_approval;
@@ -168,8 +170,9 @@ async fn run_internal(
     } else {
         None
     };
-    // An unsaved one-shot writes no chat session row (AR-R2).
-    let persist_sessions = one_shot.as_ref().is_none_or(one_shot::OneShotTurn::persists);
+    // An unsaved one-shot or read-only external project inspection writes no chat session row.
+    let persist_sessions =
+        one_shot.as_ref().is_none_or(one_shot::OneShotTurn::persists) && !config.is_read_only_external_project();
 
     // ── Panic hook: restore terminal state on crash ─────────────────────
     // Strengthened in P3-2: restoration runs before the chained hook so
@@ -188,8 +191,10 @@ async fn run_internal(
 
     // `build` took ownership of `config`; reclaim a shared `Arc<Config>` for the
     // rest of this function. `Arc<Config>` deref-coerces to `&Config`, so almost
-    // all `config.xxx` accesses below are unchanged.
-    let config = Arc::clone(&ctx.config);
+    // all `config.xxx` accesses below are unchanged; `/project switch` replaces
+    // `config` and `current_generation` when switching projects online.
+    let mut config = Arc::clone(&ctx.config);
+    let mut current_generation = Arc::clone(&ctx.config_generation);
 
     let observer = Arc::clone(&ctx.observer);
     let security = Arc::clone(&ctx.security);
@@ -223,12 +228,19 @@ async fn run_internal(
         .ok_or_else(|| anyhow::anyhow!("chat base tool registry was already taken"))?;
 
     // ── Resolve provider ─────────────────────────────────────────
-    let configured_provider_name = providers::selection::default_provider(&config);
-    let provider_name = provider_override.as_deref().unwrap_or(configured_provider_name);
-
-    let model_name = model_override
+    let configured_provider_name_owned = providers::selection::default_provider(&config).to_string();
+    let configured_provider_name = configured_provider_name_owned.as_str();
+    let provider_name_owned = provider_override
         .as_deref()
-        .unwrap_or_else(|| providers::selection::default_model(&config));
+        .unwrap_or(configured_provider_name)
+        .to_string();
+    let provider_name = provider_name_owned.as_str();
+
+    let model_name_owned = model_override
+        .as_deref()
+        .unwrap_or_else(|| providers::selection::default_model(&config))
+        .to_string();
+    let model_name = model_name_owned.as_str();
 
     let mut provider_runtime_options = providers::provider_runtime_options_from_config(&config);
 
@@ -241,7 +253,7 @@ async fn run_internal(
     )?;
     let provider: Arc<dyn Provider> = Arc::from(startup_provider);
     let mut provider_binding =
-        binding::ChatProviderBinding::capture(&ctx.config_generation, &provider, provider_name, model_name)?;
+        binding::ChatProviderBinding::capture(&current_generation, &provider, provider_name, model_name)?;
 
     observer.record_event(&ObserverEvent::AgentStart {
         provider: provider_name.to_string(),
@@ -292,25 +304,30 @@ async fn run_internal(
         ctx.controlled_entry.as_ref(),
     )?;
     // The process cost outbox projector (P2-R5), cancelled with `shutdown`.
-    crate::runtime::cost_recovery::warn_legacy_files_once(&config.workspace_dir);
-    if one_shot.is_some() {
-        // The process may exit before the background projector's first pass
-        // finishes, so a one-shot awaits one pass before its turn (AR-R2).
-        crate::runtime::cost_recovery::CostOutboxProjector::run_once_for_workspace(
+    // Skipped for read-only external project inspection sessions.
+    let cost_projector = if config.is_read_only_external_project() {
+        None
+    } else {
+        crate::runtime::cost_recovery::warn_legacy_files_once(&config.workspace_dir);
+        if one_shot.is_some() {
+            // The process may exit before the background projector's first pass
+            // finishes, so a one-shot awaits one pass before its turn (AR-R2).
+            crate::runtime::cost_recovery::CostOutboxProjector::run_once_for_workspace(
+                Arc::clone(&mem),
+                config.workspace_id().into_owned(),
+                config.workspace_dir.clone(),
+                config.cost.clone(),
+            )
+            .await;
+        }
+        Some(crate::runtime::cost_recovery::CostOutboxProjector::start_for_workspace(
             Arc::clone(&mem),
             config.workspace_id().into_owned(),
             config.workspace_dir.clone(),
             config.cost.clone(),
-        )
-        .await;
-    }
-    let cost_projector = crate::runtime::cost_recovery::CostOutboxProjector::start_for_workspace(
-        Arc::clone(&mem),
-        config.workspace_id().into_owned(),
-        config.workspace_dir.clone(),
-        config.cost.clone(),
-        &shutdown,
-    );
+            &shutdown,
+        ))
+    };
 
     let mut turn_service = ctx
         .publish_turn_runtimes(
@@ -353,7 +370,9 @@ async fn run_internal(
             bind_session_to_runtime_provider_model(&mut initial_session, provider_name, model_name);
             let (mut chat_session_key, mut fabric_turn_seq, banner, mut history) =
                 startup::initial_conversation(&initial_session, &config, provider_name, model_name);
-            super::message_inbox::pin_epoch(&config, &chat_session_key).await?;
+            if !config.is_read_only_external_project() {
+                super::message_inbox::pin_epoch(&config, &chat_session_key).await?;
+            }
             // The terminal session exists from here: its start carries the session key.
             let agent_started_at = std::time::Instant::now();
             // Emits `agent_end` when an early error leaves this scope; disarmed at the normal end.
@@ -415,18 +434,22 @@ async fn run_internal(
 
             // ── Input channel ────────────────────────────────────────────
             let (input_tx, mut input_rx) = crate::runtime::h2_entry::ChatInputSender::channel(INPUT_CHANNEL_CAPACITY);
-            let schedule_db_path = config.workspace_dir.join("state").join("chat-schedule.db");
-            if let Err(err) = scheduled_input_handle.bind_session_store(
-                schedule_db_path,
-                &initial_session.id,
-                initial_session.project_key.as_deref(),
-                input_tx.clone(),
-            ) {
-                tracing::warn!(
-                    error = %crate::agent::diagnostics::error_class(&err),
-                    "failed to bind durable chat_schedule store; falling back to in-memory wake-ups"
-                );
+            if config.is_read_only_external_project() {
                 scheduled_input_handle.set_input_sender(input_tx.clone());
+            } else {
+                let schedule_db_path = config.workspace_dir.join("state").join("chat-schedule.db");
+                if let Err(err) = scheduled_input_handle.bind_session_store(
+                    schedule_db_path,
+                    &initial_session.id,
+                    initial_session.project_key.as_deref(),
+                    input_tx.clone(),
+                ) {
+                    tracing::warn!(
+                        error = %crate::agent::diagnostics::error_class(&err),
+                        "failed to bind durable chat_schedule store; falling back to in-memory wake-ups"
+                    );
+                    scheduled_input_handle.set_input_sender(input_tx.clone());
+                }
             }
             // Taken before the terminal listener consumes `input_tx`: daemon-assigned
             // work is submitted through the very same FIFO as typed input, which is
@@ -510,9 +533,13 @@ async fn run_internal(
             #[cfg(feature = "terminal-tui")]
             let effect_executor = {
                 let mode: ReduxMode = top_redux_mode;
+                let mut event_recording = config.memory.event_recording_config();
+                if config.is_read_only_external_project() {
+                    event_recording.enabled = false;
+                }
                 let deps = dispatcher::EffectDeps {
                     provider: Arc::clone(&provider),
-                    memory_event_recording: config.memory.event_recording_config(),
+                    memory_event_recording: event_recording,
                     channel: Arc::clone(&terminal) as Arc<dyn crate::channels::Channel>,
                     hooks: Arc::clone(&hooks),
                     observer: Arc::clone(&observer),
@@ -816,7 +843,11 @@ async fn run_internal(
             // seq, so the main loop restores `Main` (when None) or `Session { seq }`.
             let mut attached_follow_seq: Option<u64> = None;
             let mut child_focus = super::child_focus::ChildFocus::default();
-            let mut message_inbox = super::message_inbox::ChatInbox::open(&config, &chat_session_key)?;
+            let mut message_inbox = if config.is_read_only_external_project() {
+                None
+            } else {
+                super::message_inbox::ChatInbox::open(&config, &chat_session_key)?
+            };
             // Guards the event-drain select arm: once the event channel closes (only at
             // shutdown — the sender lives as long as the tool registry) we disable the
             // arm so a closed channel does not busy-spin returning `None`.
@@ -878,7 +909,7 @@ async fn run_internal(
             // daemon that is down, slow or refusing credentials costs this chat the
             // ability to be assigned work and nothing else.
             // An unsaved one-shot session cannot be assigned work.
-            let assignment_enrolment = if one_shot.is_none() {
+            let assignment_enrolment = if one_shot.is_none() && !config.is_read_only_external_project() {
                 start_assignment_enrolment(
                     &config,
                     &chat_session_key,
@@ -893,7 +924,7 @@ async fn run_internal(
 
             super::child_focus::ChildFocusContext {
                 memory: &mem,
-                generation: &ctx.config_generation,
+                generation: &current_generation,
                 parent: &chat_session_key,
                 security: &ctx.security,
                 service: &turn_service,
@@ -934,7 +965,7 @@ async fn run_internal(
                             msg.clone(),
                             &super::child_focus::ChildFocusContext {
                                 memory: &mem,
-                                generation: &ctx.config_generation,
+                                generation: &current_generation,
                                 parent: &chat_session_key,
                                 security: &ctx.security,
                                 service: &turn_service,
@@ -1215,6 +1246,8 @@ async fn run_internal(
         .shutdown(std::time::Instant::now() + Duration::from_secs(2))
         .await;
     hooks.drain_for_shutdown().await;
-    cost_projector.stop().await;
+    if let Some(cost_projector) = cost_projector {
+        cost_projector.stop().await;
+    }
     chat_result
 }

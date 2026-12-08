@@ -39,7 +39,7 @@ loop {
         if let (Some(target),Some(seq))=(attached_follow.as_ref(),attached_follow_seq) {
             let lines=session_rings.get(target).map_or_else(Vec::new,|ring|ring.recent_lines(crate::chat::sessions::event::DEFAULT_RING_CAPACITY));
             let offset=chat_mirror.lock().active_session_view.as_ref().map_or(0,|view|view.scroll_offset);
-            if let Ok(view)=(super::child_focus::ChildFocusContext { memory:&mem,generation:&ctx.config_generation,parent:&chat_session_key,
+            if let Ok(view)=(super::child_focus::ChildFocusContext { memory:&mem,generation:&current_generation,parent:&chat_session_key,
                 security:&ctx.security,service:&turn_service,tools:&tools_registry,sessions:&chat_sessions,approvals:&pending_approvals }).view(target.as_str(),seq,lines,offset).await {
                 chat_mirror.lock().active_session_view=Some(view.clone());
                 let _=chat_dispatcher.dispatch_or_log(crate::chat::action::Action::ActiveSessionViewUpdated{view:Some(view)},"chat.child_session_view");
@@ -48,7 +48,7 @@ loop {
         if let Some(seq)=attached_follow_seq {
             if let Ok(run)=chat_sessions.resolve_run_id(seq).await { attached_follow=Some(crate::chat::sessions::id::SessionId::from_run_id(&run)); }
         }
-        for notice in child_focus.pump(&super::child_focus::ChildFocusContext { memory:&mem,generation:&ctx.config_generation,parent:&chat_session_key,
+        for notice in child_focus.pump(&super::child_focus::ChildFocusContext { memory:&mem,generation:&current_generation,parent:&chat_session_key,
                 security:&ctx.security,service:&turn_service,tools:&tools_registry,sessions:&chat_sessions,approvals:&pending_approvals }).await {
             surface_session_message(&chat_dispatcher,sessions_redraw_handle.as_ref(),&notice);
         }
@@ -216,7 +216,7 @@ loop {
                     if let Some(inbox) = message_inbox.as_mut() { inbox.wake(); }
                 }
                 if let Some(target)=attached_follow.as_ref().filter(|_|super::is_local_operator_input(&msg.message) && !msg.message.sender_is_bot) {
-                    match child_focus.submit(target.as_str(),msg.message.clone(),&super::child_focus::ChildFocusContext { memory:&mem,generation:&ctx.config_generation,parent:&chat_session_key,
+                    match child_focus.submit(target.as_str(),msg.message.clone(),&super::child_focus::ChildFocusContext { memory:&mem,generation:&current_generation,parent:&chat_session_key,
                 security:&ctx.security,service:&turn_service,tools:&tools_registry,sessions:&chat_sessions,approvals:&pending_approvals }).await {
                         Ok(Some(output))=>{surface_session_message(&chat_dispatcher,sessions_redraw_handle.as_ref(),&output);continue;},
                         Err(error)=>{surface_session_message(&chat_dispatcher,sessions_redraw_handle.as_ref(),&error.to_string());continue;},

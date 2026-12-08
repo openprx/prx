@@ -14,6 +14,7 @@ async fn config_save_and_load_tmpdir() {
         workspace_dir: dir.join("workspace"),
         workspace_identity: None,
         active_project_id: None,
+        runtime_project_context: None,
         config_path: config_path.clone(),
         api_key: Some("sk-roundtrip".into()),
         api_url: None,

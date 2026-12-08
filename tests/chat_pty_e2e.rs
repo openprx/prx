@@ -296,6 +296,7 @@ fn chat_provider_override_process_child_keeps_non_root_connection() {
 
     let mut command = Command::new(prx_binary());
     command
+        .current_dir(&guard.workspace_dir)
         .arg("--config-dir")
         .arg(&guard.config_dir)
         .arg("chat")
@@ -584,6 +585,7 @@ fn build_provider_chat_command_in(
     extra_env: &[(&str, &str)],
 ) -> Command {
     let mut cmd = Command::new(prx_binary());
+    cmd.current_dir(&guard.workspace_dir);
     cmd.arg("chat");
     cmd.arg("-p").arg(provider);
     cmd.arg("--model").arg(model);

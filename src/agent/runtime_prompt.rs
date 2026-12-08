@@ -6,13 +6,11 @@ pub(crate) fn build_runtime_system_prompt(
     skills: &[crate::skills::Skill],
     native_tools: bool,
 ) -> String {
-    build_runtime_system_prompt_with(
-        main_builder(crate::agent::prompt::SystemPromptBuilder::with_defaults(), config),
-        config,
-        model_name,
-        skills,
-        native_tools,
-    )
+    let mut builder = main_builder(crate::agent::prompt::SystemPromptBuilder::with_defaults(), config);
+    if config.is_external_project_session() {
+        builder = builder.without_memory_md();
+    }
+    build_runtime_system_prompt_with(builder, config, model_name, skills, native_tools)
 }
 
 /// Build every delegated child's execution contract with the same runtime
@@ -30,7 +28,10 @@ pub(crate) fn build_delegated_system_prompt(
     delegated_prompt: &str,
     skills_selection: Option<&[String]>,
 ) -> String {
-    let builder = crate::agent::prompt::SystemPromptBuilder::with_defaults().with_delegated_role(delegated_prompt);
+    let mut builder = crate::agent::prompt::SystemPromptBuilder::with_defaults().with_delegated_role(delegated_prompt);
+    if config.is_external_project_session() {
+        builder = builder.without_memory_md();
+    }
     let skills = crate::skills::agent_selection::advertised(skills, skills_selection);
     build_runtime_system_prompt_with(builder, config, model_name, &skills, native_tools)
 }
@@ -82,9 +83,12 @@ pub(crate) fn build_chat_system_prompt(
     // The handoff rule is part of the shared defaults; only the tool-evidence
     // rule is specific to the reducer-driven terminal chat.
     #[cfg(feature = "terminal-tui")]
-    let builder = crate::agent::prompt::SystemPromptBuilder::with_defaults().with_tool_evidence_rule();
+    let mut builder = crate::agent::prompt::SystemPromptBuilder::with_defaults().with_tool_evidence_rule();
     #[cfg(not(feature = "terminal-tui"))]
-    let builder = crate::agent::prompt::SystemPromptBuilder::with_defaults();
+    let mut builder = crate::agent::prompt::SystemPromptBuilder::with_defaults();
+    if config.is_external_project_session() {
+        builder = builder.without_memory_md();
+    }
     build_runtime_system_prompt_with(main_builder(builder, config), config, model_name, skills, native_tools)
 }
 
@@ -125,8 +129,11 @@ fn build_prompt_at_level(
     } else {
         &[]
     };
-    let builder =
-        builder.with_workspace_project(config.effective_working_dir().to_path_buf(), config.active_project_id());
+    let builder = builder.with_runtime_project_context(
+        config.effective_working_dir().to_path_buf(),
+        config.active_project_id(),
+        config.runtime_project_context.clone(),
+    );
     crate::channels::build_system_prompt_with_builder(
         builder,
         &config.workspace_dir,

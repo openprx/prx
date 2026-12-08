@@ -60,6 +60,56 @@
             continue;
         }
 
+        if commands::project::is_project_command(&user_input) {
+            let config_for_switch = Arc::clone(&config);
+            let output = super::project_trust::handle_live_chat_project_command(
+                &user_input,
+                super::project_trust::LiveChatProjectSwitchEnv {
+                    ctx: &ctx,
+                    config: &mut config,
+                    current_generation: &mut current_generation,
+                    turn_service: &mut turn_service,
+                    provider_binding: &mut provider_binding,
+                    provider: &provider,
+                    provider_name,
+                    model_name: current_model_owned.as_str(),
+                    mem: &mem,
+                    workspace_id: memory_fabric.workspace_id(),
+                    tools_registry: &tools_registry,
+                },
+                ChatSwitchCtx {
+                    chat_session: &mut chat_session,
+                    commits: &turn_signal,
+                    chat_session_key: &mut chat_session_key,
+                    fabric_turn_seq: &mut fabric_turn_seq,
+                    history: &mut history,
+                    approval_router: approval_router.as_ref(),
+                    pending_chat_rewind: &mut pending_chat_rewind,
+                    pending_diff_apply: &mut pending_diff_apply,
+                    chat_sessions: &mut chat_sessions,
+                    ignored_session_events: &mut ignored_session_events,
+                    session_rings: &mut session_rings,
+                    reported_sessions: &mut reported_sessions,
+                    announced_started_sessions: &mut announced_started_sessions,
+                    last_sessions_summary: &mut last_sessions_summary,
+                    last_sessions_entries: &mut last_sessions_entries,
+                    attached_follow: &mut attached_follow,
+                    attached_follow_seq: &mut attached_follow_seq,
+                    chat_dispatcher: &chat_dispatcher,
+                    redraw_handle: sessions_redraw_handle.as_ref(),
+                    scheduled_input_handle: Some(&scheduled_input_handle),
+                    config: &config_for_switch,
+                    provider_name,
+                    model_name: current_model_owned.as_str(),
+                    #[cfg(feature = "terminal-tui")]
+                    chat_mirror: &chat_mirror,
+                },
+            )
+            .await;
+            emit_chat_output(&output);
+            continue;
+        }
+
         if is_queue_command(&user_input) {
             emit_chat_output(&format_input_backlog_report(&input_backlog, &turn_scheduler, 8));
             continue;
@@ -139,7 +189,7 @@
                 Ok((_connection, built)) => {
                     let new_provider_arc: Arc<dyn Provider> = Arc::from(built);
                     let binding = match binding::ChatProviderBinding::capture(
-                        &ctx.config_generation,
+                        &current_generation,
                         &new_provider_arc,
                         provider_name,
                         new_model,
@@ -260,7 +310,7 @@ Retry with a compatible model: /provider {shown} <model>",
                 Ok((_switch_connection, built)) => {
                     let new_provider_arc: Arc<dyn Provider> = Arc::from(built);
                     let next_binding = match binding::ChatProviderBinding::capture(
-                        &ctx.config_generation, &new_provider_arc, &new_provider, &candidate_model,
+                        &current_generation, &new_provider_arc, &new_provider, &candidate_model,
                     ) {
                         Ok(binding) => binding,
                         Err(error) => {
@@ -533,7 +583,7 @@ Retry with a compatible model: /provider {shown} <model>",
                 }
                 commands::CommandResult::ResumeAction(action) => {
                     match action {
-                        commands::ResumeCommand::List => match saved_chat_sessions(mem.as_ref()).await {
+                        commands::ResumeCommand::List => match saved_chat_sessions_for_config(mem.as_ref(), &config).await {
                             Ok(sessions) => {
                                 #[cfg(feature = "terminal-tui")]
                                 if sessions_redraw_handle.is_some() {
@@ -999,7 +1049,7 @@ Retry with a compatible model: /provider {shown} <model>",
                                     let command = provider_binding.as_ref()
                                         .ok_or_else(|| anyhow::anyhow!("chat provider binding is missing"))
                                         .and_then(|binding| binding::ChatOperatorSpawn::capture(
-                                            &msg, &task, binding, &ctx.config_generation, &provider,
+                                            &msg, &task, binding, &current_generation, &provider,
                                             &current_provider_owned, &current_model_owned,
                                         ));
                                     let command = match command {

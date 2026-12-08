@@ -62,6 +62,7 @@ pub mod dispatcher;
 pub mod error;
 pub mod history_commit;
 pub mod managed_session;
+pub mod project_trust;
 pub mod sanitize;
 pub mod scheduled_input;
 pub mod session;

@@ -235,6 +235,36 @@ pub enum PermissionsCommands {
     },
 }
 
+/// External project discovery, trust inspection, confirmation, and revocation subcommands
+#[derive(Subcommand, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ProjectCommands {
+    /// Inspect project detection and trust posture for the current or specified directory
+    Status {
+        /// Optional project directory to inspect (defaults to current working directory)
+        #[arg(long)]
+        workdir: Option<std::path::PathBuf>,
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// List personal workspace and all registered projects with trust status
+    List {
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Explicitly confirm trust for an external project directory
+    Trust {
+        /// Project directory path (defaults to current working directory)
+        path: Option<std::path::PathBuf>,
+    },
+    /// Revoke trust for a registered project by project ID (`proj-...`) or directory path
+    Revoke {
+        /// Project ID (`proj-...`) or directory path
+        target: String,
+    },
+}
+
 /// Channel management subcommands
 #[derive(Subcommand, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ChannelCommands {

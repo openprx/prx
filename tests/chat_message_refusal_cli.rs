@@ -109,6 +109,7 @@ fn sandbox(provider: &str, priced: bool) -> (tempfile::TempDir, std::path::PathB
 /// `prx chat --message <message>`, bounded by a 90 s deadline.
 fn run_message(config_dir: &std::path::Path, home: &std::path::Path, message: &str) -> std::process::Output {
     let child = Command::new(env!("CARGO_BIN_EXE_prx"))
+        .current_dir(home)
         .args(["--config-dir"])
         .arg(config_dir)
         .args(["chat", "--message", message])

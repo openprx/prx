@@ -256,11 +256,24 @@ async fn async_main(cli: Cli) -> Result<()> {
     };
 
     if let Commands::Chat {
-        workdir: Some(root), ..
+        workdir,
+        message,
+        list_sessions,
+        transcript,
+        ..
     } = &cli.command
+        && matches!(
+            chat::project_trust::gate_chat_project_startup(
+                &mut config,
+                workdir.as_deref(),
+                message.is_some(),
+                *list_sessions,
+                transcript.is_some(),
+            )?,
+            chat::project_trust::ProjectStartupOutcome::ExitCleanly
+        )
     {
-        config.runtime.workdir = Some(root.clone());
-        config.validate()?;
+        return Ok(());
     }
 
     // Covers the resolutions the flag does not carry (`OPENPRX_CONFIG_DIR`,

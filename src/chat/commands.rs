@@ -14,6 +14,7 @@
 
 pub mod mcp;
 pub mod msg;
+pub mod project;
 
 use super::session;
 use crate::memory::Memory;
@@ -194,6 +195,7 @@ impl CommandSpec {
             "/provider" => Some("chat.cmd.desc.provider"),
             "/tools" => Some("chat.cmd.desc.tools"),
             "/mcp" => Some("chat.cmd.desc.mcp"),
+            "/project" => Some("chat.cmd.desc.project"),
             "/memory" => Some("chat.cmd.desc.memory"),
             "/resume" => Some("chat.cmd.desc.resume"),
             "/branch" => Some("chat.cmd.desc.branch"),
@@ -264,6 +266,10 @@ impl CommandArgCandidate {
             "cancel" => "chat.cmd.arg.workers_cancel",
             "native" => "chat.cmd.arg.mouse_native",
             "app" => "chat.cmd.arg.mouse_app",
+            "list" => "chat.cmd.arg.project_list",
+            "switch" => "chat.cmd.arg.project_switch",
+            "trust" => "chat.cmd.arg.project_trust",
+            "revoke" => "chat.cmd.arg.project_revoke",
             _ => return self.description.to_string(),
         };
         crate::i18n::catalog::lookup(locale, key)
@@ -397,6 +403,13 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         args_hint: "",
         description: "Show configured MCP servers and status",
         arg: NO_ARG,
+    },
+    CommandSpec {
+        name: "/project",
+        aliases: &[],
+        args_hint: "[status|list|switch <target>|trust [path]|revoke [target]]",
+        description: "Inspect, switch, trust, or revoke external project context",
+        arg: CommandArgSpec::new(CommandArgSource::Static(project::PROJECT_CANDIDATES)),
     },
     CommandSpec {
         name: "/memory",
@@ -673,6 +686,9 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
             } else {
                 CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.mcp_usage"))
             }
+        }
+        _ if project::is_project_command(input) => {
+            CommandResult::HandledWithOutput(crate::i18n::tr("chat.project.usage"))
         }
         "/cost" => CommandResult::HandledWithOutput(format_cost_feedback(ctx.chat_session)),
         "/workers" | "/workers status" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.workers_none")),

@@ -73,14 +73,14 @@
         let turn_run_id = uuid::Uuid::new_v4().to_string();
         let current_provider_binding = provider_binding.as_ref()
             .ok_or_else(|| anyhow::anyhow!("chat provider binding is missing"))?;
-        current_provider_binding.verify(&ctx.config_generation, &provider, provider_name, model_name)?;
+        current_provider_binding.verify(&current_generation, &provider, provider_name, model_name)?;
         let cancellation = turn_signal.new_turn_cancellation();
         let mut input_scope = chat_message_event_scope(
             memory_fabric.workspace_id(), &chat_session_key, &turn_run_id, provider_name, model_name,
         );
         input_scope.causation_event_id=super::message_inbox::cause(&msg).map(str::to_owned);
-        input_scope.config_generation_id = Some(ctx.config_generation.id.0);
-        input_scope.config_source_revision = Some(ctx.config_generation.source_revision.fingerprint_sha256.clone());
+        input_scope.config_generation_id = Some(current_generation.id.0);
+        input_scope.config_source_revision = Some(current_generation.source_revision.fingerprint_sha256.clone());
         // The TUI mirror is updated synchronously by /mode; its legacy session
         // deliberately stops tracking mode when the reducer owns UI state.
         #[cfg(feature = "terminal-tui")]
