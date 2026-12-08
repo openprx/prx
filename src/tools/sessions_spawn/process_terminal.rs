@@ -349,6 +349,8 @@ impl RecoveredProcessRun {
             history: std::sync::Arc::new(tokio::sync::RwLock::new(history)),
             steer_tx: None,
             parent_run_id: source.parent_run_id,
+            parent_session_key: source.parent_session_key,
+            recovered_from_restart: true,
             session_scope_key: session,
             // Read-only projections cannot spawn descendants or resume.
             spawn_depth: 0,

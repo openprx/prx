@@ -565,13 +565,23 @@ loop {
                 // 2) Persistent status line: recompute and dispatch only on change.
                 let views = chat_sessions.snapshot().await;
                 for fin in &finished {
-                    let line = format_finished_session_announcement(fin);
+                    if !fin.recovered_from_restart {
+                        let line = format_finished_session_announcement(fin);
+                        surface_session_message(
+                            &chat_dispatcher,
+                            sessions_redraw_handle.as_ref(),
+                            &line,
+                        );
+                    }
+                    if chat_session
+                        .session()
+                        .background_sessions
+                        .iter()
+                        .any(|summary| summary.id == fin.run_id)
+                    {
+                        continue;
+                    }
                     let compact_summary = compact_child_completion_summary(&fin.summary);
-                    surface_session_message(
-                        &chat_dispatcher,
-                        sessions_redraw_handle.as_ref(),
-                        &line,
-                    );
                     // v4: persist a summary of this finished child session
                     // into the chat session so a reload can show what it
                     // produced. Title / created_at come from the live view (the

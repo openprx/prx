@@ -383,6 +383,10 @@ impl Tool for ArcDelegatingTool {
         self.inner.availability()
     }
 
+    fn mcp_runtime_snapshot(&self) -> Option<crate::tools::mcp::McpRuntimeSnapshot> {
+        self.inner.mcp_runtime_snapshot()
+    }
+
     fn catalog_availability_is_configured(&self) -> bool {
         self.inner.catalog_availability_is_configured()
     }

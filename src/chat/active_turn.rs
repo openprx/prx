@@ -598,7 +598,25 @@ mod tests {
         let tmp = tempfile::tempdir().expect("test: tempdir");
         let mut mcp_cfg = McpConfig::default();
         mcp_cfg.servers.insert(
-            "docs".to_string(),
+            "qa-echo".to_string(),
+            McpServerConfig {
+                transport: McpTransport::Stdio,
+                command: None,
+                args: Vec::new(),
+                url: None,
+                env: HashMap::new(),
+                startup_timeout_ms: 10_000,
+                request_timeout_ms: None,
+                tool_name_prefix: "mcp".to_string(),
+                allow_tools: Vec::new(),
+                deny_tools: Vec::new(),
+                working_dir: None,
+                headers: BTreeMap::new(),
+                ca_cert_path: None,
+            },
+        );
+        mcp_cfg.servers.insert(
+            "qa-empty".to_string(),
             McpServerConfig {
                 transport: McpTransport::Http,
                 command: None,
@@ -617,9 +635,12 @@ mod tests {
         );
         let mcp_tool = McpTool::new(Arc::new(SecurityPolicy::default()), mcp_cfg, tmp.path().to_path_buf());
         mcp_tool
-            .test_publish_tools("docs", &["lookup"])
-            .expect("test: publish fixture tools");
-        let tools_registry: Vec<Box<dyn Tool>> = vec![Box::new(mcp_tool)];
+            .test_publish_tools("qa-echo", &["ping"])
+            .expect("test: publish qa-echo tools");
+        mcp_tool
+            .test_publish_tools("qa-empty", &[])
+            .expect("test: publish qa-empty tools");
+        let tools_registry: Vec<Box<dyn Tool>> = vec![crate::tools::ArcDelegatingTool::boxed(Arc::new(mcp_tool))];
 
         let mut backlog = VecDeque::new();
         let _ = enqueue_input_message_and_return_priority(&mut backlog, local_terminal_msg("queued prompt"));
@@ -654,9 +675,14 @@ mod tests {
         .await
         .expect("test: /mcp should return immediate output during active turn");
 
-        let expected_header = crate::i18n::tr_args("chat.cmd.mcp_header", &[("count", "1")]);
+        let expected_header = crate::i18n::tr_args("chat.cmd.mcp_header", &[("count", "2")]);
         assert!(out.contains(&expected_header), "{out}");
-        assert!(out.contains("docs (http,"), "{out}");
+        assert!(out.contains("qa-echo (stdio,"), "{out}");
+        assert!(out.contains("qa-empty (http,"), "{out}");
+        assert!(
+            !out.contains("MCP diagnostics unavailable"),
+            "active-turn /mcp through ArcDelegatingTool must not fall back to Unavailable: {out}"
+        );
         assert_eq!(backlog.len(), 1, "/mcp must not mutate queued input backlog");
 
         let usage = active_turn_local_command_output(

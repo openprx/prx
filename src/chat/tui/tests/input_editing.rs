@@ -1206,6 +1206,23 @@ fn slash_menu_discovers_queue_workers_mouse_and_compact_options() {
         compact_state.slash_menu.is_none(),
         "/compact free-text focus should not force static candidates"
     );
+
+    // Exact optional-arg commands (/compact, /resume, /sessions) submit on Enter
+    // while Tab drills down into optional arguments.
+    for exact_cmd in ["/compact", "/resume", "/sessions"] {
+        let mut exact_state = TuiState::new("p", "m");
+        for ch in exact_cmd.chars() {
+            assert_eq!(
+                dispatch_global_key(key(KeyCode::Char(ch)), &mut exact_state),
+                KeyDispatch::Consumed
+            );
+        }
+        assert_eq!(
+            dispatch_global_key(key(KeyCode::Enter), &mut exact_state),
+            KeyDispatch::Submitted(exact_cmd.to_string()),
+            "Enter on exact optional-arg command {exact_cmd} must submit directly"
+        );
+    }
 }
 
 #[test]

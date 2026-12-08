@@ -370,6 +370,7 @@ async fn run_internal(
             bind_session_to_runtime_provider_model(&mut initial_session, provider_name, model_name);
             let (mut chat_session_key, mut fabric_turn_seq, banner, mut history) =
                 startup::initial_conversation(&initial_session, &config, provider_name, model_name);
+            chat_sessions.set_parent_session_scope(&initial_session.id, &chat_session_key);
             if !config.is_read_only_external_project() {
                 super::message_inbox::pin_epoch(&config, &chat_session_key).await?;
             }
@@ -779,8 +780,16 @@ async fn run_internal(
             // mode as shells; `last_sessions_summary` dedups the persistent status-line
             // action so we only dispatch on change. The 1s timer is a read-only poll of
             // the registry (no event bus until v1.1).
-            let mut reported_sessions: std::collections::HashSet<String> = std::collections::HashSet::new();
-            let mut announced_started_sessions: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let initial_persisted_bg_ids: Vec<String> = chat_session
+                .session()
+                .background_sessions
+                .iter()
+                .map(|summary| summary.id.clone())
+                .collect();
+            let mut reported_sessions: std::collections::HashSet<String> =
+                initial_persisted_bg_ids.iter().cloned().collect();
+            let mut announced_started_sessions: std::collections::HashSet<String> =
+                initial_persisted_bg_ids.into_iter().collect();
             let mut last_sessions_summary: String = String::new();
             let mut last_sessions_entries: Vec<crate::chat::sessions::SwitcherEntry> = Vec::new();
             let mut sessions_tick = tokio::time::interval(Duration::from_secs(1));

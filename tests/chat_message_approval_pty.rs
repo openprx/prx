@@ -154,6 +154,9 @@ fn ctrl_c_exit_1() {
 fn without_terminal(sandbox: &Sandbox, args: &[&str], approval_override: Option<&str>) -> plain_chat::Output {
     let base = sandbox.command(args);
     let mut command = std::process::Command::new("setsid");
+    if let Some(dir) = base.get_current_dir() {
+        command.current_dir(dir);
+    }
     command
         .arg("--wait")
         .arg(base.get_program())

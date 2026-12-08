@@ -352,6 +352,24 @@ pub(super) fn command_matches_filter(spec: CommandSpec, needle: &str) -> bool {
         .any(|alias| alias.trim_start_matches('/').to_ascii_lowercase().contains(needle))
 }
 
+fn command_matches_exact_token(command_name: &str, filter: &str) -> bool {
+    let needle = filter.trim_start_matches('/');
+    if needle.is_empty() {
+        return false;
+    }
+    if command_name.trim_start_matches('/').eq_ignore_ascii_case(needle) {
+        return true;
+    }
+    command_specs()
+        .iter()
+        .find(|spec| spec.name == command_name)
+        .is_some_and(|spec| {
+            spec.aliases
+                .iter()
+                .any(|alias| alias.trim_start_matches('/').eq_ignore_ascii_case(needle))
+        })
+}
+
 pub(crate) fn sync_slash_menu_for_sources(
     input: &TuiInput,
     slash_menu: &mut Option<SlashMenuState>,
@@ -712,8 +730,12 @@ pub(crate) fn dispatch_slash_menu_key_with_sources(
     if (key.code == KeyCode::Enter || key.code == KeyCode::Tab) && key.modifiers == KeyModifiers::NONE {
         if let Some(entry) = slash_menu.as_ref().and_then(SlashMenuState::selected_entry).cloned() {
             match input.completion_cursor_context() {
-                Some(SlashCursorContext::Command { .. }) => {
-                    if key.code == KeyCode::Enter && entry.args_hint.is_empty() && input.slash_command_suffix_is_empty()
+                Some(SlashCursorContext::Command { filter }) => {
+                    let exact_optional_arg_command =
+                        !entry.args_hint.starts_with('<') && command_matches_exact_token(&entry.insert_text, &filter);
+                    if key.code == KeyCode::Enter
+                        && (entry.args_hint.is_empty() || exact_optional_arg_command)
+                        && input.slash_command_suffix_is_empty()
                     {
                         input.replace_slash_command_token(&entry.insert_text, false);
                         let text = input.text();

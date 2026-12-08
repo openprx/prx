@@ -358,6 +358,12 @@ pub(super) async fn apply_chat_session_switch(
     *ctx.attached_follow_seq = None;
 
     *ctx.chat_session_key = crate::runtime::envelope::RuntimeEnvelope::chat_canonical_session_key(&loaded.id);
+    ctx.chat_sessions
+        .set_parent_session_scope(&loaded.id, ctx.chat_session_key);
+    for summary in &loaded.background_sessions {
+        ctx.reported_sessions.insert(summary.id.clone());
+        ctx.announced_started_sessions.insert(summary.id.clone());
+    }
     *ctx.fabric_turn_seq = loaded
         .turns
         .iter()

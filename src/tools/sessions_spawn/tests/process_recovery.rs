@@ -74,3 +74,21 @@ async fn recovery_only_row_with_another_source_is_a_conflict() {
         "{error:#}"
     );
 }
+
+#[tokio::test]
+async fn restore_marks_recovered_from_restart_and_preserves_parent_session_key() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut recovered = recovered_run(&temp).await;
+    recovered.source.parent_session_key = Some("chat:terminal:local-user:parent-sess-1".to_string());
+    let runs = Arc::new(RwLock::new(Vec::new()));
+
+    let restored = recovered.restore(&runs).await.expect("restore succeeds");
+    assert!(restored);
+    let rows = runs.read().await;
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].recovered_from_restart);
+    assert_eq!(
+        rows[0].parent_session_key.as_deref(),
+        Some("chat:terminal:local-user:parent-sess-1")
+    );
+}

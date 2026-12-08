@@ -248,6 +248,8 @@ pub struct SubAgentRun {
     /// Bounded at [`STEER_CHANNEL_CAPACITY`]; see that constant for why.
     pub steer_tx: Option<tokio::sync::mpsc::Sender<String>>,
     pub parent_run_id: Option<String>,
+    pub parent_session_key: Option<String>,
+    pub recovered_from_restart: bool,
     pub session_scope_key: String,
     pub spawn_depth: usize,
     pub delegation: Option<SpawnDelegationStatus>,

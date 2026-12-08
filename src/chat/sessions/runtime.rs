@@ -78,6 +78,9 @@ pub struct FinishedSession {
     /// When the child session reached its terminal state.
     pub updated_at: chrono::DateTime<chrono::Utc>,
     pub token_usage_records: Vec<crate::chat::session::SessionTokenUsageRecord>,
+    /// True when this run was restored into `active_runs` by restart recovery
+    /// rather than spawned live inside the current `prx chat` process.
+    pub recovered_from_restart: bool,
 }
 
 /// Retention and archive limits for chat-side session cleanup.
@@ -190,15 +193,39 @@ pub struct ChatSessionsHandle {
     /// they are in-flight work of this process, so `/sessions` lists them and
     /// `/kill --daemon d<N>` ends them.
     daemon_requests: super::daemon::InFlightRegistry,
+    /// Optional active chat-session filter for restart-recovered `SubAgentRun`
+    /// projections. `None` (unit-test default) leaves all runs visible; `Some`
+    /// restricts `recovered_from_restart` rows to runs whose `parent_session_key`
+    /// matches the currently active interactive chat session.
+    parent_session_keys: Option<HashSet<String>>,
 }
 
 impl ChatSessionsHandle {
+    fn is_run_visible(&self, run: &SubAgentRun) -> bool {
+        !run.recovered_from_restart
+            || self
+                .parent_session_keys
+                .as_ref()
+                .is_none_or(|keys| run.parent_session_key.as_deref().is_some_and(|pk| keys.contains(pk)))
+    }
+
+    /// Scope restart-recovered `SubAgentRun` visibility to the active interactive
+    /// chat session (`session_id` / `chat_session_key`). Live spawns inside the
+    /// current process remain unconditionally visible.
+    pub fn set_parent_session_scope(&mut self, session_id: &str, chat_session_key: &str) {
+        self.parent_session_keys = Some(HashSet::from([
+            chat_session_key.to_string(),
+            crate::runtime::envelope::RuntimeEnvelope::chat_canonical_session_key(session_id),
+            format!("chat:{session_id}"),
+        ]));
+    }
+
     pub(crate) async fn child_run(&self, target: &str) -> Option<SubAgentRun> {
         self.runs
             .read()
             .await
             .iter()
-            .filter(|run| run.id == target || run.session_scope_key == target)
+            .filter(|run| self.is_run_visible(run) && (run.id == target || run.session_scope_key == target))
             .max_by_key(|run| run.started_at)
             .cloned()
     }
@@ -234,6 +261,7 @@ impl ChatSessionsHandle {
             pty_terminal_seen_at: HashMap::new(),
             reaped_sessions: Vec::new(),
             daemon_requests: super::daemon::new_in_flight_registry(),
+            parent_session_keys: None,
         }
     }
 
@@ -375,7 +403,14 @@ impl ChatSessionsHandle {
     /// Returns the agent run snapshot (shells are read separately via the registry
     /// when needed) so existing agent-only callers keep their shape.
     async fn refresh_seqs(&mut self) -> Vec<SubAgentRun> {
-        let runs: Vec<SubAgentRun> = self.runs.read().await.clone();
+        let runs: Vec<SubAgentRun> = self
+            .runs
+            .read()
+            .await
+            .iter()
+            .filter(|run| self.is_run_visible(run))
+            .cloned()
+            .collect();
         for run in &runs {
             let id = SessionId::from_run_id(&run.id);
             if !run.session_scope_key.is_empty() {
@@ -554,9 +589,8 @@ impl ChatSessionsHandle {
         now: DateTime<Utc>,
         session_rings: &HashMap<SessionId, super::event::SessionRing>,
     ) -> HashSet<u64> {
-        let _ = self.refresh_seqs().await;
+        let runs = self.refresh_seqs().await;
         let mut warned = HashSet::new();
-        let runs = self.runs.read().await.clone();
         for run in &runs {
             if !matches!(
                 &run.status,
@@ -799,6 +833,7 @@ impl ChatSessionsHandle {
             self.ptys.lock().retain(|pty| !snapshot_pty_ids.contains(&pty.id));
         }
         self.seq_map.clear();
+        self.session_runs.clear();
         // Keep the allocator monotonic: outstanding decision aliases and
         // previously displayed child numbers must never acquire a new target.
         self.pty_terminal_seen_at.clear();
@@ -856,6 +891,7 @@ impl ChatSessionsHandle {
                 created_at: run.started_at,
                 updated_at,
                 token_usage_records: run.token_usage_records.clone(),
+                recovered_from_restart: run.recovered_from_restart,
             });
         }
         // Shells: same once-only terminal reporting, keyed by shell id.
@@ -893,6 +929,7 @@ impl ChatSessionsHandle {
                 created_at: shell.started_at,
                 updated_at: shell.finished_at().unwrap_or_else(chrono::Utc::now),
                 token_usage_records: Vec::new(),
+                recovered_from_restart: false,
             });
         }
         finished
@@ -1131,6 +1168,8 @@ mod tests {
             history: Arc::new(RwLock::new(Vec::<HistoryEntry>::new())),
             steer_tx: None,
             parent_run_id: None,
+            parent_session_key: None,
+            recovered_from_restart: false,
             session_scope_key: String::new(),
             spawn_depth: 0,
             delegation: None,
@@ -1883,3 +1922,6 @@ mod tests {
         assert!(s.contains("1 cancelled"));
     }
 }
+
+#[cfg(test)]
+mod scope_tests;

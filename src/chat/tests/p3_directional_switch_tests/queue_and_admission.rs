@@ -1751,6 +1751,8 @@ async fn active_turn_focus_commands_bypass_queue() {
         history: Default::default(),
         steer_tx: None,
         parent_run_id: None,
+        parent_session_key: None,
+        recovered_from_restart: false,
         session_scope_key: String::new(),
         spawn_depth: 0,
         delegation: None,

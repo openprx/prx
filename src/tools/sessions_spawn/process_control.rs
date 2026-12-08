@@ -48,6 +48,8 @@ pub(super) fn new_process_mode_run(seed: ProcessModeRunSeed<'_>) -> SubAgentRun 
         history: seed.history,
         steer_tx: Some(seed.steer_tx),
         parent_run_id: seed.parent_run_id,
+        parent_session_key: None,
+        recovered_from_restart: false,
         session_scope_key: seed.session_scope_key,
         spawn_depth: seed.spawn_depth,
         delegation: seed.delegation,

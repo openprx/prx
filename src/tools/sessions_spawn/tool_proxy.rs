@@ -171,6 +171,14 @@ impl Tool for AllowedToolProxy {
             .is_some_and(Tool::catalog_availability_is_configured)
     }
 
+    fn mcp_runtime_snapshot(&self) -> Option<crate::tools::mcp::McpRuntimeSnapshot> {
+        let tool = self.find_source_tool()?;
+        if self.public_name != tool.name() {
+            return None;
+        }
+        tool.mcp_runtime_snapshot()
+    }
+
     async fn resolve_approval_operation(
         &self,
         args: &serde_json::Value,

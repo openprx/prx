@@ -123,6 +123,8 @@ impl ChildFocusContext<'_> {
                     )),
                     steer_tx: None,
                     parent_run_id: Some(record.parent_run),
+                    parent_session_key: Some(record.parent_session),
+                    recovered_from_restart: true,
                     session_scope_key: record.session_key,
                     spawn_depth: 0,
                     delegation: None,

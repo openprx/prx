@@ -183,6 +183,7 @@ impl SessionsSpawnTool {
                 batch_id: batch_id.map(str::to_string),
             });
             run.agent_partition = spawn_scope_for_event.agent_partition.clone();
+            run.parent_session_key = spawn_scope_for_event.parent_session_key.clone();
             super::continuation::register(&mut runs, run)?;
         }
 

@@ -285,6 +285,7 @@ fn completion_announcement_includes_final_elapsed() {
         created_at: ts("2026-07-04T12:00:00Z"),
         updated_at: ts("2026-07-04T12:01:03Z"),
         token_usage_records: Vec::new(),
+        recovered_from_restart: false,
     };
 
     assert_eq!(
@@ -305,6 +306,7 @@ fn completion_announcement_includes_elapsed_and_tokens() {
         created_at: ts("2026-07-04T12:00:00Z"),
         updated_at: ts("2026-07-04T12:01:03Z"),
         token_usage_records: vec![usage_record(crate::llm::route_decision::TokenUsageSource::Reported)],
+        recovered_from_restart: false,
     };
 
     assert_eq!(
@@ -325,6 +327,7 @@ fn agent_completion_announcement_uses_only_first_useful_line() {
         created_at: ts("2026-07-04T12:00:00Z"),
         updated_at: ts("2026-07-04T12:01:03Z"),
         token_usage_records: Vec::new(),
+        recovered_from_restart: false,
     };
 
     assert_eq!(
@@ -346,6 +349,7 @@ fn agent_completion_announcement_clamps_summary_to_120_chars() {
         created_at: ts("2026-07-04T12:00:00Z"),
         updated_at: ts("2026-07-04T12:01:03Z"),
         token_usage_records: Vec::new(),
+        recovered_from_restart: false,
     };
 
     let out = format_finished_session_announcement(&fin);
@@ -367,6 +371,7 @@ fn failed_completion_announcement_uses_cross_and_compact_reason() {
         created_at: ts("2026-07-04T12:00:00Z"),
         updated_at: ts("2026-07-04T12:01:03Z"),
         token_usage_records: Vec::new(),
+        recovered_from_restart: false,
     };
 
     assert_eq!(
@@ -387,6 +392,7 @@ fn shell_completion_announcement_stays_compact_without_tokens() {
         created_at: ts("2026-07-04T12:00:00Z"),
         updated_at: ts("2026-07-04T12:00:03Z"),
         token_usage_records: vec![usage_record(crate::llm::route_decision::TokenUsageSource::Reported)],
+        recovered_from_restart: false,
     };
 
     let out = format_finished_session_announcement(&fin);

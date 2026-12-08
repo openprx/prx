@@ -652,4 +652,98 @@ mod tests {
             "{missing:?}"
         );
     }
+
+    #[test]
+    fn format_mcp_from_tools_registry_forwards_through_arc_delegating_and_proxy_wrappers() {
+        use crate::tools::mcp::{McpRuntimeSnapshot, McpServerRuntimeInfo};
+        use crate::tools::traits::ToolResult;
+
+        struct StubMcpSnapshotTool;
+
+        #[async_trait::async_trait]
+        impl Tool for StubMcpSnapshotTool {
+            fn name(&self) -> &str {
+                "mcp_call"
+            }
+
+            fn description(&self) -> &str {
+                "stub mcp_call"
+            }
+
+            fn parameters_schema(&self) -> serde_json::Value {
+                serde_json::json!({ "type": "object" })
+            }
+
+            async fn execute(&self, _args: serde_json::Value) -> anyhow::Result<ToolResult> {
+                Ok(ToolResult {
+                    success: true,
+                    output: String::new(),
+                    error: None,
+                })
+            }
+
+            fn availability(&self) -> crate::capability::CapabilityAvailability {
+                crate::capability::CapabilityAvailability::ready("2 MCP server(s) discovered successfully")
+            }
+
+            fn mcp_runtime_snapshot(&self) -> Option<McpRuntimeSnapshot> {
+                Some(McpRuntimeSnapshot {
+                    servers: vec![
+                        McpServerRuntimeInfo {
+                            name: "qa-echo".to_string(),
+                            transport: "stdio".to_string(),
+                            status: "healthy".to_string(),
+                            tool_count: 1,
+                            tools: vec!["mcp__qa_echo__ping".to_string()],
+                            tool_details: Vec::new(),
+                            last_error: None,
+                            last_refresh_at: None,
+                            resource_count: None,
+                        },
+                        McpServerRuntimeInfo {
+                            name: "qa-empty".to_string(),
+                            transport: "http".to_string(),
+                            status: "healthy".to_string(),
+                            tool_count: 0,
+                            tools: Vec::new(),
+                            tool_details: Vec::new(),
+                            last_error: None,
+                            last_refresh_at: None,
+                            resource_count: None,
+                        },
+                    ],
+                    config_error: None,
+                    initialized: true,
+                    last_refresh_at: None,
+                })
+            }
+        }
+
+        let arc_tool: Arc<dyn Tool> = Arc::new(StubMcpSnapshotTool);
+        let arc_registry: Vec<Box<dyn Tool>> = vec![crate::tools::ArcDelegatingTool::boxed(arc_tool)];
+        let rendered_arc = format_mcp_from_tools_registry_in(&arc_registry, LocaleId::En);
+        assert!(rendered_arc.contains("MCP servers (2):"), "{rendered_arc}");
+        assert!(
+            rendered_arc.contains("qa-echo (stdio, healthy, 1 tool)"),
+            "{rendered_arc}"
+        );
+        assert!(
+            rendered_arc.contains("qa-empty (http, healthy, 0 tools)"),
+            "{rendered_arc}"
+        );
+        assert!(
+            !rendered_arc.contains("MCP diagnostics unavailable"),
+            "ArcDelegatingTool must forward mcp_runtime_snapshot: {rendered_arc}"
+        );
+
+        let proxied_registry = crate::tools::sessions_spawn::resolve_tools_for_agent(
+            Arc::new(arc_registry),
+            "worker",
+            crate::tools::sessions_spawn::MemoryScope::Shared,
+            None,
+            &[],
+        );
+        let rendered_proxy = format_mcp_from_tools_registry_in(&proxied_registry, LocaleId::En);
+        assert_eq!(rendered_proxy, rendered_arc);
+    }
 }

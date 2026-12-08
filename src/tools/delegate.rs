@@ -1562,6 +1562,13 @@ impl Tool for ToolArcRef {
         self.inner.availability()
     }
 
+    fn mcp_runtime_snapshot(&self) -> Option<crate::tools::mcp::McpRuntimeSnapshot> {
+        if self.name() != self.inner.name() {
+            return None;
+        }
+        self.inner.mcp_runtime_snapshot()
+    }
+
     async fn execute_named(&self, name: &str, args: serde_json::Value) -> anyhow::Result<ToolResult> {
         if !self.supports_name(name) {
             anyhow::bail!("Tool '{}' does not handle name '{name}'", self.name());

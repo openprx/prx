@@ -352,6 +352,8 @@ impl SessionsSpawnTool {
                     history: history_arc.clone(),
                     steer_tx: Some(steer_tx.clone()),
                     parent_run_id: parent_run_id.clone(),
+                    parent_session_key: spawn_scope_for_event.parent_session_key.clone(),
+                    recovered_from_restart: false,
                     session_scope_key: session_scope_key.clone(),
                     spawn_depth,
                     // Recursive delegation status is issued by no parent (P2-G4).

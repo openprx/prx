@@ -1085,6 +1085,8 @@ fn restore_test_run(id: &str, status: SubAgentStatus) -> SubAgentRun {
         history: Arc::new(RwLock::new(Vec::new())),
         steer_tx: None,
         parent_run_id: None,
+        parent_session_key: None,
+        recovered_from_restart: false,
         session_scope_key: "s".to_string(),
         spawn_depth: 0,
         delegation: None,

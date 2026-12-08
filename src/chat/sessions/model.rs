@@ -439,6 +439,8 @@ mod tests {
             history: std::sync::Arc::new(tokio::sync::RwLock::new(Vec::new())),
             steer_tx: None,
             parent_run_id: None,
+            parent_session_key: None,
+            recovered_from_restart: false,
             session_scope_key: "scope".into(),
             spawn_depth: 0,
             delegation: None,

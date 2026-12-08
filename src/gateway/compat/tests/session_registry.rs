@@ -504,6 +504,8 @@ async fn mcp_sessions_reads_admit_nothing_when_the_caller_carries_no_owner_id() 
             history: Arc::new(tokio::sync::RwLock::new(Vec::new())),
             steer_tx: None,
             parent_run_id: None,
+            parent_session_key: None,
+            recovered_from_restart: false,
             session_scope_key: "prx_historical_session".to_owned(),
             spawn_depth: 0,
             delegation: None,

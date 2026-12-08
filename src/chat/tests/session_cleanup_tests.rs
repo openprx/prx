@@ -94,6 +94,8 @@ async fn exit_shutdown_helper_calls_shutdown_all_and_records_interrupted_summary
             history: std::sync::Arc::new(tokio::sync::RwLock::new(Vec::new())),
             steer_tx: None,
             parent_run_id: None,
+            parent_session_key: None,
+            recovered_from_restart: false,
             session_scope_key: String::new(),
             spawn_depth: 0,
             delegation: None,
