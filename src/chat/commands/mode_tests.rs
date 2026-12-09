@@ -241,6 +241,7 @@ fn command_registry_covers_all_known_parser_commands() {
         "/auto",
         "/tools",
         "/mcp",
+        "/status",
         "/cost",
         "/workers",
         "/queue",
@@ -300,6 +301,7 @@ fn command_registry_covers_all_known_parser_commands() {
         ("src/chat/active_turn.rs", include_str!("../active_turn.rs")),
         ("src/chat/sessions/command.rs", include_str!("../sessions/command.rs")),
         ("src/chat/commands/msg.rs", include_str!("msg.rs")),
+        ("src/chat/commands/status.rs", include_str!("status.rs")),
         ("src/chat/input_queue.rs", include_str!("../input_queue.rs")),
         ("src/chat/commands.rs", include_str!("../commands.rs")),
     ];
@@ -365,6 +367,7 @@ fn help_text_is_generated_from_command_registry() {
     );
     assert!(help.contains("/theme"), "drift regression: /theme must be in help");
     assert!(help.contains("/mcp"), "drift regression: /mcp must be in help");
+    assert!(help.contains("/status"), "drift regression: /status must be in help");
     assert!(help.contains("/queue"), "drift regression: /queue must be in help");
     assert!(help.contains("/approve"), "drift regression: /approve must be in help");
     assert!(help.contains("/deny"), "drift regression: /deny must be in help");
@@ -1052,6 +1055,36 @@ async fn slash_mcp_dispatch_handles_empty_unavailable_and_usage() {
         command_output(super::dispatch("/mcp", &ctx_empty).await),
         "No MCP servers configured."
     );
+}
+
+#[tokio::test]
+async fn slash_status_dispatches_unified_report_and_rejects_extra_args() {
+    let memory = NoneMemory::new();
+    let tools: Vec<Box<dyn Tool>> = Vec::new();
+    let mut session = crate::chat::session::ChatSession::new("openrouter", "claude-sonnet");
+    session.id = "dispatch-status-sess".to_string();
+    let ctx = CommandContext {
+        model_name: "claude-sonnet",
+        provider_name: "openrouter",
+        chat_session: &session,
+        tools_registry: &tools,
+        mem: &memory,
+    };
+
+    let status_out = command_output(super::dispatch("/status", &ctx).await);
+    assert!(status_out.contains("dispatch-status-sess"), "{status_out}");
+    assert!(status_out.contains("openrouter / claude-sonnet"), "{status_out}");
+    assert!(!status_out.contains("Unknown command"), "{status_out}");
+
+    let usage = command_output(super::dispatch("/status foo", &ctx).await);
+    assert_eq!(usage, crate::i18n::tr("chat.cmd.status_usage"));
+
+    // Slash menu filtering for `/st` ranks `/status` first (ahead of `/cost` and `/steer`).
+    let first_st = super::command_specs()
+        .iter()
+        .find(|spec| spec.name.trim_start_matches('/').contains("st"))
+        .map(|spec| spec.name);
+    assert_eq!(first_st, Some("/status"));
 }
 
 /// TUI-02: `/queue` and `/queue status` are discoverable and behave consistently.

@@ -247,18 +247,13 @@ impl AwarenessViewState {
     }
 
     /// Whether the 1-row `INSTANCE` ribbon should be shown when viewport dimensions allow it.
+    ///
+    /// Hidden by default on startup (`ribbon_pinned == false`) so real-time status lives in
+    /// `/status` and `Alt+A` / `/aware` without consuming top chrome rows; shown when pinned
+    /// via `/aware on`.
     #[must_use]
-    pub fn should_show_ribbon(&self) -> bool {
-        if !self.enabled {
-            return false;
-        }
-        match self.daemon_status {
-            DaemonConnectionStatus::Live
-            | DaemonConnectionStatus::Stale
-            | DaemonConnectionStatus::Resyncing
-            | DaemonConnectionStatus::Disconnected => true,
-            DaemonConnectionStatus::OfflineLocal => self.ribbon_pinned || self.has_notable_local_activity(),
-        }
+    pub const fn should_show_ribbon(&self) -> bool {
+        self.enabled && self.ribbon_pinned
     }
 }
 
@@ -870,6 +865,13 @@ impl DaemonAwarenessClient {
                 guard.session_override = Some(true);
                 guard.ribbon_pinned = true;
             }
+            if let Some(existing) = self.current_view()
+                && !existing.ribbon_pinned
+            {
+                let mut pinned = (*existing).clone();
+                pinned.ribbon_pinned = true;
+                let _ = self.view_tx.send(Some(Arc::new(pinned)));
+            }
             self.ensure_worker_running();
             self.heartbeat_notify.notify_one();
             AwarenessToggleResult::Enabled
@@ -974,6 +976,7 @@ impl DaemonAwarenessClient {
                 attempt = attempt.saturating_add(1);
                 tokio::select! {
                     () = cancel.cancelled() => break,
+                    () = self.heartbeat_notify.notified() => continue,
                     () = tokio::time::sleep(sleep_dur) => continue,
                 }
             };
@@ -1038,7 +1041,11 @@ impl DaemonAwarenessClient {
                                 break;
                             }
                             () = self.heartbeat_notify.notified() => {
-                                model.set_ribbon_pinned(self.current_ribbon_pinned());
+                                let pinned = self.current_ribbon_pinned();
+                                if model.ribbon_pinned != pinned {
+                                    model.set_ribbon_pinned(pinned);
+                                    let _ = self.view_tx.send(Some(model.snapshot_view()));
+                                }
                                 let state_word = if self.heartbeat_state.lock().in_flight_turns > 0 {
                                     "processing"
                                 } else {
@@ -1768,5 +1775,45 @@ mod tests {
 
         client.shutdown().await;
         Ok(())
+    }
+
+    #[test]
+    fn default_unpinned_view_hides_ribbon_until_pinned_by_aware_on() {
+        let hub = AwarenessHub::new();
+        let scope = AwarenessCallerScope::tier1_owner("ws-ribbon", "api:install:owner1");
+        let snap = hub.snapshot(&scope);
+
+        let mut model = AwarenessLiveModel::new(false);
+        let _ = model.apply_server_frame(
+            ServerAwarenessFrame::ResyncSnapshot {
+                resync_reason: ResyncReason::Initial,
+                stream_generation: snap.stream_generation,
+                watermark_hub_seq: snap.watermark_hub_seq,
+                cursor: snap.cursor.clone(),
+                snapshot: Box::new(snap),
+            },
+            "http://127.0.0.1:42800",
+            10_000,
+        );
+        let default_view = model.snapshot_view();
+        assert_eq!(default_view.daemon_status, DaemonConnectionStatus::Live);
+        assert!(
+            !default_view.should_show_ribbon(),
+            "default startup with ribbon_pinned=false must hide the 1-row top ribbon even when daemon is Live"
+        );
+
+        model.set_ribbon_pinned(true);
+        let pinned_view = model.snapshot_view();
+        assert!(
+            pinned_view.should_show_ribbon(),
+            "/aware on sets ribbon_pinned=true and shows the 1-row top ribbon"
+        );
+
+        let mut disabled_view = (*pinned_view).clone();
+        disabled_view.enabled = false;
+        assert!(
+            !disabled_view.should_show_ribbon(),
+            "disabled awareness never shows the top ribbon even if previously pinned"
+        );
     }
 }

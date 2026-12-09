@@ -60,6 +60,65 @@
             continue;
         }
 
+        if let Some(status_cmd) = commands::status::parse_status_slash_command(&user_input) {
+            match status_cmd {
+                commands::status::StatusSlashCommand::Show => {
+                    let session_snap = chat_session.session();
+                    let latest_awareness = awareness_client.current_view();
+                    let mcp_snap = commands::mcp::snapshot_from_mcp_tool(ctx.mcp_tool.as_deref());
+                    let live_task_entries =
+                        crate::chat::sessions::focus::switcher_entries(&chat_sessions.snapshot().await);
+                    let worker_snap = provider_worker_status(&provider_turn_workers);
+                    let model_lvl = super::model_commands::status_bar_effort_label(
+                        provider_name,
+                        current_model_owned.as_str(),
+                        &provider_runtime_options,
+                    );
+                    #[cfg(feature = "terminal-tui")]
+                    let (active_mode, ctx_used, ctx_win) = {
+                        let guard = chat_mirror.lock();
+                        (
+                            guard.chat_mode,
+                            guard.context_used_tokens,
+                            guard.context_window_tokens.or_else(|| {
+                                let max = config.agent.compaction.max_context_tokens;
+                                (max > 0).then_some(max)
+                            }),
+                        )
+                    };
+                    #[cfg(not(feature = "terminal-tui"))]
+                    let (active_mode, ctx_used, ctx_win) = {
+                        let max = config.agent.compaction.max_context_tokens;
+                        (session_snap.mode, None, (max > 0).then_some(max))
+                    };
+                    let report = commands::status::format_chat_status(&commands::status::ChatStatusInput {
+                        chat_session: &session_snap,
+                        provider_name,
+                        model_name: current_model_owned.as_str(),
+                        model_level: model_lvl.as_deref(),
+                        chat_mode: active_mode,
+                        autonomy_level: security.autonomy,
+                        config: Some(config.as_ref()),
+                        context_used_tokens: ctx_used,
+                        context_window_tokens: ctx_win,
+                        awareness_enabled: awareness_client.is_enabled(),
+                        awareness_disable_reason: awareness_client.disable_reason(),
+                        awareness_view: latest_awareness.as_deref(),
+                        now_ms: chrono::Utc::now().timestamp_millis(),
+                        sessions_entries: &live_task_entries,
+                        queue_status: turn_scheduler.status().main_queue_status(),
+                        worker_status: &worker_snap,
+                        mcp_snapshot: &mcp_snap,
+                    });
+                    emit_chat_output(&report);
+                }
+                commands::status::StatusSlashCommand::InvalidUsage => {
+                    emit_chat_output(&crate::i18n::tr("chat.cmd.status_usage"));
+                }
+            }
+            continue;
+        }
+
         if let Some(aware_cmd) = commands::aware::parse_aware_slash_command(&user_input) {
             match aware_cmd {
                 commands::aware::AwareSlashCommand::OpenOrStatus => {

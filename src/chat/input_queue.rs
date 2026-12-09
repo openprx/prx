@@ -214,6 +214,7 @@ pub(super) fn is_persistence_dependent_command(input: &str) -> bool {
     is_chat_quit_command(command)
         || command == "/apply"
         || command == "/cost"
+        || command == "/status"
         || command == "/export"
         || command == "/new"
         || command == "/clear"

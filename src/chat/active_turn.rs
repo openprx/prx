@@ -52,6 +52,7 @@ pub(super) fn is_active_turn_local_command(input: &str) -> bool {
     is_queue_command(&content)
         || is_cost_command(&content)
         || is_mcp_command(&content)
+        || commands::status::is_status_command(&content)
         || commands::project::is_read_only_project_command(&content)
         || commands::aware::is_read_only_aware_command(&content)
         || is_workers_command(&content)
@@ -63,6 +64,38 @@ pub(super) fn is_active_turn_local_command(input: &str) -> bool {
 }
 
 #[cfg(feature = "terminal-tui")]
+struct ActiveTurnMirrorStatus {
+    provider: String,
+    model: String,
+    model_level: Option<String>,
+    chat_mode: crate::agent::turn_contracts::ChatMode,
+    autonomy_level: crate::security::AutonomyLevel,
+    context_used_tokens: Option<usize>,
+    context_window_tokens: Option<usize>,
+    awareness_view: Option<std::sync::Arc<super::awareness_client::AwarenessViewState>>,
+    awareness_disable_reason: Option<super::awareness_client::AwarenessDisableReason>,
+    sessions_cache: Vec<crate::chat::sessions::SwitcherEntry>,
+}
+
+#[cfg(feature = "terminal-tui")]
+impl ActiveTurnMirrorStatus {
+    fn from_tui_state(state: &super::tui::TuiState) -> Self {
+        Self {
+            provider: state.provider.clone(),
+            model: state.model.clone(),
+            model_level: state.model_level.clone(),
+            chat_mode: state.chat_mode,
+            autonomy_level: state.autonomy_level,
+            context_used_tokens: state.context_used_tokens,
+            context_window_tokens: state.context_window_tokens,
+            awareness_view: state.awareness_view.clone(),
+            awareness_disable_reason: state.awareness_disable_reason,
+            sessions_cache: state.sessions_cache.clone(),
+        }
+    }
+}
+
+#[cfg(feature = "terminal-tui")]
 pub(super) fn format_active_turn_local_notice(input: &str) -> String {
     let (_priority, content) = input_priority_from_text(input);
     let collapsed = content.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -70,7 +103,8 @@ pub(super) fn format_active_turn_local_notice(input: &str) -> String {
     format!("local > {preview}")
 }
 
-#[cfg(feature = "terminal-tui")]
+#[allow(clippy::too_many_arguments)]
+#[cfg(all(test, feature = "terminal-tui"))]
 pub(super) async fn active_turn_local_command_output(
     msg: &crate::channels::traits::ChannelMessage,
     backlog: &std::collections::VecDeque<QueuedInputMessage>,
@@ -83,6 +117,39 @@ pub(super) async fn active_turn_local_command_output(
     reap_policy: &crate::chat::sessions::runtime::ReapPolicy,
     tools_registry: &[Box<dyn Tool>],
     daemon: DaemonControl<'_>,
+) -> Option<String> {
+    active_turn_local_command_output_with_mirror(
+        msg,
+        backlog,
+        scheduler,
+        chat_session,
+        provider_turn_workers,
+        chat_sessions,
+        session_rings,
+        reaped_log_archive,
+        reap_policy,
+        tools_registry,
+        daemon,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg(feature = "terminal-tui")]
+async fn active_turn_local_command_output_with_mirror(
+    msg: &crate::channels::traits::ChannelMessage,
+    backlog: &std::collections::VecDeque<QueuedInputMessage>,
+    scheduler: &crate::chat::turn_scheduler::TurnScheduler,
+    chat_session: &session::ChatSession,
+    provider_turn_workers: &crate::chat::turn_worker::ProviderTurnWorkerRegistry,
+    chat_sessions: &mut crate::chat::sessions::ChatSessionsHandle,
+    session_rings: &std::collections::HashMap<crate::chat::sessions::id::SessionId, crate::chat::sessions::SessionRing>,
+    reaped_log_archive: &mut ReapedSessionLogArchive,
+    reap_policy: &crate::chat::sessions::runtime::ReapPolicy,
+    tools_registry: &[Box<dyn Tool>],
+    daemon: DaemonControl<'_>,
+    mirror: Option<&ActiveTurnMirrorStatus>,
 ) -> Option<String> {
     let (_priority, content) = classify_input_priority(msg);
     if is_queue_command(&content) {
@@ -97,6 +164,77 @@ pub(super) async fn active_turn_local_command_output(
             return Some(commands::mcp::format_mcp_from_tools_registry(tools_registry));
         }
         return Some(crate::i18n::tr("chat.cmd.mcp_usage"));
+    }
+    if let Some(status_cmd) = commands::status::parse_status_slash_command(&content) {
+        if status_cmd == commands::status::StatusSlashCommand::InvalidUsage {
+            return Some(crate::i18n::tr("chat.cmd.status_usage"));
+        }
+        let locale = crate::i18n::active_locale();
+        let mcp_snapshot = commands::mcp::snapshot_from_tools_registry_in(tools_registry, locale);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let (awareness_enabled, awareness_disable_reason, fallback_view) = mirror.map_or_else(
+            || {
+                let env_disabled = super::awareness_client::is_awareness_disabled_by_env();
+                let enabled = !env_disabled && daemon.config.chat.awareness_enabled;
+                let reason = if env_disabled {
+                    Some(super::awareness_client::AwarenessDisableReason::EnvOverride)
+                } else if !daemon.config.chat.awareness_enabled {
+                    Some(super::awareness_client::AwarenessDisableReason::ConfigDisabled)
+                } else {
+                    None
+                };
+                let local_view = enabled.then(|| {
+                    commands::aware::local_process_awareness_snapshot(daemon.config.workspace_id().into_owned(), now_ms)
+                });
+                (enabled, reason, local_view)
+            },
+            |m| {
+                let enabled = m.awareness_view.as_ref().is_some_and(|v| v.enabled);
+                (enabled, m.awareness_disable_reason, m.awareness_view.clone())
+            },
+        );
+        let mut live_entries = crate::chat::sessions::focus::switcher_entries(&chat_sessions.snapshot().await);
+        if live_entries.is_empty()
+            && let Some(m) = mirror
+            && !m.sessions_cache.is_empty()
+        {
+            live_entries.clone_from(&m.sessions_cache);
+        }
+        let mut queue_status = scheduler.status().main_queue_status();
+        queue_status.queued = queue_status.queued.max(backlog.len());
+        let worker_status = provider_worker_status(provider_turn_workers);
+        let max_ctx = daemon.config.agent.compaction.max_context_tokens;
+        let default_win = (max_ctx > 0).then_some(max_ctx);
+        let provider_name = mirror
+            .map(|m| m.provider.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&chat_session.provider);
+        let model_name = mirror
+            .map(|m| m.model.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&chat_session.model);
+        return Some(commands::status::format_chat_status_in(
+            &commands::status::ChatStatusInput {
+                chat_session,
+                provider_name,
+                model_name,
+                model_level: mirror.and_then(|m| m.model_level.as_deref()),
+                chat_mode: mirror.map_or(chat_session.mode, |m| m.chat_mode),
+                autonomy_level: mirror.map_or(daemon.config.autonomy.level, |m| m.autonomy_level),
+                config: Some(daemon.config),
+                context_used_tokens: mirror.and_then(|m| m.context_used_tokens),
+                context_window_tokens: mirror.and_then(|m| m.context_window_tokens).or(default_win),
+                awareness_enabled,
+                awareness_disable_reason,
+                awareness_view: fallback_view.as_deref(),
+                now_ms,
+                sessions_entries: &live_entries,
+                queue_status,
+                worker_status: &worker_status,
+                mcp_snapshot: &mcp_snapshot,
+            },
+            locale,
+        ));
     }
     if commands::project::is_read_only_project_command(&content) {
         return match commands::project::parse_project_slash_command(&content) {
@@ -213,7 +351,7 @@ pub(super) async fn process_active_turn_input_message(
         dispatch_provider_worker_cancel_signal(chat_dispatcher, signal_cancel);
         return;
     }
-    if let Some(focus_handle) = focus {
+    let mirror_status = if let Some(focus_handle) = focus {
         let (_priority, content) = classify_input_priority(msg);
         if commands::aware::is_read_only_aware_command(&content) && is_local_operator_input(msg) {
             let parsed = commands::aware::parse_aware_slash_command(&content);
@@ -254,9 +392,12 @@ pub(super) async fn process_active_turn_input_message(
         {
             return;
         }
-    }
-    if let Some(output) = active_turn_local_command_output(
-        &msg,
+        Some(ActiveTurnMirrorStatus::from_tui_state(&focus_handle.chat_mirror.lock()))
+    } else {
+        None
+    };
+    if let Some(output) = active_turn_local_command_output_with_mirror(
+        msg,
         backlog,
         scheduler,
         chat_session,
@@ -267,6 +408,7 @@ pub(super) async fn process_active_turn_input_message(
         reap_policy,
         tools_registry,
         daemon,
+        mirror_status.as_ref(),
     )
     .await
     {
@@ -767,5 +909,108 @@ mod tests {
         .await
         .expect("test: /mcp extra should return immediate usage");
         assert_eq!(usage, crate::i18n::tr("chat.cmd.mcp_usage"));
+    }
+
+    #[tokio::test]
+    async fn active_turn_status_command_renders_live_snapshot_without_queueing() {
+        assert!(is_active_turn_local_command("/status"));
+        assert!(is_active_turn_local_command("/status extra"));
+        assert!(is_active_turn_local_command("/now /status"));
+        assert_eq!(format_active_turn_local_notice("/now /status"), "local > /status");
+
+        let mut backlog = VecDeque::new();
+        let _ = enqueue_input_message_and_return_priority(&mut backlog, local_terminal_msg("queued prompt"));
+        let mut scheduler = crate::chat::turn_scheduler::TurnScheduler::new();
+        let mut chat_session = session::ChatSession::new("openrouter", "claude-sonnet");
+        chat_session.id = "active-turn-sess".to_string();
+        chat_session.add_user_turn("first turn");
+        let mut provider_turn_workers = crate::chat::turn_worker::ProviderTurnWorkerRegistry::new();
+        let mut chat_sessions =
+            crate::chat::sessions::ChatSessionsHandle::new(Arc::new(tokio::sync::RwLock::new(Vec::new())));
+        let session_rings = HashMap::new();
+        let mut reaped_log_archive = ReapedSessionLogArchive::default();
+        let reap_policy = crate::chat::sessions::runtime::ReapPolicy::default();
+        let tools_registry: Vec<Box<dyn Tool>> = Vec::new();
+        let daemon_config = Config::default();
+        let (daemon_dispatcher, _daemon_rx) = ChatDispatcher::new();
+
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let live_view = crate::chat::commands::aware::sample_live_awareness_view_for_tests(now_ms);
+        let mut tui_state = crate::chat::tui::TuiState::new("openrouter", "claude-sonnet");
+        tui_state.model_level = Some("high".to_string());
+        tui_state.context_used_tokens = Some(16_000);
+        tui_state.context_window_tokens = Some(128_000);
+        tui_state.awareness_view = Some(live_view);
+        let chat_mirror = Arc::new(parking_lot::Mutex::new(tui_state));
+        let mut attached_follow = None;
+        let mut attached_follow_seq = None;
+        let mut emitted = Vec::new();
+
+        process_active_turn_input_message(
+            local_terminal_msg("/now /status"),
+            &mut |text| emitted.push(text.to_string()),
+            &mut backlog,
+            &mut scheduler,
+            &mut provider_turn_workers,
+            None,
+            &daemon_dispatcher,
+            &chat_session,
+            &mut chat_sessions,
+            &session_rings,
+            &mut reaped_log_archive,
+            &reap_policy,
+            &tools_registry,
+            DaemonControl {
+                config: &daemon_config,
+                dispatcher: &daemon_dispatcher,
+                redraw_tx: None,
+            },
+            Some(&mut crate::chat::session_glue::ActiveTurnFocusHandle {
+                attached_follow: &mut attached_follow,
+                attached_follow_seq: &mut attached_follow_seq,
+                chat_mirror: &chat_mirror,
+                sessions_redraw_handle: None,
+            }),
+        )
+        .await;
+
+        assert_eq!(emitted.len(), 1, "active-turn /status must emit one immediate report");
+        let report = emitted.first().expect("test: expected emitted status report");
+        assert!(report.contains("active-turn-sess"), "session id missing:\n{report}");
+        assert!(
+            report.contains("openrouter / claude-sonnet (level: high)"),
+            "model/level missing:\n{report}"
+        );
+        assert!(
+            report.contains("ctx: 13% (16000 / 128000 tokens)"),
+            "live mirror context missing:\n{report}"
+        );
+        assert!(
+            report.contains("daemon:live") && report.contains("RF:connected(1)"),
+            "live awareness missing:\n{report}"
+        );
+        assert!(report.contains("1 queued"), "queued backlog count missing:\n{report}");
+        assert_eq!(backlog.len(), 1, "/status must never enqueue onto turn backlog");
+
+        let usage = active_turn_local_command_output(
+            &local_terminal_msg("/status extra"),
+            &backlog,
+            &scheduler,
+            &chat_session,
+            &provider_turn_workers,
+            &mut chat_sessions,
+            &session_rings,
+            &mut reaped_log_archive,
+            &reap_policy,
+            &tools_registry,
+            DaemonControl {
+                config: &daemon_config,
+                dispatcher: &daemon_dispatcher,
+                redraw_tx: None,
+            },
+        )
+        .await
+        .expect("test: /status extra should return immediate usage");
+        assert_eq!(usage, crate::i18n::tr("chat.cmd.status_usage"));
     }
 }

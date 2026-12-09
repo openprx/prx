@@ -411,6 +411,7 @@ impl ChildFocus {
                 | "/model"
                 | "/tools"
                 | "/mcp"
+                | "/status"
                 | "/cost"
                 | "/export"
                 | "/copy"
@@ -648,6 +649,16 @@ impl ChildFocus {
             return Ok(Some(format_child_mcp_output_in(
                 &record,
                 &ctx.generation.effective,
+                ctx.tools,
+                &message.content,
+                crate::i18n::active_locale(),
+            )));
+        }
+        if command == "/status" {
+            return Ok(Some(format_child_status_output_in(
+                &record,
+                &ctx.generation.effective,
+                &session,
                 ctx.tools,
                 &message.content,
                 crate::i18n::active_locale(),
@@ -895,6 +906,72 @@ fn format_child_mcp_output_in(
         catalog::lookup_args(locale, "chat.cmd.mcp_scope_shared_child", &[("agent", &record.agent)])
     };
     format!("{scope_note}\n{body}")
+}
+
+fn format_child_status_output_in(
+    record: &ChildSessionRecord,
+    effective: &crate::config::Config,
+    session: &super::session::ChatSession,
+    tools: &[Box<dyn crate::tools::Tool>],
+    message_content: &str,
+    locale: crate::i18n::LocaleId,
+) -> String {
+    use crate::i18n::catalog;
+
+    if super::commands::status::parse_status_slash_command(message_content)
+        != Some(super::commands::status::StatusSlashCommand::Show)
+    {
+        return catalog::lookup(locale, "chat.cmd.status_usage");
+    }
+    let configured = effective.agents.get(&record.agent);
+    let mcp_allowed = record.level == crate::security::AutonomyLevel::Full
+        || configured.is_none_or(|agent| {
+            agent.allowed_tools.is_empty() || agent.allowed_tools.iter().any(|name| name == "*" || name == "mcp_call")
+        });
+    let mcp_snapshot = if mcp_allowed {
+        super::commands::mcp::snapshot_from_tools_registry_in(tools, locale)
+    } else {
+        super::commands::mcp::McpStatusSnapshot::Unavailable {
+            reason: catalog::lookup_args(locale, "chat.cmd.mcp_child_disallowed", &[("agent", &record.agent)]),
+        }
+    };
+    let env_disabled = super::awareness_client::is_awareness_disabled_by_env();
+    let awareness_enabled = !env_disabled && effective.chat.awareness_enabled;
+    let disable_reason = if env_disabled {
+        Some(super::awareness_client::AwarenessDisableReason::EnvOverride)
+    } else if !effective.chat.awareness_enabled {
+        Some(super::awareness_client::AwarenessDisableReason::ConfigDisabled)
+    } else {
+        None
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let local_view = awareness_enabled.then(|| {
+        super::commands::aware::local_process_awareness_snapshot(effective.workspace_id().into_owned(), now_ms)
+    });
+    let max_ctx = effective.agent.compaction.max_context_tokens;
+    let worker_status = crate::chat::action::ProviderWorkerStatus::default();
+    super::commands::status::format_chat_status_in(
+        &super::commands::status::ChatStatusInput {
+            chat_session: session,
+            provider_name: &record.provider,
+            model_name: &record.model,
+            model_level: None,
+            chat_mode: session.mode,
+            autonomy_level: record.level,
+            config: Some(effective),
+            context_used_tokens: None,
+            context_window_tokens: (max_ctx > 0).then_some(max_ctx),
+            awareness_enabled,
+            awareness_disable_reason: disable_reason,
+            awareness_view: local_view.as_deref(),
+            now_ms,
+            sessions_entries: &[],
+            queue_status: crate::chat::action::MainQueueStatus::default(),
+            worker_status: &worker_status,
+            mcp_snapshot: &mcp_snapshot,
+        },
+        locale,
+    )
 }
 
 #[cfg(test)]

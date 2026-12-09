@@ -16,6 +16,7 @@ pub mod aware;
 pub mod mcp;
 pub mod msg;
 pub mod project;
+pub mod status;
 
 use super::session;
 use crate::memory::Memory;
@@ -203,6 +204,7 @@ impl CommandSpec {
             "/branch" => Some("chat.cmd.desc.branch"),
             "/rewind" => Some("chat.cmd.desc.rewind"),
             "/apply" => Some("chat.cmd.desc.apply"),
+            "/status" => Some("chat.cmd.desc.status"),
             "/cost" => Some("chat.cmd.desc.cost"),
             "/workers" => Some("chat.cmd.desc.workers"),
             "/queue" => Some("chat.cmd.desc.queue"),
@@ -458,6 +460,13 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         arg: NO_ARG,
     },
     CommandSpec {
+        name: "/status",
+        aliases: &[],
+        args_hint: "",
+        description: "Show session, model, token/cost, instance, task, queue, and MCP status",
+        arg: NO_ARG,
+    },
+    CommandSpec {
         name: "/cost",
         aliases: &[],
         args_hint: "",
@@ -702,6 +711,12 @@ pub async fn dispatch(input: &str, ctx: &CommandContext<'_>) -> CommandResult {
             CommandResult::HandledWithOutput(crate::i18n::tr("chat.project.usage"))
         }
         _ if aware::is_aware_command(input) => CommandResult::HandledWithOutput(crate::i18n::tr("chat.aware.usage")),
+        _ if status::is_status_command(input) => match status::parse_status_slash_command(input) {
+            Some(status::StatusSlashCommand::Show) => {
+                CommandResult::HandledWithOutput(status::format_status_from_command_context(ctx))
+            }
+            _ => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.status_usage")),
+        },
         "/cost" => CommandResult::HandledWithOutput(format_cost_feedback(ctx.chat_session)),
         "/workers" | "/workers status" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.workers_none")),
         "/queue" | "/queue status" => CommandResult::HandledWithOutput(crate::i18n::tr("chat.cmd.queue_empty")),

@@ -105,3 +105,11 @@ prx project revoke <project-id-or-path>
 - `/project trust [path]` — confirm trust for the current or specified external project directory.
 - `/project revoke [id|path]` — revoke trust in `state/projects.json` so the next launch requires explicit re-confirmation.
 
+### Status, Operational Awareness, Cost, and MCP Slash Commands in `prx chat`
+
+- `/status` — display a unified read-only operational report covering session identity and mode/autonomy, active project context, current provider/model and reasoning level, context window usage (`ctx: X%`), cumulative session token/cache/cost metrics, live instance real-time status (`daemon`, channels, active flows, workers, schedules, providers), current-chat background tasks (`active` and `history`), main turn queue state, and cached MCP server status. Available both when idle and immediately during an active streaming turn (`/status` or `/now /status`).
+- `/aware [status|on|off]` — inspect or toggle instance-wide operational awareness (`Alt+A` toggles the read-only `INSTANCE OVERVIEW` drawer). On normal `prx chat` startup, the background awareness stream runs silently with `0` top header rows and surfaces real-time operational state inside `/status` and `/aware`; running `/aware on` pins the 1-row top `INSTANCE` overview ribbon, and `/aware off` disables awareness for the session.
+- `/cost` — display cumulative session turn count, metered prompt/completion/cache/total tokens, reported vs estimated split, and USD or subscription cost summary.
+- `/mcp` — display configured MCP servers, transport, cached health, and discovered tool counts without spawning external server processes.
+
+

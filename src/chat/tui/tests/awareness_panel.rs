@@ -176,14 +176,62 @@ fn aw_t06_ribbon_renders_instance_prefix_and_degrades_to_stale_and_disconnected(
     assert!(disc_ribbon.contains("daemon:disconnected"), "ribbon: {disc_ribbon}");
     assert!(!disc_ribbon.contains("daemon:live"), "ribbon: {disc_ribbon}");
 
-    // Fullscreen layout carves out row 0 for the INSTANCE ribbon and shifts transcript to row 1.
+    // When pinned (`/aware on`), fullscreen layout carves out row 0 for the INSTANCE ribbon and shifts transcript to row 1.
+    let mut pinned = (*live_view).clone();
+    pinned.ribbon_pinned = true;
     let mut state = TuiState::new("mock", "mock");
-    state.awareness_view = Some(live_view);
+    state.awareness_view = Some(Arc::new(pinned));
     let area = fullscreen_transcript_area(&state, 120, 30);
     assert_eq!(area.y, 1);
     // Short terminal (< 12 rows) suppresses the ribbon cleanly to preserve conversation rows.
     let compact_area = fullscreen_transcript_area(&state, 120, 10);
     assert_eq!(compact_area.y, 0);
+}
+
+#[test]
+fn default_unpinned_live_awareness_hides_top_ribbon_until_aware_on_pins_it() {
+    let baseline = TuiState::new("mock", "mock");
+    let base_area = fullscreen_transcript_area(&baseline, 120, 30);
+    assert_eq!(base_area.y, 0);
+
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let default_live_view = sample_live_awareness_view(now_ms);
+    assert!(default_live_view.enabled);
+    assert!(!default_live_view.ribbon_pinned);
+    assert_eq!(default_live_view.daemon_status, DaemonConnectionStatus::Live);
+    assert!(!default_live_view.should_show_ribbon());
+
+    let mut default_state = TuiState::new("mock", "mock");
+    default_state.awareness_view = Some(Arc::clone(&default_live_view));
+    let default_area = fullscreen_transcript_area(&default_state, 120, 30);
+    assert_eq!(
+        default_area, base_area,
+        "default startup with ribbon_pinned=false must consume 0 top rows even when daemon is Live"
+    );
+
+    let mut scroll_base = FullscreenTranscriptScroll::default();
+    let mut scroll_default = FullscreenTranscriptScroll::default();
+    assert_eq!(
+        fullscreen_rows(&baseline, 100, 24, &mut scroll_base),
+        fullscreen_rows(&default_state, 100, 24, &mut scroll_default),
+        "default unpinned awareness must not render a permanent top INSTANCE bar"
+    );
+
+    // Explicit `/aware on` pins the ribbon (`ribbon_pinned = true`) and reserves 1 top row.
+    let mut pinned = (*default_live_view).clone();
+    pinned.ribbon_pinned = true;
+    default_state.awareness_view = Some(Arc::new(pinned));
+    let pinned_area = fullscreen_transcript_area(&default_state, 120, 30);
+    assert_eq!(
+        pinned_area.y, 1,
+        "explicit /aware on (ribbon_pinned=true) must pin 1 top row for the INSTANCE ribbon"
+    );
+    let mut scroll_pinned = FullscreenTranscriptScroll::default();
+    let pinned_rendered = fullscreen_rows(&default_state, 120, 24, &mut scroll_pinned).join("\n");
+    assert!(
+        pinned_rendered.contains("INSTANCE") && pinned_rendered.contains("daemon:live"),
+        "pinned ribbon should render INSTANCE daemon:live header:\n{pinned_rendered}"
+    );
 }
 
 #[test]

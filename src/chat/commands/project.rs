@@ -223,6 +223,52 @@ pub fn format_project_status_for_config_in(config: &Config, locale: LocaleId) ->
     }
 }
 
+/// Format a single-line active project summary for `/status`.
+#[must_use]
+pub fn format_project_inline_summary_in(config: &Config, locale: LocaleId) -> String {
+    let personal_path = canonical_display_path(&config.workspace_dir);
+    match config.runtime_project_context.as_ref() {
+        None => format!(
+            "{} ({}) [{}]",
+            catalog::lookup(locale, "chat.project.personal_name"),
+            personal_path.display(),
+            localized_session_access_in(ProjectSessionAccess::PersonalWorkspace, locale)
+        ),
+        Some(ctx) if ctx.access == ProjectSessionAccess::PersonalWorkspace => format!(
+            "{} ({}) [{}]",
+            catalog::lookup(locale, "chat.project.personal_name"),
+            personal_path.display(),
+            localized_session_access_in(ProjectSessionAccess::PersonalWorkspace, locale)
+        ),
+        Some(ctx) => {
+            let pid = ctx.project_id.as_deref().unwrap_or("-");
+            let badge = match ctx.access {
+                ProjectSessionAccess::ReadOnly => localized_session_access_in(ProjectSessionAccess::ReadOnly, locale),
+                ProjectSessionAccess::Trusted => list_registered_projects(&config.workspace_dir)
+                    .ok()
+                    .and_then(|entries| {
+                        entries.into_iter().find(|entry| {
+                            ctx.project_id.as_deref() == Some(entry.project_id.as_str())
+                                || entry.project_root == ctx.project_root
+                        })
+                    })
+                    .map_or_else(
+                        || localized_session_access_in(ProjectSessionAccess::Trusted, locale),
+                        |entry| localized_trust_badge_in(&evaluate_stored_entry_trust(&entry), locale),
+                    ),
+                ProjectSessionAccess::PersonalWorkspace => {
+                    localized_session_access_in(ProjectSessionAccess::PersonalWorkspace, locale)
+                }
+            };
+            format!(
+                "{} ({}, id={pid}) [{badge}]",
+                ctx.project_name,
+                ctx.project_root.display()
+            )
+        }
+    }
+}
+
 /// Format `/project list` project switcher view showing Personal Workspace and
 /// every entry in `<workspace_dir>/state/projects.json` with name, path, ID, and trust status.
 #[must_use]

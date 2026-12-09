@@ -266,6 +266,62 @@ pub fn format_mcp_status_in(snapshot: &McpStatusSnapshot, locale: LocaleId) -> S
     }
 }
 
+/// Format a concise single-line read-only MCP status summary for `/status`.
+#[must_use]
+pub fn format_mcp_inline_summary_in(snapshot: &McpStatusSnapshot, locale: LocaleId) -> String {
+    match snapshot {
+        McpStatusSnapshot::Unavailable { reason } => {
+            let clean = sanitize_mcp_text(reason);
+            let display_reason = if clean.is_empty() {
+                catalog::lookup(locale, "chat.cmd.mcp_runtime_unavailable")
+            } else {
+                clean
+            };
+            catalog::lookup_args(locale, "chat.cmd.mcp_unavailable", &[("reason", &display_reason)])
+        }
+        McpStatusSnapshot::Available {
+            servers, config_error, ..
+        } => {
+            let clean_err = config_error
+                .as_deref()
+                .map(sanitize_mcp_text)
+                .filter(|err| !err.is_empty());
+            if servers.is_empty() {
+                return clean_err.map_or_else(
+                    || format!("0 configured ({})", catalog::lookup(locale, "chat.cmd.mcp_empty")),
+                    |error| {
+                        format!(
+                            "0 configured ({})",
+                            catalog::lookup_args(locale, "chat.cmd.mcp_config_error", &[("error", &error)])
+                        )
+                    },
+                );
+            }
+            let mut sorted: Vec<&McpServerStatusEntry> = servers.iter().collect();
+            sorted.sort_by(|left, right| left.name.cmp(&right.name));
+            let healthy = sorted.iter().filter(|s| s.status == "healthy").count();
+            let errored = sorted
+                .iter()
+                .filter(|s| matches!(s.status.as_str(), "error" | "unavailable"))
+                .count();
+            let total_tools: usize = sorted.iter().map(|s| s.tool_count).sum();
+            let names = sorted
+                .iter()
+                .map(|s| sanitize_mcp_text(&s.name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let base = format!(
+                "{} configured ({healthy} healthy, {errored} error/unavailable; {total_tools} tools) [{names}]",
+                sorted.len()
+            );
+            match clean_err {
+                Some(error) => format!("{base} | {error}"),
+                None => base,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
