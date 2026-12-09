@@ -54,7 +54,7 @@ pub(super) fn is_active_turn_local_command(input: &str) -> bool {
         || is_mcp_command(&content)
         || commands::status::is_status_command(&content)
         || commands::project::is_read_only_project_command(&content)
-        || commands::aware::is_read_only_aware_command(&content)
+        || commands::aware::is_aware_command(&content)
         || is_workers_command(&content)
         || local_session_command(&content).is_some()
         || matches!(
@@ -247,37 +247,49 @@ async fn active_turn_local_command_output_with_mirror(
             _ => None,
         };
     }
-    if commands::aware::is_read_only_aware_command(&content) {
-        let env_disabled = super::awareness_client::is_awareness_disabled_by_env();
-        let enabled = !env_disabled && daemon.config.chat.awareness_enabled;
-        let reason = if env_disabled {
-            Some(super::awareness_client::AwarenessDisableReason::EnvOverride)
-        } else if !daemon.config.chat.awareness_enabled {
-            Some(super::awareness_client::AwarenessDisableReason::ConfigDisabled)
-        } else {
-            None
+    if let Some(aware_cmd) = commands::aware::parse_aware_slash_command(&content) {
+        return match aware_cmd {
+            commands::aware::AwareSlashCommand::OpenOrStatus | commands::aware::AwareSlashCommand::Status => {
+                let env_disabled = super::awareness_client::is_awareness_disabled_by_env();
+                let enabled = !env_disabled && daemon.config.chat.awareness_enabled;
+                let reason = if env_disabled {
+                    Some(super::awareness_client::AwarenessDisableReason::EnvOverride)
+                } else if !daemon.config.chat.awareness_enabled {
+                    Some(super::awareness_client::AwarenessDisableReason::ConfigDisabled)
+                } else {
+                    None
+                };
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let fallback_view = enabled.then(|| {
+                    let mut model = super::awareness_client::AwarenessLiveModel::new(false);
+                    let scope = crate::observability::awareness::AwarenessCallerScope::tier1_owner(
+                        daemon.config.workspace_id().into_owned(),
+                        "local_process",
+                    );
+                    model.mark_daemon_unreachable(
+                        super::awareness_client::DaemonConnectionStatus::OfflineLocal,
+                        None,
+                        crate::observability::awareness::AwarenessHub::global().snapshot(&scope),
+                        now_ms,
+                    );
+                    model.snapshot_view()
+                });
+                Some(commands::aware::format_awareness_status_report(
+                    enabled,
+                    reason,
+                    fallback_view.as_deref(),
+                    now_ms,
+                ))
+            }
+            commands::aware::AwareSlashCommand::On | commands::aware::AwareSlashCommand::Off
+                if !is_local_operator_input(msg) =>
+            {
+                Some("This awareness command requires local terminal operator input.".to_owned())
+            }
+            commands::aware::AwareSlashCommand::On => Some(crate::i18n::tr("chat.aware.enabled_notice")),
+            commands::aware::AwareSlashCommand::Off => Some(crate::i18n::tr("chat.aware.disabled_notice")),
+            commands::aware::AwareSlashCommand::Invalid => Some(crate::i18n::tr("chat.aware.usage")),
         };
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        let fallback_view = enabled.then(|| {
-            let mut model = super::awareness_client::AwarenessLiveModel::new(false);
-            let scope = crate::observability::awareness::AwarenessCallerScope::tier1_owner(
-                daemon.config.workspace_id().into_owned(),
-                "local_process",
-            );
-            model.mark_daemon_unreachable(
-                super::awareness_client::DaemonConnectionStatus::OfflineLocal,
-                None,
-                crate::observability::awareness::AwarenessHub::global().snapshot(&scope),
-                now_ms,
-            );
-            model.snapshot_view()
-        });
-        return Some(commands::aware::format_awareness_status_report(
-            enabled,
-            reason,
-            fallback_view.as_deref(),
-            now_ms,
-        ));
     }
     if is_workers_command(&content) {
         return Some(format_provider_worker_report(&provider_worker_status(
@@ -353,32 +365,108 @@ pub(super) async fn process_active_turn_input_message(
     }
     let mirror_status = if let Some(focus_handle) = focus {
         let (_priority, content) = classify_input_priority(msg);
-        if commands::aware::is_read_only_aware_command(&content) && is_local_operator_input(msg) {
-            let parsed = commands::aware::parse_aware_slash_command(&content);
-            let (live_view, disable_reason) = {
-                let guard = focus_handle.chat_mirror.lock();
-                (guard.awareness_view.clone(), guard.awareness_disable_reason)
-            };
-            if parsed == Some(commands::aware::AwareSlashCommand::OpenOrStatus)
-                && focus_handle.sessions_redraw_handle.is_some()
-                && live_view.as_ref().is_some_and(|v| v.enabled)
-            {
-                super::views::open_awareness_view(
-                    focus_handle.chat_mirror,
-                    chat_dispatcher,
-                    focus_handle.sessions_redraw_handle,
-                    super::awareness_client::AwarenessSection::All,
-                );
-                return;
+        if let Some(parsed) = commands::aware::parse_aware_slash_command(&content)
+            && is_local_operator_input(msg)
+        {
+            match parsed {
+                commands::aware::AwareSlashCommand::OpenOrStatus | commands::aware::AwareSlashCommand::Status => {
+                    let (enabled, disable_reason, live_view) = focus_handle.awareness_client.map_or_else(
+                        || {
+                            let guard = focus_handle.chat_mirror.lock();
+                            (
+                                guard.awareness_view.as_ref().is_some_and(|v| v.enabled),
+                                guard.awareness_disable_reason,
+                                guard.awareness_view.clone(),
+                            )
+                        },
+                        |ac| (ac.is_enabled(), ac.disable_reason(), ac.current_view()),
+                    );
+                    if parsed == commands::aware::AwareSlashCommand::OpenOrStatus
+                        && focus_handle.sessions_redraw_handle.is_some()
+                        && enabled
+                    {
+                        super::views::open_awareness_view(
+                            focus_handle.chat_mirror,
+                            chat_dispatcher,
+                            focus_handle.sessions_redraw_handle,
+                            super::awareness_client::AwarenessSection::All,
+                        );
+                        return;
+                    }
+                    let report = commands::aware::format_awareness_status_report(
+                        enabled,
+                        disable_reason,
+                        live_view.as_deref(),
+                        chrono::Utc::now().timestamp_millis(),
+                    );
+                    emit_chat_output(&report);
+                    return;
+                }
+                commands::aware::AwareSlashCommand::On => {
+                    if let Some(ac) = focus_handle.awareness_client {
+                        match ac.set_session_enabled(true) {
+                            super::awareness_client::AwarenessToggleResult::Enabled => {
+                                let latest = ac.current_view();
+                                {
+                                    let mut guard = focus_handle.chat_mirror.lock();
+                                    guard.awareness_view = latest.clone();
+                                    guard.awareness_disable_reason = None;
+                                }
+                                let _ = chat_dispatcher.dispatch_or_log(
+                                    crate::chat::action::Action::AwarenessViewUpdated { view: latest },
+                                    "chat.awareness_session_on",
+                                );
+                                if let Some(tx) = focus_handle.sessions_redraw_handle {
+                                    let _ = tx.try_send(());
+                                }
+                                emit_chat_output(&crate::i18n::tr("chat.aware.enabled_notice"));
+                            }
+                            super::awareness_client::AwarenessToggleResult::BlockedByEnv => {
+                                emit_chat_output(&crate::i18n::tr("chat.aware.blocked_by_env"));
+                            }
+                            super::awareness_client::AwarenessToggleResult::BlockedByOneShot
+                            | super::awareness_client::AwarenessToggleResult::Disabled => {
+                                emit_chat_output(&crate::i18n::tr("chat.aware.disabled_notice"));
+                            }
+                        }
+                    } else {
+                        emit_chat_output(&crate::i18n::tr("chat.aware.disabled_notice"));
+                    }
+                    return;
+                }
+                commands::aware::AwareSlashCommand::Off => {
+                    let next_reason = focus_handle.awareness_client.map_or(
+                        Some(super::awareness_client::AwarenessDisableReason::SessionOff),
+                        |ac| {
+                            let _ = ac.set_session_enabled(false);
+                            ac.disable_reason()
+                        },
+                    );
+                    super::views::close_awareness_view(
+                        focus_handle.chat_mirror,
+                        chat_dispatcher,
+                        focus_handle.sessions_redraw_handle,
+                    );
+                    {
+                        let mut guard = focus_handle.chat_mirror.lock();
+                        guard.awareness_view = None;
+                        guard.awareness_disable_reason = next_reason;
+                    }
+                    let _ = chat_dispatcher.dispatch_or_log(
+                        crate::chat::action::Action::AwarenessViewUpdated { view: None },
+                        "chat.awareness_session_off",
+                    );
+                    if let Some(tx) = focus_handle.sessions_redraw_handle {
+                        let _ = tx.try_send(());
+                    }
+                    emit_chat_output(&crate::i18n::tr("chat.aware.disabled_notice"));
+                    return;
+                }
+                commands::aware::AwareSlashCommand::Invalid => {
+                    emit_chat_output(&crate::i18n::tr("chat.aware.usage"));
+                    return;
+                }
             }
-            let report = commands::aware::format_awareness_status_report(
-                live_view.as_ref().is_some_and(|v| v.enabled),
-                disable_reason,
-                live_view.as_deref(),
-                chrono::Utc::now().timestamp_millis(),
-            );
-            emit_chat_output(&report);
-            return;
         }
         if super::session_glue::try_handle_active_turn_focus_command(
             msg,
@@ -970,6 +1058,7 @@ mod tests {
                 attached_follow_seq: &mut attached_follow_seq,
                 chat_mirror: &chat_mirror,
                 sessions_redraw_handle: None,
+                awareness_client: None,
             }),
         )
         .await;
@@ -1012,5 +1101,222 @@ mod tests {
         .await
         .expect("test: /status extra should return immediate usage");
         assert_eq!(usage, crate::i18n::tr("chat.cmd.status_usage"));
+    }
+
+    #[tokio::test]
+    async fn active_turn_aware_on_and_off_toggle_immediately_without_queueing() {
+        for cmd in [
+            "/aware",
+            "/aware status",
+            "/aware on",
+            "/aware off",
+            "/aware invalid",
+            "/now /aware on",
+            "/now /aware off",
+        ] {
+            assert!(is_active_turn_local_command(cmd), "must classify as local: {cmd}");
+        }
+        assert_eq!(format_active_turn_local_notice("/aware on"), "local > /aware on");
+        assert_eq!(format_active_turn_local_notice("/aware off"), "local > /aware off");
+        assert_eq!(format_active_turn_local_notice("/now /aware on"), "local > /aware on");
+
+        let tmp = tempfile::tempdir().expect("test: tempdir");
+        let mut daemon_config = Config::default();
+        daemon_config.config_path = tmp.path().join("config.toml");
+        daemon_config.workspace_dir = tmp.path().join("workspace");
+        let awareness_client = crate::chat::awareness_client::DaemonAwarenessClient::start_with_hub(
+            &daemon_config,
+            "active-turn-aware-sess",
+            false,
+            false,
+            crate::observability::awareness::AwarenessHub::new(),
+        );
+
+        let mut backlog = VecDeque::new();
+        let mut scheduler = crate::chat::turn_scheduler::TurnScheduler::new();
+        let chat_session = session::ChatSession::new("openai-codex", "gpt-6.2-sol");
+        let mut provider_turn_workers = crate::chat::turn_worker::ProviderTurnWorkerRegistry::new();
+        let mut chat_sessions =
+            crate::chat::sessions::ChatSessionsHandle::new(Arc::new(tokio::sync::RwLock::new(Vec::new())));
+        let session_rings = HashMap::new();
+        let mut reaped_log_archive = ReapedSessionLogArchive::default();
+        let reap_policy = crate::chat::sessions::runtime::ReapPolicy::default();
+        let tools_registry: Vec<Box<dyn Tool>> = Vec::new();
+        let (daemon_dispatcher, mut daemon_rx) = ChatDispatcher::new();
+        let (redraw_tx, mut redraw_rx) = mpsc::channel(4);
+
+        let chat_mirror = Arc::new(parking_lot::Mutex::new(crate::chat::tui::TuiState::new(
+            "openai-codex",
+            "gpt-6.2-sol",
+        )));
+        let mut attached_follow = None;
+        let mut attached_follow_seq = None;
+        let mut emitted = Vec::new();
+
+        // 1. `/aware on` during an active turn immediately pins the top INSTANCE ribbon.
+        process_active_turn_input_message(
+            local_terminal_msg("/aware on"),
+            &mut |text| emitted.push(text.to_string()),
+            &mut backlog,
+            &mut scheduler,
+            &mut provider_turn_workers,
+            None,
+            &daemon_dispatcher,
+            &chat_session,
+            &mut chat_sessions,
+            &session_rings,
+            &mut reaped_log_archive,
+            &reap_policy,
+            &tools_registry,
+            DaemonControl {
+                config: &daemon_config,
+                dispatcher: &daemon_dispatcher,
+                redraw_tx: Some(&redraw_tx),
+            },
+            Some(&mut crate::chat::session_glue::ActiveTurnFocusHandle {
+                attached_follow: &mut attached_follow,
+                attached_follow_seq: &mut attached_follow_seq,
+                chat_mirror: &chat_mirror,
+                sessions_redraw_handle: Some(&redraw_tx),
+                awareness_client: Some(&awareness_client),
+            }),
+        )
+        .await;
+
+        assert_eq!(emitted, vec![crate::i18n::tr("chat.aware.enabled_notice")]);
+        assert!(
+            chat_mirror
+                .lock()
+                .awareness_view
+                .as_ref()
+                .is_some_and(|v| v.should_show_ribbon()),
+            "mirror awareness_view must immediately pin the ribbon during active turn"
+        );
+        assert_eq!(chat_mirror.lock().awareness_disable_reason, None);
+        assert!(redraw_rx.try_recv().is_ok(), "must trigger immediate TUI redraw");
+        assert!(backlog.is_empty(), "/aware on must never enter queued backlog");
+        assert_eq!(scheduler.status().main_queue_status().queued, 0);
+
+        // 2. `/aware off` during the active turn immediately unpins & disables awareness.
+        emitted.clear();
+        process_active_turn_input_message(
+            local_terminal_msg("/aware off"),
+            &mut |text| emitted.push(text.to_string()),
+            &mut backlog,
+            &mut scheduler,
+            &mut provider_turn_workers,
+            None,
+            &daemon_dispatcher,
+            &chat_session,
+            &mut chat_sessions,
+            &session_rings,
+            &mut reaped_log_archive,
+            &reap_policy,
+            &tools_registry,
+            DaemonControl {
+                config: &daemon_config,
+                dispatcher: &daemon_dispatcher,
+                redraw_tx: Some(&redraw_tx),
+            },
+            Some(&mut crate::chat::session_glue::ActiveTurnFocusHandle {
+                attached_follow: &mut attached_follow,
+                attached_follow_seq: &mut attached_follow_seq,
+                chat_mirror: &chat_mirror,
+                sessions_redraw_handle: Some(&redraw_tx),
+                awareness_client: Some(&awareness_client),
+            }),
+        )
+        .await;
+
+        assert_eq!(emitted, vec![crate::i18n::tr("chat.aware.disabled_notice")]);
+        assert!(!awareness_client.is_enabled());
+        assert!(chat_mirror.lock().awareness_view.is_none());
+        assert_eq!(
+            chat_mirror.lock().awareness_disable_reason,
+            Some(crate::chat::awareness_client::AwarenessDisableReason::SessionOff)
+        );
+        assert!(redraw_rx.try_recv().is_ok(), "must trigger immediate TUI redraw");
+        assert!(backlog.is_empty(), "/aware off must never enter queued backlog");
+
+        // 3. Re-enabling `/aware on` from disabled state during the same active turn pins immediately.
+        emitted.clear();
+        process_active_turn_input_message(
+            local_terminal_msg("/aware on"),
+            &mut |text| emitted.push(text.to_string()),
+            &mut backlog,
+            &mut scheduler,
+            &mut provider_turn_workers,
+            None,
+            &daemon_dispatcher,
+            &chat_session,
+            &mut chat_sessions,
+            &session_rings,
+            &mut reaped_log_archive,
+            &reap_policy,
+            &tools_registry,
+            DaemonControl {
+                config: &daemon_config,
+                dispatcher: &daemon_dispatcher,
+                redraw_tx: Some(&redraw_tx),
+            },
+            Some(&mut crate::chat::session_glue::ActiveTurnFocusHandle {
+                attached_follow: &mut attached_follow,
+                attached_follow_seq: &mut attached_follow_seq,
+                chat_mirror: &chat_mirror,
+                sessions_redraw_handle: Some(&redraw_tx),
+                awareness_client: Some(&awareness_client),
+            }),
+        )
+        .await;
+
+        assert_eq!(emitted, vec![crate::i18n::tr("chat.aware.enabled_notice")]);
+        assert!(
+            chat_mirror
+                .lock()
+                .awareness_view
+                .as_ref()
+                .is_some_and(|v| v.should_show_ribbon()),
+            "re-enabling /aware on from None must synchronously populate a pinned view"
+        );
+        assert!(backlog.is_empty());
+
+        // 4. Invalid `/aware bogus` emits usage without queueing.
+        emitted.clear();
+        process_active_turn_input_message(
+            local_terminal_msg("/aware bogus"),
+            &mut |text| emitted.push(text.to_string()),
+            &mut backlog,
+            &mut scheduler,
+            &mut provider_turn_workers,
+            None,
+            &daemon_dispatcher,
+            &chat_session,
+            &mut chat_sessions,
+            &session_rings,
+            &mut reaped_log_archive,
+            &reap_policy,
+            &tools_registry,
+            DaemonControl {
+                config: &daemon_config,
+                dispatcher: &daemon_dispatcher,
+                redraw_tx: Some(&redraw_tx),
+            },
+            Some(&mut crate::chat::session_glue::ActiveTurnFocusHandle {
+                attached_follow: &mut attached_follow,
+                attached_follow_seq: &mut attached_follow_seq,
+                chat_mirror: &chat_mirror,
+                sessions_redraw_handle: Some(&redraw_tx),
+                awareness_client: Some(&awareness_client),
+            }),
+        )
+        .await;
+        assert_eq!(emitted, vec![crate::i18n::tr("chat.aware.usage")]);
+        assert!(backlog.is_empty());
+        assert!(
+            daemon_rx.try_recv().is_ok(),
+            "dispatcher must receive awareness updates"
+        );
+
+        awareness_client.shutdown().await;
     }
 }

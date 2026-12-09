@@ -401,11 +401,12 @@
                     );
                     // emit_chat_output already nudges the renderer (try_send on
                     // the TUI redraw channel) so the status bar repaints.
-                    emit_chat_output(&super::model_commands::format_switch_confirmation(
+                    emit_chat_output(&super::model_commands::format_switch_confirmation_with_routes(
                         is_level_command,
                         provider_name,
                         new_model,
                         &provider_runtime_options,
+                        &config.model_routes,
                     ));
                 }
                 Err(e) => {

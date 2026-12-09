@@ -406,6 +406,7 @@ pub(super) async fn initial_tui_mirror(
         state.autonomy_level = config.autonomy.level;
         state.token_usage_summary = chat_session.token_usage_summary();
         state.provider_model_catalog = tui::slash_provider_model_catalog_from_config(config);
+        state.model_routes = Arc::from(config.model_routes.as_slice());
         state.saved_sessions_cache = initial_saved_session_entries.clone();
         Arc::new(parking_lot::Mutex::new(state))
     };
@@ -462,6 +463,7 @@ pub(super) fn initial_dispatcher(
         state.ui.chat_mode = chat_session.mode;
         state.ui.autonomy_level = config.autonomy.level;
         state.ui.provider_model_catalog = tui::slash_provider_model_catalog_from_config(config);
+        state.ui.model_routes = Arc::from(config.model_routes.as_slice());
         state.ui.saved_sessions_cache = initial_saved_session_entries.clone();
         state
     };
@@ -490,6 +492,7 @@ pub(super) fn initial_snapshot_channel(
     // rx is kept as an `Option` for spawn_tui_unified_loop to use.
     let mut initial =
         crate::chat::state::UiSnapshot::initial(std::sync::Arc::from(provider_name), std::sync::Arc::from(model_name));
+    initial.model_routes = std::sync::Arc::from(config.model_routes.as_slice());
     initial.model_level = initial_model_level.map(str::to_owned);
     initial.chat_mode = chat_session.mode;
     initial.autonomy_level = config.autonomy.level;

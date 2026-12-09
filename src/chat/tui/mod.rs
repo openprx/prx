@@ -259,6 +259,8 @@ pub struct TuiState {
     pub saved_sessions_cache: Vec<crate::chat::session::SavedSessionPickerEntry>,
     /// Enumerable model candidates grouped by provider for slash-menu drill-down.
     pub provider_model_catalog: Vec<SlashProviderModelCatalog>,
+    /// Configured `[[model_routes]]` entries used for `hint:<route>` display attribution in the status bar.
+    pub model_routes: Arc<[crate::config::ModelRouteConfig]>,
     /// Security-filtered `@path` completion candidates sourced by the TUI loop.
     pub at_path_candidates: Vec<AtPathCandidate>,
     /// P7c saved chat-session history picker. Distinct from the child-TUI
@@ -482,6 +484,7 @@ impl TuiState {
             provider_worker_status: ProviderWorkerStatus::default(),
             saved_sessions_cache: Vec::new(),
             provider_model_catalog: Vec::new(),
+            model_routes: Arc::from([]),
             at_path_candidates: Vec::new(),
             saved_session_picker: None,
             active_session_view: None,

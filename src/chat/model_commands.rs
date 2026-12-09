@@ -109,6 +109,24 @@ pub(super) fn status_bar_effort_label(provider: &str, model: &str, options: &Pro
     }
 }
 
+pub(crate) fn effective_route_attribution<'a>(
+    base_provider: &'a str,
+    model_name: &'a str,
+    model_routes: &'a [crate::config::ModelRouteConfig],
+) -> (&'a str, &'a str, Option<&'a crate::config::ModelRouteConfig>) {
+    if let Some(raw_hint) = model_name.trim().strip_prefix("hint:") {
+        let hint = raw_hint.trim();
+        if !hint.is_empty()
+            && let Some(route) = model_routes
+                .iter()
+                .find(|r| r.hint.trim() == hint && !r.provider.trim().is_empty() && !r.model.trim().is_empty())
+        {
+            return (route.provider.trim(), model_name, Some(route));
+        }
+    }
+    (base_provider, model_name, None)
+}
+
 pub(super) fn format_model_feedback(provider_name: &str, model_name: &str) -> String {
     format_model_feedback_with_routes(provider_name, model_name, &[])
 }
@@ -118,7 +136,19 @@ pub(super) fn format_model_feedback_with_routes(
     model_name: &str,
     model_routes: &[crate::config::ModelRouteConfig],
 ) -> String {
-    let mut feedback = crate::i18n::tr_args("chat.cmd.model_current", &[("model", model_name)]);
+    let (_, _, matched_route) = effective_route_attribution(provider_name, model_name, model_routes);
+    let current_display = matched_route.map_or_else(
+        || model_name.to_owned(),
+        |route| {
+            format!(
+                "{} -> {} (provider {})",
+                model_name.trim(),
+                route.model.trim(),
+                crate::providers::redact_endpoint_userinfo(route.provider.trim())
+            )
+        },
+    );
+    let mut feedback = crate::i18n::tr_args("chat.cmd.model_current", &[("model", &current_display)]);
     if let Ok(release) = ReleaseCatalog::embedded_ref() {
         let models: Vec<_> = release
             .listed_models(provider_name)
@@ -209,39 +239,57 @@ pub(super) fn format_effort_status(provider: &str, model: &str, options: &Provid
     )
 }
 
+#[cfg(test)]
 pub(super) fn format_switch_confirmation(
     is_level_command: bool,
     provider: &str,
     model: &str,
     options: &ProviderRuntimeOptions,
 ) -> String {
-    let shown_provider = crate::providers::redact_endpoint_userinfo(provider);
-    let effort = current_effort_display(provider, model, options);
+    format_switch_confirmation_with_routes(is_level_command, provider, model, options, &[])
+}
+
+pub(super) fn format_switch_confirmation_with_routes(
+    is_level_command: bool,
+    provider: &str,
+    model: &str,
+    options: &ProviderRuntimeOptions,
+    model_routes: &[crate::config::ModelRouteConfig],
+) -> String {
+    let (effective_provider, _, matched_route) = effective_route_attribution(provider, model, model_routes);
+    let shown_provider = crate::providers::redact_endpoint_userinfo(effective_provider);
+    let display_model = matched_route.map_or_else(
+        || model.to_owned(),
+        |route| format!("{} -> {}", model.trim(), route.model.trim()),
+    );
+    let effort = current_effort_display(effective_provider, model, options);
     if is_level_command {
         match effort {
             Some((level, Some(effective))) if effective != level => format!(
-                "Reasoning effort set to {level} (effective: {effective}) for {model} (provider {shown_provider}). Applies from the next turn."
+                "Reasoning effort set to {level} (effective: {effective}) for {display_model} (provider {shown_provider}). Applies from the next turn."
             ),
             Some((level, _)) => {
                 format!(
-                    "Reasoning effort set to {level} for {model} (provider {shown_provider}). Applies from the next turn."
+                    "Reasoning effort set to {level} for {display_model} (provider {shown_provider}). Applies from the next turn."
                 )
             }
             None => {
                 format!(
-                    "Reasoning effort reset to model default for {model} (provider {shown_provider}). Applies from the next turn."
+                    "Reasoning effort reset to model default for {display_model} (provider {shown_provider}). Applies from the next turn."
                 )
             }
         }
     } else {
         match effort {
             Some((level, Some(effective))) if effective != level => format!(
-                "Switched model to {model} with reasoning effort {level} (effective: {effective}) (provider {shown_provider}). Applies from the next turn."
+                "Switched model to {display_model} with reasoning effort {level} (effective: {effective}) (provider {shown_provider}). Applies from the next turn."
             ),
             Some((level, _)) => format!(
-                "Switched model to {model} with reasoning effort {level} (provider {shown_provider}). Applies from the next turn."
+                "Switched model to {display_model} with reasoning effort {level} (provider {shown_provider}). Applies from the next turn."
             ),
-            None => format!("Switched model to {model} (provider {shown_provider}). Applies from the next turn."),
+            None => {
+                format!("Switched model to {display_model} (provider {shown_provider}). Applies from the next turn.")
+            }
         }
     }
 }
@@ -503,6 +551,55 @@ mod tests {
         assert_eq!(
             resolve_route_hint_shorthand("openai-codex", "gpt-6.2-sol", &routes),
             None
+        );
+    }
+
+    #[test]
+    fn route_attribution_and_switch_confirmation_show_target_provider_and_model() {
+        let routes = vec![crate::config::ModelRouteConfig {
+            settings: Default::default(),
+            hint: "qwen4-fast".into(),
+            provider: "custom:https://user:secret_token@example.test/v1".into(),
+            model: "qwen4-35b-a3b".into(),
+            api_key: None,
+            credential_ref: None,
+        }];
+        let options = ProviderRuntimeOptions::default();
+
+        let (eff_provider, eff_model, matched) =
+            effective_route_attribution("openai-codex", "hint:qwen4-fast", &routes);
+        assert_eq!(eff_provider, "custom:https://user:secret_token@example.test/v1");
+        assert_eq!(eff_model, "hint:qwen4-fast");
+        assert!(matched.is_some());
+
+        let switched_to_route =
+            format_switch_confirmation_with_routes(false, "openai-codex", "hint:qwen4-fast", &options, &routes);
+        assert_eq!(
+            switched_to_route,
+            "Switched model to hint:qwen4-fast -> qwen4-35b-a3b (provider custom:https://[redacted]@example.test/v1). Applies from the next turn."
+        );
+        assert!(!switched_to_route.contains("secret_token"));
+
+        let active_feedback = format_model_feedback_with_routes("openai-codex", "hint:qwen4-fast", &routes);
+        assert!(
+            active_feedback
+                .contains("hint:qwen4-fast -> qwen4-35b-a3b (provider custom:https://[redacted]@example.test/v1)"),
+            "{active_feedback}"
+        );
+        assert!(
+            active_feedback.contains("Available (openai-codex):"),
+            "{active_feedback}"
+        );
+
+        let switched_back =
+            format_switch_confirmation_with_routes(false, "openai-codex", "gpt-6.2-sol", &options, &routes);
+        assert_eq!(
+            switched_back,
+            "Switched model to gpt-6.2-sol (provider openai-codex). Applies from the next turn."
+        );
+        assert_eq!(
+            format_switch_confirmation(false, "openai-codex", "gpt-6.2-sol", &options),
+            switched_back
         );
     }
 }

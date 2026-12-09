@@ -1807,6 +1807,7 @@ async fn active_turn_focus_commands_bypass_queue() {
                     attached_follow_seq: &mut seq,
                     chat_mirror: &mirror,
                     sessions_redraw_handle: None,
+                    awareness_client: None,
                 }),
             ),
         )

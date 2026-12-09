@@ -47,6 +47,14 @@ pub(super) fn wrapped_rows_for_lines(lines: &[Line<'_>], width: u16) -> u16 {
 pub trait BottomChromeView {
     fn provider(&self) -> &str;
     fn model(&self) -> &str;
+    /// Effective provider shown in the status line (resolves `hint:<route>` against `model_routes`).
+    fn display_provider(&self) -> &str {
+        self.provider()
+    }
+    /// Target model when `model()` is a `hint:<route>` matching `model_routes`.
+    fn route_target_model(&self) -> Option<&str> {
+        None
+    }
     /// Active reasoning effort / model level label for the status line, when explicitly set.
     fn model_level(&self) -> Option<&str> {
         None
@@ -128,6 +136,14 @@ impl BottomChromeView for TuiState {
     }
     fn model(&self) -> &str {
         &self.model
+    }
+    fn display_provider(&self) -> &str {
+        crate::chat::model_commands::effective_route_attribution(&self.provider, &self.model, &self.model_routes).0
+    }
+    fn route_target_model(&self) -> Option<&str> {
+        crate::chat::model_commands::effective_route_attribution(&self.provider, &self.model, &self.model_routes)
+            .2
+            .map(|route| route.model.trim())
     }
     fn model_level(&self) -> Option<&str> {
         self.model_level.as_deref()
@@ -221,6 +237,14 @@ impl BottomChromeView for crate::chat::state::UiSnapshot {
     }
     fn model(&self) -> &str {
         &self.model
+    }
+    fn display_provider(&self) -> &str {
+        crate::chat::model_commands::effective_route_attribution(&self.provider, &self.model, &self.model_routes).0
+    }
+    fn route_target_model(&self) -> Option<&str> {
+        crate::chat::model_commands::effective_route_attribution(&self.provider, &self.model, &self.model_routes)
+            .2
+            .map(|route| route.model.trim())
     }
     fn model_level(&self) -> Option<&str> {
         self.model_level.as_deref()

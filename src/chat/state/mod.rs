@@ -483,6 +483,8 @@ pub struct UiState {
     pub saved_sessions_cache: Vec<crate::chat::session::SavedSessionPickerEntry>,
     /// Provider/model candidates for `/provider` and `/model` slash-menu args.
     pub provider_model_catalog: Vec<crate::chat::slash_types::SlashProviderModelCatalog>,
+    /// Configured `[[model_routes]]` entries for `hint:<route>` status-bar display attribution.
+    pub model_routes: Arc<[crate::config::ModelRouteConfig]>,
     /// P2 active line-session viewport snapshot. `None` when the main chat or a
     /// PTY handoff owns the visible surface.
     pub active_session_view: Option<crate::chat::sessions::ActiveSessionView>,
@@ -541,6 +543,8 @@ pub struct UiSnapshot {
     pub provider: Arc<str>,
     /// Current model name.
     pub model: Arc<str>,
+    /// Configured `[[model_routes]]` entries for `hint:<route>` status-bar display attribution.
+    pub model_routes: Arc<[crate::config::ModelRouteConfig]>,
     /// Active reasoning effort / model level displayed in the status bar.
     pub model_level: Option<String>,
     /// Whether native terminal mouse selection is active (in-app mouse capture disabled).
@@ -615,6 +619,7 @@ impl UiSnapshot {
             revision: 0,
             provider,
             model,
+            model_routes: Arc::from([]),
             model_level: None,
             native_mouse_selection: false,
             chat_mode: ChatMode::default(),
@@ -1101,6 +1106,7 @@ impl ChatState {
                 provider_worker_status: ProviderWorkerStatus::default(),
                 saved_sessions_cache: Vec::new(),
                 provider_model_catalog: Vec::new(),
+                model_routes: Arc::from([]),
                 active_session_view: None,
                 pending_tool_approval: None,
                 context_used_tokens: None,
@@ -1193,6 +1199,7 @@ impl ChatState {
             revision,
             provider: Arc::clone(&self.session.provider),
             model: Arc::clone(&self.session.model),
+            model_routes: Arc::clone(&self.ui.model_routes),
             model_level: self.ui.model_level.clone(),
             native_mouse_selection: self.ui.native_mouse_selection,
             chat_mode: self.ui.chat_mode,

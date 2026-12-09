@@ -951,3 +951,82 @@ fn shell_status_is_independent_of_passive_agent_panel() {
         );
     }
 }
+
+#[test]
+fn status_bar_and_slash_menu_preserve_base_provider_for_cross_provider_route() {
+    let mut cfg = crate::config::Config::default();
+    cfg.default_provider = Some("openai-codex".to_string());
+    cfg.default_model = Some("gpt-6.2-sol".to_string());
+    cfg.model_routes.push(crate::config::ModelRouteConfig {
+        settings: Default::default(),
+        hint: "qwen4-fast".to_string(),
+        provider: "custom:https://user:secret_pw@example.test/v1".to_string(),
+        model: "qwen4-35b-a3b".to_string(),
+        api_key: None,
+        credential_ref: None,
+    });
+
+    let mut state = TuiState::new("openai-codex", "hint:qwen4-fast");
+    state.provider_model_catalog = crate::chat::tui::slash_provider_model_catalog_from_config(&cfg);
+    state.model_routes = std::sync::Arc::from(cfg.model_routes.as_slice());
+
+    let wide = render_status_bar_text(&state, 180);
+    assert!(
+        wide.contains("custom:https://[redacted]@example.test/v1/hint:qwen4-fast (qwen4-35b-a3b)"),
+        "wide status bar must show effective route provider and target model: {wide}"
+    );
+    assert!(!wide.contains("openai-codex"), "{wide}");
+    assert!(!wide.contains("secret_pw"), "{wide}");
+
+    // Medium width (fits provider/hint at ~113 cols, too narrow for ` (qwen4-35b-a3b)` at ~129 cols)
+    // drops `(<target_model>)` cleanly before losing provider prefix.
+    let medium = render_status_bar_text(&state, 118);
+    assert!(
+        medium.contains("custom:https://[redacted]@example.test/v1/hint:qwen4-fast")
+            && !medium.contains("(qwen4-35b-a3b)"),
+        "medium status bar must keep route provider/hint without broken parens: {medium}"
+    );
+
+    // Narrower width drops provider prefix cleanly to `hint:qwen4-fast` without broken parens.
+    let narrow = render_status_bar_text(&state, 96);
+    assert!(
+        narrow.contains("hint:qwen4-fast") && !narrow.contains("qwen4-35b-a3b)"),
+        "narrow status bar must shorten to hint:<name> without trailing parens: {narrow}"
+    );
+
+    // `/model ` slash menu still lists primary `openai-codex` models so switching back works.
+    type_str(&mut state.input, "/model ");
+    state.sync_slash_menu();
+    let menu = state.slash_menu.as_ref().expect("/model slash menu must open");
+    let candidate_labels: Vec<&str> = menu.entries.iter().map(|e| e.insert_text.as_str()).collect();
+    assert!(
+        candidate_labels.iter().any(|c| c.contains("gpt-6.2-sol")),
+        "primary provider models must remain available in /model menu while on hint route: {candidate_labels:?}"
+    );
+    assert!(
+        candidate_labels.iter().any(|c| c.contains("hint:qwen4-fast")),
+        "configured hint route must also appear in /model menu: {candidate_labels:?}"
+    );
+
+    // Switching back to a primary provider model restores base provider attribution in status bar.
+    state.model = "gpt-6.2-sol".to_string();
+    let restored = render_status_bar_text(&state, 140);
+    assert!(
+        restored.contains("openai-codex/gpt-6.2-sol"),
+        "switching back must restore primary provider label: {restored}"
+    );
+
+    // Pure-Redux UiSnapshot path renders identical cross-provider route attribution.
+    let mut chat_state = crate::chat::state::ChatState::new(
+        "openai-codex".into(),
+        "hint:qwen4-fast".into(),
+        tokio_util::sync::CancellationToken::new(),
+    );
+    chat_state.ui.model_routes = std::sync::Arc::from(cfg.model_routes.as_slice());
+    let snap = chat_state.build_ui_snapshot(1);
+    let snap_line = render_status_bar_text(&snap, 180);
+    assert!(
+        snap_line.contains("custom:https://[redacted]@example.test/v1/hint:qwen4-fast (qwen4-35b-a3b)"),
+        "UiSnapshot status bar must match route attribution: {snap_line}"
+    );
+}

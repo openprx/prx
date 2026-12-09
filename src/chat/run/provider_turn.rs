@@ -798,6 +798,7 @@
                                     attached_follow_seq: &mut attached_follow_seq,
                                     chat_mirror: &chat_mirror,
                                     sessions_redraw_handle: sessions_redraw_handle.as_ref(),
+                                    awareness_client: Some(&awareness_client),
                                 }),
                             )
                             .await;

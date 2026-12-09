@@ -164,8 +164,25 @@ pub fn format_chat_status_in(input: &ChatStatusInput<'_>, locale: LocaleId) -> S
         ],
     );
 
-    let provider = sanitize_status_text(input.provider_name);
-    let model = sanitize_status_text(input.model_name);
+    let (raw_provider, matched_route) = input.config.map_or((input.provider_name, None), |cfg| {
+        let (eff_provider, _, route) = crate::chat::model_commands::effective_route_attribution(
+            input.provider_name,
+            input.model_name,
+            &cfg.model_routes,
+        );
+        (eff_provider, route)
+    });
+    let provider = sanitize_status_text(raw_provider);
+    let model = matched_route.map_or_else(
+        || sanitize_status_text(input.model_name),
+        |route| {
+            format!(
+                "{} -> {}",
+                sanitize_status_text(input.model_name),
+                sanitize_status_text(route.model.trim())
+            )
+        },
+    );
     let level_suffix = input
         .model_level
         .map(sanitize_status_text)
@@ -447,5 +464,53 @@ mod tests {
         input.awareness_enabled = false;
         input.awareness_disable_reason = Some(AwarenessDisableReason::SessionOff);
         assert!(format_chat_status_in(&input, LocaleId::En).contains("/aware off"));
+    }
+
+    #[test]
+    fn status_renders_cross_provider_route_attribution_for_hint_model() {
+        let chat_session = session::ChatSession::new("openai-codex", "hint:qwen4-fast");
+        let mut cfg = Config::default();
+        cfg.model_routes.push(crate::config::ModelRouteConfig {
+            settings: Default::default(),
+            hint: "qwen4-fast".into(),
+            provider: "custom:https://user:secret_pw@example.test/v1".into(),
+            model: "qwen4-35b-a3b".into(),
+            api_key: None,
+            credential_ref: None,
+        });
+        let worker_status = ProviderWorkerStatus::default();
+        let mcp_snap = McpStatusSnapshot::Available {
+            servers: Vec::new(),
+            config_error: None,
+            initialized: true,
+            last_refresh_at: None,
+        };
+        let input = ChatStatusInput {
+            chat_session: &chat_session,
+            provider_name: "openai-codex",
+            model_name: "hint:qwen4-fast",
+            model_level: None,
+            chat_mode: ChatMode::Auto,
+            autonomy_level: AutonomyLevel::Full,
+            config: Some(&cfg),
+            context_used_tokens: None,
+            context_window_tokens: Some(128_000),
+            awareness_enabled: false,
+            awareness_disable_reason: Some(AwarenessDisableReason::SessionOff),
+            awareness_view: None,
+            now_ms: 1_700_000_000_000,
+            sessions_entries: &[],
+            queue_status: MainQueueStatus::default(),
+            worker_status: &worker_status,
+            mcp_snapshot: &mcp_snap,
+        };
+        let rendered = format_chat_status_in(&input, LocaleId::En);
+        assert!(
+            rendered
+                .contains("Model:      custom:https://[redacted]@example.test/v1 / hint:qwen4-fast -> qwen4-35b-a3b"),
+            "expected cross-provider route attribution in /status:\n{rendered}"
+        );
+        assert!(!rendered.contains("openai-codex / hint:qwen4-fast"), "{rendered}");
+        assert!(!rendered.contains("secret_pw"), "{rendered}");
     }
 }

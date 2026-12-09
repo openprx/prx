@@ -317,15 +317,12 @@ fn status_segments_for_height<V: BottomChromeView + ?Sized>(state: &V, total_hei
             .and_then(crate::chat::sessions::SwitcherEntry::token_usage_summary);
         segments.extend(usage_segments(usage));
     } else {
-        segments.push(Segment::new(
-            format!(
-                "{}/{}",
-                crate::providers::redact_endpoint_userinfo(state.provider()),
-                state.model()
-            ),
-            base_color(),
-            Drop::Model,
-        ));
+        let shown_provider = crate::providers::redact_endpoint_userinfo(state.display_provider());
+        let model_label = state.route_target_model().map_or_else(
+            || format!("{shown_provider}/{}", state.model()),
+            |target_model| format!("{shown_provider}/{} ({target_model})", state.model()),
+        );
+        segments.push(Segment::new(model_label, base_color(), Drop::Model));
         segments.extend(usage_segments(Some(state.token_usage_summary())));
     }
     segments
@@ -394,13 +391,30 @@ fn fitted_segments<V: BottomChromeView + ?Sized>(state: &V, width: u16, total_he
         };
         let room = width.saturating_sub(used).saturating_sub(sep_width);
         if drop == Drop::Model && segment.measured_width() > room {
-            // A provider/model path loses its prefix first.
-            let short = segment.text.rsplit('/').next().unwrap_or(&segment.text).to_owned();
-            segment.text = if UnicodeWidthStr::width(short.as_str()) <= room || room < MODEL_MIN_COLUMNS {
-                short
-            } else {
-                elide_middle(&short, room)
-            };
+            if state.route_target_model().is_some() {
+                let without_target = format!(
+                    "{}/{}",
+                    crate::providers::redact_endpoint_userinfo(state.display_provider()),
+                    state.model()
+                );
+                if UnicodeWidthStr::width(without_target.as_str()) <= room {
+                    segment.text = without_target;
+                }
+            }
+            if segment.measured_width() > room {
+                // A provider/model path loses its prefix first.
+                let base_text = if state.route_target_model().is_some() {
+                    state.model()
+                } else {
+                    segment.text.as_str()
+                };
+                let short = base_text.rsplit('/').next().unwrap_or(base_text).to_owned();
+                segment.text = if UnicodeWidthStr::width(short.as_str()) <= room || room < MODEL_MIN_COLUMNS {
+                    short
+                } else {
+                    elide_middle(&short, room)
+                };
+            }
         }
         if segment.measured_width() <= room {
             used = used.saturating_add(sep_width).saturating_add(segment.measured_width());

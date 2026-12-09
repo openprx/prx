@@ -918,6 +918,7 @@ pub(super) struct ActiveTurnFocusHandle<'a> {
     pub(super) attached_follow_seq: &'a mut Option<u64>,
     pub(super) chat_mirror: &'a std::sync::Arc<parking_lot::Mutex<tui::TuiState>>,
     pub(super) sessions_redraw_handle: Option<&'a mpsc::Sender<()>>,
+    pub(super) awareness_client: Option<&'a std::sync::Arc<super::awareness_client::DaemonAwarenessClient>>,
 }
 
 #[cfg(feature = "terminal-tui")]

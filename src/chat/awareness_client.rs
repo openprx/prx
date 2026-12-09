@@ -865,12 +865,18 @@ impl DaemonAwarenessClient {
                 guard.session_override = Some(true);
                 guard.ribbon_pinned = true;
             }
-            if let Some(existing) = self.current_view()
-                && !existing.ribbon_pinned
-            {
-                let mut pinned = (*existing).clone();
-                pinned.ribbon_pinned = true;
-                let _ = self.view_tx.send(Some(Arc::new(pinned)));
+            match self.current_view() {
+                Some(existing) if !existing.ribbon_pinned => {
+                    let mut pinned = (*existing).clone();
+                    pinned.ribbon_pinned = true;
+                    let _ = self.view_tx.send(Some(Arc::new(pinned)));
+                }
+                Some(_) => {}
+                None => {
+                    let mut initial_model = AwarenessLiveModel::new(true);
+                    let target = resolve_daemon_target(&self.config);
+                    self.publish_unreachable_state(&mut initial_model, target.is_some(), target.as_ref());
+                }
             }
             self.ensure_worker_running();
             self.heartbeat_notify.notify_one();

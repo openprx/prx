@@ -702,6 +702,8 @@ async fn apply_live_project_scope_transition(
         let sources = {
             let mut mirror = chat_mirror_ref.lock();
             mirror.saved_sessions_cache = entries;
+            mirror.provider_model_catalog = crate::chat::tui::slash_provider_model_catalog_from_config(env.config);
+            mirror.model_routes = Arc::from(env.config.model_routes.as_slice());
             crate::chat::action::Action::SlashMenuSourcesUpdated {
                 saved_sessions: mirror.saved_sessions_cache.clone(),
                 provider_model_catalog: mirror.provider_model_catalog.clone(),
