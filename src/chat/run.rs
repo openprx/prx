@@ -965,6 +965,8 @@ async fn run_internal(
                 tools: &tools_registry,
                 sessions: &chat_sessions,
                 approvals: &pending_approvals,
+                local_turns: None,
+                awareness: None,
             }
             .restore()
             .await?;
@@ -993,7 +995,22 @@ async fn run_internal(
                     .as_ref()
                     .filter(|_| super::is_local_operator_input(&msg) && !msg.sender_is_bot)
                 {
-                    match child_focus
+                    #[cfg(feature = "terminal-tui")]
+                    let (aw_en, aw_reason, aw_view) = {
+                        let guard = chat_mirror.lock();
+                        (
+                            guard.awareness_disable_reason.is_none(),
+                            guard.awareness_disable_reason,
+                            guard.awareness_view.clone(),
+                        )
+                    };
+                    #[cfg(not(feature = "terminal-tui"))]
+                    let (aw_en, aw_reason, aw_view) = (
+                        awareness_client.disable_reason().is_none(),
+                        awareness_client.disable_reason(),
+                        awareness_client.current_view(),
+                    );
+                    let submit_res = child_focus
                         .submit(
                             target.as_str(),
                             msg.clone(),
@@ -1006,23 +1023,60 @@ async fn run_internal(
                                 tools: &tools_registry,
                                 sessions: &chat_sessions,
                                 approvals: &pending_approvals,
+                                local_turns: None,
+                                awareness: Some(super::child_focus::ChildAwarenessState {
+                                    enabled: aw_en,
+                                    disable_reason: aw_reason,
+                                    view: aw_view.as_deref(),
+                                }),
                             },
                         )
-                        .await
-                    {
-                        Ok(Some(output)) => {
-                            surface_session_message(&chat_dispatcher, sessions_redraw_handle.as_ref(), &output);
-                            continue;
+                        .await;
+                    let surfaced: Option<String> = match submit_res {
+                        Ok(Some(output)) => Some(output),
+                        Err(error) => Some(error.to_string()),
+                        Ok(None) => None,
+                    };
+                    if let Some(text) = surfaced {
+                        #[cfg(feature = "terminal-tui")]
+                        if sessions_redraw_handle.is_some()
+                            && let Some(seq) = attached_follow_seq
+                        {
+                            let lines = session_rings.get(target).map_or_else(Vec::new, |ring| {
+                                ring.recent_lines(crate::chat::sessions::event::DEFAULT_RING_CAPACITY)
+                            });
+                            if let Ok(view) = (super::child_focus::ChildFocusContext {
+                                memory: &mem,
+                                generation: &current_generation,
+                                parent: &chat_session_key,
+                                security: &ctx.security,
+                                service: &turn_service,
+                                tools: &tools_registry,
+                                sessions: &chat_sessions,
+                                approvals: &pending_approvals,
+                                local_turns: Some(child_focus.local_turns()),
+                                awareness: Some(super::child_focus::ChildAwarenessState {
+                                    enabled: aw_en,
+                                    disable_reason: aw_reason,
+                                    view: aw_view.as_deref(),
+                                }),
+                            })
+                            .view(target.as_str(), seq, lines, 0)
+                            .await
+                            {
+                                chat_mirror.lock().active_session_view = Some(view.clone());
+                                let _ = chat_dispatcher.dispatch_or_log(
+                                    crate::chat::action::Action::ActiveSessionViewUpdated { view: Some(view) },
+                                    "chat.child_session_view",
+                                );
+                                if let Some(tx) = sessions_redraw_handle.as_ref() {
+                                    let _ = tx.try_send(());
+                                }
+                                continue;
+                            }
                         }
-                        Err(error) => {
-                            surface_session_message(
-                                &chat_dispatcher,
-                                sessions_redraw_handle.as_ref(),
-                                &error.to_string(),
-                            );
-                            continue;
-                        }
-                        Ok(None) => {}
+                        surface_session_message(&chat_dispatcher, sessions_redraw_handle.as_ref(), &text);
+                        continue;
                     }
                 }
                 if msg.id == "mailbox-wake" && msg.sender == "session-message" && msg.sender_is_bot {

@@ -7,12 +7,45 @@ use crate::tools::sessions_spawn::{SubAgentRun, SubAgentStatus};
 use anyhow::Context;
 use std::{collections::VecDeque, sync::Arc};
 
+#[derive(Clone, Copy)]
+pub(super) struct ChildAwarenessState<'a> {
+    pub enabled: bool,
+    pub disable_reason: Option<super::awareness_client::AwarenessDisableReason>,
+    pub view: Option<&'a super::awareness_client::AwarenessViewState>,
+}
+
 #[derive(Default)]
 pub(super) struct ChildFocus {
     parent: Option<String>,
     message_queue: VecDeque<(String, crate::messaging::runtime::MessageInput)>,
     queue: VecDeque<(String, ChannelMessage)>,
     mailboxes: std::collections::HashMap<String, crate::messaging::runtime::SessionInbox>,
+    local_turns: std::collections::HashMap<String, Vec<ChildTurn>>,
+}
+
+impl ChildFocus {
+    pub(super) const fn local_turns(&self) -> &std::collections::HashMap<String, Vec<ChildTurn>> {
+        &self.local_turns
+    }
+
+    fn push_local_exchange(&mut self, key: &str, command_text: &str, output: &str) {
+        let now = chrono::Utc::now();
+        let entry = self.local_turns.entry(key.to_string()).or_default();
+        entry.push(ChildTurn {
+            role: "local_user".into(),
+            content: command_text.to_string(),
+            timestamp: now,
+            event_id: None,
+        });
+        if !output.trim().is_empty() {
+            entry.push(ChildTurn {
+                role: "local_system".into(),
+                content: output.to_string(),
+                timestamp: now,
+                event_id: None,
+            });
+        }
+    }
 }
 
 pub(super) struct ChildFocusContext<'a> {
@@ -24,6 +57,8 @@ pub(super) struct ChildFocusContext<'a> {
     pub tools: &'a [Box<dyn crate::tools::Tool>],
     pub sessions: &'a super::sessions::ChatSessionsHandle,
     pub approvals: &'a super::sessions::PendingApprovals,
+    pub local_turns: Option<&'a std::collections::HashMap<String, Vec<ChildTurn>>>,
+    pub awareness: Option<ChildAwarenessState<'a>>,
 }
 
 impl ChildFocusContext<'_> {
@@ -196,6 +231,17 @@ impl ChildFocusContext<'_> {
             }
         }
 
+        if let Some(local_map) = self.local_turns {
+            let canonical = opt_record
+                .as_ref()
+                .map(|r| r.session_key.as_str())
+                .or_else(|| opt_run.as_ref().map(|r| r.id.as_str()))
+                .unwrap_or(target);
+            if let Some(extra) = local_map.get(canonical).or_else(|| local_map.get(target)) {
+                turns.extend(extra.iter().cloned());
+            }
+        }
+
         let kind = opt_persisted
             .as_ref()
             .map_or_else(|| "agent".to_string(), |summary| summary.kind.clone());
@@ -315,6 +361,136 @@ impl ChildFocusContext<'_> {
         }
         Ok(())
     }
+    pub(super) async fn canonical_local_key(&self, target: &str) -> String {
+        if let Ok(record) = self.record(target) {
+            return record.session_key;
+        }
+        if let Some(run) = self.sessions.child_run(target).await {
+            return run.id;
+        }
+        target.to_string()
+    }
+
+    async fn resolve_record_and_turns(
+        &self,
+        target: &str,
+    ) -> anyhow::Result<(ChildSessionRecord, Vec<ChildTurn>, bool)> {
+        if let Ok(record) = self.record(target) {
+            let mut turns = self
+                .memory
+                .child_session_store()
+                .and_then(|store| store.history(&record).ok())
+                .unwrap_or_default();
+            if turns.is_empty()
+                && let Some(run) = self
+                    .sessions
+                    .child_run(&record.session_key)
+                    .await
+                    .or(self.sessions.child_run(target).await)
+            {
+                turns = turns_from_subagent_run(&run).await;
+            }
+            return Ok((record, turns, true));
+        }
+        if let Some(run) = self.sessions.child_run(target).await {
+            let turns = turns_from_subagent_run(&run).await;
+            let workspace = self.generation.effective.workspace_id().into_owned();
+            let parent_session = run
+                .parent_session_key
+                .clone()
+                .unwrap_or_else(|| self.parent.to_string());
+            let owner = run
+                .owner_id
+                .clone()
+                .unwrap_or_else(|| super::chat_runtime_envelope(&workspace, &parent_session).resolved_owner_id());
+            let (provider, model) = parse_run_model_summary(run.model_summary().as_deref(), &self.generation.effective);
+            let session_key = if run.session_scope_key.trim().is_empty() {
+                run.id.clone()
+            } else {
+                run.session_scope_key.clone()
+            };
+            let mode = if run.process_control.is_some() || run.session_scope_key.starts_with("worker:") {
+                "process".to_string()
+            } else {
+                "shared".to_string()
+            };
+            let status = match &run.status {
+                SubAgentStatus::Running => "running",
+                SubAgentStatus::AwaitingInput { .. } => "awaiting_input",
+                SubAgentStatus::Completed(_) => "completed",
+                SubAgentStatus::Failed(_) => "failed",
+                SubAgentStatus::Cancelled(_) => "cancelled",
+            }
+            .to_string();
+            let record = ChildSessionRecord {
+                workspace,
+                owner,
+                session_key,
+                parent_session,
+                parent_run: run.parent_run_id.clone().unwrap_or_default(),
+                parent_operation_id: None,
+                agent: run.agent_id().unwrap_or_else(|| "main".to_string()),
+                mode,
+                provider,
+                model,
+                level: self.security.autonomy,
+                created_at: run.started_at,
+                ended_at: run.finished_at,
+                status,
+                runs: vec![run.id.clone()],
+                context_after: 0,
+                context: turns.clone(),
+                workflow: None,
+            };
+            return Ok((record, turns, false));
+        }
+        if let Some(summary) = self.sessions.persisted_summary(target) {
+            let mut turns = Vec::new();
+            if !summary.title.trim().is_empty() {
+                turns.push(ChildTurn {
+                    role: "user".into(),
+                    content: summary.title.clone(),
+                    timestamp: summary.created_at,
+                    event_id: None,
+                });
+            }
+            if !summary.summary.trim().is_empty() {
+                turns.push(ChildTurn {
+                    role: "assistant".into(),
+                    content: summary.summary.clone(),
+                    timestamp: summary.created_at,
+                    event_id: None,
+                });
+            }
+            let workspace = self.generation.effective.workspace_id().into_owned();
+            let owner = super::chat_runtime_envelope(&workspace, self.parent).resolved_owner_id();
+            let provider = crate::providers::selection::default_provider(&self.generation.effective).to_string();
+            let model = self.generation.effective.default_model.clone().unwrap_or_default();
+            let record = ChildSessionRecord {
+                workspace,
+                owner,
+                session_key: summary.id.clone(),
+                parent_session: self.parent.to_string(),
+                parent_run: String::new(),
+                parent_operation_id: None,
+                agent: "main".to_string(),
+                mode: "process".to_string(),
+                provider,
+                model,
+                level: self.security.autonomy,
+                created_at: summary.created_at,
+                ended_at: Some(summary.created_at),
+                status: summary.status,
+                runs: vec![summary.id],
+                context_after: 0,
+                context: turns.clone(),
+                workflow: None,
+            };
+            return Ok((record, turns, false));
+        }
+        anyhow::bail!("child_session_unknown")
+    }
+
     fn record(&self, target: &str) -> anyhow::Result<ChildSessionRecord> {
         let workspace = self.generation.effective.workspace_id();
         let owner = super::chat_runtime_envelope(&workspace, self.parent).resolved_owner_id();
@@ -429,47 +605,89 @@ impl ChildFocus {
             super::is_local_operator_input(&message) && !message.sender_is_bot,
             "child focus requires local operator input"
         );
-        let mut record = ctx.record(target)?;
+        let local_key = ctx.canonical_local_key(target).await;
         if !scoped {
+            let record = match ctx.record(target) {
+                Ok(record) => record,
+                Err(error) => {
+                    self.push_local_exchange(&local_key, &message.content, &error.to_string());
+                    return Err(error);
+                }
+            };
             if ctx.busy(&record).await {
                 if command == "/now" {
-                    self.queue.push_front((record.session_key, message));
+                    self.queue.push_front((record.session_key, message.clone()));
                 } else {
-                    self.queue.push_back((record.session_key, message));
+                    self.queue.push_back((record.session_key, message.clone()));
                 }
-                return Ok(Some("Queued for the child session.".into()));
+                let notice = "Queued for the child session.".to_string();
+                self.push_local_exchange(&local_key, &message.content, &notice);
+                return Ok(Some(notice));
             }
-            return ctx.start(record, message).await.map(Some);
+            return match ctx.start(record, message.clone()).await {
+                Ok(output) => Ok(Some(output)),
+                Err(error) => {
+                    self.push_local_exchange(&local_key, &message.content, &error.to_string());
+                    Err(error)
+                }
+            };
         }
+        match self.submit_scoped(target, &local_key, &message, command, ctx).await {
+            Ok(output) => {
+                self.push_local_exchange(&local_key, &message.content, &output);
+                Ok(Some(output))
+            }
+            Err(error) => {
+                self.push_local_exchange(&local_key, &message.content, &error.to_string());
+                Err(error)
+            }
+        }
+    }
+
+    async fn submit_scoped(
+        &mut self,
+        target: &str,
+        local_key: &str,
+        message: &ChannelMessage,
+        command: &str,
+        ctx: &ChildFocusContext<'_>,
+    ) -> anyhow::Result<String> {
+        let (mut record, mut turns, is_durable) = ctx.resolve_record_and_turns(target).await?;
         if matches!(command, "/approve" | "/deny") {
             let run = ctx
                 .sessions
                 .child_run(&record.session_key)
                 .await
+                .or(ctx.sessions.child_run(target).await)
                 .context("child is not running")?;
             let decision = if command == "/approve" {
                 crate::agent::turn_contracts::ApprovalDecision::Grant
             } else {
                 crate::agent::turn_contracts::ApprovalDecision::Deny
             };
-            return Ok(Some(
-                if ctx.approvals.resolve(&run.id, decision) {
-                    "Child approval resolved."
-                } else {
-                    "No pending child approval."
-                }
-                .into(),
-            ));
+            return Ok(if ctx.approvals.resolve(&run.id, decision) {
+                "Child approval resolved."
+            } else {
+                "No pending child approval."
+            }
+            .into());
         }
         if command == "/level" {
-            return Ok(Some(format!(
-                "Child level: {:?} (inherited from its parent).",
-                record.level
-            )));
+            return Ok(format!("Child level: {:?} (inherited from its parent).", record.level));
         }
-        let store = ctx.memory.child_session_store().context("child storage unavailable")?;
-        let mut turns = store.history(&record)?;
         if matches!(command, "/clear" | "/compact" | "/rewind") || message.content.starts_with("/model ") {
+            if command == "/clear" {
+                self.local_turns.remove(local_key);
+                if !is_durable {
+                    return Ok("Child local command output cleared.".into());
+                }
+            }
+            anyhow::ensure!(
+                is_durable,
+                "child session is a process worker without mutable context storage"
+            );
+            let store = ctx.memory.child_session_store().context("child storage unavailable")?;
+            turns = store.history(&record)?;
             anyhow::ensure!(
                 !ctx.busy(&record).await,
                 "child_session_busy: wait for the current turn before changing context"
@@ -572,9 +790,9 @@ impl ChildFocus {
                             })
                             .collect();
                     } else {
-                        return Ok(Some(
+                        return Ok(
                             "Child compaction unavailable: no older complete window has exact durable transcript provenance. Context retained.".into(),
-                        ));
+                        );
                     }
                 }
                 _ => {}
@@ -591,7 +809,7 @@ impl ChildFocus {
                     })
                     .collect();
             }
-            return Ok(Some(format!("Child session updated: {count} context messages.")));
+            return Ok(format!("Child session updated: {count} context messages."));
         }
         let mut session = super::session::ChatSession::new(&record.provider, &record.model);
         session.id = record.session_key.clone();
@@ -607,17 +825,20 @@ impl ChildFocus {
                 event_id: None,
             })
             .collect();
-        if let Some(run) = ctx.sessions.child_run(&record.session_key).await {
+        if let Some(run) = ctx
+            .sessions
+            .child_run(&record.session_key)
+            .await
+            .or(ctx.sessions.child_run(target).await)
+        {
             session.token_usage_records = run.token_usage_records;
         }
         if command == "/transcript" {
-            return Ok(Some(
-                turns
-                    .iter()
-                    .map(|turn| format!("{}: {}", turn.role, turn.content))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            ));
+            return Ok(turns
+                .iter()
+                .map(|turn| format!("{}: {}", turn.role, turn.content))
+                .collect::<Vec<_>>()
+                .join("\n"));
         }
         if command == "/tools" {
             let configured = ctx.generation.effective.agents.get(&record.agent);
@@ -637,32 +858,33 @@ impl ChildFocus {
                 })
                 .map(|tool| tool.name())
                 .collect::<Vec<_>>();
-            return Ok(Some(format!("Child session tools: {}", names.join(", "))));
+            return Ok(format!("Child session tools: {}", names.join(", ")));
         }
         if command == "/copy" {
             let selected =
                 super::copy_select::select_copy_content(&session, &message.content).map_err(anyhow::Error::msg)?;
             super::terminal_proto::copy_to_clipboard(&selected.content)?;
-            return Ok(Some(super::copy_select::copy_success_message(&selected)));
+            return Ok(super::copy_select::copy_success_message(&selected));
         }
         if command == "/mcp" {
-            return Ok(Some(format_child_mcp_output_in(
+            return Ok(format_child_mcp_output_in(
                 &record,
                 &ctx.generation.effective,
                 ctx.tools,
                 &message.content,
                 crate::i18n::active_locale(),
-            )));
+            ));
         }
         if command == "/status" {
-            return Ok(Some(format_child_status_output_in(
+            return Ok(format_child_status_output_in(
                 &record,
                 &ctx.generation.effective,
                 &session,
                 ctx.tools,
+                ctx.awareness,
                 &message.content,
                 crate::i18n::active_locale(),
-            )));
+            ));
         }
         let context = super::commands::CommandContext {
             model_name: &record.model,
@@ -672,8 +894,8 @@ impl ChildFocus {
             mem: ctx.memory.as_ref(),
         };
         match super::commands::dispatch(&message.content, &context).await {
-            super::commands::CommandResult::HandledWithOutput(output) => Ok(Some(output)),
-            super::commands::CommandResult::Handled => Ok(Some(String::new())),
+            super::commands::CommandResult::HandledWithOutput(output) => Ok(output),
+            super::commands::CommandResult::Handled => Ok(String::new()),
             _ => anyhow::bail!("unsupported child session command"),
         }
     }
@@ -684,6 +906,7 @@ impl ChildFocus {
             self.queue.clear();
             self.message_queue.clear();
             self.mailboxes.clear();
+            self.local_turns.clear();
             self.parent = Some(ctx.parent.into());
         }
         if ctx.generation.effective.memory.backend == "sqlite" {
@@ -908,11 +1131,83 @@ fn format_child_mcp_output_in(
     format!("{scope_note}\n{body}")
 }
 
+async fn turns_from_subagent_run(run: &SubAgentRun) -> Vec<ChildTurn> {
+    let live = run.history.read().await;
+    if !live.is_empty() {
+        return live
+            .iter()
+            .filter(|turn| turn.role != "system")
+            .map(|turn| ChildTurn {
+                role: turn.role.clone(),
+                content: turn.content.clone(),
+                timestamp: turn.timestamp,
+                event_id: None,
+            })
+            .collect();
+    }
+    drop(live);
+    let mut turns = Vec::new();
+    if !run.task.trim().is_empty() {
+        turns.push(ChildTurn {
+            role: "user".into(),
+            content: run.task.clone(),
+            timestamp: run.started_at,
+            event_id: None,
+        });
+    }
+    match &run.status {
+        SubAgentStatus::Completed(output) if !output.trim().is_empty() => {
+            turns.push(ChildTurn {
+                role: "assistant".into(),
+                content: output.clone(),
+                timestamp: run.finished_at.unwrap_or_else(chrono::Utc::now),
+                event_id: None,
+            });
+        }
+        SubAgentStatus::Failed(reason) => {
+            turns.push(ChildTurn {
+                role: "assistant".into(),
+                content: format!("[failed] {reason}"),
+                timestamp: run.finished_at.unwrap_or_else(chrono::Utc::now),
+                event_id: None,
+            });
+        }
+        SubAgentStatus::Cancelled(reason) => {
+            turns.push(ChildTurn {
+                role: "assistant".into(),
+                content: format!("[cancelled] {reason}"),
+                timestamp: run.finished_at.unwrap_or_else(chrono::Utc::now),
+                event_id: None,
+            });
+        }
+        _ => {}
+    }
+    turns
+}
+
+fn parse_run_model_summary(summary: Option<&str>, effective: &crate::config::Config) -> (String, String) {
+    let fallback_provider = crate::providers::selection::default_provider(effective).to_string();
+    let fallback_model = effective.default_model.clone().unwrap_or_default();
+    let Some(raw) = summary.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (fallback_provider, fallback_model);
+    };
+    if let Some((provider, model)) = raw.split_once(" / ") {
+        return (provider.trim().to_string(), model.trim().to_string());
+    }
+    if !raw.contains("://")
+        && let Some((provider, model)) = raw.split_once('/')
+    {
+        return (provider.trim().to_string(), model.trim().to_string());
+    }
+    (fallback_provider, raw.to_string())
+}
+
 fn format_child_status_output_in(
     record: &ChildSessionRecord,
     effective: &crate::config::Config,
     session: &super::session::ChatSession,
     tools: &[Box<dyn crate::tools::Tool>],
+    awareness: Option<ChildAwarenessState<'_>>,
     message_content: &str,
     locale: crate::i18n::LocaleId,
 ) -> String {
@@ -923,6 +1218,17 @@ fn format_child_status_output_in(
     {
         return catalog::lookup(locale, "chat.cmd.status_usage");
     }
+    let mut scoped_session = session.clone();
+    let run_suffix = record
+        .runs
+        .last()
+        .filter(|run_id| !run_id.trim().is_empty() && run_id.as_str() != record.session_key)
+        .map(|run_id| format!(" \u{00B7} run={run_id}"))
+        .unwrap_or_default();
+    scoped_session.id = format!(
+        "{} [child \u{00B7} agent={} \u{00B7} parent={}{run_suffix}]",
+        record.session_key, record.agent, record.parent_session
+    );
     let configured = effective.agents.get(&record.agent);
     let mcp_allowed = record.level == crate::security::AutonomyLevel::Full
         || configured.is_none_or(|agent| {
@@ -936,34 +1242,41 @@ fn format_child_status_output_in(
         }
     };
     let env_disabled = super::awareness_client::is_awareness_disabled_by_env();
-    let awareness_enabled = !env_disabled && effective.chat.awareness_enabled;
-    let disable_reason = if env_disabled {
-        Some(super::awareness_client::AwarenessDisableReason::EnvOverride)
-    } else if !effective.chat.awareness_enabled {
-        Some(super::awareness_client::AwarenessDisableReason::ConfigDisabled)
-    } else {
-        None
-    };
+    let (awareness_enabled, disable_reason, provided_view) = awareness.map_or_else(
+        || {
+            let enabled = !env_disabled && effective.chat.awareness_enabled;
+            let reason = if env_disabled {
+                Some(super::awareness_client::AwarenessDisableReason::EnvOverride)
+            } else if !effective.chat.awareness_enabled {
+                Some(super::awareness_client::AwarenessDisableReason::ConfigDisabled)
+            } else {
+                None
+            };
+            (enabled, reason, None)
+        },
+        |state| (state.enabled, state.disable_reason, state.view),
+    );
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let local_view = awareness_enabled.then(|| {
+    let fallback_local_view = (awareness_enabled && provided_view.is_none()).then(|| {
         super::commands::aware::local_process_awareness_snapshot(effective.workspace_id().into_owned(), now_ms)
     });
+    let effective_view = provided_view.or(fallback_local_view.as_deref());
     let max_ctx = effective.agent.compaction.max_context_tokens;
     let worker_status = crate::chat::action::ProviderWorkerStatus::default();
     super::commands::status::format_chat_status_in(
         &super::commands::status::ChatStatusInput {
-            chat_session: session,
+            chat_session: &scoped_session,
             provider_name: &record.provider,
             model_name: &record.model,
             model_level: None,
-            chat_mode: session.mode,
+            chat_mode: scoped_session.mode,
             autonomy_level: record.level,
             config: Some(effective),
             context_used_tokens: None,
             context_window_tokens: (max_ctx > 0).then_some(max_ctx),
             awareness_enabled,
             awareness_disable_reason: disable_reason,
-            awareness_view: local_view.as_deref(),
+            awareness_view: effective_view,
             now_ms,
             sessions_entries: &[],
             queue_status: crate::chat::action::MainQueueStatus::default(),
@@ -1266,6 +1579,8 @@ mod tests {
             tools: &tools,
             sessions: &sessions,
             approvals: &approvals,
+            local_turns: None,
+            awareness: None,
         };
 
         let mut focus = ChildFocus::default();
@@ -1364,6 +1679,8 @@ mod tests {
             tools: &tools,
             sessions: &sessions,
             approvals: &approvals,
+            local_turns: None,
+            awareness: None,
         };
 
         // 1) While Running: renders user task prompt + redacted live WorkerLog lines + scoped identity.
@@ -1407,6 +1724,48 @@ mod tests {
         assert_eq!(
             completed_view.turns.get(1).map(|t| t.content.as_str()),
             Some("final process worker report")
+        );
+
+        // 3) Submitting `/status` while focused on this model-spawned process worker
+        //    (no ChildSessionRecord in StubChildMemory) succeeds and immediately renders
+        //    inside the child view with explicit child + parent session identity.
+        let mut focus = ChildFocus::default();
+        let status_out = focus
+            .submit(run_id, terminal_msg("/status"), &ctx)
+            .await
+            .expect("submit /status on model-spawned process worker")
+            .expect("/status handled as scoped child command");
+        assert!(status_out.contains("[Session & Project]"), "{status_out}");
+        assert!(status_out.contains("[Model, Context & Usage]"), "{status_out}");
+        assert!(
+            status_out.contains("child \u{00B7} agent=auditor \u{00B7} parent=chat:parent-a"),
+            "{status_out}"
+        );
+        assert!(status_out.contains("openrouter / qwen-coder"), "{status_out}");
+
+        let ctx_with_local = ChildFocusContext {
+            local_turns: Some(focus.local_turns()),
+            ..ctx
+        };
+        let status_view = ctx_with_local
+            .view(run_id, 5105, Vec::new(), 0)
+            .await
+            .expect("process worker view after /status");
+        assert_eq!(status_view.turns.len(), 4);
+        assert_eq!(
+            status_view.turns.get(1).map(|t| t.content.as_str()),
+            Some("final process worker report"),
+            "original child reply must stay visible above local /status output"
+        );
+        assert_eq!(status_view.turns.get(2).map(|t| t.role.as_str()), Some("local_user"));
+        assert_eq!(status_view.turns.get(2).map(|t| t.content.as_str()), Some("/status"));
+        assert_eq!(status_view.turns.get(3).map(|t| t.role.as_str()), Some("local_system"));
+        assert!(
+            status_view
+                .turns
+                .get(3)
+                .is_some_and(|t| t.content.contains("child \u{00B7} agent=auditor")),
+            "child-scoped /status report must be attached to ActiveSessionView"
         );
     }
 }

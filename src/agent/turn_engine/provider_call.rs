@@ -248,11 +248,24 @@ pub(super) async fn call_provider(
                 .runtime()
                 .record_provider_sends(u64::try_from(issued).unwrap_or(u64::MAX));
             if let Some(planned) = budget.request_budget.as_ref() {
+                let served_provider = if trace.final_provider.trim().is_empty() {
+                    provider_name
+                } else {
+                    trace.final_provider.as_str()
+                };
+                let served_model = if trace.final_model.trim().is_empty() {
+                    model
+                } else {
+                    trace.final_model.as_str()
+                };
                 let sink = event_fabric.as_ref().map(|fabric| {
                     let scope = request_event_scope
                         .clone()
                         .unwrap_or_else(|| round.execution_adapter.tool_execution_context.envelope.message_scope())
-                        .with_recipient(format!("{provider_name}/{model}"));
+                        .with_recipient(format!(
+                            "{}/{served_model}",
+                            crate::providers::redact_endpoint_userinfo(served_provider)
+                        ));
                     (fabric, scope)
                 });
                 settle_round(

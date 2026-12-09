@@ -98,10 +98,20 @@ pub(crate) async fn settle_round(
     sink: Option<(&MemoryFabric, MessageEventScope)>,
 ) {
     let reported = anchors.settle(&trace.tokens_used, &trace.final_provider, &trace.final_model, planned);
+    let served_provider = if trace.final_provider.trim().is_empty() {
+        provider_name
+    } else {
+        trace.final_provider.as_str()
+    };
+    let served_model = if trace.final_model.trim().is_empty() {
+        model
+    } else {
+        trace.final_model.as_str()
+    };
     let row = reported_json(
         iteration,
-        &crate::providers::redact_endpoint_userinfo(provider_name),
-        model,
+        &crate::providers::redact_endpoint_userinfo(served_provider),
+        served_model,
         &trace.tokens_used,
         &reported,
     );

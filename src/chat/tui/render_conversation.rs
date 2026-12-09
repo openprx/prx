@@ -202,7 +202,7 @@ pub(super) fn build_transcript_lines<'a, V: BottomChromeView + ?Sized>(
     let mut out: Vec<TaggedTranscriptLine<'a>> = Vec::new();
     if let Some(view) = state.active_session_view().filter(|view| view.kind == "agent") {
         let mut plain: Vec<Line<'a>> = Vec::new();
-        for turn in &view.turns {
+        for turn in view.turns.iter().filter(|turn| !turn.role.starts_with("local_")) {
             render_public_message_for_width(&mut plain, &turn.role, &turn.content, width, state.ascii_fallback());
         }
         if !view.lines.is_empty() {
@@ -218,6 +218,9 @@ pub(super) fn build_transcript_lines<'a, V: BottomChromeView + ?Sized>(
                 render_assistant_markdown_lines(&text)
             };
             push_assistant_rendered_lines(&mut plain, rendered, state.ascii_fallback());
+        }
+        for turn in view.turns.iter().filter(|turn| turn.role.starts_with("local_")) {
+            render_public_message_for_width(&mut plain, &turn.role, &turn.content, width, state.ascii_fallback());
         }
         push_plain_lines(&mut out, plain);
         return out;
@@ -794,7 +797,7 @@ fn render_public_message_for_width<'a>(
     ascii: bool,
 ) {
     match role {
-        "user" => {
+        "user" | "local_user" => {
             // A message that woke the turn (another session, a scheduled
             // result) is not text the user typed: its own row and glyph.
             if !super::wake_rows::push_wake_message(lines, content, ascii) {
@@ -812,6 +815,20 @@ fn render_public_message_for_width<'a>(
             push_blank_line_if_needed(lines);
             let rendered = cached_finalized_assistant_markdown_lines(content);
             push_assistant_rendered_lines(lines, rendered.iter().cloned(), ascii);
+            lines.push(Line::from(""));
+        }
+        "system" | "local_system" => {
+            push_blank_line_if_needed(lines);
+            for (index, text_line) in content.lines().enumerate() {
+                if index == 0 {
+                    lines.push(Line::from(vec![
+                        Span::styled("\u{b7} ", Style::default().fg(Color::DarkGray)),
+                        Span::raw(text_line.to_string()),
+                    ]));
+                } else {
+                    lines.push(Line::from(Span::raw(format!("  {text_line}"))));
+                }
+            }
             lines.push(Line::from(""));
         }
         _ => {

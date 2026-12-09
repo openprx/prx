@@ -49,9 +49,26 @@ loop {
         #[cfg(feature="terminal-tui")]
         if let (Some(target),Some(seq))=(attached_follow.as_ref(),attached_follow_seq) {
             let lines=session_rings.get(target).map_or_else(Vec::new,|ring|ring.recent_lines(crate::chat::sessions::event::DEFAULT_RING_CAPACITY));
-            let offset=chat_mirror.lock().active_session_view.as_ref().map_or(0,|view|view.scroll_offset);
-            if let Ok(view)=(super::child_focus::ChildFocusContext { memory:&mem,generation:&current_generation,parent:&chat_session_key,
-                security:&ctx.security,service:&turn_service,tools:&tools_registry,sessions:&chat_sessions,approvals:&pending_approvals }).view(target.as_str(),seq,lines,offset).await {
+            let (offset, aw_en, aw_reason, aw_view) = {
+                let guard = chat_mirror.lock();
+                (
+                    guard.active_session_view.as_ref().map_or(0, |view| view.scroll_offset),
+                    guard.awareness_disable_reason.is_none(),
+                    guard.awareness_disable_reason,
+                    guard.awareness_view.clone(),
+                )
+            };
+            if let Ok(view)=(super::child_focus::ChildFocusContext {
+                memory:&mem,generation:&current_generation,parent:&chat_session_key,
+                security:&ctx.security,service:&turn_service,tools:&tools_registry,
+                sessions:&chat_sessions,approvals:&pending_approvals,
+                local_turns:Some(child_focus.local_turns()),
+                awareness:Some(super::child_focus::ChildAwarenessState {
+                    enabled: aw_en,
+                    disable_reason: aw_reason,
+                    view: aw_view.as_deref(),
+                }),
+            }).view(target.as_str(),seq,lines,offset).await {
                 chat_mirror.lock().active_session_view=Some(view.clone());
                 let _=chat_dispatcher.dispatch_or_log(crate::chat::action::Action::ActiveSessionViewUpdated{view:Some(view)},"chat.child_session_view");
             }
@@ -59,8 +76,12 @@ loop {
         if let Some(seq)=attached_follow_seq {
             if let Ok(run)=chat_sessions.resolve_run_id(seq).await { attached_follow=Some(crate::chat::sessions::id::SessionId::from_run_id(&run)); }
         }
-        for notice in child_focus.pump(&super::child_focus::ChildFocusContext { memory:&mem,generation:&current_generation,parent:&chat_session_key,
-                security:&ctx.security,service:&turn_service,tools:&tools_registry,sessions:&chat_sessions,approvals:&pending_approvals }).await {
+        for notice in child_focus.pump(&super::child_focus::ChildFocusContext {
+            memory:&mem,generation:&current_generation,parent:&chat_session_key,
+            security:&ctx.security,service:&turn_service,tools:&tools_registry,
+            sessions:&chat_sessions,approvals:&pending_approvals,
+            local_turns:None,awareness:None,
+        }).await {
             surface_session_message(&chat_dispatcher,sessions_redraw_handle.as_ref(),&notice);
         }
         turn_signal.ensure_history_commits_healthy()?;
@@ -227,11 +248,76 @@ loop {
                     if let Some(inbox) = message_inbox.as_mut() { inbox.wake(); }
                 }
                 if let Some(target)=attached_follow.as_ref().filter(|_|super::is_local_operator_input(&msg.message) && !msg.message.sender_is_bot) {
-                    match child_focus.submit(target.as_str(),msg.message.clone(),&super::child_focus::ChildFocusContext { memory:&mem,generation:&current_generation,parent:&chat_session_key,
-                security:&ctx.security,service:&turn_service,tools:&tools_registry,sessions:&chat_sessions,approvals:&pending_approvals }).await {
-                        Ok(Some(output))=>{surface_session_message(&chat_dispatcher,sessions_redraw_handle.as_ref(),&output);continue;},
-                        Err(error)=>{surface_session_message(&chat_dispatcher,sessions_redraw_handle.as_ref(),&error.to_string());continue;},
-                        Ok(None)=>{}
+                    #[cfg(feature = "terminal-tui")]
+                    let (aw_en, aw_reason, aw_view) = {
+                        let guard = chat_mirror.lock();
+                        (
+                            guard.awareness_disable_reason.is_none(),
+                            guard.awareness_disable_reason,
+                            guard.awareness_view.clone(),
+                        )
+                    };
+                    #[cfg(not(feature = "terminal-tui"))]
+                    let (aw_en, aw_reason, aw_view) = (
+                        awareness_client.disable_reason().is_none(),
+                        awareness_client.disable_reason(),
+                        awareness_client.current_view(),
+                    );
+                    let submit_res = child_focus.submit(
+                        target.as_str(),
+                        msg.message.clone(),
+                        &super::child_focus::ChildFocusContext {
+                            memory:&mem,generation:&current_generation,parent:&chat_session_key,
+                            security:&ctx.security,service:&turn_service,tools:&tools_registry,
+                            sessions:&chat_sessions,approvals:&pending_approvals,
+                            local_turns:None,
+                            awareness:Some(super::child_focus::ChildAwarenessState {
+                                enabled: aw_en,
+                                disable_reason: aw_reason,
+                                view: aw_view.as_deref(),
+                            }),
+                        },
+                    ).await;
+                    let surfaced: Option<String> = match submit_res {
+                        Ok(Some(output)) => Some(output),
+                        Err(error) => Some(error.to_string()),
+                        Ok(None) => None,
+                    };
+                    if let Some(text) = surfaced {
+                        #[cfg(feature = "terminal-tui")]
+                        if sessions_redraw_handle.is_some()
+                            && let Some(seq) = attached_follow_seq
+                        {
+                            let lines = session_rings.get(target).map_or_else(Vec::new, |ring| {
+                                ring.recent_lines(crate::chat::sessions::event::DEFAULT_RING_CAPACITY)
+                            });
+                            if let Ok(view) = (super::child_focus::ChildFocusContext {
+                                memory:&mem,generation:&current_generation,parent:&chat_session_key,
+                                security:&ctx.security,service:&turn_service,tools:&tools_registry,
+                                sessions:&chat_sessions,approvals:&pending_approvals,
+                                local_turns:Some(child_focus.local_turns()),
+                                awareness:Some(super::child_focus::ChildAwarenessState {
+                                    enabled: aw_en,
+                                    disable_reason: aw_reason,
+                                    view: aw_view.as_deref(),
+                                }),
+                            })
+                            .view(target.as_str(), seq, lines, 0)
+                            .await
+                            {
+                                chat_mirror.lock().active_session_view = Some(view.clone());
+                                let _ = chat_dispatcher.dispatch_or_log(
+                                    crate::chat::action::Action::ActiveSessionViewUpdated { view: Some(view) },
+                                    "chat.child_session_view",
+                                );
+                                if let Some(tx) = sessions_redraw_handle.as_ref() {
+                                    let _ = tx.try_send(());
+                                }
+                                continue;
+                            }
+                        }
+                        surface_session_message(&chat_dispatcher,sessions_redraw_handle.as_ref(),&text);
+                        continue;
                     }
                 }
                 #[cfg(feature = "terminal-tui")]

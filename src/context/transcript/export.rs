@@ -266,8 +266,12 @@ async fn add_row(memory: &dyn Memory, principal: &MemoryPrincipal, run: &mut Run
                 if let Some(cost) = payload.get("cost_usd").and_then(Value::as_f64) {
                     run.cost_usd = Some(run.cost_usd.unwrap_or_default() + cost);
                 }
-                run.provider = run.provider.take().or_else(|| text(&payload, "provider"));
-                run.model = run.model.take().or_else(|| text(&payload, "model"));
+                if let Some(provider) = text(&payload, "provider") {
+                    run.provider = Some(provider);
+                }
+                if let Some(model) = text(&payload, "model") {
+                    run.model = Some(model);
+                }
             }
         }
         _ => {}
@@ -433,4 +437,102 @@ fn run_json(run: RunRecord) -> Value {
         Value::Array(run.steps.into_iter().map(Value::Object).collect()),
     );
     Value::Object(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::budget::anchor::{Calibration, LocalPlan, RequestBudget, UsageAnchors};
+    use crate::context::budget::record::settle_round;
+    use crate::llm::route_decision::TokenUsage;
+    use crate::memory::{MemoryFabric, MessageEventScope, SqliteMemory};
+    use crate::providers::traits::{ChatResponse, ChatTrace};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn transcript_export_persists_served_route_provider_and_model_over_hint_selector() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let memory: Arc<dyn Memory> = Arc::new(SqliteMemory::new(dir.path()).expect("sqlite memory"));
+        let fabric = MemoryFabric::new(Arc::clone(&memory), "ws-route");
+        let scope = MessageEventScope::new(
+            crate::memory::MessageEventSource::Chat,
+            crate::memory::MemoryVisibility::Session,
+        )
+        .with_run_id("run-route-1")
+        .with_owner_id("local-user")
+        .with_session_key("chat-route-test");
+
+        fabric
+            .record_inbound_user_message(scope.clone(), "Reply R6-QWEN-OK", None, None)
+            .await
+            .expect("record user message");
+
+        let anchors = UsageAnchors::default();
+        let planned = RequestBudget {
+            request_ordinal: 1,
+            calibration: Calibration::NONE,
+            plan: LocalPlan {
+                history_tokens: 120,
+                tool_tokens: 0,
+                heuristic: false,
+            },
+            ratio_milli: None,
+        };
+        let trace = ChatTrace {
+            response: ChatResponse {
+                text: Some("R6-QWEN-OK".to_string()),
+                tool_calls: Vec::new(),
+                reasoning_content: None,
+            },
+            attempts: Vec::new(),
+            final_provider: "custom:https://user:secret@maas.example.invalid/compatible-mode/v1".to_string(),
+            final_model: "qwen4-35b-a3b".to_string(),
+            served_member: None,
+            tokens_used: TokenUsage::reported(Some(1_200), Some(24), Some(1_224)),
+        };
+        settle_round(
+            &anchors,
+            &planned,
+            &trace,
+            (0, "openai-codex", "hint:qwen4-fast"),
+            Some((&fabric, scope.clone())),
+        )
+        .await;
+
+        fabric
+            .record_assistant_message(scope.clone(), "R6-QWEN-OK")
+            .await
+            .expect("record assistant message");
+        fabric
+            .record_runtime_event(
+                scope.clone(),
+                FINALIZED_EVENT_TYPE,
+                "status=completed",
+                Some(json!({"status": "completed"}).to_string()),
+            )
+            .await
+            .expect("record finalized");
+
+        let mut principal = MemoryPrincipal::default();
+        principal.workspace_id = "ws-route".to_string();
+        principal.owner_id = Some("local-user".to_string());
+        principal.session_key = Some("chat-route-test".to_string());
+
+        let exported = export_session(memory.as_ref(), &principal, false)
+            .await
+            .expect("export_session");
+        let runs = exported.get("runs").and_then(Value::as_array).expect("runs array");
+        assert_eq!(runs.len(), 1);
+        let first_run = runs.first().expect("first run");
+        assert_eq!(
+            first_run.get("provider").and_then(Value::as_str),
+            Some("custom:https://[redacted]@maas.example.invalid/compatible-mode/v1"),
+            "persisted run provider must match redacted served route provider, not unrouted default provider"
+        );
+        assert_eq!(
+            first_run.get("model").and_then(Value::as_str),
+            Some("qwen4-35b-a3b"),
+            "persisted run model must match served target model, not hint:qwen4-fast"
+        );
+    }
 }

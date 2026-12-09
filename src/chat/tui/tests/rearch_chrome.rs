@@ -987,10 +987,17 @@ fn status_bar_and_slash_menu_preserve_base_provider_for_cross_provider_route() {
         "medium status bar must keep route provider/hint without broken parens: {medium}"
     );
 
-    // Narrower width drops provider prefix cleanly to `hint:qwen4-fast` without broken parens.
-    let narrow = render_status_bar_text(&state, 96);
+    // Compact width drops long custom URL prefix while preserving resolved target model.
+    let compact = render_status_bar_text(&state, 96);
     assert!(
-        narrow.contains("hint:qwen4-fast") && !narrow.contains("qwen4-35b-a3b)"),
+        compact.contains("hint:qwen4-fast (qwen4-35b-a3b)") && !compact.contains("custom:"),
+        "compact status bar must show hint:<name> (<target_model>): {compact}"
+    );
+
+    // Narrow width drops target parens cleanly to `hint:qwen4-fast` without broken parens.
+    let narrow = render_status_bar_text(&state, 80);
+    assert!(
+        narrow.contains("hint:qwen4-fast") && !narrow.contains("qwen4-35b-a3b"),
         "narrow status bar must shorten to hint:<name> without trailing parens: {narrow}"
     );
 

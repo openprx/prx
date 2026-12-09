@@ -391,14 +391,17 @@ fn fitted_segments<V: BottomChromeView + ?Sized>(state: &V, width: u16, total_he
         };
         let room = width.saturating_sub(used).saturating_sub(sep_width);
         if drop == Drop::Model && segment.measured_width() > room {
-            if state.route_target_model().is_some() {
+            if let Some(target_model) = state.route_target_model() {
                 let without_target = format!(
                     "{}/{}",
                     crate::providers::redact_endpoint_userinfo(state.display_provider()),
                     state.model()
                 );
+                let compact_route = format!("{} ({target_model})", state.model());
                 if UnicodeWidthStr::width(without_target.as_str()) <= room {
                     segment.text = without_target;
+                } else if UnicodeWidthStr::width(compact_route.as_str()) <= room {
+                    segment.text = compact_route;
                 }
             }
             if segment.measured_width() > room {
