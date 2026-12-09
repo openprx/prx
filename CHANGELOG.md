@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-09
+
+### Added
+
+- **Real-Time Instance Operational Awareness (`AwarenessHub`, TUI, Console, and Tool)**:
+  - Added bounded in-memory `AwarenessHub` with zero-config loopback `0600` `awareness.token` capability authentication, `GET /api/awareness/snapshot`, `GET /api/awareness/ws` cursor-resumable live WebSocket delta streaming, and periodic baseline health refresh across long-lived streams.
+  - Added TUI `/aware [on|off|status]` (immediately actionable during active turns without queueing), `Alt+A` awareness drawer, default-clean 0-row top chrome with optional `/aware on` live `INSTANCE` ribbon, and Console v2 `/overview` live WebSocket operational posture plus `Settings -> OS Permissions & Session Posture`.
+  - Added passive read-only `instance_awareness` tool for scoped daemon, channel, flow, schedule, and provider status inspection.
+- **Unified `/status` Runtime Command & Multi-Provider Model Routing UX**:
+  - Added `/status` (including active-turn `local > /status`, localized headings, `--plain` parity, and inline child-focus `/status` rendering inside `Viewing #N agent` with explicit child and parent session identity) reporting session/project posture, model/route/context/token/cache/cost metrics, live instance status, and tasks/queue/MCP diagnostics.
+  - Surfaced configured `[[model_routes]]` (`hint:<name>`) across `/model`, the `/model ` interactive selector, compact/wide TUI status bars, and `sessions_spawn(model="hint:<name>")`, and persisted served route provider/model identity consistently across per-round usage records and `prx chat --transcript`.
+- **Workspace Organization, External Project Trust, and `/mcp` Diagnostics**:
+  - Scaffolded canonical `projects/`, `docs/`, `artifacts/`, and `tmp/` workspace layout directories during `prx init` (preserving legacy files in place) and injected workspace organization guidance across main and worker system prompts.
+  - Added external project Git-root discovery, interactive `[1] Trust / [2] Read-only / [3] Reject` startup confirmation (with safe non-interactive stop), `/project` trust lifecycle commands, and isolated per-project session indexing.
+  - Added read-only `/mcp` status diagnostics across idle turns, active turns (`local > /mcp`), slash completion, and child-session scopes.
+
+### Fixed
+
+- Rooted `session-worker` shared tool configuration (`CronTool`, `XinTool`, `ProjectCoordTool`, `InstanceAwarenessTool`, and `DaemonMessageSendTool`) at the authenticated parent workspace so `prx daemon` naturally claims and executes worker-scheduled one-shot and recurring tasks.
+- Fixed TUI multimodal `@file` and clipboard image wire serialization, `--continue` attachment resume, and bounded per-image token budgeting (`768` tokens/image) with draft preservation on text-only model refusal.
+- Separated active vs. historical child tasks in the TUI (`Background tasks` active-only passive panel, `Ctrl+G` `Active`/`History` tabs, process-worker redacted log/result viewer, and cross-chat session scoping).
+- Preserved Cron one-shot jobs when `delete_after_run=false`, allowed optional literal empty sibling IDs (`goal_id=""`, `step_id=""`) in published `xin` tool schemas, kept gateway `/health` readiness unaffected by passive idle Ramflux peer sockets, supported colons in Ramflux bridge `conversation_id`s, and added Sylvode OAuth `refresh_token` auto-renewal and `sv.control` hello handling.
+- Added concurrency-safe task-lease Docker image reference counting in Terminal-Bench `DiskGuard`, split oversized Console TSX/TS modules under 950 lines, and updated `serde` / `serde_core` / `serde_derive` off yanked upstream releases.
+
 ## [0.9.5] - 2026-12-07
 
 ### Changed
