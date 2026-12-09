@@ -416,3 +416,62 @@ fn worker_system_prompt_injects_workspace_organization_for_default_compact_and_a
         }
     }
 }
+
+#[tokio::test]
+async fn worker_tool_shared_config_roots_cron_and_xin_at_parent_workspace_for_daemon_claim() {
+    let parent_workspace = tempfile::TempDir::new().expect("parent workspace");
+    let worker_private_dir = tempfile::TempDir::new().expect("worker private dir");
+
+    let mut worker_config = Config::default();
+    worker_config.workspace_dir = worker_private_dir.path().to_path_buf();
+    worker_config.autonomy.level = crate::security::AutonomyLevel::Full;
+
+    let tool_config = crate::session_worker::runner::run::build_worker_tool_config(
+        &worker_config,
+        parent_workspace.path(),
+        parent_workspace.path().to_path_buf(),
+    );
+    let shared_config = crate::config::new_shared(tool_config.clone());
+    let security = Arc::new(
+        crate::security::SecurityPolicy::from_config(&tool_config.autonomy, parent_workspace.path())
+            .with_workspace_id(parent_workspace.path().to_string_lossy().to_string()),
+    );
+    let cron_tool = crate::tools::CronTool::new(shared_config, Arc::clone(&security));
+
+    let res = cron_tool
+        .execute(serde_json::json!({
+            "action": "once",
+            "delay": "1s",
+            "job_type": "shell",
+            "command": "printf 'R7-CRON-OK\\n'",
+            "deliver": "none",
+            "delete_after_run": false,
+            "name": "worker-parent-cron-share-probe"
+        }))
+        .await
+        .expect("worker cron once execution");
+    assert!(res.success, "cron once must succeed: {:?}", res.error);
+
+    assert!(
+        parent_workspace.path().join("cron/jobs.db").exists(),
+        "worker CronTool must persist into parent_workspace/cron/jobs.db"
+    );
+    assert!(
+        !worker_private_dir.path().join("cron/jobs.db").exists(),
+        "worker CronTool must NOT orphan jobs into private manifest.workspace_dir"
+    );
+
+    let mut daemon_config = Config::default();
+    daemon_config.workspace_dir = parent_workspace.path().to_path_buf();
+    let due = crate::cron::due_jobs(&daemon_config, chrono::Utc::now() + chrono::Duration::seconds(5))
+        .expect("daemon due_jobs query");
+    assert_eq!(
+        due.len(),
+        1,
+        "daemon polling parent_workspace must see worker-created due one-shot job"
+    );
+    assert_eq!(
+        due.first().and_then(|job| job.name.as_deref()),
+        Some("worker-parent-cron-share-probe")
+    );
+}

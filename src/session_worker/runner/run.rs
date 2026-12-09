@@ -503,9 +503,7 @@ async fn run_owned_manifest(
 
     // Config view for workspace-rooted tools. `config.runtime.workdir` itself
     // stays as sealed (the seal check compares it); only this copy changes.
-    let mut tool_config = config.clone();
-    tool_config.workspace_dir = parent_workspace.clone();
-    tool_config.runtime.workdir = Some(tool_working_root);
+    let tool_config = build_worker_tool_config(&config, &parent_workspace, tool_working_root);
 
     let provider_runtime_options = crate::providers::provider_runtime_options_from_config(&config);
 
@@ -639,7 +637,7 @@ async fn run_owned_manifest(
     let credentials = worker_credentials(&manifest, worker_binding.credential_api_key(), &config);
 
     let runtime: Arc<dyn runtime::RuntimeAdapter> = Arc::from(runtime::create_runtime(&config.runtime)?);
-    let shared_config = crate::config::new_shared(config.clone());
+    let shared_config = crate::config::new_shared(tool_config.clone());
     let hooks = Arc::new(HookManager::new(parent_workspace.clone()).with_config(Arc::clone(&shared_config)));
     #[cfg(feature = "wasm-plugins")]
     if let Some(plugin_runtime) = &wasm_plugin_runtime {
@@ -771,7 +769,7 @@ async fn run_owned_manifest(
     ));
     full_tools.push(Box::new(spawn_tool));
     full_tools.push(Box::new(crate::tools::DaemonMessageSendTool::from_config(
-        &config,
+        &tool_config,
         Arc::clone(&security),
     )));
     full_tools.push(Box::new(
@@ -1542,4 +1540,15 @@ async fn run_owned_manifest(
         result: worker_result,
         ordinary_completion: ordinary_authority,
     })
+}
+
+pub(in crate::session_worker::runner) fn build_worker_tool_config(
+    base_config: &Config,
+    parent_workspace: &Path,
+    tool_working_root: std::path::PathBuf,
+) -> Config {
+    let mut tool_config = base_config.clone();
+    tool_config.workspace_dir = parent_workspace.to_path_buf();
+    tool_config.runtime.workdir = Some(tool_working_root);
+    tool_config
 }
