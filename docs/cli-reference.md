@@ -112,4 +112,3 @@ prx project revoke <project-id-or-path>
 - `/cost` — display cumulative session turn count, metered prompt/completion/cache/total tokens, reported vs estimated split, and USD or subscription cost summary.
 - `/mcp` — display configured MCP servers, transport, cached health, and discovered tool counts without spawning external server processes.
 
-

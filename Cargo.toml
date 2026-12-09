@@ -2,6 +2,7 @@
 members = ["."]
 resolver = "2"
 
+# OpenPRX v0.9.6 package manifest
 [package]
 name = "openprx"
 version = "0.9.6"
