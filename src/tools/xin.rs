@@ -706,22 +706,19 @@ mod tests {
         assert!(got.success, "{:?}", got.error);
         assert!(got.output.contains("Runs:        1"), "{}", got.output);
 
-        // Exact empty strings `""` (as passed when minLength is lowered, e.g. Gemini dialect)
-        // and whitespace-only strings `"   "` (under Raw dialect) must both succeed for owner_a.
-        let runs_empty = crate::tools::schema::with_execution_contract(
-            tool.execution_parameters_schema(),
-            crate::tools::ToolSchemaDialect::Gemini,
-            tool.execute(json!({
+        // Exact empty strings `""` and whitespace-only strings `"   "` on unused
+        // sibling IDs must both succeed directly under the default Raw dialect.
+        let runs_empty = tool
+            .execute(json!({
                 "action": "runs",
                 "task_id": task.id,
                 "goal_id": "",
                 "step_id": "",
                 "_zc_scope_trusted": true,
                 "_zc_scope": owner_a
-            })),
-        )
-        .await
-        .unwrap();
+            }))
+            .await
+            .unwrap();
         assert!(runs_empty.success, "{:?}", runs_empty.error);
         assert!(
             runs_empty.output.contains("r31-xin-run-output"),
@@ -747,25 +744,114 @@ mod tests {
             runs_blank.output
         );
 
-        let denied = crate::tools::schema::with_execution_contract(
-            tool.execution_parameters_schema(),
-            crate::tools::ToolSchemaDialect::Gemini,
-            tool.execute(json!({
+        let denied = tool
+            .execute(json!({
                 "action": "runs",
                 "task_id": task.id,
                 "goal_id": "",
                 "step_id": "",
                 "_zc_scope_trusted": true,
                 "_zc_scope": owner_b
-            })),
-        )
-        .await
-        .unwrap();
+            }))
+            .await
+            .unwrap();
         assert!(!denied.success);
         assert_eq!(
             denied.error.as_deref(),
             Some("Xin subject not found in the caller's owner scope")
         );
+
+        // When all three IDs are empty strings `""`, `validate_execution_contract`
+        // must reject the call with `ToolArgumentError` before `XinTool` runs.
+        let all_empty_err = tool
+            .execute(json!({
+                "action": "runs",
+                "task_id": "",
+                "goal_id": "",
+                "step_id": "",
+                "_zc_scope_trusted": true,
+                "_zc_scope": owner_a
+            }))
+            .await
+            .expect_err("all-empty runs IDs must be rejected by execution contract");
+        let typed = all_empty_err
+            .downcast_ref::<crate::tools::schema::ToolArgumentError>()
+            .expect("expected ToolArgumentError");
+        assert_eq!(typed.tool, "xin");
+
+        // Single-target actions still reject an empty target ID while accepting
+        // empty unused sibling IDs under the default Raw dialect.
+        let empty_get_err = tool
+            .execute(json!({
+                "action": "get",
+                "task_id": ""
+            }))
+            .await
+            .expect_err("empty required task_id on get must fail execution contract");
+        let empty_get_typed = empty_get_err
+            .downcast_ref::<crate::tools::schema::ToolArgumentError>()
+            .expect("expected ToolArgumentError");
+        assert!(
+            empty_get_typed.issues.iter().any(|issue| issue.path == "$.task_id"),
+            "{:?}",
+            empty_get_typed.issues
+        );
+
+        let get_with_empty_siblings = tool
+            .execute(json!({
+                "action": "get",
+                "task_id": task.id,
+                "goal_id": "",
+                "step_id": "",
+                "_zc_scope_trusted": true,
+                "_zc_scope": owner_a
+            }))
+            .await
+            .unwrap();
+        assert!(get_with_empty_siblings.success, "{:?}", get_with_empty_siblings.error);
+    }
+
+    #[tokio::test]
+    async fn published_schema_omits_root_id_min_length_while_contract_rejects_empty_target_ids() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(&tmp);
+        std::fs::create_dir_all(&config.workspace_dir).unwrap();
+        let security = Arc::new(SecurityPolicy::from_config(&config.autonomy, &config.workspace_dir));
+        let tool = XinTool::new(new_shared(config), security);
+
+        let published = tool.parameters_schema();
+        crate::tools::schema::SchemaCleanr::validate(&published).expect("published xin schema must validate");
+        crate::tools::schema::SchemaCleanr::validate(tool.execution_schema())
+            .expect("execution xin schema must validate");
+
+        for field in ["task_id", "goal_id", "step_id"] {
+            let prop = published
+                .pointer(&format!("/properties/{field}"))
+                .expect("published ID property exists");
+            assert!(
+                prop.get("minLength").is_none(),
+                "published {field} must not declare root minLength: {prop}"
+            );
+        }
+
+        for invalid in [
+            json!({"action": "get", "task_id": ""}),
+            json!({"action": "get", "task_id": "", "goal_id": "g-1", "step_id": "s-1"}),
+            json!({"action": "update", "task_id": "", "priority": "high"}),
+            json!({"action": "goal_get", "goal_id": ""}),
+            json!({"action": "step_add", "goal_id": "", "name": "step", "payload": "echo ok"}),
+            json!({"action": "step_get", "step_id": ""}),
+            json!({"action": "runs", "task_id": "", "goal_id": "", "step_id": ""}),
+        ] {
+            let err = tool
+                .execute(invalid.clone())
+                .await
+                .expect_err("empty required target ID must fail execution contract");
+            assert!(
+                err.downcast_ref::<crate::tools::schema::ToolArgumentError>().is_some(),
+                "expected ToolArgumentError for {invalid}: {err}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -799,20 +885,17 @@ mod tests {
         assert!(created_goal.success, "{:?}", created_goal.error);
         let goal = store::list_goals(&config).unwrap().remove(0);
 
-        let owner_runs = crate::tools::schema::with_execution_contract(
-            tool.execution_parameters_schema(),
-            crate::tools::ToolSchemaDialect::Gemini,
-            tool.execute(json!({
+        let owner_runs = tool
+            .execute(json!({
                 "action": "runs",
                 "task_id": "",
                 "goal_id": goal.id,
                 "step_id": "",
                 "_zc_scope_trusted": true,
                 "_zc_scope": owner_a
-            })),
-        )
-        .await
-        .unwrap();
+            }))
+            .await
+            .unwrap();
         assert!(owner_runs.success, "{:?}", owner_runs.error);
         let parsed: serde_json::Value = serde_json::from_str(&owner_runs.output).expect("test: step runs JSON");
         assert!(
@@ -833,20 +916,17 @@ mod tests {
             .unwrap();
         assert!(owner_runs_blank.success, "{:?}", owner_runs_blank.error);
 
-        let denied_foreign = crate::tools::schema::with_execution_contract(
-            tool.execution_parameters_schema(),
-            crate::tools::ToolSchemaDialect::Gemini,
-            tool.execute(json!({
+        let denied_foreign = tool
+            .execute(json!({
                 "action": "runs",
                 "task_id": "",
                 "goal_id": goal.id,
                 "step_id": "",
                 "_zc_scope_trusted": true,
                 "_zc_scope": owner_b
-            })),
-        )
-        .await
-        .unwrap();
+            }))
+            .await
+            .unwrap();
         assert!(!denied_foreign.success);
         assert_eq!(
             denied_foreign.error.as_deref(),

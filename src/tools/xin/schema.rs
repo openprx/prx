@@ -7,7 +7,7 @@ use serde_json::json;
 impl XinTool {
     pub(super) fn execution_schema(&self) -> &'static std::sync::Arc<serde_json::Value> {
         static SCHEMA: std::sync::LazyLock<std::sync::Arc<serde_json::Value>> = std::sync::LazyLock::new(|| {
-            std::sync::Arc::new({
+            std::sync::Arc::new(move_id_min_length_to_action_clauses(
                 crate::tools::schema::with_action_alternatives(
                     crate::tools::schema::with_action_alternatives(
                         crate::tools::schema::with_action_requirements(
@@ -236,10 +236,76 @@ impl XinTool {
                     "action",
                     "runs",
                     &[&["task_id"], &["goal_id"], &["step_id"]],
-                )
-            })
+                ),
+            ))
         });
         &SCHEMA
+    }
+}
+
+const OPTIONAL_SIBLING_IDS: &[&str] = &["task_id", "goal_id", "step_id"];
+
+/// Keep root `task_id`, `goal_id`, and `step_id` free of unconditional
+/// `minLength: 1` so flat-schema callers may pass empty strings for unused
+/// sibling IDs, while enforcing `minLength: 1` on whichever target ID an
+/// action actually requires.
+fn move_id_min_length_to_action_clauses(mut schema: serde_json::Value) -> serde_json::Value {
+    let Some(root) = schema.as_object_mut() else {
+        return schema;
+    };
+    if let Some(properties) = root.get_mut("properties").and_then(serde_json::Value::as_object_mut) {
+        for id in OPTIONAL_SIBLING_IDS {
+            if let Some(property) = properties.get_mut(*id).and_then(serde_json::Value::as_object_mut) {
+                property.remove("minLength");
+            }
+        }
+    }
+    if let Some(clauses) = root.get_mut("allOf").and_then(serde_json::Value::as_array_mut) {
+        for clause in clauses {
+            let Some(then) = clause
+                .as_object_mut()
+                .and_then(|entry| entry.get_mut("then"))
+                .and_then(serde_json::Value::as_object_mut)
+            else {
+                continue;
+            };
+            attach_id_min_length(then, false);
+            if let Some(branches) = then.get_mut("anyOf").and_then(serde_json::Value::as_array_mut) {
+                for branch in branches {
+                    if let Some(branch_obj) = branch.as_object_mut() {
+                        attach_id_min_length(branch_obj, true);
+                    }
+                }
+            }
+        }
+    }
+    schema
+}
+
+fn attach_id_min_length(target: &mut serde_json::Map<String, serde_json::Value>, in_any_of: bool) {
+    let Some(required) = target.get("required").and_then(serde_json::Value::as_array) else {
+        return;
+    };
+    let required_names: Vec<&str> = required.iter().filter_map(serde_json::Value::as_str).collect();
+    if required_names.is_empty() {
+        return;
+    }
+    let id_props: serde_json::Map<String, serde_json::Value> = required_names
+        .iter()
+        .copied()
+        .filter(|name| OPTIONAL_SIBLING_IDS.contains(name))
+        .map(|name| (name.to_string(), json!({ "minLength": 1 })))
+        .collect();
+    if id_props.is_empty() {
+        return;
+    }
+    if id_props.len() == required_names.len() {
+        target.insert("properties".to_string(), serde_json::Value::Object(id_props));
+    } else if !in_any_of {
+        target.insert(
+            "allOf".to_string(),
+            json!([{ "properties": serde_json::Value::Object(id_props) }]),
+        );
     }
 }
 

@@ -66,4 +66,9 @@ modules of protocol 2026-07-28:
 
 On 2026-12-09 both `cron` documents were updated so `delete_after_run`'s
 description documents that `'once'` defaults `delete_after_run` to `true` and
-retains the job and run history when `delete_after_run: false` is set.
+retains the job and run history when `delete_after_run: false` is set. Both
+`xin` documents were also updated to move `minLength: 1` on `task_id`,
+`goal_id` and `step_id` out of the root `properties` object and into the
+action-specific `then` clauses of `xin.json` (including `runs`'s `anyOf`
+branches), so flat-schema callers can pass `""` for unused sibling IDs while
+every action still requires its target ID to be non-empty.

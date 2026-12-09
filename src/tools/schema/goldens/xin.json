@@ -12,6 +12,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "task_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "task_id"
         ]
@@ -29,6 +34,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "task_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "task_id"
         ]
@@ -64,6 +74,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "task_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "task_id"
         ]
@@ -81,6 +96,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "task_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "task_id"
         ]
@@ -98,6 +118,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "task_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "task_id"
         ]
@@ -115,6 +140,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "task_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "task_id"
         ]
@@ -132,6 +162,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "task_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "task_id"
         ]
@@ -149,6 +184,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "task_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "task_id"
         ]
@@ -166,6 +206,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "goal_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "goal_id"
         ]
@@ -200,6 +245,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "goal_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "goal_id"
         ]
@@ -217,6 +267,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "goal_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "goal_id"
         ]
@@ -234,6 +289,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "goal_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "goal_id"
         ]
@@ -251,6 +311,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "goal_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "goal_id"
         ]
@@ -268,6 +333,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "goal_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "goal_id"
         ]
@@ -285,6 +355,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "step_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "step_id"
         ]
@@ -302,6 +377,15 @@
         ]
       },
       "then": {
+        "allOf": [
+          {
+            "properties": {
+              "goal_id": {
+                "minLength": 1
+              }
+            }
+          }
+        ],
         "required": [
           "goal_id",
           "name",
@@ -321,6 +405,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "step_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "step_id"
         ]
@@ -338,6 +427,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "goal_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "goal_id"
         ]
@@ -355,6 +449,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "step_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "step_id"
         ]
@@ -372,6 +471,11 @@
         ]
       },
       "then": {
+        "properties": {
+          "step_id": {
+            "minLength": 1
+          }
+        },
         "required": [
           "step_id"
         ]
@@ -449,16 +553,31 @@
       "then": {
         "anyOf": [
           {
+            "properties": {
+              "task_id": {
+                "minLength": 1
+              }
+            },
             "required": [
               "task_id"
             ]
           },
           {
+            "properties": {
+              "goal_id": {
+                "minLength": 1
+              }
+            },
             "required": [
               "goal_id"
             ]
           },
           {
+            "properties": {
+              "step_id": {
+                "minLength": 1
+              }
+            },
             "required": [
               "step_id"
             ]
@@ -541,7 +660,6 @@
     },
     "goal_id": {
       "description": "Goal ID for 'goal_get'/'goal_pause'/'goal_resume'/'goal_cancel'/'goal_remove'/'goal_run'/'step_list'/'step_add'; with 'runs', every step attempt of the goal.",
-      "minLength": 1,
       "type": "string"
     },
     "interval_secs": {
@@ -605,7 +723,6 @@
     },
     "step_id": {
       "description": "Step ID for 'step_get'/'step_retry'/'step_skip'/'step_remove'; with 'runs', the attempts of this step.",
-      "minLength": 1,
       "type": "string"
     },
     "steps": {
@@ -665,7 +782,6 @@
     },
     "task_id": {
       "description": "Task ID for 'get'/'runs'/'update'/'run'/'pause'/'resume'/'cancel'/'remove'; the Goal ID when 'events' is called on a goal. 'runs' takes it, 'goal_id' or 'step_id'.",
-      "minLength": 1,
       "type": "string"
     }
   },
