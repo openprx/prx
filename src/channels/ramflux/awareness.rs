@@ -195,29 +195,32 @@ pub(crate) fn sync_bridge_state_with_hub(hub: &AwarenessHub, inner: &Inner, hint
         restart_count = restart_count.saturating_add(1);
     }
 
-    let state = if stopping {
-        ChannelConnectionState::Disconnected
+    let (state, freshness_ttl_ms, awaiting_peer) = if stopping || !started {
+        (ChannelConnectionState::Disconnected, 0, false)
     } else if paused {
-        ChannelConnectionState::Disabled
+        (ChannelConnectionState::Disabled, 0, false)
     } else if hint == BridgeStateHint::BridgeLost {
-        ChannelConnectionState::Reconnecting
+        (ChannelConnectionState::Reconnecting, 0, false)
     } else if connection_open && hello_done {
-        if last_ping != 0 && unix_ms().saturating_sub(last_ping) > PING_FRESH_MS.saturating_mul(2) {
+        let conn_state = if last_ping != 0 && unix_ms().saturating_sub(last_ping) > PING_FRESH_MS.saturating_mul(2) {
             ChannelConnectionState::Stale
         } else {
             ChannelConnectionState::Connected
-        }
-    } else if !started {
-        ChannelConnectionState::Disconnected
-    } else if ever_connected && !connection_open {
-        ChannelConnectionState::Reconnecting
+        };
+        (conn_state, PING_FRESH_MS, false)
+    } else if connection_open {
+        (ChannelConnectionState::Connecting, PING_FRESH_MS, false)
+    } else if ever_connected {
+        (ChannelConnectionState::Reconnecting, 0, true)
     } else {
-        ChannelConnectionState::Connecting
+        (ChannelConnectionState::Disconnected, 0, true)
     };
 
     let mut detail_parts = Vec::new();
     if hint == BridgeStateHint::BridgeLost && !stopping {
         detail_parts.push("bridge_lost".to_owned());
+    } else if awaiting_peer {
+        detail_parts.push("awaiting_peer".to_owned());
     }
     if outbox_pending > 0 {
         detail_parts.push(format!("outbox_pending={outbox_pending}"));
@@ -240,7 +243,7 @@ pub(crate) fn sync_bridge_state_with_hub(hub: &AwarenessHub, inner: &Inner, hint
         state,
         source: Arc::from("ramflux_bridge"),
         observed_at_ms: now_ms,
-        freshness_ttl_ms: PING_FRESH_MS,
+        freshness_ttl_ms,
         delivery_ack_supported: true,
         recipient_read_supported: false,
         last_ok_at_ms,
@@ -649,4 +652,111 @@ pub(crate) fn on_turns_fenced(rpc_addr: usize, turn_ids: &[String]) {
             .retain(|(addr, _), entry| !(*addr == rpc_addr && turn_ids.iter().any(|t| t == &entry.turn_id)));
     }
     AwarenessHub::global().purge_erased(&tags);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::channels::ramflux::RamfluxChannel;
+    use crate::config::RamfluxConfig;
+
+    #[test]
+    fn passive_socket_bound_accepted_handshake_staleness_and_bridge_lost_reconnecting() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let channel = RamfluxChannel::new(RamfluxConfig::default(), dir.path())?;
+        let inner = &channel.inner;
+        let hub = AwarenessHub::new();
+
+        // 1. SocketBound (started=true, connection_open=false, ever_connected=false)
+        //    -> Disconnected (awaiting_peer) with freshness_ttl_ms = 0 (never claims Connecting for hours).
+        inner.started.store(true, Ordering::Release);
+        sync_bridge_state_with_hub(&hub, inner, BridgeStateHint::SocketBound);
+        let bound = hub
+            .channel_snapshot("channel:ramflux:unbound")
+            .ok_or_else(|| anyhow::anyhow!("missing snapshot after SocketBound"))?;
+        assert_eq!(bound.state, ChannelConnectionState::Disconnected);
+        assert_eq!(bound.detail.as_deref(), Some("awaiting_peer"));
+        assert_eq!(bound.freshness_ttl_ms, 0);
+        let six_hours_ms = 6 * 60 * 60 * 1_000_i64;
+        assert_eq!(
+            bound
+                .clone()
+                .with_evaluated_freshness(bound.observed_at_ms + six_hours_ms)
+                .state,
+            ChannelConnectionState::Disconnected,
+            "passive SocketBound listener must stay Disconnected after 6h"
+        );
+
+        // 2. Accepted (connection_open=true, hello_done=false)
+        //    -> Connecting with freshness_ttl_ms = PING_FRESH_MS, degrading to Stale after > 2 * PING_FRESH_MS.
+        inner.connection_open.store(true, Ordering::Release);
+        sync_bridge_state_with_hub(&hub, inner, BridgeStateHint::Accepted);
+        let accepted = hub
+            .channel_snapshot("channel:ramflux:unbound")
+            .ok_or_else(|| anyhow::anyhow!("missing snapshot after Accepted"))?;
+        assert_eq!(accepted.state, ChannelConnectionState::Connecting);
+        assert_eq!(accepted.detail, None);
+        assert_eq!(accepted.freshness_ttl_ms, PING_FRESH_MS);
+        let two_periods_ms = i64::try_from(PING_FRESH_MS.saturating_mul(2))?;
+        assert_eq!(
+            accepted
+                .clone()
+                .with_evaluated_freshness(accepted.observed_at_ms + two_periods_ms)
+                .state,
+            ChannelConnectionState::Connecting,
+            "Connecting within 2 * PING_FRESH_MS must remain Connecting"
+        );
+        assert_eq!(
+            accepted
+                .clone()
+                .with_evaluated_freshness(accepted.observed_at_ms + two_periods_ms + 1)
+                .state,
+            ChannelConnectionState::Stale,
+            "stalled Accepted handshake must degrade to Stale after > 2 * PING_FRESH_MS"
+        );
+
+        // 3. HelloOk -> Connected, then BridgeLost -> Reconnecting (freshness_ttl_ms = 0).
+        let raw_acc = "rf-test-account-state";
+        inner.set_account(raw_acc);
+        inner.hello_done.store(true, Ordering::Release);
+        inner.note_ping(unix_ms());
+        sync_bridge_state_with_hub(&hub, inner, BridgeStateHint::HelloOk);
+        let entity_id = format!("channel:ramflux:{}", id_hash(raw_acc));
+        let connected = hub
+            .channel_snapshot(&entity_id)
+            .ok_or_else(|| anyhow::anyhow!("missing snapshot after HelloOk"))?;
+        assert_eq!(connected.state, ChannelConnectionState::Connected);
+        assert_eq!(connected.freshness_ttl_ms, PING_FRESH_MS);
+
+        inner.hello_done.store(false, Ordering::Release);
+        sync_bridge_state_with_hub(&hub, inner, BridgeStateHint::BridgeLost);
+        let lost = hub
+            .channel_snapshot(&entity_id)
+            .ok_or_else(|| anyhow::anyhow!("missing snapshot after BridgeLost"))?;
+        assert_eq!(lost.state, ChannelConnectionState::Reconnecting);
+        assert_eq!(lost.detail.as_deref(), Some("bridge_lost"));
+        assert_eq!(lost.freshness_ttl_ms, 0);
+        assert_eq!(lost.restart_count, 1);
+
+        // Once connection_open releases, passive wait keeps Reconnecting (awaiting_peer, ttl = 0)
+        // and does not decay to false Stale while waiting for peer reconnect.
+        inner.release_connection();
+        sync_bridge_state_with_hub(&hub, inner, BridgeStateHint::TurnOrOutboxChanged);
+        let passive_reconnect = hub
+            .channel_snapshot(&entity_id)
+            .ok_or_else(|| anyhow::anyhow!("missing snapshot during passive reconnect wait"))?;
+        assert_eq!(passive_reconnect.state, ChannelConnectionState::Reconnecting);
+        assert_eq!(passive_reconnect.detail.as_deref(), Some("awaiting_peer"));
+        assert_eq!(passive_reconnect.freshness_ttl_ms, 0);
+        assert_eq!(
+            passive_reconnect
+                .clone()
+                .with_evaluated_freshness(passive_reconnect.observed_at_ms + six_hours_ms)
+                .state,
+            ChannelConnectionState::Reconnecting,
+            "passive Reconnecting listener with ttl=0 must not decay to false Stale"
+        );
+
+        Ok(())
+    }
 }

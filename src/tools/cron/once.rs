@@ -66,9 +66,15 @@ impl CronTool {
     /// The call's own fields (`prompt`, `payload`, `deliver`, `delivery`,
     /// `name`, `model`, `session_target`, `context` and the runtime scope) are
     /// passed on unchanged; the schedule becomes `{kind:'at'}` at the run
-    /// time, the job type agent, and the job is removed after its run. A
-    /// `command` given as well is not used, and the result says so.
+    /// time, the job type agent, and `delete_after_run` defaults to `true`
+    /// unless `delete_after_run: false` is set. A `command` given as well is
+    /// not used, and the result says so.
     pub(super) fn handle_once_agent(&self, cfg: &Arc<Config>, args: &serde_json::Value) -> anyhow::Result<ToolResult> {
+        let delete_after_run = match args.get("delete_after_run") {
+            None | Some(serde_json::Value::Null) => true,
+            Some(serde_json::Value::Bool(v)) => *v,
+            Some(_) => return Ok(failure("'delete_after_run' must be a boolean".to_string())),
+        };
         let at = match run_time(args) {
             Ok(at) => at,
             Err(message) => return Ok(failure(message)),
@@ -84,7 +90,7 @@ impl CronTool {
             }
             fields.insert("schedule".to_string(), json!({"kind": "at", "at": at.to_rfc3339()}));
             fields.insert("job_type".to_string(), json!("agent"));
-            fields.insert("delete_after_run".to_string(), json!(true));
+            fields.insert("delete_after_run".to_string(), json!(delete_after_run));
         }
         let mut result = self.handle_add(cfg, &add_args)?;
         if result.success && command_ignored {

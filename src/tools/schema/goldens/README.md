@@ -63,3 +63,7 @@ modules of protocol 2026-07-28:
 - `mcp_call`: action `task`, the `task_id` and `op` properties, the
   `background` flag of `call`, the `task` requirement and the `server`
   description that names it (tasks extension).
+
+On 2026-12-09 both `cron` documents were updated so `delete_after_run`'s
+description documents that `'once'` defaults `delete_after_run` to `true` and
+retains the job and run history when `delete_after_run: false` is set.

@@ -63,13 +63,10 @@ impl XinTool {
     }
 
     fn enforce_owner_scope(&self, cfg: &Config, args: &serde_json::Value, action: &str) -> Option<ToolResult> {
-        if let Some(id) = args
-            .get("task_id")
-            .or_else(|| args.get("goal_id"))
-            .or_else(|| args.get("step_id"))
-            .and_then(serde_json::Value::as_str)
-        {
-            if !named_subject_matches(cfg, args, id) {
+        for key in ["task_id", "goal_id", "step_id"] {
+            if let Some(id) = non_blank_str(args, key)
+                && !named_subject_matches(cfg, args, id)
+            {
                 return Some(tool_error("Xin subject not found in the caller's agent scope"));
             }
         }
@@ -81,7 +78,7 @@ impl XinTool {
         let task_denied = |id: &str| store::get_task(cfg, id).map_or(true, |task| not_owned(task.owner_id.as_deref()));
         let goal_denied = |id: &str| store::get_goal(cfg, id).map_or(true, |goal| not_owned(goal.owner_id.as_deref()));
         let step_denied = |id: &str| store::get_step(cfg, id).map_or(true, |step| goal_denied(&step.goal_id));
-        let named = |name: &str| args.get(name).and_then(serde_json::Value::as_str);
+        let named = |name: &str| non_blank_str(args, name);
         let denied = match action {
             "get" | "update" | "remove" | "pause" | "resume" | "cancel" | "run" => {
                 named("task_id").is_some_and(task_denied)
@@ -102,6 +99,13 @@ impl XinTool {
         };
         denied.then(|| tool_error("Xin subject not found in the caller's owner scope"))
     }
+}
+
+pub(super) fn non_blank_str<'a>(args: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 fn named_subject_matches(config: &Config, args: &serde_json::Value, id: &str) -> bool {
@@ -302,8 +306,8 @@ impl Tool for XinTool {
         }
 
         match action {
-            // `runs` without a task lists step attempts (of a step or a goal).
-            "runs" if args.get("task_id").is_none() => self.execute_step_action(action, &cfg, &args),
+            // `runs` without a non-blank task_id lists step attempts (of a step or a goal).
+            "runs" if non_blank_str(&args, "task_id").is_none() => self.execute_step_action(action, &cfg, &args),
             "list" | "get" | "events" | "runs" | "status" | "add" | "update" | "run" | "remove" | "pause"
             | "resume" | "cancel" => self.execute_task_action(action, &cfg, &args, &caller_scope).await,
             "goal_list" | "goal_get" | "goal_add" | "goal_pause" | "goal_resume" | "goal_cancel" | "goal_remove"
@@ -639,6 +643,214 @@ mod tests {
             store::get_task(&config, &task.id).unwrap().origin,
             task.origin,
             "managing a task never changes its origin"
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_owner_runs_accepts_blank_optional_goal_and_step_ids_for_task_runs() {
+        use std::time::Duration;
+
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(&tmp);
+        std::fs::create_dir_all(&config.workspace_dir).unwrap();
+        let security = Arc::new(SecurityPolicy::from_config(&config.autonomy, &config.workspace_dir));
+        let tool = XinTool::new(new_shared(config.clone()), security);
+        let owner_a = json!({
+            "channel": "telegram",
+            "sender": "user_a",
+            "chat_id": "chat-a"
+        });
+        let owner_b = json!({
+            "channel": "telegram",
+            "sender": "user_b",
+            "chat_id": "chat-b"
+        });
+
+        let added = tool
+            .execute(json!({
+                "action": "add",
+                "name": "scoped-shell-task",
+                "execution_mode": "shell",
+                "payload": "echo r31-xin-run-output",
+                "_zc_scope_trusted": true,
+                "_zc_scope": owner_a
+            }))
+            .await
+            .unwrap();
+        assert!(added.success, "{:?}", added.error);
+        let task = store::list_tasks(&config).unwrap().remove(0);
+
+        let ran = tokio::time::timeout(
+            Duration::from_secs(10),
+            tool.execute(json!({
+                "action": "run",
+                "task_id": task.id,
+                "_zc_scope_trusted": true,
+                "_zc_scope": owner_a
+            })),
+        )
+        .await
+        .expect("test: xin manual run timeout")
+        .unwrap();
+        assert!(ran.success, "{:?}", ran.error);
+
+        let got = tool
+            .execute(json!({
+                "action": "get",
+                "task_id": task.id,
+                "_zc_scope_trusted": true,
+                "_zc_scope": owner_a
+            }))
+            .await
+            .unwrap();
+        assert!(got.success, "{:?}", got.error);
+        assert!(got.output.contains("Runs:        1"), "{}", got.output);
+
+        // Exact empty strings `""` (as passed when minLength is lowered, e.g. Gemini dialect)
+        // and whitespace-only strings `"   "` (under Raw dialect) must both succeed for owner_a.
+        let runs_empty = crate::tools::schema::with_execution_contract(
+            tool.execution_parameters_schema(),
+            crate::tools::ToolSchemaDialect::Gemini,
+            tool.execute(json!({
+                "action": "runs",
+                "task_id": task.id,
+                "goal_id": "",
+                "step_id": "",
+                "_zc_scope_trusted": true,
+                "_zc_scope": owner_a
+            })),
+        )
+        .await
+        .unwrap();
+        assert!(runs_empty.success, "{:?}", runs_empty.error);
+        assert!(
+            runs_empty.output.contains("r31-xin-run-output"),
+            "{}",
+            runs_empty.output
+        );
+
+        let runs_blank = tool
+            .execute(json!({
+                "action": "runs",
+                "task_id": task.id,
+                "goal_id": "   ",
+                "step_id": "   ",
+                "_zc_scope_trusted": true,
+                "_zc_scope": owner_a
+            }))
+            .await
+            .unwrap();
+        assert!(runs_blank.success, "{:?}", runs_blank.error);
+        assert!(
+            runs_blank.output.contains("r31-xin-run-output"),
+            "{}",
+            runs_blank.output
+        );
+
+        let denied = crate::tools::schema::with_execution_contract(
+            tool.execution_parameters_schema(),
+            crate::tools::ToolSchemaDialect::Gemini,
+            tool.execute(json!({
+                "action": "runs",
+                "task_id": task.id,
+                "goal_id": "",
+                "step_id": "",
+                "_zc_scope_trusted": true,
+                "_zc_scope": owner_b
+            })),
+        )
+        .await
+        .unwrap();
+        assert!(!denied.success);
+        assert_eq!(
+            denied.error.as_deref(),
+            Some("Xin subject not found in the caller's owner scope")
+        );
+    }
+
+    #[tokio::test]
+    async fn scoped_owner_runs_with_blank_task_id_routes_to_goal_step_runs_and_enforces_owner_scope() {
+        let tmp = TempDir::new().unwrap();
+        let config = test_config(&tmp);
+        std::fs::create_dir_all(&config.workspace_dir).unwrap();
+        let security = Arc::new(SecurityPolicy::from_config(&config.autonomy, &config.workspace_dir));
+        let tool = XinTool::new(new_shared(config.clone()), security);
+        let owner_a = json!({
+            "channel": "telegram",
+            "sender": "user_a",
+            "chat_id": "chat-a"
+        });
+        let owner_b = json!({
+            "channel": "telegram",
+            "sender": "user_b",
+            "chat_id": "chat-b"
+        });
+
+        let created_goal = tool
+            .execute(json!({
+                "action": "goal_add",
+                "name": "scoped-goal",
+                "steps": [{"name": "step-one", "execution_mode": "shell", "payload": "echo step-one"}],
+                "_zc_scope_trusted": true,
+                "_zc_scope": owner_a
+            }))
+            .await
+            .unwrap();
+        assert!(created_goal.success, "{:?}", created_goal.error);
+        let goal = store::list_goals(&config).unwrap().remove(0);
+
+        let owner_runs = crate::tools::schema::with_execution_contract(
+            tool.execution_parameters_schema(),
+            crate::tools::ToolSchemaDialect::Gemini,
+            tool.execute(json!({
+                "action": "runs",
+                "task_id": "",
+                "goal_id": goal.id,
+                "step_id": "",
+                "_zc_scope_trusted": true,
+                "_zc_scope": owner_a
+            })),
+        )
+        .await
+        .unwrap();
+        assert!(owner_runs.success, "{:?}", owner_runs.error);
+        let parsed: serde_json::Value = serde_json::from_str(&owner_runs.output).expect("test: step runs JSON");
+        assert!(
+            parsed.get("runs").is_some_and(serde_json::Value::is_array),
+            "expected step-runs JSON array: {parsed}"
+        );
+
+        let owner_runs_blank = tool
+            .execute(json!({
+                "action": "runs",
+                "task_id": "   ",
+                "goal_id": goal.id,
+                "step_id": "   ",
+                "_zc_scope_trusted": true,
+                "_zc_scope": owner_a
+            }))
+            .await
+            .unwrap();
+        assert!(owner_runs_blank.success, "{:?}", owner_runs_blank.error);
+
+        let denied_foreign = crate::tools::schema::with_execution_contract(
+            tool.execution_parameters_schema(),
+            crate::tools::ToolSchemaDialect::Gemini,
+            tool.execute(json!({
+                "action": "runs",
+                "task_id": "",
+                "goal_id": goal.id,
+                "step_id": "",
+                "_zc_scope_trusted": true,
+                "_zc_scope": owner_b
+            })),
+        )
+        .await
+        .unwrap();
+        assert!(!denied_foreign.success);
+        assert_eq!(
+            denied_foreign.error.as_deref(),
+            Some("Xin subject not found in the caller's owner scope")
         );
     }
 }

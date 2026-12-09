@@ -227,9 +227,7 @@ pub(super) fn json_result(value: &Value) -> anyhow::Result<ToolResult> {
 }
 
 pub(super) fn non_blank<'a>(args: &'a serde_json::Value, name: &str) -> Option<&'a str> {
-    args.get(name)
-        .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.trim().is_empty())
+    super::non_blank_str(args, name)
 }
 
 fn optional_string<'a>(args: &'a serde_json::Value, name: &str) -> anyhow::Result<Option<&'a str>> {

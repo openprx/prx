@@ -155,11 +155,7 @@ impl XinTool {
                 if let Some(r) = self.enforce_mutation(action, cfg) {
                     return Ok(r);
                 }
-                let Some(goal_id) = args
-                    .get("goal_id")
-                    .and_then(|v| v.as_str())
-                    .filter(|v| !v.trim().is_empty())
-                else {
+                let Some(goal_id) = non_blank(args, "goal_id") else {
                     return Ok(tool_error("Missing 'goal_id' parameter"));
                 };
                 let result = match action {

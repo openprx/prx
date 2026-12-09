@@ -393,7 +393,7 @@
       "type": "string"
     },
     "delete_after_run": {
-      "description": "Auto-delete one-shot jobs after success (default true for 'at').",
+      "description": "Auto-delete one-shot jobs after success (default true for 'at' and 'once'; set false to retain the job and run history).",
       "type": "boolean"
     },
     "deliver": {

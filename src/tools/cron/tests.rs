@@ -1741,3 +1741,165 @@ async fn an_owner_scoped_caller_reads_a_missing_job_exactly_like_a_foreign_one()
         operator_events.output
     );
 }
+
+#[tokio::test]
+async fn once_delete_after_run_false_retains_shell_and_agent_jobs_and_history_while_default_deletes() {
+    use crate::cron::origin_test_support::{ScriptedStoreModel, Surface, execute_as, surface_context};
+    use std::time::Duration;
+
+    let tmp = TempDir::new().unwrap();
+    let model = ScriptedStoreModel::start("once-retain-key", "once-retain-val").await;
+    let cfg_snap = model.config(tmp.path());
+    let cfg = new_shared(cfg_snap.clone());
+    let tool = || Box::new(CronTool::new(Arc::clone(&cfg), test_security(&cfg_snap)));
+    let as_webhook = |args: serde_json::Value| execute_as(tool(), surface_context(&cfg_snap, Surface::Webhook), args);
+
+    // 1. Shell `once` with `delete_after_run: false` and explicit `name`.
+    let created_shell = tokio::time::timeout(
+        Duration::from_secs(10),
+        as_webhook(json!({
+            "action": "once",
+            "delay": "30m",
+            "name": "retained-shell-once",
+            "command": "echo retained-shell-output",
+            "delete_after_run": false
+        })),
+    )
+    .await
+    .expect("test: create retained shell once timeout");
+    assert!(created_shell.success, "{created_shell:?}");
+    let shell_job = cron::list_jobs(&cfg_snap)
+        .unwrap()
+        .into_iter()
+        .find(|j| j.name.as_deref() == Some("retained-shell-once"))
+        .expect("test: retained shell once job created");
+    assert!(!shell_job.delete_after_run);
+
+    let ran_shell = tokio::time::timeout(
+        Duration::from_secs(10),
+        as_webhook(json!({"action": "run", "job_id": shell_job.id})),
+    )
+    .await
+    .expect("test: run retained shell once timeout");
+    assert!(ran_shell.success, "{ran_shell:?}");
+
+    let stored_shell = cron::get_job(&cfg_snap, &shell_job.id).expect("test: shell once job retained after run");
+    assert_eq!(stored_shell.terminal_state, Some(cron::CronJobTerminalState::Succeeded));
+
+    // 2. Agent `once` with `delete_after_run: false`.
+    let created_agent = tokio::time::timeout(
+        Duration::from_secs(10),
+        as_webhook(json!({
+            "action": "once",
+            "delay": "30m",
+            "name": "retained-agent-once",
+            "prompt": "record a retained agent one-shot check",
+            "delete_after_run": false
+        })),
+    )
+    .await
+    .expect("test: create retained agent once timeout");
+    assert!(created_agent.success, "{created_agent:?}");
+    let agent_job = cron::list_jobs(&cfg_snap)
+        .unwrap()
+        .into_iter()
+        .find(|j| j.name.as_deref() == Some("retained-agent-once"))
+        .expect("test: retained agent once job created");
+    assert!(matches!(agent_job.job_type, JobType::Agent));
+    assert!(!agent_job.delete_after_run);
+
+    let ran_agent = tokio::time::timeout(
+        Duration::from_secs(15),
+        as_webhook(json!({"action": "run", "job_id": agent_job.id})),
+    )
+    .await
+    .expect("test: run retained agent once timeout");
+    assert!(ran_agent.success, "{ran_agent:?}");
+
+    let stored_agent = cron::get_job(&cfg_snap, &agent_job.id).expect("test: agent once job retained after run");
+    assert_eq!(stored_agent.terminal_state, Some(cron::CronJobTerminalState::Succeeded));
+
+    // Verify both retained jobs appear in `list`, `get`, `runs`, and `history` (1 entry each).
+    let listed = as_webhook(json!({"action": "list"})).await;
+    assert!(listed.success, "{listed:?}");
+    assert!(listed.output.contains(&shell_job.id), "{}", listed.output);
+    assert!(listed.output.contains(&agent_job.id), "{}", listed.output);
+
+    for job_id in [&shell_job.id, &agent_job.id] {
+        let got = as_webhook(json!({"action": "get", "job_id": job_id})).await;
+        assert!(got.success, "get {job_id}: {got:?}");
+        let got_json: serde_json::Value = serde_json::from_str(&got.output).expect("test: get JSON");
+        assert_eq!(
+            got_json.get("terminal_state").and_then(serde_json::Value::as_str),
+            Some("succeeded")
+        );
+
+        for hist_action in ["runs", "history"] {
+            let hist = as_webhook(json!({"action": hist_action, "job_id": job_id})).await;
+            assert!(hist.success, "{hist_action} {job_id}: {hist:?}");
+            let entries: Vec<serde_json::Value> = serde_json::from_str(&hist.output).expect("test: runs JSON");
+            assert_eq!(entries.len(), 1, "{hist_action} for {job_id} must record 1 run");
+            assert_eq!(
+                entries
+                    .first()
+                    .and_then(|entry| entry.get("status"))
+                    .and_then(serde_json::Value::as_str),
+                Some("ok")
+            );
+        }
+    }
+
+    // 3. Default `once` (without `delete_after_run`) still auto-deletes after a successful run.
+    for (name, args) in [
+        (
+            "default-shell-once",
+            json!({
+                "action": "once",
+                "delay": "30m",
+                "name": "default-shell-once",
+                "command": "echo default-delete"
+            }),
+        ),
+        (
+            "default-agent-once",
+            json!({
+                "action": "once",
+                "delay": "30m",
+                "name": "default-agent-once",
+                "prompt": "default one-shot agent job"
+            }),
+        ),
+    ] {
+        let created_default = as_webhook(args).await;
+        assert!(created_default.success, "{name}: {created_default:?}");
+        let default_job = cron::list_jobs(&cfg_snap)
+            .unwrap()
+            .into_iter()
+            .find(|j| j.name.as_deref() == Some(name))
+            .expect("test: default once job created");
+        assert!(
+            default_job.delete_after_run,
+            "{name} must default delete_after_run=true"
+        );
+
+        let ran_default = tokio::time::timeout(
+            Duration::from_secs(15),
+            as_webhook(json!({"action": "run", "job_id": default_job.id})),
+        )
+        .await
+        .expect("test: run default once timeout");
+        assert!(ran_default.success, "{name}: {ran_default:?}");
+        assert!(
+            cron::get_job(&cfg_snap, &default_job.id).is_err(),
+            "{name} must auto-delete after successful run"
+        );
+        for action in ["get", "runs", "history"] {
+            let missing = as_webhook(json!({"action": action, "job_id": default_job.id})).await;
+            assert!(!missing.success, "{name} {action}: {missing:?}");
+            assert_eq!(
+                missing.error.as_deref(),
+                Some(format!("Job '{}' not found", default_job.id).as_str())
+            );
+        }
+    }
+}

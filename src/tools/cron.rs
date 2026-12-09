@@ -253,10 +253,17 @@ impl CronTool {
         };
 
         let default_delete_after_run = matches!(schedule, Schedule::At { .. });
-        let delete_after_run = args
-            .get("delete_after_run")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(default_delete_after_run);
+        let delete_after_run = match args.get("delete_after_run") {
+            None | Some(serde_json::Value::Null) => default_delete_after_run,
+            Some(serde_json::Value::Bool(v)) => *v,
+            Some(_) => {
+                return Ok(ToolResult {
+                    success: false,
+                    output: String::new(),
+                    error: Some("'delete_after_run' must be a boolean".to_string()),
+                });
+            }
+        };
         let context = match args.get("context").filter(|value| !value.is_null()) {
             None => ScheduledContext::Task,
             Some(value) => match serde_json::from_value::<ScheduledContext>(value.clone()) {
@@ -676,7 +683,7 @@ impl CronTool {
                                         },
                                         "delete_after_run": {
                                             "type": "boolean",
-                                            "description": "Auto-delete one-shot jobs after success (default true for 'at')."
+                                            "description": "Auto-delete one-shot jobs after success (default true for 'at' and 'once'; set false to retain the job and run history)."
                                         },
                                         "context": {
                                             "type": "string",
@@ -1088,6 +1095,23 @@ impl Tool for CronTool {
                         });
                     }
                 };
+                let delete_after_run = match args.get("delete_after_run") {
+                    None | Some(serde_json::Value::Null) => true,
+                    Some(serde_json::Value::Bool(v)) => *v,
+                    Some(_) => {
+                        return Ok(ToolResult {
+                            success: false,
+                            output: String::new(),
+                            error: Some("'delete_after_run' must be a boolean".to_string()),
+                        });
+                    }
+                };
+                let name = args
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 let approval_grant = ApprovalGrant::from_runtime_args(self.name(), &args);
                 let persisted_grant = ApprovalGrant::persisted_runner_grant(
                     "cron_scheduler",
@@ -1100,72 +1124,62 @@ impl Tool for CronTool {
 
                 let delay = args.get("delay").and_then(|v| v.as_str());
                 let run_at = args.get("run_at").and_then(|v| v.as_str());
+                let at = match (delay, run_at) {
+                    (Some(d), None) => match cron::parse_delay(d) {
+                        Ok(duration) => Utc::now() + duration,
+                        Err(e) => {
+                            return Ok(ToolResult {
+                                success: false,
+                                output: String::new(),
+                                error: Some(e.to_string()),
+                            });
+                        }
+                    },
+                    (None, Some(at)) => match DateTime::parse_from_rfc3339(at) {
+                        Ok(v) => v.with_timezone(&Utc),
+                        Err(e) => {
+                            return Ok(ToolResult {
+                                success: false,
+                                output: String::new(),
+                                error: Some(format!("Invalid run_at timestamp: {e}")),
+                            });
+                        }
+                    },
+                    _ => {
+                        return Ok(ToolResult {
+                            success: false,
+                            output: String::new(),
+                            error: Some(once::ONCE_NEEDS_ONE_TIME.to_string()),
+                        });
+                    }
+                };
                 let lineage = cron::lineage_from_trusted_scope(&cfg, &args);
 
-                match (delay, run_at) {
-                    (Some(d), None) => {
-                        match cron::add_once_with_lineage_and_approval_grant(&cfg, d, command, persisted_grant, lineage)
-                        {
-                            Ok(job) => Ok(ToolResult {
-                                success: true,
-                                output: format!(
-                                    "Created one-shot job {} (runs at: {}, cmd: {}){}{}",
-                                    job.id,
-                                    job.next_run.to_rfc3339(),
-                                    job.command,
-                                    conversation::silent_job_suffix(&args, &job),
-                                    Self::scheduler_inactive_notice(&cfg)
-                                ),
-                                error: None,
-                            }),
-                            Err(e) => Ok(ToolResult {
-                                success: false,
-                                output: String::new(),
-                                error: Some(e.to_string()),
-                            }),
-                        }
-                    }
-                    (None, Some(at)) => {
-                        let run_at_parsed: DateTime<Utc> = match DateTime::parse_from_rfc3339(at) {
-                            Ok(v) => v.with_timezone(&Utc),
-                            Err(e) => {
-                                return Ok(ToolResult {
-                                    success: false,
-                                    output: String::new(),
-                                    error: Some(format!("Invalid run_at timestamp: {e}")),
-                                });
-                            }
-                        };
-                        match cron::add_once_at_with_lineage_and_approval_grant(
-                            &cfg,
-                            run_at_parsed,
-                            command,
-                            persisted_grant,
-                            lineage,
-                        ) {
-                            Ok(job) => Ok(ToolResult {
-                                success: true,
-                                output: format!(
-                                    "Created one-shot job {} (runs at: {}, cmd: {}){}{}",
-                                    job.id,
-                                    job.next_run.to_rfc3339(),
-                                    job.command,
-                                    conversation::silent_job_suffix(&args, &job),
-                                    Self::scheduler_inactive_notice(&cfg)
-                                ),
-                                error: None,
-                            }),
-                            Err(e) => Ok(ToolResult {
-                                success: false,
-                                output: String::new(),
-                                error: Some(e.to_string()),
-                            }),
-                        }
-                    }
-                    _ => Ok(ToolResult {
+                match cron::add_shell_job_with_lineage_approval_and_delete(
+                    &cfg,
+                    name,
+                    Schedule::At { at },
+                    command,
+                    persisted_grant,
+                    delete_after_run,
+                    lineage,
+                ) {
+                    Ok(job) => Ok(ToolResult {
+                        success: true,
+                        output: format!(
+                            "Created one-shot job {} (runs at: {}, cmd: {}){}{}",
+                            job.id,
+                            job.next_run.to_rfc3339(),
+                            job.command,
+                            conversation::silent_job_suffix(&args, &job),
+                            Self::scheduler_inactive_notice(&cfg)
+                        ),
+                        error: None,
+                    }),
+                    Err(e) => Ok(ToolResult {
                         success: false,
                         output: String::new(),
-                        error: Some(once::ONCE_NEEDS_ONE_TIME.to_string()),
+                        error: Some(e.to_string()),
                     }),
                 }
             }

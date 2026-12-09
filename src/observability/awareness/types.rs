@@ -129,10 +129,17 @@ pub struct ChannelStateSnapshot {
 }
 
 impl ChannelStateSnapshot {
-    /// Degrade `Connected` to `Stale` when observation age exceeds two freshness periods (`AW-T06`).
+    /// Degrade active or transitional connection states (`Connected`, `Connecting`,
+    /// `Reconnecting`) to `Stale` when observation age exceeds two positive freshness periods (`AW-T06`).
     #[must_use]
     pub fn with_evaluated_freshness(mut self, now_ms: i64) -> Self {
-        if self.state == ChannelConnectionState::Connected && self.freshness_ttl_ms > 0 {
+        if matches!(
+            self.state,
+            ChannelConnectionState::Connected
+                | ChannelConnectionState::Connecting
+                | ChannelConnectionState::Reconnecting
+        ) && self.freshness_ttl_ms > 0
+        {
             let two_periods_ms = i64::try_from(self.freshness_ttl_ms.saturating_mul(2)).unwrap_or(i64::MAX);
             if now_ms.saturating_sub(self.observed_at_ms) > two_periods_ms {
                 self.state = ChannelConnectionState::Stale;

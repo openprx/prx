@@ -508,7 +508,8 @@ fn replaceable_channel_coalescing_and_two_period_staleness_degradation() {
     assert_eq!(hub.raw_pipeline_health().coalesced_updates, 1);
 
     // Since observed_at_ms inside ChannelStateSnapshot is 119s in the past (> 2 * 30s = 60s),
-    // snapshot freshness evaluation must project `ChannelConnectionState::Stale` (no misleading green!).
+    // snapshot freshness evaluation must project `ChannelConnectionState::Stale` for Connected,
+    // Connecting, and Reconnecting snapshots with positive TTLs, while leaving passive ttl=0 intact.
     let snap = hub.snapshot(&caller);
     let Some(first_chan) = snap.channels.first() else {
         return;
@@ -517,6 +518,40 @@ fn replaceable_channel_coalescing_and_two_period_staleness_degradation() {
         &first_chan.redacted_state,
         RedactedOperationalState::Channel(c) if c.state == ChannelConnectionState::Stale
     ));
+
+    for transitional in [ChannelConnectionState::Connecting, ChannelConnectionState::Reconnecting] {
+        hub.publish(make_chan(base_ms, transitional).without_coalesce());
+        let aged_snap = hub.snapshot(&caller);
+        let aged_chan = aged_snap.channels.first().expect("test: channel snapshot present");
+        assert!(
+            matches!(
+                &aged_chan.redacted_state,
+                RedactedOperationalState::Channel(c) if c.state == ChannelConnectionState::Stale
+            ),
+            "{transitional:?} with positive TTL must degrade to Stale beyond two freshness periods"
+        );
+    }
+
+    let mut passive_input =
+        make_chan(base_ms - 6 * 3_600 * 1_000, ChannelConnectionState::Reconnecting).without_coalesce();
+    if let RedactedOperationalState::Channel(ref mut chan) = passive_input.state {
+        chan.freshness_ttl_ms = 0;
+        chan.detail = Some("awaiting_peer".to_owned());
+    }
+    hub.publish(passive_input);
+    let passive_snap = hub.snapshot(&caller);
+    let passive_chan = passive_snap
+        .channels
+        .first()
+        .expect("test: passive channel snapshot present");
+    assert!(
+        matches!(
+            &passive_chan.redacted_state,
+            RedactedOperationalState::Channel(c)
+                if c.state == ChannelConnectionState::Reconnecting && c.detail.as_deref() == Some("awaiting_peer")
+        ),
+        "event-driven Reconnecting with freshness_ttl_ms == 0 must not degrade to Stale"
+    );
 }
 
 #[cfg(unix)]
@@ -584,11 +619,14 @@ async fn aw_t01_ramflux_socket_lifecycle_disconnect_replay_and_transport_ack_wit
     );
     channel.start().await?;
 
-    // Before hello, socket bind emits `Connecting` on `channel:ramflux:unbound`.
+    // Before any peer socket connects, socket bind emits passive `Disconnected` (`awaiting_peer`, ttl=0)
+    // on `channel:ramflux:unbound`.
     let unbound_snap = hub
         .channel_snapshot("channel:ramflux:unbound")
-        .ok_or_else(|| anyhow::anyhow!("missing Connecting snapshot after RamfluxChannel::start"))?;
-    assert_eq!(unbound_snap.state, ChannelConnectionState::Connecting);
+        .ok_or_else(|| anyhow::anyhow!("missing passive Disconnected snapshot after RamfluxChannel::start"))?;
+    assert_eq!(unbound_snap.state, ChannelConnectionState::Disconnected);
+    assert_eq!(unbound_snap.detail.as_deref(), Some("awaiting_peer"));
+    assert_eq!(unbound_snap.freshness_ttl_ms, 0);
     assert_eq!(unbound_snap.source.as_ref(), "ramflux_bridge");
     assert!(unbound_snap.delivery_ack_supported);
     assert!(!unbound_snap.recipient_read_supported);
@@ -600,6 +638,22 @@ async fn aw_t01_ramflux_socket_lifecycle_disconnect_replay_and_transport_ack_wit
     });
 
     let stream = tokio::net::UnixStream::connect(&sock_path).await?;
+    // Once the peer socket is accepted (before bridge.hello), `Accepted` emits `Connecting` with positive TTL.
+    let mut saw_accepted_connecting = false;
+    for _ in 0..100 {
+        if let Some(snap) = hub.channel_snapshot("channel:ramflux:unbound")
+            && snap.state == ChannelConnectionState::Connecting
+        {
+            assert_eq!(snap.freshness_ttl_ms, 30_000);
+            saw_accepted_connecting = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        saw_accepted_connecting,
+        "accepted Unix socket before bridge.hello must transition channel:ramflux:unbound to Connecting"
+    );
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = tokio::io::BufReader::new(read_half);
 
@@ -755,6 +809,7 @@ async fn aw_t01_ramflux_socket_lifecycle_disconnect_replay_and_transport_ack_wit
                 "expected pending outbox frames while disconnected"
             );
             assert!(snap.restart_count >= 1);
+            assert_eq!(snap.freshness_ttl_ms, 0);
             saw_reconnecting = true;
             break;
         }

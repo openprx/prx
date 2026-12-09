@@ -2,8 +2,8 @@
 
 use super::format::{format_run, format_task_detail, format_task_event, format_task_line};
 use super::{
-    XinLineageScope, XinTool, named_subject_matches, parse_context_arg, parse_deliver_arg, parse_xin_lineage_scope,
-    tool_error,
+    XinLineageScope, XinTool, named_subject_matches, non_blank_str, parse_context_arg, parse_deliver_arg,
+    parse_xin_lineage_scope, tool_error,
 };
 use crate::config::Config;
 use crate::cron::{ScheduledContext, ScheduledDeliver};
@@ -67,15 +67,8 @@ impl XinTool {
                 if let Some(r) = self.check_enabled(cfg) {
                     return Ok(r);
                 }
-                let task_id = match args.get("task_id").and_then(|v| v.as_str()) {
-                    Some(v) if !v.trim().is_empty() => v,
-                    _ => {
-                        return Ok(ToolResult {
-                            success: false,
-                            output: String::new(),
-                            error: Some("Missing 'task_id' parameter".to_string()),
-                        });
-                    }
+                let Some(task_id) = non_blank_str(args, "task_id") else {
+                    return Ok(tool_error("Missing 'task_id' parameter"));
                 };
                 match store::get_task(cfg, task_id) {
                     Ok(task) => Ok(ToolResult {
@@ -95,15 +88,8 @@ impl XinTool {
                 if let Some(r) = self.check_enabled(cfg) {
                     return Ok(r);
                 }
-                let task_id = match args.get("task_id").and_then(|v| v.as_str()) {
-                    Some(v) if !v.trim().is_empty() => v,
-                    _ => {
-                        return Ok(ToolResult {
-                            success: false,
-                            output: String::new(),
-                            error: Some("Missing 'task_id' parameter".to_string()),
-                        });
-                    }
+                let Some(task_id) = non_blank_str(args, "task_id") else {
+                    return Ok(tool_error("Missing 'task_id' parameter"));
                 };
                 match store::list_task_events(cfg, task_id) {
                     Ok(events) if events.is_empty() => Ok(ToolResult {
@@ -131,11 +117,7 @@ impl XinTool {
                 if let Some(r) = self.check_enabled(cfg) {
                     return Ok(r);
                 }
-                let Some(task_id) = args
-                    .get("task_id")
-                    .and_then(|v| v.as_str())
-                    .filter(|v| !v.trim().is_empty())
-                else {
+                let Some(task_id) = non_blank_str(args, "task_id") else {
                     return Ok(tool_error("Missing 'task_id' parameter"));
                 };
                 let limit = args.get("limit").and_then(serde_json::Value::as_u64).unwrap_or(20) as usize;
@@ -396,11 +378,7 @@ impl XinTool {
                 if let Some(r) = self.enforce_mutation(action, cfg) {
                     return Ok(r);
                 }
-                let Some(task_id) = args
-                    .get("task_id")
-                    .and_then(|v| v.as_str())
-                    .filter(|v| !v.trim().is_empty())
-                else {
+                let Some(task_id) = non_blank_str(args, "task_id") else {
                     return Ok(tool_error("Missing 'task_id' parameter"));
                 };
                 let existing = match store::get_task(cfg, task_id) {
@@ -480,11 +458,7 @@ impl XinTool {
                 if let Some(r) = self.enforce_mutation(action, cfg) {
                     return Ok(r);
                 }
-                let Some(task_id) = args
-                    .get("task_id")
-                    .and_then(|v| v.as_str())
-                    .filter(|v| !v.trim().is_empty())
-                else {
+                let Some(task_id) = non_blank_str(args, "task_id") else {
                     return Ok(tool_error("Missing 'task_id' parameter"));
                 };
                 match crate::xin::runner::run_task_now(cfg, &self.security, task_id).await {
@@ -523,15 +497,8 @@ impl XinTool {
                 if let Some(r) = self.enforce_mutation(action, cfg) {
                     return Ok(r);
                 }
-                let task_id = match args.get("task_id").and_then(|v| v.as_str()) {
-                    Some(v) if !v.trim().is_empty() => v,
-                    _ => {
-                        return Ok(ToolResult {
-                            success: false,
-                            output: String::new(),
-                            error: Some("Missing 'task_id' parameter".to_string()),
-                        });
-                    }
+                let Some(task_id) = non_blank_str(args, "task_id") else {
+                    return Ok(tool_error("Missing 'task_id' parameter"));
                 };
                 match store::remove_task(cfg, task_id) {
                     Ok(()) => Ok(ToolResult {
@@ -551,15 +518,8 @@ impl XinTool {
                 if let Some(r) = self.enforce_mutation(action, cfg) {
                     return Ok(r);
                 }
-                let task_id = match args.get("task_id").and_then(|v| v.as_str()) {
-                    Some(v) if !v.trim().is_empty() => v,
-                    _ => {
-                        return Ok(ToolResult {
-                            success: false,
-                            output: String::new(),
-                            error: Some("Missing 'task_id' parameter".to_string()),
-                        });
-                    }
+                let Some(task_id) = non_blank_str(args, "task_id") else {
+                    return Ok(tool_error("Missing 'task_id' parameter"));
                 };
                 match store::pause_task(cfg, task_id) {
                     Ok(_) => Ok(ToolResult {
@@ -579,15 +539,8 @@ impl XinTool {
                 if let Some(r) = self.enforce_mutation(action, cfg) {
                     return Ok(r);
                 }
-                let task_id = match args.get("task_id").and_then(|v| v.as_str()) {
-                    Some(v) if !v.trim().is_empty() => v,
-                    _ => {
-                        return Ok(ToolResult {
-                            success: false,
-                            output: String::new(),
-                            error: Some("Missing 'task_id' parameter".to_string()),
-                        });
-                    }
+                let Some(task_id) = non_blank_str(args, "task_id") else {
+                    return Ok(tool_error("Missing 'task_id' parameter"));
                 };
                 match store::resume_task(cfg, task_id) {
                     Ok(_) => Ok(ToolResult {
@@ -607,11 +560,7 @@ impl XinTool {
                 if let Some(r) = self.enforce_mutation(action, cfg) {
                     return Ok(r);
                 }
-                let Some(task_id) = args
-                    .get("task_id")
-                    .and_then(|v| v.as_str())
-                    .filter(|v| !v.trim().is_empty())
-                else {
+                let Some(task_id) = non_blank_str(args, "task_id") else {
                     return Ok(tool_error("Missing 'task_id' parameter"));
                 };
                 match store::cancel_task(cfg, task_id) {
