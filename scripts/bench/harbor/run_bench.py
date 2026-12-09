@@ -432,8 +432,9 @@ def gib(n):
 class DiskGuard:
     """Per-task disk handling: wait for free space before a task, prune its images after its last trial.
 
-    Only images that appeared while the task ran (by image ID, diffed against a snapshot taken before its
-    first trial) and the task's own containers are ever removed; an image that existed before is never touched.
+    Baseline images present before the first task starts are never removed. Under concurrency > 1,
+    active sibling tasks lease their containers' images and declared task.toml images; unowned or
+    shared non-baseline images seen during overlapping windows are deferred until the last lease drops.
     """
 
     def __init__(self, dataset, run_dir, todo, store, cli="podman", floor_gib=pins.DISK_FLOOR_GIB,
@@ -446,7 +447,11 @@ class DiskGuard:
         for task, _ in todo:
             self.left[task] = self.left.get(task, 0) + 1
         self.state = {}
+        self.baseline_ids = None
+        self.active_tasks = set()
+        self.deferred_prune_ids = set()
         self.lock = threading.Lock()
+        self.prune_lock = threading.Lock()
 
     def paths(self):
         return [self.store] if str(self.store) == "/" else [self.store, Path("/")]
@@ -486,6 +491,19 @@ class DiskGuard:
         rc, out = self.run([self.cli, "images", "-a", "--format", "{{.ID}}"])
         return set(out.split()) if rc == 0 else None
 
+    def inspect_named_image_ids(self, names):
+        """Local image IDs resolved from declared image references (skips images not yet pulled)."""
+        ids = set()
+        for name in dict.fromkeys(names or ()):
+            if not name:
+                continue
+            rc, out = self.run([self.cli, "image", "inspect", "--format", "{{.Id}}", name])
+            if rc == 0:
+                for token in out.split():
+                    if token.removeprefix("sha256:"):
+                        ids.add(token)
+        return ids
+
     def containers(self):
         """[(container id, name, image id)] of every container, or None when the listing fails."""
         rc, out = self.run([self.cli, "ps", "-a", "--no-trunc", "--format", "{{.ID}} {{.Names}} {{.ImageID}}"])
@@ -500,14 +518,22 @@ class DiskGuard:
             entry = self.state.get(task)
             first = entry is None
             if first:
-                entry = self.state[task] = {"ready": threading.Event()}
+                entry = self.state[task] = {"ready": threading.Event(), "images": [], "ids_before": None,
+                                            "free_before": {}, "started_at": None}
         if not first:
             entry["ready"].wait()
             return
         try:
             self.wait_for_space()
-            entry["images"] = task_images(self.dataset / task)
-            entry["ids_before"] = self.image_ids()
+            images = task_images(self.dataset / task)
+            with self.prune_lock:
+                ids_before = self.image_ids()
+                with self.lock:
+                    if self.baseline_ids is None and not self.active_tasks and ids_before is not None:
+                        self.baseline_ids = set(ids_before)
+                    entry["images"] = images
+                    entry["ids_before"] = ids_before
+                    self.active_tasks.add(task)
             entry["free_before"] = self.free_now()
             entry["started_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         finally:
@@ -516,41 +542,78 @@ class DiskGuard:
     def finish(self, task):
         """Called after each unit; after the task's last unit, record sizes and remove its images and containers."""
         with self.lock:
-            self.left[task] = self.left.get(task, 1) - 1
-            last = self.left[task] <= 0
-        if last and task in self.state:
+            left = self.left.get(task, 1) - 1
+            self.left[task] = left
+            last = left == 0 and task in self.state
+        if last:
             self.prune(task)
 
     def prune(self, task):
+        with self.prune_lock:
+            self._prune_locked(task)
+
+    def _prune_locked(self, task):
         entry = self.state[task]
         free_after_trials = self.free_now()
-        before, after = entry.get("ids_before"), self.image_ids()
-        removed, containers, kept, note = [], [], [], ""
-        if before is None or after is None:
-            new = []
-            note = "image listing unavailable; nothing removed"
-        else:
-            new = sorted(after - before)
         rows = self.containers() or []
         prefix = task.lower() + "__"
         mine = [row for row in rows if row[1].lower().startswith(prefix)]
-        others = {row[2] for row in rows if row not in mine}
-        sizes = {iid: self.image_size(iid) for iid in new}
+        my_container_image_ids = {row[2] for row in mine if row[2]}
+        others = {row[2] for row in rows if row not in mine and row[2]}
+        removed, containers, kept, todo, note = [], [], [], [], ""
         for cid, _, _ in mine:
             if self.run([self.cli, "rm", "-f", cid])[0] == 0:
                 containers.append(cid)
-        todo = [iid for iid in new if not same_id(iid, others)]
-        kept = [iid for iid in new if iid not in todo]
-        for _ in range(2):  # a second pass frees parents that a child held on the first
-            for iid in list(todo):
-                if self.run([self.cli, "rmi", iid])[0] == 0:
-                    removed.append({"id": iid, "bytes": sizes[iid] or 0})
-                    todo.remove(iid)
+        before, after = entry.get("ids_before"), self.image_ids()
+        with self.lock:
+            self.active_tasks.discard(task)
+            siblings = set(self.active_tasks)
+            sibling_declared_names = [
+                img for sib in sorted(siblings) for img in self.state.get(sib, {}).get("images", [])
+            ]
+            baseline = set(self.baseline_ids) if self.baseline_ids is not None else set()
+            deferred_snapshot = set(self.deferred_prune_ids)
+        if before is None or after is None:
+            task_new = []
+            sizes = {}
+            note = "image listing unavailable; nothing removed"
+        else:
+            task_new = sorted(after - before)
+            task_new_set = set(task_new)
+            deferred_present = sorted(
+                iid for iid in after
+                if iid not in task_new_set and same_id(iid, deferred_snapshot) and not same_id(iid, baseline)
+            )
+            candidates = sorted(task_new_set | set(deferred_present))
+            sizes = {iid: self.image_size(iid) for iid in candidates}
+            my_owned_ids = set()
+            sibling_declared_ids = set()
+            if siblings:
+                my_owned_ids = my_container_image_ids | self.inspect_named_image_ids(entry.get("images", []))
+                sibling_declared_ids = self.inspect_named_image_ids(sibling_declared_names)
+            for iid in candidates:
+                protected = (
+                    same_id(iid, baseline)
+                    or same_id(iid, others)
+                    or (bool(siblings) and (same_id(iid, sibling_declared_ids) or not same_id(iid, my_owned_ids)))
+                )
+                if protected:
+                    kept.append(iid)
+                else:
+                    todo.append(iid)
+            for _ in range(2):  # a second pass frees parents that a child held on the first
+                for iid in list(todo):
+                    if self.run([self.cli, "rmi", iid])[0] == 0:
+                        removed.append({"id": iid, "bytes": sizes[iid] or 0})
+                        todo.remove(iid)
+            still_deferred = {iid for iid in kept + todo if not same_id(iid, baseline)}
+            with self.lock:
+                self.deferred_prune_ids = still_deferred
         free_after_prune = self.free_now()
         freed = {p: free_after_prune.get(p, 0) - v for p, v in free_after_trials.items()}
-        pulled = sum(s for s in sizes.values() if s)
+        pulled = sum(sizes[iid] for iid in task_new if sizes.get(iid))
         record = {"task": task, "images_named_by_task": entry.get("images", []),
-                  "images_new": [{"id": iid, "bytes": sizes[iid]} for iid in new],
+                  "images_new": [{"id": iid, "bytes": sizes[iid]} for iid in task_new],
                   "image_bytes_pulled": pulled, "free_bytes_before": entry["free_before"],
                   "free_bytes_after_trials": free_after_trials, "free_bytes_after_prune": free_after_prune,
                   "removed_images": removed, "removed_containers": containers,

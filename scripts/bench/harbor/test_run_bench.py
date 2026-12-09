@@ -275,33 +275,97 @@ class RunBenchTests(unittest.TestCase):
 
 
 class FakePodman:
-    """Stateful stand-in for the container CLI: images by ID, containers as (id, name, image id)."""
+    """Stateful, thread-safe stand-in for the container CLI: images by ID, optional tags, and containers."""
 
-    def __init__(self, images, containers):
-        self.images, self.containers, self.calls = dict(images), list(containers), []
+    def __init__(self, images, containers, tags=None, mutate_delay=0.0):
+        self.images = dict(images)
+        self.containers = list(containers)
+        self.tags = dict(tags or {})
+        self.calls = []
+        self.failed_rmis = []
+        self.active_mutators = 0
+        self.peak_mutators = 0
+        self.mutate_delay = mutate_delay
+        self._lock = threading.Lock()
+
+    def pull(self, iid, size, tag=None):
+        with self._lock:
+            self.images[iid] = size
+            if tag:
+                self.tags[tag] = iid
+
+    def add_container(self, cid, name, iid):
+        with self._lock:
+            self.containers.append((cid, name, iid))
+
+    def _resolve_ref_locked(self, ref):
+        mapped = self.tags.get(ref, ref)
+        if mapped in self.images:
+            return mapped
+        clean = mapped.removeprefix("sha256:")
+        for iid in self.images:
+            iid_clean = iid.removeprefix("sha256:")
+            if iid_clean.startswith(clean) or clean.startswith(iid_clean):
+                return iid
+        return mapped
 
     def __call__(self, command):
-        self.calls.append(command[1:])
         verb = command[1]
-        if verb == "images":
-            return 0, "\n".join(self.images) + "\n"
-        if verb == "ps":
-            if "{{.ImageID}}" in command[-1]:
-                return 0, "".join(f"{c} {n} {i}\n" for c, n, i in self.containers)
-            return 0, "".join(f"{c} {n}\n" for c, n, _ in self.containers)
-        if verb == "image":
-            size = self.images.get(command[-1])
-            return (0, f"{size}\n") if size is not None else (1, "")
-        if verb == "rm":
-            self.containers = [c for c in self.containers if c[0] != command[-1]]
-            return 0, ""
-        if verb == "rmi":
-            iid = command[-1]
-            if iid not in self.images or any(c[2] == iid for c in self.containers):
+        is_mutation = verb in ("rm", "rmi")
+        with self._lock:
+            self.calls.append(command[1:])
+            if is_mutation:
+                self.active_mutators += 1
+                self.peak_mutators = max(self.peak_mutators, self.active_mutators)
+        try:
+            if is_mutation and self.mutate_delay > 0:
+                time.sleep(self.mutate_delay)
+            with self._lock:
+                if verb == "images":
+                    return 0, "\n".join(self.images) + ("\n" if self.images else "")
+                if verb == "ps":
+                    if "{{.ImageID}}" in command[-1]:
+                        return 0, "".join(f"{c} {n} {i}\n" for c, n, i in self.containers)
+                    return 0, "".join(f"{c} {n}\n" for c, n, _ in self.containers)
+                if verb == "image":
+                    raw_ref = command[-1]
+                    target = self._resolve_ref_locked(raw_ref)
+                    if "{{.Id}}" in command or "{{.ID}}" in command:
+                        if target not in self.images:
+                            return 1, ""
+                        inspected_id = self.tags.get(raw_ref, target)
+                        return 0, f"{inspected_id}\n"
+                    size = self.images.get(target)
+                    return (0, f"{size}\n") if size is not None else (1, "")
+                if verb == "rm":
+                    self.containers = [c for c in self.containers if c[0] != command[-1]]
+                    return 0, ""
+                if verb == "rmi":
+                    iid = self._resolve_ref_locked(command[-1])
+                    if iid not in self.images or any(
+                        run_bench.same_id(iid, [c[2]]) for c in self.containers
+                    ):
+                        self.failed_rmis.append(command[-1])
+                        return 1, ""
+                    del self.images[iid]
+                    self.tags = {
+                        k: v for k, v in self.tags.items()
+                        if not run_bench.same_id(iid, [v])
+                    }
+                    return 0, ""
                 return 1, ""
-            del self.images[iid]
-            return 0, ""
-        return 1, ""
+        finally:
+            if is_mutation:
+                with self._lock:
+                    self.active_mutators -= 1
+
+
+IMAGES_JSON_KEYS = {
+    "task", "images_named_by_task", "images_new", "image_bytes_pulled",
+    "free_bytes_before", "free_bytes_after_trials", "free_bytes_after_prune",
+    "removed_images", "removed_containers", "kept_images_in_use", "not_removed",
+    "note", "bytes_freed", "disk_bytes_freed", "started_at", "finished_at",
+}
 
 
 class DiskGuardTests(unittest.TestCase):
@@ -309,8 +373,21 @@ class DiskGuardTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        make_dataset(self.root / "ds", ["t1", "t2"])
+        make_dataset(self.root / "ds", ["t1", "t2", "t3", "t4"])
         self.logs = []
+
+    def set_task_images(self, task, *docker_images):
+        lines = ["[agent]", "timeout_sec = 100"]
+        if docker_images:
+            lines += ["", "[environment]", f'docker_image = "{docker_images[0]}"']
+        for idx, extra in enumerate(docker_images[1:], start=1):
+            lines += ["", f"[verifier.extra_{idx}]", f'docker_image = "{extra}"']
+        (self.root / "ds" / task / "task.toml").write_text("\n".join(lines) + "\n")
+
+    def read_images_record(self, task):
+        record = json.loads((self.root / "run" / "results" / f"{task}__images.json").read_text())
+        self.assertEqual(set(record.keys()), IMAGES_JSON_KEYS, f"schema mismatch for {task}")
+        return record
 
     def guard(self, podman, todo=(("t1", 1),)):
         return run_bench.DiskGuard(self.root / "ds", self.root / "run", list(todo), self.root, run=podman,
@@ -323,13 +400,45 @@ class DiskGuardTests(unittest.TestCase):
         podman.images.update({"ccc": 707, "ddd": 251})  # untagged images the task pulled
         podman.containers = [("c1", "t1__x__env-main-1", "ccc"), ("c2", "other__y__env-main-1", "bbb")]
         guard.finish("t1")
-        record = json.loads((self.root / "run" / "results" / "t1__images.json").read_text())
+        record = self.read_images_record("t1")
         self.assertEqual(sorted(r["id"] for r in record["removed_images"]), ["ccc", "ddd"])
         self.assertEqual(record["removed_containers"], ["c1"])
         self.assertEqual(record["bytes_freed"], 958)
         self.assertEqual(sorted(podman.images), ["aaa", "bbb"])
         self.assertEqual(podman.containers, [("c2", "other__y__env-main-1", "bbb")])
         self.assertIn("2 image(s)", self.logs[-1])
+
+    def test_single_concurrency_sequential_tasks_preserve_behavior_and_schema(self):
+        self.set_task_images("t1", "bench/t1:v1")
+        self.set_task_images("t2", "bench/t2:v1")
+        podman = FakePodman({"img_host": 512}, [], tags={"host:base": "img_host"})
+        guard = self.guard(podman, todo=[("t1", 1), ("t2", 1)])
+
+        guard.start("t1")
+        podman.pull("img_t1", 300, tag="bench/t1:v1")
+        podman.pull("img_t1_layer", 120)
+        podman.add_container("c_t1", "t1__trial1__env-1", "img_t1")
+        guard.finish("t1")
+
+        r1 = self.read_images_record("t1")
+        self.assertEqual(r1["images_named_by_task"], ["bench/t1:v1"])
+        self.assertEqual([x["id"] for x in r1["images_new"]], ["img_t1", "img_t1_layer"])
+        self.assertEqual(r1["image_bytes_pulled"], 420)
+        self.assertEqual(sorted(x["id"] for x in r1["removed_images"]), ["img_t1", "img_t1_layer"])
+        self.assertEqual(r1["kept_images_in_use"], [])
+        self.assertEqual(r1["not_removed"], [])
+        self.assertEqual(sorted(podman.images), ["img_host"])
+
+        guard.start("t2")
+        podman.pull("img_t2", 640, tag="bench/t2:v1")
+        podman.add_container("c_t2", "t2__trial1__env-1", "img_t2")
+        guard.finish("t2")
+
+        r2 = self.read_images_record("t2")
+        self.assertEqual([x["id"] for x in r2["removed_images"]], ["img_t2"])
+        self.assertEqual(r2["bytes_freed"], 640)
+        self.assertEqual(sorted(podman.images), ["img_host"])
+        self.assertEqual(guard.deferred_prune_ids, set())
 
     def test_image_used_by_another_task_is_kept(self):
         podman = FakePodman({"aaa": 1}, [])
@@ -339,7 +448,7 @@ class DiskGuardTests(unittest.TestCase):
         podman.containers = [("c9", "t2__z__env-main-1", "shared")]
         guard.finish("t1")
         self.assertEqual(sorted(podman.images), ["aaa", "shared"])
-        record = json.loads((self.root / "run" / "results" / "t1__images.json").read_text())
+        record = self.read_images_record("t1")
         self.assertEqual(record["kept_images_in_use"], ["shared"])
 
     def test_listing_failure_removes_nothing(self):
@@ -354,6 +463,200 @@ class DiskGuardTests(unittest.TestCase):
     def test_same_id_handles_short_and_full_forms(self):
         self.assertTrue(run_bench.same_id("abc123", ["sha256:abc123def456"]))
         self.assertFalse(run_bench.same_id("abc123", ["fff"]))
+
+    def test_inflight_pull_race_keeps_sibling_pulled_images_and_drains_on_finish(self):
+        self.set_task_images("t1", "bench/a:1.0")
+        self.set_task_images("t2", "bench/b:1.0")
+        podman = FakePodman({"img_host": 100}, [])
+        guard = self.guard(podman, todo=[("t1", 1), ("t2", 1)])
+
+        # Both tasks start concurrently (ids_before == {"img_host"} for both).
+        guard.start("t1")
+        guard.start("t2")
+
+        # Task 1 pulls its image + an untagged transient layer, and starts its container.
+        podman.pull("img_a", 400, tag="bench/a:1.0")
+        podman.pull("img_transient", 90)
+        podman.add_container("ca", "t1__trial1__env-1", "img_a")
+
+        # Task 2 pulls its declared image AND an undeclared base layer, before creating any container!
+        podman.pull("img_b", 750, tag="bench/b:1.0")
+        podman.pull("img_b_unowned_base", 250)
+
+        # Task 1 finishes while Task 2 is still pulling/building without a container yet.
+        guard.finish("t1")
+        r1 = self.read_images_record("t1")
+        self.assertEqual([x["id"] for x in r1["removed_images"]], ["img_a"],
+                         "Task 1 must reclaim its own image immediately to free disk")
+        self.assertNotIn("img_a", podman.images)
+        self.assertIn("img_b", podman.images, "Sibling Task 2 declared pull must not be deleted")
+        self.assertIn("img_b_unowned_base", podman.images, "Unowned in-flight pull must not be deleted")
+        self.assertIn("img_transient", podman.images, "Unowned layer deferred until active siblings drain")
+        self.assertEqual(sorted(r1["kept_images_in_use"]),
+                         ["img_b", "img_b_unowned_base", "img_transient"])
+
+        # Task 2 now starts its container using img_b and finishes (`active_tasks` becomes empty).
+        podman.add_container("cb", "t2__trial1__env-1", "img_b")
+        guard.finish("t2")
+        r2 = self.read_images_record("t2")
+        self.assertEqual(sorted(x["id"] for x in r2["removed_images"]),
+                         ["img_b", "img_b_unowned_base", "img_transient"])
+        self.assertEqual(sorted(podman.images), ["img_host"])
+        self.assertEqual(guard.deferred_prune_ids, set())
+        self.assertEqual(podman.failed_rmis, [])
+
+    def test_overlapping_window_orphan_reclaimed_when_pulled_before_sibling_start(self):
+        self.set_task_images("t1", "bench/a:1.0")
+        self.set_task_images("t2", "bench/b:1.0")
+        podman = FakePodman({"img_host": 100}, [])
+        guard = self.guard(podman, todo=[("t1", 1), ("t2", 1)])
+
+        # Task 1 starts alone and pulls both its image and an untagged intermediate layer.
+        guard.start("t1")
+        podman.pull("img_a", 300, tag="bench/a:1.0")
+        podman.pull("img_orphan_candidate", 180)
+        podman.add_container("ca", "t1__trial1__env-1", "img_a")
+
+        # Task 2 starts AFTER img_orphan_candidate already exists, so ids_before_t2 contains it!
+        guard.start("t2")
+        podman.pull("img_b", 500, tag="bench/b:1.0")
+        podman.add_container("cb", "t2__trial1__env-1", "img_b")
+
+        # Task 1 finishes while Task 2 is active: img_a is freed, img_orphan_candidate is deferred.
+        guard.finish("t1")
+        self.assertNotIn("img_a", podman.images)
+        self.assertIn("img_orphan_candidate", podman.images)
+        self.assertIn("img_orphan_candidate", guard.deferred_prune_ids)
+
+        # Task 2 finishes: img_orphan_candidate must be reclaimed even though it pre-dated Task 2's start.
+        guard.finish("t2")
+        r2 = self.read_images_record("t2")
+        self.assertEqual([x["id"] for x in r2["images_new"]], ["img_b"])
+        self.assertEqual(sorted(x["id"] for x in r2["removed_images"]), ["img_b", "img_orphan_candidate"])
+        self.assertEqual(sorted(podman.images), ["img_host"])
+        self.assertEqual(guard.deferred_prune_ids, set())
+
+    def test_shared_image_lease_across_siblings_and_baseline_never_removed(self):
+        # t1 and t2 share python:3.12-slim; t1 also declares a pre-existing baseline host image;
+        # t3 uses an unrelated image so we verify shared lease drops as soon as t2 finishes (even while t3 runs).
+        self.set_task_images("t1", "python:3.12-slim", "ubuntu:24.04")
+        self.set_task_images("t2", "python:3.12-slim")
+        self.set_task_images("t3", "node:20-slim")
+        host_short = "111122223333"
+        shared_short = "aaaabbbbcccc"
+        shared_full = "sha256:aaaabbbbcccc0000111122223333444455556666777788889999aaaabbbbcccc"
+        node_short = "ddddeeeeffff"
+        podman = FakePodman({host_short: 900}, [], tags={"ubuntu:24.04": host_short})
+        guard = self.guard(podman, todo=[("t1", 1), ("t2", 1), ("t3", 1)])
+
+        guard.start("t1")
+        podman.pull(shared_short, 850)
+        # Simulate podman image inspect returning full sha256:<64-hex> while podman images returns 12-char short ID.
+        podman.tags["python:3.12-slim"] = shared_full
+        podman.add_container("c1", "t1__trial1__env-1", shared_full)
+
+        # t2 starts after shared image is pulled (and has not created its container yet).
+        guard.start("t2")
+
+        # t1 finishes first while t2 still holds a declared lease on python:3.12-slim.
+        guard.finish("t1")
+        r1 = self.read_images_record("t1")
+        self.assertEqual(r1["removed_images"], [])
+        self.assertEqual(r1["kept_images_in_use"], [shared_short])
+        self.assertIn(shared_short, podman.images)
+        self.assertIn(host_short, podman.images)
+
+        # t3 starts in parallel with t2 on an unrelated image.
+        guard.start("t3")
+        podman.pull(node_short, 620, tag="node:20-slim")
+        podman.add_container("c3", "t3__trial1__env-1", node_short)
+
+        # t2 runs its container on shared image and finishes while t3 is still active:
+        # last lease on python:3.12-slim drops, so shared_short is removed immediately!
+        podman.add_container("c2", "t2__trial1__env-1", shared_full)
+        guard.finish("t2")
+        r2 = self.read_images_record("t2")
+        self.assertEqual([x["id"] for x in r2["removed_images"]], [shared_short])
+        self.assertNotIn(shared_short, podman.images)
+        self.assertIn(node_short, podman.images)
+        self.assertIn(host_short, podman.images)
+
+        # t3 finishes; baseline host image remains untouched.
+        guard.finish("t3")
+        self.assertEqual(sorted(podman.images), [host_short])
+        self.assertEqual(guard.deferred_prune_ids, set())
+        self.assertEqual(podman.failed_rmis, [])
+
+    def test_concurrent_four_threads_finish_have_zero_races_and_zero_double_rmi(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.set_task_images("t1", "python:3.12-slim", "bench/t1:1.0")
+        self.set_task_images("t2", "python:3.12-slim", "bench/t2:1.0")
+        self.set_task_images("t3", "bench/t3:1.0")
+        self.set_task_images("t4", "bench/t4:1.0")
+
+        podman = FakePodman({"img_host": 1024}, [], mutate_delay=0.005)
+        todo = [("t1", 1), ("t1", 2), ("t2", 1), ("t3", 1), ("t4", 1)]
+        guard = self.guard(podman, todo=todo)
+
+        # Pre-start all 4 tasks across worker threads, pull private + shared + transient images,
+        # then synchronize 4 finishing threads on a barrier so finish()/prune() collide head-on.
+        finish_barrier = threading.Barrier(4)
+        pull_lock = threading.Lock()
+
+        def run_first_trial_of_t1():
+            guard.start("t1")
+            with pull_lock:
+                if "img_shared" not in podman.images:
+                    podman.pull("img_shared", 700, tag="python:3.12-slim")
+                podman.pull("img_t1", 310, tag="bench/t1:1.0")
+                podman.pull("img_unowned_layer", 95)
+            podman.add_container("c_t1_1", "t1__t1__env-1", "img_t1")
+            guard.finish("t1")  # trial 1 of 2: must NOT prune t1 yet
+
+        run_first_trial_of_t1()
+        self.assertIn("img_t1", podman.images, "t1 still has trial 2 pending")
+
+        def worker(task, trial):
+            guard.start(task)
+            with pull_lock:
+                if "img_shared" not in podman.images:
+                    podman.pull("img_shared", 700, tag="python:3.12-slim")
+                priv = f"img_{task}"
+                if priv not in podman.images:
+                    podman.pull(priv, 300, tag=f"bench/{task}:1.0")
+            cid = f"c_{task}_{trial}"
+            used = "img_shared" if task == "t2" else f"img_{task}"
+            podman.add_container(cid, f"{task}__t{trial}__env-1", used)
+            finish_barrier.wait(timeout=5.0)
+            guard.finish(task)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [
+                pool.submit(worker, "t1", 2),
+                pool.submit(worker, "t2", 1),
+                pool.submit(worker, "t3", 1),
+                pool.submit(worker, "t4", 1),
+            ]
+            for fut in futures:
+                fut.result(timeout=10.0)
+
+        self.assertEqual(podman.peak_mutators, 1, "prune_lock must serialize all rm/rmi mutations")
+        self.assertEqual(podman.failed_rmis, [], "zero double-rmi errors allowed under 4-thread contention")
+        self.assertEqual(guard.active_tasks, set())
+        self.assertEqual(guard.deferred_prune_ids, set())
+        self.assertEqual(podman.containers, [])
+        self.assertEqual(sorted(podman.images), ["img_host"])
+
+        removed_across_all = []
+        for task in ("t1", "t2", "t3", "t4"):
+            rec = self.read_images_record(task)
+            removed_across_all.extend(r["id"] for r in rec["removed_images"])
+        self.assertEqual(
+            sorted(removed_across_all),
+            ["img_shared", "img_t1", "img_t2", "img_t3", "img_t4", "img_unowned_layer"],
+            "each non-baseline image must be removed once across the 4 concurrent task prunes",
+        )
 
 
 if __name__ == "__main__":
