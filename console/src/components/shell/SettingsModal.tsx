@@ -41,6 +41,7 @@ import { Providers } from "../../pages/providers";
 import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
 import { toast } from "../ui/toast";
+import { OsPermissionsCard } from "./OsPermissionsCard";
 
 const BUILTIN_SKIN_SWATCHES: Record<
   string,
@@ -530,6 +531,8 @@ export function SettingsModal() {
                         </div>
                       </div>
                     </div>
+
+                    <OsPermissionsCard />
 
                     <div class="grid gap-2 sm:grid-cols-2">
                       <Button variant="secondary" onClick={() => jumpTo("/config")}>

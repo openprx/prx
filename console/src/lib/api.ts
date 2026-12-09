@@ -511,3 +511,27 @@ export function deleteConnector(id: string, revision?: string, signal?: AbortSig
 export function probeComposioAccounts(signal?: AbortSignal) {
   return post<ComposioAccountsResponse>("/api/connectors/composio/accounts", {}, signal);
 }
+
+export type OsPermissionStatus = "granted" | "denied" | "unknown" | "unsupported";
+
+export type OsPermissionCheck = {
+  id: string;
+  label: string;
+  status: OsPermissionStatus;
+  detail: string;
+  remediation?: string | null;
+  settings_uri?: string | null;
+};
+
+export type OsPermissionsReport = {
+  os: string;
+  arch: string;
+  session_kind: string;
+  gui_ready: boolean;
+  autonomous_ready: boolean;
+  checks: OsPermissionCheck[];
+};
+
+export function getSystemPermissions(signal?: AbortSignal) {
+  return get<OsPermissionsReport>("/api/system/permissions", signal);
+}

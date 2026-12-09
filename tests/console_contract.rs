@@ -132,12 +132,13 @@ fn only_the_shared_clients_perform_network_io() {
         assert!(!source.contains("XMLHttpRequest"), "{path} bypasses shared API client");
     }
     let live = read(LIVE);
-    assert_eq!(live.matches("new WebSocket").count(), 3);
+    assert_eq!(live.matches("new WebSocket").count(), 4);
     assert!(
         live.contains("location.host")
             && live.contains("/api/sync/ws")
             && live.contains("/api/logs/stream")
             && live.contains("/api/browser/sessions/")
+            && live.contains("/api/awareness/ws")
     );
     assert!(!live.contains("Authorization") && !live.contains("getToken"));
     for cleanup in ["clearInterval(", "clearTimeout(", ".abort()", ".close()"] {
@@ -344,6 +345,9 @@ fn api_mutations_are_scoped_and_authenticated_data_is_not_cached() {
                         | "/api/browser/sessions"
                         | "/api/connectors"
                         | "/api/connectors/composio/accounts"
+                        | "/api/system/permissions"
+                        | "/api/awareness/snapshot"
+                        | "/api/awareness/ws"
                 ),
                 "{path} adds an endpoint outside W5: {endpoint}"
             );

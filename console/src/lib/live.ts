@@ -1,4 +1,5 @@
 import type { BrowserSessionSummary } from "./api";
+import { awareness, onAwarenessHttpSuccess, type ServerAwarenessFrame } from "./awareness";
 import {
   agents,
   bootstrap,
@@ -47,6 +48,7 @@ export function startLive() {
       providers.refresh(controller.signal),
       models.refresh(controller.signal),
       defaults.refresh(controller.signal),
+      awareness.refresh(controller.signal),
     ]);
     running = false;
   };
@@ -82,6 +84,7 @@ export function startLive() {
     };
   };
   connect();
+  const stopAwareness = connectAwarenessLive(controller.signal);
   void refresh();
   const timer = setInterval(refresh, 30000);
   return () => {
@@ -89,6 +92,100 @@ export function startLive() {
     clearInterval(timer);
     clearTimeout(retry);
     socket?.close();
+    stopAwareness();
+  };
+}
+
+export function connectAwarenessLive(signal: AbortSignal): () => void {
+  let stopped = false;
+  let socket: WebSocket | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let resumeCursor: string | null = null;
+  let attempt = 0;
+  let preOpenFailures = 0;
+  let pausedUntilHttp = false;
+
+  const connect = () => {
+    if (stopped || signal.aborted || pausedUntilHttp) return;
+    awareness.setWsStatus(attempt === 0 ? "connecting" : "reconnecting");
+    const basePath = "/api/awareness/ws";
+    const wsPath = resumeCursor
+      ? `${basePath}?cursor=${encodeURIComponent(resumeCursor)}`
+      : basePath;
+    const ws = new WebSocket(
+      `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${wsPath}`,
+    );
+    socket = ws;
+    let receivedFrame = false;
+
+    ws.onopen = () => {
+      if (stopped || signal.aborted) {
+        ws.close();
+        return;
+      }
+      awareness.setWsStatus("connected");
+    };
+
+    ws.onmessage = (event) => {
+      if (stopped || signal.aborted || typeof event.data !== "string") return;
+      try {
+        const frame = JSON.parse(event.data) as ServerAwarenessFrame;
+        if (!frame || typeof frame !== "object" || typeof frame.type !== "string") return;
+        receivedFrame = true;
+        attempt = 0;
+        preOpenFailures = 0;
+        awareness.setWsStatus("connected");
+        const outcome = awareness.applyServerFrame(frame);
+        if (outcome.cursor) {
+          resumeCursor = outcome.cursor;
+        }
+        if (frame.type === "heartbeat" && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "pong" }));
+        } else if (outcome.resyncRequested && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "resync" }));
+        }
+      } catch {
+        // Ignore malformed server frame.
+      }
+    };
+
+    ws.onclose = () => {
+      if (socket === ws) socket = undefined;
+      if (stopped || signal.aborted) return;
+      awareness.setWsStatus("degraded");
+      if (!receivedFrame) {
+        resumeCursor = null;
+        preOpenFailures += 1;
+        if (preOpenFailures >= 3) {
+          pausedUntilHttp = true;
+          return;
+        }
+      }
+      const delayMs = Math.min(30000, 2000 * 2 ** Math.min(attempt, 4));
+      attempt += 1;
+      retry = setTimeout(connect, delayMs);
+    };
+  };
+
+  const unsubHttp = onAwarenessHttpSuccess(() => {
+    if (stopped || signal.aborted) return;
+    if (pausedUntilHttp && !socket) {
+      pausedUntilHttp = false;
+      preOpenFailures = 0;
+      attempt = 0;
+      connect();
+    }
+  });
+
+  connect();
+
+  return () => {
+    stopped = true;
+    unsubHttp();
+    clearTimeout(retry);
+    const current = socket;
+    socket = undefined;
+    current?.close();
   };
 }
 

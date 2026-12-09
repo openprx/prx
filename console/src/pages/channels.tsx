@@ -21,6 +21,12 @@ import { t } from "../i18n";
 import { describeError } from "../i18n/errors";
 import { del, get, post, put } from "../lib/api";
 import {
+  awareness,
+  channelAwarenessFor,
+  channelStateLabelKey,
+  channelStateTone,
+} from "../lib/awareness";
+import {
   buildInitialFormValues,
   CHANNEL_GROUPS,
   CHANNEL_SPECS,
@@ -100,6 +106,7 @@ export function Channels() {
       }
       setRevision(data.revision ?? "");
       setEntriesByName(map);
+      void awareness.refresh(controller.signal);
     } catch (cause) {
       if (!controller.signal.aborted) setError(cause);
     } finally {
@@ -181,6 +188,7 @@ export function Channels() {
       setEditingSpec(null);
       toast(t("channels.saved", { name: t(spec.titleKey) }), "success");
       void status.refresh();
+      void awareness.refresh(controller.signal);
     } catch (cause) {
       if (!controller.signal.aborted) {
         setDrawerError(cause);
@@ -209,6 +217,7 @@ export function Channels() {
       setEditingSpec(null);
       toast(t("channels.removed", { name: t(spec.titleKey) }), "neutral");
       void status.refresh();
+      void awareness.refresh(controller.signal);
     } catch (cause) {
       if (!controller.signal.aborted) {
         setDrawerError(cause);
@@ -467,6 +476,8 @@ export function Channels() {
                       {(spec) => {
                         const entry = () => entryFor(spec.name);
                         const highlight = () => channelHighlightText(spec, entry());
+                        const liveSnap = () =>
+                          channelAwarenessFor(awareness.state().value, spec.name);
                         return (
                           <Card class="flex min-w-0 flex-col justify-between gap-3.5 transition-colors hover:border-input-border">
                             <div class="flex flex-col gap-2.5">
@@ -491,18 +502,59 @@ export function Channels() {
                                   </div>
                                 </div>
 
-                                <Badge tone={entry().configured ? "success" : "neutral"}>
-                                  {t(
-                                    entry().configured
-                                      ? "channels.configured"
-                                      : "channels.unconfigured",
+                                <Show
+                                  when={entry().configured && liveSnap()}
+                                  fallback={
+                                    <Badge tone={entry().configured ? "success" : "neutral"}>
+                                      {t(
+                                        entry().configured
+                                          ? "channels.configured"
+                                          : "channels.unconfigured",
+                                      )}
+                                    </Badge>
+                                  }
+                                >
+                                  {(snap) => (
+                                    <Badge tone={channelStateTone(snap().state)}>
+                                      {t(channelStateLabelKey(snap().state))}
+                                    </Badge>
                                   )}
-                                </Badge>
+                                </Show>
                               </div>
 
                               <p class="text-[0.83rem] leading-relaxed text-secondary">
                                 {t(spec.summaryKey)}
                               </p>
+
+                              <Show when={entry().configured && liveSnap()}>
+                                {(snap) => (
+                                  <div class="flex flex-wrap items-center gap-1.5 text-[0.72rem]">
+                                    <Badge tone="neutral" class="prx-tabular">
+                                      {t("awareness.inFlight", { count: snap().in_flight_turns })}
+                                    </Badge>
+                                    <Show
+                                      when={
+                                        snap().outbox_pending !== undefined &&
+                                        snap().outbox_pending !== null
+                                      }
+                                    >
+                                      <Badge
+                                        tone={
+                                          (snap().outbox_pending ?? 0) > 0 ? "warning" : "neutral"
+                                        }
+                                        class="prx-tabular"
+                                      >
+                                        {t("awareness.outbox", {
+                                          count: snap().outbox_pending ?? 0,
+                                        })}
+                                      </Badge>
+                                    </Show>
+                                    <Badge tone="neutral">
+                                      <bdi>{t("awareness.source", { source: snap().source })}</bdi>
+                                    </Badge>
+                                  </div>
+                                )}
+                              </Show>
 
                               <Show when={highlight()}>
                                 {(val) => (

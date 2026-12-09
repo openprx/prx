@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
+import { AwarenessOverviewCard } from "../components/overview/AwarenessOverviewCard";
 import { Card, CardTitle } from "../components/ui/card";
 import { EmptyState, TableSkeleton } from "../components/ui/state";
 import { diyProfile } from "../diy/store";
@@ -94,6 +95,8 @@ export function Overview() {
       </Show>
 
       <div class="grid gap-5 lg:grid-cols-2">
+        <AwarenessOverviewCard class="lg:col-span-2" />
+
         <For each={orderedWidgets()}>
           {(widget) => {
             const isWide = () => widget.span >= 2;
