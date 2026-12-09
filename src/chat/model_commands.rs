@@ -110,6 +110,14 @@ pub(super) fn status_bar_effort_label(provider: &str, model: &str, options: &Pro
 }
 
 pub(super) fn format_model_feedback(provider_name: &str, model_name: &str) -> String {
+    format_model_feedback_with_routes(provider_name, model_name, &[])
+}
+
+pub(super) fn format_model_feedback_with_routes(
+    provider_name: &str,
+    model_name: &str,
+    model_routes: &[crate::config::ModelRouteConfig],
+) -> String {
     let mut feedback = crate::i18n::tr_args("chat.cmd.model_current", &[("model", model_name)]);
     if let Ok(release) = ReleaseCatalog::embedded_ref() {
         let models: Vec<_> = release
@@ -123,7 +131,33 @@ pub(super) fn format_model_feedback(provider_name: &str, model_name: &str) -> St
             feedback.push_str(&format!("\nAvailable ({provider}): {}", names.join(", ")));
         }
     }
+    let route_items: Vec<String> = model_routes
+        .iter()
+        .filter(|route| !route.hint.trim().is_empty() && !route.model.trim().is_empty())
+        .map(|route| format!("hint:{} ({})", route.hint.trim(), route.model.trim()))
+        .collect();
+    if !route_items.is_empty() {
+        feedback.push_str(&format!("\nConfigured routes: {}", route_items.join(", ")));
+    }
     feedback
+}
+
+pub(super) fn resolve_route_hint_shorthand(
+    provider_name: &str,
+    requested_model: &str,
+    model_routes: &[crate::config::ModelRouteConfig],
+) -> Option<String> {
+    let trimmed = requested_model.trim();
+    if trimmed.is_empty() || trimmed.starts_with("hint:") {
+        return None;
+    }
+    if let Some(route) = model_routes.iter().find(|r| r.hint.trim() == trimmed) {
+        return Some(format!("hint:{}", route.hint.trim()));
+    }
+    model_routes
+        .iter()
+        .find(|r| r.model.trim() == trimmed && !r.provider.trim().eq_ignore_ascii_case(provider_name.trim()))
+        .map(|r| format!("hint:{}", r.hint.trim()))
 }
 
 pub(super) fn format_active_effort_line(
@@ -428,5 +462,47 @@ mod tests {
                 Some(effort)
             );
         }
+    }
+
+    #[test]
+    fn model_feedback_and_shorthand_surface_cross_provider_routes() {
+        let routes = vec![
+            crate::config::ModelRouteConfig {
+                settings: Default::default(),
+                hint: "qwen4".into(),
+                provider: "custom:https://example.invalid/v1".into(),
+                model: "qwen4-max".into(),
+                api_key: None,
+                credential_ref: None,
+            },
+            crate::config::ModelRouteConfig {
+                settings: Default::default(),
+                hint: "qwen4-fast".into(),
+                provider: "custom:https://example.invalid/v1".into(),
+                model: "qwen4-35b-a3b".into(),
+                api_key: None,
+                credential_ref: None,
+            },
+        ];
+        let rendered = format_model_feedback_with_routes("openai-codex", "gpt-6.2-sol", &routes);
+        assert!(rendered.contains("Available (openai-codex):"));
+        assert!(rendered.contains("Configured routes: hint:qwen4 (qwen4-max), hint:qwen4-fast (qwen4-35b-a3b)"));
+
+        assert_eq!(
+            resolve_route_hint_shorthand("openai-codex", "qwen4", &routes).as_deref(),
+            Some("hint:qwen4")
+        );
+        assert_eq!(
+            resolve_route_hint_shorthand("openai-codex", "qwen4-max", &routes).as_deref(),
+            Some("hint:qwen4")
+        );
+        assert_eq!(
+            resolve_route_hint_shorthand("openai-codex", "hint:qwen4", &routes),
+            None
+        );
+        assert_eq!(
+            resolve_route_hint_shorthand("openai-codex", "gpt-6.2-sol", &routes),
+            None
+        );
     }
 }

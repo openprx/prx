@@ -291,6 +291,19 @@ pub fn slash_provider_model_catalog_from_config(config: &crate::config::Config) 
             }
         }
     }
+    for route in &config.model_routes {
+        let hint = route.hint.trim();
+        let model = route.model.trim();
+        if !hint.is_empty() && !model.is_empty() {
+            let route_label = crate::i18n::tr_args("chat.slash.model_route_hint", &[("hint", hint)]);
+            push_model_candidate(
+                &mut catalog,
+                "*",
+                &format!("hint:{hint}"),
+                format!("{model} ({route_label})"),
+            );
+        }
+    }
     catalog
 }
 
@@ -622,7 +635,7 @@ pub(super) fn model_candidate_entries(
     let release = enable_effort_picker
         .then(|| ReleaseCatalog::embedded_ref().ok())
         .flatten();
-    catalog
+    let mut entries = catalog
         .iter()
         .find(|entry| entry.provider.eq_ignore_ascii_case(provider))
         .or_else(|| {
@@ -652,7 +665,18 @@ pub(super) fn model_candidate_entries(
                     item
                 })
                 .collect()
-        })
+        });
+    if let Some(cross_routes) = catalog.iter().find(|entry| entry.provider == "*") {
+        for route_model in &cross_routes.models {
+            if !entries.iter().any(|existing| existing.label == route_model.name) {
+                entries.push(SlashMenuEntry::argument(
+                    route_model.name.clone(),
+                    route_model.description.clone(),
+                ));
+            }
+        }
+    }
+    entries
 }
 
 pub(super) fn at_path_candidate_entries(filter: &str, candidates: &[AtPathCandidate]) -> Vec<SlashMenuEntry> {

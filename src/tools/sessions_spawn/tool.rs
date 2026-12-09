@@ -21,6 +21,27 @@ impl SessionsSpawnTool {
                     .map(|(name, _)| name.as_str())
                     .collect::<Vec<_>>();
                 available_agents.sort_unstable();
+                let mut available_routes = self
+                    .hint_config
+                    .as_deref()
+                    .map(|cfg| {
+                        cfg.model_routes
+                            .iter()
+                            .filter(|r| !r.hint.trim().is_empty() && !r.model.trim().is_empty())
+                            .map(|r| format!("hint:{} ({})", r.hint.trim(), r.model.trim()))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                available_routes.sort_unstable();
+                available_routes.dedup();
+                let model_description = if available_routes.is_empty() {
+                    "For 'spawn' and 'spawn_batch': model override. Defaults to the spawning turn's current model; a named agent uses its configured model.".to_string()
+                } else {
+                    format!(
+                        "For 'spawn' and 'spawn_batch': model override (pass 'hint:<name>' to select a configured cross-provider route). Defaults to the spawning turn's current model; a named agent uses its configured model. Configured routes: {}",
+                        available_routes.join(", ")
+                    )
+                };
                 crate::tools::schema::with_default_action_requirements(
                     json!({
                         "type": "object",
@@ -77,7 +98,7 @@ impl SessionsSpawnTool {
                             },
                             "model": {
                                 "type": "string",
-                                "description": "For 'spawn' and 'spawn_batch': model override. Defaults to the spawning turn's current model; a named agent uses its configured model."
+                                "description": model_description
                             },
                             "provider": {
                                 "type": "string",

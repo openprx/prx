@@ -286,7 +286,11 @@
         // updates session.model → the status bar reflects it immediately. A bare `/model` (no
         // argument) is still handed to dispatch, which shows the current model.
         if user_input == "/model" {
-            let mut feedback = super::model_commands::format_model_feedback(provider_name, &current_model_owned);
+            let mut feedback = super::model_commands::format_model_feedback_with_routes(
+                provider_name,
+                &current_model_owned,
+                &config.model_routes,
+            );
             if let Some(line) =
                 super::model_commands::format_active_effort_line(provider_name, &current_model_owned, &provider_runtime_options)
             {
@@ -314,11 +318,20 @@
         }
         let is_level_command = user_input.starts_with("/level ");
         if is_level_command || user_input.starts_with("/model ") {
-            let (new_model, candidate_options) = match super::model_commands::selection(&user_input, &current_model_owned, provider_name, &provider_runtime_options) {
+            let (mut selected_model, candidate_options) = match super::model_commands::selection(&user_input, &current_model_owned, provider_name, &provider_runtime_options) {
                 Ok(selection) => selection,
                 Err(error) => { emit_chat_output(&crate::security::redaction::redact_provider_text(&format!("{error:#}"))); continue; }
             };
-            let new_model = new_model.as_str();
+            if !is_level_command
+                && let Some(route_hint) = super::model_commands::resolve_route_hint_shorthand(
+                    provider_name,
+                    &selected_model,
+                    &config.model_routes,
+                )
+            {
+                selected_model = route_hint;
+            }
+            let new_model = selected_model.as_str();
             let rebuilt = chat_model_switch(&config, provider_name, new_model).and_then(|()| {
                 chat_provider_chain(
                     &config,
