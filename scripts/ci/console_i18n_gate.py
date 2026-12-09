@@ -42,11 +42,13 @@ def repo_root() -> Path:
 def render_keys_ts(keys: list[str]) -> str:
     lines = [
         "// Generated from locales/console/en.json by scripts/gen-i18n-keys.mjs. Do not edit by hand.",
+        "// biome-ignore format: generated compact key union",
         "export type MessageKey =",
     ]
-    for index, key in enumerate(keys):
-        suffix = ";" if index == len(keys) - 1 else ""
-        lines.append(f"  | {json.dumps(key)}{suffix}")
+    for index in range(0, len(keys), 4):
+        chunk = [json.dumps(k) for k in keys[index : index + 4]]
+        suffix = ";" if index + 4 >= len(keys) else ""
+        lines.append(f"  | {' | '.join(chunk)}{suffix}")
     lines.append("")
     return "\n".join(lines)
 

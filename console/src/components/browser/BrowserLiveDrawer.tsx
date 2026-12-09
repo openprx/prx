@@ -2,15 +2,12 @@ import {
   ArrowLeft,
   ArrowRight,
   Bot,
-  Globe,
   Hand,
   Monitor,
-  Play,
   Plus,
   RefreshCw,
   RotateCw,
   Trash2,
-  TriangleAlert,
   Wifi,
   WifiOff,
 } from "lucide";
@@ -42,75 +39,20 @@ import {
 import { Button } from "../ui/button";
 import { Icon } from "../ui/icon";
 import { toast } from "../ui/toast";
+import { BrowserLauncherCard, BrowserTakeoverAlertBanner } from "./BrowserLauncherCard";
 import { BrowserRecorderPanel } from "./BrowserRecorderPanel";
-
-const DEFAULT_VIEWPORT_WIDTH = 1280;
-const DEFAULT_VIEWPORT_HEIGHT = 800;
-const POINTER_MOVE_INTERVAL_MS = 33;
-
-function mouseButtonName(button: number): "left" | "middle" | "right" {
-  if (button === 1) return "middle";
-  if (button === 2) return "right";
-  return "left";
-}
-
-function keyModifierMask(e: KeyboardEvent): number {
-  let mask = 0;
-  if (e.altKey) mask |= 1;
-  if (e.ctrlKey) mask |= 2;
-  if (e.metaKey) mask |= 4;
-  if (e.shiftKey) mask |= 8;
-  return mask;
-}
-
-function normalizeUrlInput(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return trimmed;
-  return `https://${trimmed}`;
-}
-
-function mapPointerToViewport(
-  canvas: HTMLCanvasElement,
-  clientX: number,
-  clientY: number,
-  viewportWidth: number,
-  viewportHeight: number,
-): { x: number; y: number } | null {
-  const rect = canvas.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0 || viewportWidth <= 0 || viewportHeight <= 0) {
-    return null;
-  }
-  const normX = Math.min(Math.max((clientX - rect.left) / rect.width, 0), 1);
-  const normY = Math.min(Math.max((clientY - rect.top) / rect.height, 0), 1);
-  return {
-    x: Math.round(normX * viewportWidth),
-    y: Math.round(normY * viewportHeight),
-  };
-}
-
-function sessionOptionLabel(session: BrowserSessionSummary): string {
-  const label = session.title.trim() || session.url.trim() || session.id.slice(0, 8);
-  const clipped = label.length > 36 ? `${label.slice(0, 35)}…` : label;
-  return `${session.profile} · ${clipped}`;
-}
-
-function syncTakeoverNoticeFromSession(session: BrowserSessionSummary) {
-  if (session.state === "takeover_requested" || session.state === "human_control") {
-    setBrowserTakeoverNotice({
-      sessionId: session.id,
-      reason: session.reason?.trim() || t("browser.takeoverDefaultReason"),
-      url: session.url || undefined,
-      title: session.title || undefined,
-      state: session.state,
-    });
-    return;
-  }
-  const currentNotice = browserTakeoverNotice();
-  if (currentNotice && currentNotice.sessionId === session.id) {
-    setBrowserTakeoverNotice(null);
-  }
-}
+import {
+  DEFAULT_VIEWPORT_HEIGHT,
+  DEFAULT_VIEWPORT_WIDTH,
+  keyModifierMask,
+  mapPointerToViewport,
+  mouseButtonName,
+  normalizeUrlInput,
+  POINTER_MOVE_INTERVAL_MS,
+  pickBestSession,
+  sessionOptionLabel,
+  syncTakeoverNoticeFromSession,
+} from "./browserLiveHelpers";
 
 export function BrowserLiveDrawer() {
   const [sessions, setSessions] = createSignal<BrowserSessionSummary[]>([]);
@@ -187,16 +129,6 @@ export function BrowserLiveDrawer() {
       return next;
     });
     syncTakeoverNoticeFromSession(incoming);
-  };
-
-  const pickBestSession = (list: BrowserSessionSummary[]): BrowserSessionSummary | undefined => {
-    const open = list.filter((item) => item.state !== "closed");
-    return (
-      open.find((item) => item.state === "takeover_requested") ??
-      open.find((item) => item.state === "human_control") ??
-      open[0] ??
-      list[0]
-    );
   };
 
   async function refreshSessions(silent = false) {
@@ -636,69 +568,22 @@ export function BrowserLiveDrawer() {
       <Show
         when={!showingLauncher() && selectedSession()}
         fallback={
-          <div class="flex flex-1 flex-col justify-center">
-            <form
-              onSubmit={(e) => void handleLaunch(e)}
-              class="mx-auto flex w-full max-w-md flex-col gap-4 rounded-2xl border border-line bg-card p-5 shadow-[var(--prx-shadow-sm)]"
-            >
-              <div class="flex items-start gap-3">
-                <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-selected text-accent">
-                  <Icon icon={Globe} size={20} />
-                </div>
-                <div class="min-w-0 flex-1">
-                  <h2 class="text-[0.95rem] font-semibold text-primary">{t("browser.title")}</h2>
-                  <p class="mt-1 text-[0.8125rem] leading-relaxed text-secondary">
-                    {t("browser.explainer")}
-                  </p>
-                </div>
-              </div>
-
-              <div class="grid gap-3">
-                <label class="grid gap-1 text-[0.78rem] font-medium text-secondary">
-                  <span>{t("browser.profileLabel")}</span>
-                  <input
-                    type="text"
-                    value={profileInput()}
-                    onInput={(e) => setProfileInput(e.currentTarget.value)}
-                    placeholder={t("browser.profilePlaceholder")}
-                    class="prx-input w-full py-2 text-[0.84rem]"
-                  />
-                </label>
-
-                <label class="grid gap-1 text-[0.78rem] font-medium text-secondary">
-                  <span>{t("browser.startUrlLabel")}</span>
-                  <input
-                    type="text"
-                    value={startUrlInput()}
-                    onInput={(e) => setStartUrlInput(e.currentTarget.value)}
-                    placeholder={t("browser.startUrlPlaceholder")}
-                    class="prx-input w-full py-2 text-[0.84rem]"
-                  />
-                </label>
-              </div>
-
-              <div class="flex items-center justify-end gap-2">
-                <Show when={sessions().length > 0}>
-                  <Button
-                    variant="ghost"
-                    onClick={() => {
-                      setShowLauncher(false);
-                      if (!activeBrowserSessionId()) {
-                        const best = pickBestSession(sessions());
-                        if (best) setActiveBrowserSessionId(best.id);
-                      }
-                    }}
-                  >
-                    {t("common.close")}
-                  </Button>
-                </Show>
-                <Button type="submit" variant="primary" disabled={launching()}>
-                  <Icon icon={Play} size={14} />
-                  <span>{launching() ? t("browser.launching") : t("browser.launch")}</span>
-                </Button>
-              </div>
-            </form>
-          </div>
+          <BrowserLauncherCard
+            profileInput={profileInput()}
+            onProfileInput={setProfileInput}
+            startUrlInput={startUrlInput()}
+            onStartUrlInput={setStartUrlInput}
+            hasSessions={sessions().length > 0}
+            launching={launching()}
+            onCancel={() => {
+              setShowLauncher(false);
+              if (!activeBrowserSessionId()) {
+                const best = pickBestSession(sessions());
+                if (best) setActiveBrowserSessionId(best.id);
+              }
+            }}
+            onSubmit={(e) => void handleLaunch(e)}
+          />
         }
       >
         {(sessionAccessor) => {
@@ -788,42 +673,12 @@ export function BrowserLiveDrawer() {
 
               {/* Prominent amber takeover alert banner */}
               <Show when={isTakeoverRequested()}>
-                <div
-                  role="alert"
-                  class="flex shrink-0 flex-col gap-2 rounded-xl border border-warning/45 bg-warning/12 px-3 py-2.5"
-                >
-                  <div class="flex items-start gap-2">
-                    <Icon icon={TriangleAlert} size={15} class="mt-0.5 shrink-0 text-warning" />
-                    <div class="min-w-0 flex-1">
-                      <p class="text-[0.8rem] font-semibold text-primary">
-                        {t("browser.takeoverBannerTitle")}
-                      </p>
-                      <p class="mt-0.5 text-[0.76rem] leading-snug text-secondary">
-                        {session().reason?.trim() || t("browser.takeoverDefaultReason")}
-                      </p>
-                    </div>
-                  </div>
-                  <div class="flex flex-wrap items-center gap-2">
-                    <Button
-                      variant="primary"
-                      disabled={busyAction()}
-                      onClick={() => void handleTakeover()}
-                      class="h-7 px-2.5 text-[0.76rem]"
-                    >
-                      <Icon icon={Hand} size={13} />
-                      <span>{t("browser.takeOver")}</span>
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      disabled={busyAction()}
-                      onClick={() => void handleRelease()}
-                      class="h-7 px-2.5 text-[0.76rem]"
-                    >
-                      <Icon icon={Bot} size={13} />
-                      <span>{t("browser.doneHandBack")}</span>
-                    </Button>
-                  </div>
-                </div>
+                <BrowserTakeoverAlertBanner
+                  reason={session().reason}
+                  busy={busyAction()}
+                  onTakeover={() => void handleTakeover()}
+                  onRelease={() => void handleRelease()}
+                />
               </Show>
 
               {/* Navigation bar + Take Over / Hand Back primary toggle */}

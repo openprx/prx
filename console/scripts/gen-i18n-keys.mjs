@@ -8,12 +8,17 @@ const sourcePath = path.resolve(consoleDir, "../locales/console/en.json");
 const outputPath = path.resolve(consoleDir, "src/i18n/keys.gen.ts");
 
 function renderKeys(keys) {
+  const chunks = [];
+  for (let i = 0; i < keys.length; i += 4) {
+    const slice = keys.slice(i, i + 4).map((key) => JSON.stringify(key));
+    const isLast = i + 4 >= keys.length;
+    chunks.push(`  | ${slice.join(" | ")}${isLast ? ";" : ""}`);
+  }
   const lines = [
     "// Generated from locales/console/en.json by scripts/gen-i18n-keys.mjs. Do not edit by hand.",
+    "// biome-ignore format: generated compact key union",
     "export type MessageKey =",
-    ...keys.map(
-      (key, index) => `  | ${JSON.stringify(key)}${index === keys.length - 1 ? ";" : ""}`,
-    ),
+    ...chunks,
     "",
   ];
   return lines.join("\n");
