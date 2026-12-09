@@ -200,7 +200,7 @@ async fn ws_upgrade(
     upgrade
         .max_message_size(MAX_WS_CLIENT_MESSAGE_BYTES)
         .max_frame_size(MAX_WS_CLIENT_MESSAGE_BYTES)
-        .on_upgrade(move |socket| serve_ws(socket, hub, subscription))
+        .on_upgrade(move |socket| serve_ws(socket, state, hub, subscription))
 }
 
 #[derive(Debug, Deserialize)]
@@ -218,7 +218,12 @@ async fn send_ws_frame(socket: &mut WebSocket, frame: &ServerAwarenessFrame) -> 
     Ok(())
 }
 
-async fn serve_ws(mut socket: WebSocket, hub: Arc<AwarenessHub>, mut subscription: AwarenessSubscription) {
+async fn serve_ws(
+    mut socket: WebSocket,
+    state: AppState,
+    hub: Arc<AwarenessHub>,
+    mut subscription: AwarenessSubscription,
+) {
     while let Some(frame) = subscription.try_recv() {
         if send_ws_frame(&mut socket, &frame).await.is_err() {
             return;
@@ -274,6 +279,7 @@ async fn serve_ws(mut socket: WebSocket, hub: Arc<AwarenessHub>, mut subscriptio
                             }
                             Ok(WsClientControl::Resync) => {
                                 missed_pongs = 0;
+                                sync_baseline_instance_state(&hub, &state);
                                 let snap_frame = subscription.resync_snapshot_frame();
                                 if send_ws_frame(&mut socket, &snap_frame).await.is_err() {
                                     return;
@@ -308,6 +314,7 @@ async fn serve_ws(mut socket: WebSocket, hub: Arc<AwarenessHub>, mut subscriptio
                     close_ws(&mut socket, 4408, "heartbeat timeout").await;
                     return;
                 }
+                sync_baseline_instance_state(&hub, &state);
                 let hb = ServerAwarenessFrame::Heartbeat {
                     stream_generation: hub.stream_generation(),
                     watermark_hub_seq: hub.watermark_hub_seq(),
