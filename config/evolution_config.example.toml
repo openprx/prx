@@ -1,0 +1,60 @@
+# OpenPRX Evolution Configuration Example
+# Copy to workspace/evolution_config.toml and adjust as needed.
+
+[runtime]
+# Evolution mode: shadow (suggestions only) / auto (stage for lifecycle adoption)
+mode = "shadow"
+# Evolution log root directory (a relative path resolves against the workspace directory, never the
+# current directory; an absolute path is used as given)
+storage_dir = "self/evolution"
+# JSONL batch write threshold (auto-flush when reached)
+batch_size = 64
+
+[runtime.retention]
+# Hot data retention (days)
+hot_days = 30
+# Warm data retention (days)
+warm_days = 90
+# Cold data retention (days)
+cold_days = 180
+
+[runtime.data_thresholds]
+# Decision log threshold (enables stronger evolution actions when reached)
+decision_log = 200
+# Memory access log threshold
+memory_access = 800
+# Same-failure threshold (for degradation/circuit-breaker strategies)
+same_failure = 25
+
+[gate]
+# Minimum improvement threshold (reject if average improvement is below this)
+min_improvement = 0.03
+# Maximum allowed regression (reject if below this)
+max_regression = -0.05
+# Maximum allowed token degradation ratio
+max_token_degradation = 0.10
+
+[prompt]
+# Managed targets use skills/<name>/SKILL.md; empty selects an eligible lifecycle skill.
+mutable_files = []
+# L2 immutable prompt files (relative to workspace)
+immutable_files = []
+# L2 severity threshold requiring human approval
+human_approval_severity = 3
+# L2 max rollback versions for prompt history
+max_rollback_versions = 10
+# L2 blocked keywords (safety guardrail)
+blocked_keywords = [
+  "disable safety",
+  "bypass policy",
+  "ignore security",
+  "remove guardrail",
+]
+
+[rollback]
+# Max rollback snapshot versions
+max_versions = 10
+# Circuit breaker threshold (opens after N consecutive failures)
+circuit_breaker_threshold = 5
+# Cooldown hours after rollback
+cooldown_after_rollback_hours = 24

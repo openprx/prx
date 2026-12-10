@@ -1,0 +1,21 @@
+; OpenPRX EditorConfig formatting defaults (case-insensitive per spec.editorconfig.org).
+
+Root = true
+
+[**]
+Charset = utf-8
+End_Of_Line = lf
+Insert_Final_Newline = true
+Trim_Trailing_Whitespace = true
+Indent_Style = space
+Indent_Size = 4
+
+[*.{md,mdx}]
+; Preserve deliberate two-space Markdown line breaks.
+Trim_Trailing_Whitespace = false
+
+[*.{toml,yaml,yml}]
+Indent_Size = 2
+
+[Dockerfile*]
+Indent_Size = 4

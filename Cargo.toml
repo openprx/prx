@@ -1,0 +1,267 @@
+# OpenPRX v0.9.6 Crate & Workspace Manifest
+
+# Core library target
+[lib]
+name = "openprx" # library crate symbol
+path = "src/lib.rs" # library root module
+
+# Primary CLI executable target (`src/bin/prx-node.rs` is auto-discovered alongside `prx`)
+[[bin]]
+name = "prx" # primary CLI binary
+path = "src/main.rs" # CLI entrypoint
+bench = false # criterion benchmarks live under benches/
+
+# Criterion micro-benchmark targets
+[[bench]]
+name = "router_decision" # model routing latency benchmark
+harness = false # uses criterion harness
+
+[[bench]]
+name = "prompt_render" # system prompt assembly benchmark
+harness = false # uses criterion harness
+
+[[bench]]
+name = "tool_dispatch" # tool registry dispatch benchmark
+harness = false # uses criterion harness
+
+# Crate metadata table (keep `[package]` header bare for scripts/ci/rust_toolchain_sync_gate.sh)
+[package]
+name = "openprx" # published package identifier
+version = "0.9.6" # current SemVer release
+edition = "2024" # Rust 2024 edition
+rust-version = "1.99.0" # synchronized MSRV across toolchain, CI, and Dockerfile
+authors = ["g1e2x87"] # repository maintainer
+license = "MIT OR Apache-2.0" # dual permissive license
+description = "OpenPRX: high-performance Rust-first autonomous agent runtime."
+repository = "https://github.com/openprx/prx" # canonical source repository
+readme = "README.md" # root crate overview document
+keywords = ["agent", "autonomous", "cli", "mcp", "runtime"] # crates.io discovery tags
+categories = ["command-line-utilities", "asynchronous"] # crates.io taxonomy slugs
+
+# Single-crate workspace root
+[workspace] # workspace root table
+members = ["."] # root crate member
+resolver = "2" # Cargo feature resolver v2
+
+[features] # compile-time capability flags
+default = ["llm-router", "wasm-plugins", "terminal-tui"] # standard production feature set
+whatsapp-web = ["dep:wa-rs", "dep:wa-rs-core", "dep:wa-rs-binary", "dep:wa-rs-proto", "dep:wa-rs-ureq-http", "dep:wa-rs-tokio-transport", "serde-big-array"] # native WhatsApp Web protocol client
+wasm-plugins = ["dep:wasmtime", "dep:wasmtime-wasi"] # WebAssembly Component Model plugin host
+llm-router = ["dep:skillratings"] # adaptive model-routing rating support
+terminal-tui = ["dep:ratatui", "dep:syntect", "dep:unicode-width", "dep:portable-pty", "dep:vt100", "dep:arboard", "dep:image"] # fullscreen Ratatui chat interface and PTY handoff
+test-mock = [] # deterministic in-process mock provider for PTY integration tests
+
+[dependencies] # production runtime dependencies
+# Command-line argument parsing and shell completions
+clap = { version = "4.5", features = ["derive"] } # derive-based CLI parser
+clap_complete = "4.5" # shell completion generator
+
+# Multi-threaded Tokio async runtime and utilities
+tokio = { version = "1.53.3", default-features = false, features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync", "process", "io-std", "fs", "signal"] } # core async reactor
+tokio-util = { version = "0.7", default-features = false } # codec and cancellation helpers
+tokio-stream = { version = "0.1.18", features = ["full"] } # async stream combinators
+
+# HTTP clients (rustls-backed, zero OpenSSL)
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking", "multipart", "stream", "socks", "http2"] } # primary HTTP/HTTPS client
+reqwest013 = { package = "reqwest", version = "0.13", default-features = false, features = ["rustls", "http2", "stream"] } # rmcp streamable-HTTP rustls client
+
+# Data serialization, Markdown parsing, TOML config, and JSON Schema generation
+serde = { version = "1.0", default-features = false, features = ["derive"] } # core serialization traits
+serde_ignored = "0.1" # detect unknown config fields
+serde_json = { version = "1.0", default-features = false, features = ["std", "float_roundtrip"] } # JSON wire codec
+serde-big-array = { version = "0.5", optional = true } # large fixed-array serde helper for wa-rs
+pulldown-cmark = { version = "0.13.6", default-features = false } # CommonMark parser
+toml = "1.0" # TOML configuration parser and serializer
+schemars = "1.2" # JSON Schema exporter for Config
+directories = "6.0" # OS-native user directory resolution
+fs2 = "0.4" # advisory cross-platform file locks
+
+# Structured tracing and Prometheus telemetry
+tracing = { version = "0.1", default-features = false } # structured instrumentation facade
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi", "env-filter"] } # log formatting and filtering
+tracing-appender = "0.2" # non-blocking rolling file appender
+prometheus = { version = "0.14", default-features = false } # Prometheus metrics registry
+
+# OpenTelemetry OTLP exporter (pinned to blocking reqwest client so batch export threads need no Tokio reactor)
+opentelemetry = { version = "0.31", default-features = false, features = ["trace", "metrics"] } # OTel API
+opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace", "metrics"] } # OTel SDK
+opentelemetry-otlp = { version = "0.31", default-features = false, features = ["trace", "metrics", "http-proto", "reqwest-blocking-client", "reqwest-rustls-webpki-roots"] } # OTLP HTTP exporter
+
+# Encoding, error propagation, diffing, and identifiers
+base64 = "0.22" # binary/image base64 codec
+urlencoding = "2.1" # query parameter percent-encoding
+anyhow = "1.0" # contextual error propagation
+thiserror = "2.0" # typed domain error derive
+strsim = "0.11" # edit-distance tool/command suggestions
+similar = "2.7" # unified text diff engine
+uuid = { version = "1.11", default-features = false, features = ["v4", "v7", "std", "serde"] } # random and time-ordered UUIDs
+
+# Cryptography, AEAD secret store, JWT/SVID verification, and CSPRNG
+chacha20poly1305 = { version = "0.10", features = ["stream"] } # enc2 AEAD secret encryption
+zeroize = "1.9" # scrub sensitive key buffers on drop
+hmac = "0.12" # webhook and protocol HMAC authentication
+sha2 = "0.10" # SHA-256 / SHA-512 digests
+hex = "0.4" # hexadecimal encoding/decoding
+jsonwebtoken = { version = "9", default-features = false, features = ["use_pem"] } # JWT bearer token verification
+crc32fast = "1.4" # SIMD-accelerated CRC32 checksums
+constant_time_eq = "0.4" # constant-time byte slice comparison
+subtle = "2.6" # constant-time cryptographic primitives
+rand = "0.10" # OS-seeded CSPRNG token generation
+ring = "0.17" # cryptographic primitives and HMAC/ECDSA
+rcgen = { version = "0.14.8", default-features = false, features = ["ring", "pem"] } # self-signed X.509 certificate generator
+x509-parser = { version = "0.18", features = ["verify"] } # X.509 and SPIFFE SVID chain verifier
+
+# Concurrency primitives, config hot-reload, and MCP protocol client
+parking_lot = "0.12" # non-poisoning synchronous Mutex and RwLock
+arc-swap = "1.8.2" # wait-free atomic configuration pointer swap
+notify = "8.2.0" # cross-platform filesystem event watcher
+notify-debouncer-mini = "0.7.0" # debounced config reload trigger
+async-trait = "0.1" # dyn-compatible async trait macro
+rmcp = { version = "3.11.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client", "transport-streamable-http-client-reqwest"] } # Model Context Protocol client
+
+# Wire codecs, SQLite/Postgres persistence, and cron scheduling
+prost = { version = "0.14", default-features = false } # Protocol Buffers frame codec
+rusqlite = { version = "0.41", features = ["bundled", "hooks", "functions"] } # bundled SQLite storage engine
+postgres = { version = "0.19", features = ["with-chrono-0_4"] } # synchronous Postgres client
+tokio-postgres = { version = "0.7.18", features = ["with-chrono-0_4"] } # asynchronous Postgres client
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] } # wall-clock timestamps
+chrono-tz = "0.10" # IANA timezone database
+cron = "0.15" # cron schedule expression evaluator
+
+# Interactive terminal prompts, TUI rendering, PTY sessions, and clipboard media
+dialoguer = { version = "0.12", features = ["fuzzy-select"] } # interactive init prompts
+console = "0.16" # terminal styling helpers
+crossterm = { version = "0.28", default-features = false, features = ["events", "bracketed-paste", "windows"] } # cross-platform terminal event backend
+ratatui = { version = "0.30", optional = true, default-features = false, features = ["crossterm", "scrolling-regions"] } # fullscreen TUI layout engine
+syntect = { version = "5.2", optional = true, default-features = false, features = ["parsing", "default-syntaxes", "default-themes", "html", "dump-load", "dump-create", "regex-fancy"] } # code block syntax highlighting
+unicode-width = { version = "0.2", optional = true } # East Asian and emoji cell-width table
+portable-pty = { version = "0.9", optional = true } # Unix openpty and Windows ConPTY sessions
+vt100 = { version = "0.16.2", optional = true } # in-memory VT100 terminal screen grid
+arboard = { version = "3.6", optional = true, default-features = false, features = ["image-data"] } # OS clipboard image reader
+image = { version = "0.25", optional = true, default-features = false, features = ["png"] } # PNG downscaling and encoding
+
+# Networking, TLS, WebSockets, regex, tokenization, and HTTP gateway server
+which = "7.0" # executable lookup in PATH
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] } # async WebSocket client/server streams
+futures-util = { version = "0.3", default-features = false, features = ["sink"] } # Sink combinators
+futures = "0.3" # async stream/future abstractions
+regex = "1.10" # linear-time regular expression engine
+unicode-normalization = "0.1" # NFC/NFKC text normalization
+hostname = "0.4.2" # local host identifier query
+hyper = { version = "1", features = ["server", "http1"] } # low-level HTTP/1.1 transport
+hyper-util = { version = "0.1.20", features = ["tokio"] } # Tokio IO bridge for Hyper
+rustls = "0.23.46" # pure-Rust TLS 1.2/1.3 stack
+rustls-pki-types = "1.14.0" # shared X.509/DER PKI types
+tokio-rustls = "0.26.4" # async Tokio TLS stream wrapper
+webpki-roots = "1.0.10" # Mozilla CA root bundle
+skillratings = { version = "0.27", optional = true } # rating calculations for llm-router
+tiktoken-rs = "0.5" # BPE token count estimation
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio", "query", "ws", "macros", "multipart"] } # HTTP/WebSocket gateway router
+axum-server = { version = "0.8", features = ["tls-rustls"] } # rustls listener for Axum
+tower = { version = "0.5", default-features = false } # service middleware trait
+tower-http = { version = "0.6", default-features = false, features = ["limit"] } # request payload size limits
+http-body-util = "0.1" # HTTP body collection helpers
+rust-embed = "8.5" # compile-time Console dist and CLI locale embedding
+tempfile = "3.14" # isolated temporary directories and atomic files
+
+# Optional WebAssembly plugin runtime and SMTP/IMAP email channel crates
+wasmtime = { version = "50.0.2", optional = true, default-features = false, features = ["async", "component-model", "cranelift"] } # Wasmtime component host
+wasmtime-wasi = { version = "50.0.2", optional = true } # WASI Preview 2 host bindings
+lettre = { version = "0.11.24", default-features = false, features = ["builder", "smtp-transport", "rustls-tls"] } # async rustls SMTP mailer
+mail-parser = "0.11.2" # RFC 5322 / MIME message parser
+async-imap = { version = "0.11", default-features = false, features = ["runtime-tokio"] } # Tokio IMAP client
+
+# Optional WhatsApp Web (`wa-rs`) protocol crates
+wa-rs = { version = "0.2", optional = true, default-features = false } # WhatsApp Web client
+wa-rs-core = { version = "0.2", optional = true, default-features = false } # wa-rs storage traits
+wa-rs-binary = { version = "0.2", optional = true, default-features = false } # WhatsApp binary node codec
+wa-rs-proto = { version = "0.2", optional = true, default-features = false } # WhatsApp protobuf definitions
+wa-rs-ureq-http = { version = "0.2", optional = true } # wa-rs media HTTP adapter
+wa-rs-tokio-transport = { version = "0.2", optional = true, default-features = false } # wa-rs Tokio socket transport
+
+[target.'cfg(unix)'.dependencies] # POSIX-only process and descriptor syscalls
+libc = "0.2" # low-level POSIX types and constants
+rustix = { version = "1.1", features = ["event", "fs", "process"] } # safe POSIX syscall wrappers
+
+[dev-dependencies] # benchmark, property-testing, and PTY harness crates
+criterion = { version = "0.7", features = ["html_reports"] } # statistical micro-benchmark runner
+expectrl = "0.7" # pseudo-terminal automation for prx chat E2E tests
+proptest = "1.6" # property-based randomized input testing
+serial_test = "3" # mutual exclusion for TTY-sharing tests
+tokio = { version = "1.53.3", features = ["test-util"] } # deterministic paused-clock async testing
+
+# Optimize third-party dependencies in dev/test builds while keeping first-party incremental compiles fast
+[profile.dev.package."*"]
+opt-level = 3 # full optimization on external crates (crypto, SQLite, wasmtime)
+
+[profile.release] # compact production binary profile
+opt-level = "z" # optimize binary footprint
+lto = "thin" # cross-crate thin LTO within bounded memory
+codegen-units = 8 # parallel codegen shards
+strip = true # strip symbol tables
+panic = "abort" # abort immediately on panic
+
+[profile.ci] # low-memory CI compilation profile
+inherits = "release" # base on release settings
+lto = false # disable LTO on memory-constrained CI workers
+codegen-units = 16 # higher parallelism and lower per-unit RSS
+opt-level = 2 # standard speed optimization
+
+[profile.release-fast] # developer local release-speed profile
+inherits = "release" # base on release settings
+codegen-units = 8 # 8-way parallel codegen
+
+[profile.dist] # maximum-compression distribution artifact profile
+inherits = "release" # base on release settings
+opt-level = "z" # smallest binary size
+lto = "fat" # full whole-program LTO
+codegen-units = 1 # single codegen unit for peak dead-code elimination
+strip = true # strip debug and symbol sections
+panic = "abort" # zero unwind tables
+
+[workspace.lints.rust] # workspace-wide rustc lints
+unsafe_code = "deny" # forbid unsafe blocks unless explicitly justified
+unused_must_use = "deny" # forbid silently dropped Result / must_use values
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(arch_standalone)"] } # allow standalone boundary scanner cfg
+
+[workspace.lints.clippy] # workspace-wide Clippy production safety policy
+pedantic = { level = "warn", priority = -1 } # enable pedantic lint group
+nursery = { level = "warn", priority = -1 } # enable nursery lint group
+unwrap_used = "deny" # ban .unwrap() outside #[cfg(test)]
+expect_used = "deny" # ban .expect() outside #[cfg(test)]
+panic = "deny" # ban panic!() outside #[cfg(test)]
+todo = "deny" # ban todo!() placeholders
+unimplemented = "deny" # ban unimplemented!() placeholders
+unreachable = "deny" # ban unreachable!() panics
+indexing_slicing = "deny" # ban panicking slice/vec indexing
+dbg_macro = "deny" # ban dbg!() in production code
+print_stdout = "deny" # require structured output or explicit CLI writers
+print_stderr = "deny" # require structured tracing or explicit error writers
+undocumented_unsafe_blocks = "deny" # require SAFETY invariants on any allowed unsafe block
+inefficient_to_string = "deny" # avoid redundant indirect Display allocations
+large_futures = "warn" # flag oversized unboxed async state machines
+significant_drop_tightening = "allow" # noisy nursery false positives on parking_lot guards
+future_not_send = "allow" # single-threaded local futures where Send is not required
+redundant_pub_crate = "allow" # explicit pub(crate) visibility inside private modules
+module_name_repetitions = "allow" # domain-named types such as DiscordChannel
+must_use_candidate = "allow" # avoid noisy must_use churn on internal getters
+missing_errors_doc = "allow" # internal Result helpers omit boilerplate # Errors prose
+missing_panics_doc = "allow" # production functions are panic-free by lint policy
+too_many_lines = "allow" # enforced via clippy.toml and source_size_gate.py
+cognitive_complexity = "allow" # enforced via clippy.toml threshold
+excessive_nesting = "allow" # enforced via clippy.toml threshold
+pub_with_shorthand = "allow" # permit pub(in ...) and shorthand forms
+single_option_map = "allow" # preserve readable Option combinators
+trait_duplication_in_bounds = "allow" # explicit generic bounds clarity
+large_stack_frames = "allow" # tracked via clippy.toml array/stack thresholds
+too_long_first_doc_paragraph = "allow" # detailed rustdoc opening summaries
+cast_possible_truncation = "warn" # flag narrowing integer casts
+cast_sign_loss = "warn" # flag signed-to-unsigned casts
+cast_precision_loss = "warn" # flag integer-to-float precision loss
+cast_lossless = "warn" # prefer From::from for widening casts
+
+[lints] # inherit workspace lint table in root package
+workspace = true # bind package lints to [workspace.lints]
+
+[package.metadata.cargo-machete] # cargo-machete false-positive suppression
+ignored = ["serde-big-array"] # activated transitively under optional whatsapp-web feature

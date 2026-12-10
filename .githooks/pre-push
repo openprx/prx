@@ -1,0 +1,35 @@
+#!/bin/bash
+# OpenPRX optional local pre-push verification hook.
+# Enable with: git config core.hooksPath .githooks
+set -o errexit -o nounset -o pipefail
+
+printf '[prx-pre-push] executing baseline Rust format and correctness check...\n'
+bash ./scripts/ci/rust_quality_gate.sh
+
+if [[ "${PRX_STRICT_LINT:-0}" == "1" ]]; then
+    printf '[prx-pre-push] executing strict workspace Clippy check (PRX_STRICT_LINT=1)...\n'
+    bash ./scripts/ci/rust_quality_gate.sh --strict
+fi # end PRX_STRICT_LINT
+
+if [[ "${PRX_STRICT_DELTA_LINT:-0}" == "1" ]]; then
+    printf '[prx-pre-push] executing changed-line strict Clippy delta check (PRX_STRICT_DELTA_LINT=1)...\n'
+    bash ./scripts/ci/rust_strict_delta_gate.sh
+fi # end PRX_STRICT_DELTA_LINT
+
+if [[ "${PRX_DOCS_LINT:-0}" == "1" ]]; then
+    printf '[prx-pre-push] executing Markdown lint gate (PRX_DOCS_LINT=1)...\n'
+    bash ./scripts/ci/docs_quality_gate.sh
+fi # end PRX_DOCS_LINT
+
+if [[ "${PRX_DOCS_LINKS:-0}" == "1" ]]; then
+    printf '[prx-pre-push] executing offline added-link check (PRX_DOCS_LINKS=1)...\n'
+    bash ./scripts/ci/docs_links_gate.sh
+fi # end PRX_DOCS_LINKS
+
+printf '[prx-pre-push] executing standalone architecture boundary scanners...\n'
+hook_arch_bin="$(mktemp -t prx-prepush-arch.XXXXXX)"
+trap 'rm -f "${hook_arch_bin}"' EXIT
+bash ./scripts/ci/build_architecture_boundaries.sh "${hook_arch_bin}"
+"${hook_arch_bin}" --quiet
+
+printf '[prx-pre-push] verification succeeded.\n'

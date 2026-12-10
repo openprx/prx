@@ -1,0 +1,46 @@
+use crate::config::Config;
+use crate::session_worker::protocol::WorkerManifest;
+
+fn resolve_system_prompt(manifest: &WorkerManifest) -> String {
+    let directory = manifest
+        .identity_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|directory| manifest.workspace_dir.join(directory));
+    crate::identity::delegated::compose(directory.as_deref(), manifest.system_prompt.as_deref())
+}
+
+/// Build the worker's leading system message from the same runtime prompt
+/// builder used by interactive chat and channel turns.
+///
+/// A process worker used to receive only the short delegated-agent instruction.
+/// That omitted the normal Chat contract (available tools, working directory,
+/// native-tool guidance, safety, skills, and runtime context). Native-tool
+/// models could then produce a plausible prose completion without ever calling
+/// the ToolSpecs that were present on the request. Keep an explicit agent
+/// prompt as the final, task-specific section, but make the common execution
+/// contract identical to the other agentic entrypoints.
+pub(super) fn build_worker_system_prompt(manifest: &WorkerManifest, config: &Config, native_tools: bool) -> String {
+    // `config` is the worker's tool view: its workspace is the parent workspace,
+    // which the prompt describes and loads skills from. The worker's private
+    // directory only holds its own state (and the identity copy, read below).
+    let skills = crate::skills::load_skills_with_config(&config.workspace_dir, config);
+    build_worker_system_prompt_with_skills(manifest, config, native_tools, &skills)
+}
+
+pub(super) fn build_worker_system_prompt_with_skills(
+    manifest: &WorkerManifest,
+    config: &Config,
+    native_tools: bool,
+    skills: &[crate::skills::Skill],
+) -> String {
+    crate::agent::runtime_prompt::build_delegated_system_prompt(
+        config,
+        &manifest.model,
+        skills,
+        native_tools,
+        &resolve_system_prompt(manifest),
+        manifest.skills_selection.as_deref(),
+    )
+}

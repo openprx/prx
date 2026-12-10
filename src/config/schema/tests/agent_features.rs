@@ -1,0 +1,80 @@
+#![cfg(test)]
+
+use super::*;
+use tokio::test;
+
+#[test]
+async fn config_accepts_empty_agentic_delegate_allowlist_as_all_tools() {
+    let mut config = Config::default();
+    config
+        .agents
+        .insert("worker".into(), agentic_delegate_config(Vec::new()));
+
+    config.validate().expect("test: an empty allowlist means all tools");
+}
+
+#[test]
+async fn self_system_evolution_interval_hours_deserializes() {
+    let raw = r#"
+default_temperature = 0.7
+
+[self_system]
+evolution_interval_hours = 12
+"#;
+    let parsed: Config = toml::from_str(raw).unwrap();
+    assert_eq!(parsed.self_system.evolution_interval_hours, 12);
+}
+
+#[test]
+async fn self_system_fitness_calendar_config_deserializes() {
+    let raw = r#"
+default_temperature = 0.7
+
+[self_system]
+fitness_interval_hours = 8760
+
+[self_system.fitness]
+auto_run = false
+timezone = "Asia/Tbilisi"
+run_at = "00:20"
+retention_days = 90
+max_backfill_days = 3
+min_samples = 8
+min_coverage = 0.75
+"#;
+    let parsed: Config = toml::from_str(raw).unwrap();
+    assert_eq!(parsed.self_system.fitness_interval_hours, 8760);
+    assert!(!parsed.self_system.fitness.auto_run);
+    assert_eq!(parsed.self_system.fitness.timezone, "Asia/Tbilisi");
+    assert_eq!(parsed.self_system.fitness.run_at, "00:20");
+    assert_eq!(parsed.self_system.fitness.retention_days, 90);
+    assert_eq!(parsed.self_system.fitness.max_backfill_days, 3);
+    assert_eq!(parsed.self_system.fitness.min_samples, 8);
+    assert!((parsed.self_system.fitness.min_coverage - 0.75).abs() < f64::EPSILON);
+}
+
+#[test]
+async fn agent_config_defaults() {
+    let cfg = AgentConfig::default();
+    assert!(!cfg.compact_context);
+    assert_eq!(cfg.read_only_tool_concurrency_window, 2);
+    assert!(!cfg.priority_scheduling_enabled);
+    assert_eq!(cfg.low_priority_tools, default_agent_low_priority_tools());
+}
+
+#[test]
+async fn agent_config_deserializes() {
+    let raw = r#"
+default_temperature = 0.7
+[agent]
+compact_context = true
+read_only_tool_concurrency_window = 4
+priority_scheduling_enabled = true
+low_priority_tools = ["sessions_spawn", "delegate"]
+"#;
+    let parsed: Config = toml::from_str(raw).unwrap();
+    assert!(parsed.agent.compact_context);
+    assert_eq!(parsed.agent.read_only_tool_concurrency_window, 4);
+    assert!(parsed.agent.priority_scheduling_enabled);
+    assert_eq!(parsed.agent.low_priority_tools, vec!["sessions_spawn", "delegate"]);
+}

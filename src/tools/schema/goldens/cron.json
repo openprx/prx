@@ -1,0 +1,614 @@
+{
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "get"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "job_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "runs"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "job_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "history"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "job_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "events"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "job_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "remove"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "job_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "cancel"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "job_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "update"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "job_id",
+          "patch"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "patch"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "job_id",
+          "patch"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "run"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "job_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "pause"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "job_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "resume"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "required": [
+          "job_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "add"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "anyOf": [
+          {
+            "required": [
+              "expression",
+              "command"
+            ]
+          },
+          {
+            "required": [
+              "schedule",
+              "command"
+            ]
+          },
+          {
+            "required": [
+              "expression",
+              "prompt"
+            ]
+          },
+          {
+            "required": [
+              "schedule",
+              "prompt"
+            ]
+          },
+          {
+            "required": [
+              "expression",
+              "payload"
+            ]
+          },
+          {
+            "required": [
+              "schedule",
+              "payload"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "schedule"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "anyOf": [
+          {
+            "required": [
+              "expression",
+              "command"
+            ]
+          },
+          {
+            "required": [
+              "schedule",
+              "command"
+            ]
+          },
+          {
+            "required": [
+              "expression",
+              "prompt"
+            ]
+          },
+          {
+            "required": [
+              "schedule",
+              "prompt"
+            ]
+          },
+          {
+            "required": [
+              "expression",
+              "payload"
+            ]
+          },
+          {
+            "required": [
+              "schedule",
+              "payload"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "once"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "anyOf": [
+          {
+            "required": [
+              "command"
+            ]
+          },
+          {
+            "required": [
+              "prompt"
+            ]
+          },
+          {
+            "required": [
+              "payload"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "once"
+          }
+        },
+        "required": [
+          "action"
+        ]
+      },
+      "then": {
+        "oneOf": [
+          {
+            "required": [
+              "delay"
+            ]
+          },
+          {
+            "required": [
+              "run_at"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "properties": {
+    "action": {
+      "description": "Create a job with 'add'/'schedule' (recurring) or 'once' (one-shot); inspect with 'list'/'get'/'runs'/'history'/'events'/'status'; change one with 'update'/'patch'; trigger it now with 'run'; halt or resume it with 'pause'/'resume'; delete it with 'remove'/'cancel'.",
+      "enum": [
+        "add",
+        "schedule",
+        "once",
+        "list",
+        "get",
+        "remove",
+        "cancel",
+        "update",
+        "patch",
+        "run",
+        "runs",
+        "history",
+        "events",
+        "pause",
+        "resume",
+        "status"
+      ],
+      "type": "string"
+    },
+    "command": {
+      "description": "Shell command to run: the work of a shell job on 'add'/'schedule' or 'once'. Ignored when the call asks for an agent job.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "context": {
+      "description": "Agent jobs on 'add'/'schedule': 'task' (default) replays the earlier runs of this job's session; 'fresh' starts every run without them. Also accepted inside 'patch' for 'update'.",
+      "enum": [
+        "task",
+        "fresh"
+      ],
+      "type": "string"
+    },
+    "delay": {
+      "description": "One-shot delay for 'once' (e.g. `30m`, `2h`); alternative to 'run_at'.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "delete_after_run": {
+      "description": "Auto-delete one-shot jobs after success (default true for 'at' and 'once'; set false to retain the job and run history).",
+      "type": "boolean"
+    },
+    "deliver": {
+      "description": "How the owner hears about a finished run: note at the next turn, message into the creating session or conversation, or none. An agent job created from a conversation, or a one-shot agent job ('at') created from a session, defaults to message when 'delivery' is not given; other jobs default to note. Also accepted inside 'patch' for 'update'.",
+      "enum": [
+        "note",
+        "message",
+        "none"
+      ],
+      "type": "string"
+    },
+    "delivery": {
+      "description": "Agent-job result announcement to a named channel: {mode:'announce',channel,to} or {mode:'none'}. Leave it out to deliver the result to the conversation that created the job.",
+      "properties": {
+        "best_effort": {
+          "default": true,
+          "type": "boolean"
+        },
+        "channel": {
+          "description": "signal, telegram, discord, slack, mattermost, or a Ramflux bridge instance ramflux:<id_hash(account)>",
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "none",
+            "announce"
+          ],
+          "type": "string"
+        },
+        "to": {
+          "description": "E.164 phone, UUID, or group:<groupId>; for a Ramflux bridge instance, the conversation id",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "expression": {
+      "description": "Cron expression (e.g. `*/5 * * * *`) for 'add'/'schedule'; alternative to 'schedule'.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "job_id": {
+      "description": "Job ID for 'get'/'runs'/'history'/'events'/'update'/'patch'/'run'/'pause'/'resume'/'remove'/'cancel'.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "job_type": {
+      "description": "Legacy alternative to 'payload'. 'agent' runs an LLM turn whose result is delivered to the conversation that created it; a 'shell' job never posts anything to the conversation.",
+      "enum": [
+        "shell",
+        "agent"
+      ],
+      "type": "string"
+    },
+    "limit": {
+      "description": "Max entries for 'runs' (default 10).",
+      "type": "integer"
+    },
+    "model": {
+      "description": "Model override for agent jobs.",
+      "type": "string"
+    },
+    "name": {
+      "description": "Human-readable job name.",
+      "type": "string"
+    },
+    "patch": {
+      "description": "Fields to update for 'update'/'patch': name, command, prompt, enabled, model, delivery, delete_after_run, schedule, context ('task' or 'fresh'), or deliver ('note', 'message' or 'none').",
+      "type": "object"
+    },
+    "payload": {
+      "anyOf": [
+        {
+          "required": [
+            "message"
+          ]
+        },
+        {
+          "required": [
+            "text"
+          ]
+        }
+      ],
+      "description": "'add'/'schedule'/'once' payload: {kind:agentTurn,message} runs an isolated LLM turn; {kind:systemEvent,text} injects text into the main session.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "agentTurn",
+            "systemEvent"
+          ],
+          "type": "string"
+        },
+        "message": {
+          "description": "agentTurn prompt.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "text": {
+          "description": "systemEvent text.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "prompt": {
+      "description": "LLM prompt for agent jobs on 'add'/'schedule'/'once'; overridden by payload. On 'once' it makes the job an agent one-shot.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "run_at": {
+      "description": "One-shot absolute RFC3339 time for 'once'; alternative to 'delay'.",
+      "minLength": 1,
+      "type": "string"
+    },
+    "schedule": {
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "cron"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "expr"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "at"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "at"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "every"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "every_ms"
+            ]
+          }
+        }
+      ],
+      "description": "'add'/'schedule': {kind:cron,expr,tz?} | {kind:at,at} | {kind:every,every_ms}. Alternative to 'expression'.",
+      "properties": {
+        "at": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "every_ms": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "expr": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "cron",
+            "at",
+            "every"
+          ],
+          "type": "string"
+        },
+        "tz": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "session_target": {
+      "description": "Agent-job target: isolated=new context (default), main=inject into main session.",
+      "enum": [
+        "isolated",
+        "main"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,25 @@
+# Fixed-model Terminal-Bench profile. Dynamic fields are appended by profile.py.
+[reliability]
+fallback_providers = []
+model_fallbacks = {}
+api_keys = []
+[decision_engine]
+enabled = false
+[agent.compaction]
+mode = "switch"
+memory_flush = false
+[memory]
+backend = "sqlite"
+auto_save = false
+embedding_provider = "none"
+[autonomy]
+level = "full"
+workspace_only = false
+forbidden_paths = []
+acknowledge_unrestricted_profile = true
+max_cost_per_day_cents = 100000
+[cost]
+daily_limit_usd = 1000
+monthly_limit_usd = 10000
+[tool_tiering]
+always_exclude = ["delegate", "sessions_spawn"]

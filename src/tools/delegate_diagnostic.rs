@@ -1,0 +1,226 @@
+#![cfg(all(test, unix))]
+//! Opt-in, bounded, fixed-field evidence for one neutral delegate fixture.
+use anyhow::Context;
+use futures::FutureExt;
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::Path,
+};
+
+#[derive(Clone)]
+struct Capture {
+    directory: std::path::PathBuf,
+    failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+tokio::task_local! { static CAPTURE: Capture; }
+
+/// Carry only the opt-in fixture capture across the owned child task boundary.
+/// The failure bit remains shared with the original parent diagnostic oracle.
+pub(super) fn inherit<F: std::future::Future>(work: F) -> impl std::future::Future<Output = F::Output> {
+    let capture = CAPTURE.try_with(Clone::clone).ok();
+    async move {
+        match capture {
+            Some(capture) => CAPTURE.scope(capture, work).await,
+            None => work.await,
+        }
+    }
+}
+
+/// Fixed filenames only; existing capture owns private permissions and bounds.
+pub(super) fn phase(name: &'static str) {
+    record(name, || Ok(json!({"entered":true})));
+}
+
+/// Infer F through the closure type without invoking it or constructing F.
+pub(super) fn future_layout<M, F>(name: &'static str, _: &M)
+where
+    M: FnOnce() -> F,
+    F: std::future::Future,
+{
+    record(name, || Ok(json!({"future_bytes":std::mem::size_of::<F>()})));
+}
+
+pub(super) fn active() -> bool {
+    CAPTURE.try_with(|_| ()).is_ok()
+}
+
+#[inline(never)]
+pub(super) fn scope<M, F>(make: M) -> std::pin::Pin<Box<impl std::future::Future<Output = anyhow::Result<F::Output>>>>
+where
+    M: FnOnce() -> F,
+    F: std::future::Future,
+{
+    Box::pin(scope_work(make))
+}
+
+#[inline(never)]
+fn boxed_work<M, F>(make: M) -> std::pin::Pin<Box<F>>
+where
+    M: FnOnce() -> F,
+    F: std::future::Future,
+{
+    Box::pin(make())
+}
+
+async fn scope_work<M, F>(make: M) -> anyhow::Result<F::Output>
+where
+    M: FnOnce() -> F,
+    F: std::future::Future,
+{
+    let directory = tempfile::tempdir().context("private delegate diagnostic")?.keep();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+        .context("private diagnostic permissions")?;
+    // The locator must not register a temporary INFO subscriber: callsite
+    // interest is process-wide and shared with the DEBUG privacy controls.
+    let _ = std::io::Write::write_fmt(
+        &mut std::io::stderr().lock(),
+        format_args!(
+            "owned delegate diagnostic directory diagnostic_directory={}\n",
+            directory.display()
+        ),
+    );
+    let capture = Capture {
+        directory,
+        failed: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    };
+    CAPTURE
+        .scope(capture, async {
+            let work = boxed_work(make);
+            let result = std::panic::AssertUnwindSafe(work).catch_unwind().await;
+            let failed = CAPTURE.with(|capture| capture.failed.load(std::sync::atomic::Ordering::SeqCst));
+            match result {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(result) => {
+                    anyhow::ensure!(!failed, "delegate diagnostic incomplete");
+                    Ok(result)
+                }
+            }
+        })
+        .await
+}
+
+fn write(capture: &Capture, name: &str, value: &Value) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !capture.directory.is_symlink() && capture.directory.is_dir(),
+        "diagnostic directory changed"
+    );
+    let bytes = serde_json::to_vec(value)?;
+    anyhow::ensure!(bytes.len() <= 262_144, "diagnostic byte bound");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(capture.directory.join(name))?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn record(name: &str, make: impl FnOnce() -> anyhow::Result<Value>) {
+    let _ = CAPTURE.try_with(|capture| {
+        if make().and_then(|value| write(capture, name, &value)).is_err() {
+            capture.failed.store(true, std::sync::atomic::Ordering::SeqCst);
+            // Independent failure evidence; never overwrite the original business panic.
+            let _ = write(capture, "diagnostic-failed.json", &json!({"complete":false}));
+        }
+    });
+}
+
+pub(super) enum Workspace {
+    Temporary(tempfile::TempDir),
+    Retained(std::path::PathBuf),
+}
+impl Workspace {
+    pub(super) fn path(&self) -> &Path {
+        match self {
+            Self::Temporary(directory) => directory.path(),
+            Self::Retained(path) => path,
+        }
+    }
+}
+pub(super) fn workspace(directory: tempfile::TempDir) -> Workspace {
+    if !active() {
+        return Workspace::Temporary(directory);
+    }
+    let path = directory.keep();
+    record("workspace.json", || Ok(json!({"owned_workspace":path})));
+    Workspace::Retained(path)
+}
+
+fn code(value: &str) -> anyhow::Result<&str> {
+    anyhow::ensure!(
+        value.len() <= 80
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+        "non-code diagnostic string"
+    );
+    Ok(value)
+}
+
+pub(super) fn admission(
+    context: &crate::runtime::turn_context::OpenedTurn,
+    capabilities: crate::providers::ProviderCapabilities,
+) {
+    record("admission.json", || {
+        Ok(json!({"stage":"admission_returned",
+            "published_refs":context.execution_refs().len(),
+            "parent_native":capabilities.native_tool_calling,"parent_vision":capabilities.vision,
+            "cleanup_owner_present":crate::runtime::turn_cleanup::current_tracker().is_some()}))
+    });
+}
+
+#[derive(Default)]
+pub(super) struct DispatchAudit {
+    state: parking_lot::Mutex<DispatchAuditState>,
+}
+#[derive(Default)]
+struct DispatchAuditState {
+    statuses: Vec<(crate::tools::execution::ToolExecutionStatus, bool)>,
+    overflow: bool,
+}
+impl crate::tools::execution::ToolExecutionAuditSink for DispatchAudit {
+    fn record(&self, record: crate::tools::execution::ToolExecutionAuditRecord) {
+        if record.capability == "delegate" {
+            let mut state = self.state.lock();
+            if state.statuses.len() == 64 {
+                state.overflow = true;
+            } else {
+                state
+                    .statuses
+                    .push((record.status, record.preparation_strategy.is_some()));
+            }
+        }
+        crate::tools::execution::ToolExecutionAuditSink::record(
+            &crate::tools::execution::TracingToolExecutionAudit,
+            record,
+        );
+    }
+}
+
+pub(super) fn outcome(
+    kind: &'static str,
+    executions: usize,
+    captured: bool,
+    trace: &crate::tools::capability::execution_trace::ExecutionTraceSnapshot,
+    audit: Option<&DispatchAudit>,
+) {
+    record("outcome.json", || {
+        anyhow::ensure!(trace.calls.len() <= 64, "bounded dispatch statuses");
+        let statuses = trace
+            .calls
+            .iter()
+            .map(|call| code(&call.status))
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let audit_projection = audit.map(|audit| {
+            let state = audit.state.lock();
+            json!({"statuses":state.statuses.iter().map(|(status,prepared)| json!({"status":status,"preparation_present":prepared})).collect::<Vec<_>>(), "overflow":state.overflow})
+        });
+        Ok(json!({"stage":"engine_returned","kind":code(kind)?,
+        "executions":executions,"captured_result":captured,"dispatch_statuses":statuses,
+        "denied_attempts":trace.denied_attempts,"failed_attempts":trace.failed_attempts,
+        "unbound_attempts":trace.unbound_attempts,"incomplete":trace.incomplete,"actual_dispatch_audit":audit_projection}))
+    });
+}

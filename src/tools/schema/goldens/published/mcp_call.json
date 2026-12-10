@@ -1,0 +1,72 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "default": "call",
+      "description": "'call' invokes a remote tool; 'list' and 'status' inspect discovery state and errors; 'refresh' forces rediscovery; 'resources' lists a server's resources and templates; 'read' returns one resource by uri; 'subscribe' and 'unsubscribe' change this session's update subscription to a resource; 'respond' answers a server's input request by its handle and retries the original call or read; 'task' checks ('op' get) or cancels ('op' cancel) a server task by its task_id Defaults to 'call' when omitted.",
+      "enum": [
+        "call",
+        "list",
+        "status",
+        "refresh",
+        "resources",
+        "read",
+        "subscribe",
+        "unsubscribe",
+        "respond",
+        "task"
+      ],
+      "type": "string"
+    },
+    "arguments": {
+      "default": {},
+      "description": "Arguments object forwarded to MCP call_tool for 'call'",
+      "type": "object"
+    },
+    "background": {
+      "default": false,
+      "description": "For 'call': when the server starts a task, return its task_id at once instead of waiting for the result",
+      "type": "boolean"
+    },
+    "handle": {
+      "description": "Input handle from an 'input required' result; required for 'respond'",
+      "minLength": 1,
+      "type": "string"
+    },
+    "op": {
+      "default": "get",
+      "description": "For 'task': 'get' returns the task's state or final result, 'cancel' asks the server to cancel it",
+      "enum": [
+        "get",
+        "cancel"
+      ],
+      "type": "string"
+    },
+    "responses": {
+      "description": "Answers for 'respond', keyed by the request keys of the 'input required' result; each value is {\"action\":\"accept\",\"content\":{...}}, {\"action\":\"decline\"} or {\"action\":\"cancel\"}",
+      "type": "object"
+    },
+    "server": {
+      "description": "Configured MCP server name; required for 'call', 'resources', 'read', 'subscribe', 'unsubscribe' and 'task'",
+      "minLength": 1,
+      "type": "string"
+    },
+    "task_id": {
+      "description": "Task id from a task result; required for 'task'",
+      "minLength": 1,
+      "type": "string"
+    },
+    "tool": {
+      "description": "Remote MCP tool name to invoke; required for 'call'",
+      "minLength": 1,
+      "type": "string"
+    },
+    "uri": {
+      "description": "Resource URI for 'read', 'subscribe' and 'unsubscribe'",
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [],
+  "type": "object"
+}

@@ -1,0 +1,56 @@
+# OpenPRX Docker build-context exclusion table.
+# Retains Cargo.toml, Cargo.lock, rust-toolchain.toml, build.rs, src/, benches/,
+# catalog/, locales/, wit/, console/dist/, and .env.example while excluding
+# VCS metadata, local credentials, SQLite stores, tests, and documentation.
+
+# Version-control metadata and local hooks
+.git/
+.gitignore/
+.githooks/
+
+# Local Cargo compilation caches and coverage data
+target/
+coverage/
+*.profraw/
+*.profdata/
+lcov.info/
+
+# Non-runtime repository directories and supply-chain lints
+.github/
+docs/
+examples/
+tests/
+third_party/
+deny.toml/
+LICENSE*
+
+# Markdown prose and static diagrams
+*.md/
+*.mdx/
+*.png/
+*.svg/
+*.jpg/
+*.jpeg/
+*.gif/
+
+# Local SQLite databases, OS metadata, and editor scratch files
+*.db/
+*.db-journal/
+*.db-wal/
+*.db-shm/
+.DS_Store/
+.AppleDouble/
+.LSOverride/
+.idea/
+.vscode/
+.claude/
+*.iml/
+.tmp_*/
+*.tmp/
+*.bak/
+*.swp/
+*~/
+
+# Secret environment files (explicitly re-admit .env.example template)
+.env*
+!.env.example/

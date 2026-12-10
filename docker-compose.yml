@@ -1,0 +1,32 @@
+# OpenPRX v0.9.6 Docker Compose deployment specification.
+# Launch: PRX_API_KEY="sk-..." docker compose up -d
+
+services: # container service definitions
+  openprx: # primary OpenPRX gateway service
+    image: ghcr.io/openprx/prx:latest # published container image
+    container_name: openprx-gateway # deterministic local container handle
+    restart: unless-stopped # automatic recovery across host restarts
+    environment: # runtime environment configuration
+      HOME: /prx-data
+      PRX_WORKSPACE: /prx-data/workspace
+      PRX_API_KEY: "${PRX_API_KEY:-${API_KEY:-}}"
+      PRX_PROVIDER: "${PRX_PROVIDER:-${PROVIDER:-openrouter}}"
+      PRX_ALLOW_PUBLIC_BIND: "true"
+      PRX_GATEWAY_PORT: "16830"
+    volumes: # persistent non-root data volume (/prx-data/.openprx and /prx-data/workspace)
+      - openprx_state:/prx-data
+    ports: # host-to-container HTTP/WebSocket gateway mapping
+      - "${HOST_PORT:-16830}:16830"
+    deploy: # container CPU and memory bounds
+      resources: # runtime resource reservations and caps
+        limits: { cpus: "2.0", memory: 2G }
+        reservations: { cpus: "0.5", memory: 512M }
+    healthcheck: # lightweight CLI readiness probe
+      test: ["CMD", "/usr/local/bin/prx", "status"]
+      interval: 60s # probe cadence
+      timeout: 10s # per-probe deadline
+      retries: 3 # consecutive failures before unhealthy
+      start_period: 10s # initial startup grace window
+
+volumes: # named persistent storage volumes
+  openprx_state: {}

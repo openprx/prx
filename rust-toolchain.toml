@@ -1,0 +1,5 @@
+# OpenPRX synchronized Rust compiler pin (verified by scripts/ci/rust_toolchain_sync_gate.sh).
+[toolchain] # rustup toolchain table
+channel = "1.99.0" # exact stable compiler version
+components = ["clippy", "rustfmt"] # lint and formatting tools
+profile = "minimal" # avoid downloading html docs on CI builders

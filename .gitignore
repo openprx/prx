@@ -1,0 +1,47 @@
+# OpenPRX repository ignore rules.
+
+# Cargo build outputs and nested PDK example targets
+/target/
+pdk/rust/examples/voice-talk-realtime/target/
+
+# Web Console v2 compiled bundle output
+console/dist/
+
+# Local SQLite databases, logs, and macOS/Python scratch files
+**/*.db
+**/*.db-journal
+**/*.db-shm
+**/*.db-wal
+*.log
+**/.DS_Store
+**/._*
+**/__pycache__/
+**/*.pyc
+
+# Local container overrides, virtualenvs, and worktrees
+/docker-compose.override.yml
+/.venv/
+/venv/
+/.worktrees/
+
+# Local environment secrets and private cryptographic material
+/.env
+/.env.local
+/.env.*.local
+/.secret_key
+**/*.key
+**/*.pem
+/credentials.json
+
+# Chat session exports (E2E test artifacts — never commit)
+prx_chat_*.md
+.claude/
+
+# Local collaboration handoff artifacts
+/collab-inbox/
+/collab-outbox/
+
+# Guard: proptest seeds must persist under tests/proptest-regressions/ (committed and replayed).
+# A root-level proptest-regressions/ is a misconfiguration. Do not add tests/proptest-regressions/
+# here: those seeds are committed. A new failure seed must become a named #[test] next to its block.
+/proptest-regressions/

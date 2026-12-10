@@ -1,0 +1,63 @@
+# Reusable OpenPRX Rust verification workflow.
+name: Test Rust Build # reusable Rust build/check caller template
+
+on: # callable workflow entrypoint
+  workflow_call: # reusable invocation trigger
+    inputs: # caller-supplied parameters
+      run_command: # required shell command string
+        description: "Bash command sequence executed after toolchain setup."
+        required: true # caller must specify command
+        type: string # bash payload
+      timeout_minutes: # job time ceiling
+        description: "Maximum execution time in minutes."
+        required: false # optional override
+        default: 20 # default 20m budget
+        type: number # integer minutes
+      toolchain: # rustc channel or version
+        description: "Pinned Rust version synchronized with rust-toolchain.toml."
+        required: false # optional override
+        default: "1.99.0" # synchronized MSRV / channel
+        type: string # rustup identifier
+      components: # extra rustup components
+        description: "Comma-separated rustup components (e.g. clippy, rustfmt)."
+        required: false # optional components
+        default: "" # none by default
+        type: string # component list
+      targets: # extra compilation targets
+        description: "Optional cross-compilation target triples."
+        required: false # optional targets
+        default: "" # host triple only
+        type: string # target list
+      use_cache: # Swatinem/rust-cache toggle
+        description: "Restore and save Cargo target cache."
+        required: false # optional toggle
+        default: true # enabled by default
+        type: boolean # cache flag
+
+permissions: # minimal read-only token
+  contents: read # repository checkout only
+
+jobs: # reusable execution job
+  run: # single ubuntu runner leg
+    runs-on: ubuntu-latest # GitHub-hosted Linux
+    timeout-minutes: ${{ inputs.timeout_minutes }} # caller-bounded timeout
+    steps: # job execution stages
+      - name: Checkout OpenPRX source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # actions/checkout v4
+
+      - name: Install requested Rust toolchain
+        uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain action
+        with: # rustup configuration
+          toolchain: ${{ inputs.toolchain }} # selected rustc
+          components: ${{ inputs.components }} # selected components
+          targets: ${{ inputs.targets }} # selected targets
+
+      - name: Restore Cargo dependency cache
+        if: ${{ inputs.use_cache }} # conditional cache step
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # rust-cache v2.7.8
+
+      - name: Execute caller command
+        shell: bash # strict bash shell
+        run: | # run caller command under errexit/pipefail
+          set -o errexit -o nounset -o pipefail
+          ${{ inputs.run_command }} # end caller command

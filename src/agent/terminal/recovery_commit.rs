@@ -1,0 +1,847 @@
+//! AUTH-02-3a/3b terminal commit: claim v3, authenticated outbox, cost projection.
+
+use super::oversized_reply::{ReplyReference, compact_reply};
+use super::{
+    TurnTerminalCommit, TurnTerminalPayload, TurnTerminalReceipt, TurnTerminalStatus, bound_scope,
+    ensure_runtime_authority, redact_persisted_json, skill_awaiting_approval, skill_observations, skill_task_key,
+    terminal_semantic_scope,
+};
+use crate::config::schema::CostConfig;
+use crate::cost::types::CostSettlement;
+use crate::llm::route_decision::{MeteredTokenUsageRecord, UsagePrice, usage_cost_resolution};
+use crate::memory::fabric::MemoryFabric;
+use crate::memory::recovery_authority::{
+    RecoveryChain, RecoveryCostIntent, RecoveryCostRow, RecoveryCostState, RecoveryEvidence, RecoveryMacDomain,
+    RecoveryPricing, RecoveryPublication, RecoveryTerminalCommit, RecoveryTerminalOutcome,
+};
+use crate::memory::{Memory, MessageEventInput, MessageEventScope};
+use crate::runtime::cost_recovery::{is_blocked, usage_from_facts};
+use crate::runtime::ingress_recovery::{SettledTerminalFacts, SkillObservation};
+use anyhow::Context;
+use std::path::Path;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_INLINE_PROJECTION: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> = const { std::cell::RefCell::new(None) };
+    static SKIP_INLINE_PROJECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CRASH_BEFORE_ACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+struct ProjectionAckGuard(bool);
+#[cfg(test)]
+impl Drop for ProjectionAckGuard {
+    fn drop(&mut self) {
+        CRASH_BEFORE_ACK.with(|cell| cell.set(self.0));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn skip_inline_projection(skip: bool) {
+    SKIP_INLINE_PROJECTION.with(|cell| cell.set(skip));
+}
+
+#[cfg(test)]
+pub(crate) fn crash_before_ack(crash: bool) {
+    CRASH_BEFORE_ACK.with(|cell| cell.set(crash));
+}
+
+#[cfg(test)]
+pub(crate) fn before_inline_projection(hook: Box<dyn FnOnce() + Send>) {
+    BEFORE_INLINE_PROJECTION.with(|cell| *cell.borrow_mut() = Some(hook));
+}
+
+pub(super) struct ReplyAndUsage {
+    pub(super) reply_reference: Option<ReplyReference>,
+    pub(super) usage_settlement: Option<MeteredTokenUsageRecord>,
+}
+
+pub(super) async fn finalize_recovery_terminal(
+    fabric: &MemoryFabric,
+    commit: TurnTerminalCommit,
+    cost_config: &CostConfig,
+    workspace_dir: &Path,
+    reply_and_usage: ReplyAndUsage,
+) -> anyhow::Result<TurnTerminalReceipt> {
+    let ReplyAndUsage {
+        reply_reference: original_reference,
+        usage_settlement,
+    } = reply_and_usage;
+    ensure_runtime_authority(&commit.scope, "projection").await?;
+    if let Some(outcome) = commit.provider_outcome.as_ref() {
+        crate::llm::route_decision::record_provider_outcome_events(fabric, commit.scope.clone(), outcome).await?;
+    }
+    ensure_runtime_authority(&commit.scope, "terminal-marker").await?;
+
+    let memory = fabric.memory();
+    let existing_claim = memory
+        .find_message_event_by_idempotency_key(
+            fabric.workspace_id(),
+            &format!("turn:{}:decision-claim", commit.terminal_id),
+        )
+        .await?;
+    let existing_payload = existing_claim
+        .as_ref()
+        .map(|event| {
+            serde_json::from_str::<serde_json::Value>(
+                event
+                    .raw_payload_json
+                    .as_deref()
+                    .context("recovery terminal claim has no payload")?,
+            )
+            .context("recovery terminal claim payload is invalid")
+        })
+        .transpose()?;
+    anyhow::ensure!(
+        commit
+            .scope
+            .causation_event_id
+            .as_deref()
+            .is_some_and(|id| !id.is_empty()),
+        "unrecorded terminal claim requires causation_event_id"
+    );
+
+    let prepared_parameters = commit.binding.runtime().prepared_main_parameters();
+    let redacted_usage = usage_settlement
+        .as_ref()
+        .map(crate::security::redaction::redact_json_structure)
+        .transpose()?;
+    let usage_json = serde_json::to_vec(&redacted_usage)?;
+    let mac_memory = std::sync::Arc::clone(&memory);
+    let mac_workspace = fabric.workspace_id().to_owned();
+    let (commit, prepared_parameters, key_id, semantic, reply_reference, semantic_mac_v3, usage_digest) =
+        crate::runtime::blocking::spawn_blocking(move || {
+            let repository = mac_memory
+                .recovery_repository()
+                .context("recovery repository unavailable")?;
+            let active_id = repository.activate_recovery_authority()?;
+            let key_id = match existing_payload.as_ref() {
+                Some(payload) => payload
+                    .get("recovery_key_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .context("recovery terminal claim key is missing")?,
+                None => active_id,
+            };
+            // E2 concatenates the semantic bytes and the key id without a
+            // separator, so only a canonical 36-character UUID is accepted.
+            anyhow::ensure!(
+                key_id.len() == 36 && uuid::Uuid::parse_str(&key_id).is_ok_and(|id| id.to_string() == key_id),
+                "recovery terminal claim key id is not canonical"
+            );
+            let (semantic, reply_reference) = claim_semantic(
+                &commit,
+                &mac_workspace,
+                &prepared_parameters,
+                &key_id,
+                original_reference,
+            )?;
+            let mut claim_preimage = serde_json::to_vec(&semantic)?;
+            claim_preimage.extend_from_slice(key_id.as_bytes());
+            if let Some(payload) = existing_payload.as_ref() {
+                let bytes = hex::decode(
+                    payload
+                        .get("semantic_mac_v3")
+                        .and_then(serde_json::Value::as_str)
+                        .context("recovery terminal claim mac is missing")?,
+                )?;
+                let tag = crate::memory::recovery_authority::RecoveryTag {
+                    key_id: key_id.clone(),
+                    tag: bytes
+                        .as_slice()
+                        .try_into()
+                        .context("recovery terminal claim mac length")?,
+                };
+                repository
+                    .verify_recovery_mac(&tag, RecoveryMacDomain::ClaimV3, &claim_preimage)
+                    .context("recovery terminal commit conflict")?;
+            }
+            let claim = hex::encode(
+                repository
+                    .recovery_mac(Some(&key_id), RecoveryMacDomain::ClaimV3, &claim_preimage)?
+                    .tag,
+            );
+            let usage = hex::encode(
+                repository
+                    .recovery_mac(Some(&key_id), RecoveryMacDomain::UsageDigestV1, &usage_json)?
+                    .tag,
+            );
+            Ok::<_, anyhow::Error>((
+                commit,
+                prepared_parameters,
+                key_id,
+                semantic,
+                reply_reference,
+                claim,
+                usage,
+            ))
+        })
+        .await??;
+    let claim_id = terminal_event_id(
+        memory.as_ref(),
+        fabric.workspace_id(),
+        &commit.terminal_id,
+        "decision-claim",
+    )
+    .await?;
+    let assistant_id = if commit.history.is_some() && commit.status == TurnTerminalStatus::Completed {
+        Some(terminal_event_id(memory.as_ref(), fabric.workspace_id(), &commit.terminal_id, "assistant").await?)
+    } else {
+        None
+    };
+    let usage_id = if usage_settlement.is_some() {
+        Some(terminal_event_id(memory.as_ref(), fabric.workspace_id(), &commit.terminal_id, "usage").await?)
+    } else {
+        None
+    };
+    let final_id = terminal_event_id(memory.as_ref(), fabric.workspace_id(), &commit.terminal_id, "final").await?;
+
+    let claim_payload = {
+        let mut payload = serde_json::json!({
+            "terminal_id": commit.terminal_id,
+            "semantic_mac_v3": semantic_mac_v3,
+            "recovery_key_id": key_id,
+        });
+        // The semantic preimage is always persisted so that a restart can
+        // authenticate it with E2 instead of reconstructing it (OV-9).
+        payload
+            .as_object_mut()
+            .context("claim payload")?
+            .insert("semantic".into(), semantic.clone());
+        payload.to_string()
+    };
+
+    let pricing = recovery_pricing(usage_settlement.as_ref(), cost_config);
+    let cost_settlement = match pricing {
+        RecoveryPricing::Metered => Some(CostSettlement::ProjectionPending),
+        RecoveryPricing::Subscription => usage_settlement.as_ref().map(|usage| CostSettlement::Subscription {
+            provider: usage.provider.clone(),
+            model: usage.model.clone(),
+            prompt_tokens: usage.prompt_tokens,
+            completion_tokens: usage.completion_tokens,
+            total_tokens: usage.total_tokens,
+        }),
+        RecoveryPricing::Unknown => usage_settlement.is_some().then_some(CostSettlement::UnknownPricing),
+    };
+
+    let payload = TurnTerminalPayload {
+        terminal_id: &commit.terminal_id,
+        decision_id: None,
+        model_catalog_revision: commit
+            .binding
+            .runtime()
+            .model_catalog()
+            .map(|catalog| catalog.revision.as_str()),
+        model_catalog_content_sha256: commit
+            .binding
+            .runtime()
+            .model_catalog()
+            .map(crate::providers::catalog::ReleaseCatalog::content_sha256),
+        status: commit.status,
+        history: &commit.history,
+        history_scope: commit.history_scope.as_ref().map(terminal_semantic_scope),
+        execution_trace: None,
+        assistant_event_id: assistant_id.as_deref(),
+        provider_outcome: &commit.provider_outcome,
+        prepared_parameters: &prepared_parameters,
+        usage_settlement: &usage_settlement,
+        cost_settlement: &cost_settlement,
+        telemetry: &commit.telemetry,
+        delivery_intent: &commit.delivery_intent,
+        attempt_id: commit.scope.attempt_id.as_deref(),
+        lease_epoch: commit.scope.lease_epoch,
+    };
+    let mut payload_value = redact_persisted_json(serde_json::to_value(&payload)?);
+    if let (Some(reference), Some(history)) = (&reply_reference, &commit.history) {
+        compact_reply(&mut payload_value, &history.assistant_content);
+        payload_value
+            .as_object_mut()
+            .context("terminal payload")?
+            .insert("replay_unavailable".into(), serde_json::to_value(reference)?);
+    }
+
+    let mut events = Vec::new();
+    events.push(runtime_event(
+        fabric,
+        &commit.scope,
+        "turn.decision.claimed",
+        format!("terminal_id={}", commit.terminal_id),
+        Some(claim_payload),
+        format!("turn:{}:decision-claim", commit.terminal_id),
+        Some(claim_id.clone()),
+    ));
+    if let (Some(history), Some(id)) = (commit.history.as_ref(), assistant_id.as_ref()) {
+        if commit.status == TurnTerminalStatus::Completed {
+            let scope = commit.history_scope.clone().unwrap_or_else(|| commit.scope.clone());
+            let assistant = assistant_event(
+                fabric,
+                scope,
+                history.assistant_content.clone(),
+                format!("turn:{}:assistant", commit.terminal_id),
+                id.clone(),
+            );
+            events.push(assistant);
+        }
+    }
+    if let (Some(usage), Some(id)) = (usage_settlement.as_ref(), usage_id.as_ref()) {
+        events.push(runtime_event(
+            fabric,
+            &commit.scope,
+            "usage.settled",
+            format!("settlement_id={}", commit.terminal_id),
+            Some(serde_json::to_string(usage)?),
+            format!("turn:{}:usage", commit.terminal_id),
+            Some(id.clone()),
+        ));
+    }
+    events.push(runtime_event(
+        fabric,
+        &commit.scope,
+        "turn.finalized",
+        format!("terminal_id={} status={:?}", commit.terminal_id, commit.status),
+        Some(serde_json::to_string(&payload_value)?),
+        format!("turn:{}:final", commit.terminal_id),
+        Some(final_id.clone()),
+    ));
+
+    let status = match commit.status {
+        TurnTerminalStatus::Completed => "completed",
+        TurnTerminalStatus::Silent => "silent",
+        TurnTerminalStatus::Failed => "failed",
+        TurnTerminalStatus::Cancelled => "cancelled",
+    };
+    // The pinned trusted surface of the turn (R22), byte-identical to the
+    // former final-hop value.
+    let surface = commit.binding.runtime().trusted.surface.as_str().to_owned();
+    let (skill_status, awaiting_approval, verified) = recovered_skill(&commit);
+    let settled = SettledTerminalFacts {
+        v: 1,
+        terminal_id: commit.terminal_id.clone(),
+        claim_event_id: claim_id.clone(),
+        assistant_event_id: assistant_id.clone(),
+        usage_event_id: usage_id.clone(),
+        final_event_id: final_id.clone(),
+        semantic_mac_v3,
+        status: status.to_owned(),
+        surface,
+        // Delegated child issuance is removed (P2-G4); the closed facts
+        // schema keeps the field, always absent.
+        parent_authority_id: None,
+        pricing: pricing.as_str().to_owned(),
+        usage_digest,
+        key_id: key_id.clone(),
+        skill_observation: SkillObservation {
+            status: skill_status,
+            awaiting_approval,
+            verified,
+        },
+    };
+    let publication_facts = serde_json::to_vec(&settled)?;
+    let owner_id = commit.scope.owner_id.clone().context("terminal owner is missing")?;
+    let chain = RecoveryChain {
+        workspace_id: fabric.workspace_id().to_owned(),
+        owner_id: owner_id.clone(),
+        source: commit.scope.source.as_str().to_owned(),
+        run_id: commit
+            .scope
+            .run_id
+            .clone()
+            .unwrap_or_else(|| commit.terminal_id.clone()),
+    };
+    let outbox_facts = serde_json::to_vec(&serde_json::json!({
+        "v": 1,
+        "terminal_id": commit.terminal_id,
+        "status": status,
+        "pricing": pricing.as_str(),
+        "usage": redacted_usage,
+        "usage_event_id": usage_id,
+        "final_event_id": final_id,
+    }))?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    // The turn's own ingress row is reconciled by its owner in this same
+    // transaction (I3), whatever the terminal status.
+    let ingress = crate::runtime::ingress_recovery::owner_settlement(&memory, &chain, deadline).await;
+    let terminal_commit = RecoveryTerminalCommit {
+        events,
+        ingress,
+        publication: RecoveryPublication {
+            chain: chain.clone(),
+            input: None,
+            terminal: Some(RecoveryEvidence {
+                event_id: final_id.clone(),
+                record: Vec::new(),
+            }),
+            facts: publication_facts,
+        },
+        outbox: RecoveryCostIntent {
+            pricing,
+            facts: outbox_facts,
+        },
+    };
+
+    let outcome = memory.commit_recovery_terminal(terminal_commit, deadline).await?;
+
+    let events = match outcome {
+        RecoveryTerminalOutcome::Committed { events, .. } | RecoveryTerminalOutcome::Replayed { events, .. } => events,
+        RecoveryTerminalOutcome::Conflict => anyhow::bail!("recovery terminal commit conflict"),
+    };
+    crate::runtime::ingress_recovery::owner_settled(&chain);
+
+    if matches!(pricing, RecoveryPricing::Metered | RecoveryPricing::Subscription) {
+        let skip_inline = {
+            #[cfg(test)]
+            {
+                SKIP_INLINE_PROJECTION.with(std::cell::Cell::get)
+            }
+            #[cfg(not(test))]
+            {
+                false
+            }
+        };
+        if !skip_inline {
+            let memory = fabric.memory();
+            let workspace_id = fabric.workspace_id().to_owned();
+            let workspace_dir = workspace_dir.to_path_buf();
+            let cost_config = cost_config.clone();
+            let settlement_id = commit.terminal_id.clone();
+            // Only this inline projection knows the turn's provider sends; a
+            // deferred projection from the outbox row writes the row without them.
+            let sends = commit.binding.runtime().provider_sends();
+            #[cfg(test)]
+            let faults = crate::cost::tracker::take_recovery_projection_faults();
+            #[cfg(test)]
+            let crash_ack = CRASH_BEFORE_ACK.with(std::cell::Cell::get);
+            #[cfg(test)]
+            let before_projection = BEFORE_INLINE_PROJECTION.with(|cell| cell.borrow_mut().take());
+            let inline = crate::runtime::blocking::spawn_blocking(move || {
+                #[cfg(test)]
+                let _faults = faults.install();
+                #[cfg(test)]
+                let _ack = ProjectionAckGuard(CRASH_BEFORE_ACK.with(|cell| cell.replace(crash_ack)));
+                let repository = memory
+                    .recovery_repository()
+                    .context("recovery repository unavailable")?;
+                #[cfg(test)]
+                if let Some(hook) = before_projection {
+                    hook();
+                }
+                // The commit inserted the row; an authenticated finish can remove it from the retryable set.
+                find_pending_cost(repository, &workspace_id, &settlement_id)?.map_or(
+                    Ok(InlineProjection::Settled),
+                    |row| {
+                        project_committed_usage(
+                            memory.as_ref(),
+                            &workspace_id,
+                            &workspace_dir,
+                            &cost_config,
+                            &row,
+                            sends,
+                        )
+                    },
+                )
+            })
+            .await
+            .context("recovery cost projection worker failed")
+            .and_then(|result| result);
+            // Any inline outcome that leaves the row retryable (a failure, an
+            // `Error` state, an unfinished projection) re-arms the projector.
+            let retryable = match &inline {
+                Ok(InlineProjection::Settled) => false,
+                Ok(InlineProjection::Retryable) => true,
+                Err(error) => {
+                    tracing::warn!(error = %crate::agent::diagnostics::error_class(&error), settlement_id = %crate::agent::diagnostics::text_class(&commit.terminal_id), "recovery cost projection failed");
+                    true
+                }
+            };
+            if retryable {
+                tracing::warn!(settlement_id = %crate::agent::diagnostics::text_class(&commit.terminal_id), "recovery cost projection deferred to the cost outbox projector");
+                crate::runtime::cost_recovery::rearm();
+            }
+        }
+    }
+
+    let terminal_event = events
+        .iter()
+        .find(|event| event.event_type == "turn.finalized")
+        .cloned()
+        .context("recovery terminal marker is missing")?;
+    let assistant_event = events.iter().find(|event| event.role == "assistant").cloned();
+
+    let awaiting = skill_awaiting_approval(commit.binding.runtime());
+    let observations = skill_observations(commit.binding.runtime(), commit.provider_outcome.as_ref());
+    if !awaiting {
+        commit.binding.runtime().retire_recursive_allowance();
+    }
+    super::release_skill_lifecycle(
+        workspace_dir,
+        commit.scope.owner_id.clone(),
+        skill_task_key(&commit.scope),
+        &commit.terminal_id,
+        commit.status,
+        awaiting,
+        commit.scope.parent_run_id.is_none(),
+        observations,
+    )
+    .await;
+    let receipt = TurnTerminalReceipt {
+        terminal_id: commit.terminal_id.clone(),
+        terminal_event,
+        assistant_event,
+        usage_settlement,
+        cost_settlement,
+        delivery_intent: commit.delivery_intent.clone(),
+    };
+    Ok(receipt)
+}
+
+/// What restart recovery can trust of this terminal for the skill lifecycle:
+/// `(status, awaiting_approval, verified)`. The facts are verified only with
+/// a settled execution trace and, for a completed turn, a successful provider
+/// outcome (the rule the deleted decision-plane facts applied; the skills
+/// lifecycle keeps it).
+fn recovered_skill(commit: &TurnTerminalCommit) -> (TurnTerminalStatus, bool, bool) {
+    use crate::llm::route_decision::ExecutionStatus;
+    let trace = commit.binding.runtime().terminal_execution_trace();
+    let settled = !trace.incomplete
+        && !trace.provider_attempts_incomplete
+        && trace.provider_pending == 0
+        && trace.pending_attempts == 0;
+    let provider_ok = matches!(
+        commit.provider_outcome.as_ref().map(|outcome| &outcome.status),
+        Some(ExecutionStatus::Success | ExecutionStatus::FallbackSuccess)
+    );
+    (
+        commit.status,
+        trace.awaiting_approval_attempts > 0,
+        settled && (commit.status != TurnTerminalStatus::Completed || provider_ok),
+    )
+}
+
+fn recovery_pricing(usage: Option<&MeteredTokenUsageRecord>, cost_config: &CostConfig) -> RecoveryPricing {
+    let Some(usage) = usage else {
+        return RecoveryPricing::Unknown;
+    };
+    match usage_cost_resolution(
+        &usage.provider,
+        &usage.model,
+        usage.prompt_tokens,
+        usage.completion_tokens,
+        usage.cache_creation_input_tokens,
+        usage.cache_read_input_tokens,
+        cost_config,
+    ) {
+        UsagePrice::Priced(_) => RecoveryPricing::Metered,
+        UsagePrice::Subscription => RecoveryPricing::Subscription,
+        UsagePrice::Missing | UsagePrice::Invalid => RecoveryPricing::Unknown,
+    }
+}
+
+fn claim_semantic(
+    commit: &TurnTerminalCommit,
+    fabric_workspace: &str,
+    prepared_parameters: &[crate::providers::catalog::parameters::ResolvedParameters],
+    key_id: &str,
+    original_reference: Option<ReplyReference>,
+) -> anyhow::Result<(serde_json::Value, Option<ReplyReference>)> {
+    let mut claim_outcome = commit.provider_outcome.clone();
+    if let Some(outcome) = claim_outcome.as_mut() {
+        outcome.redact_provider_labels();
+    }
+    let mut semantic = redact_persisted_json(serde_json::json!({
+        "version": 2,
+        "terminal_id": commit.terminal_id,
+        "decision_id": serde_json::Value::Null,
+        "execution_trace": serde_json::Value::Null,
+        "decision_chain": serde_json::Value::Null,
+        "workspace_id": fabric_workspace,
+        "source_event_id": commit.scope.causation_event_id,
+        "catalog_generation": serde_json::Value::Null,
+        "model_catalog_revision": serde_json::Value::Null,
+        "model_catalog_content_sha256": serde_json::Value::Null,
+        "policy_version": serde_json::Value::Null,
+        "status": commit.status,
+        "scope": terminal_semantic_scope(&commit.scope),
+        "history": commit.history,
+        "history_scope": commit.history_scope.as_ref().map(terminal_semantic_scope),
+        "provider_outcome": claim_outcome,
+        "telemetry": commit.telemetry,
+        "delivery_intent": commit.delivery_intent,
+    }));
+    // Identifiers that restart verification compares for equality (the
+    // terminal id and workspace with the settled chain, the scope field by
+    // field with the persisted terminal row) are set after redaction:
+    // redaction never touches a compared identifier.
+    let object = semantic.as_object_mut().context("terminal claim is not an object")?;
+    object.insert("terminal_id".to_owned(), commit.terminal_id.clone().into());
+    object.insert("workspace_id".to_owned(), fabric_workspace.into());
+    object.insert("scope".to_owned(), bound_scope(&commit.scope)?);
+    if !prepared_parameters.is_empty() {
+        semantic
+            .as_object_mut()
+            .context("terminal claim is not an object")?
+            .insert(
+                "prepared_parameters".to_owned(),
+                redact_persisted_json(serde_json::to_value(prepared_parameters)?),
+            );
+    }
+    let mut reference = None;
+    let bound = crate::memory::recovery_authority::MAX_SERIALIZED_RECOVERY_FACTS;
+    if serde_json::to_vec(&semantic)?.len().saturating_add(key_id.len()) > bound {
+        if let Some(history) = commit
+            .history
+            .as_ref()
+            .filter(|history| !history.assistant_content.is_empty())
+        {
+            let model = &commit.binding.runtime().trusted.resolved_model_id;
+            let reply = match original_reference {
+                Some(reference) => reference,
+                None => ReplyReference::new(&history.assistant_content, model)?,
+            };
+            compact_reply(&mut semantic, &history.assistant_content);
+            semantic
+                .as_object_mut()
+                .context("claim semantic object")?
+                .insert("replay_unavailable".into(), serde_json::to_value(&reply)?);
+            reference = Some(reply);
+        }
+        anyhow::ensure!(
+            serde_json::to_vec(&semantic)?.len().saturating_add(key_id.len()) <= bound,
+            "oversized recovery MAC input"
+        );
+    }
+    Ok((semantic, reference))
+}
+
+#[cfg(test)]
+pub(crate) async fn capture_parameters_for_test(draft: &mut super::TurnTerminalDraft) {
+    draft
+        .binding
+        .as_ref()
+        .expect("test: issued binding")
+        .runtime()
+        .capture_main_parameters(true)
+        .scope(async {
+            crate::providers::parameter_capture::record(crate::providers::catalog::parameters::ResolvedParameters {
+                model: "prx-local-model".into(),
+                catalog_revision: "test-revision".into(),
+                values: Default::default(),
+            });
+        })
+        .await;
+    let parameters = draft
+        .binding
+        .as_ref()
+        .expect("test: issued binding")
+        .runtime()
+        .prepared_main_parameters();
+    draft
+        .provider_outcome
+        .as_mut()
+        .expect("test: provider outcome")
+        .prepared_parameters = parameters;
+}
+
+#[cfg(test)]
+pub(crate) fn claim_semantic_for_test(
+    commit: &super::TurnTerminalCommit,
+    fabric_workspace: &str,
+    key_id: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let prepared_parameters = commit.binding.runtime().prepared_main_parameters();
+    Ok(claim_semantic(commit, fabric_workspace, &prepared_parameters, key_id, None)?.0)
+}
+
+fn runtime_event(
+    fabric: &MemoryFabric,
+    scope: &MessageEventScope,
+    event_type: &str,
+    content: String,
+    raw_payload_json: Option<String>,
+    idempotency_key: String,
+    event_id: Option<String>,
+) -> MessageEventInput {
+    let payload = raw_payload_json.unwrap_or_else(|| serde_json::json!({ "event_type": event_type }).to_string());
+    event_input(
+        fabric,
+        scope.clone(),
+        "event",
+        event_type,
+        format!("{event_type} {content}"),
+        Some(idempotency_key),
+        Some(payload),
+        event_id,
+    )
+}
+
+fn assistant_event(
+    fabric: &MemoryFabric,
+    scope: MessageEventScope,
+    content: String,
+    idempotency_key: String,
+    event_id: String,
+) -> MessageEventInput {
+    event_input(
+        fabric,
+        scope,
+        "assistant",
+        "message.created",
+        content,
+        Some(idempotency_key),
+        None,
+        Some(event_id),
+    )
+}
+
+fn event_input(
+    fabric: &MemoryFabric,
+    scope: MessageEventScope,
+    role: &str,
+    event_type: &str,
+    content: String,
+    idempotency_key: Option<String>,
+    raw_payload_json: Option<String>,
+    event_id: Option<String>,
+) -> MessageEventInput {
+    MessageEventInput {
+        agent_partition: scope.agent_partition,
+        event_id,
+        idempotency_key,
+        workspace_id: fabric.workspace_id().to_owned(),
+        owner_id: scope.owner_id,
+        source: scope.source,
+        channel: scope.channel,
+        session_key: scope.session_key,
+        parent_session_key: scope.parent_session_key,
+        run_id: scope.run_id,
+        parent_run_id: scope.parent_run_id,
+        agent_id: scope.agent_id,
+        persona_id: scope.persona_id,
+        sender: scope.sender.map(crate::memory::fabric::redact_provider_label),
+        recipient: scope.recipient.map(crate::memory::fabric::redact_provider_label),
+        role: role.to_owned(),
+        event_type: event_type.to_owned(),
+        subject: scope.subject,
+        goal_id: scope.goal_id,
+        causation_event_id: scope.causation_event_id,
+        correlation_id: scope.correlation_id,
+        attempt_id: scope.attempt_id,
+        lease_epoch: scope.lease_epoch,
+        config_generation_id: scope.config_generation_id,
+        config_source_revision: scope.config_source_revision,
+        content,
+        raw_payload_json,
+        visibility: scope.visibility,
+    }
+}
+
+fn find_pending_cost(
+    repository: &dyn crate::memory::recovery_authority::RecoveryRepository,
+    workspace_id: &str,
+    settlement_id: &str,
+) -> anyhow::Result<Option<RecoveryCostRow>> {
+    // Same keyset rule as the projector: advance by the raw cursor, so rows
+    // rejected by authentication never hide a later valid row.
+    let mut after: Option<String> = None;
+    loop {
+        let scan = repository.scan_recovery_costs(
+            workspace_id,
+            after.as_deref(),
+            crate::memory::ingress_recovery::MAX_RECOVERY_PAGE,
+        )?;
+        if let Some(row) = scan.rows.into_iter().find(|row| row.settlement_id == settlement_id) {
+            return Ok(Some(row));
+        }
+        if scan.exhausted {
+            return Ok(None);
+        }
+        after = scan.cursor;
+    }
+}
+
+/// Where the inline projection left the terminal's outbox row.
+enum InlineProjection {
+    /// Acknowledged, blocked, absent or carrying no metered usage: the
+    /// projector has nothing to retry for it.
+    Settled,
+    /// Still `pending` or `error`: the projector retries it.
+    Retryable,
+}
+
+impl InlineProjection {
+    const fn of(state: RecoveryCostState) -> Self {
+        match state {
+            RecoveryCostState::Acknowledged | RecoveryCostState::Blocked => Self::Settled,
+            RecoveryCostState::Pending | RecoveryCostState::Error => Self::Retryable,
+        }
+    }
+}
+
+fn project_committed_usage(
+    memory: &dyn Memory,
+    workspace_id: &str,
+    workspace_dir: &Path,
+    cost_config: &CostConfig,
+    row: &RecoveryCostRow,
+    sends: u64,
+) -> anyhow::Result<InlineProjection> {
+    let repository = memory
+        .recovery_repository()
+        .context("recovery repository unavailable")?;
+    let Some(usage) = usage_from_facts(&row.facts)? else {
+        return Ok(InlineProjection::Settled);
+    };
+    let tracker = match crate::cost::tracker::CostTracker::for_workspace(cost_config.clone(), workspace_dir) {
+        Ok(tracker) => tracker,
+        Err(error) => {
+            let state = if is_blocked(&error) {
+                RecoveryCostState::Blocked
+            } else {
+                RecoveryCostState::Error
+            };
+            repository.finish_recovery_cost(workspace_id, &row.settlement_id, &row.usage_digest, state)?;
+            return Ok(InlineProjection::of(state));
+        }
+    };
+    let projected = tracker.project_recovery_usage_sends(&usage, row.pricing, sends);
+    let crash_before_ack = {
+        #[cfg(test)]
+        {
+            CRASH_BEFORE_ACK.with(std::cell::Cell::get)
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    };
+    if crash_before_ack {
+        return Ok(InlineProjection::Retryable);
+    }
+    #[cfg(test)]
+    if projected
+        .as_ref()
+        .is_err_and(|error| error.is::<crate::cost::tracker::TestCrash>())
+    {
+        return Ok(InlineProjection::Retryable);
+    }
+    let state = match projected {
+        Ok(()) => RecoveryCostState::Acknowledged,
+        Err(error) if is_blocked(&error) => RecoveryCostState::Blocked,
+        Err(_) => RecoveryCostState::Error,
+    };
+    repository.finish_recovery_cost(workspace_id, &row.settlement_id, &row.usage_digest, state)?;
+    Ok(InlineProjection::of(state))
+}
+
+async fn terminal_event_id(
+    memory: &dyn Memory,
+    workspace: &str,
+    terminal: &str,
+    suffix: &str,
+) -> anyhow::Result<String> {
+    Ok(memory
+        .find_message_event_by_idempotency_key(workspace, &format!("turn:{terminal}:{suffix}"))
+        .await?
+        .map_or_else(|| Uuid::new_v4().to_string(), |event| event.event_id))
+}

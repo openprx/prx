@@ -1,0 +1,13 @@
+# Dry runs of the plumbing without a model. Needs a PRX binary built with the
+# `test-mock` feature, which registers the in-process "mock" provider.
+provider = "mock"
+model = "mock"
+native_tools = true
+context_window = 128000
+proxy = "none"            # nothing is sent anywhere; no key file is read
+
+[prices]
+input = 0.0
+output = 0.0
+cache_read = 0.0
+cache_write = 0.0

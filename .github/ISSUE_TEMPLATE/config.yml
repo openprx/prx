@@ -1,0 +1,12 @@
+# OpenPRX issue chooser configuration.
+blank_issues_enabled: false # require structured templates
+contact_links: # external support and security destinations
+  - name: Private security disclosure
+    url: https://github.com/openprx/prx/security/policy # GitHub Security Advisories
+    about: Disclose security vulnerabilities confidentially per SECURITY.md (never in public issues).
+  - name: Contributor & PR guidelines
+    url: https://github.com/openprx/prx/blob/main/CONTRIBUTING.md # contributor handbook
+    about: Check engineering rules, local verification gates, and branch workflow before opening issues.
+  - name: Runtime & configuration docs
+    url: https://github.com/openprx/prx#documentation # documentation index
+    about: Browse setup, providers, channels, tools, and operator guides.

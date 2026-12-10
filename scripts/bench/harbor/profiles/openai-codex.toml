@@ -1,0 +1,19 @@
+# ChatGPT-subscription route. The operator must have run
+#   prx auth login --provider openai-codex
+# beforehand; this adapter never logs in. PRX inside the container has no
+# login of its own, so the logged-in store has to be handed over: list the
+# store files below (relative to auth_source_dir). They are uploaded 0600 to
+# the trial's private config directory and removed with it.
+provider = "openai-codex"
+model = "gpt-5.2-codex"
+native_tools = false
+context_window = 272000    # PLACEHOLDER: set the real window of the model you run
+proxy = "none"             # the key proxy only speaks chat/completions
+auth_source_dir = "<operator PRX config dir>"
+auth_files = ["auth-profiles.json"]
+
+[prices]                   # PLACEHOLDERS: subscription route, leave 0.0 or set a budget tariff
+input = 0.0
+output = 0.0
+cache_read = 0.0
+cache_write = 0.0

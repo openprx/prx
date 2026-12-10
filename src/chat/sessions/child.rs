@@ -1,0 +1,626 @@
+//! ChildSession ownership object (TUI-1a). Not wired to keys. Mailbox-cursor
+//! reconstruction is MSG-CORE.
+
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use super::approval::PendingApprovals;
+use crate::messaging::SessionAddr;
+use crate::tools::sessions_spawn::HistoryEntry;
+
+/// Provider binding without credentials (no key wiring).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderBinding {
+    /// Provider name.
+    pub provider: String,
+    /// Model id.
+    pub model: String,
+}
+
+/// One child session owned by the parent chat for its lifetime.
+pub struct ChildSession {
+    addr: SessionAddr,
+    history: Vec<HistoryEntry>,
+    provider: Option<ProviderBinding>,
+    approvals: PendingApprovals,
+    turn: Mutex<()>,
+    mailbox_projection: std::collections::BTreeMap<usize, Uuid>,
+    tool_calls: std::collections::BTreeMap<usize, Vec<crate::chat::session::ToolCallSummary>>,
+    mailbox_scope: Option<crate::messaging::mailbox::MailboxScope>,
+    _history_lease: Option<Box<dyn Send + Sync>>,
+}
+
+impl ChildSession {
+    /// Construct a live child session.
+    #[must_use]
+    pub fn new(addr: SessionAddr, provider: Option<ProviderBinding>) -> Self {
+        Self {
+            addr,
+            history: Vec::new(),
+            provider,
+            mailbox_projection: Default::default(),
+            tool_calls: Default::default(),
+            mailbox_scope: None,
+            _history_lease: None,
+            approvals: PendingApprovals::new(),
+            turn: Mutex::new(()),
+        }
+    }
+
+    /// Logical address. No run field.
+    #[must_use]
+    pub const fn addr(&self) -> &SessionAddr {
+        &self.addr
+    }
+
+    /// Registry-validated scope, available only after durable reconstruction.
+    #[must_use]
+    pub const fn mailbox_scope(&self) -> Option<&crate::messaging::mailbox::MailboxScope> {
+        self.mailbox_scope.as_ref()
+    }
+
+    /// This session's approval router.
+    #[must_use]
+    pub const fn approvals(&self) -> &PendingApprovals {
+        &self.approvals
+    }
+
+    /// History reconstructed from the registry.
+    #[must_use]
+    pub fn history(&self) -> &[HistoryEntry] {
+        &self.history
+    }
+
+    /// Provider binding, if any.
+    #[must_use]
+    pub const fn provider(&self) -> Option<&ProviderBinding> {
+        self.provider.as_ref()
+    }
+
+    /// Acquire the turn mutex.
+    pub fn lock_turn(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.turn.lock()
+    }
+
+    fn metadata(&self) -> ChildSessionMetadata {
+        ChildSessionMetadata {
+            addr: self.addr.clone(),
+            provider: self.provider.clone(),
+            mailbox_projection: self.mailbox_projection.clone(),
+        }
+    }
+}
+
+/// Child identity and relaunch metadata stored in the dedicated child-session record.
+/// History uses the record's normal turns; approvals and live handles are never saved.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChildSessionMetadata {
+    pub addr: SessionAddr,
+    pub provider: Option<ProviderBinding>,
+    /// Event identities of mailbox-projected turns; never a progress cursor.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mailbox_projection: std::collections::BTreeMap<usize, Uuid>,
+}
+
+#[derive(Serialize)]
+struct ScopedChatRecord {
+    #[serde(flatten)]
+    record: crate::chat::session::ChatSession,
+    #[serde(skip)]
+    scope: crate::messaging::mailbox::MailboxScope,
+    #[serde(skip)]
+    mailbox_turns: Vec<crate::memory::child_sessions::ChildMailboxTurn>,
+    #[serde(skip)]
+    lease: Box<dyn Send + Sync>,
+}
+impl std::ops::Deref for ScopedChatRecord {
+    type Target = crate::chat::session::ChatSession;
+    fn deref(&self) -> &Self::Target {
+        &self.record
+    }
+}
+impl std::ops::DerefMut for ScopedChatRecord {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.record
+    }
+}
+impl ScopedChatRecord {
+    fn parse(loaded: crate::memory::child_sessions::ScopedChildRecord) -> Result<Self> {
+        // Keep the opaque record's guard intact on parse failure. Its payload
+        // fields drop before its last (lease) field, including error unwinding.
+        let record = crate::chat::session::ChatSession::from_json(&loaded.record)?;
+        Ok(Self {
+            record,
+            scope: loaded.scope,
+            mailbox_turns: loaded.mailbox_turns,
+            lease: loaded.lease,
+        })
+    }
+}
+
+/// Durable child registry, isolated from the operator saved-chat namespace.
+#[derive(Clone)]
+pub struct ChildSessionRegistry {
+    memory: Arc<dyn crate::memory::Memory>,
+    workspace_id: Option<String>,
+}
+
+impl ChildSessionRegistry {
+    /// Use the same durable backend as the parent session registry.
+    pub fn new(memory: Arc<dyn crate::memory::Memory>) -> Self {
+        Self {
+            memory,
+            workspace_id: None,
+        }
+    }
+
+    /// Scope is explicit runtime context, never guessed from instance or JSON.
+    #[must_use]
+    pub fn with_workspace(mut self, workspace_id: String) -> Self {
+        self.workspace_id = Some(workspace_id);
+        self
+    }
+    fn context(&self, addr: &SessionAddr) -> Result<crate::memory::child_sessions::ChildSessionContext> {
+        Ok(crate::memory::child_sessions::ChildSessionContext {
+            workspace_id: self
+                .workspace_id
+                .clone()
+                .ok_or(crate::memory::child_sessions::ChildSessionError::UnboundScope)?,
+            addr: addr.clone(),
+        })
+    }
+
+    /// Existing canonical registry key; computing it grants no read authority.
+    pub fn canonical_session_key(addr: &SessionAddr) -> Result<String> {
+        Self::record_id(addr)
+    }
+
+    fn record_id(addr: &SessionAddr) -> Result<String> {
+        Ok(format!(
+            "child-{}",
+            hex::encode(Sha256::digest(serde_json::to_vec(addr)?))
+        ))
+    }
+
+    /// Mutate the complete stored record under the backend's transaction.
+    async fn update_record<F>(&self, addr: &SessionAddr, mut update: F) -> Result<ScopedChatRecord>
+    where
+        F: FnMut(Option<crate::chat::session::ChatSession>) -> Result<crate::chat::session::ChatSession>
+            + Send
+            + 'static,
+    {
+        let context = self.context(addr)?;
+        let key = Self::record_id(addr)?;
+        let addr = addr.clone();
+        let memory = Arc::clone(&self.memory);
+        crate::runtime::blocking::spawn_blocking(move || -> Result<_> {
+            let store = memory
+                .child_session_store()
+                .context("transactional child session store unsupported")?;
+            let json = store.update(&key, &context, &mut |old| {
+                let old = old.map(crate::chat::session::ChatSession::from_json).transpose()?;
+                if let Some(record) = &old {
+                    Self::validate_record(record, &addr, &key)?;
+                }
+                let record = update(old)?;
+                Self::validate_record(&record, &addr, &key)?;
+                Ok(record.to_json()?)
+            })?;
+            ScopedChatRecord::parse(json)
+        })
+        .await?
+    }
+
+    fn validate_record(record: &crate::chat::session::ChatSession, addr: &SessionAddr, key: &str) -> Result<()> {
+        anyhow::ensure!(
+            record.id == key
+                && record
+                    .child_session
+                    .as_ref()
+                    .is_some_and(|metadata| metadata.addr == *addr),
+            "child session registry address mismatch"
+        );
+        Ok(())
+    }
+
+    /// Create a record or replace only metadata/history, retaining the record's
+    /// title, creation time, usage and summaries. A stored `last_run` is kept.
+    pub async fn insert(&self, child: &ChildSession) -> Result<()> {
+        let metadata = child.metadata();
+        let history = child.history.clone();
+        let preserved_calls = child.tool_calls.clone();
+        let key = Self::record_id(child.addr())?;
+        self.update_record(child.addr(), move |old| {
+            let metadata = metadata.clone();
+            let mut record = old.unwrap_or_else(|| {
+                let mut record = crate::chat::session::ChatSession::new(
+                    metadata
+                        .provider
+                        .as_ref()
+                        .map_or("", |provider| provider.provider.as_str()),
+                    metadata
+                        .provider
+                        .as_ref()
+                        .map_or("", |provider| provider.model.as_str()),
+                );
+                record.id = key.clone();
+                record
+            });
+            record.child_session = Some(metadata);
+            record.turns = history
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| {
+                    let content = crate::chat::sanitize::sanitize_for_persistence(&entry.content);
+                    let tool_calls = preserved_calls.get(&index).cloned().unwrap_or_else(|| {
+                        record
+                            .turns
+                            .get(index)
+                            .filter(|turn| {
+                                turn.role == entry.role && turn.content == content && turn.timestamp == entry.timestamp
+                            })
+                            .map_or_else(Vec::new, |turn| turn.tool_calls.clone())
+                    });
+                    crate::chat::session::ChatTurn {
+                        role: entry.role.clone(),
+                        content,
+                        timestamp: entry.timestamp,
+                        tool_calls,
+                        context_handoff: false,
+                        tool_evidence: None,
+                        event_id: None,
+                    }
+                })
+                .collect();
+            record.updated_at = chrono::Utc::now();
+            Ok(record)
+        })
+        .await?;
+        Ok(())
+    }
+
+    async fn load_record(&self, addr: &SessionAddr) -> Result<ScopedChatRecord> {
+        let context = self.context(addr)?;
+        let key = Self::record_id(addr)?;
+        let memory = Arc::clone(&self.memory);
+        let json = crate::runtime::blocking::spawn_blocking(move || {
+            memory
+                .child_session_store()
+                .context("transactional child session store unsupported")?
+                .load(&key, &context)?
+                .context("child session not in registry")
+        })
+        .await??;
+        let record = ScopedChatRecord::parse(json)?;
+        Self::validate_record(&record, addr, &Self::record_id(addr)?)?;
+        Ok(record)
+    }
+
+    /// Reopen the durable registry record only. Ask dies; no worker is revived.
+    pub async fn reconstruct(&self, addr: &SessionAddr) -> Result<ChildSession> {
+        let ScopedChatRecord {
+            record,
+            scope,
+            mailbox_turns,
+            lease,
+        } = self.load_record(addr).await?;
+        let metadata = record.child_session.context("session has no child identity")?;
+        anyhow::ensure!(metadata.addr == *addr, "child session registry address mismatch");
+        let event_ids: Vec<_> = mailbox_turns.iter().map(|turn| turn.event_id).collect();
+        let mut fresh: std::collections::BTreeMap<_, _> =
+            mailbox_turns.into_iter().map(|turn| (turn.event_id, turn)).collect();
+        let unique: std::collections::BTreeSet<_> = metadata.mailbox_projection.values().copied().collect();
+        anyhow::ensure!(
+            unique.len() == metadata.mailbox_projection.len()
+                && metadata
+                    .mailbox_projection
+                    .keys()
+                    .all(|index| *index < record.turns.len()),
+            crate::memory::child_sessions::ChildSessionError::InvalidRecord
+        );
+        let mut history = Vec::new();
+        let mut projection = std::collections::BTreeMap::new();
+        let mut tool_calls = std::collections::BTreeMap::new();
+        for (index, turn) in record.turns.into_iter().enumerate() {
+            if let Some(event) = metadata.mailbox_projection.get(&index) {
+                if let Some(turn) = fresh.remove(event) {
+                    projection.insert(history.len(), turn.event_id);
+                    history.push(HistoryEntry {
+                        role: "user".into(),
+                        content: turn.content,
+                        timestamp: turn.timestamp,
+                    });
+                }
+            } else {
+                if !turn.tool_calls.is_empty() {
+                    tool_calls.insert(history.len(), turn.tool_calls);
+                }
+                history.push(HistoryEntry {
+                    role: turn.role,
+                    content: turn.content,
+                    timestamp: turn.timestamp,
+                });
+            }
+        }
+        for id in event_ids {
+            if let Some(turn) = fresh.remove(&id) {
+                projection.insert(history.len(), turn.event_id);
+                history.push(HistoryEntry {
+                    role: "user".into(),
+                    content: turn.content,
+                    timestamp: turn.timestamp,
+                });
+            }
+        }
+        Ok(ChildSession {
+            addr: metadata.addr,
+            history,
+            provider: metadata.provider,
+            approvals: PendingApprovals::new(),
+            turn: Mutex::new(()),
+            mailbox_projection: projection,
+            tool_calls,
+            mailbox_scope: Some(scope),
+            _history_lease: Some(lease),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn addr(session: &str) -> SessionAddr {
+        SessionAddr::new("prx-default", "owner-a", session, Some("main"))
+    }
+
+    #[test]
+    fn two_child_sessions_hold_independent_approvals() {
+        let a = ChildSession::new(addr("child-a"), None);
+        let b = ChildSession::new(addr("child-b"), None);
+        a.approvals().test_register("run-a");
+        assert!(
+            a.approvals().is_pending("run-a"),
+            "two child sessions hold independent approvals: expected messaging contract changed"
+        );
+        assert!(
+            !b.approvals().is_pending("run-a"),
+            "two child sessions hold independent approvals: expected messaging contract changed"
+        );
+        assert!(
+            !a.approvals().is_pending("run-b"),
+            "two child sessions hold independent approvals: expected messaging contract changed"
+        );
+        b.approvals().test_register("run-b");
+        assert!(
+            b.approvals().is_pending("run-b"),
+            "two child sessions hold independent approvals: expected messaging contract changed"
+        );
+        assert!(
+            !a.approvals().is_pending("run-b"),
+            "two child sessions hold independent approvals: expected messaging contract changed"
+        );
+    }
+
+    #[tokio::test]
+    async fn child_session_reconstructs_from_registry() {
+        let dir = tempfile::TempDir::new().expect("test: registry directory");
+        let registry = ChildSessionRegistry::new(Arc::new(
+            crate::memory::SqliteMemory::new(dir.path()).expect("test: registry backend"),
+        ))
+        .with_workspace("prx_workspace".to_owned());
+        let mut live = ChildSession::new(
+            addr("child-a"),
+            Some(ProviderBinding {
+                provider: "openrouter".into(),
+                model: "m".into(),
+            }),
+        );
+        live.history.push(HistoryEntry {
+            role: "user".into(),
+            content: "hello".into(),
+            timestamp: chrono::Utc::now(),
+        });
+        live.approvals().test_register("ask-1");
+        registry.insert(&live).await.expect("test: persist child");
+        drop(live);
+        drop(registry);
+        let registry = ChildSessionRegistry::new(Arc::new(
+            crate::memory::SqliteMemory::new(dir.path()).expect("test: reopened registry backend"),
+        ))
+        .with_workspace("prx_workspace".to_owned());
+        let restored = registry.reconstruct(&addr("child-a")).await.expect("test: reconstruct");
+        assert_eq!(
+            restored.addr(),
+            &addr("child-a"),
+            "child session reconstructs from registry: expected messaging contract changed"
+        );
+        assert_eq!(
+            restored.history().len(),
+            1,
+            "child session reconstructs from registry: expected messaging contract changed"
+        );
+        assert_eq!(
+            restored.provider().map(|p| p.provider.as_str()),
+            Some("openrouter"),
+            "child session reconstructs from registry: expected messaging contract changed"
+        );
+        assert!(!restored.approvals().is_pending("ask-1"), "in-memory Ask dies");
+    }
+
+    #[tokio::test]
+    async fn child_registry_is_excluded_from_picker_resume_and_latest() {
+        let dir = tempfile::tempdir().expect("test: session database");
+        let memory: Arc<dyn crate::memory::Memory> =
+            Arc::new(crate::memory::SqliteMemory::new(dir.path()).expect("test: sqlite"));
+        let registry = ChildSessionRegistry::new(Arc::clone(&memory)).with_workspace("prx_workspace".to_owned());
+        let child = ChildSession::new(addr("child-a"), None);
+        registry.insert(&child).await.expect("test: insert child");
+        assert!(
+            memory
+                .list(Some(&crate::memory::MemoryCategory::Conversation), None)
+                .await
+                .expect("test: operator namespace")
+                .is_empty(),
+            "child records must never be written into operator memories"
+        );
+        assert!(
+            crate::chat::session_store::saved_chat_sessions(memory.as_ref())
+                .await
+                .expect("test: picker")
+                .is_empty(),
+            "child registry is excluded from picker resume and latest: expected messaging contract changed"
+        );
+        assert!(
+            crate::chat::session_store::load_latest_session(memory.as_ref())
+                .await
+                .expect("test: latest")
+                .is_none(),
+            "child registry is excluded from picker resume and latest: expected messaging contract changed"
+        );
+        assert!(
+            crate::chat::session_store::load_session_by_id(
+                memory.as_ref(),
+                &ChildSessionRegistry::record_id(child.addr()).expect("test: id")
+            )
+            .await
+            .expect("test: resume")
+            .is_none(),
+            "child registry is excluded from picker resume and latest: expected messaging contract changed"
+        );
+        let mut operator = crate::chat::session::ChatSession::new("prx_provider", "prx_model");
+        operator.updated_at = chrono::DateTime::from_timestamp(1, 0).expect("test: old time");
+        crate::chat::session_store::save_session(memory.as_ref(), &operator)
+            .await
+            .expect("test: save operator");
+        // Also hide marked blobs written by the earlier, never-activated API.
+        let mut legacy = registry.load_record(child.addr()).await.expect("test: child record");
+        legacy.id = "prx-legacy-child".into();
+        crate::chat::session_store::save_session(memory.as_ref(), &legacy)
+            .await
+            .expect("test: legacy blob");
+        // The child record is now the newest activity in the store.
+        registry.insert(&child).await.expect("test: newest child activity");
+        let picker = crate::chat::session_store::saved_chat_sessions(memory.as_ref())
+            .await
+            .expect("test: picker");
+        assert_eq!(
+            picker.len(),
+            1,
+            "child registry is excluded from picker resume and latest: expected messaging contract changed"
+        );
+        assert_eq!(
+            picker.first().expect("test: operator row").id,
+            operator.id,
+            "child registry is excluded from picker resume and latest: expected messaging contract changed"
+        );
+        assert_eq!(
+            crate::chat::session_store::load_latest_session(memory.as_ref())
+                .await
+                .expect("test: latest")
+                .expect("test: operator")
+                .id,
+            operator.id,
+            "child registry is excluded from picker resume and latest: expected messaging contract changed"
+        );
+        assert!(
+            crate::chat::session_store::load_session_by_id(memory.as_ref(), &legacy.id)
+                .await
+                .expect("test: legacy direct resume")
+                .is_none(),
+            "child registry is excluded from picker resume and latest: expected messaging contract changed"
+        );
+        registry
+            .reconstruct(child.addr())
+            .await
+            .expect("test: child still reconstructs");
+    }
+
+    async fn rich_child(registry: &ChildSessionRegistry) -> ChildSession {
+        let mut child = ChildSession::new(addr("child-a"), None);
+        child.history.push(HistoryEntry {
+            role: "assistant".into(),
+            content: "prx result".into(),
+            timestamp: chrono::Utc::now(),
+        });
+        registry.insert(&child).await.expect("test: insert child");
+        registry
+            .update_record(child.addr(), |old| {
+                let mut record = old.expect("test: stored child");
+                record.title = "prx preserved title".into();
+                record.created_at = chrono::DateTime::from_timestamp(1, 0).expect("test: creation time");
+                record
+                    .token_usage_records
+                    .push(crate::llm::route_decision::MeteredTokenUsageRecord {
+                        root_agent: None,
+                        settlement_id: Some("prx-settlement".into()),
+                        provider: "prx_provider".into(),
+                        model: "prx_model".into(),
+                        prompt_tokens: 2,
+                        completion_tokens: 3,
+                        total_tokens: 5,
+                        cache_creation_input_tokens: 0,
+                        cache_read_input_tokens: 0,
+                        source: crate::llm::route_decision::TokenUsageSource::Reported,
+                        cost_usd: Some(0.25),
+                        settlement_class: None,
+                    });
+                record
+                    .background_sessions
+                    .push(crate::chat::sessions::PersistedSessionSummary {
+                        id: "prx-summary".into(),
+                        seq: 1,
+                        kind: "agent".into(),
+                        origin: "model".into(),
+                        status: "completed".into(),
+                        title: "prx task".into(),
+                        summary: "prx summary".into(),
+                        token_usage_records: Vec::new(),
+                        created_at: record.created_at,
+                    });
+                record
+                    .turns
+                    .first_mut()
+                    .expect("test: turn")
+                    .tool_calls
+                    .push(crate::chat::session::ToolCallSummary {
+                        name: "prx_probe".into(),
+                        args_preview: "{}".into(),
+                        success: true,
+                        task_id: Some(1),
+                        sequence: Some(2),
+                    });
+                Ok(record)
+            })
+            .await
+            .expect("test: rich record");
+        registry.reconstruct(child.addr()).await.expect("test: rich child")
+    }
+
+    #[tokio::test]
+    async fn insert_preserves_complete_child_record() {
+        let dir = tempfile::tempdir().expect("test: session database");
+        let registry = ChildSessionRegistry::new(Arc::new(
+            crate::memory::SqliteMemory::new(dir.path()).expect("test: sqlite"),
+        ))
+        .with_workspace("prx_workspace".to_owned());
+        let stale = rich_child(&registry).await;
+        let before = registry.load_record(stale.addr()).await.expect("test: before");
+        registry.insert(&stale).await.expect("test: insert old snapshot");
+        let after = registry.load_record(stale.addr()).await.expect("test: after");
+        let mut before = serde_json::to_value(before).expect("test: before JSON");
+        let mut after = serde_json::to_value(after).expect("test: after JSON");
+        for record in [&mut before, &mut after] {
+            record.as_object_mut().expect("test: record").remove("updated_at");
+        }
+        assert_eq!(
+            after, before,
+            "title, creation, usage, summaries and full tool-call history must survive"
+        );
+    }
+}

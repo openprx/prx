@@ -1,0 +1,9 @@
+#!/bin/bash
+# OpenPRX local pre-commit secret guard (activate via: git config core.hooksPath .githooks).
+set -o errexit -o nounset -o pipefail
+
+if type -P gitleaks >/dev/null 2>&1; then
+    gitleaks protect --redact --staged
+else # gitleaks binary absent
+    printf '[prx-pre-commit] notice: gitleaks unavailable in PATH; staged secret scan skipped.\n' >&2
+fi # end gitleaks check

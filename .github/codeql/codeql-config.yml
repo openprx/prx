@@ -1,0 +1,5 @@
+# OpenPRX CodeQL static-analysis path filter.
+# Integration tests under `tests/` intentionally embed synthetic malformed inputs
+# and dummy credential fixtures that produce noise in static security queries.
+paths-ignore: # excluded repository trees
+  - "tests/**" # integration and boundary test fixtures

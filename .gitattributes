@@ -1,0 +1,30 @@
+# OpenPRX Git line-ending normalization and binary asset rules.
+* text=auto eol=lf
+
+# Enforce LF line endings on Rust, shell, container, TOML, and YAML sources
+*.rs eol=lf text
+*.sh eol=lf text
+*.toml eol=lf text
+*.yaml eol=lf text
+*.yml eol=lf text
+Dockerfile* eol=lf text
+.github/** eol=lf text
+
+# Treat raster images, archives, and native binaries as non-diffable binary blobs
+*.png binary -text
+*.jpg binary -text
+*.jpeg binary -text
+*.gif binary -text
+*.ico binary -text
+*.woff2 binary -text
+*.ttf binary -text
+*.wasm binary -text
+*.zip binary -text
+*.tar binary -text
+*.tgz binary -text
+*.gz binary -text
+*.7z binary -text
+*.so binary -text
+*.dll binary -text
+*.exe binary -text
+*.a binary -text

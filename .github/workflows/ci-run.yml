@@ -1,0 +1,840 @@
+# OpenPRX Continuous Integration Pipeline
+name: CI Run # exact workflow display name required by release_gate.py
+
+on: # repository trigger events
+    push: # direct main landings
+        branches: ["main"] # production branch
+    pull_request: # pull requests targeting main
+        branches: ["main"] # target branch
+    workflow_dispatch:
+        inputs:
+            runner:
+                description: Force GitHub-hosted heavy jobs (manual runs always use GitHub)
+                type: choice
+                options: [github]
+                default: github
+
+concurrency: # cancel superseded runs on the same PR or commit SHA
+    group: "ci-${{ github.event.pull_request.number || github.sha }}" # concurrency key
+    cancel-in-progress: true # supersede older run
+
+permissions: # least-privilege default workflow token
+    contents: read # checkout read-only
+
+env: # global Cargo color diagnostics
+    CARGO_TERM_COLOR: "always" # force ANSI colors
+
+# Hosted and sandboxed QA runner policy enforced by scripts/ci/test_fastci_runner.py.
+# r5 QA cap: measure, then lower (hosted fallback unchanged).
+# Targets may be wiped by the host disk guard; builds recreate them.
+
+jobs:
+    changes: # classify diff scope and select heavy runner pool
+        name: "Detect Change Scope" # required job display name
+        runs-on: ubuntu-latest # lightweight Linux classifier
+        outputs: # scope flags consumed by downstream jobs
+            heavy_runner: ${{ steps.runner.outputs.heavy_runner }}
+            heavy_timeout: ${{ steps.runner.outputs.heavy_timeout }}
+            docs_only: "${{ steps.scope.outputs.docs_only }}"
+            docs_changed: "${{ steps.scope.outputs.docs_changed }}"
+            rust_changed: "${{ steps.scope.outputs.rust_changed }}"
+            workflow_changed: "${{ steps.scope.outputs.workflow_changed }}"
+            docs_files: "${{ steps.scope.outputs.docs_files }}"
+            base_sha: "${{ steps.scope.outputs.base_sha }}"
+        steps: # runner selection and diff classification
+            - name: Checkout full history for merge-base diffing
+              uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
+              with: { fetch-depth: 0 }
+
+            - name: Select heavy job runner
+              id: runner
+              env:
+                  HEAVY_RUNNER: ${{ (vars.PRX_CI_RUNNER == 'github' || inputs.runner == 'github') && '"ubuntu-latest"' || ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && '["self-hosted","linux","x64","prx-qa-sandboxed"]' || '"ubuntu-latest"' }}
+              run: |
+                  echo "heavy_runner=$HEAVY_RUNNER" >> "$GITHUB_OUTPUT"
+                  if [ "$HEAVY_RUNNER" = '"ubuntu-latest"' ]; then
+                      echo "heavy_timeout=45" >> "$GITHUB_OUTPUT"
+                  else
+                      echo "heavy_timeout=15" >> "$GITHUB_OUTPUT"
+                  fi
+
+            - name: Detect docs-only or Rust change scope
+              id: scope # change-scope output step
+              shell: bash # run bash scope script
+              env: # event and diff base inputs
+                  EVENT_NAME: "${{ github.event_name }}"
+                  BASE_SHA: "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}"
+              run: bash ./scripts/ci/detect_change_scope.sh
+
+    lint-all-features:
+        name: Lint Gate (Clippy, all features)
+        needs: [changes] # wait for scope classification
+        if: ${{ needs.changes.outputs.rust_changed == 'true' }}
+        runs-on: ${{ fromJSON(needs.changes.outputs.heavy_runner) }}
+        # r5 QA cap: measure, then lower (hosted fallback unchanged).
+        timeout-minutes: ${{ needs.changes.outputs.heavy_timeout == '45' && 25 || 50 }}
+        env:
+            CARGO_BUILD_JOBS: "4"
+            CARGO_INCREMENTAL: "0"
+        steps: # all-features strict delta lint stages
+            - name: Configure runner paths
+              env:
+                  TARGET_DIR: ${{ needs.changes.outputs.heavy_timeout == '45' && format('{0}/target', github.workspace) || format('/srv/ci-runner/target/{0}/{1}', runner.name, github.job) }}
+              run: |
+                  # Targets may be wiped by the host disk guard; builds recreate them.
+                  echo "CARGO_TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
+                  echo "PRX_GUARD_HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+                  if [ "$TARGET_DIR" != "$GITHUB_WORKSPACE/target" ]; then
+                      mkdir -p /srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin
+                      echo "CARGO_HOME=/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}" >> "$GITHUB_ENV"
+                      echo "/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin" >> "$GITHUB_PATH"
+                  fi
+            - name: Check out OpenPRX tree with history
+              uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
+              with: { fetch-depth: 0 }
+            - name: Install Rust toolchain with Clippy
+              uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
+              with: { toolchain: 1.99.0, components: clippy }
+            - if: needs.changes.outputs.heavy_timeout == '45'
+              uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+              with:
+                  key: clippy-all-features
+                  cache-on-failure: true
+            - name: Ensure swap for the cold prx clippy (hosted runner)
+              if: needs.changes.outputs.heavy_timeout == '45'
+              run: ./scripts/ci/ensure_hosted_swap.sh 24576
+            - name: Clippy, all features
+              timeout-minutes: ${{ needs.changes.outputs.heavy_timeout == '45' && 20 || 50 }}
+              env: # strict delta configuration
+                  BASE_SHA: "${{ needs.changes.outputs.base_sha }}"
+                  CLIPPY_CARGO_ARGS: --all-features
+              run: bash ./scripts/ci/rust_strict_delta_gate.sh
+            - name: Memory report
+              if: always() && needs.changes.outputs.heavy_timeout == '45'
+              run: |
+                  set -euo pipefail
+                  free -m
+                  swapon --show
+                  if dmesg_out="$(sudo -n dmesg 2>&1)"; then
+                      oom_lines="$(grep -iE 'out of memory|oom-kill|killed process' <<<"$dmesg_out" || [ "$?" -eq 1 ])"
+                      if [ -n "$oom_lines" ]; then tail -n 20 <<<"$oom_lines"; else echo "dmesg: no out-of-memory lines"; fi
+                  else
+                      echo "dmesg unreadable: $dmesg_out"
+                  fi
+            - name: Clean guard home
+              if: always()
+              run: rm -rf -- "${RUNNER_TEMP:?}/home"
+
+    ci-required: # final required status aggregator
+        name: "CI Required Gate" # required aggregate status gate
+        if: ${{ always() }}
+        needs: [contracts, windows-installer, changes, lint, lint-all-features, test, build, bench-check, windows-check, docs-only, non-rust, docs-quality, lint-feedback, owner-workflow-gate]
+        runs-on: ubuntu-latest # lightweight Linux aggregator
+        steps: # aggregate all required gate outcomes
+            - name: Evaluate aggregate CI status
+              shell: bash # bash evaluator
+              run: |
+                  set -o errexit -o nounset -o pipefail
+                  if [[ "${{ needs.changes.result }}" != "success" ]]; then
+                      printf 'Change-scope detection failed (%s).\n' "${{ needs.changes.result }}"
+                      exit 1 # scope job failed
+                  fi # end scope check
+
+                  if [[ "${{ needs.contracts.result }}" != "success" || "${{ needs.windows-installer.result }}" != "success" ]]; then
+                      printf 'Installer or toolchain contract gate failed (contracts=%s, windows=%s).\n' "${{ needs.contracts.result }}" "${{ needs.windows-installer.result }}"
+                      exit 1 # contracts failed
+                  fi # end contracts check
+
+                  ev_kind="${{ github.event_name }}"
+                  is_docs_only="${{ needs.changes.outputs.docs_only }}"
+                  has_rust="${{ needs.changes.outputs.rust_changed }}"
+                  has_docs="${{ needs.changes.outputs.docs_changed }}"
+                  has_wf="${{ needs.changes.outputs.workflow_changed }}"
+                  st_docs="${{ needs.docs-quality.result }}"
+                  st_wf_owner="${{ needs.owner-workflow-gate.result }}"
+
+                  if [[ "${ev_kind}" == "pull_request" && "${has_wf}" == "true" && "${st_wf_owner}" != "success" ]]; then
+                      printf 'Workflow definitions changed without required owner approval (%s).\n' "${st_wf_owner}"
+                      exit 1 # missing workflow owner approval
+                  fi # end workflow owner gate check
+
+                  if [[ "${is_docs_only}" == "true" || "${has_rust}" != "true" ]]; then
+                      if [[ "${ev_kind}" != "pull_request" && "${has_docs}" == "true" && "${st_docs}" != "success" ]]; then
+                          printf 'Non-Rust push touched documentation and docs-quality concluded %s.\n' "${st_docs}"
+                          exit 1 # push docs gate failed
+                      fi # end push docs check
+                      printf 'Fast-path gate succeeded (docs_only=%s, rust_changed=%s).\n' "${is_docs_only}" "${has_rust}"
+                      exit 0 # fast-path success
+                  fi # end fast-path branch
+
+                  for required_outcome in \
+                      "lint=${{ needs.lint.result }}" \
+                      "lint_all=${{ needs.lint-all-features.result }}" \
+                      "test=${{ needs.test.result }}" \
+                      "build=${{ needs.build.result }}" \
+                      "bench=${{ needs.bench-check.result }}" \
+                      "windows=${{ needs.windows-check.result }}"; do
+                      printf '%s\n' "${required_outcome}"
+                      if [[ "${required_outcome#*=}" != "success" ]]; then
+                          printf 'Required Rust gate did not succeed: %s\n' "${required_outcome}"
+                          exit 1 # required rust leg failed
+                      fi # end leg verdict check
+                  done # end required rust legs loop
+
+                  if [[ "${ev_kind}" != "pull_request" && "${has_docs}" == "true" && "${st_docs}" != "success" ]]; then
+                      printf 'Push touched documentation and docs-quality concluded %s.\n' "${st_docs}"
+                      exit 1 # push docs gate failed
+                  fi # end full-path push docs check
+
+                  printf 'All required OpenPRX CI gates passed.\n'
+
+    lint:
+        name: "Lint Gate (Format + Clippy + Strict Delta)" # required job display name
+        needs: [changes] # wait for scope classification
+        if: ${{ needs.changes.outputs.rust_changed == 'true' }}
+        runs-on: ${{ fromJSON(needs.changes.outputs.heavy_runner) }}
+        # r5 QA cap: measure, then lower (hosted fallback unchanged).
+        timeout-minutes: ${{ needs.changes.outputs.heavy_timeout == '45' && 25 || 50 }}
+        env:
+            CARGO_BUILD_JOBS: "4"
+            CARGO_INCREMENTAL: "0"
+        steps: # all-features strict delta lint stages # format, clippy strict delta, and machete checks
+            - name: Configure runner paths
+              env:
+                TARGET_DIR: ${{ needs.changes.outputs.heavy_timeout == '45' && format('{0}/target', github.workspace) || format('/srv/ci-runner/target/{0}/{1}', runner.name, github.job) }}
+              run: |
+                # Targets may be wiped by the host disk guard; builds recreate them.
+                echo "CARGO_TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
+                echo "PRX_GUARD_HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+                if [ "$TARGET_DIR" != "$GITHUB_WORKSPACE/target" ]; then
+                 mkdir -p /srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin
+                 echo "CARGO_HOME=/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}" >> "$GITHUB_ENV"
+                 echo "/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin" >> "$GITHUB_PATH"
+                fi
+            - name: Check out OpenPRX tree with history
+              uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
+              with: { fetch-depth: 0 }
+            - name: Install Rust toolchain with rustfmt and Clippy
+              uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
+              with: { toolchain: 1.99.0, components: "rustfmt, clippy" }
+            - if: needs.changes.outputs.heavy_timeout == '45'
+              uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+              with:
+                key: clippy-default
+            - name: Verify Rust formatting
+              run: cargo fmt --check --all
+            - name: Ensure swap for the cold prx clippy (hosted runner)
+              if: needs.changes.outputs.heavy_timeout == '45'
+              run: ./scripts/ci/ensure_hosted_swap.sh 24576
+            - name: Clippy default features strict delta gate
+              timeout-minutes: ${{ needs.changes.outputs.heavy_timeout == '45' && 20 || 50 }}
+              env: # base commit for line-delta filtering
+                BASE_SHA: "${{ needs.changes.outputs.base_sha }}"
+              run: bash ./scripts/ci/rust_strict_delta_gate.sh
+            - name: Install cargo-machete
+              run: command -v cargo-machete >/dev/null || cargo install cargo-machete --locked
+            - name: Run unused dependency gate
+              run: cargo machete
+            - name: Memory report
+              if: always() && needs.changes.outputs.heavy_timeout == '45'
+              run: |
+                set -euo pipefail
+                free -m
+                swapon --show
+                if dmesg_out="$(sudo -n dmesg 2>&1)"; then
+                 oom_lines="$(grep -iE 'out of memory|oom-kill|killed process' <<<"$dmesg_out" || [ "$?" -eq 1 ])"
+                 if [ -n "$oom_lines" ]; then tail -n 20 <<<"$oom_lines"; else echo "dmesg: no out-of-memory lines"; fi
+                else
+                 echo "dmesg unreadable: $dmesg_out"
+                fi
+            - name: Clean guard home
+              if: always()
+              run: rm -rf -- "${RUNNER_TEMP:?}/home"
+
+    architecture:
+        name: Architecture Boundaries
+        needs: [changes] # wait for scope classification
+        if: ${{ needs.changes.outputs.rust_changed == 'true' }}
+        runs-on: ${{ fromJSON(needs.changes.outputs.heavy_runner) }}
+        timeout-minutes: ${{ fromJSON(needs.changes.outputs.heavy_timeout) }}
+        env:
+            CARGO_BUILD_JOBS: "4"
+            CARGO_INCREMENTAL: "0"
+        steps: # all-features strict delta lint stages
+            - name: Configure runner paths
+              env:
+                TARGET_DIR: ${{ needs.changes.outputs.heavy_timeout == '45' && format('{0}/target', github.workspace) || format('/srv/ci-runner/target/{0}/{1}', runner.name, github.job) }}
+              run: |
+                # Targets may be wiped by the host disk guard; builds recreate them.
+                echo "CARGO_TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
+                echo "PRX_GUARD_HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+                if [ "$TARGET_DIR" != "$GITHUB_WORKSPACE/target" ]; then
+                 mkdir -p /srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin
+                 echo "CARGO_HOME=/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}" >> "$GITHUB_ENV"
+                 echo "/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin" >> "$GITHUB_PATH"
+                fi
+            - name: Check out OpenPRX tree
+              uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
+            - name: Install pinned Rust toolchain
+              uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
+              with: { toolchain: 1.99.0 }
+            # 252 source scanners that need no crate code: built on their own,
+            # optimized (4 s build, 26 s run; 10 minutes and over 60 s per probe
+            # when built unoptimized with the crate). `retired_feature` needs the
+            # crate and runs in a test shard.
+            - name: Build the architecture_boundaries binary
+              run: scripts/ci/build_architecture_boundaries.sh "$PWD/architecture-boundaries"
+            - name: Run architecture_boundaries (guard home, loopback-only network, no test over 60 s)
+              env:
+                PRX_GUARD_SUBCOMMAND: exec
+              run: |
+                set -o pipefail
+                python3 scripts/ci/observe_test_gate.py ./scripts/ci/test_home_guard.sh "$PWD/architecture-boundaries" 2>&1 | tee arch.log
+                if grep -q 'has been running for over 60 seconds' arch.log; then
+                 echo "a test exceeded the 60 s budget" >&2
+                 exit 1
+                fi
+                sed -nE 's/^test result: ok\. ([0-9]+) passed.*/\1/p' arch.log | tail -1 > executed.txt
+                test -s executed.txt
+            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              with:
+                name: arch-executed
+                path: executed.txt
+                retention-days: 1
+            - name: Clean guard home
+              if: always()
+              run: rm -rf -- "${RUNNER_TEMP:?}/home"
+
+    # The crate is one huge package: its 10k-test lib test binary is a single
+    # rustc that, built next to the other test binaries on a 16 GiB runner, got
+    # the job killed (SIGTERM, no message). Two archives are built in parallel
+    # instead: `lib` (the lib test binary) and `rest` (bins, integration tests,
+    # doc-tests). Debuginfo stays off; dependencies are optimized by
+    # [profile.dev.package."*"].
+    test-build:
+        name: Test Build (${{ matrix.name }})
+        needs: [changes] # wait for scope classification
+        if: ${{ needs.changes.outputs.rust_changed == 'true' }}
+        runs-on: ${{ fromJSON(needs.changes.outputs.heavy_runner) }}
+        # Hosted: 75 min (rest archive incl. doc-tests measured 26-46 min, 45 cancelled it); QA cap 50.
+        timeout-minutes: ${{ needs.changes.outputs.heavy_timeout == '45' && 75 || 50 }}
+        strategy:
+          fail-fast: false
+          matrix:
+            include:
+              # The lib archive carries the prebuilt prx binary through .config/nextest.toml archive.include.
+              - { name: lib, targets: --lib }
+              - { name: rest, targets: "--bins --test '*'" }
+        env:
+            CARGO_BUILD_JOBS: "4"
+            CARGO_INCREMENTAL: "0"
+            CARGO_PROFILE_TEST_DEBUG: "0"
+            CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: "true"
+            CARGO_PROFILE_TEST_OVERFLOW_CHECKS: "true"
+        steps: # compile nextest archives and execute doc-tests
+            - name: Configure runner paths
+              env:
+                TARGET_DIR: ${{ needs.changes.outputs.heavy_timeout == '45' && format('{0}/target', github.workspace) || format('/srv/ci-runner/target/{0}/{1}{2}', runner.name, github.job, matrix.name && format('-{0}', matrix.name) || '') }}
+              run: |
+                # Targets may be wiped by the host disk guard; builds recreate them.
+                echo "CARGO_TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
+                echo "PRX_GUARD_HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+                if [ "$TARGET_DIR" != "$GITHUB_WORKSPACE/target" ]; then
+                 mkdir -p /srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin
+                 echo "CARGO_HOME=/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}" >> "$GITHUB_ENV"
+                 echo "/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin" >> "$GITHUB_PATH"
+                fi
+            - name: Check out OpenPRX tree
+              uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
+            - name: Install pinned Rust toolchain
+              uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
+              with: { toolchain: 1.99.0 }
+            - if: needs.changes.outputs.heavy_timeout == '45'
+              uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+              with:
+                shared-key: test-archive-${{ matrix.name }}
+                cache-on-failure: true
+            - name: Install cargo-nextest
+              run: |
+                set -euo pipefail
+                BIN_DIR="${CARGO_HOME:-$HOME/.cargo}/bin"
+                RETRY=(--retry 5 --retry-all-errors --retry-delay 5 -fLsS)
+                version="$(cargo nextest --version 2>/dev/null || true)"
+                if ! grep -q "^cargo-nextest 0.9.151 " <<<"$version"; then
+                 # get.nexte.st has returned HTTP 504 upstream; fall back to the pinned GitHub release asset.
+                 if ! curl "${RETRY[@]}" https://get.nexte.st/0.9.151/linux | tar zxf - -C "$BIN_DIR"; then
+                 echo "get.nexte.st failed; falling back to the GitHub release asset"
+                 curl "${RETRY[@]}" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.151/cargo-nextest-0.9.151-x86_64-unknown-linux-gnu.tar.gz | tar zxf - -C "$BIN_DIR"
+                 fi
+                fi
+                version="$(cargo nextest --version)"
+                grep -q "^cargo-nextest 0.9.151 " <<<"$version"
+            # The all-features lib test crate is one rustc whose peak RSS is ~17 GiB (16.9 GiB measured at
+            # 3d38836b2 and 614280a44, CARGO_BUILD_JOBS=1 still 15.9 GiB). A hosted runner has 16 GiB RAM and
+            # only gets the image's 4 GiB /mnt swap when it has an Azure resource disk; without it the runner
+            # is lost mid-build (exit 143 or no log). Guarantee RAM + swap >= 24 GiB (peak + 40%) before compiling.
+            - name: Ensure swap for the lib test crate (hosted runner)
+              if: matrix.name == 'lib' && needs.changes.outputs.heavy_timeout == '45'
+              run: |
+                set -euo pipefail
+                free -m; swapon --show; df -h / /mnt 2>/dev/null || df -h /
+                ram_mib=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
+                swap_mib=$(awk '/SwapTotal/{print int($2/1024)}' /proc/meminfo)
+                need_mib=$(( 24576 - ram_mib - swap_mib ))
+                if [ "$need_mib" -le 0 ]; then echo "RAM ${ram_mib} MiB + swap ${swap_mib} MiB already >= 24 GiB"; exit 0; fi
+                dir=/
+                if mountpoint -q /mnt && [ "$(df -Pm /mnt | awk 'NR==2{print $4}')" -gt "$(df -Pm / | awk 'NR==2{print $4}')" ]; then dir=/mnt; fi
+                # Keep 6 GiB free for the target dir growth (~4.1 GiB measured in total) and the 153 MiB archive.
+                avail_mib=$(df -Pm "$dir" | awk 'NR==2{print $4}')
+                if [ $(( avail_mib - need_mib )) -lt 6144 ]; then
+                 echo "::error::cannot add ${need_mib} MiB swap on ${dir}: only ${avail_mib} MiB free"; exit 1
+                fi
+                swapfile="${dir%/}/prx-ci-swapfile"
+                sudo fallocate -l "${need_mib}M" "$swapfile"
+                sudo chmod 600 "$swapfile"
+                sudo mkswap "$swapfile" >/dev/null
+                sudo swapon "$swapfile"
+                free -m; swapon --show
+            # The signed-carry library test runs the real prx binary. Build it on its own so it never compiles
+            # beside the all-features lib test crate (hosted runner OOM, exit 143); archive.include ships it.
+            - name: Build the binaries before the lib test archive
+              if: matrix.name == 'lib'
+              run: cargo build --locked --all-features --profile test --bins
+            - name: Build the test archive
+              run: cargo nextest archive --locked --all-features ${{ matrix.targets }} --archive-file prx-tests-${{ matrix.name }}.tar.zst
+            - name: List every test (the sharded runs must add up to this)
+              run: |
+                set -euo pipefail
+                cargo nextest list --archive-file prx-tests-${{ matrix.name }}.tar.zst --workspace-remap "$GITHUB_WORKSPACE" --message-format json > list.json
+                python3 scripts/ci/nextest_test_count.py list.json | tee count.txt
+                sed -n 's/^sharded=//p' count.txt > sharded.txt
+                sed -n 's/^architecture=//p' count.txt > architecture.txt
+            - name: Run doc-tests (guard home, loopback-only network)
+              if: matrix.name == 'rest'
+              run: python3 scripts/ci/observe_test_gate.py ./scripts/ci/test_home_guard.sh --locked --all-features --doc
+            - if: needs.changes.outputs.heavy_timeout == '45'
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              with:
+                name: prx-tests-${{ matrix.name }}
+                path: prx-tests-${{ matrix.name }}.tar.zst
+                retention-days: 1
+                compression-level: 0
+            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              with:
+                name: sharded-${{ matrix.name }}
+                path: |
+                 sharded.txt
+                 architecture.txt
+                retention-days: 1
+            - name: Clean guard home
+              if: always()
+              run: rm -rf -- "${RUNNER_TEMP:?}/home"
+
+    test-shard:
+        name: Test Shard ${{ matrix.name }}
+        needs: [changes, test-build]
+        runs-on: ${{ fromJSON(needs.changes.outputs.heavy_runner) }}
+        timeout-minutes: ${{ needs.changes.outputs.heavy_timeout == '45' && 45 || 50 }}
+        strategy:
+          fail-fast: false
+          matrix:
+            include:
+              - { name: lib-1, archive: lib, targets: --lib, part: "1/3" }
+              - { name: lib-2, archive: lib, targets: --lib, part: "2/3" }
+              - { name: lib-3, archive: lib, targets: --lib, part: "3/3" }
+              - { name: rest-1, archive: rest, targets: "--bins --test '*'", part: "1/3" }
+              - { name: rest-2, archive: rest, targets: "--bins --test '*'", part: "2/3" }
+              - { name: rest-3, archive: rest, targets: "--bins --test '*'", part: "3/3" }
+        env:
+            CARGO_BUILD_JOBS: "4"
+            CARGO_INCREMENTAL: "0"
+        steps: # all-features strict delta lint stages
+            - name: Configure runner paths
+              env:
+                TARGET_DIR: ${{ needs.changes.outputs.heavy_timeout == '45' && format('{0}/target', github.workspace) || format('/srv/ci-runner/target/{0}/test-shards-{1}', runner.name, matrix.archive) }}
+              run: |
+                # Targets may be wiped by the host disk guard; builds recreate them.
+                echo "CARGO_TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
+                echo "PRX_GUARD_HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+                if [ "$TARGET_DIR" != "$GITHUB_WORKSPACE/target" ]; then
+                 # Match Test Build profiles for the QA shard-local compilation.
+                 {
+                 echo "CARGO_PROFILE_TEST_DEBUG=0"
+                 echo "CARGO_PROFILE_TEST_DEBUG_ASSERTIONS=true"
+                 echo "CARGO_PROFILE_TEST_OVERFLOW_CHECKS=true"
+                 } >> "$GITHUB_ENV"
+                 mkdir -p /srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin
+                 echo "CARGO_HOME=/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}" >> "$GITHUB_ENV"
+                 echo "/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin" >> "$GITHUB_PATH"
+                fi
+            - name: Check out OpenPRX tree
+              uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
+            - name: Install pinned Rust toolchain
+              uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
+              with: { toolchain: 1.99.0 }
+            - name: Install cargo-nextest
+              run: |
+                set -euo pipefail
+                BIN_DIR="${CARGO_HOME:-$HOME/.cargo}/bin"
+                RETRY=(--retry 5 --retry-all-errors --retry-delay 5 -fLsS)
+                version="$(cargo nextest --version 2>/dev/null || true)"
+                if ! grep -q "^cargo-nextest 0.9.151 " <<<"$version"; then
+                 # get.nexte.st has returned HTTP 504 upstream; fall back to the pinned GitHub release asset.
+                 if ! curl "${RETRY[@]}" https://get.nexte.st/0.9.151/linux | tar zxf - -C "$BIN_DIR"; then
+                 echo "get.nexte.st failed; falling back to the GitHub release asset"
+                 curl "${RETRY[@]}" https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.151/cargo-nextest-0.9.151-x86_64-unknown-linux-gnu.tar.gz | tar zxf - -C "$BIN_DIR"
+                 fi
+                fi
+                version="$(cargo nextest --version)"
+                grep -q "^cargo-nextest 0.9.151 " <<<"$version"
+            - if: needs.changes.outputs.heavy_timeout == '45'
+              uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4
+              with:
+                name: prx-tests-${{ matrix.archive }}
+            # Tests spawn the binary via env!("CARGO_BIN_EXE_prx"), a compile-time path under
+            # $GITHUB_WORKSPACE/target. Extract the archive there so that path exists in this job.
+            - name: Run shard ${{ matrix.part }} of ${{ matrix.archive }} (guard home, loopback-only network, 60 s per test)
+              if: needs.changes.outputs.heavy_timeout == '45'
+              env:
+                PRX_GUARD_SUBCOMMAND: nextest
+              run: |
+                set -euo pipefail
+                python3 scripts/ci/observe_test_gate.py ./scripts/ci/test_home_guard.sh \
+                 --archive-file prx-tests-${{ matrix.archive }}.tar.zst --workspace-remap "$GITHUB_WORKSPACE" \
+                 --extract-to "$GITHUB_WORKSPACE" --extract-overwrite \
+                 --profile ci --no-fail-fast \
+                 -E 'not (binary(architecture_boundaries) and not test(/^retired_feature::/))' \
+                 --partition hash:${{ matrix.part }} 2>&1 | tee shard.log
+            - name: Run shard ${{ matrix.part }} of ${{ matrix.archive }} on QA (guard home, loopback-only network, 60 s per test)
+              if: needs.changes.outputs.heavy_timeout != '45'
+              env:
+                PRX_GUARD_SUBCOMMAND: nextest
+              run: |
+                set -euo pipefail
+                python3 scripts/ci/observe_test_gate.py ./scripts/ci/test_home_guard.sh \
+                 --locked --all-features ${{ matrix.targets }} \
+                 --profile ci --no-fail-fast \
+                 -E 'not (binary(architecture_boundaries) and not test(/^retired_feature::/))' \
+                 --partition count:${{ matrix.part }} 2>&1 | tee shard.log
+            - name: Executed count must equal the shard's share of `nextest list`
+              if: needs.changes.outputs.heavy_timeout == '45'
+              run: |
+                set -euo pipefail
+                executed="$(sed 's/\x1b\[[0-9;]*m//g' shard.log | sed -nE 's/.*Summary.* ([0-9]+) tests? run.*/\1/p' | tail -1)"
+                cargo nextest list --archive-file prx-tests-${{ matrix.archive }}.tar.zst --workspace-remap "$GITHUB_WORKSPACE" \
+                 -E 'not (binary(architecture_boundaries) and not test(/^retired_feature::/))' --partition hash:${{ matrix.part }} \
+                 --message-format json > shard-list.json
+                expected="$(python3 scripts/ci/nextest_test_count.py shard-list.json | sed -n 's/^sharded=//p')"
+                echo "shard ${{ matrix.name }} (${{ matrix.part }}): executed=$executed listed=$expected"
+                [ "$executed" = "$expected" ]
+                echo "$executed" > executed.txt
+            - name: Executed count must equal the QA shard's share of `nextest list`
+              if: needs.changes.outputs.heavy_timeout != '45'
+              run: |
+                set -euo pipefail
+                executed="$(sed 's/\x1b\[[0-9;]*m//g' shard.log | sed -nE 's/.*Summary.* ([0-9]+) tests? run.*/\1/p' | tail -1)"
+                cargo nextest list --locked --all-features ${{ matrix.targets }} \
+                 -E 'not (binary(architecture_boundaries) and not test(/^retired_feature::/))' --partition count:${{ matrix.part }} \
+                 --message-format json > shard-list.json
+                expected="$(python3 scripts/ci/nextest_test_count.py shard-list.json | sed -n 's/^sharded=//p')"
+                echo "shard ${{ matrix.name }} (${{ matrix.part }}): executed=$executed listed=$expected"
+                [ "$executed" = "$expected" ]
+                echo "$executed" > executed.txt
+            - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+              with:
+                name: executed-${{ matrix.name }}
+                path: executed.txt
+                retention-days: 1
+            - name: Clean guard home
+              if: always()
+              run: rm -rf -- "${RUNNER_TEMP:?}/home"
+
+    mutants:
+        name: Mutants (advisory, in diff)
+        needs: [changes] # wait for scope classification
+        if: github.event_name == 'pull_request' && needs.changes.outputs.rust_changed == 'true'
+        runs-on: ${{ fromJSON(needs.changes.outputs.heavy_runner) }}
+        timeout-minutes: ${{ fromJSON(needs.changes.outputs.heavy_timeout) }}
+        # Advisory for the reviewer: never part of the required gate.
+        continue-on-error: true
+        env:
+            CARGO_BUILD_JOBS: "4"
+            CARGO_INCREMENTAL: "0"
+            CARGO_PROFILE_TEST_DEBUG: "0"
+        steps:
+            - name: Configure runner paths
+              env:
+                TARGET_DIR: ${{ needs.changes.outputs.heavy_timeout == '45' && format('{0}/target', github.workspace) || format('/srv/ci-runner/target/{0}/{1}', runner.name, github.job) }}
+              run: |
+                # Targets may be wiped by the host disk guard; builds recreate them.
+                echo "CARGO_TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
+                echo "PRX_GUARD_HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+                if [ "$TARGET_DIR" != "$GITHUB_WORKSPACE/target" ]; then
+                 mkdir -p /srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin
+                 echo "CARGO_HOME=/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}" >> "$GITHUB_ENV"
+                 echo "/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin" >> "$GITHUB_PATH"
+                fi
+            - name: Check out OpenPRX tree with history
+              uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
+              with: { fetch-depth: 0 }
+            - name: Install pinned Rust toolchain
+              uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
+              with: { toolchain: 1.99.0 }
+            - if: needs.changes.outputs.heavy_timeout == '45'
+              uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+              with:
+                key: mutants
+            - name: Install cargo-mutants
+              run: cargo install cargo-mutants --locked
+            - name: Mutate the diff, 10 minute box
+              env: # diff base commit
+                BASE_SHA: "${{ needs.changes.outputs.base_sha }}"
+              run: |
+                git diff "$BASE_SHA" HEAD -- 'src/**/*.rs' 'src/*.rs' > pr.diff
+                if [ ! -s pr.diff ]; then echo "no Rust source in the diff"; exit 0; fi
+                timeout 540 cargo mutants --in-diff pr.diff --baseline skip --test-tool nextest --jobs 2 --timeout 90 -- --lib --locked || echo "mutants exit $? (advisory)"
+                cat mutants.out/missed.txt 2>/dev/null || true
+            - name: Clean guard home
+              if: always()
+              run: rm -rf -- "${RUNNER_TEMP:?}/home"
+
+    bench-check:
+        name: Benchmarks (type-check)
+        needs: [changes] # wait for scope classification
+        if: ${{ needs.changes.outputs.rust_changed == 'true' }}
+        runs-on: ${{ fromJSON(needs.changes.outputs.heavy_runner) }}
+        timeout-minutes: ${{ fromJSON(needs.changes.outputs.heavy_timeout) }}
+        env:
+            CARGO_BUILD_JOBS: "4"
+            CARGO_INCREMENTAL: "0"
+        steps: # all-features strict delta lint stages
+            - name: Configure runner paths
+              env:
+                TARGET_DIR: ${{ needs.changes.outputs.heavy_timeout == '45' && format('{0}/target', github.workspace) || format('/srv/ci-runner/target/{0}/{1}', runner.name, github.job) }}
+              run: |
+                # Targets may be wiped by the host disk guard; builds recreate them.
+                echo "CARGO_TARGET_DIR=$TARGET_DIR" >> "$GITHUB_ENV"
+                echo "PRX_GUARD_HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+                if [ "$TARGET_DIR" != "$GITHUB_WORKSPACE/target" ]; then
+                 mkdir -p /srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin
+                 echo "CARGO_HOME=/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}" >> "$GITHUB_ENV"
+                 echo "/srv/ci-runner/cache/cargo-${{ github.event_name == 'push' && 'main' || 'pr' }}/bin" >> "$GITHUB_PATH"
+                fi
+            - name: Check out OpenPRX tree
+              uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
+            - name: Install pinned Rust toolchain
+              uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
+              with: { toolchain: 1.99.0 }
+            - if: needs.changes.outputs.heavy_timeout == '45'
+              uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+              with:
+                key: bench-check
+            - name: Type-check criterion benchmarks
+              run: cargo check --locked --profile ci --bench router_decision --bench prompt_render --bench tool_dispatch
+            - name: Clean guard home
+              if: always()
+              run: rm -rf -- "${RUNNER_TEMP:?}/home"
+
+    contracts:
+        name: Installer and Toolchain Contracts
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        steps: # fast contract and static governance gates
+            - name: Check out OpenPRX tree
+              uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
+            - name: Verify Rust toolchain alignment
+              run: ./scripts/ci/rust_toolchain_sync_gate.sh
+            - name: Verify one-click installer contract
+              run: ./scripts/ci/installer_contract_gate.sh
+            - name: Verify CI gate contracts
+              run: python3 -m unittest discover -s scripts/ci -p 'test_*.py'
+            - name: Verify benchmark adapter contracts
+              run: python3 -m unittest discover -s scripts/bench/harbor -p 'test_*.py'
+            - name: Verify source file size limit
+              run: python3 scripts/ci/source_size_gate.py
+            - name: Verify tracked markdown has no CJK
+              run: python3 scripts/ci/docs_cjk_gate.py
+
+    windows-installer:
+        name: Windows Installer Contract
+        runs-on: windows-latest
+        timeout-minutes: 5
+        steps: # PowerShell installer syntax verification
+            - name: Check out OpenPRX tree
+              uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
+            - name: Parse PowerShell installer
+              shell: pwsh
+              run: | # compile PowerShell scriptblock AST
+                $source = Get-Content -Raw install.ps1
+                [void][scriptblock]::Create($source)
+                Write-Host "PowerShell installer parsed successfully."
+
+    build:
+        name: "Build (Smoke)" # required job display name
+        needs: [changes] # wait for scope classification
+        if: ${{ needs.changes.outputs.rust_changed == 'true' }}
+        runs-on: ubuntu-latest # hosted Linux smoke compile
+        timeout-minutes: 20 # bounded smoke build timeout
+        steps: # debug binary compilation check
+            - name: Check out OpenPRX tree
+              uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
+            - name: Install pinned Rust toolchain
+              uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
+              with: { toolchain: 1.99.0 }
+            - uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+            - name: Disk space before smoke build
+              run: df -h / /tmp
+            - name: Compile locked binary smoke target
+              run: cargo build --verbose --locked
+
+    docs-quality: # markdownlint, CJK gate, and offline link check
+        name: "Docs Quality" # markdown lint, CJK gate, and added-link verification
+        needs: [changes] # wait for scope classification
+        if: ${{ needs.changes.outputs.docs_changed == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+        runs-on: ubuntu-latest # hosted Linux docs runner
+        timeout-minutes: 15 # bounded docs verification budget
+        steps: # markdownlint, CJK check, and offline lychee link scan
+            - name: Checkout full history for changed-line markdown diffing
+              uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
+              with: { fetch-depth: 0 }
+
+            - name: Lint modified Markdown lines
+              env: # diff base and modified doc list
+                BASE_SHA: "${{ needs.changes.outputs.base_sha }}"
+                DOCS_FILES: "${{ needs.changes.outputs.docs_files }}"
+              run: bash ./scripts/ci/docs_quality_gate.sh
+
+            - name: Verify zero CJK characters in tracked Markdown
+              run: python3 scripts/ci/docs_cjk_gate.py
+
+            - name: Extract newly added documentation links
+              id: added_links # link extraction output step
+              shell: bash # bash shell
+              env: # diff base and modified doc list
+                BASE_SHA: "${{ needs.changes.outputs.base_sha }}"
+                DOCS_FILES: "${{ needs.changes.outputs.docs_files }}"
+              run: | # extract added links
+                set -o errexit -o nounset -o pipefail
+                python3 scripts/ci/collect_changed_links.py --base "${BASE_SHA}" --docs-files "${DOCS_FILES}" --output .ci-added-links.txt
+                link_total="$(wc -l < .ci-added-links.txt | tr -d ' ')"
+                printf 'count=%s\n' "${link_total}" >> "${GITHUB_OUTPUT}"
+                if [[ "${link_total}" -gt 0 ]]; then
+                 cat -- .ci-added-links.txt
+                fi # end link preview
+
+            - name: Validate newly added links offline with lychee
+              if: ${{ steps.added_links.outputs.count != '0' }}
+              uses: lycheeverse/lychee-action@a8c4c7cb88f0c7386610c35eb25108e448569cb0 # lychee-action v2
+              with: { fail: true, args: "--offline --no-progress --format detailed .ci-added-links.txt" }
+              env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+
+            - name: Report zero newly added links
+              if: ${{ steps.added_links.outputs.count == '0' }}
+              run: printf 'Zero added links in modified documentation lines; lychee check skipped.\n'
+
+    lint-feedback: # post or remove PR lint failure comment
+        name: "Lint Feedback" # pull-request lint summary comment sync
+        if: ${{ github.event_name == 'pull_request' }}
+        needs: [changes, lint, lint-all-features, docs-quality] # wait for lint and docs gates
+        runs-on: ubuntu-latest # hosted Linux comment worker
+        permissions: { contents: read, pull-requests: write, issues: write }
+        steps: # invoke lint_feedback.js via github-script
+            - name: Checkout workflow helper scripts
+              uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
+            - name: Synchronize PR lint summary comment
+              if: ${{ always() }}
+              uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # github-script v8
+              env: # upstream job statuses
+                RUST_CHANGED: "${{ needs.changes.outputs.rust_changed }}"
+                DOCS_CHANGED: "${{ needs.changes.outputs.docs_changed }}"
+                LINT_RESULT: "${{ needs.lint.result }}"
+                LINT_DELTA_RESULT: "${{ needs.lint-all-features.result }}"
+                DOCS_RESULT: "${{ needs.docs-quality.result }}"
+              with: # load and execute helper module
+                script: | # run lint_feedback.js
+                 const syncFeedback = require('./.github/workflows/scripts/lint_feedback.js');
+                 await syncFeedback({ github, context, core });
+
+    owner-workflow-gate:
+        name: "Workflow Owner Approval" # enforce owner review on .github/workflows/** edits
+        needs: [changes] # wait for scope classification
+        if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.workflow_changed == 'true' }}
+        runs-on: ubuntu-latest # hosted Linux approval checker
+        permissions: { contents: read, pull-requests: read }
+        steps: # invoke ci_workflow_owner_approval.js
+            - name: Checkout workflow helper scripts
+              uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
+            - name: Verify workflow owner authorship or approval
+              uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # github-script v8
+              env: { WORKFLOW_OWNER_LOGINS: "${{ vars.WORKFLOW_OWNER_LOGINS }}" }
+              with: # load and execute workflow owner gate
+                script: | # run ci_workflow_owner_approval.js
+                 const verifyOwner = require('./.github/workflows/scripts/ci_workflow_owner_approval.js');
+                 await verifyOwner({ github, context, core });
+
+    test:
+        name: Test
+        needs: [changes, test-build, test-shard, architecture]
+        if: always() && needs.changes.outputs.rust_changed == 'true'
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        steps: # reconcile shard and architecture execution totals
+            - name: Every job must have passed
+              run: | # check upstream test legs
+                echo "build=${{ needs.test-build.result }} shards=${{ needs.test-shard.result }} architecture=${{ needs.architecture.result }}"
+                [ "${{ needs.test-build.result }}" = success ] && [ "${{ needs.test-shard.result }}" = success ] && [ "${{ needs.architecture.result }}" = success ]
+            - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4
+              with: { pattern: executed-*, path: executed }
+            - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4
+              with: { pattern: sharded-*, path: sharded }
+            - uses: actions/download-artifact@95815c38cf2ff2164869cbab79da8d1f422bc89e # v4
+              with: { name: arch-executed, path: arch }
+            - name: The architecture job ran exactly the architecture tests nextest lists
+              run: | # verify architecture test count
+                listed="$(cat sharded/*/architecture.txt | paste -sd+ - | bc)"
+                echo "architecture executed=$(cat arch/executed.txt), listed=$listed"
+                [ "$(cat arch/executed.txt)" = "$listed" ]
+            - name: The shards together ran exactly what nextest lists
+              run: | # verify sharded test count
+                executed="$(cat executed/*/executed.txt | paste -sd+ - | bc)"
+                listed="$(cat sharded/*/sharded.txt | paste -sd+ - | bc)"
+                echo "shards executed=$executed, nextest list (minus architecture_boundaries)=$listed"
+                [ "$executed" = "$listed" ]
+
+    windows-check:
+        name: "Windows Check" # required job display name
+        needs: [changes] # wait for scope classification
+        if: ${{ needs.changes.outputs.rust_changed == 'true' }}
+        runs-on: windows-latest # hosted Windows MSVC check
+        timeout-minutes: 35 # bounded Windows check timeout
+        steps: # type-check Windows binaries
+            - name: Check out OpenPRX tree
+              uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
+            - name: Install Windows MSVC Rust toolchain
+              uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
+              with: { toolchain: 1.99.0, targets: x86_64-pc-windows-msvc }
+            - name: Install system dependencies
+              run: choco install protoc --yes
+            - name: Restore Windows Cargo cache
+              uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # rust-cache v2.7.8
+              with: { key: x86_64-pc-windows-msvc-check }
+            - name: Check Windows binaries
+              run: cargo check --locked --target x86_64-pc-windows-msvc --bin prx --bin prx-node
+
+    docs-only: # fast-path marker for documentation-only changes
+        name: "Docs-Only Fast Path" # fast-path marker job
+        needs: [changes] # wait for scope classification
+        if: ${{ needs.changes.outputs.docs_only == 'true' }}
+        runs-on: ubuntu-latest # lightweight Linux marker
+        steps: # log fast-path activation
+            - name: Record documentation-only fast path
+              run: printf 'Documentation-only diff detected; Rust compile and test stages bypassed.\n'
+
+    non-rust: # fast-path marker for non-Rust changes
+        name: "Non-Rust Fast Path" # non-rust fast-path marker job
+        needs: [changes] # wait for scope classification
+        if: ${{ needs.changes.outputs.docs_only != 'true' && needs.changes.outputs.rust_changed != 'true' }}
+        runs-on: ubuntu-latest # lightweight Linux marker
+        steps: # log non-rust fast-path activation
+            - name: Record non-Rust fast path
+              run: printf 'Zero Rust-impacting paths touched; Rust compile and test stages bypassed.\n'

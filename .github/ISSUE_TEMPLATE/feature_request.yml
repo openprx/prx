@@ -1,0 +1,58 @@
+# OpenPRX structured capability proposal form.
+name: Feature Request # enhancement template
+description: Propose a new capability or architectural improvement for OpenPRX
+title: "[Feature]: " # issue title prefix
+labels: ["enhancement"] # default triage label
+body: # form fields
+  - type: markdown # proposal guidance
+    attributes: # markdown payload
+      value: | # engineering focus notice
+        Describe the concrete operator problem, trait/config boundary impact, and verification plan.
+        Keep examples free of personal data or live credentials (use `prx_user`, `example.com`, etc.).
+
+  - type: input # capability headline
+    id: headline # headline field id
+    attributes: # input attributes
+      label: Capability headline
+      description: Single-sentence summary of the proposed enhancement.
+      placeholder: "Support per-route request timeout overrides in [providers]"
+    validations: { required: true }
+
+  - type: textarea # motivation
+    id: motivation # motivation field id
+    attributes: # motivation attributes
+      label: Operator problem & motivation
+      description: What concrete workflow is blocked or suboptimal today?
+      placeholder: "Explain the real use case and why existing configuration is insufficient."
+    validations: { required: true }
+
+  - type: textarea # design sketch
+    id: design # design field id
+    attributes: # design attributes
+      label: Proposed design & contract surface
+      description: Affected traits (`Provider`, `Channel`, `Tool`, `Memory`), CLI flags, or `config.toml` keys.
+      placeholder: "Detail proposed trait implementation, config schema keys, and defaults."
+    validations: { required: true }
+
+  - type: textarea # explicit non-goals
+    id: boundaries # boundaries field id
+    attributes: # non-goal attributes
+      label: Explicit non-goals
+      description: What stays out of scope for this change?
+      placeholder: "List excluded behaviors to keep blast radius small."
+    validations: { required: true }
+
+  - type: textarea # risk and rollback
+    id: safety # safety field id
+    attributes: # safety attributes
+      label: Security, compatibility & rollback notes
+      description: Any impact on authentication, secrets, filesystem/network scope, or revert path.
+      placeholder: "Security impact: none / ...; Rollback: revert single module commit."
+    validations: { required: true }
+
+  - type: checkboxes # data hygiene confirmation
+    id: hygiene_confirm # checkboxes id
+    attributes: # hygiene attributes
+      label: Hygiene confirmation
+      options: # mandatory checks
+        - { label: "Examples use project-neutral placeholders with zero personal or secret data.", required: true }

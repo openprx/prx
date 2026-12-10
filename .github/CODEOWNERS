@@ -1,0 +1,26 @@
+# OpenPRX repository code ownership map (last matching pattern takes precedence).
+
+# Repository-wide fallback reviewer
+* @g1e2x87 # primary maintainer
+
+# Security-critical and runtime execution subsystems
+/Cargo.toml @g1e2x87 # crate manifest
+/Cargo.lock @g1e2x87 # dependency lockfile
+/deny.toml @g1e2x87 # supply-chain policy
+/src/security/** @g1e2x87 # security policy and secret store
+/src/runtime/** @g1e2x87 # runtime adapters
+/src/gateway/** @g1e2x87 # HTTP/WebSocket gateway
+/src/tools/** @g1e2x87 # agent tool execution
+/src/memory/** @g1e2x87 # SQLite and vector memory
+
+# Continuous integration and static analysis configs
+/.github/** @g1e2x87 # github automation root
+/.github/workflows/** @g1e2x87 # actions pipelines
+/.github/codeql/** @g1e2x87 # codeql scanning config
+
+# Architecture protocols and security policy documents
+/AGENTS.md @g1e2x87 # agent engineering protocol
+/CLAUDE.md @g1e2x87 # rust production standards
+/CONTRIBUTING.md @g1e2x87 # contributor workflow
+/SECURITY.md @g1e2x87 # vulnerability disclosure policy
+/docs/** @g1e2x87 # user and architecture docs

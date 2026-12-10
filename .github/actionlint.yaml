@@ -1,0 +1,4 @@
+# OpenPRX actionlint runner label declarations for sandboxed QA workers.
+self-hosted-runner: # custom runner configuration
+  labels: # registered QA runner tags
+    - prx-qa-sandboxed # isolated Linux x64 QA build/test worker

@@ -1,0 +1,89 @@
+# OpenPRX structured defect report form.
+name: Bug Report # defect report template
+description: File a reproducible bug report against OpenPRX
+title: "[Bug]: " # issue title prefix
+labels: ["bug"] # default triage label
+body: # form fields
+  - type: markdown # introductory notice
+    attributes: # markdown payload
+      value: | # privacy and repro guidance
+        Provide a minimal, deterministic reproduction so OpenPRX maintainers can diagnose the defect.
+        Redact all API tokens, credentials, private URLs, and personal identifiers prior to submission.
+
+  - type: input # concise summary field
+    id: summary # summary field id
+    attributes: # summary attributes
+      label: One-line summary
+      description: Concise description of the observed defect.
+      placeholder: "prx gateway returns HTTP 500 when ..."
+    validations: { required: true }
+
+  - type: dropdown # subsystem picker
+    id: subsystem # subsystem field id
+    attributes: # dropdown attributes
+      label: Subsystem
+      options: # OpenPRX subsystem list
+        - agent / runtime / daemon
+        - gateway / web-console
+        - providers
+        - channels
+        - memory / sqlite
+        - tools / mcp
+        - security / permissions
+        - cli / tui (prx chat)
+        - installer / ci / docs
+    validations: { required: true }
+
+  - type: dropdown # impact level picker
+    id: impact_tier # impact field id
+    attributes: # severity options
+      label: Impact level
+      options: # triage levels
+        - Critical (security boundary or data corruption)
+        - High (crash or core command unusable)
+        - Medium (degraded runtime behavior)
+        - Low (cosmetic or minor edge case)
+    validations: { required: true }
+
+  - type: textarea # reproduction steps
+    id: steps # steps field id
+    attributes: # steps attributes
+      label: Minimal reproduction steps
+      description: Exact CLI commands and minimal TOML snippet required to trigger the bug.
+      placeholder: | # sample commands
+        1. prx init --provider openrouter ...
+        2. prx chat --plain
+        3. Observe error output
+      render: bash # syntax highlight
+    validations: { required: true }
+
+  - type: textarea # observed vs expected
+    id: behavior # behavior field id
+    attributes: # behavior attributes
+      label: Observed vs. expected outcome
+      description: State what actually happened and what should have happened instead.
+      placeholder: "Observed: ...\nExpected: ..."
+    validations: { required: true }
+
+  - type: textarea # diagnostic logs
+    id: diagnostics # diagnostics field id
+    attributes: # log paste box
+      label: Sanitized logs or trace output
+      description: Optional stderr / tracing logs with all secrets removed.
+      render: text # plain text block
+    validations: { required: false }
+
+  - type: input # version metadata
+    id: environment # environment field id
+    attributes: # env details
+      label: Environment (prx version / commit SHA, rustc, OS & arch)
+      placeholder: "prx v0.9.6 (commit), rustc 1.99.0, macOS 15 arm64 / Ubuntu 24.04 x86_64"
+    validations: { required: true }
+
+  - type: checkboxes # pre-submission confirmations
+    id: confirmations # checkboxes id
+    attributes: # required hygiene checks
+      label: Submission checklist
+      options: # mandatory checkboxes
+        - { label: "Verified against the latest release or `main` / `next` branch.", required: true }
+        - { label: "Verified zero API keys, tokens, or personal identifiers appear in this report.", required: true }

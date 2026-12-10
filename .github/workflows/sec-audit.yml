@@ -1,0 +1,138 @@
+# OpenPRX supply-chain, license, advisory, and scheduled dynamic analysis workflow.
+name: Sec Audit # required exact workflow display name for release_gate.py
+
+on: # security pipeline triggers
+  push: # main branch landings touching code or dependency manifests
+    branches: ["main"] # production branch
+    paths: ["Cargo.toml", "Cargo.lock", "src/**", "deny.toml", "rust-toolchain.toml", ".cargo/audit.toml", ".github/workflows/sec-audit.yml"]
+  pull_request: # pull requests targeting main
+    branches: ["main"] # target branch
+    paths: ["Cargo.toml", "Cargo.lock", "src/**", "deny.toml", "rust-toolchain.toml", ".cargo/audit.toml", ".github/workflows/sec-audit.yml"]
+  schedule: # weekly deep security & dynamic checks (Mondays 06:00 UTC)
+    - cron: "0 6 * * 1" # weekly cadence
+  workflow_dispatch: # manual exact-SHA verification dispatch
+    inputs:
+      run_miri:
+        description: "Also run deep Miri UB Smoke (opt-in; requires >16 GB RAM)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency: # deduplicate in-flight runs per PR or ref
+  group: security-${{ github.event.pull_request.number || github.ref }} # concurrency key
+  cancel-in-progress: true # supersede older run
+
+permissions: # least-privilege token
+  contents: read # read-only checkout access
+
+env: # shared Cargo CLI environment
+  CARGO_TERM_COLOR: "always" # ANSI diagnostic colors
+
+jobs: # security verification jobs
+  audit: # RustSec vulnerability database check
+    name: Security Audit # required job display name in release_gate.py
+    runs-on: ubuntu-latest # hosted Linux runner
+    timeout-minutes: 35 # bounded job budget
+    steps: # cargo-audit execution
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # actions/checkout v4
+      - name: Provision pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain stable
+        with: { toolchain: 1.99.0 }
+      - name: Install locked cargo-audit binary
+        run: cargo install cargo-audit --version 0.22.2 --locked
+      - name: Verify Cargo.lock against RustSec advisories
+        run: cargo audit
+
+  deny: # cargo-deny license, ban, source, and advisory policy check
+    name: License & Supply Chain # required matrix prefix in release_gate.py
+    runs-on: ubuntu-latest # hosted Linux runner
+    timeout-minutes: 35 # bounded job budget
+    strategy: # split advisories from bans/licenses/sources
+      matrix: # two required release-gate legs
+        checks: ["advisories", "bans licenses sources"]
+    steps: # cargo-deny execution
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # actions/checkout v4
+      - name: Run cargo-deny policy check
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # cargo-deny-action v2
+        with: # check all features against deny.toml
+          command: check ${{ matrix.checks }}
+          arguments: --all-features
+
+  miri: # strict-provenance Miri check over pure-Rust slices
+    name: Miri UB Smoke # scheduled and opt-in manual UB smoke test
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_miri)
+    runs-on: ubuntu-latest # hosted Linux runner
+    timeout-minutes: 45 # bounded interpreter budget
+    steps: # miri execution
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # actions/checkout v4
+      - name: Provision nightly Rust with Miri component
+        uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # nightly miri
+        with: { toolchain: nightly, components: miri }
+      - name: Restore Cargo target cache
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # rust-cache v2.7.8
+      # Full-crate Miri execution is blocked by FFI calls inside ring (`OPENSSL_cpuid_setup`)
+      # and async/filesystem unit tests. Execute pure-computation slices (no FFI, tokio, or IO)
+      # under strict provenance to verify Stacked Borrows and UTF-8 / chunking invariants.
+      - name: Execute Miri strict-provenance suite
+        run: |
+          MIRIFLAGS="-Zmiri-strict-provenance" cargo +nightly miri test --lib -- \
+            agent::stream_buffer:: \
+            providers::utf8_stream:: \
+            memory::chunker::
+
+  coverage: # weekly LCOV coverage report
+    name: Coverage # scheduled llvm-cov pass
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest # hosted Linux runner
+    timeout-minutes: 60 # full test coverage budget
+    steps: # llvm-cov execution
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # actions/checkout v4
+      - name: Provision pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain stable
+        with: { toolchain: 1.99.0 }
+      - name: Restore Cargo target cache
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # rust-cache v2.7.8
+      - name: Install locked cargo-llvm-cov
+        run: cargo install cargo-llvm-cov --version 0.8.7 --locked
+      - name: Generate workspace LCOV report
+        run: cargo llvm-cov --workspace --lcov --output-path coverage.lcov
+
+  mutants: # weekly mutation candidate enumeration
+    name: Mutation Smoke # scheduled cargo-mutants smoke check
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest # hosted Linux runner
+    timeout-minutes: 60 # mutants enumeration budget
+    steps: # cargo-mutants execution
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # actions/checkout v4
+      - name: Provision pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain stable
+        with: { toolchain: 1.99.0 }
+      - name: Restore Cargo target cache
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # rust-cache v2.7.8
+      - name: Install locked cargo-mutants
+        run: cargo install cargo-mutants --version 27.1.0 --locked
+      - name: Enumerate workspace mutation targets
+        run: cargo mutants --workspace --list
+
+  fuzz: # weekly libFuzzer smoke run
+    name: Fuzz Smoke # scheduled cargo-fuzz target check
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest # hosted Linux runner
+    timeout-minutes: 45 # fuzz smoke budget
+    steps: # cargo-fuzz execution
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # actions/checkout v4
+      - name: Provision nightly Rust toolchain
+        uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # nightly rustc
+        with: { toolchain: nightly }
+      - name: Restore Cargo target cache
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # rust-cache v2.7.8
+      - name: Install locked cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Fuzz JSON tool-call parser for 60 seconds
+        run: cargo +nightly fuzz run parse_tool_call_json -- -max_total_time=60
