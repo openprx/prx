@@ -11,6 +11,87 @@ pub enum RouterIntent {
     Unknown,
 }
 
+const CODE_KEYWORDS_ASCII: &[&str] = &[
+    "code",
+    "debug",
+    "compile",
+    "build",
+    "function",
+    "class",
+    "fn ",
+    "impl",
+    "cargo",
+    "npm",
+    "rustc",
+    "clippy",
+    "pytest",
+    "refactor",
+    "traceback",
+    "stack trace",
+    "segfault",
+];
+
+const CODE_KEYWORDS_CJK: &[&str] = &[
+    "代码",
+    "源码",
+    "编译",
+    "调试",
+    "重构",
+    "函数",
+    "报错",
+    "修复bug",
+    "单元测试",
+    "补丁",
+];
+
+const SUMMARY_KEYWORDS_ASCII: &[&str] = &[
+    "summary",
+    "summarize",
+    "summarise",
+    "abstract",
+    "translate",
+    "translation",
+    "tl;dr",
+    "recap",
+];
+
+const SUMMARY_KEYWORDS_CJK: &[&str] = &["总结", "摘要", "概括", "提炼", "翻译", "译成", "简述"];
+
+const ANALYSIS_KEYWORDS_ASCII: &[&str] = &[
+    "analyze",
+    "analyse",
+    "analysis",
+    "evaluate",
+    "assess",
+    "compare",
+    "comparison",
+    "audit",
+    "tradeoff",
+    "trade-off",
+    "benchmark",
+    "architecture",
+];
+
+const ANALYSIS_KEYWORDS_CJK: &[&str] = &[
+    "分析",
+    "审计",
+    "评估",
+    "对比",
+    "比较",
+    "优缺点",
+    "架构",
+    "瓶颈",
+    "评分",
+];
+
+fn has_structural_code_markers(message: &str) -> bool {
+    message.contains("```")
+        || message.contains("pub fn ")
+        || message.contains("async fn ")
+        || message.contains("pub struct ")
+        || message.contains("let mut ")
+}
+
 pub fn infer_router_intent(task_intent: TaskIntent, message: &str) -> RouterIntent {
     if matches!(task_intent, TaskIntent::Delegate) {
         return RouterIntent::Tool;
@@ -22,40 +103,21 @@ pub fn infer_router_intent(task_intent: TaskIntent, message: &str) -> RouterInte
 
     let lower = message.to_lowercase();
 
-    if [
-        "code", "debug", "compile", "build", "function", "class", "fn ", "impl", "cargo", "npm",
-    ]
-    .iter()
-    .any(|keyword| lower.contains(keyword))
+    if has_structural_code_markers(&lower)
+        || CODE_KEYWORDS_ASCII.iter().any(|keyword| lower.contains(keyword))
+        || CODE_KEYWORDS_CJK.iter().any(|keyword| message.contains(keyword))
     {
         return RouterIntent::Code;
     }
 
-    if [
-        "summary",
-        "summarize",
-        "summarise",
-        "abstract",
-        "translate",
-        "translation",
-    ]
-    .iter()
-    .any(|keyword| lower.contains(keyword))
+    if SUMMARY_KEYWORDS_ASCII.iter().any(|keyword| lower.contains(keyword))
+        || SUMMARY_KEYWORDS_CJK.iter().any(|keyword| message.contains(keyword))
     {
         return RouterIntent::Summary;
     }
 
-    if [
-        "analyze",
-        "analyse",
-        "analysis",
-        "evaluate",
-        "assess",
-        "compare",
-        "comparison",
-    ]
-    .iter()
-    .any(|keyword| lower.contains(keyword))
+    if ANALYSIS_KEYWORDS_ASCII.iter().any(|keyword| lower.contains(keyword))
+        || ANALYSIS_KEYWORDS_CJK.iter().any(|keyword| message.contains(keyword))
     {
         return RouterIntent::Analysis;
     }
@@ -90,6 +152,26 @@ mod tests {
     }
 
     #[test]
+    fn infer_cjk_and_structural_intents() {
+        assert_eq!(
+            infer_router_intent(TaskIntent::Stream, "请帮我重构这段函数并修复编译报错"),
+            RouterIntent::Code
+        );
+        assert_eq!(
+            infer_router_intent(TaskIntent::Stream, "请重点审计决策体系和路由评分的架构瓶颈"),
+            RouterIntent::Analysis
+        );
+        assert_eq!(
+            infer_router_intent(TaskIntent::Stream, "请总结并翻译这份发布说明"),
+            RouterIntent::Summary
+        );
+        assert_eq!(
+            infer_router_intent(TaskIntent::Stream, "Here is snippet:\n```rust\nlet x = 1;\n```"),
+            RouterIntent::Code
+        );
+    }
+
+    #[test]
     fn infer_summary_and_analysis_intents_from_english_keywords() {
         assert_eq!(
             infer_router_intent(TaskIntent::Stream, "write a summary of this thread"),
@@ -109,7 +191,7 @@ mod tests {
         );
     }
 
-    /// A request the English table cannot read stays on the neutral default
+    /// A request the keyword tables cannot read stays on the neutral default
     /// rather than being forced into a specialised bucket.
     #[test]
     fn requests_without_english_keywords_fall_back_to_conversation() {

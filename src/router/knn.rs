@@ -9,6 +9,7 @@ use crate::memory::{Memory, MemoryCategory};
 use crate::self_system::SELF_SYSTEM_SESSION_ID;
 
 pub const MIN_RECORDS_FOR_KNN: usize = 10;
+pub const MAX_KNN_HISTORY_RECORDS: usize = 512;
 const ROUTER_HISTORY_CATEGORY: &str = "router_history";
 const ROUTER_HISTORY_KEY_PREFIX: &str = "router/history/";
 const MIN_DISTANCE_EPSILON: f32 = 1.0e-6;
@@ -73,7 +74,41 @@ impl KnnStore {
                 MemoryCategory::Custom(ROUTER_HISTORY_CATEGORY.to_string()),
                 Some(SELF_SYSTEM_SESSION_ID),
             )
+            .await?;
+        self.evict_excess().await;
+        Ok(())
+    }
+
+    async fn evict_excess(&self) {
+        let Ok(entries) = self
+            .memory
+            .list(
+                Some(&MemoryCategory::Custom(ROUTER_HISTORY_CATEGORY.to_string())),
+                Some(SELF_SYSTEM_SESSION_ID),
+            )
             .await
+        else {
+            return;
+        };
+
+        let mut records: Vec<(i64, String)> = entries
+            .into_iter()
+            .filter(|entry| entry.key.starts_with(ROUTER_HISTORY_KEY_PREFIX))
+            .map(|entry| {
+                let ts = serde_json::from_str::<StoredQueryRecord>(&entry.content)
+                    .map_or(0_i64, |parsed| parsed.timestamp);
+                (ts, entry.key)
+            })
+            .collect();
+
+        if records.len() <= MAX_KNN_HISTORY_RECORDS {
+            return;
+        }
+        records.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        let overflow = records.len().saturating_sub(MAX_KNN_HISTORY_RECORDS);
+        for (_, key) in records.into_iter().take(overflow) {
+            let _ = self.memory.forget(&key).await;
+        }
     }
 
     pub async fn search(&self, embedding: &[f32], k: usize) -> Result<Vec<(String, f32)>> {

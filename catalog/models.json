@@ -298,7 +298,7 @@
           "code"
         ],
         "latency_ms": 3500,
-        "quality_rank": 1000
+        "quality_rank": 1190
       }
     },
     {
@@ -363,7 +363,7 @@
           "translation"
         ],
         "latency_ms": 800,
-        "quality_rank": 1000
+        "quality_rank": 940
       }
     },
     {
@@ -425,7 +425,7 @@
           "translation"
         ],
         "latency_ms": 800,
-        "quality_rank": 1000
+        "quality_rank": 1025
       },
       "pricing": {
         "unit": "usd_per_1m_tokens",
@@ -501,7 +501,7 @@
           "translation"
         ],
         "latency_ms": 800,
-        "quality_rank": 1000
+        "quality_rank": 1025
       }
     },
     {
@@ -624,7 +624,7 @@
           "code"
         ],
         "latency_ms": 3000,
-        "quality_rank": 1000
+        "quality_rank": 1175
       },
       "pricing": {
         "unit": "usd_per_1m_tokens",
@@ -692,7 +692,7 @@
           "code"
         ],
         "latency_ms": 3000,
-        "quality_rank": 1000
+        "quality_rank": 1185
       },
       "pricing": {
         "unit": "usd_per_1m_tokens",
@@ -767,7 +767,7 @@
           "code"
         ],
         "latency_ms": 3000,
-        "quality_rank": 1000
+        "quality_rank": 1200
       }
     },
     {
@@ -890,7 +890,7 @@
           "summary"
         ],
         "latency_ms": 2000,
-        "quality_rank": 1000
+        "quality_rank": 1140
       },
       "pricing": {
         "unit": "usd_per_1m_tokens",
@@ -2313,7 +2313,7 @@
           "long_doc"
         ],
         "latency_ms": 800,
-        "quality_rank": 1000
+        "quality_rank": 990
       }
     },
     {
@@ -2376,7 +2376,7 @@
           "code"
         ],
         "latency_ms": 2000,
-        "quality_rank": 1000
+        "quality_rank": 1135
       },
       "pricing": {
         "unit": "usd_per_1m_tokens",
@@ -2423,7 +2423,7 @@
           "translation"
         ],
         "latency_ms": 800,
-        "quality_rank": 1000
+        "quality_rank": 970
       },
       "parameters": {
         "max_output_tokens": {
@@ -2489,10 +2489,11 @@
         "cost_per_million_tokens": 2,
         "categories": [
           "code",
-          "reasoning"
+          "reasoning",
+          "analysis"
         ],
         "latency_ms": 2000,
-        "quality_rank": 1000
+        "quality_rank": 1170
       },
       "parameters": {
         "max_output_tokens": {
@@ -4302,7 +4303,7 @@
           "code"
         ],
         "latency_ms": 500,
-        "quality_rank": 1000
+        "quality_rank": 950
       },
       "pricing": {
         "unit": "usd_per_1m_tokens",
@@ -4641,7 +4642,7 @@
           "analysis"
         ],
         "latency_ms": 1500,
-        "quality_rank": 1000
+        "quality_rank": 1175
       }
     },
     {
@@ -4761,7 +4762,7 @@
           "code"
         ],
         "latency_ms": 2000,
-        "quality_rank": 1000
+        "quality_rank": 1085
       }
     },
     {
@@ -4826,7 +4827,7 @@
           "translation"
         ],
         "latency_ms": 800,
-        "quality_rank": 1000
+        "quality_rank": 965
       }
     },
     {
@@ -5670,10 +5671,11 @@
         "categories": [
           "code",
           "reasoning",
-          "conversation"
+          "conversation",
+          "analysis"
         ],
         "latency_ms": 1500,
-        "quality_rank": 1000
+        "quality_rank": 1165
       },
       "parameters": {
         "max_output_tokens": {
@@ -5792,7 +5794,7 @@
           "long_doc"
         ],
         "latency_ms": 1000,
-        "quality_rank": 1000
+        "quality_rank": 1030
       }
     },
     {
@@ -5885,7 +5887,7 @@
           "long_doc"
         ],
         "latency_ms": 2000,
-        "quality_rank": 1000
+        "quality_rank": 1090
       }
     },
     {
@@ -6017,7 +6019,7 @@
           "summary"
         ],
         "latency_ms": 1500,
-        "quality_rank": 1000
+        "quality_rank": 1080
       }
     },
     {
@@ -6058,7 +6060,7 @@
           "translation"
         ],
         "latency_ms": 1500,
-        "quality_rank": 1000
+        "quality_rank": 1050
       }
     },
     {
@@ -6132,7 +6134,7 @@
           "code"
         ],
         "latency_ms": 1200,
-        "quality_rank": 1000
+        "quality_rank": 1095
       }
     },
     {
@@ -7835,7 +7837,7 @@
           "code"
         ],
         "latency_ms": 2000,
-        "quality_rank": 1000
+        "quality_rank": 1110
       }
     },
     {

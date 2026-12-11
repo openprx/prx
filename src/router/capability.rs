@@ -13,6 +13,8 @@ struct RouterMetricsSnapshot {
     dynamic_elo: f32,
     success_rate: f32,
     recent_latency_ms: u32,
+    #[serde(default)]
+    sample_count: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -43,6 +45,7 @@ pub struct ModelCapabilityEntry {
     pub dynamic_elo: f32,
     pub success_rate: f32,
     pub recent_latency_ms: u32,
+    pub sample_count: u32,
 }
 
 impl ModelCapabilityEntry {
@@ -54,6 +57,10 @@ impl ModelCapabilityEntry {
             let latency = load_latency_snapshot(memory, &model.model_id).await;
 
             let dynamic_elo = metrics.as_ref().map_or(model.elo_rating, |metrics| metrics.dynamic_elo);
+            let sample_count = metrics
+                .as_ref()
+                .map_or(0, |value| value.sample_count)
+                .max(stats.as_ref().map_or(0, |value| value.recent_successes.len() as u32));
 
             entries.push(Self {
                 config: model.clone(),
@@ -74,6 +81,7 @@ impl ModelCapabilityEntry {
                     },
                     |value| value.recent_latency_ms,
                 ),
+                sample_count,
             });
         }
         entries
@@ -84,6 +92,7 @@ impl ModelCapabilityEntry {
             dynamic_elo: self.dynamic_elo,
             success_rate: self.success_rate,
             recent_latency_ms: self.recent_latency_ms,
+            sample_count: self.sample_count,
         })?;
         let latency_payload = serde_json::to_string(&RouterLatencySnapshot {
             recent_latency_ms: self.recent_latency_ms,

@@ -359,6 +359,7 @@ impl RouterEngine {
                     dynamic_elo: config.elo_rating,
                     success_rate: 1.0,
                     recent_latency_ms: config.latency_ms,
+                    sample_count: 0,
                 })
                 .collect();
             *slot = Some(LocalRouterState {
@@ -691,6 +692,7 @@ impl RouterEngine {
                     dynamic_elo: entry.elo,
                     success_rate: entry.success_rate,
                     recent_latency_ms: entry.latency_ms,
+                    sample_count: entry.successes.len() as u32,
                 })
             })
             .collect()
@@ -728,9 +730,28 @@ impl RouterEngine {
         latency_ms: u64,
         strict_persistence: bool,
     ) -> Result<()> {
-        // Attribute the learning signal to the model that actually served the
-        // request. When a fallback recovered, `actual_model` is the served model
-        // and the planned model's failure is captured by the fallback flag.
+        // When a fallback recovered, record the primary planned model's miss so
+        // its reliability score decays instead of remaining pinned at 1.0.
+        if fallback_chain_used && planned_model != actual_model {
+            let mut planned_successes =
+                load_recent_successes(self.memory.as_ref(), &normalize_model_id(planned_model)).await;
+            let planned_snapshot = {
+                let mut models = self.models.write();
+                apply_outcome_update_locked(
+                    &mut models,
+                    planned_model,
+                    false,
+                    latency_ms,
+                    &mut planned_successes,
+                )
+            };
+            if let Some(planned) = planned_snapshot {
+                let _ = append_success_event(self.memory.as_ref(), &planned.model_id, false).await;
+                let _ = planned.metrics_entry.save_metrics(self.memory.as_ref()).await;
+            }
+        }
+
+        // Attribute the primary outcome signal to the model that actually served the request.
         let attributed_model = actual_model;
         let mut recent_successes =
             load_recent_successes(self.memory.as_ref(), &normalize_model_id(attributed_model)).await;
@@ -871,17 +892,19 @@ fn apply_outcome_at_index(
     latency_ms: u64,
     recent_successes: &mut VecDeque<bool>,
 ) -> Option<OutcomePersistenceSnapshot> {
-    // The best other model's rating, read before the chosen entry is borrowed.
-    let baseline_elo = models
+    // Peer-mean rating across other candidates prevents single-turn Elo inflation
+    // where cheap models farm points against the highest-rated frontier model.
+    let peer_elos: Vec<f32> = models
         .iter()
         .enumerate()
-        .filter(|(index, _)| *index != chosen_index)
-        .max_by(|(_, left), (_, right)| {
-            left.dynamic_elo
-                .partial_cmp(&right.dynamic_elo)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .map(|(_, model)| model.dynamic_elo);
+        .filter(|(index, entry)| *index != chosen_index && entry.dynamic_elo.is_finite())
+        .map(|(_, entry)| entry.dynamic_elo)
+        .collect();
+    let baseline_elo = if peer_elos.is_empty() {
+        None
+    } else {
+        Some(peer_elos.iter().sum::<f32>() / peer_elos.len() as f32)
+    };
     let chosen = models.get_mut(chosen_index)?;
 
     recent_successes.push_back(success);
@@ -889,6 +912,7 @@ fn apply_outcome_at_index(
         recent_successes.pop_front();
     }
 
+    chosen.sample_count = chosen.sample_count.saturating_add(1).max(recent_successes.len() as u32);
     let success_count = recent_successes.iter().filter(|value| **value).count() as f32;
     chosen.success_rate = if recent_successes.is_empty() {
         1.0
@@ -1133,6 +1157,7 @@ mod tests {
                 dynamic_elo: 1_000.0,
                 success_rate: 0.5,
                 recent_latency_ms: 1_000,
+                sample_count: 3,
             },
             ModelCapabilityEntry {
                 config: RouterModelConfig {
@@ -1148,6 +1173,7 @@ mod tests {
                 dynamic_elo: 1_050.0,
                 success_rate: 0.8,
                 recent_latency_ms: 900,
+                sample_count: 5,
             },
         ];
         let mut recent_successes = VecDeque::from([true, false, true]);
@@ -1578,6 +1604,7 @@ mod tests {
                 dynamic_elo: 1_500.0,
                 success_rate: 1.0,
                 recent_latency_ms: 500,
+                sample_count: 0,
             }]),
             memory,
             history: None,
