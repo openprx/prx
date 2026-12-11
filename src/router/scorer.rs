@@ -35,11 +35,11 @@ pub struct RouterResult {
     pub estimated_tokens: usize,
 }
 
-fn normalize_elo(elo: f32) -> f32 {
+pub(crate) fn normalize_elo(elo: f32) -> f32 {
     ((elo - 800.0) / 400.0).clamp(0.0, 1.0)
 }
 
-fn normalize_cost_penalty(cost_per_million_tokens: f32, estimated_tokens: usize) -> f32 {
+pub(crate) fn normalize_cost_penalty(cost_per_million_tokens: f32, estimated_tokens: usize) -> f32 {
     if !cost_per_million_tokens.is_finite() || cost_per_million_tokens <= 0.0 {
         return 0.0;
     }
@@ -57,7 +57,7 @@ fn ucb_exploration_bonus(sample_count: u32, total_samples: u32) -> f32 {
     (UCB_EXPLORATION_COEFFICIENT * (total_ln / denom).sqrt()).clamp(0.0, UCB_EXPLORATION_CAP)
 }
 
-fn capability_score(intent: &RouterIntent, model: &ModelCapabilityEntry) -> f32 {
+pub(crate) fn capability_score(intent: &RouterIntent, model: &ModelCapabilityEntry) -> f32 {
     if model.config.categories.is_empty() {
         return 0.7;
     }

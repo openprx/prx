@@ -372,9 +372,22 @@ async fn handle_calibrate(as_json: bool, config: &Config, apply: bool) -> Result
             outcome.causal.changed_keys.join(", ")
         }
     );
+    println!("router_updated     : {}", bool_flag(outcome.router_weights_updated));
     println!("applied            : {}", bool_flag(outcome.applied));
     for item in &outcome.causal.rationale {
         println!("rationale          : {item}");
+    }
+    #[cfg(feature = "llm-router")]
+    if let Some(weights) = &outcome.router_weights {
+        println!();
+        println!("Router Online Bandit Weights (updates={})", weights.total_updates);
+        println!("-----------------------------------------");
+        for (intent, arm) in &weights.arms {
+            println!(
+                "{:<14} alpha={:.3} beta={:.3} gamma={:.3} delta={:.3} epsilon={:.3} samples={} ema_r={:.3}",
+                intent, arm.alpha, arm.beta, arm.gamma, arm.delta, arm.epsilon, arm.samples, arm.ema_reward
+            );
+        }
     }
     if outcome.gate_denied {
         return Err(gate_denied_error(&autonomy_level));

@@ -35,6 +35,9 @@ const DEFAULT_SAMPLE_WINDOW: usize = 256;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct L1CalibrationOutcome {
     pub causal: CausalThresholdCalibrationReport,
+    #[cfg(feature = "llm-router")]
+    pub router_weights: Option<crate::router::weights::RouterWeightsSnapshot>,
+    pub router_weights_updated: bool,
     pub applied: bool,
     pub gate_denied: bool,
     pub gate_reason: Option<String>,
@@ -153,6 +156,40 @@ pub async fn collect_causal_telemetry_samples(
     Ok(samples)
 }
 
+
+#[cfg(feature = "llm-router")]
+async fn inspect_or_reconcile_router_weights(
+    config: &Config,
+    causal: &CausalThresholdCalibrationReport,
+    apply_changes: bool,
+) -> (Option<crate::router::weights::RouterWeightsSnapshot>, bool) {
+    let memory_exists = config.workspace_dir.join("memory").exists() || apply_changes;
+    if !memory_exists {
+        return (Some(crate::router::weights::RouterWeightsSnapshot::from_base(&config.router)), false);
+    }
+    let Ok(memory) = crate::memory::create_memory_with_storage_and_routes(
+        &config.memory,
+        &config.embedding_routes_with_references(),
+        Some(&config.storage.provider.config),
+        &config.workspace_dir,
+        crate::memory::EmbeddingRootCredential::from_config(config),
+    ) else {
+        return (Some(crate::router::weights::RouterWeightsSnapshot::from_base(&config.router)), false);
+    };
+    let mut snapshot = crate::router::weights::load_router_weights(memory.as_ref(), &config.router).await;
+    if apply_changes && causal.sample_count >= crate::config::manage::mutation::decision_engine::MIN_CAUSAL_CALIBRATION_SAMPLES {
+        let changed = snapshot.reconcile_from_lcb(
+            &config.router,
+            causal.completed_rate_lcb,
+            causal.p90_duration_ms,
+        );
+        if changed && crate::router::weights::persist_router_weights(&snapshot, memory.as_ref()).await.is_ok() {
+            return (Some(snapshot), true);
+        }
+    }
+    (Some(snapshot), false)
+}
+
 /// Run L1 `DecisionEngineConfig` causal threshold LCB calibration, optionally applying
 /// the transaction under [`SideEffectGate`] and recording an auditable [`EvolutionLog`].
 pub async fn run_l1_causal_calibration(
@@ -165,9 +202,14 @@ pub async fn run_l1_causal_calibration(
     let samples = collect_causal_telemetry_samples(config, writer, DEFAULT_SAMPLE_WINDOW).await?;
     let (causal, mutations) = CausalConfigService::calibrate_thresholds_lcb(config, &samples);
 
-    if !apply_requested || mutations.is_empty() {
+    if !apply_requested {
+        #[cfg(feature = "llm-router")]
+        let (router_weights, _) = inspect_or_reconcile_router_weights(config, &causal, false).await;
         return Ok(L1CalibrationOutcome {
             causal,
+            #[cfg(feature = "llm-router")]
+            router_weights,
+            router_weights_updated: false,
             applied: false,
             gate_denied: false,
             gate_reason: None,
@@ -184,8 +226,13 @@ pub async fn run_l1_causal_calibration(
         ResourceRiskLevel::Medium,
         None,
     ) {
+        #[cfg(feature = "llm-router")]
+        let (router_weights, _) = inspect_or_reconcile_router_weights(config, &causal, false).await;
         return Ok(L1CalibrationOutcome {
             causal,
+            #[cfg(feature = "llm-router")]
+            router_weights,
+            router_weights_updated: false,
             applied: false,
             gate_denied: true,
             gate_reason: Some(reason),
@@ -197,9 +244,18 @@ pub async fn run_l1_causal_calibration(
         Some(shared) => ConfigTransactions::new(shared),
         None => ConfigTransactions::new(crate::config::new_shared(config.clone())).deferring_activation(),
     };
-    let service = CausalConfigService::new(transactions);
-    let (applied_report, tx_outcome) = service.apply_threshold_calibration(&samples, actor).await?;
-    let applied = tx_outcome.is_some();
+    let (applied_report, tx_outcome) = if mutations.is_empty() {
+        (causal, None)
+    } else {
+        let service = CausalConfigService::new(transactions);
+        service.apply_threshold_calibration(&samples, actor).await?
+    };
+    #[cfg(feature = "llm-router")]
+    let (router_weights, router_weights_updated) =
+        inspect_or_reconcile_router_weights(config, &applied_report, true).await;
+    #[cfg(not(feature = "llm-router"))]
+    let router_weights_updated = false;
+    let applied = tx_outcome.is_some() || router_weights_updated;
     let record_id = tx_outcome.and_then(|item| item.record_id);
 
     if applied && let Some(writer) = writer {
@@ -253,6 +309,9 @@ pub async fn run_l1_causal_calibration(
 
     Ok(L1CalibrationOutcome {
         causal: applied_report,
+        #[cfg(feature = "llm-router")]
+        router_weights,
+        router_weights_updated,
         applied,
         gate_denied: false,
         gate_reason: None,

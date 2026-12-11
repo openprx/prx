@@ -13,6 +13,8 @@ pub mod knn;
 pub mod models;
 #[cfg(feature = "llm-router")]
 pub mod scorer;
+#[cfg(feature = "llm-router")]
+pub mod weights;
 pub(crate) mod turn_routing;
 
 #[cfg(feature = "llm-router")]
@@ -64,6 +66,7 @@ pub struct RouterEngine {
     models: RwLock<Vec<ModelCapabilityEntry>>,
     memory: Arc<dyn Memory>,
     history: Option<RouterHistory>,
+    online_weights: RwLock<self::weights::RouterWeightsSnapshot>,
     local_learning: tokio::sync::Mutex<()>,
     local_slot: RwLock<Option<LocalRouterState>>,
 }
@@ -131,6 +134,7 @@ impl RouterEngine {
         } else {
             None
         };
+        let initial_weights = self::weights::load_router_weights(memory.as_ref(), &config).await;
         Ok(Self {
             configured_inputs,
             config,
@@ -139,6 +143,7 @@ impl RouterEngine {
             models: RwLock::new(models),
             memory,
             history,
+            online_weights: RwLock::new(initial_weights),
             local_learning: tokio::sync::Mutex::new(()),
             local_slot: RwLock::new(None),
         })
@@ -234,6 +239,7 @@ impl RouterEngine {
         let models =
             futures::executor::block_on(ModelCapabilityEntry::load_all(&filtered_config.models, memory.as_ref()));
         let models = filter_reachable_entries(models, &default_provider, &model_routes);
+        let initial_weights = self::weights::RouterWeightsSnapshot::from_base(&filtered_config);
         Self {
             configured_inputs,
             config: filtered_config,
@@ -242,6 +248,7 @@ impl RouterEngine {
             models: RwLock::new(models),
             memory,
             history,
+            online_weights: RwLock::new(initial_weights),
             local_learning: tokio::sync::Mutex::new(()),
             local_slot: RwLock::new(None),
         }
@@ -469,11 +476,16 @@ impl RouterEngine {
                 estimated_tokens,
             };
         }
+        let has_knn_signal = similarity_scores.values().any(|score| *score > 0.0);
+        let effective_config = self
+            .online_weights
+            .read()
+            .effective_router_config(&intent, &self.config, has_knn_signal);
         let result = rank_models(
             &intent,
             estimated_tokens,
             &reachable_models,
-            &self.config,
+            &effective_config,
             Some(similarity_scores),
         );
         let mut result = result;
@@ -503,6 +515,11 @@ impl RouterEngine {
         );
 
         result
+    }
+
+    #[must_use]
+    pub fn weights_snapshot(&self) -> self::weights::RouterWeightsSnapshot {
+        self.online_weights.read().clone()
     }
 
     pub fn model_cost_per_million_tokens(&self, model_id: &str) -> Option<f32> {
@@ -787,7 +804,8 @@ impl RouterEngine {
             }
             tracing::warn!("Router metrics persistence failed");
         }
-        if let Some(history) = &self.history {
+        let knn_scores = if let Some(history) = &self.history {
+            let prior_scores = history.similarity_scores(message).await;
             if history
                 .record_query(message, &snapshot.model_id, success)
                 .await
@@ -796,6 +814,35 @@ impl RouterEngine {
                 // Embedding/storage errors can contain the original message.
                 tracing::warn!("Router history record failed");
             }
+            prior_scores
+        } else {
+            std::collections::HashMap::new()
+        };
+
+        let weight_obs = {
+            let intent = infer_router_intent(TaskIntent::Simple, message);
+            let estimated_tokens = estimate_tokens(message);
+            let models_guard = self.models.read();
+            let obs = build_weight_observation(
+                &intent,
+                estimated_tokens,
+                &snapshot.metrics_entry,
+                &models_guard,
+                &knn_scores,
+                fallback_chain_used,
+                success,
+                latency_ms,
+            );
+            drop(models_guard);
+            let mut weights_guard = self.online_weights.write();
+            weights_guard.observe(&intent, &self.config, obs);
+            weights_guard.clone()
+        };
+        if let Err(error) = self::weights::persist_router_weights(&weight_obs, self.memory.as_ref()).await {
+            if strict_persistence {
+                return Err(error);
+            }
+            tracing::warn!("Router online weights persistence failed");
         }
         // A model target may be `<provider label>/<model>`, and a `custom:`
         // label may carry `user:password@`.
@@ -938,6 +985,55 @@ fn apply_outcome_at_index(
         model_id: metrics_entry.config.model_id.clone(),
         metrics_entry,
     })
+}
+
+
+#[cfg(feature = "llm-router")]
+#[allow(clippy::too_many_arguments)]
+fn build_weight_observation(
+    intent: &self::intent::RouterIntent,
+    estimated_tokens: usize,
+    chosen: &ModelCapabilityEntry,
+    peers: &[ModelCapabilityEntry],
+    knn_scores: &std::collections::HashMap<String, f32>,
+    fallback_used: bool,
+    success: bool,
+    observed_latency_ms: u64,
+) -> self::weights::OnlineWeightObservation {
+    let has_knn_signal = knn_scores.values().any(|score| *score > 0.0);
+    let chosen_sim = knn_scores.get(&chosen.config.model_id).copied().unwrap_or(0.0);
+    let chosen_cap = self::scorer::capability_score(intent, chosen);
+    let chosen_elo = self::scorer::normalize_elo(chosen.dynamic_elo);
+    let chosen_cost = self::scorer::normalize_cost_penalty(chosen.config.cost_per_million_tokens, estimated_tokens);
+    let chosen_lat = (observed_latency_ms.min(5_000) as f32) / 5_000.0;
+
+    let denom = (peers.len().max(1)) as f32;
+    let mut sum_sim = 0.0_f32;
+    let mut sum_cap = 0.0_f32;
+    let mut sum_elo = 0.0_f32;
+    let mut sum_cost = 0.0_f32;
+    let mut sum_lat = 0.0_f32;
+    for entry in peers {
+        sum_sim += knn_scores.get(&entry.config.model_id).copied().unwrap_or(0.0);
+        sum_cap += self::scorer::capability_score(intent, entry);
+        sum_elo += self::scorer::normalize_elo(entry.dynamic_elo);
+        sum_cost += self::scorer::normalize_cost_penalty(entry.config.cost_per_million_tokens, estimated_tokens);
+        sum_lat += (entry.recent_latency_ms.min(5_000) as f32) / 5_000.0;
+    }
+
+    self::weights::OnlineWeightObservation {
+        similarity_advantage: chosen_sim - (sum_sim / denom),
+        capability_advantage: chosen_cap - (sum_cap / denom),
+        elo_advantage: chosen_elo - (sum_elo / denom),
+        // Positive saving advantage when chosen model is cheaper/faster than peer mean.
+        cost_saving_advantage: (sum_cost / denom) - chosen_cost,
+        latency_saving_advantage: (sum_lat / denom) - chosen_lat,
+        has_knn_signal,
+        cost_norm: chosen_cost,
+        latency_norm: chosen_lat,
+        fallback_used,
+        success,
+    }
 }
 
 #[cfg(feature = "llm-router")]
@@ -1585,6 +1681,7 @@ mod tests {
             }],
             ..RouterConfig::default()
         };
+        let initial_weights = self::weights::RouterWeightsSnapshot::from_base(&config);
         let router = RouterEngine {
             configured_inputs: config.clone(),
             config,
@@ -1608,6 +1705,7 @@ mod tests {
             }]),
             memory,
             history: None,
+            online_weights: RwLock::new(initial_weights),
             local_learning: tokio::sync::Mutex::new(()),
             local_slot: RwLock::new(None),
         };
@@ -1749,5 +1847,96 @@ mod tests {
                 .iter()
                 .all(|entry| !entry.key.starts_with("router/success/model-premium/"))
         );
+    }
+
+    #[tokio::test]
+    async fn test_online_weights_persist_and_shift_selection_after_cheap_model_failures() {
+        let memory: Arc<dyn Memory> = Arc::new(TestMemory::default());
+        let config = RouterConfig {
+            alpha: 0.0,
+            beta: 0.45,
+            gamma: 0.25,
+            delta: 0.35,
+            epsilon: 0.15,
+            knn_min_records: 10,
+            knn_k: 7,
+            models: vec![
+                RouterModelConfig {
+                    model_id: "cheap-coder".into(),
+                    provider: "openai".into(),
+                    cost_per_million_tokens: 0.2,
+                    max_context: 128_000,
+                    reserved_output_tokens: None,
+                    latency_ms: 600,
+                    categories: vec!["code".into()],
+                    elo_rating: 980.0,
+                },
+                RouterModelConfig {
+                    model_id: "frontier-coder".into(),
+                    provider: "openai".into(),
+                    cost_per_million_tokens: 12.0,
+                    max_context: 128_000,
+                    reserved_output_tokens: None,
+                    latency_ms: 1_800,
+                    categories: vec!["code".into()],
+                    elo_rating: 1_160.0,
+                },
+            ],
+        };
+        let router = RouterEngine::new(
+            config.clone(),
+            "openai".into(),
+            Vec::new(),
+            Arc::clone(&memory),
+            None,
+            &crate::config::schema::CostConfig::default(),
+        )
+        .await
+        .unwrap();
+
+        for _ in 0..6 {
+            router
+                .record_outcome_detailed(
+                    "请重构这段 Rust 异步调度器代码并修复生命周期编译错误",
+                    "cheap-coder",
+                    "frontier-coder",
+                    true,
+                    true,
+                    1_700,
+                )
+                .await
+                .unwrap();
+        }
+
+        let stored_weights = memory
+            .get(self::weights::ROUTER_WEIGHTS_MEMORY_KEY)
+            .await
+            .unwrap()
+            .expect("router/weights persisted");
+        assert_eq!(
+            stored_weights.session_id.as_deref(),
+            Some(crate::self_system::SELF_SYSTEM_SESSION_ID)
+        );
+        let snap = router.weights_snapshot();
+        let code_arm = snap.arms.get("code").expect("code arm");
+        assert!(code_arm.samples >= 6);
+        assert!(code_arm.gamma > config.gamma);
+        assert!(code_arm.delta < config.delta);
+
+        // Reload a fresh RouterEngine from durable memory and verify tuned selection persists.
+        let reloaded = RouterEngine::new(
+            config,
+            "openai".into(),
+            Vec::new(),
+            Arc::clone(&memory),
+            None,
+            &crate::config::schema::CostConfig::default(),
+        )
+        .await
+        .unwrap();
+        let decision = reloaded
+            .select_model("请重构这段 Rust 异步调度器代码并修复生命周期编译错误", &TaskIntent::Simple)
+            .await;
+        assert_eq!(decision.chosen_model.as_deref(), Some("frontier-coder"));
     }
 }
