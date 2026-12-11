@@ -393,6 +393,19 @@ mod cli_subcommands {
         SuiteDigest { source: Text },
         /// Install a suite whose digest is already registered by operator configuration.
         InstallSuite { source: Text },
+        /// Synthesize a deterministic FrozenSuite (3 validation + 3 holdout cases) for a skill,
+        /// optionally registering its digest in config.toml and installing it into the store.
+        BootstrapSuite {
+            /// Skill id to generate a suite for
+            #[clap(long)]
+            skill: Text,
+            /// Destination JSON file path (defaults to `<workspace>/self/suites/<skill>.json`)
+            #[clap(long)]
+            out: Option<Text>,
+            /// Register `(skill_id, suite_digest)` in `[skills_lifecycle.suites]` and install immediately
+            #[clap(long)]
+            register: bool,
+        },
         /// Review candidate source deterministically without publishing it.
         Review { proposal_id: Text },
         /// Run paired validation and holdout through the real agent, then record the gate.

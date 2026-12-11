@@ -60,6 +60,7 @@ mod review;
 mod service;
 mod store;
 mod suite;
+pub mod suite_generator;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod types;
@@ -159,6 +160,10 @@ pub use suite::{
     EvalCase, EvalSplit, EvalSuite, FixtureFile, FrozenSuite, MAX_ALLOWED_REGRESSIONS, MAX_HOLDOUT_ATTEMPTS,
     MAX_SUITE_CASES, MAX_TRIALS, MAX_VALIDATION_ATTEMPTS, MIN_SAMPLE_CASES, READ_ONLY_REQUIRED_TOOLS,
     SUITE_SCHEMA_VERSION, SideEffects, SuiteBudget, Validator, WRITE_REQUIRED_TOOLS,
+};
+pub use suite_generator::{
+    SuiteSeedSpec, discover_workspace_suite_files, read_frozen_suite_file, synthesize_frozen_suite,
+    write_suite_json_private,
 };
 pub use types::{
     LifecycleError, NewRevision, OwnerScope, PinnedSkillRevision, RevisionId, SCHEMA_VERSION, SkillId, SkillRevision,

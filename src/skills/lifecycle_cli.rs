@@ -73,6 +73,70 @@ pub(crate) async fn execute(
             blocking(&service, move |service| service.install_operator_suite(&suite)).await?;
             Ok(serde_json::json!({"installed_suite":digest}).to_string())
         }
+        SkillLifecycleCommands::BootstrapSuite { skill, out, register } => {
+            use crate::config::manage::{ApplyOptions, ConfigActor, ConfigChange, ConfigTransactions};
+            use crate::config::skills_lifecycle::SkillSuiteRegistration;
+            let skill_id = SkillId::parse(&skill).context("invalid --skill")?;
+            let skill_for_gen = skill_id.clone();
+            let frozen = blocking(&service, move |svc| svc.bootstrap_skill_suite(&skill_for_gen)).await?;
+            let dest = out.map_or_else(
+                || config.workspace_dir.join("self/suites").join(format!("{skill_id}.json")),
+                std::path::PathBuf::from,
+            );
+            let dest_for_write = dest.clone();
+            let frozen_for_write = frozen.clone();
+            crate::runtime::blocking::spawn_blocking(move || {
+                crate::skills::lifecycle::write_suite_json_private(&dest_for_write, &frozen_for_write)
+            })
+            .await
+            .context("suite write worker failed")??;
+
+            let digest = frozen.digest().to_owned();
+            let mut installed = false;
+            if register {
+                let mut updated = config.clone();
+                if let Some(existing) = updated
+                    .skills_lifecycle
+                    .suites
+                    .iter_mut()
+                    .find(|entry| entry.skill_id == skill_id.as_str())
+                {
+                    existing.suite_digest.clone_from(&digest);
+                } else {
+                    updated.skills_lifecycle.suites.push(SkillSuiteRegistration {
+                        skill_id: skill_id.to_string(),
+                        suite_digest: digest.clone(),
+                    });
+                }
+                let tx = ConfigTransactions::new(crate::config::new_shared(config.clone())).deferring_activation();
+                let plan = tx.plan(ConfigChange::Structured(Box::new(updated.clone()))).await?;
+                let revision = plan.planned_revision().map(str::to_owned);
+                tx.apply(
+                    plan,
+                    ConfigActor::Cli,
+                    ApplyOptions {
+                        expected_revision: revision.as_deref(),
+                        confirm_high_risk: true,
+                        confirmed_revision: revision.as_deref(),
+                    },
+                )
+                .await?;
+                if let Some(refreshed_service) = open_service(&updated.workspace_dir, &updated.skills_lifecycle)? {
+                    let frozen_install = frozen.clone();
+                    blocking(&refreshed_service, move |svc| svc.install_operator_suite(&frozen_install)).await?;
+                    installed = true;
+                }
+            }
+            Ok(serde_json::to_string_pretty(&serde_json::json!({
+                "skill_id": skill_id,
+                "suite_digest": digest,
+                "path": dest.display().to_string(),
+                "registered_in_config": register,
+                "installed_in_store": installed,
+                "validation_cases": frozen.cases_of(crate::skills::lifecycle::EvalSplit::Validation).count(),
+                "holdout_cases": frozen.cases_of(crate::skills::lifecycle::EvalSplit::Holdout).count(),
+            }))?)
+        }
         SkillLifecycleCommands::Review { proposal_id } => {
             let review = blocking(&service, move |service| {
                 service.review_source(&proposal_id, "PRXOperator")

@@ -165,6 +165,51 @@ impl SkillsLifecycleService {
         Ok((proposal, content))
     }
 
+    /// Synthesize and freeze a deterministic 6-case (`3 Validation + 3 Holdout`)
+    /// evaluation suite from the skill's active revision and consolidated patterns.
+    pub fn bootstrap_skill_suite(
+        &self,
+        skill_id: &crate::skills::lifecycle::SkillId,
+    ) -> Result<crate::skills::lifecycle::FrozenSuite, ServiceError> {
+        self.require_enabled()?;
+        let seed = crate::skills::lifecycle::SuiteSeedSpec::from_store(&self.store, skill_id)?;
+        Ok(crate::skills::lifecycle::synthesize_frozen_suite(&seed)?)
+    }
+
+    /// Scan `<workspace>/self/suites/*.json` and `<workspace>/suites/*.json`,
+    /// automatically installing any suite whose frozen SHA-256 digest matches
+    /// the operator-registered `[skills_lifecycle.suites]` entry for its skill.
+    pub fn sync_registered_workspace_suites(&self, workspace_dir: &std::path::Path) -> Result<usize, ServiceError> {
+        self.require_enabled()?;
+        if self.settings.suites.is_empty() {
+            return Ok(0);
+        }
+        let mut installed = 0_usize;
+        for path in crate::skills::lifecycle::discover_workspace_suite_files(workspace_dir) {
+            let frozen = match crate::skills::lifecycle::read_frozen_suite_file(&path) {
+                Ok(suite) => suite,
+                Err(error) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        %error,
+                        "skipped invalid workspace evaluation suite JSON"
+                    );
+                    continue;
+                }
+            };
+            let skill = &frozen.suite().skill_id;
+            if self.settings.suites.suite_for(skill) != Some(frozen.digest()) {
+                continue;
+            }
+            if self.store.read_suite(frozen.digest()).is_ok() {
+                continue;
+            }
+            self.install_operator_suite(&frozen)?;
+            installed += 1;
+        }
+        Ok(installed)
+    }
+
     /// Run one bounded automatic experience-to-pattern consolidation pass.
     pub fn auto_consolidate_experiences(&self) -> Result<crate::skills::lifecycle::AutoConsolidationReport, ServiceError> {
         self.require_enabled()?;
