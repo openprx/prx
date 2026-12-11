@@ -84,6 +84,7 @@ pub async fn handle_command(command: EvolutionCommands, as_json: bool, config: &
         EvolutionCommands::Digest { date } => handle_digest(as_json, config, date).await,
         EvolutionCommands::Config => handle_config(as_json, config).await,
         EvolutionCommands::Trigger { layer } => handle_trigger(as_json, config, layer).await,
+        EvolutionCommands::Calibrate { apply } => handle_calibrate(as_json, config, apply).await,
     }
 }
 
@@ -298,6 +299,86 @@ async fn handle_config(as_json: bool, config: &Config) -> Result<()> {
     println!("exists: {}", bool_flag(payload.exists));
     println!();
     println!("{}", toml::to_string_pretty(&payload.config)?);
+    Ok(())
+}
+
+
+async fn handle_calibrate(as_json: bool, config: &Config, apply: bool) -> Result<()> {
+    let (cfg, _, _) = load_evolution_config(config).await?;
+    let storage_root = resolve_storage_root(config, &cfg.runtime)?;
+    let writer = AsyncJsonlWriter::new(
+        JsonlStoragePaths::new(storage_root),
+        retention_from_runtime(&cfg.runtime.retention),
+        cfg.runtime.batch_size,
+    )
+    .await
+    .ok()
+    .map(Arc::new);
+
+    let outcome = crate::self_system::evolution::run_l1_causal_calibration(
+        config,
+        None,
+        apply,
+        crate::config::manage::ConfigActor::Cli,
+        writer.as_ref(),
+    )
+    .await?;
+
+    let autonomy_level = serde_json::to_value(config.autonomy.level)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_else(|| "supervised".to_string());
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        if outcome.gate_denied {
+            return Err(gate_denied_error(&autonomy_level));
+        }
+        return Ok(());
+    }
+
+    println!("L1 Causal Threshold LCB Calibration");
+    println!("===================================");
+    println!("samples            : {}", outcome.causal.sample_count);
+    println!(
+        "completion_rate    : {:.3} (LCB {:.3})",
+        outcome.causal.completed_rate_mean, outcome.causal.completed_rate_lcb
+    );
+    println!("p90_duration_ms    : {}", outcome.causal.p90_duration_ms);
+    println!(
+        "latency_budget_ms  : {} -> {}",
+        outcome.causal.current_latency_budget_ms, outcome.causal.recommended_latency_budget_ms
+    );
+    println!(
+        "timeout_ms         : {} -> {}",
+        outcome.causal.current_timeout_ms, outcome.causal.recommended_timeout_ms
+    );
+    println!(
+        "token_ratio_limit  : {:.3} -> {:.3}",
+        outcome.causal.current_token_ratio_limit, outcome.causal.recommended_token_ratio_limit
+    );
+    println!(
+        "candidates         : {} -> {} (max {} -> {})",
+        outcome.causal.current_candidates,
+        outcome.causal.recommended_candidates,
+        outcome.causal.current_max_candidates,
+        outcome.causal.recommended_max_candidates
+    );
+    println!(
+        "changed_keys       : {}",
+        if outcome.causal.changed_keys.is_empty() {
+            "(none)".to_string()
+        } else {
+            outcome.causal.changed_keys.join(", ")
+        }
+    );
+    println!("applied            : {}", bool_flag(outcome.applied));
+    for item in &outcome.causal.rationale {
+        println!("rationale          : {item}");
+    }
+    if outcome.gate_denied {
+        return Err(gate_denied_error(&autonomy_level));
+    }
     Ok(())
 }
 

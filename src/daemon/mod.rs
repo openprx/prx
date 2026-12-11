@@ -1299,6 +1299,43 @@ async fn run_evolution_scheduler_worker(
                             {
                                 tracing::warn!(%error, "skill lifecycle post-cycle draft review deferred");
                             }
+                            if let Ok((evo_cfg, _)) = load_evolution_config(&config).await {
+                                let auto_apply = evo_cfg.runtime.mode.allows_target_mutation();
+                                let live_cfg = (*manager.load_full()).clone();
+                                match crate::self_system::evolution::run_l1_causal_calibration(
+                                    &live_cfg,
+                                    Some(Arc::clone(&manager)),
+                                    auto_apply,
+                                    crate::config::manage::ConfigActor::AgentConfigPatch,
+                                    None,
+                                )
+                                .await
+                                {
+                                    Ok(cal) if cal.applied => {
+                                        tracing::info!(
+                                            target: "self_system",
+                                            samples = cal.causal.sample_count,
+                                            lcb = cal.causal.completed_rate_lcb,
+                                            changed = ?cal.causal.changed_keys,
+                                            "L1 causal threshold LCB calibration applied"
+                                        );
+                                    }
+                                    Ok(cal) if cal.gate_denied => {
+                                        tracing::warn!(
+                                            target: "self_system",
+                                            "L1 causal threshold calibration skipped by side-effect gate"
+                                        );
+                                    }
+                                    Ok(_) => {}
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            target: "self_system",
+                                            "L1 causal threshold calibration deferred: {}",
+                                            redacted_chain(&error)
+                                        );
+                                    }
+                                }
+                            }
                         }
                         crate::health::mark_component_ok("evolution_scheduler");
                     }

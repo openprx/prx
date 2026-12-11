@@ -1,6 +1,7 @@
 //! Evolution subsystem record/storage/config/trace primitives.
 
 pub mod analyzer;
+pub mod calibration;
 pub mod commit;
 pub mod config;
 pub mod cycle_types;
@@ -45,3 +46,4 @@ pub use rollback::{CircuitBreaker, CircuitBreakerState, RollbackManager};
 pub use scheduler::EvolutionScheduler;
 pub use storage::{AsyncJsonlWriter, JsonlRetentionPolicy, JsonlStoragePaths};
 pub use trace::{TraceContext, current_trace, with_trace};
+pub use calibration::{L1CalibrationOutcome, collect_causal_telemetry_samples, run_l1_causal_calibration};

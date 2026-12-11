@@ -883,6 +883,12 @@ mod cli_subcommands {
             #[clap(long, value_enum)]
             layer: Option<EvolutionLayerArg>,
         },
+        /// Compute (or apply with `--apply`) L1 DecisionEngineConfig LCB threshold & router online calibration
+        Calibrate {
+            /// Commit calibrated thresholds through ConfigTransactions under SideEffectGate
+            #[clap(long)]
+            apply: bool,
+        },
     }
 
     /// Fitness snapshot and migration subcommands.

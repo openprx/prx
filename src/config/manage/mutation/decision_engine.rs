@@ -778,6 +778,363 @@ fn declare_decision_model(config: &mut Config, provider: &str, model: &str) {
     }
 }
 
+
+/// Minimum telemetry observations required before LCB threshold calibration proposes any mutation.
+pub const MIN_CAUSAL_CALIBRATION_SAMPLES: usize = 12;
+
+/// One neutral observation summary consumed by [`CausalConfigService::calibrate_thresholds_lcb`].
+///
+/// Kept free of `crate::decision_engine` types so `src/config` preserves its neutral-home boundary.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CausalTelemetrySample {
+    pub completed: bool,
+    pub failed_or_refused: bool,
+    pub duration_ms: u64,
+    pub cost_micro_usd: Option<u64>,
+    pub tool_count: usize,
+    pub analysis_confidence: Option<f64>,
+    pub candidate_count: Option<usize>,
+}
+
+/// Auditable L1 causal threshold calibration summary produced by Wilson/normal LCB estimation.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CausalThresholdCalibrationReport {
+    pub sample_count: usize,
+    pub completed_rate_mean: f64,
+    pub completed_rate_lcb: f64,
+    pub confidence_lcb: Option<f64>,
+    pub p90_duration_ms: u64,
+    pub current_latency_budget_ms: u64,
+    pub recommended_latency_budget_ms: u64,
+    pub current_timeout_ms: u32,
+    pub recommended_timeout_ms: u32,
+    pub current_token_ratio_limit: f32,
+    pub recommended_token_ratio_limit: f32,
+    pub current_candidates: u32,
+    pub recommended_candidates: u32,
+    pub current_max_candidates: u8,
+    pub recommended_max_candidates: u8,
+    pub changed_keys: Vec<String>,
+    pub rationale: Vec<String>,
+}
+
+/// Wilson score one-sided lower confidence bound (`z = 1.96` -> ~97.5% one-sided / 95% two-sided interval).
+#[must_use]
+pub fn wilson_lower_confidence_bound(successes: usize, total: usize, z: f64) -> f64 {
+    if total == 0 || !z.is_finite() || z <= 0.0 {
+        return 0.0;
+    }
+    let n = total as f64;
+    let p_hat = (successes.min(total) as f64) / n;
+    let z2 = z * z;
+    let denom = 1.0 + z2 / n;
+    let center = p_hat + z2 / (2.0 * n);
+    let spread = z * ((p_hat * (1.0 - p_hat) / n) + (z2 / (4.0 * n * n))).max(0.0).sqrt();
+    ((center - spread) / denom).clamp(0.0, 1.0)
+}
+
+fn empirical_mean_lcb(values: &[f64], z: f64) -> Option<f64> {
+    if values.len() < 3 {
+        return None;
+    }
+    let n = values.len() as f64;
+    let mean = values.iter().copied().sum::<f64>() / n;
+    let variance = values
+        .iter()
+        .map(|value| {
+            let diff = *value - mean;
+            diff * diff
+        })
+        .sum::<f64>()
+        / (n - 1.0).max(1.0);
+    let std_err = (variance / n).max(0.0).sqrt();
+    Some((mean - z * std_err).clamp(0.0, 1.0))
+}
+
+fn percentile_u64(sorted: &[u64], numerator: usize, denominator: usize) -> u64 {
+    if sorted.is_empty() || denominator == 0 {
+        return 0;
+    }
+    let idx = sorted
+        .len()
+        .saturating_sub(1)
+        .saturating_mul(numerator)
+        / denominator;
+    sorted.get(idx).copied().unwrap_or(0)
+}
+
+impl CausalConfigService {
+    /// Compute conservative LCB-calibrated `[decision_engine]` threshold mutations without touching
+    /// backend identity, endpoints, credentials, or remote-processing flags.
+    #[must_use]
+    pub fn calibrate_thresholds_lcb(
+        config: &Config,
+        samples: &[CausalTelemetrySample],
+    ) -> (CausalThresholdCalibrationReport, Vec<CausalMutation>) {
+        let engine = &config.decision_engine;
+        let backend = crate::config::schema::decision_engine::effective_engine_backend(config);
+        let current_latency = engine.latency_budget_ms;
+        let current_timeout = engine.timeout_ms;
+        let current_ratio = engine.token_ratio_limit;
+        let current_candidates = engine.candidates;
+        let current_max_candidates = engine.max_candidates;
+
+        let n = samples.len();
+        let completed_count = samples.iter().filter(|sample| sample.completed).count();
+        let failed_count = samples.iter().filter(|sample| sample.failed_or_refused).count();
+        let completed_rate_mean = if n == 0 { 0.0 } else { completed_count as f64 / n as f64 };
+        let completed_rate_lcb = wilson_lower_confidence_bound(completed_count, n, 1.96);
+
+        let confidences: Vec<f64> = samples
+            .iter()
+            .filter_map(|sample| sample.analysis_confidence)
+            .filter(|value| value.is_finite())
+            .map(|value| value.clamp(0.0, 1.0))
+            .collect();
+        let confidence_lcb = empirical_mean_lcb(&confidences, 1.96);
+
+        let mut durations: Vec<u64> = samples.iter().map(|sample| sample.duration_ms).collect();
+        durations.sort_unstable();
+        let p90_duration_ms = percentile_u64(&durations, 9, 10);
+
+        if n < MIN_CAUSAL_CALIBRATION_SAMPLES {
+            return (
+                CausalThresholdCalibrationReport {
+                    sample_count: n,
+                    completed_rate_mean,
+                    completed_rate_lcb,
+                    confidence_lcb,
+                    p90_duration_ms,
+                    current_latency_budget_ms: current_latency,
+                    recommended_latency_budget_ms: current_latency,
+                    current_timeout_ms: current_timeout,
+                    recommended_timeout_ms: current_timeout,
+                    current_token_ratio_limit: current_ratio,
+                    recommended_token_ratio_limit: current_ratio,
+                    current_candidates,
+                    recommended_candidates: current_candidates,
+                    current_max_candidates,
+                    recommended_max_candidates: current_max_candidates,
+                    changed_keys: Vec::new(),
+                    rationale: vec![format!(
+                        "insufficient_samples: observed {n}, need at least {MIN_CAUSAL_CALIBRATION_SAMPLES}"
+                    )],
+                },
+                Vec::new(),
+            );
+        }
+
+        let catalog_floor = backend_recommendation(backend).unwrap_or(50);
+        let backend_timeout_floor = u64::from(engine.backend.as_ref().map_or(10, |b| b.timeout_ms));
+        let latency_floor = 50_u64.max(catalog_floor).max(backend_timeout_floor).min(5_000);
+
+        let mut next_latency = current_latency;
+        let mut next_timeout = current_timeout;
+        let mut next_ratio = current_ratio;
+        let mut next_candidates = current_candidates;
+        let mut next_max_candidates = current_max_candidates;
+        let mut rationale = Vec::new();
+
+        let avg_tools = samples.iter().map(|sample| sample.tool_count).sum::<usize>() as f64 / n as f64;
+        let failed_rate = failed_count as f64 / n as f64;
+
+        let mut observed_candidates: Vec<u64> = samples
+            .iter()
+            .filter_map(|sample| sample.candidate_count.and_then(|c| u64::try_from(c).ok()))
+            .collect();
+        observed_candidates.sort_unstable();
+        let p90_candidates = percentile_u64(&observed_candidates, 9, 10);
+
+        if completed_rate_lcb < 0.65 {
+            // Recovery regime: completion LCB dropped below safety floor.
+            let step_up = ((current_latency as f64) * 1.20).round() as u64;
+            let raised = step_up.max(current_latency.saturating_add(50)).clamp(latency_floor, 5_000);
+            if raised > current_latency {
+                next_latency = raised;
+                rationale.push(format!(
+                    "low_completion_lcb({completed_rate_lcb:.3}): raised latency_budget_ms {current_latency} -> {next_latency}"
+                ));
+            }
+            let min_timeout_needed = u32::try_from(next_latency.saturating_mul(2))
+                .unwrap_or(30_000)
+                .max(engine.backend.as_ref().map_or(100, |b| b.timeout_ms))
+                .clamp(100, 30_000);
+            if current_timeout < min_timeout_needed {
+                let stepped_timeout = (((current_timeout as f64) * 1.25).round() as u32)
+                    .max(min_timeout_needed)
+                    .clamp(100, 30_000);
+                next_timeout = stepped_timeout;
+                rationale.push(format!(
+                    "timeout_headroom: raised timeout_ms {current_timeout} -> {next_timeout}"
+                ));
+            }
+            if failed_rate >= 0.25 && current_ratio > 0.20 {
+                let trimmed = ((current_ratio - 0.04) * 1000.0).round() / 1000.0;
+                next_ratio = trimmed.clamp(0.20, 0.75);
+                rationale.push(format!(
+                    "high_failure_rate({failed_rate:.3}): tightened token_ratio_limit {current_ratio:.3} -> {next_ratio:.3}"
+                ));
+            }
+            if current_candidates > 3 {
+                next_candidates = current_candidates.saturating_sub(1).max(3);
+                rationale.push(format!(
+                    "payload_relief: reduced candidates {current_candidates} -> {next_candidates}"
+                ));
+            }
+        } else if completed_rate_lcb >= 0.82 {
+            // High-confidence steady state: tighten oversized latency slack while honouring catalog & backend floors.
+            if p90_duration_ms > 0 {
+                let target_latency = (p90_duration_ms / 4).max(latency_floor).min(5_000);
+                let min_step_down = ((current_latency as f64) * 0.80).round() as u64;
+                let tightened = target_latency.max(min_step_down).max(latency_floor);
+                if current_latency > tightened && current_latency.saturating_sub(tightened) >= 25 {
+                    next_latency = tightened;
+                    rationale.push(format!(
+                        "high_completion_lcb({completed_rate_lcb:.3}): tightened latency_budget_ms {current_latency} -> {next_latency}"
+                    ));
+                }
+            }
+            if confidence_lcb.unwrap_or(0.0) >= 0.72 && avg_tools >= 2.0 && current_ratio < 0.55 {
+                let expanded = ((current_ratio + 0.03) * 1000.0).round() / 1000.0;
+                next_ratio = expanded.clamp(0.15, 0.55);
+                rationale.push(format!(
+                    "multi_tool_high_confidence_lcb: expanded token_ratio_limit {current_ratio:.3} -> {next_ratio:.3}"
+                ));
+            } else if avg_tools < 0.5 && current_ratio > 0.25 {
+                let trimmed = ((current_ratio - 0.03) * 1000.0).round() / 1000.0;
+                next_ratio = trimmed.clamp(0.22, 0.75);
+                rationale.push(format!(
+                    "light_tool_footprint: trimmed token_ratio_limit {current_ratio:.3} -> {next_ratio:.3}"
+                ));
+            }
+            if p90_candidates >= 2 {
+                let desired_max = u8::try_from(p90_candidates.saturating_add(2).clamp(4, 24)).unwrap_or(12);
+                if desired_max != current_max_candidates
+                    && u16::from(desired_max).abs_diff(u16::from(current_max_candidates)) >= 2
+                {
+                    next_max_candidates = if desired_max > current_max_candidates {
+                        current_max_candidates.saturating_add(2).min(24)
+                    } else {
+                        current_max_candidates.saturating_sub(2).max(4)
+                    };
+                    rationale.push(format!(
+                        "candidate_p90({p90_candidates}): adjusted max_candidates {current_max_candidates} -> {next_max_candidates}"
+                    ));
+                }
+            }
+        }
+
+        if next_candidates > u32::from(next_max_candidates) {
+            next_candidates = u32::from(next_max_candidates).clamp(1, 20);
+        }
+        // Keep backend.timeout_ms invariant satisfied when engine is enabled or disabled.
+        let required_timeout_floor = engine.backend.as_ref().map_or(100, |b| b.timeout_ms.max(100));
+        if next_timeout < required_timeout_floor {
+            next_timeout = required_timeout_floor;
+        }
+
+        let mut mutations = Vec::new();
+        let mut changed_keys = Vec::new();
+
+        if next_latency != current_latency {
+            mutations.push(CausalMutation::SetEngine(EngineSetting::LatencyBudgetMs(next_latency)));
+            changed_keys.push("latency_budget_ms".to_string());
+        }
+        if next_timeout != current_timeout {
+            mutations.push(CausalMutation::SetEngine(EngineSetting::TimeoutMs(next_timeout)));
+            changed_keys.push("timeout_ms".to_string());
+        }
+        if (next_ratio - current_ratio).abs() >= 0.015 {
+            mutations.push(CausalMutation::SetEngine(EngineSetting::TokenRatioLimit(next_ratio)));
+            changed_keys.push("token_ratio_limit".to_string());
+        } else {
+            next_ratio = current_ratio;
+        }
+        if next_max_candidates != current_max_candidates {
+            mutations.push(CausalMutation::SetEngine(EngineSetting::MaxCandidates(next_max_candidates)));
+            changed_keys.push("max_candidates".to_string());
+        }
+        if next_candidates != current_candidates {
+            mutations.push(CausalMutation::SetEngine(EngineSetting::Candidates(next_candidates)));
+            changed_keys.push("candidates".to_string());
+        }
+
+        if !mutations.is_empty() && Self::mutate(config, &mutations).is_err() {
+            mutations.clear();
+            changed_keys.clear();
+            next_latency = current_latency;
+            next_timeout = current_timeout;
+            next_ratio = current_ratio;
+            next_candidates = current_candidates;
+            next_max_candidates = current_max_candidates;
+            rationale.push("validation_guard_held: candidate thresholds rejected by schema check".to_string());
+        }
+
+        if rationale.is_empty() {
+            rationale.push(format!(
+                "steady_within_band: completion_lcb={completed_rate_lcb:.3}, no threshold shift warranted"
+            ));
+        }
+
+        (
+            CausalThresholdCalibrationReport {
+                sample_count: n,
+                completed_rate_mean,
+                completed_rate_lcb,
+                confidence_lcb,
+                p90_duration_ms,
+                current_latency_budget_ms: current_latency,
+                recommended_latency_budget_ms: next_latency,
+                current_timeout_ms: current_timeout,
+                recommended_timeout_ms: next_timeout,
+                current_token_ratio_limit: current_ratio,
+                recommended_token_ratio_limit: next_ratio,
+                current_candidates,
+                recommended_candidates: next_candidates,
+                current_max_candidates,
+                recommended_max_candidates: next_max_candidates,
+                changed_keys,
+                rationale,
+            },
+            mutations,
+        )
+    }
+
+    /// Plan and atomically apply LCB-calibrated `[decision_engine]` thresholds through [`ConfigTransactions`].
+    ///
+    /// Refuses to apply if any unexpected high-risk reason appears on the plan.
+    pub async fn apply_threshold_calibration(
+        &self,
+        samples: &[CausalTelemetrySample],
+        actor: ConfigActor,
+    ) -> Result<(CausalThresholdCalibrationReport, Option<ConfigTransactionOutcome>), CausalMutationError> {
+        let (desired, revision) = self.transactions.desired_with_revision();
+        let (report, mutations) = Self::calibrate_thresholds_lcb(&desired, samples);
+        if mutations.is_empty() {
+            return Ok((report, None));
+        }
+        let plan = self.plan(&mutations).await?;
+        if !plan.summary().risk_reasons.is_empty() {
+            return Err(CausalMutationError::Invalid(
+                "threshold calibration unexpectedly produced a high-risk plan".to_string(),
+            ));
+        }
+        let outcome = self
+            .transactions
+            .apply(
+                plan,
+                actor,
+                ApplyOptions {
+                    expected_revision: revision.as_deref(),
+                    confirm_high_risk: false,
+                    confirmed_revision: None,
+                },
+            )
+            .await?;
+        Ok((report, Some(outcome)))
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
@@ -1630,5 +1987,111 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(std::fs::read(temp.path().join("config.toml")).unwrap(), before);
+    }
+
+    #[test]
+    fn calibrate_thresholds_lcb_requires_minimum_sample_floor() {
+        let config = Config::default();
+        let samples = vec![
+            CausalTelemetrySample {
+                completed: true,
+                failed_or_refused: false,
+                duration_ms: 400,
+                cost_micro_usd: Some(120),
+                tool_count: 1,
+                analysis_confidence: Some(0.9),
+                candidate_count: Some(4),
+            };
+            MIN_CAUSAL_CALIBRATION_SAMPLES - 1
+        ];
+        let (report, mutations) = CausalConfigService::calibrate_thresholds_lcb(&config, &samples);
+        assert!(mutations.is_empty());
+        assert!(report.changed_keys.is_empty());
+        assert!(report.rationale.iter().any(|item| item.starts_with("insufficient_samples")));
+    }
+
+    #[test]
+    fn calibrate_thresholds_lcb_relaxes_latency_and_trims_token_ratio_when_lcb_drops() {
+        let config = Config::default();
+        let mut samples = Vec::new();
+        for idx in 0..20 {
+            let ok = idx < 9;
+            samples.push(CausalTelemetrySample {
+                completed: ok,
+                failed_or_refused: !ok,
+                duration_ms: 1_800,
+                cost_micro_usd: Some(900),
+                tool_count: 2,
+                analysis_confidence: Some(0.55),
+                candidate_count: Some(6),
+            });
+        }
+        let (report, mutations) = CausalConfigService::calibrate_thresholds_lcb(&config, &samples);
+        assert!(report.completed_rate_lcb < 0.65, "lcb={}", report.completed_rate_lcb);
+        assert!(report.recommended_latency_budget_ms > report.current_latency_budget_ms);
+        assert!(report.recommended_token_ratio_limit < report.current_token_ratio_limit);
+        assert!(!mutations.is_empty());
+        let mutated = CausalConfigService::mutate(&config, &mutations).expect("valid calibrated config");
+        assert_eq!(
+            mutated.decision_engine.latency_budget_ms,
+            report.recommended_latency_budget_ms
+        );
+    }
+
+    #[test]
+    fn calibrate_thresholds_lcb_tightens_latency_respecting_backend_floor() {
+        let mut config = Config::default();
+        config.decision_engine.latency_budget_ms = 1_200;
+        config.decision_engine.backend = Some(DecisionBackendConfig {
+            timeout_ms: 350,
+            ..DecisionBackendConfig::default()
+        });
+        let samples = vec![
+            CausalTelemetrySample {
+                completed: true,
+                failed_or_refused: false,
+                duration_ms: 600,
+                cost_micro_usd: Some(100),
+                tool_count: 3,
+                analysis_confidence: Some(0.88),
+                candidate_count: Some(6),
+            };
+            40
+        ];
+        let (report, mutations) = CausalConfigService::calibrate_thresholds_lcb(&config, &samples);
+        assert!(report.completed_rate_lcb >= 0.82, "lcb={}", report.completed_rate_lcb);
+        assert!(report.recommended_latency_budget_ms < 1_200);
+        assert!(report.recommended_latency_budget_ms >= 350);
+        assert!(report.recommended_token_ratio_limit > report.current_token_ratio_limit);
+        assert!(!mutations.is_empty());
+        CausalConfigService::mutate(&config, &mutations).expect("calibrated thresholds validate");
+    }
+
+    #[tokio::test]
+    async fn apply_threshold_calibration_commits_reversibly_through_config_transactions() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let (service, shared) = service(temp.path()).await;
+        let samples = vec![
+            CausalTelemetrySample {
+                completed: false,
+                failed_or_refused: true,
+                duration_ms: 2_200,
+                cost_micro_usd: Some(500),
+                tool_count: 1,
+                analysis_confidence: Some(0.45),
+                candidate_count: Some(5),
+            };
+            18
+        ];
+        let (report, outcome) = service
+            .apply_threshold_calibration(&samples, ConfigActor::AgentConfigPatch)
+            .await
+            .expect("calibration applied");
+        let outcome = outcome.expect("transaction committed");
+        assert!(outcome.record_id.is_some());
+        assert_eq!(
+            shared.desired().config.decision_engine.latency_budget_ms,
+            report.recommended_latency_budget_ms
+        );
     }
 }
