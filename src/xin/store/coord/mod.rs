@@ -19,14 +19,17 @@ use uuid::Uuid;
 use super::connection::with_connection;
 use crate::config::Config;
 
+#[cfg(test)]
+pub use blockers::classify_task_outcome;
 pub use blockers::{
-    BlockerClass, ReportOutcomeResult, ReportTaskOutcomeInput, RetryTaskOutcome, classify_task_outcome,
+    BlockerClass, ReportOutcomeResult, ReportTaskOutcomeInput, RetryTaskOutcome, classify_task_outcome_with_class,
     report_task_outcome, retry_project_task_with_evidence,
 };
 pub use claims::{claim_project_task, complete_project_task, handoff_project_task, heartbeat_project_task};
 pub use controls::{
-    CancelTaskOutcome, bind_project_schedule_source, cancel_project_task, finish_uncancellable_task_exit,
-    gate_task_human_decision, get_project_control_state, pause_project, resolve_task_human_decision, resume_project,
+    CancelTaskOutcome, FinishCancelExitOutcome, bind_project_schedule_source, cancel_project_task,
+    finish_uncancellable_task_exit, gate_task_human_decision, get_project_control_state, pause_project,
+    resolve_task_human_decision, resume_project,
 };
 pub use deps::{RegisterProjectTaskSpec, reconcile_project_tasks, register_project_tasks};
 pub use lifecycle::{

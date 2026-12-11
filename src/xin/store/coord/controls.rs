@@ -173,6 +173,11 @@ pub fn cancel_project_task(
         if existing.project_id != project_id {
             return Ok(CancelTaskOutcome::NotFound);
         }
+        if existing.status == "cancelled" || existing.control_state.as_deref() == Some("cancelled") {
+            return Ok(CancelTaskOutcome::Cancelled {
+                task: Box::new(existing),
+            });
+        }
         let now = authoritative_now(conn)?;
         let now_str = now.to_rfc3339();
 
@@ -227,18 +232,40 @@ pub fn cancel_project_task(
     })
 }
 
+/// Result of completing cooperative exit for an uncancellable task (`AUTO-09` / `W2b-D7`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FinishCancelExitOutcome {
+    Completed {
+        task: Box<ProjectCoordTask>,
+    },
+    InvalidState {
+        task: Box<ProjectCoordTask>,
+        actual_status: String,
+    },
+    NotFound,
+}
+
 /// Complete the cooperative exit of an uncancellable task that was marked `cancelling_awaiting_exit`.
 pub fn finish_uncancellable_task_exit(
     config: &Config,
     project_id: &str,
     task_id: &str,
-) -> Result<Option<ProjectCoordTask>> {
+) -> Result<FinishCancelExitOutcome> {
     with_immediate_connection(config, |conn| {
         let Some(existing) = load_coord_task(conn, task_id)? else {
-            return Ok(None);
+            return Ok(FinishCancelExitOutcome::NotFound);
         };
         if existing.project_id != project_id {
-            return Ok(None);
+            return Ok(FinishCancelExitOutcome::NotFound);
+        }
+        let is_awaiting_exit = existing.status == "cancelling_awaiting_exit"
+            || existing.control_state.as_deref() == Some("cancelling_awaiting_exit");
+        if !is_awaiting_exit {
+            let actual_status = existing.status.clone();
+            return Ok(FinishCancelExitOutcome::InvalidState {
+                task: Box::new(existing),
+                actual_status,
+            });
         }
         let now_str = authoritative_now(conn)?.to_rfc3339();
         let next_epoch = existing.lease_epoch.saturating_add(1);
@@ -256,7 +283,11 @@ pub fn finish_uncancellable_task_exit(
              WHERE id = ?3 AND project_id = ?4",
             params![next_epoch, now_str, task_id, project_id],
         )?;
-        load_coord_task(conn, task_id)
+        let cancelled = load_coord_task(conn, task_id)?
+            .ok_or_else(|| anyhow::anyhow!("Task '{task_id}' missing after cooperative cancel exit"))?;
+        Ok(FinishCancelExitOutcome::Completed {
+            task: Box::new(cancelled),
+        })
     })
 }
 
@@ -273,6 +304,15 @@ pub fn gate_task_human_decision(
         };
         if existing.project_id != project_id {
             return Ok(None);
+        }
+        if matches!(existing.status.as_str(), "completed" | "cancelled")
+            || existing.lifecycle_stage.as_deref() == Some("accepted")
+            || existing.control_state.as_deref() == Some("cancelled")
+        {
+            anyhow::bail!(
+                "human_decision_gate_refused: task '{task_id}' is already terminal ('{}')",
+                existing.status
+            );
         }
         let now_str = authoritative_now(conn)?.to_rfc3339();
         let next_epoch = existing.lease_epoch.saturating_add(1);
@@ -318,6 +358,15 @@ pub fn resolve_task_human_decision(
         if existing.project_id != project_id {
             return Ok(None);
         }
+        let is_gated = existing.status == "awaiting_human_decision"
+            || existing.control_state.as_deref() == Some("awaiting_human_decision")
+            || existing.blocker_class.as_deref() == Some("human_decision_required");
+        if !is_gated {
+            anyhow::bail!(
+                "human_decision_resolve_refused: task '{task_id}' is in state '{}' (not awaiting human decision)",
+                existing.status
+            );
+        }
         let now_str = authoritative_now(conn)?.to_rfc3339();
         let next_epoch = existing.lease_epoch.saturating_add(1);
         if clean_decision == "approve" {
@@ -343,6 +392,7 @@ pub fn resolve_task_human_decision(
                      status = 'cancelled',
                      coord_status = 'cancelled',
                      control_state = 'cancelled',
+                     blocker_class = NULL,
                      enabled = 0,
                      wait_reason = COALESCE(?2, 'rejected_by_human_decision'),
                      lease_epoch = ?1,

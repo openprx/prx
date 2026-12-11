@@ -1078,7 +1078,7 @@ impl Tool for CronTool {
                     return Ok(r);
                 }
                 let job_id = match args.get("job_id").and_then(|v| v.as_str()) {
-                    Some(v) if !v.trim().is_empty() => v,
+                    Some(v) if !v.trim().is_empty() => v.trim(),
                     _ => {
                         return Ok(ToolResult {
                             success: false,
@@ -1162,7 +1162,7 @@ impl Tool for CronTool {
                     return Ok(r);
                 }
                 let job_id = match args.get("job_id").and_then(|v| v.as_str()) {
-                    Some(v) if !v.trim().is_empty() => v,
+                    Some(v) if !v.trim().is_empty() => v.trim(),
                     _ => {
                         return Ok(ToolResult {
                             success: false,
@@ -1214,7 +1214,7 @@ impl Tool for CronTool {
                     return Ok(r);
                 }
                 let job_id = match args.get("job_id").and_then(|v| v.as_str()) {
-                    Some(v) if !v.trim().is_empty() => v,
+                    Some(v) if !v.trim().is_empty() => v.trim(),
                     _ => {
                         return Ok(ToolResult {
                             success: false,
@@ -1259,7 +1259,7 @@ impl Tool for CronTool {
                     return Ok(refused);
                 }
                 let command = match args.get("command").and_then(|v| v.as_str()) {
-                    Some(v) if !v.trim().is_empty() => v,
+                    Some(v) if !v.trim().is_empty() => v.trim(),
                     _ => {
                         return Ok(ToolResult {
                             success: false,
@@ -1362,7 +1362,7 @@ impl Tool for CronTool {
                     return Ok(r);
                 }
                 let job_id = match args.get("job_id").and_then(|v| v.as_str()) {
-                    Some(v) if !v.trim().is_empty() => v,
+                    Some(v) if !v.trim().is_empty() => v.trim(),
                     _ => {
                         return Ok(ToolResult {
                             success: false,
@@ -1393,7 +1393,7 @@ impl Tool for CronTool {
                     return Ok(r);
                 }
                 let job_id = match args.get("job_id").and_then(|v| v.as_str()) {
-                    Some(v) if !v.trim().is_empty() => v,
+                    Some(v) if !v.trim().is_empty() => v.trim(),
                     _ => {
                         return Ok(ToolResult {
                             success: false,
@@ -1486,7 +1486,7 @@ impl Tool for CronTool {
                     return Ok(r);
                 }
                 let job_id = match args.get("job_id").and_then(|v| v.as_str()) {
-                    Some(v) if !v.trim().is_empty() => v,
+                    Some(v) if !v.trim().is_empty() => v.trim(),
                     _ => {
                         return Ok(ToolResult {
                             success: false,
@@ -1576,7 +1576,7 @@ impl Tool for CronTool {
                     return Ok(r);
                 }
                 let job_id = match args.get("job_id").and_then(|v| v.as_str()) {
-                    Some(v) if !v.trim().is_empty() => v,
+                    Some(v) if !v.trim().is_empty() => v.trim(),
                     _ => {
                         return Ok(ToolResult {
                             success: false,
@@ -1607,7 +1607,7 @@ impl Tool for CronTool {
                     return Ok(r);
                 }
                 let job_id = match args.get("job_id").and_then(|v| v.as_str()) {
-                    Some(v) if !v.trim().is_empty() => v,
+                    Some(v) if !v.trim().is_empty() => v.trim(),
                     _ => {
                         return Ok(ToolResult {
                             success: false,

@@ -153,6 +153,8 @@ pub trait ProjectDefectStore: Send + Sync {
         project_id: &str,
         limit: usize,
     ) -> anyhow::Result<Vec<VerifiedProjectMemory>>;
+
+    async fn has_registered_session(&self, session_key: &str) -> anyhow::Result<bool>;
 }
 
 tokio::task_local! {

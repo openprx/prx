@@ -4,6 +4,17 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.8] - 2026-12-11
+
+### Fixed
+
+- **Project Task Coordination Lifecycle, Blocker Taxonomy & Dependency Precheck Hardening (`PRX-REQ-AUTO-01` R8 Convergence)**:
+  - Made DAG dependency readiness monotonic across `task_complete -> task_deliver -> task_ack -> qa_evaluate` for tasks without mandatory `qa_mode_required` gates while preserving strict `accepted` gating whenever `qa_mode_required` is configured.
+  - Added terminal-state (`accepted` / `cancelled`) and `current_run_id` mismatch fences across `task_deliver`, `task_execute_record`, `task_ack`, and `qa_evaluate`, persisted and inherited `verification_mode` across `task_complete` / `task_deliver` / `qa_evaluate`, and routed `uncertain` delivery/outcome reports to `pending_verification`.
+  - Expanded `BlockerClass` and `classify_task_outcome_with_class` to cover `permission_or_scope`, `human_decision`, `missing_dep`, and capability/scope aliases symmetrically across `blocker_class`, `error_code`, and output markers, with explicit `matched_by` / `fallback_used` provenance and strict validation of unknown `blocker_class` values.
+  - Exposed `include_all` on `coord_poll_notices`, surfaced both `pending` and `delivered` unacknowledged notices to read-only polls, and validated recipient session existence in `brain.db` before marking mailbox deliveries `delivered`.
+  - Enabled `dep_precheck` to probe real executable binaries and scripts (`--version` / `-V` / `version`) as well as bare `PATH` tool names without reading >64 KiB binaries as text manifests, added a strict `cancelling_awaiting_exit` state guard to `task_finish_cancel_exit`, added automatic pre-migration `tasks.db` backups, and tightened terminal/epoch/priority state guards across `project_coord`.
+
 ## [0.9.7] - 2026-12-11
 
 ### Added

@@ -22,6 +22,7 @@ pub struct DevDeliveryInput {
     pub repo_sha: Option<String>,
     pub artifact_path: Option<String>,
     pub self_test_mode: Option<String>,
+    pub verdict: Option<String>,
     pub evidence_json: Option<String>,
     pub summary: Option<String>,
 }
@@ -40,8 +41,25 @@ pub struct QaEvaluationInput {
     pub summary: Option<String>,
 }
 
+fn is_meaningful_evidence(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "null" {
+        return false;
+    }
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        return match parsed {
+            serde_json::Value::Null => false,
+            serde_json::Value::String(s) => !s.trim().is_empty(),
+            serde_json::Value::Array(arr) => !arr.is_empty(),
+            serde_json::Value::Object(map) => !map.is_empty(),
+            serde_json::Value::Bool(_) | serde_json::Value::Number(_) => true,
+        };
+    }
+    true
+}
+
 /// Record developer delivery metadata (`dev_actor`, `repo_sha`, `artifact_path`, `self_test_mode`)
-/// and hold the task at `pending_qa` until independent QA evaluates it (`AUTO-08`).
+/// and hold the task at `pending_qa` (or `pending_verification` when uncertain) until independent QA evaluates it (`AUTO-08`).
 pub fn record_dev_delivery(config: &Config, input: DevDeliveryInput) -> Result<LifecycleReceiptOutcome> {
     let clean_actor = input.dev_actor.trim();
     if clean_actor.is_empty() {
@@ -54,20 +72,22 @@ pub fn record_dev_delivery(config: &Config, input: DevDeliveryInput) -> Result<L
         if existing.project_id != input.project_id {
             return Ok(LifecycleReceiptOutcome::NotFound);
         };
-        let run_id = input
+        let submitted_run = input
             .run_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_string)
+            .map(str::to_string);
+        let run_id = submitted_run
+            .clone()
             .or_else(|| existing.current_run_id.clone())
             .unwrap_or_else(|| format!("run-{}-{}", input.task_id, input.lease_epoch));
 
         if let Some(dup) = load_receipt_in_tx(conn, &input.task_id, &run_id, LifecycleStage::Delivered.as_str())? {
-            if input.lease_epoch < dup.lease_epoch {
+            if input.lease_epoch < dup.lease_epoch.saturating_sub(1) {
                 return Ok(LifecycleReceiptOutcome::FenceMismatch {
-                    expected_epoch: existing.lease_epoch,
-                    actual_epoch: input.lease_epoch,
+                    expected_epoch: input.lease_epoch,
+                    actual_epoch: existing.lease_epoch,
                     actual_status: existing.status,
                 });
             }
@@ -80,15 +100,46 @@ pub fn record_dev_delivery(config: &Config, input: DevDeliveryInput) -> Result<L
         }
         if input.lease_epoch < existing.lease_epoch {
             return Ok(LifecycleReceiptOutcome::FenceMismatch {
-                expected_epoch: existing.lease_epoch,
-                actual_epoch: input.lease_epoch,
+                expected_epoch: input.lease_epoch,
+                actual_epoch: existing.lease_epoch,
                 actual_status: existing.status,
+            });
+        }
+        if existing.status == "cancelled"
+            || existing.control_state.as_deref() == Some("cancelled")
+            || existing.lifecycle_stage.as_deref() == Some("accepted")
+        {
+            return Ok(LifecycleReceiptOutcome::GateRejected {
+                reason: format!(
+                    "delivery_rejected_terminal_state: task '{}' is already terminal ('{}')",
+                    existing.task_id,
+                    existing.lifecycle_stage.as_deref().unwrap_or(&existing.status)
+                ),
+                task: Box::new(existing),
+            });
+        }
+        if let (Some(sub_run), Some(cur_run)) = (submitted_run.as_deref(), existing.current_run_id.as_deref())
+            && sub_run != cur_run
+        {
+            return Ok(LifecycleReceiptOutcome::GateRejected {
+                reason: format!(
+                    "stale_or_mismatched_run_id: submitted run_id '{sub_run}' does not match current_run_id '{cur_run}'"
+                ),
+                task: Box::new(existing),
             });
         }
 
         let now_str = authoritative_now(conn)?.to_rfc3339();
         let next_epoch = existing.lease_epoch.saturating_add(1);
         let bounded_summary = input.summary.as_deref().map(stored_task_output);
+        let clean_self_mode = input.self_test_mode.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let is_uncertain = input
+            .verdict
+            .as_deref()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("uncertain"))
+            || clean_self_mode.is_some_and(|m| m.eq_ignore_ascii_case("uncertain"));
+        let receipt_verdict = if is_uncertain { "uncertain" } else { "delivered" };
+
         let (receipt, duplicate) = insert_receipt_if_absent_in_tx(
             conn,
             &input.project_id,
@@ -97,8 +148,8 @@ pub fn record_dev_delivery(config: &Config, input: DevDeliveryInput) -> Result<L
             next_epoch,
             LifecycleStage::Delivered,
             Some(clean_actor),
-            Some("delivered"),
-            input.self_test_mode.as_deref(),
+            Some(receipt_verdict),
+            clean_self_mode,
             input.repo_sha.as_deref(),
             input.artifact_path.as_deref(),
             input.evidence_json.as_deref(),
@@ -106,27 +157,45 @@ pub fn record_dev_delivery(config: &Config, input: DevDeliveryInput) -> Result<L
             &now_str,
         )?;
         let merged_stage = next_monotonic_stage(existing.lifecycle_stage.as_deref(), LifecycleStage::Delivered);
+        let (next_base_status, next_coord_status, next_qa_verdict, next_wait_reason) = if is_uncertain {
+            (
+                "stale",
+                "pending_verification",
+                Some("uncertain"),
+                Some("uncertain_outcome_requires_verification"),
+            )
+        } else {
+            ("pending", "pending_qa", None, None)
+        };
         conn.execute(
             "UPDATE xin_tasks
              SET version = version + 1,
-                 status = 'pending',
-                 coord_status = 'pending_qa',
-                 lifecycle_stage = ?1,
-                 current_run_id = ?2,
-                 dev_actor = ?3,
-                 repo_sha = COALESCE(?4, repo_sha),
-                 artifact_path = COALESCE(?5, artifact_path),
-                 evidence_json = COALESCE(?6, evidence_json),
+                 status = ?1,
+                 coord_status = ?2,
+                 lifecycle_stage = ?3,
+                 current_run_id = ?4,
+                 dev_actor = ?5,
+                 verification_mode = COALESCE(?6, verification_mode),
+                 qa_verdict = COALESCE(?7, qa_verdict),
+                 wait_reason = COALESCE(?8, wait_reason),
+                 repo_sha = COALESCE(?9, repo_sha),
+                 artifact_path = COALESCE(?10, artifact_path),
+                 evidence_json = COALESCE(?11, evidence_json),
                  lease_owner = NULL,
                  lease_expires_at = NULL,
-                 lease_epoch = ?7,
-                 last_output = COALESCE(?8, last_output),
-                 updated_at = ?9
-             WHERE id = ?10 AND project_id = ?11",
+                 lease_epoch = ?12,
+                 last_output = COALESCE(?13, last_output),
+                 updated_at = ?14
+             WHERE id = ?15 AND project_id = ?16",
             params![
+                next_base_status,
+                next_coord_status,
                 merged_stage,
                 run_id,
                 clean_actor,
+                clean_self_mode.filter(|m| !m.eq_ignore_ascii_case("uncertain")),
+                next_qa_verdict,
+                next_wait_reason,
                 input.repo_sha,
                 input.artifact_path,
                 input.evidence_json,
@@ -137,13 +206,18 @@ pub fn record_dev_delivery(config: &Config, input: DevDeliveryInput) -> Result<L
                 input.project_id,
             ],
         )?;
+        let ready_notices = if !is_uncertain && existing.qa_mode_required.is_none() {
+            evaluate_ready_dependents_in_tx(conn, &input.project_id, &input.task_id, next_epoch, &now_str)?
+        } else {
+            Vec::new()
+        };
         let updated = load_coord_task(conn, &input.task_id)?
             .ok_or_else(|| anyhow::anyhow!("Task '{}' missing after delivery", input.task_id))?;
         Ok(LifecycleReceiptOutcome::Recorded {
             receipt: Box::new(receipt),
             task: Box::new(updated),
             duplicate,
-            ready_notices: Vec::new(),
+            ready_notices,
         })
     })
 }
@@ -161,18 +235,20 @@ pub fn evaluate_qa_gate(config: &Config, input: QaEvaluationInput) -> Result<Lif
             && submitted_epoch < existing.lease_epoch
         {
             return Ok(LifecycleReceiptOutcome::FenceMismatch {
-                expected_epoch: existing.lease_epoch,
-                actual_epoch: submitted_epoch,
+                expected_epoch: submitted_epoch,
+                actual_epoch: existing.lease_epoch,
                 actual_status: existing.status,
             });
         }
 
-        let run_id = input
+        let submitted_run = input
             .run_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_string)
+            .map(str::to_string);
+        let run_id = submitted_run
+            .clone()
             .or_else(|| existing.current_run_id.clone())
             .unwrap_or_else(|| format!("run-{}-{}", input.task_id, existing.lease_epoch));
 
@@ -184,9 +260,40 @@ pub fn evaluate_qa_gate(config: &Config, input: QaEvaluationInput) -> Result<Lif
                 ready_notices: Vec::new(),
             });
         }
+        if existing.status == "cancelled"
+            || existing.control_state.as_deref() == Some("cancelled")
+            || existing.lifecycle_stage.as_deref() == Some("accepted")
+        {
+            return Ok(LifecycleReceiptOutcome::GateRejected {
+                reason: format!(
+                    "qa_gate_rejected: task '{}' is already in terminal state '{}'",
+                    existing.task_id,
+                    existing.lifecycle_stage.as_deref().unwrap_or(&existing.status)
+                ),
+                task: Box::new(existing),
+            });
+        }
+        if let (Some(sub_run), Some(cur_run)) = (submitted_run.as_deref(), existing.current_run_id.as_deref())
+            && sub_run != cur_run
+        {
+            return Ok(LifecycleReceiptOutcome::GateRejected {
+                reason: format!(
+                    "qa_gate_rejected: stale_or_mismatched_run_id '{sub_run}' (current_run_id is '{cur_run}')"
+                ),
+                task: Box::new(existing),
+            });
+        }
 
         let clean_qa = input.qa_actor.trim();
-        let clean_mode = input.verification_mode.trim();
+        let raw_mode = input.verification_mode.trim();
+        let clean_mode = if raw_mode == "unspecified"
+            && let Some(prev_mode) = existing.verification_mode.as_deref()
+            && matches!(prev_mode, "real_runtime" | "mock_or_substitute")
+        {
+            prev_mode
+        } else {
+            raw_mode
+        };
         let clean_verdict = input.verdict.trim();
         let effective_artifact = input
             .artifact_path
@@ -204,8 +311,15 @@ pub fn evaluate_qa_gate(config: &Config, input: QaEvaluationInput) -> Result<Lif
             .evidence_json
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty() && *s != "{}" && *s != "null");
-        let requires_real_runtime = existing.qa_mode_required.as_deref() != Some("mock_allowed");
+            .filter(|s| is_meaningful_evidence(s))
+            .or_else(|| {
+                existing
+                    .evidence_json
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| is_meaningful_evidence(s))
+            });
+        let requires_real_runtime = existing.qa_mode_required.as_deref() == Some("real_runtime");
 
         let mut rejection: Option<String> = None;
         if clean_qa.is_empty() {
@@ -213,6 +327,10 @@ pub fn evaluate_qa_gate(config: &Config, input: QaEvaluationInput) -> Result<Lif
         } else if existing.dev_actor.as_deref().is_some_and(|dev| dev.trim() == clean_qa) {
             rejection = Some(format!(
                 "qa_gate_rejected: self_certification_forbidden (qa_actor '{clean_qa}' == dev_actor)"
+            ));
+        } else if let Some(invalid_raw) = clean_mode.strip_prefix("invalid:") {
+            rejection = Some(format!(
+                "qa_gate_rejected: unrecognized verification_mode '{invalid_raw}' (expected 'real_runtime' or 'mock_or_substitute')"
             ));
         } else if clean_verdict != "passed" {
             rejection = Some(format!(
@@ -232,7 +350,10 @@ pub fn evaluate_qa_gate(config: &Config, input: QaEvaluationInput) -> Result<Lif
         let bounded_summary = input.summary.as_deref().map(stored_task_output);
 
         if let Some(reason) = rejection {
-            let hold_status = if matches!(clean_verdict, "not_executed" | "missing_evidence")
+            let is_uncertain = clean_verdict.eq_ignore_ascii_case("uncertain");
+            let hold_status = if is_uncertain {
+                "pending_verification"
+            } else if matches!(clean_verdict, "not_executed" | "missing_evidence")
                 || effective_artifact.is_none()
                 || effective_evidence.is_none()
             {
@@ -240,28 +361,33 @@ pub fn evaluate_qa_gate(config: &Config, input: QaEvaluationInput) -> Result<Lif
             } else {
                 "qa_blocked"
             };
+            let base_status = if is_uncertain { "stale" } else { "pending" };
+            let record_actor = (!clean_qa.is_empty()
+                && existing.dev_actor.as_deref().is_none_or(|dev| dev.trim() != clean_qa))
+            .then_some(clean_qa);
+            let record_mode =
+                (!clean_mode.starts_with("invalid:") && clean_mode != "unspecified").then_some(clean_mode);
             conn.execute(
                 "UPDATE xin_tasks
                  SET version = version + 1,
-                     status = 'pending',
-                     coord_status = ?1,
-                     qa_actor = ?2,
-                     verification_mode = ?3,
-                     qa_verdict = ?4,
-                     wait_reason = ?5,
-                     lease_epoch = ?6,
-                     last_output = COALESCE(?7, last_output),
-                     updated_at = ?8
+                     status = ?1,
+                     coord_status = ?2,
+                     qa_actor = COALESCE(?3, qa_actor),
+                     verification_mode = COALESCE(?4, verification_mode),
+                     qa_verdict = ?5,
+                     wait_reason = ?6,
+                     updated_at = ?7,
+                     last_output = COALESCE(?8, last_output)
                  WHERE id = ?9 AND project_id = ?10",
                 params![
+                    base_status,
                     hold_status,
-                    clean_qa,
-                    clean_mode,
+                    record_actor,
+                    record_mode,
                     clean_verdict,
                     reason,
-                    next_epoch,
-                    bounded_summary,
                     now_str,
+                    bounded_summary,
                     input.task_id,
                     input.project_id,
                 ],

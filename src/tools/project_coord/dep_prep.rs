@@ -167,6 +167,121 @@ fn resolve_local_path(workspace_dir: &Path, raw: &str) -> Option<PathBuf> {
     }
 }
 
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.is_file() && fs::metadata(path).is_ok_and(|m| (m.permissions().mode() & 0o111) != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "exe" | "cmd" | "bat" | "ps1"))
+}
+
+fn looks_like_binary_or_script(path: &Path) -> bool {
+    if is_executable_file(path) {
+        return true;
+    }
+    let Ok(bytes) = fs::read(path).map(|mut b| {
+        b.truncate(512);
+        b
+    }) else {
+        return false;
+    };
+    bytes.contains(&0) || bytes.starts_with(b"#!")
+}
+
+fn extract_version_token(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        for word in line.split_whitespace() {
+            let trimmed = word
+                .trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '"' | '\'' | ':'))
+                .trim_start_matches('v')
+                .trim_start_matches('V');
+            let mut chars = trimmed.chars();
+            let Some(first) = chars.next() else {
+                continue;
+            };
+            if !first.is_ascii_digit() || !trimmed.contains('.') {
+                continue;
+            }
+            let prefix: String = trimmed
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+                .collect();
+            let clean = prefix.trim_end_matches(['.', '-', '+']);
+            if clean
+                .split('.')
+                .take(2)
+                .all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_digit()))
+            {
+                return Some(clean.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn shell_single_quote(path: &Path) -> Option<String> {
+    let s = path.to_str()?;
+    if s.contains('\0') || s.contains('\n') || s.contains('\r') {
+        return None;
+    }
+    Some(format!("'{}'", s.replace('\'', "'\\''")))
+}
+
+async fn probe_executable_version(config: &Config, exec_path: &Path, req: &str) -> Result<String> {
+    if req.is_empty() || req == "*" || req.eq_ignore_ascii_case("present") || req.eq_ignore_ascii_case("any") {
+        return Ok("present".to_string());
+    }
+    let Some(quoted) = shell_single_quote(exec_path) else {
+        anyhow::bail!("non-UTF8 executable path cannot be probed: {}", exec_path.display());
+    };
+    let adapter = ShellProcessAdapter::from_config_filtered(config)?;
+    let mut last_out = String::new();
+    for flag in ["--version", "-V", "version"] {
+        let cmd = format!("{quoted} {flag}");
+        if let Ok(out) = adapter
+            .execute_joined(ShellProcessRequest {
+                command: &cmd,
+                workspace_dir: &config.workspace_dir,
+                timeout: Some(Duration::from_secs(3)),
+                cancellation: None,
+            })
+            .await
+        {
+            let combined = format!("{}\n{}", out.stdout.trim(), out.stderr.trim());
+            if let Some(ver) = extract_version_token(&combined) {
+                return Ok(ver);
+            }
+            if !combined.trim().is_empty() {
+                last_out = combined.trim().lines().next().unwrap_or_default().trim().to_string();
+            }
+        }
+    }
+    if !last_out.is_empty() {
+        Ok(last_out)
+    } else {
+        Ok("present".to_string())
+    }
+}
+
+fn version_satisfies_requirement(detected: &str, req: &str) -> bool {
+    if req.is_empty() || req == "*" || req.eq_ignore_ascii_case("present") || req.eq_ignore_ascii_case("any") {
+        return true;
+    }
+    if detected == req {
+        return true;
+    }
+    detected
+        .strip_prefix(req)
+        .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('-') || rest.starts_with('+'))
+}
+
 fn read_detected_version(path: &Path) -> Result<Option<String>> {
     let version_file = if path.is_dir() {
         let v_file = path.join("VERSION");
@@ -217,8 +332,9 @@ fn read_detected_version(path: &Path) -> Result<Option<String>> {
     Ok(Some(trimmed.to_string()))
 }
 
-/// Precheck an approved local dependency manifest without mutating any directory (`AUTO-06`).
-pub fn precheck_dependencies(workspace_dir: &Path, items: &[ApprovedDepItem]) -> DepPrecheckReport {
+/// Precheck an approved local dependency manifest or tool list without mutating any directory (`AUTO-06`).
+pub async fn precheck_dependencies(config: &Config, items: &[ApprovedDepItem]) -> DepPrecheckReport {
+    let workspace_dir = &config.workspace_dir;
     let mut results = Vec::with_capacity(items.len());
     let mut present_count = 0usize;
     let mut missing_count = 0usize;
@@ -227,6 +343,14 @@ pub fn precheck_dependencies(workspace_dir: &Path, items: &[ApprovedDepItem]) ->
 
     for item in items {
         let req = item.required_version.trim().to_string();
+        let kind_lower = item
+            .probe_kind
+            .as_deref()
+            .map(|k| k.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let force_manifest = matches!(kind_lower.as_str(), "manifest" | "file" | "version_file");
+        let force_executable = matches!(kind_lower.as_str(), "binary" | "executable" | "tool" | "command");
+
         let bad_source = !safe_dep_name(&item.name)
             || contains_unapproved_remote_or_injection(&req)
             || item
@@ -250,26 +374,45 @@ pub fn precheck_dependencies(workspace_dir: &Path, items: &[ApprovedDepItem]) ->
             continue;
         }
 
-        let Some(ref raw_probe) = item.probe_path else {
+        let probe_target = if let Some(ref raw_probe) = item.probe_path {
+            let Some(resolved) = resolve_local_path(workspace_dir, raw_probe) else {
+                unapproved_count += 1;
+                results.push(DepItemCheckResult {
+                    name: item.name.clone(),
+                    required_version: req,
+                    status: DepCheckStatus::UnapprovedSource,
+                    detected_version: None,
+                    reason: Some("invalid probe_path".to_string()),
+                });
+                continue;
+            };
+            resolved
+        } else if !force_manifest {
+            match which::which(item.name.trim()) {
+                Ok(found_bin) => found_bin,
+                Err(_) => {
+                    missing_count += 1;
+                    results.push(DepItemCheckResult {
+                        name: item.name.clone(),
+                        required_version: req,
+                        status: DepCheckStatus::Missing,
+                        detected_version: None,
+                        reason: Some(format!(
+                            "executable '{}' not found on local PATH (and probe_path not configured)",
+                            item.name.trim()
+                        )),
+                    });
+                    continue;
+                }
+            }
+        } else {
             missing_count += 1;
             results.push(DepItemCheckResult {
                 name: item.name.clone(),
                 required_version: req,
                 status: DepCheckStatus::Missing,
                 detected_version: None,
-                reason: Some("probe_path not configured".to_string()),
-            });
-            continue;
-        };
-
-        let Some(probe_target) = resolve_local_path(workspace_dir, raw_probe) else {
-            unapproved_count += 1;
-            results.push(DepItemCheckResult {
-                name: item.name.clone(),
-                required_version: req,
-                status: DepCheckStatus::UnapprovedSource,
-                detected_version: None,
-                reason: Some("invalid probe_path".to_string()),
+                reason: Some("probe_path not configured for manifest dependency".to_string()),
             });
             continue;
         };
@@ -286,10 +429,19 @@ pub fn precheck_dependencies(workspace_dir: &Path, items: &[ApprovedDepItem]) ->
             continue;
         }
 
-        match read_detected_version(&probe_target) {
+        let treat_as_executable = !force_manifest
+            && probe_target.is_file()
+            && (force_executable || looks_like_binary_or_script(&probe_target));
+
+        let detected_res = if treat_as_executable {
+            probe_executable_version(config, &probe_target, &req).await.map(Some)
+        } else {
+            read_detected_version(&probe_target)
+        };
+
+        match detected_res {
             Ok(Some(detected)) => {
-                let matches = req.is_empty() || req == "*" || detected == req;
-                if matches {
+                if version_satisfies_requirement(&detected, &req) {
                     present_count += 1;
                     results.push(DepItemCheckResult {
                         name: item.name.clone(),
@@ -320,13 +472,13 @@ pub fn precheck_dependencies(workspace_dir: &Path, items: &[ApprovedDepItem]) ->
                 });
             }
             Err(err) => {
-                missing_count += 1;
+                version_mismatch_count += 1;
                 results.push(DepItemCheckResult {
                     name: item.name.clone(),
                     required_version: req,
-                    status: DepCheckStatus::Missing,
+                    status: DepCheckStatus::VersionMismatch,
                     detected_version: None,
-                    reason: Some(err.to_string()),
+                    reason: Some(format!("probe unreadable or invalid version format: {err}")),
                 });
             }
         }

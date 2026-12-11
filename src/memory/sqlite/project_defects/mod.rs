@@ -505,4 +505,32 @@ impl ProjectDefectStore for SqliteMemory {
         })
         .await?
     }
+
+    async fn has_registered_session(&self, session_key: &str) -> anyhow::Result<bool> {
+        let clean = session_key.trim().to_string();
+        if clean.is_empty() {
+            return Ok(false);
+        }
+        let pool = self.pool.clone();
+        crate::runtime::blocking::spawn_blocking(move || -> anyhow::Result<bool> {
+            let reader = pool.read()?;
+            let conn = reader.connection()?;
+            for sql in [
+                "SELECT 1 FROM sessions WHERE session_key = ?1 LIMIT 1",
+                "SELECT 1 FROM child_sessions WHERE key = ?1 OR session_id = ?1 LIMIT 1",
+                "SELECT 1 FROM memories WHERE session_id = ?1 LIMIT 1",
+                "SELECT 1 FROM message_events WHERE session_key = ?1 LIMIT 1",
+            ] {
+                let found: bool = conn
+                    .query_row(sql, params![clean], |_| Ok(true))
+                    .optional()?
+                    .unwrap_or(false);
+                if found {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+        .await?
+    }
 }

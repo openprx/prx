@@ -223,11 +223,12 @@ pub fn record_lifecycle_receipt(config: &Config, input: LifecycleReceiptInput) -
         if existing.project_id != input.project_id {
             return Ok(LifecycleReceiptOutcome::NotFound);
         }
-        if let Some(dup) = load_receipt_in_tx(conn, &input.task_id, &input.run_id, input.stage.as_str())? {
+        let clean_run_id = input.run_id.trim();
+        if let Some(dup) = load_receipt_in_tx(conn, &input.task_id, clean_run_id, input.stage.as_str())? {
             if input.lease_epoch < dup.lease_epoch {
                 return Ok(LifecycleReceiptOutcome::FenceMismatch {
-                    expected_epoch: existing.lease_epoch,
-                    actual_epoch: input.lease_epoch,
+                    expected_epoch: input.lease_epoch,
+                    actual_epoch: existing.lease_epoch,
                     actual_status: existing.status,
                 });
             }
@@ -240,19 +241,47 @@ pub fn record_lifecycle_receipt(config: &Config, input: LifecycleReceiptInput) -
         }
         if input.lease_epoch < existing.lease_epoch {
             return Ok(LifecycleReceiptOutcome::FenceMismatch {
-                expected_epoch: existing.lease_epoch,
-                actual_epoch: input.lease_epoch,
+                expected_epoch: input.lease_epoch,
+                actual_epoch: existing.lease_epoch,
                 actual_status: existing.status,
+            });
+        }
+        if existing.status == "cancelled"
+            || existing.control_state.as_deref() == Some("cancelled")
+            || existing.lifecycle_stage.as_deref() == Some("accepted")
+        {
+            return Ok(LifecycleReceiptOutcome::GateRejected {
+                reason: format!(
+                    "receipt_rejected_terminal_state: task '{}' is already terminal ('{}')",
+                    existing.task_id,
+                    existing.lifecycle_stage.as_deref().unwrap_or(&existing.status)
+                ),
+                task: Box::new(existing),
+            });
+        }
+        if let Some(ref cur_run) = existing.current_run_id
+            && !clean_run_id.is_empty()
+            && clean_run_id != cur_run
+        {
+            return Ok(LifecycleReceiptOutcome::GateRejected {
+                reason: format!(
+                    "stale_or_mismatched_run_id: submitted run_id '{clean_run_id}' does not match current_run_id '{cur_run}'"
+                ),
+                task: Box::new(existing),
             });
         }
 
         let now_str = authoritative_now(conn)?.to_rfc3339();
         let bounded_summary = input.summary.as_deref().map(stored_task_output);
+        let is_uncertain = input
+            .verdict
+            .as_deref()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("uncertain"));
         let (receipt, duplicate) = insert_receipt_if_absent_in_tx(
             conn,
             &input.project_id,
             &input.task_id,
-            &input.run_id,
+            clean_run_id,
             input.lease_epoch,
             input.stage,
             input.actor.as_deref(),
@@ -265,23 +294,49 @@ pub fn record_lifecycle_receipt(config: &Config, input: LifecycleReceiptInput) -
             &now_str,
         )?;
         let merged_stage = next_monotonic_stage(existing.lifecycle_stage.as_deref(), input.stage);
-        conn.execute(
-            "UPDATE xin_tasks
-             SET version = version + 1,
-                 lifecycle_stage = ?1,
-                 current_run_id = COALESCE(current_run_id, ?2),
-                 evidence_json = COALESCE(?3, evidence_json),
-                 updated_at = ?4
-             WHERE id = ?5 AND project_id = ?6",
-            params![
-                merged_stage,
-                input.run_id,
-                input.evidence_json,
-                now_str,
-                input.task_id,
-                input.project_id,
-            ],
-        )?;
+        if is_uncertain {
+            conn.execute(
+                "UPDATE xin_tasks
+                 SET version = version + 1,
+                     status = 'stale',
+                     coord_status = 'pending_verification',
+                     qa_verdict = 'uncertain',
+                     wait_reason = 'uncertain_outcome_requires_verification',
+                     lifecycle_stage = ?1,
+                     current_run_id = COALESCE(current_run_id, ?2),
+                     evidence_json = COALESCE(?3, evidence_json),
+                     lease_owner = NULL,
+                     lease_expires_at = NULL,
+                     updated_at = ?4
+                 WHERE id = ?5 AND project_id = ?6",
+                params![
+                    merged_stage,
+                    clean_run_id,
+                    input.evidence_json,
+                    now_str,
+                    input.task_id,
+                    input.project_id,
+                ],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE xin_tasks
+                 SET version = version + 1,
+                     lifecycle_stage = ?1,
+                     current_run_id = COALESCE(current_run_id, ?2),
+                     evidence_json = COALESCE(?3, evidence_json),
+                     updated_at = ?4
+                 WHERE id = ?5 AND project_id = ?6",
+                params![
+                    merged_stage,
+                    clean_run_id,
+                    input.evidence_json,
+                    now_str,
+                    input.task_id,
+                    input.project_id,
+                ],
+            )?;
+        }
         let updated = load_coord_task(conn, &input.task_id)?
             .ok_or_else(|| anyhow::anyhow!("Task '{}' missing after receipt", input.task_id))?;
         Ok(LifecycleReceiptOutcome::Recorded {

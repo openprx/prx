@@ -12,8 +12,9 @@ use crate::memory::project_scope::{ProjectDefectUpsert, ProjectDefectVerify};
 use crate::tools::atomic_file_cas::mutate_file_atomic_cas;
 use crate::tools::traits::ToolResult;
 use crate::xin::store::{
-    CancelTaskOutcome, bind_project_schedule_source, cancel_project_task, finish_uncancellable_task_exit,
-    gate_task_human_decision, pause_project, resolve_task_human_decision, resume_project,
+    CancelTaskOutcome, FinishCancelExitOutcome, bind_project_schedule_source, cancel_project_task,
+    finish_uncancellable_task_exit, gate_task_human_decision, pause_project, resolve_task_human_decision,
+    resume_project,
 };
 
 impl ProjectCoordTool {
@@ -96,10 +97,25 @@ impl ProjectCoordTool {
                     finish_uncancellable_task_exit(&cfg_clone, &project_id, &task_id)
                 })
                 .await??;
-                exited.map_or_else(
-                    || Ok(err_result("task_finish_cancel_exit: task not found in active project")),
-                    |task| ok_json(&json!({ "cancelled": true, "task": task })),
-                )
+                match exited {
+                    FinishCancelExitOutcome::Completed { task } => ok_json(&json!({ "cancelled": true, "task": task })),
+                    FinishCancelExitOutcome::InvalidState { task, actual_status } => Ok(ToolResult {
+                        success: false,
+                        output: serde_json::to_string_pretty(&json!({
+                            "cancelled": false,
+                            "reason": "not_awaiting_cancel_exit",
+                            "actual_status": actual_status,
+                            "task": task,
+                        }))?,
+                        error: Some(format!(
+                            "finish_cancel_exit_refused: task '{}' is in state '{actual_status}', expected 'cancelling_awaiting_exit'",
+                            task.task_id
+                        )),
+                    }),
+                    FinishCancelExitOutcome::NotFound => {
+                        Ok(err_result("task_finish_cancel_exit: task not found in active project"))
+                    }
+                }
             }
 
             "human_decision_gate" => {
@@ -112,14 +128,15 @@ impl ProjectCoordTool {
                 };
                 let reason = Self::arg_str(args, "summary").unwrap_or_else(|| "operator decision required".to_string());
                 let cfg_clone = Arc::clone(cfg);
-                let gated = crate::runtime::blocking::spawn_blocking(move || {
+                match crate::runtime::blocking::spawn_blocking(move || {
                     gate_task_human_decision(&cfg_clone, &project_id, &task_id, &reason)
                 })
-                .await??;
-                gated.map_or_else(
-                    || Ok(err_result("human_decision_gate: task not found in active project")),
-                    |task| ok_json(&json!({ "awaiting_human_decision": true, "task": task })),
-                )
+                .await?
+                {
+                    Ok(Some(task)) => ok_json(&json!({ "awaiting_human_decision": true, "task": task })),
+                    Ok(None) => Ok(err_result("human_decision_gate: task not found in active project")),
+                    Err(err) => Ok(err_result(err.to_string())),
+                }
             }
 
             "human_decision_resolve" => {

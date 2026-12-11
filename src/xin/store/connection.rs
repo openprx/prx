@@ -157,10 +157,12 @@ fn create_or_check_schema(conn: &Connection, db_path: &Path) -> Result<()> {
             return Ok(());
         }
         if version == LEGACY_V4_SCHEMA_VERSION {
+            backup_before_schema_migration(db_path, version);
             migrate_v4_to_v5(conn)?;
             return migrate_v5_to_v6(conn);
         }
         if version == LEGACY_V5_SCHEMA_VERSION {
+            backup_before_schema_migration(db_path, version);
             return migrate_v5_to_v6(conn);
         }
         let xin_tables: i64 = conn.query_row(
@@ -188,9 +190,26 @@ fn create_or_check_schema(conn: &Connection, db_path: &Path) -> Result<()> {
     }
 }
 
+fn backup_before_schema_migration(db_path: &Path, from_version: i64) {
+    if !db_path.is_file() {
+        return;
+    }
+    if std::fs::metadata(db_path).is_ok_and(|m| m.len() == 0) {
+        return;
+    }
+    let bak_name = format!(
+        "{}.pre-v{SCHEMA_VERSION}-from-v{from_version}.bak",
+        db_path.file_name().and_then(|n| n.to_str()).unwrap_or("tasks.db")
+    );
+    let bak_path = db_path.with_file_name(bak_name);
+    if !bak_path.exists() {
+        let _ = std::fs::copy(db_path, &bak_path);
+    }
+}
+
 fn schema_outdated(db_path: &Path) -> anyhow::Error {
     anyhow::anyhow!(
-        "xin_store_schema_outdated: remove {} and restart (no migration exists)",
+        "xin_store_schema_outdated: back up {} first, then remove it and restart (no automatic migration exists for this schema version)",
         db_path.display()
     )
 }

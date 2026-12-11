@@ -15,11 +15,11 @@ use crate::tools::traits::ToolResult;
 use crate::xin::store::{
     BlockerClass, ClaimProjectTaskInput, DevDeliveryInput, LifecycleReceiptInput, LifecycleStage, QaEvaluationInput,
     RegisterProjectTaskSpec, ReportTaskOutcomeInput, VerifyResolution, claim_next_ready_project_task,
-    claim_project_task, classify_task_outcome, complete_project_task, configure_slot_pool, deliver_stage_ready_notices,
-    evaluate_qa_gate, get_project_control_state, get_slot_pool_status, handoff_project_task, heartbeat_project_task,
-    list_project_tasks, list_task_receipts, poll_project_notices, reconcile_project_tasks, record_dev_delivery,
-    record_lifecycle_receipt, register_project_tasks, report_task_outcome, retry_project_task_with_evidence,
-    verify_interrupted_task_state,
+    claim_project_task, classify_task_outcome_with_class, complete_project_task, configure_slot_pool,
+    deliver_stage_ready_notices, evaluate_qa_gate, get_project_control_state, get_slot_pool_status,
+    handoff_project_task, heartbeat_project_task, list_project_tasks, list_task_receipts, poll_project_notices,
+    reconcile_project_tasks, record_dev_delivery, record_lifecycle_receipt, register_project_tasks,
+    report_task_outcome, retry_project_task_with_evidence, verify_interrupted_task_state,
 };
 
 pub(super) fn err_result(msg: impl Into<String>) -> ToolResult {
@@ -92,7 +92,7 @@ impl ProjectCoordTool {
                     let priority = args
                         .get("priority")
                         .and_then(Value::as_i64)
-                        .map_or(1i32, |p| i32::try_from(p.clamp(0, 3)).unwrap_or(1));
+                        .map_or(1i32, |p| i32::try_from(p).unwrap_or(i32::MAX));
                     vec![RegisterProjectTaskSpec {
                         name: Self::arg_str(&args, "title").unwrap_or_else(|| task_id.clone()),
                         task_id,
@@ -265,6 +265,16 @@ impl ProjectCoordTool {
                 let Some(lease_epoch) = args.get("lease_epoch").and_then(Value::as_i64) else {
                     return Ok(err_result("Missing 'lease_epoch' CAS fence for task_complete"));
                 };
+                let raw_mode = Self::arg_str(&args, "verification_mode");
+                let normalized_mode = raw_mode.as_deref().map(|m| normalize_verification_mode(Some(m)));
+                if let Some(ref nm) = normalized_mode
+                    && let Some(bad) = nm.strip_prefix("invalid:")
+                {
+                    return Ok(err_result(format!(
+                        "task_complete: unrecognized verification_mode '{bad}' (expected 'real_runtime' or 'mock_or_substitute')"
+                    )));
+                }
+                let persist_mode = normalized_mode.filter(|m| m != "unspecified");
                 let summary = Self::arg_str(&args, "summary");
                 let evidence = Self::arg_json_or_str(&args, "evidence_json");
                 let handoff = Self::arg_json_or_str(&args, "handoff_json");
@@ -276,13 +286,14 @@ impl ProjectCoordTool {
                         &project_id,
                         &task_id,
                         lease_epoch,
+                        persist_mode.as_deref(),
                         summary.as_deref(),
                         evidence.as_deref(),
                         handoff.as_deref(),
                     )
                 })
                 .await??;
-                let _ = deliver_stage_ready_notices(&cfg, &pid_deliver).await;
+                let _ = deliver_stage_ready_notices(&cfg, self.memory.project_defect_store(), &pid_deliver).await;
                 render_coord_mutation("task_complete", outcome)
             }
 
@@ -310,7 +321,7 @@ impl ProjectCoordTool {
                     lease_epoch,
                     stage,
                     actor: Self::arg_str(&args, "controller_id").or_else(|| Self::arg_str(&args, "dev_actor")),
-                    verdict: Self::arg_str(&args, "verdict"),
+                    verdict: Self::arg_str(&args, "verdict").or_else(|| Self::arg_str(&args, "test_result")),
                     verification_mode: Self::arg_str(&args, "verification_mode"),
                     repo_sha: Self::arg_str(&args, "repo_sha"),
                     artifact_path: Self::arg_str(&args, "artifact_path"),
@@ -345,12 +356,19 @@ impl ProjectCoordTool {
                     .get("exit_code")
                     .and_then(Value::as_i64)
                     .and_then(|n| i32::try_from(n).ok());
+                let raw_bc = Self::arg_str(&args, "blocker_class");
                 let err_code = Self::arg_str(&args, "error_code");
                 let out = Self::arg_str(&args, "summary")
                     .or_else(|| Self::arg_str(&args, "test_result"))
                     .unwrap_or_default();
-                let classification = classify_task_outcome(exit_code, err_code.as_deref(), &out);
-                ok_json(&json!({ "classification": classification }))
+                let detailed =
+                    classify_task_outcome_with_class(raw_bc.as_deref(), exit_code, err_code.as_deref(), &out);
+                ok_json(&json!({
+                    "classification": detailed.classification,
+                    "matched_by": detailed.matched_by,
+                    "fallback_used": detailed.fallback_used,
+                    "unrecognized_blocker_class": detailed.unrecognized_blocker_class,
+                }))
             }
 
             "task_deliver" => {
@@ -367,6 +385,22 @@ impl ProjectCoordTool {
                     return Ok(err_result("Missing 'dev_actor' for task_deliver"));
                 };
                 let lease_epoch = args.get("lease_epoch").and_then(Value::as_i64).unwrap_or(0);
+                let raw_self_mode = Self::arg_str(&args, "verification_mode");
+                let self_test_mode = raw_self_mode.as_deref().map(|m| {
+                    if m.trim().eq_ignore_ascii_case("uncertain") {
+                        "uncertain".to_string()
+                    } else {
+                        normalize_verification_mode(Some(m))
+                    }
+                });
+                if let Some(ref sm) = self_test_mode
+                    && let Some(bad) = sm.strip_prefix("invalid:")
+                {
+                    return Ok(err_result(format!(
+                        "task_deliver: unrecognized verification_mode '{bad}' (expected 'real_runtime' or 'mock_or_substitute')"
+                    )));
+                }
+                let pid_deliver = project_id.clone();
                 let input = DevDeliveryInput {
                     project_id,
                     task_id,
@@ -375,13 +409,15 @@ impl ProjectCoordTool {
                     dev_actor,
                     repo_sha: Self::arg_str(&args, "repo_sha"),
                     artifact_path: Self::arg_str(&args, "artifact_path"),
-                    self_test_mode: Self::arg_str(&args, "verification_mode"),
+                    self_test_mode: self_test_mode.filter(|m| m != "unspecified"),
+                    verdict: Self::arg_str(&args, "verdict").or_else(|| Self::arg_str(&args, "test_result")),
                     evidence_json: Self::arg_json_or_str(&args, "evidence_json"),
                     summary: Self::arg_str(&args, "summary"),
                 };
                 let cfg_clone = Arc::clone(&cfg);
                 let outcome =
                     crate::runtime::blocking::spawn_blocking(move || record_dev_delivery(&cfg_clone, input)).await??;
+                let _ = deliver_stage_ready_notices(&cfg, self.memory.project_defect_store(), &pid_deliver).await;
                 render_lifecycle_receipt("task_deliver", outcome)
             }
 
@@ -412,7 +448,7 @@ impl ProjectCoordTool {
                 let cfg_clone = Arc::clone(&cfg);
                 let outcome =
                     crate::runtime::blocking::spawn_blocking(move || evaluate_qa_gate(&cfg_clone, input)).await??;
-                let _ = deliver_stage_ready_notices(&cfg, &project_id).await;
+                let _ = deliver_stage_ready_notices(&cfg, self.memory.project_defect_store(), &project_id).await;
                 render_lifecycle_receipt("qa_evaluate", outcome)
             }
 
@@ -446,7 +482,8 @@ impl ProjectCoordTool {
                 .await?;
                 match res {
                     Ok((task, notices)) => {
-                        let _ = deliver_stage_ready_notices(&cfg, &pid_deliver).await;
+                        let _ =
+                            deliver_stage_ready_notices(&cfg, self.memory.project_defect_store(), &pid_deliver).await;
                         ok_json(&json!({ "verified": true, "task": task, "ready_notices": notices }))
                     }
                     Err(err) => Ok(err_result(err.to_string())),
@@ -468,8 +505,17 @@ impl ProjectCoordTool {
                     .get("exit_code")
                     .and_then(Value::as_i64)
                     .and_then(|n| i32::try_from(n).ok());
-                let explicit_blocker_class =
-                    Self::arg_str(&args, "blocker_class").and_then(|s| BlockerClass::parse(&s));
+                let explicit_blocker_class = match Self::arg_str(&args, "blocker_class") {
+                    Some(raw_bc) => match BlockerClass::parse(&raw_bc) {
+                        Some(parsed) => Some(parsed),
+                        None => {
+                            return Ok(err_result(format!(
+                                "unrecognized_blocker_class: '{raw_bc}' is not a valid blocker taxonomy class"
+                            )));
+                        }
+                    },
+                    None => None,
+                };
                 let input = ReportTaskOutcomeInput {
                     project_id: project_id.clone(),
                     task_id,
@@ -485,7 +531,7 @@ impl ProjectCoordTool {
                 let cfg_clone = Arc::clone(&cfg);
                 let outcome =
                     crate::runtime::blocking::spawn_blocking(move || report_task_outcome(&cfg_clone, input)).await??;
-                let _ = deliver_stage_ready_notices(&cfg, &project_id).await;
+                let _ = deliver_stage_ready_notices(&cfg, self.memory.project_defect_store(), &project_id).await;
                 render_report_outcome(outcome)
             }
 
@@ -535,13 +581,20 @@ impl ProjectCoordTool {
                     Err(e) => return Ok(e),
                 };
                 let ack = args.get("acknowledge").and_then(Value::as_bool).unwrap_or(false);
+                let include_all = args.get("include_all").and_then(Value::as_bool).unwrap_or(false);
                 let cfg_clone = Arc::clone(&cfg);
                 let pid_clone = project_id.clone();
                 let notices = crate::runtime::blocking::spawn_blocking(move || {
-                    poll_project_notices(&cfg_clone, &pid_clone, false, ack)
+                    poll_project_notices(&cfg_clone, &pid_clone, include_all, ack)
                 })
                 .await??;
-                ok_json(&json!({ "project_id": project_id, "count": notices.len(), "notices": notices }))
+                ok_json(&json!({
+                    "project_id": project_id,
+                    "include_all": include_all,
+                    "acknowledged": ack,
+                    "count": notices.len(),
+                    "notices": notices,
+                }))
             }
 
             "slot_configure" => {
@@ -591,9 +644,7 @@ impl ProjectCoordTool {
                     Ok(parsed) => parsed,
                     Err(err) => return Ok(err_result(format!("Invalid 'dependencies' manifest: {err}"))),
                 };
-                let ws_dir = cfg.workspace_dir.clone();
-                let report =
-                    crate::runtime::blocking::spawn_blocking(move || precheck_dependencies(&ws_dir, &items)).await?;
+                let report = precheck_dependencies(&cfg, &items).await;
                 ok_json(&json!(report))
             }
 

@@ -247,12 +247,13 @@ fn build_parameters_schema() -> Value {
         "schedule_source": { "type": "string", "enum": ["cron", "chat_schedule", "xin", "manual"] },
         "notify_session_key": { "type": "string" },
         "acknowledge": { "type": "boolean" },
+        "include_all": { "type": "boolean" },
         "dependencies": { "type": "array", "items": { "type": "object" } },
         "verify_command": { "type": "string" },
         "title": { "type": "string" },
         "description": { "type": "string" },
         "summary": { "type": "string" },
-        "priority": { "type": "integer" },
+        "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
         "lease_epoch": { "type": "integer" },
         "lease_ttl_secs": { "type": "integer" },
         "controller_id": { "type": "string" },
@@ -340,6 +341,8 @@ impl Tool for ProjectCoordTool {
 mod auto_tests_a;
 #[cfg(test)]
 mod auto_tests_b;
+#[cfg(test)]
+mod auto_tests_r8;
 #[cfg(test)]
 #[path = "../project_coord_tests.rs"]
 mod tests;

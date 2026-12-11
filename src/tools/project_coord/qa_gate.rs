@@ -11,9 +11,11 @@ use crate::xin::store::{
 pub fn normalize_verification_mode(raw: Option<&str>) -> String {
     match raw.map(str::trim) {
         Some("real_runtime") => "real_runtime".to_string(),
-        Some("mock_only" | "mock_or_substitute" | "substitute" | "simulation") => "mock_or_substitute".to_string(),
-        Some(other) if !other.is_empty() => other.to_string(),
-        _ => "unspecified".to_string(),
+        Some("mock_only" | "mock_or_substitute" | "mock_allowed" | "substitute" | "simulation") => {
+            "mock_or_substitute".to_string()
+        }
+        Some("" | "unspecified") | None => "unspecified".to_string(),
+        Some(other) => format!("invalid:{other}"),
     }
 }
 
@@ -219,7 +221,7 @@ pub fn render_lifecycle_receipt(action: &str, outcome: LifecycleReceiptOutcome) 
                 "actual_status": actual_status,
             }))?,
             error: Some(format!(
-                "lease_epoch_conflict: current epoch {expected_epoch}, submitted stale epoch {actual_epoch}"
+                "lease_epoch_conflict: expected epoch {expected_epoch}, found current epoch {actual_epoch} (status='{actual_status}')"
             )),
         }),
         LifecycleReceiptOutcome::GateRejected { task, reason } => Ok(ToolResult {
@@ -239,12 +241,16 @@ pub fn render_report_outcome(outcome: ReportOutcomeResult) -> anyhow::Result<Too
     match outcome {
         ReportOutcomeResult::Classified {
             classification,
+            matched_by,
+            fallback_used,
             task,
             ready_notices,
         } => Ok(ToolResult {
             success: true,
             output: serde_json::to_string_pretty(&json!({
                 "classification": classification,
+                "matched_by": matched_by,
+                "fallback_used": fallback_used,
                 "task": task,
                 "ready_notices": ready_notices,
             }))?,
@@ -255,15 +261,31 @@ pub fn render_report_outcome(outcome: ReportOutcomeResult) -> anyhow::Result<Too
             output: String::new(),
             error: Some("task_report_outcome: task not found in active project".to_string()),
         }),
+        ReportOutcomeResult::InvalidState { actual_status } => Ok(ToolResult {
+            success: false,
+            output: serde_json::to_string_pretty(&json!({
+                "reason": "invalid_task_state",
+                "expected_status": "running",
+                "actual_status": actual_status,
+            }))?,
+            error: Some(format!(
+                "invalid_task_state: task is in state '{actual_status}', expected 'running'"
+            )),
+        }),
         ReportOutcomeResult::FenceMismatch {
             expected_epoch,
             actual_epoch,
             actual_status,
         } => Ok(ToolResult {
             success: false,
-            output: String::new(),
+            output: serde_json::to_string_pretty(&json!({
+                "reason": "lease_epoch_fence_mismatch",
+                "expected_epoch": expected_epoch,
+                "actual_epoch": actual_epoch,
+                "actual_status": actual_status,
+            }))?,
             error: Some(format!(
-                "lease_epoch_conflict: expected {expected_epoch}, found {actual_epoch} (status='{actual_status}')"
+                "lease_epoch_conflict: expected epoch {expected_epoch}, found current epoch {actual_epoch} (status='{actual_status}')"
             )),
         }),
     }

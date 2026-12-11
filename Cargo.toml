@@ -1,4 +1,4 @@
-# OpenPRX v0.9.7 Crate & Workspace Manifest
+# OpenPRX v0.9.8 Crate & Workspace Manifest
 
 # Core library target
 [lib]
@@ -27,7 +27,7 @@ harness = false # uses criterion harness
 # Crate metadata table (keep `[package]` header bare for scripts/ci/rust_toolchain_sync_gate.sh)
 [package]
 name = "openprx" # published package identifier
-version = "0.9.7" # current SemVer release
+version = "0.9.8" # current SemVer release
 edition = "2024" # Rust 2024 edition
 rust-version = "1.99.0" # synchronized MSRV across toolchain, CI, and Dockerfile
 authors = ["g1e2x87"] # repository maintainer

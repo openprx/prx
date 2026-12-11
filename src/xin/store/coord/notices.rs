@@ -198,7 +198,7 @@ pub fn poll_project_notices(
                         payload_json, created_at, delivered_at
                  FROM xin_coord_notices
                  WHERE project_id = ?1
-                   AND (?2 = 1 OR delivery_status = 'pending')
+                   AND (?2 = 1 OR delivery_status IN ('pending', 'delivered'))
                  ORDER BY created_at ASC, notice_id ASC",
             )?;
             let rows = stmt.query_map(
@@ -226,8 +226,13 @@ fn deterministic_notice_uuid(notice_id: &str) -> Uuid {
 }
 
 /// Attempt non-interrupting `SqliteMailboxSender::send_with_id` delivery for pending notices
-/// that have a registered `target_session_key`. Failed deliveries remain `pending` for reconciliation.
-pub async fn deliver_stage_ready_notices(config: &Config, project_id: &str) -> Result<usize> {
+/// that have a registered `target_session_key` resolving to a real workspace session.
+/// Unresolvable or failed deliveries remain `pending` with `last_error` for reconciliation.
+pub async fn deliver_stage_ready_notices(
+    config: &Config,
+    session_probe: Option<&dyn crate::memory::project_scope::ProjectDefectStore>,
+    project_id: &str,
+) -> Result<usize> {
     if !super::super::xin_db_path(config).exists() {
         return Ok(0);
     }
@@ -276,27 +281,37 @@ pub async fn deliver_stage_ready_notices(config: &Config, project_id: &str) -> R
         let Some(ref target_session) = notice.target_session_key else {
             continue;
         };
-        let send_outcome: std::result::Result<(), String> = match runtime_res {
-            Ok(ref runtime) => {
-                let source = runtime.address(&owner_id, target_session, "main");
-                let target = runtime.address(&owner_id, target_session, "main");
-                match runtime.bind(source, None) {
-                    Ok(sender) => {
-                        let text = format!(
-                            "[project_coord:stage_ready] project={} completed={} ready={}",
-                            notice.project_id, notice.completed_task_id, notice.ready_task_id
-                        );
-                        let msg_id = deterministic_notice_uuid(&notice.notice_id);
-                        sender
-                            .send_with_id(target, text, "text/plain".to_owned(), msg_id)
-                            .await
-                            .map(|_| ())
-                            .map_err(|err| err.to_string())
+        let resolvable = match session_probe {
+            Some(probe) => probe.has_registered_session(target_session).await.unwrap_or(false),
+            None => false,
+        };
+        let send_outcome: std::result::Result<(), String> = if !resolvable {
+            Err(format!(
+                "unresolvable_recipient_session: target '{target_session}' is not a registered workspace session"
+            ))
+        } else {
+            match runtime_res {
+                Ok(ref runtime) => {
+                    let source = runtime.address(&owner_id, target_session, "main");
+                    let target = runtime.address(&owner_id, target_session, "main");
+                    match runtime.bind(source, None) {
+                        Ok(sender) => {
+                            let text = format!(
+                                "[project_coord:stage_ready] project={} completed={} ready={}",
+                                notice.project_id, notice.completed_task_id, notice.ready_task_id
+                            );
+                            let msg_id = deterministic_notice_uuid(&notice.notice_id);
+                            sender
+                                .send_with_id(target, text, "text/plain".to_owned(), msg_id)
+                                .await
+                                .map(|_| ())
+                                .map_err(|err| err.to_string())
+                        }
+                        Err(err) => Err(err.to_string()),
                     }
-                    Err(err) => Err(err.to_string()),
                 }
+                Err(ref err) => Err(err.to_string()),
             }
-            Err(ref err) => Err(err.to_string()),
         };
 
         let cfg_upd = config.clone();

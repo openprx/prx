@@ -98,6 +98,14 @@ fn dfs_cycle(node: &str, adj: &BTreeMap<String, Vec<String>>, state: &mut BTreeM
 }
 
 /// Return unmet dependency IDs for `(project_id, task_id)` inside an active transaction.
+///
+/// Monotonic readiness rule (`AUTO-01` / `W2-D1`):
+/// - A predecessor with an explicit `qa_mode_required` (`real_runtime` | `mock_allowed`) satisfies
+///   downstream dependencies once accepted (`coord_status = 'completed'` or `lifecycle_stage = 'accepted'`).
+/// - A predecessor without a mandatory `qa_mode_required` satisfies downstream dependencies monotonically
+///   once it reaches `executed` (or `delivered` / `acknowledged` / `accepted`) and has not entered a
+///   failure, cancellation, or `pending_verification` hold, so `task_deliver` (`completed -> pending_qa`)
+///   never regresses an already-ready downstream task back to `dependencies_unmet`.
 pub(super) fn unmet_dependencies_in_tx(conn: &Connection, project_id: &str, task_id: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
         "SELECT d.depends_on
@@ -105,11 +113,33 @@ pub(super) fn unmet_dependencies_in_tx(conn: &Connection, project_id: &str, task
          LEFT JOIN xin_tasks t ON t.id = d.depends_on AND t.project_id = d.project_id
          WHERE d.project_id = ?1
            AND d.task_id = ?2
-           AND (t.id IS NULL OR COALESCE(t.coord_status, t.status) <> 'completed')
+           AND (
+               t.id IS NULL
+               OR NOT (
+                   COALESCE(t.coord_status, t.status) = 'completed'
+                   OR COALESCE(t.lifecycle_stage, '') = 'accepted'
+                   OR (
+                       t.qa_mode_required IS NULL
+                       AND COALESCE(t.lifecycle_stage, '') IN ('executed', 'delivered', 'acknowledged', 'accepted')
+                       AND COALESCE(t.coord_status, t.status) IN ('completed', 'pending_qa', 'qa_blocked')
+                   )
+               )
+           )
          ORDER BY d.depends_on ASC",
     )?;
     let rows = stmt.query_map(params![project_id, task_id], |row| row.get::<_, String>(0))?;
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+}
+
+pub(super) fn task_satisfies_dependents(task: &ProjectCoordTask) -> bool {
+    task.status == "completed"
+        || task.lifecycle_stage.as_deref() == Some("accepted")
+        || (task.qa_mode_required.is_none()
+            && matches!(
+                task.lifecycle_stage.as_deref(),
+                Some("executed" | "delivered" | "acknowledged" | "accepted")
+            )
+            && matches!(task.status.as_str(), "completed" | "pending_qa" | "qa_blocked"))
 }
 
 /// Register approved ordinary project tasks and their dependency edges (`AUTO-01`).
@@ -139,6 +169,12 @@ pub fn register_project_tasks(
             if dep_trimmed == tid {
                 anyhow::bail!("task_register: self-dependency rejected on task '{tid}'");
             }
+        }
+        if !(0..=3).contains(&spec.priority) {
+            anyhow::bail!(
+                "task_register: invalid priority {} on task '{tid}' (expected 0..=3)",
+                spec.priority
+            );
         }
         if let Some(ref qa_mode) = spec.qa_mode_required
             && !matches!(qa_mode.as_str(), "real_runtime" | "mock_allowed")
@@ -456,7 +492,7 @@ pub(super) fn reconcile_project_tasks_in_tx(conn: &Connection, project_id: &str)
     }
 
     for task in &tasks {
-        if task.status == "completed" {
+        if task_satisfies_dependents(task) {
             let _ =
                 notices::evaluate_ready_dependents_in_tx(conn, project_id, &task.task_id, task.lease_epoch, &now_str)?;
         }
@@ -469,6 +505,9 @@ pub(super) fn reconcile_project_tasks_in_tx(conn: &Connection, project_id: &str)
         match task.status.as_str() {
             "blocked" | "qa_blocked" | "awaiting_human_decision" => blocked_tasks.push(task.task_id.clone()),
             "pending_verification" => pending_verification_tasks.push(task.task_id.clone()),
+            "pending_qa" if task.qa_verdict.as_deref() == Some("uncertain") => {
+                pending_verification_tasks.push(task.task_id.clone());
+            }
             "pending" | "queued_resource" if unmet_dependencies_in_tx(conn, project_id, &task.task_id)?.is_empty() => {
                 ready_tasks.push(task.task_id.clone());
             }
