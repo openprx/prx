@@ -146,3 +146,102 @@ fn explicit_dir_init_leaves_global_active_workspace_untouched_unless_activated()
         "prx init --dir --activate must persist active_workspace.toml"
     );
 }
+
+#[test]
+fn config_dir_channels_only_and_stale_marker_recovery_respect_active_workspace_contract() {
+    let home = tempfile::tempdir().unwrap();
+    let marker = home.path().join(".openprx/active_workspace.toml");
+    let cfg_via_global = home.path().join("global-cfg");
+
+    // 1. `--config-dir <DIR> init` without `--activate` leaves global marker absent.
+    let global_isolated = Command::new(env!("CARGO_BIN_EXE_prx"))
+        .arg("--config-dir")
+        .arg(&cfg_via_global)
+        .arg("init")
+        .env("HOME", home.path())
+        .env_remove("OPENPRX_CONFIG_DIR")
+        .env_remove("OPENPRX_WORKSPACE")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        global_isolated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&global_isolated.stderr)
+    );
+    assert!(!marker.exists(), "--config-dir init must not write global marker");
+
+    // 2. `prx init --channels-only --dir <DIR>` without `--activate` fails cleanly on non-TTY
+    // without creating or mutating `~/.openprx/active_workspace.toml`.
+    let channels_non_tty = Command::new(env!("CARGO_BIN_EXE_prx"))
+        .args(["init", "--channels-only", "--dir"])
+        .arg(&cfg_via_global)
+        .env("HOME", home.path())
+        .env_remove("OPENPRX_CONFIG_DIR")
+        .env_remove("OPENPRX_WORKSPACE")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!channels_non_tty.status.success());
+    assert!(
+        !marker.exists(),
+        "--channels-only --dir without --activate must not write global marker"
+    );
+
+    // 3. Stale uncreatable `active_workspace.toml` (`/dev/null/stale-target`) surfaces explicit
+    // marker path + `--dir` reset remediation (`W2-R11-N1`), and `prx init --dir ~/.openprx --activate`
+    // clears the stale marker so bare `prx init --force --activate` is idempotent.
+    std::fs::create_dir_all(home.path().join(".openprx")).unwrap();
+    std::fs::write(&marker, "config_dir = \"/dev/null/stale-prx-target\"\n").unwrap();
+    let stale_bare = Command::new(env!("CARGO_BIN_EXE_prx"))
+        .arg("init")
+        .env("HOME", home.path())
+        .env_remove("OPENPRX_CONFIG_DIR")
+        .env_remove("OPENPRX_WORKSPACE")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!stale_bare.status.success());
+    let stale_stderr = String::from_utf8_lossy(&stale_bare.stderr);
+    assert!(
+        stale_stderr.contains("active_workspace.toml") && stale_stderr.contains("--activate"),
+        "expected stale marker remediation guidance on stderr, got: {stale_stderr}"
+    );
+
+    let default_dir = home.path().join(".openprx");
+    let reset_default = Command::new(env!("CARGO_BIN_EXE_prx"))
+        .args(["init", "--dir"])
+        .arg(&default_dir)
+        .args(["--force", "--activate"])
+        .env("HOME", home.path())
+        .env_remove("OPENPRX_CONFIG_DIR")
+        .env_remove("OPENPRX_WORKSPACE")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        reset_default.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reset_default.stderr)
+    );
+    assert!(
+        !marker.exists(),
+        "activating default ~/.openprx directory must clear stale active_workspace.toml"
+    );
+
+    // 4. Bare `prx init --force --activate` on default directory remains idempotent and marker-free.
+    let bare_idempotent = Command::new(env!("CARGO_BIN_EXE_prx"))
+        .args(["init", "--force", "--activate"])
+        .env("HOME", home.path())
+        .env_remove("OPENPRX_CONFIG_DIR")
+        .env_remove("OPENPRX_WORKSPACE")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        bare_idempotent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bare_idempotent.stderr)
+    );
+    assert!(!marker.exists());
+}

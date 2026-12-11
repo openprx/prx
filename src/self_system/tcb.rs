@@ -332,6 +332,11 @@ pub fn freeze_tcb(
 
     let (binary_sha256, entries, aggregate_digest) =
         compute_live_tcb_snapshot(workspace_dir, source_root.as_deref(), true)?;
+    if binary_sha256.is_none() {
+        bail!(
+            "failed hashing current executable for L4 TCB freeze seal; readable process binary is mandatory when sealing"
+        );
+    }
 
     let seal = TcbFreezeSeal {
         schema_version: TCB_SEAL_SCHEMA_VERSION,

@@ -12,6 +12,25 @@ pub(super) async fn persist_workspace_selection(config_path: &Path) -> Result<()
         })
 }
 
+pub(super) async fn maybe_persist_workspace_selection(config_path: &Path, persist_active_marker: bool) -> Result<()> {
+    if !persist_active_marker {
+        return Ok(());
+    }
+    persist_workspace_selection(config_path).await
+}
+
+#[cfg(test)]
+pub(super) async fn maybe_persist_workspace_selection_at(
+    config_path: &Path,
+    default_config_dir: &Path,
+    persist_active_marker: bool,
+) -> Result<()> {
+    if !persist_active_marker {
+        return Ok(());
+    }
+    persist_workspace_selection_at(config_path, default_config_dir).await
+}
+
 #[cfg(test)]
 pub(super) async fn persist_workspace_selection_at(config_path: &Path, default_config_dir: &Path) -> Result<()> {
     let config_dir = config_path
@@ -87,3 +106,32 @@ pub(super) fn default_user_config_dir(home: &Path) -> PathBuf {
 
 #[cfg(test)]
 pub(super) use crate::identity::scaffold::scaffold_workspace;
+
+#[cfg(test)]
+mod workspace_marker_tests {
+    use super::maybe_persist_workspace_selection_at;
+
+    #[tokio::test]
+    async fn maybe_persist_workspace_selection_gates_marker_writes_for_all_wizards() {
+        let tmp = tempfile::tempdir().expect("test: tempdir");
+        let default_dir = tmp.path().join(".openprx");
+        let isolated_cfg = tmp.path().join("channels-isolated").join("config.toml");
+        let marker = default_dir.join("active_workspace.toml");
+
+        maybe_persist_workspace_selection_at(&isolated_cfg, &default_dir, false)
+            .await
+            .expect("test: disabled marker persistence");
+        assert!(
+            !marker.exists(),
+            "disabled persist_active_marker must leave active_workspace.toml absent"
+        );
+
+        maybe_persist_workspace_selection_at(&isolated_cfg, &default_dir, true)
+            .await
+            .expect("test: enabled marker persistence");
+        assert!(
+            marker.is_file(),
+            "enabled persist_active_marker must write active_workspace.toml"
+        );
+    }
+}

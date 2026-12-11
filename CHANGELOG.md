@@ -4,15 +4,26 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.11] - 2026-12-11
+
+### Fixed
+
+- **Complete `prx init` Active-Workspace Marker Guard & Stale-Marker Recovery (`W6-R11-01`, `W2-R11-N1`)**:
+  - Extended `--activate` active-workspace marker gating to `prx init --channels-only` (`run_channels_repair_wizard_with_activation` / `maybe_persist_workspace_selection`) so explicit `--dir` / `--config-dir` invocations across all `init` modes leave `~/.openprx/active_workspace.toml` untouched unless `--activate` is passed.
+  - Added canonicalized path comparison for non-default `active_workspace.toml` resolution, a direct stderr notice during bare `prx init` redirections, and actionable marker-reset guidance (`prx init --dir ~/.openprx --force --activate`) when a stale marker target fails initialization.
+- **L3 Synthesis RAII Worktree Cleanup & L4 TCB Binary Seal Binding (`R11` Convergence)**:
+  - Replaced branch-specific L3 worktree cleanup with an RAII `WorktreeCleanupGuard` (`Drop` scope-guard disarmed only after Stage 4 QA gate acceptance) so early `?` I/O or `xin/coord` errors never leak worktree directories (`W4-R11-N1`), and logged explicit warnings across all `FrozenSuite` store-install `Ok(false)` branches (`W4-R11-N2`).
+  - Required a readable current executable SHA-256 digest when freezing an L4 TCB seal (`freeze_tcb` fails closed if `binary_sha256` cannot be computed, `I-4` / `OBS-W3-R5`), enforced active L4 TCB workspace seals before zero-candidate early exits in `EvolutionPipeline::run_for_layer` (`W3-OBS-01`), and hardened JSON parsing + L3 CLI assertions in `rsi_l1_to_l4_harbor_eval.py`.
+
 ## [0.9.10] - 2026-12-11
 
 ### Fixed
 
 - **Isolated `prx init --dir` Active-Workspace Marker Guard (`W4-DEF-01`)**:
-  - Stopped `prx init --dir <DIR>` / `--config-dir <DIR>` from unconditionally overwriting `~/.openprx/active_workspace.toml` unless `--activate` is explicitly passed, preventing isolated test or project setups from redirecting subsequent bare `prx` commands (initializing the default `~/.openprx` directory continues to clear stale markers), and added a `tracing::warn` diagnostic whenever a bare command resolves through a non-default `active_workspace.toml`.
+  - Stopped standard and `--interactive` `prx init --dir <DIR>` / `--config-dir <DIR>` runs from unconditionally overwriting `~/.openprx/active_workspace.toml` unless `--activate` is explicitly passed (bare default-dir initialization and `--dir ~/.openprx --activate` clear existing markers), and added a `tracing::warn` diagnostic whenever a bare command resolves through a non-default `active_workspace.toml`.
 - **L4 TCB Circuit-Breaker CLI Diagnostics & Defensive Hardening (`R10` Convergence)**:
   - Updated `prx evolution calibrate` and `prx evolution trigger` to report L4 TCB kernel seal violations (`l4_tcb_integrity_violation`) and `prx evolution tcb verify` / `--rotate` remediation accurately on stderr/stdout instead of suggesting `autonomy = "full"` (`W4 OBS-1`).
-  - Added automatic failure-path worktree cleanup (`OBS-W3-R1`) and suite bootstrap/registration warning logs (`OBS-W3-R2`) in L3 synthesis, char-safe prefix slicing (`OBS-W3-R4`), a 1 MiB bounded read on `freeze_seal.json` (`OBS-W3-R5`), explicit `qa_gate_rejected` refusal on conflicting verdicts against already-`accepted` tasks (`OBS-W2-R10-2`), automatic clearing of stale `'uncertain'` `qa_verdict` display posture upon recovery/re-delivery (`OBS-W2-R10-3`), and live `MissingSkill` experience seeding + `executables_published >= 1` assertions in `rsi_l1_to_l4_harbor_eval.py --prx-bin` (`OBS-W6-1`).
+  - Added rejection-path worktree cleanup (`OBS-W3-R1`) and suite bootstrap/registration warning logs (`OBS-W3-R2`) in L3 synthesis, char-safe prefix slicing (`OBS-W3-R4`), a 1 MiB bounded size limit when reading `freeze_seal.json` (`OBS-W3-R5` read cap), explicit `qa_gate_rejected` refusal on conflicting verdicts against already-`accepted` tasks (`OBS-W2-R10-2`), automatic clearing of stale `'uncertain'` `qa_verdict` display posture upon recovery/re-delivery (`OBS-W2-R10-3`), and live `MissingSkill` experience seeding + `executables_published >= 1` assertions in `rsi_l1_to_l4_harbor_eval.py --prx-bin` (`OBS-W6-1`).
 
 ## [0.9.9] - 2026-12-11
 

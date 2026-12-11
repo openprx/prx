@@ -276,6 +276,38 @@ impl EvolutionPipeline {
         passed_candidates.sort_by_key(candidate_priority_rank);
         let selected_candidate = passed_candidates.into_iter().next();
 
+        // L4 TCB kernel freeze check (fail-closed) runs before zero-candidate early return
+        // so `prx evolution trigger` always surfaces active TCB seal violations.
+        if let Err(tcb_err) = crate::self_system::tcb::enforce_tcb_for_workspace(&self.workspace_root) {
+            let reason = tcb_err.to_string();
+            tracing::error!(
+                layer = ?layer,
+                experiment_id = %experiment_id,
+                reason = %reason,
+                "evolution pipeline blocked by L4 TCB immutable kernel guard"
+            );
+            gate_rejections.push(GateRejection {
+                reason: "l4_tcb_integrity_violation".to_string(),
+                details: reason,
+            });
+            return Ok(PipelineRunReport {
+                experiment_id,
+                layer,
+                trigger,
+                digest,
+                trend,
+                selected_candidate,
+                gate_rejections,
+                judge_result: None,
+                evolution_log: None,
+                shadow_mode: self.shared_config.load_full().runtime.mode.is_proposal_only(),
+                commit: CommitDecision::NothingProposed,
+                gate_denied: true,
+                judge_outcome: JudgeOutcome::NotRun,
+                errors,
+            });
+        }
+
         if selected_candidate.is_none() {
             if let Err(err) = self.backfill_results(now).await {
                 tracing::warn!(error = %err, "failed to backfill evolution results");
@@ -318,11 +350,9 @@ impl EvolutionPipeline {
             });
         };
 
-        // L4 TCB kernel freeze & target exclusion check (fail-closed):
-        // verify any active `<workspace>/self/tcb/freeze_seal.json` and ensure the
-        // selected candidate target lies strictly outside TCB-protected paths before
-        // authorizing or running any evolution engine.
-        if let Err(tcb_err) = crate::self_system::tcb::enforce_tcb_for_workspace(&self.workspace_root).and_then(|_| {
+        // Target exclusion check (fail-closed): ensure the selected candidate target
+        // lies strictly outside TCB-protected paths before authorizing or running any engine.
+        if let Err(tcb_err) = (|| -> Result<()> {
             for target_val in selected_candidate.target.values() {
                 crate::self_system::tcb::verify_mutation_target_outside_tcb(
                     Path::new(target_val),
@@ -330,7 +360,7 @@ impl EvolutionPipeline {
                 )?;
             }
             Ok(())
-        }) {
+        })() {
             let reason = tcb_err.to_string();
             tracing::error!(
                 layer = ?layer,

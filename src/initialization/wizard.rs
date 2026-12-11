@@ -185,11 +185,9 @@ pub async fn run_wizard_with_activation(
     }
     let _ = crate::ui_theme::save_to_state_dir(state_dir, crate::ui_theme::active_theme());
     let _ = crate::i18n::save_current_to_state_dir(state_dir);
-    if persist_active_marker {
-        persist_workspace_selection(&config_path)
-            .await
-            .with_context(|| crate::i18n::tr("init.error.active_workspace_update_failed"))?;
-    }
+    maybe_persist_workspace_selection(&config_path, persist_active_marker)
+        .await
+        .with_context(|| crate::i18n::tr("init.error.active_workspace_update_failed"))?;
 
     summary::print_summary(&loaded_cfg);
     let autostart = confirm_channel_autostart(&loaded_cfg.channels_config)?;
@@ -198,6 +196,14 @@ pub async fn run_wizard_with_activation(
 
 /// Focused channel-configuration repair flow that preserves existing workspace and provider settings.
 pub async fn run_channels_repair_wizard(config_dir: Option<&str>) -> Result<(Config, bool)> {
+    run_channels_repair_wizard_with_activation(config_dir, config_dir.is_none()).await
+}
+
+/// Focused channel-configuration repair flow with explicit global active-marker control.
+pub async fn run_channels_repair_wizard_with_activation(
+    config_dir: Option<&str>,
+    persist_active_marker: bool,
+) -> Result<(Config, bool)> {
     if let Some(dir) = config_dir {
         crate::ui_theme::init_for_state_dir(Path::new(dir));
         crate::i18n::init_for_state_dir(Path::new(dir));
@@ -223,7 +229,9 @@ pub async fn run_channels_repair_wizard(config_dir: Option<&str>) -> Result<(Con
     let _ = crate::ui_theme::save_to_state_dir(&target, crate::ui_theme::active_theme());
     let _ = crate::i18n::save_current_to_state_dir(&target);
     let active_cfg_path = active_cfg.config_path.clone();
-    persist_workspace_selection(&active_cfg_path).await?;
+    maybe_persist_workspace_selection(&active_cfg_path, persist_active_marker)
+        .await
+        .with_context(|| crate::i18n::tr("init.error.active_workspace_update_failed"))?;
 
     let config_path_text = active_cfg.config_path.display().to_string();
     stage::print_ok(&crate::i18n::tr_args(

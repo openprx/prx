@@ -2,6 +2,37 @@
 use crate::{Cli, Commands, manage_cli};
 use anyhow::{Context, Result, bail};
 use openprx::{channels, initialization};
+use std::path::Path;
+
+pub(crate) const fn should_persist_active_marker(activate: bool, dir: Option<&str>, config_dir: Option<&str>) -> bool {
+    activate || (dir.is_none() && config_dir.is_none())
+}
+
+#[allow(clippy::print_stderr)]
+fn emit_active_marker_init_notice(default_dir: &Path, marker_path: &Path, target_dir: &Path) {
+    eprintln!(
+        "Note: active workspace marker {} redirects `prx init` to {} (pass `--dir <DIR>` to target another directory, or `prx init --dir {} --force --activate` to reset to the default workspace).",
+        marker_path.display(),
+        target_dir.display(),
+        default_dir.display()
+    );
+}
+
+fn attach_marker_recovery_context<T>(
+    result: Result<T>,
+    redirect: Option<&(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)>,
+) -> Result<T> {
+    match (result, redirect) {
+        (Err(err), Some((default_dir, marker_path, target_dir))) => Err(err.context(format!(
+            "active workspace marker {} points to {} which failed initialization; remove {} or run `prx init --dir {} --force --activate` to reset to the default directory (or pass `--dir <DIR>` to initialize a different target)",
+            marker_path.display(),
+            target_dir.display(),
+            marker_path.display(),
+            default_dir.display()
+        ))),
+        (other, _) => other,
+    }
+}
 
 pub(crate) async fn run(cli: &Cli) -> Result<()> {
     if let Commands::Init {
@@ -26,6 +57,11 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
         decision_credential_stdin,
     } = &cli.command
     {
+        let marker_redirect =
+            openprx::config::active_workspace_init_redirect(dir.as_deref(), cli.config_dir.as_deref()).await?;
+        if let Some((default_dir, marker_path, redirected_dir)) = &marker_redirect {
+            emit_active_marker_init_notice(default_dir, marker_path, redirected_dir);
+        }
         let target = openprx::config::resolve_init_target_dir(dir.as_deref(), cli.config_dir.as_deref()).await?;
         let target_text = target
             .to_str()
@@ -129,19 +165,30 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
         if channels_only && (api_key.is_some() || provider.is_some() || model.is_some() || memory.is_some()) {
             bail!("{}", openprx::i18n::tr("init.error.channels_only_quick_flags"));
         }
-        let should_persist_active_marker = *activate || (dir.is_none() && cli.config_dir.is_none());
+        let should_persist_active_marker =
+            should_persist_active_marker(*activate, dir.as_deref(), cli.config_dir.as_deref());
         let config_dir = Some(target_text);
         let autostart_config = if channels_only {
-            let (config, autostart) = initialization::wizard::run_channels_repair_wizard(config_dir).await?;
+            let (config, autostart) = attach_marker_recovery_context(
+                initialization::wizard::run_channels_repair_wizard_with_activation(
+                    config_dir,
+                    should_persist_active_marker,
+                )
+                .await,
+                marker_redirect.as_ref(),
+            )?;
             if autostart { Some(config) } else { None }
         } else if interactive {
-            let (config, autostart) = initialization::wizard::run_wizard_with_activation(
-                config_dir,
-                spec,
-                *force,
-                should_persist_active_marker,
-            )
-            .await?;
+            let (config, autostart) = attach_marker_recovery_context(
+                initialization::wizard::run_wizard_with_activation(
+                    config_dir,
+                    spec,
+                    *force,
+                    should_persist_active_marker,
+                )
+                .await,
+                marker_redirect.as_ref(),
+            )?;
             if autostart { Some(config) } else { None }
         } else {
             // Checked before anything is written; applied to the written
@@ -163,26 +210,29 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
                 }
             }
             let config = if explicit {
-                initialization::wizard::run_quick_setup(
-                    api_key.as_deref(),
-                    provider.as_deref(),
-                    model.as_deref(),
-                    if *native_tools {
-                        Some(true)
-                    } else if *no_native_tools {
-                        Some(false)
-                    } else {
-                        None
-                    },
-                    memory.as_deref(),
-                    config_dir,
-                    spec,
-                    *force,
-                    staged_stdin_key,
-                )
-                .await?
+                attach_marker_recovery_context(
+                    initialization::wizard::run_quick_setup(
+                        api_key.as_deref(),
+                        provider.as_deref(),
+                        model.as_deref(),
+                        if *native_tools {
+                            Some(true)
+                        } else if *no_native_tools {
+                            Some(false)
+                        } else {
+                            None
+                        },
+                        memory.as_deref(),
+                        config_dir,
+                        spec,
+                        *force,
+                        staged_stdin_key,
+                    )
+                    .await,
+                    marker_redirect.as_ref(),
+                )?
             } else {
-                spec.generate(&target, *force).await?;
+                attach_marker_recovery_context(spec.generate(&target, *force).await, marker_redirect.as_ref())?;
                 // Same resolution the runtime uses: the global flag, else the
                 // environment. Only `init --dir` names the directory itself.
                 let load_dir = if dir.is_some() {
@@ -190,7 +240,10 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
                 } else {
                     cli.config_dir.as_deref()
                 };
-                openprx::config::Config::load_or_init_with_config_dir(load_dir).await?
+                attach_marker_recovery_context(
+                    openprx::config::Config::load_or_init_with_config_dir(load_dir).await,
+                    marker_redirect.as_ref(),
+                )?
             };
             let config = if let Some(secret) = provider_secret {
                 crate::runtime::host_bootstrap::store_provider_key(config, &secret)

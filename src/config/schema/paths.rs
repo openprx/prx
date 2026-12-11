@@ -416,7 +416,7 @@ pub(super) async fn resolve_runtime_config_dirs(
     }
 
     if let Some((openprx_dir, workspace_dir)) = load_persisted_workspace_dirs(default_openprx_dir).await? {
-        if openprx_dir != default_openprx_dir {
+        if !init_targets_are_same_dir(&openprx_dir, default_openprx_dir) {
             tracing::warn!(
                 marker = %active_workspace_state_path(default_openprx_dir).display(),
                 resolved_config_dir = %openprx_dir.display(),
@@ -551,6 +551,36 @@ pub async fn resolve_init_target_dir(
     let (openprx_dir, _workspace_dir, _source) =
         resolve_runtime_config_dirs(&default_openprx_dir, &default_workspace_dir, config_dir).await?;
     Ok(openprx_dir)
+}
+
+/// Inspect whether bare `prx init` (with no `--dir`, `--config-dir`, `OPENPRX_CONFIG_DIR`,
+/// or `OPENPRX_WORKSPACE`) is currently redirected to a non-default directory by
+/// `~/.openprx/active_workspace.toml`.
+///
+/// Returns `Some((default_openprx_dir, marker_path, target_config_dir))` when redirected.
+pub async fn active_workspace_init_redirect(
+    explicit_init_dir: Option<&str>,
+    explicit_config_dir: Option<&str>,
+) -> Result<Option<(PathBuf, PathBuf, PathBuf)>> {
+    if trimmed_dir_arg(explicit_init_dir, "--dir")?.is_some()
+        || trimmed_dir_arg(explicit_config_dir, "--config-dir")?.is_some()
+    {
+        return Ok(None);
+    }
+    if env_openprx("CONFIG_DIR").is_ok_and(|v| !v.trim().is_empty())
+        || env_openprx("WORKSPACE").is_ok_and(|v| !v.is_empty())
+    {
+        return Ok(None);
+    }
+    let (default_openprx_dir, _default_workspace_dir) = default_config_and_workspace_dirs()?;
+    let Some((openprx_dir, _workspace_dir)) = load_persisted_workspace_dirs(&default_openprx_dir).await? else {
+        return Ok(None);
+    };
+    if init_targets_are_same_dir(&openprx_dir, &default_openprx_dir) {
+        return Ok(None);
+    }
+    let marker_path = active_workspace_state_path(&default_openprx_dir);
+    Ok(Some((default_openprx_dir, marker_path, openprx_dir)))
 }
 
 /// The workspace `prx init` scaffolds for `target_dir`.

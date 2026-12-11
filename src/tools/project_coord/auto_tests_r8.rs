@@ -218,6 +218,45 @@ async fn r8_w2_d5_d4_stale_run_fenced_and_uncertain_marked_pending_verification(
             serde_json::from_str::<Value>(&rec.output).unwrap()["pending_verification_tasks"],
             json!(["u01"])
         );
+
+        // OBS-W2-R10-2: Conflicting verdict (`failed`) on already-accepted task `s01` MUST be rejected
+        // rather than silently absorbed by accepted-receipt deduplication!
+        let conflict_qa = coord
+            .execute(json!({
+                "action": "qa_evaluate",
+                "task_id": "s01",
+                "run_id": "run-1",
+                "lease_epoch": accepted_ep,
+                "qa_actor": "qa-b",
+                "verification_mode": "real_runtime",
+                "verdict": "failed",
+                "evidence_json": "{\"late_failure\":true}"
+            }))
+            .await
+            .unwrap();
+        assert!(
+            !conflict_qa.success,
+            "conflicting failed verdict on accepted task must be rejected: {}",
+            conflict_qa.output
+        );
+
+        // OBS-W2-R10-3: Resolving `pending_verification` via `task_verify_state(authorize_retry)` clears stale `qa_verdict='uncertain'`.
+        let ver_u = coord
+            .execute(json!({
+                "action": "task_verify_state",
+                "task_id": "u01",
+                "resolution": "authorize_retry",
+                "evidence_fingerprint": "fp-r11-retry-01",
+                "summary": "verified safe to retry"
+            }))
+            .await
+            .unwrap();
+        assert!(ver_u.success, "task_verify_state failed: {:?}", ver_u.error);
+        let ver_task = &serde_json::from_str::<Value>(&ver_u.output).unwrap()["task"];
+        assert!(
+            ver_task["qa_verdict"].is_null(),
+            "stale uncertain qa_verdict must be cleared on authorize_retry: {ver_task}"
+        );
     })
     .await;
 }

@@ -406,11 +406,13 @@ fallback key and no permission tightening. The key is never logged. See
 Giving `--dir` and `--config-dir` different directories is an error rather than
 a guess: `init` rewrites a whole configuration generation, and picking the wrong
 one destroys the structure of a configuration you did not mean to touch. A
-resolved target that does not exist yet is created. When `--dir` or
-`--config-dir` targets an explicit directory, `prx init` leaves the global
-`~/.openprx/active_workspace.toml` marker untouched unless `--activate` is also
-supplied, keeping isolated test or project setups from redirecting subsequent
-bare `prx` invocations.
+resolved target that does not exist yet is created. When `--dir` or `--config-dir` is passed explicitly across standard,
+`--interactive`, or `--channels-only` initialization, `prx init` leaves the
+global `~/.openprx/active_workspace.toml` marker untouched unless `--activate`
+is also supplied, keeping isolated test or project setups from redirecting
+subsequent bare `prx` invocations. To clear a stale marker and reset active
+resolution back to the default `~/.openprx` directory, run
+`prx init --dir ~/.openprx --force --activate`.
 
 `prx init --force` regenerates the configuration it finds in the resolved
 directory, preserving the values you set explicitly (see below). When a live

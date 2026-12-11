@@ -719,19 +719,64 @@ async fn register_and_install_synthesized_suite(
         .await?;
     }
 
-    if let Ok(Some(refreshed)) =
-        crate::skills::lifecycle_runtime::open_service(&updated.workspace_dir, &updated.skills_lifecycle)
-    {
-        let frozen_copy = frozen.clone();
-        let installed =
-            crate::runtime::blocking::spawn_blocking(move || refreshed.install_operator_suite(&frozen_copy))
-                .await
-                .context("suite install worker failed")?;
-        if installed.is_ok() {
-            return Ok(true);
+    match crate::skills::lifecycle_runtime::open_service(&updated.workspace_dir, &updated.skills_lifecycle) {
+        Ok(Some(refreshed)) => {
+            let frozen_copy = frozen.clone();
+            let installed =
+                crate::runtime::blocking::spawn_blocking(move || refreshed.install_operator_suite(&frozen_copy))
+                    .await
+                    .context("suite install worker failed")?;
+            match installed {
+                Ok(_) => Ok(true),
+                Err(err) => {
+                    tracing::warn!(
+                        skill_id = %skill_id,
+                        %err,
+                        "L3 synthesized FrozenSuite registered in config but store installation failed"
+                    );
+                    Ok(false)
+                }
+            }
+        }
+        Ok(None) => {
+            tracing::warn!(
+                skill_id = %skill_id,
+                "L3 synthesized FrozenSuite registered in config but lifecycle service is disabled; skipping immediate install"
+            );
+            Ok(false)
+        }
+        Err(err) => {
+            tracing::warn!(
+                skill_id = %skill_id,
+                %err,
+                "L3 synthesized FrozenSuite registered in config but reopening lifecycle service failed"
+            );
+            Ok(false)
         }
     }
-    Ok(false)
+}
+
+struct WorktreeCleanupGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl WorktreeCleanupGuard {
+    const fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    const fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for WorktreeCleanupGuard {
+    fn drop(&mut self) {
+        if self.armed && self.path.exists() {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
 }
 
 /// Synthesize, QA-verify, and stage (or publish) an executable skill bundle for one
@@ -899,6 +944,7 @@ pub async fn synthesize_executable_skill_for_pattern(
         "synthesized_at": synthesized_at,
     }))?;
 
+    let mut worktree_guard = WorktreeCleanupGuard::new(worktree_run_dir.clone());
     write_private_dir(&worktree_bundle_dir)?;
     write_private_bytes(&worktree_bundle_dir.join("SKILL.md"), skill_md.as_bytes(), false)?;
     write_private_bytes(&worktree_bundle_dir.join("SKILL.toml"), skill_toml.as_bytes(), false)?;
@@ -913,17 +959,8 @@ pub async fn synthesize_executable_skill_for_pattern(
         false,
     )?;
 
-    let bundle = match Bundle::from_dir(&worktree_bundle_dir) {
-        Ok(b) => b,
-        Err(err) => {
-            let _ = fs::remove_dir_all(&worktree_run_dir);
-            return Err(err).context("failed hashing synthesized worktree bundle");
-        }
-    };
-    if let Err(err) = review_executable_bundle(&bundle) {
-        let _ = fs::remove_dir_all(&worktree_run_dir);
-        return Err(err).context("synthesized bundle failed deterministic SL11 executable review");
-    }
+    let bundle = Bundle::from_dir(&worktree_bundle_dir).context("failed hashing synthesized worktree bundle")?;
+    review_executable_bundle(&bundle).context("synthesized bundle failed deterministic SL11 executable review")?;
     let candidate_revision = bundle.revision_id().clone();
 
     // Stage 3: Record developer delivery in xin/coord (`running -> pending_qa`).
@@ -984,12 +1021,8 @@ pub async fn synthesize_executable_skill_for_pattern(
 
     let qa_gate_accepted = match qa_gate_outcome {
         LifecycleReceiptOutcome::Recorded { .. } if qa_ok => true,
-        LifecycleReceiptOutcome::GateRejected { .. } => {
-            let _ = fs::remove_dir_all(&worktree_run_dir);
-            false
-        }
+        LifecycleReceiptOutcome::GateRejected { .. } => false,
         other => {
-            let _ = fs::remove_dir_all(&worktree_run_dir);
             bail!("unexpected xin/coord QA gate outcome: {other:?}");
         }
     };
@@ -1091,6 +1124,7 @@ pub async fn synthesize_executable_skill_for_pattern(
     };
 
     if qa_gate_accepted {
+        worktree_guard.disarm();
         let receipt_path = l3_receipt_path(&config.workspace_dir, &pattern.pattern_id);
         if let Ok(bytes) = serde_json::to_vec_pretty(&outcome) {
             let _ = write_private_bytes(&receipt_path, &bytes, false);
@@ -1308,5 +1342,25 @@ mod tests {
             }),
             "expected Stage 4 real_runtime QA acceptance receipt: {receipts:?}"
         );
+    }
+
+    #[test]
+    fn worktree_cleanup_guard_deletes_armed_dir_and_preserves_disarmed_dir() {
+        let tmp = TempDir::new().expect("test: tempdir");
+        let leaked = tmp.path().join("armed-run");
+        fs::create_dir_all(leaked.join("bundle")).expect("test: create armed dir");
+        {
+            let _guard = WorktreeCleanupGuard::new(leaked.clone());
+            assert!(leaked.exists());
+        }
+        assert!(!leaked.exists(), "armed guard must remove worktree dir on drop");
+
+        let accepted = tmp.path().join("disarmed-run");
+        fs::create_dir_all(accepted.join("bundle")).expect("test: create disarmed dir");
+        {
+            let mut guard = WorktreeCleanupGuard::new(accepted.clone());
+            guard.disarm();
+        }
+        assert!(accepted.exists(), "disarmed guard must preserve accepted worktree dir");
     }
 }

@@ -757,15 +757,30 @@ def run_live_prx_binary_e2e(prx_bin: Path, repo_root: Path | None) -> HarborRsiR
                 encoding="utf-8",
             )
             os.chmod(exp_path, 0o600)
+        def _parse_json_obj(raw: str) -> dict[str, Any]:
+            if not raw or not raw.strip():
+                return {}
+            try:
+                parsed = json.loads(raw)
+                return parsed if isinstance(parsed, dict) else {}
+            except json.JSONDecodeError:
+                return {}
+
         r_tick = invoke_prx("skills", "lifecycle", "tick")
         r_l3 = invoke_prx("skills", "lifecycle", "synthesize-executable", "--publish")
-        tick_json = json.loads(r_tick.stdout) if r_tick.returncode == 0 and r_tick.stdout.strip() else {}
+        tick_json = _parse_json_obj(r_tick.stdout) if r_tick.returncode == 0 else {}
+        l3_json = _parse_json_obj(r_l3.stdout) if r_l3.returncode == 0 else {}
+        l3_accounted = (
+            l3_json.get("executables_published", 0) >= 1
+            or l3_json.get("skipped_already_synthesized", 0) >= 1
+        )
         s23_ok = (
             r_status.returncode == 0
             and r_tick.returncode == 0
             and r_l3.returncode == 0
             and tick_json.get("patterns_created", 0) >= 1
             and tick_json.get("executables_published", 0) >= 1
+            and l3_accounted
         )
         stages.append(
             StageVerdict(
@@ -777,6 +792,7 @@ def run_live_prx_binary_e2e(prx_bin: Path, repo_root: Path | None) -> HarborRsiR
                     "l3_rc": r_l3.returncode,
                     "patterns_created": tick_json.get("patterns_created", 0),
                     "executables_published": tick_json.get("executables_published", 0),
+                    "l3_cli_accounted": l3_accounted,
                 },
             )
         )
