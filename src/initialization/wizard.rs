@@ -65,6 +65,16 @@ fn confirm_channel_autostart(cfg: &ChannelsConfig) -> Result<bool> {
 
 /// Interactive 9-stage first-run onboarding flow.
 pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Result<(Config, bool)> {
+    run_wizard_with_activation(config_dir, spec, force, config_dir.is_none()).await
+}
+
+/// Interactive 9-stage first-run onboarding flow with explicit global active-marker control.
+pub async fn run_wizard_with_activation(
+    config_dir: Option<&str>,
+    spec: Spec,
+    force: bool,
+    persist_active_marker: bool,
+) -> Result<(Config, bool)> {
     if let Some(dir) = config_dir {
         crate::ui_theme::init_for_state_dir(Path::new(dir));
         crate::i18n::init_for_state_dir(Path::new(dir));
@@ -175,9 +185,11 @@ pub async fn run_wizard(config_dir: Option<&str>, spec: Spec, force: bool) -> Re
     }
     let _ = crate::ui_theme::save_to_state_dir(state_dir, crate::ui_theme::active_theme());
     let _ = crate::i18n::save_current_to_state_dir(state_dir);
-    persist_workspace_selection(&config_path)
-        .await
-        .with_context(|| crate::i18n::tr("init.error.active_workspace_update_failed"))?;
+    if persist_active_marker {
+        persist_workspace_selection(&config_path)
+            .await
+            .with_context(|| crate::i18n::tr("init.error.active_workspace_update_failed"))?;
+    }
 
     summary::print_summary(&loaded_cfg);
     let autostart = confirm_channel_autostart(&loaded_cfg.channels_config)?;

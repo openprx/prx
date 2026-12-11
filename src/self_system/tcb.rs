@@ -415,8 +415,21 @@ pub fn verify_tcb_seal(workspace_dir: &Path, explicit_source_root: Option<&Path>
     }
     verify_private_permissions(&seal_file, "L4 TCB freeze seal")?;
 
-    let raw = fs::read_to_string(&seal_file)
+    const MAX_TCB_SEAL_BYTES: u64 = 1024 * 1024;
+    let seal_handle = fs::File::open(&seal_file)
+        .with_context(|| format!("failed opening L4 TCB freeze seal {}", seal_file.display()))?;
+    let mut raw_bytes = Vec::new();
+    std::io::Read::take(seal_handle, MAX_TCB_SEAL_BYTES + 1)
+        .read_to_end(&mut raw_bytes)
         .with_context(|| format!("failed reading L4 TCB freeze seal {}", seal_file.display()))?;
+    if u64::try_from(raw_bytes.len()).unwrap_or(u64::MAX) > MAX_TCB_SEAL_BYTES {
+        bail!(
+            "L4 TCB freeze seal {} exceeds maximum size ({MAX_TCB_SEAL_BYTES} bytes)",
+            seal_file.display()
+        );
+    }
+    let raw = String::from_utf8(raw_bytes)
+        .with_context(|| format!("L4 TCB freeze seal {} is not valid UTF-8", seal_file.display()))?;
     let seal: TcbFreezeSeal = serde_json::from_str(&raw)
         .with_context(|| format!("corrupted L4 TCB freeze seal JSON at {}", seal_file.display()))?;
     if seal.schema_version != TCB_SEAL_SCHEMA_VERSION {

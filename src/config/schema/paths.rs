@@ -416,6 +416,13 @@ pub(super) async fn resolve_runtime_config_dirs(
     }
 
     if let Some((openprx_dir, workspace_dir)) = load_persisted_workspace_dirs(default_openprx_dir).await? {
+        if openprx_dir != default_openprx_dir {
+            tracing::warn!(
+                marker = %active_workspace_state_path(default_openprx_dir).display(),
+                resolved_config_dir = %openprx_dir.display(),
+                "resolved non-default active workspace from active_workspace.toml (pass --config-dir to override)"
+            );
+        }
         return Ok((
             openprx_dir,
             workspace_dir,

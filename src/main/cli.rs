@@ -337,6 +337,9 @@ enum Commands {
         /// Target configuration directory
         #[arg(long)]
         dir: Option<String>,
+        /// Persist an explicit --dir / --config-dir target as the global active workspace in ~/.openprx/active_workspace.toml
+        #[arg(long)]
+        activate: bool,
         /// Repair existing configuration while preserving explicit operator settings
         #[arg(long)]
         force: bool,

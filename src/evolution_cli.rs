@@ -343,7 +343,7 @@ async fn handle_calibrate(as_json: bool, config: &Config, apply: bool) -> Result
     if as_json {
         println!("{}", serde_json::to_string_pretty(&outcome)?);
         if outcome.gate_denied {
-            return Err(gate_denied_error(&autonomy_level));
+            return Err(calibration_gate_error(&autonomy_level, outcome.gate_reason.as_deref()));
         }
         return Ok(());
     }
@@ -401,7 +401,7 @@ async fn handle_calibrate(as_json: bool, config: &Config, apply: bool) -> Result
         }
     }
     if outcome.gate_denied {
-        return Err(gate_denied_error(&autonomy_level));
+        return Err(calibration_gate_error(&autonomy_level, outcome.gate_reason.as_deref()));
     }
     Ok(())
 }
@@ -492,6 +492,11 @@ async fn handle_trigger_owned(as_json: bool, config: &Config, layer: Option<Evol
     // only correct behaviour is to surface the denial clearly and exit non-zero —
     // never silently report a "completed" trigger that actually applied nothing.
     let gate_denied = report.gate_denied;
+    let tcb_detail = report
+        .gate_rejections
+        .iter()
+        .find(|rejection| rejection.reason == "l4_tcb_integrity_violation")
+        .map(|rejection| rejection.details.clone());
     let gate_detail = report
         .gate_rejections
         .iter()
@@ -515,6 +520,9 @@ async fn handle_trigger_owned(as_json: bool, config: &Config, layer: Option<Evol
         // `gate_denied`/`gate_rejections`, then signal failure via a non-zero exit.
         println!("{}", serde_json::to_string_pretty(&payload)?);
         if gate_denied {
+            if let Some(detail) = tcb_detail.as_deref() {
+                return Err(tcb_denied_error(detail));
+            }
             return Err(gate_denied_error(&autonomy_level));
         }
         return Ok(());
@@ -533,6 +541,16 @@ async fn handle_trigger_owned(as_json: bool, config: &Config, layer: Option<Evol
 
     if gate_denied {
         println!();
+        if let Some(detail) = tcb_detail.as_deref() {
+            println!("status : BLOCKED by L4 TCB immutable kernel seal");
+            println!("reason : {detail}");
+            println!("note   : no change was applied — self-modification failed closed before touching disk.");
+            println!("how to resolve:");
+            println!("         - Run `prx evolution tcb verify` to inspect tampered or unsealed entries.");
+            println!("         - Restore unauthorized modifications, or re-seal an intentional operator");
+            println!("           upgrade with `prx evolution tcb freeze --rotate`.");
+            return Err(tcb_denied_error(detail));
+        }
         println!("status : BLOCKED by autonomy side-effect gate");
         if let Some(detail) = &gate_detail {
             println!("reason : {detail}");
@@ -558,6 +576,27 @@ fn gate_denied_error(autonomy_level: &str) -> anyhow::Error {
         "evolution trigger blocked by autonomy side-effect gate (autonomy level `{autonomy_level}`); \
          no change was applied. Raise autonomy to `full` ([autonomy] level = \"full\") to allow \
          manual evolution."
+    )
+}
+
+fn tcb_denied_error(reason: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "evolution blocked by L4 TCB immutable kernel seal ({reason}); no change was applied. \
+         Inspect mismatches with `prx evolution tcb verify` or re-seal an intentional operator \
+         upgrade with `prx evolution tcb freeze --rotate`."
+    )
+}
+
+fn calibration_gate_error(autonomy_level: &str, gate_reason: Option<&str>) -> anyhow::Error {
+    if let Some(reason) = gate_reason
+        && reason.contains("l4_tcb_integrity_violation")
+    {
+        return tcb_denied_error(reason);
+    }
+    anyhow::anyhow!(
+        "L1 calibration blocked by autonomy side-effect gate (autonomy level `{autonomy_level}`); \
+         no change was applied. Raise autonomy to `full` ([autonomy] level = \"full\") to allow \
+         `prx evolution calibrate --apply`."
     )
 }
 

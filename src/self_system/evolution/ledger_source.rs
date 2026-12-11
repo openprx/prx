@@ -385,12 +385,14 @@ fn map_event_to_memory_access(event: &MessageEvent) -> Option<MemoryAccessLog> {
         .and_then(serde_json::Value::as_str)
         .unwrap_or("unknown");
 
+    let hash_prefix: String = input_hash.chars().take(12).collect();
+
     Some(MemoryAccessLog {
         timestamp: event.created_at.clone(),
         experiment_id: event.run_id.clone().unwrap_or_else(|| event.event_id.clone()),
         trace_id: format!("mem_tool:{}", event.event_id),
         action,
-        memory_id: format!("{cap_lower}:{}", &input_hash[..input_hash.len().min(12)]),
+        memory_id: format!("{cap_lower}:{hash_prefix}"),
         task_context: event.session_key.clone().unwrap_or_default(),
         task_type: TaskType::ToolCall,
         actor: Actor::Tool,

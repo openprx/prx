@@ -103,3 +103,46 @@ fn explicit_target_and_force_preserve_custom_identity_and_agents() {
     assert!(agent.contains("[agents.retained]"));
     assert!(agent.contains("identities/retained"));
 }
+
+#[test]
+fn explicit_dir_init_leaves_global_active_workspace_untouched_unless_activated() {
+    let home = tempfile::tempdir().unwrap();
+    let isolated = home.path().join("isolated-cfg");
+    let marker = home.path().join(".openprx/active_workspace.toml");
+
+    let first = Command::new(env!("CARGO_BIN_EXE_prx"))
+        .args(["init", "--dir"])
+        .arg(&isolated)
+        .env("HOME", home.path())
+        .env_remove("OPENPRX_CONFIG_DIR")
+        .env_remove("OPENPRX_WORKSPACE")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    assert!(isolated.join("config.toml").is_file());
+    assert!(
+        !marker.exists(),
+        "prx init --dir without --activate must not write global active_workspace.toml"
+    );
+
+    let activated = Command::new(env!("CARGO_BIN_EXE_prx"))
+        .args(["init", "--dir"])
+        .arg(&isolated)
+        .args(["--force", "--activate"])
+        .env("HOME", home.path())
+        .env_remove("OPENPRX_CONFIG_DIR")
+        .env_remove("OPENPRX_WORKSPACE")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        activated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&activated.stderr)
+    );
+    assert!(
+        marker.is_file(),
+        "prx init --dir --activate must persist active_workspace.toml"
+    );
+}

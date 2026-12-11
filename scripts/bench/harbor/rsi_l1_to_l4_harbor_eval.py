@@ -701,16 +701,83 @@ def run_live_prx_binary_e2e(prx_bin: Path, repo_root: Path | None) -> HarborRsiR
             )
         )
 
-        # Stage 2 & 3: Lifecycle Tick & L3 Executable Synthesis Check
+        # Stage 2 & 3: Seed 3 uncovered root-task experiences, run Lifecycle Tick & verify live L3 publication
         t23 = time.perf_counter()
+        r_status = invoke_prx("skills", "lifecycle", "status")
+        exp_dir = ws / "self" / "skill-lifecycle" / "experiences"
+        exp_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        os.chmod(exp_dir, 0o700)
+        owner_id = "harbor-rsi-e2e-owner"
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        for idx in range(3):
+            task_name = f"harbor-live-uncovered-{idx}"
+            eh = hashlib.sha256()
+            eh.update(b"prx-skill-experience\x00")
+            for part in (owner_id, task_name):
+                pb = part.encode("utf-8")
+                eh.update(len(pb).to_bytes(8, "big"))
+                eh.update(pb)
+            exp_id = "exp-" + eh.hexdigest()[:32]
+            exp_path = exp_dir / f"{exp_id}.json"
+            exp_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "record_id": exp_id,
+                        "owner_scope": owner_id,
+                        "task_id": task_name,
+                        "correlation": {
+                            "run_id": None,
+                            "task_id": None,
+                            "parent_run_id": None,
+                            "segment_id": None,
+                            "child_id": None,
+                        },
+                        "selection_receipts": [],
+                        "hydration_receipts": [],
+                        "terminal": {
+                            "terminal_receipt_id": f"tr-{task_name}",
+                            "outcome": "failure",
+                            "joined_at": now_iso,
+                            "facts": {
+                                "infrastructure_unavailable": "absent",
+                                "permission_refused": "absent",
+                                "adherence": [],
+                            },
+                        },
+                        "outcome": "failure",
+                        "dropped_evidence": 0,
+                        "late_evidence": 0,
+                        "created_at": now_iso,
+                        "updated_at": now_iso,
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            os.chmod(exp_path, 0o600)
         r_tick = invoke_prx("skills", "lifecycle", "tick")
         r_l3 = invoke_prx("skills", "lifecycle", "synthesize-executable", "--publish")
+        tick_json = json.loads(r_tick.stdout) if r_tick.returncode == 0 and r_tick.stdout.strip() else {}
+        s23_ok = (
+            r_status.returncode == 0
+            and r_tick.returncode == 0
+            and r_l3.returncode == 0
+            and tick_json.get("patterns_created", 0) >= 1
+            and tick_json.get("executables_published", 0) >= 1
+        )
         stages.append(
             StageVerdict(
                 stage="stage2_and_3_l2_tick_and_l3_synthesis",
-                passed=(r_tick.returncode == 0 and r_l3.returncode == 0),
+                passed=s23_ok,
                 duration_ms=round((time.perf_counter() - t23) * 1000, 2),
-                details={"tick_rc": r_tick.returncode, "l3_rc": r_l3.returncode},
+                details={
+                    "tick_rc": r_tick.returncode,
+                    "l3_rc": r_l3.returncode,
+                    "patterns_created": tick_json.get("patterns_created", 0),
+                    "executables_published": tick_json.get("executables_published", 0),
+                },
             )
         )
 

@@ -7,6 +7,7 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
     if let Commands::Init {
         spec,
         dir,
+        activate,
         force,
         interactive,
         channels_only,
@@ -128,12 +129,19 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
         if channels_only && (api_key.is_some() || provider.is_some() || model.is_some() || memory.is_some()) {
             bail!("{}", openprx::i18n::tr("init.error.channels_only_quick_flags"));
         }
+        let should_persist_active_marker = *activate || (dir.is_none() && cli.config_dir.is_none());
         let config_dir = Some(target_text);
         let autostart_config = if channels_only {
             let (config, autostart) = initialization::wizard::run_channels_repair_wizard(config_dir).await?;
             if autostart { Some(config) } else { None }
         } else if interactive {
-            let (config, autostart) = initialization::wizard::run_wizard(config_dir, spec, *force).await?;
+            let (config, autostart) = initialization::wizard::run_wizard_with_activation(
+                config_dir,
+                spec,
+                *force,
+                should_persist_active_marker,
+            )
+            .await?;
             if autostart { Some(config) } else { None }
         } else {
             // Checked before anything is written; applied to the written
@@ -211,9 +219,11 @@ pub(crate) async fn run(cli: &Cli) -> Result<()> {
                     openprx::i18n::tr_args("init.status.decision_configured", &[("kind", decision.kind.as_str())])
                 );
             }
-            initialization::select_workspace(&target)
-                .await
-                .with_context(|| openprx::i18n::tr("init.error.workspace_selection_failed"))?;
+            if should_persist_active_marker {
+                initialization::select_workspace(&target)
+                    .await
+                    .with_context(|| openprx::i18n::tr("init.error.workspace_selection_failed"))?;
+            }
             None
         };
         if let Some(config) = autostart_config {

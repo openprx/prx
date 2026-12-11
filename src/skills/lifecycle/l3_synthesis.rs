@@ -220,7 +220,7 @@ fn derive_skill_and_tool_slugs(pattern: &KnowledgePattern, requested_skill: Opti
         s
     } else {
         let family_slug = sanitize_slug(&pattern.task_family, "missing-skill", 26);
-        let suffix = &pattern.pattern_id.as_str()[..8.min(pattern.pattern_id.as_str().len())];
+        let suffix: String = pattern.pattern_id.as_str().chars().take(8).collect();
         sanitize_slug(&format!("rsi-{family_slug}-{suffix}"), "rsi-skill", 40)
     };
 
@@ -761,11 +761,12 @@ pub async fn synthesize_executable_skill_for_pattern(
 
     let (skill_slug, tool_name) = derive_skill_and_tool_slugs(pattern, requested_skill_slug)?;
     let run_id = format!("l3-run-{}", Uuid::new_v4().simple());
-    let pat_prefix = &pattern.pattern_id.as_str()[..10.min(pattern.pattern_id.as_str().len())];
+    let pat_prefix: String = pattern.pattern_id.as_str().chars().take(10).collect();
     let run_suffix = &run_id[run_id.len().saturating_sub(8)..];
     let xin_task_id = format!("l3-synth-{pat_prefix}-{run_suffix}");
 
-    let worktree_bundle_dir = l3_worktrees_root(&config.workspace_dir).join(&run_id).join(&skill_slug);
+    let worktree_run_dir = l3_worktrees_root(&config.workspace_dir).join(&run_id);
+    let worktree_bundle_dir = worktree_run_dir.join(&skill_slug);
     crate::self_system::tcb::verify_mutation_target_outside_tcb(&worktree_bundle_dir, &config.workspace_dir)?;
 
     // High-risk SideEffectGate check before allocating tasks or writing scripts.
@@ -912,8 +913,17 @@ pub async fn synthesize_executable_skill_for_pattern(
         false,
     )?;
 
-    let bundle = Bundle::from_dir(&worktree_bundle_dir).context("failed hashing synthesized worktree bundle")?;
-    review_executable_bundle(&bundle).context("synthesized bundle failed deterministic SL11 executable review")?;
+    let bundle = match Bundle::from_dir(&worktree_bundle_dir) {
+        Ok(b) => b,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&worktree_run_dir);
+            return Err(err).context("failed hashing synthesized worktree bundle");
+        }
+    };
+    if let Err(err) = review_executable_bundle(&bundle) {
+        let _ = fs::remove_dir_all(&worktree_run_dir);
+        return Err(err).context("synthesized bundle failed deterministic SL11 executable review");
+    }
     let candidate_revision = bundle.revision_id().clone();
 
     // Stage 3: Record developer delivery in xin/coord (`running -> pending_qa`).
@@ -974,8 +984,14 @@ pub async fn synthesize_executable_skill_for_pattern(
 
     let qa_gate_accepted = match qa_gate_outcome {
         LifecycleReceiptOutcome::Recorded { .. } if qa_ok => true,
-        LifecycleReceiptOutcome::GateRejected { .. } => false,
-        other => bail!("unexpected xin/coord QA gate outcome: {other:?}"),
+        LifecycleReceiptOutcome::GateRejected { .. } => {
+            let _ = fs::remove_dir_all(&worktree_run_dir);
+            false
+        }
+        other => {
+            let _ = fs::remove_dir_all(&worktree_run_dir);
+            bail!("unexpected xin/coord QA gate outcome: {other:?}");
+        }
     };
 
     let mut published = false;
@@ -1000,24 +1016,48 @@ pub async fn synthesize_executable_skill_for_pattern(
         // Bootstrap and persist deterministic 6-case FrozenSuite for the newly published executable skill.
         let svc_for_suite = Arc::clone(service);
         let skill_for_suite = imported.skill_id.clone();
-        if let Ok(Ok(frozen)) =
-            crate::runtime::blocking::spawn_blocking(move || svc_for_suite.bootstrap_skill_suite(&skill_for_suite))
-                .await
+        match crate::runtime::blocking::spawn_blocking(move || svc_for_suite.bootstrap_skill_suite(&skill_for_suite))
+            .await
         {
-            let dest = config
-                .workspace_dir
-                .join("self")
-                .join("suites")
-                .join(format!("{}.json", imported.skill_id));
-            let dest_clone = dest.clone();
-            let frozen_clone = frozen.clone();
-            let wrote =
-                crate::runtime::blocking::spawn_blocking(move || write_suite_json_private(&dest_clone, &frozen_clone))
-                    .await;
-            if matches!(wrote, Ok(Ok(()))) {
-                suite_digest = Some(frozen.digest().to_owned());
-                suite_path = Some(dest.display().to_string());
-                let _ = register_and_install_synthesized_suite(config, &imported.skill_id, &frozen).await;
+            Ok(Ok(frozen)) => {
+                let dest = config
+                    .workspace_dir
+                    .join("self")
+                    .join("suites")
+                    .join(format!("{}.json", imported.skill_id));
+                let dest_clone = dest.clone();
+                let frozen_clone = frozen.clone();
+                match crate::runtime::blocking::spawn_blocking(move || {
+                    write_suite_json_private(&dest_clone, &frozen_clone)
+                })
+                .await
+                {
+                    Ok(Ok(())) => {
+                        suite_digest = Some(frozen.digest().to_owned());
+                        suite_path = Some(dest.display().to_string());
+                        if let Err(err) =
+                            register_and_install_synthesized_suite(config, &imported.skill_id, &frozen).await
+                        {
+                            tracing::warn!(
+                                skill_id = %imported.skill_id,
+                                %err,
+                                "L3 synthesized suite persisted on disk but config registration deferred"
+                            );
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        tracing::warn!(skill_id = %imported.skill_id, %err, "failed writing L3 synthesized FrozenSuite");
+                    }
+                    Err(err) => {
+                        tracing::warn!(skill_id = %imported.skill_id, %err, "L3 FrozenSuite write worker panicked");
+                    }
+                }
+            }
+            Ok(Err(err)) => {
+                tracing::warn!(skill_id = %imported.skill_id, %err, "L3 FrozenSuite bootstrap failed");
+            }
+            Err(err) => {
+                tracing::warn!(skill_id = %imported.skill_id, %err, "L3 FrozenSuite bootstrap worker panicked");
             }
         }
     }

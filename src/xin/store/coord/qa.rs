@@ -185,8 +185,8 @@ pub fn record_dev_delivery(config: &Config, input: DevDeliveryInput) -> Result<L
                  current_run_id = ?4,
                  dev_actor = ?5,
                  verification_mode = COALESCE(?6, verification_mode),
-                 qa_verdict = COALESCE(?7, qa_verdict),
-                 wait_reason = COALESCE(?8, wait_reason),
+                 qa_verdict = ?7,
+                 wait_reason = ?8,
                  repo_sha = COALESCE(?9, repo_sha),
                  artifact_path = COALESCE(?10, artifact_path),
                  evidence_json = COALESCE(?11, evidence_json),
@@ -261,7 +261,9 @@ pub fn evaluate_qa_gate(config: &Config, input: QaEvaluationInput) -> Result<Lif
             .or_else(|| existing.current_run_id.clone())
             .unwrap_or_else(|| format!("run-{}-{}", input.task_id, existing.lease_epoch));
 
-        if let Some(dup) = load_receipt_in_tx(conn, &input.task_id, &run_id, LifecycleStage::Accepted.as_str())? {
+        if input.verdict.trim().eq_ignore_ascii_case("passed")
+            && let Some(dup) = load_receipt_in_tx(conn, &input.task_id, &run_id, LifecycleStage::Accepted.as_str())?
+        {
             return Ok(LifecycleReceiptOutcome::Recorded {
                 receipt: Box::new(dup),
                 task: Box::new(existing),

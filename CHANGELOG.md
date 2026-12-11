@@ -4,6 +4,16 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.10] - 2026-12-11
+
+### Fixed
+
+- **Isolated `prx init --dir` Active-Workspace Marker Guard (`W4-DEF-01`)**:
+  - Stopped `prx init --dir <DIR>` / `--config-dir <DIR>` from unconditionally overwriting `~/.openprx/active_workspace.toml` unless `--activate` is explicitly passed, preventing isolated test or project setups from redirecting subsequent bare `prx` commands (initializing the default `~/.openprx` directory continues to clear stale markers), and added a `tracing::warn` diagnostic whenever a bare command resolves through a non-default `active_workspace.toml`.
+- **L4 TCB Circuit-Breaker CLI Diagnostics & Defensive Hardening (`R10` Convergence)**:
+  - Updated `prx evolution calibrate` and `prx evolution trigger` to report L4 TCB kernel seal violations (`l4_tcb_integrity_violation`) and `prx evolution tcb verify` / `--rotate` remediation accurately on stderr/stdout instead of suggesting `autonomy = "full"` (`W4 OBS-1`).
+  - Added automatic failure-path worktree cleanup (`OBS-W3-R1`) and suite bootstrap/registration warning logs (`OBS-W3-R2`) in L3 synthesis, char-safe prefix slicing (`OBS-W3-R4`), a 1 MiB bounded read on `freeze_seal.json` (`OBS-W3-R5`), explicit `qa_gate_rejected` refusal on conflicting verdicts against already-`accepted` tasks (`OBS-W2-R10-2`), automatic clearing of stale `'uncertain'` `qa_verdict` display posture upon recovery/re-delivery (`OBS-W2-R10-3`), and live `MissingSkill` experience seeding + `executables_published >= 1` assertions in `rsi_l1_to_l4_harbor_eval.py --prx-bin` (`OBS-W6-1`).
+
 ## [0.9.9] - 2026-12-11
 
 ### Added

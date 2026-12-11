@@ -425,6 +425,7 @@ pub fn verify_interrupted_task_state(
                          coord_status = ?2,
                          lifecycle_stage = 'executed',
                          lease_epoch = ?3,
+                         qa_verdict = NULL,
                          wait_reason = NULL,
                          last_output = COALESCE(?4, last_output),
                          updated_at = ?5
@@ -460,6 +461,7 @@ pub fn verify_interrupted_task_state(
                          coord_status = 'pending',
                          lease_epoch = ?1,
                          last_evidence_fingerprint = ?2,
+                         qa_verdict = NULL,
                          wait_reason = NULL,
                          last_output = COALESCE(?3, last_output),
                          updated_at = ?4
