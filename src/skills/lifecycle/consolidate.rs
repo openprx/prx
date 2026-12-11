@@ -82,6 +82,14 @@ pub struct ConsolidationOutcome {
     pub created: bool,
 }
 
+/// Summary of one bounded automatic experience-to-pattern consolidation pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AutoConsolidationReport {
+    pub experiences_scanned: usize,
+    pub patterns_created: usize,
+    pub patterns_updated: usize,
+}
+
 fn invalid(reason: impl Into<String>) -> LifecycleError {
     LifecycleError::InvalidKnowledge(reason.into())
 }
@@ -597,6 +605,168 @@ impl SkillLifecycleStore {
     /// request. Blocking (file locks); async callers use `spawn_blocking`.
     pub fn consolidate_pattern(&self, request: &ConsolidationRequest) -> Result<ConsolidationOutcome, LifecycleError> {
         self.consolidate_pattern_within(request, LOCK_WAIT_UNBOUNDED)
+    }
+
+    /// Automatically clusters learning-eligible [`super::capture::SkillExperience`]
+    /// failures into [`KnowledgePattern`]s whenever at least
+    /// [`super::knowledge::MIN_DISTINCT_TASKS_FOR_PROPOSAL`] distinct root tasks
+    /// exhibit attributable failures on an active skill revision (or uncovered root work).
+    pub fn auto_consolidate_experiences(&self) -> Result<AutoConsolidationReport, LifecycleError> {
+        use super::facts::{Adherence, FactState};
+        use super::knowledge::MIN_DISTINCT_TASKS_FOR_PROPOSAL;
+
+        let experiences = self.list_learning_experiences()?;
+        let mut report = AutoConsolidationReport {
+            experiences_scanned: experiences.len(),
+            patterns_created: 0,
+            patterns_updated: 0,
+        };
+        if experiences.len() < MIN_DISTINCT_TASKS_FOR_PROPOSAL {
+            return Ok(report);
+        }
+
+        let all_facts: Vec<EvidenceFacts> = experiences.iter().cloned().map(EvidenceFacts::from).collect();
+
+        for binding in self.list_active_bindings()? {
+            if !binding.enabled {
+                continue;
+            }
+            let skill = &binding.skill_id;
+            let rev = &binding.revision_id;
+
+            let mut missing_guidance_ids = Vec::new();
+            let mut missing_guidance_facts = Vec::new();
+            let mut not_followed_ids = Vec::new();
+            let mut not_followed_facts = Vec::new();
+            let mut counter_ids = Vec::new();
+
+            for exp in &experiences {
+                if !exp.used_skills().contains(&skill) {
+                    continue;
+                }
+                let Some(terminal) = exp.terminal.as_ref() else {
+                    continue;
+                };
+                match terminal.outcome {
+                    ExperienceOutcome::Success => {
+                        if counter_ids.len() < MAX_PATTERN_EVIDENCE {
+                            counter_ids.push(exp.record_id.clone());
+                        }
+                    }
+                    ExperienceOutcome::Failure => {
+                        if terminal.facts.failure_attributable_to(skill, rev) {
+                            if missing_guidance_ids.len() < MAX_PATTERN_EVIDENCE {
+                                missing_guidance_ids.push(exp.record_id.clone());
+                                missing_guidance_facts.push(EvidenceFacts::from(exp.clone()));
+                            }
+                        } else if terminal.facts.infrastructure_unavailable == FactState::Absent
+                            && terminal.facts.permission_refused == FactState::Absent
+                            && terminal.facts.adherence_of(skill, rev) == Adherence::NotFollowed
+                            && not_followed_ids.len() < MAX_PATTERN_EVIDENCE
+                        {
+                            not_followed_ids.push(exp.record_id.clone());
+                            not_followed_facts.push(EvidenceFacts::from(exp.clone()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            if missing_guidance_ids.len() >= MIN_DISTINCT_TASKS_FOR_PROPOSAL
+                && missing_guidance_ids.len() > counter_ids.len()
+                && self.distinct_roots(&missing_guidance_facts, &all_facts)? >= MIN_DISTINCT_TASKS_FOR_PROPOSAL
+            {
+                let outcome = self.consolidate_pattern(&ConsolidationRequest {
+                    task_family: format!("skill_{skill}_execution"),
+                    failure_class: FailureClass::MissingGuidance,
+                    skill_id: Some(skill.clone()),
+                    scope: PatternScope {
+                        environment: "runtime".to_string(),
+                        capabilities: Vec::new(),
+                    },
+                    statement: format!(
+                        "Skill {skill} guidance was followed across repeated tasks that still ended in verified failure; add explicit verification and edge-case recovery steps."
+                    ),
+                    applicability: vec![format!("tasks hydrating skill {skill}")],
+                    exceptions: Vec::new(),
+                    evidence: missing_guidance_ids,
+                    counterevidence: counter_ids.clone(),
+                })?;
+                if outcome.created {
+                    report.patterns_created += 1;
+                } else {
+                    report.patterns_updated += 1;
+                }
+            }
+
+            if not_followed_ids.len() >= MIN_DISTINCT_TASKS_FOR_PROPOSAL
+                && not_followed_ids.len() > counter_ids.len()
+                && self.distinct_roots(&not_followed_facts, &all_facts)? >= MIN_DISTINCT_TASKS_FOR_PROPOSAL
+            {
+                let outcome = self.consolidate_pattern(&ConsolidationRequest {
+                    task_family: format!("skill_{skill}_adherence"),
+                    failure_class: FailureClass::GuidanceNotFollowed,
+                    skill_id: Some(skill.clone()),
+                    scope: PatternScope {
+                        environment: "runtime".to_string(),
+                        capabilities: Vec::new(),
+                    },
+                    statement: format!(
+                        "Skill {skill} required capabilities were skipped before failure; tighten mandatory tool-call ordering and preconditions."
+                    ),
+                    applicability: vec![format!("tasks hydrating skill {skill}")],
+                    exceptions: Vec::new(),
+                    evidence: not_followed_ids,
+                    counterevidence: counter_ids,
+                })?;
+                if outcome.created {
+                    report.patterns_created += 1;
+                } else {
+                    report.patterns_updated += 1;
+                }
+            }
+        }
+
+        // Uncovered root tasks that repeatedly failed without infrastructure/permission causes.
+        let mut uncovered_ids = Vec::new();
+        let mut uncovered_facts = Vec::new();
+        for exp in &experiences {
+            if exp
+                .terminal
+                .as_ref()
+                .is_some_and(|t| t.outcome == ExperienceOutcome::Failure)
+                && check_uncovered(exp).is_ok()
+                && uncovered_ids.len() < MAX_PATTERN_EVIDENCE
+            {
+                uncovered_ids.push(exp.record_id.clone());
+                uncovered_facts.push(EvidenceFacts::from(exp.clone()));
+            }
+        }
+        if uncovered_ids.len() >= MIN_DISTINCT_TASKS_FOR_PROPOSAL
+            && self.distinct_roots(&uncovered_facts, &all_facts)? >= MIN_DISTINCT_TASKS_FOR_PROPOSAL
+        {
+            let outcome = self.consolidate_pattern(&ConsolidationRequest {
+                task_family: "uncovered_root_tasks".to_string(),
+                failure_class: FailureClass::MissingSkill,
+                skill_id: None,
+                scope: PatternScope {
+                    environment: "runtime".to_string(),
+                    capabilities: Vec::new(),
+                },
+                statement: "Repeated uncovered root tasks failed without a managed skill; consider authoring a dedicated skill workflow.".to_string(),
+                applicability: vec!["uncovered root tasks".to_string()],
+                exceptions: Vec::new(),
+                evidence: uncovered_ids,
+                counterevidence: Vec::new(),
+            })?;
+            if outcome.created {
+                report.patterns_created += 1;
+            } else {
+                report.patterns_updated += 1;
+            }
+        }
+
+        Ok(report)
     }
 
     /// [`Self::consolidate_pattern`] with an explicit lock timeout.

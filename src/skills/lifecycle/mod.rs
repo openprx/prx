@@ -84,7 +84,7 @@ pub use capture::{
     MAX_HYDRATION_RECEIPTS, MAX_SELECTION_RECEIPTS, SelectionReceipt, SkillExperience, TaskTerminal, TerminalJoin,
     TerminalJoinOutcome, UNCOVERED_RECORDING_LIMIT, experience_id, on_task_terminal, task_key,
 };
-pub use consolidate::{ConsolidationOutcome, ConsolidationRequest};
+pub use consolidate::{AutoConsolidationReport, ConsolidationOutcome, ConsolidationRequest};
 pub use evaluate::{
     Arm, ArmBinding, ArtifactDigest, CaseExecutor, CaseReceipt, CaseVerdict, CleanupState, EVALUATION_SCHEMA_VERSION,
     EvaluationError, EvaluationOutcome, EvaluationReceipt, EvaluationSummary, ExecutionRequest, ExperienceTerminalFact,

@@ -164,4 +164,169 @@ impl SkillsLifecycleService {
         .map_err(|error| ServiceError::Worker(error.to_string()))??;
         Ok((proposal, content))
     }
+
+    /// Run one bounded automatic experience-to-pattern consolidation pass.
+    pub fn auto_consolidate_experiences(&self) -> Result<crate::skills::lifecycle::AutoConsolidationReport, ServiceError> {
+        self.require_enabled()?;
+        Ok(self.store.auto_consolidate_experiences()?)
+    }
+
+    /// Run deterministic source review on newly staged `Draft` proposals (up to
+    /// `limits.max_proposals_per_cycle`), and transition reviewed proposals into
+    /// `Evaluating` when `mode >= Shadow` and the governing suite is installed.
+    pub fn auto_advance_draft_reviews(&self) -> Result<usize, ServiceError> {
+        self.require_enabled()?;
+        let limit = usize::try_from(self.settings.limits.max_proposals_per_cycle.max(1)).unwrap_or(1);
+        let (proposals, _) = self.store.list_proposals_lenient()?;
+        let mut reviewed = 0_usize;
+
+        for proposal in proposals
+            .into_iter()
+            .filter(|item| item.status == crate::skills::lifecycle::ProposalStatus::Draft && item.candidate_revision.is_some())
+            .take(limit)
+        {
+            let outcome = match self.review_source(&proposal.proposal_id, "auto_lifecycle_tick") {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    tracing::warn!(
+                        proposal_id = %proposal.proposal_id,
+                        %error,
+                        "automatic source review deferred"
+                    );
+                    continue;
+                }
+            };
+            reviewed += 1;
+
+            if outcome.record.passed
+                && self.settings.mode >= super::LifecycleMode::Shadow
+                && let Some(suite_digest) = self.settings.suites.suite_for(&proposal.skill_id)
+                && self.store.read_suite(suite_digest).is_ok()
+            {
+                if let Err(error) = self.begin_evaluation(&proposal.proposal_id, "auto_lifecycle_tick") {
+                    tracing::debug!(
+                        proposal_id = %proposal.proposal_id,
+                        %error,
+                        "proposal remained in SourceReviewed awaiting evaluation capacity"
+                    );
+                }
+            }
+        }
+
+        Ok(reviewed)
+    }
+
+    /// Monitor published `Auto`-mode revisions against post-publication task terminals,
+    /// rolling back to `baseline_revision` when a newly published revision accumulates
+    /// at least 3 attributable failures across 2+ distinct tasks with >= 75% failure rate.
+    pub fn auto_rollback_regressed_publications(&self) -> Result<usize, ServiceError> {
+        use crate::skills::lifecycle::{ExperienceOutcome, ProposalStatus};
+
+        if self.settings.publication_block().is_some() {
+            return Ok(0);
+        }
+        let experiences = self.store.list_learning_experiences()?;
+        if experiences.len() < 3 {
+            return Ok(0);
+        }
+        let (proposals, _) = self.store.list_proposals_lenient()?;
+        let mut rolled_back = 0_usize;
+
+        for binding in self.store.list_active_bindings()? {
+            if !binding.enabled {
+                continue;
+            }
+            let Some(published_proposal) = proposals.iter().rev().find(|proposal| {
+                proposal.skill_id == binding.skill_id
+                    && matches!(proposal.status, ProposalStatus::Committed | ProposalStatus::Monitored)
+                    && proposal
+                        .publication
+                        .as_ref()
+                        .is_some_and(|pub_rec| pub_rec.revision_id == binding.revision_id)
+                    && proposal.baseline_revision.is_some()
+            }) else {
+                continue;
+            };
+            let Some(baseline_rev) = published_proposal.baseline_revision.as_ref() else {
+                continue;
+            };
+            let committed_at = published_proposal
+                .publication
+                .as_ref()
+                .map(|pub_rec| pub_rec.committed_at);
+
+            let mut post_failures = 0_usize;
+            let mut post_successes = 0_usize;
+            let mut failed_tasks = std::collections::BTreeSet::new();
+
+            for exp in &experiences {
+                if !exp.used_skills().contains(&&binding.skill_id) {
+                    continue;
+                }
+                let Some(terminal) = exp.terminal.as_ref() else {
+                    continue;
+                };
+                if let Some(since) = committed_at
+                    && terminal.joined_at < since
+                {
+                    continue;
+                }
+                let hydrated_current = exp
+                    .hydration_receipts
+                    .iter()
+                    .any(|r| r.skill_id == binding.skill_id && r.revision_id == binding.revision_id);
+                if !hydrated_current {
+                    continue;
+                }
+                match terminal.outcome {
+                    ExperienceOutcome::Success => post_successes += 1,
+                    ExperienceOutcome::Failure
+                        if terminal.facts.failure_attributable_to(&binding.skill_id, &binding.revision_id) =>
+                    {
+                        post_failures += 1;
+                        failed_tasks.insert(exp.task_id.clone());
+                    }
+                    _ => {}
+                }
+            }
+
+            let total = post_failures + post_successes;
+            if post_failures >= 3 && failed_tasks.len() >= 2 && post_failures * 4 >= total * 3 {
+                match self.rollback(&binding.skill_id, baseline_rev, binding.generation) {
+                    Ok(_) => {
+                        if published_proposal.status == ProposalStatus::Committed {
+                            let _ = self.store.advance_proposal(
+                                &published_proposal.proposal_id,
+                                ProposalStatus::Monitored,
+                                "entered post-publication regression monitor",
+                            );
+                        }
+                        let _ = self.store.advance_proposal(
+                            &published_proposal.proposal_id,
+                            ProposalStatus::RolledBack,
+                            "auto_rollback: attributable post-publication failure rate exceeded 75%",
+                        );
+                        tracing::warn!(
+                            skill_id = %binding.skill_id,
+                            regressed_revision = %binding.revision_id,
+                            restored_revision = %baseline_rev,
+                            post_failures,
+                            post_successes,
+                            "rolled back regressed skill revision to verified baseline"
+                        );
+                        rolled_back += 1;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            skill_id = %binding.skill_id,
+                            %error,
+                            "automatic regression rollback deferred"
+                        );
+                    }
+                }
+            }
+        }
+
+        Ok(rolled_back)
+    }
 }

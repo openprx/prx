@@ -85,6 +85,43 @@ pub fn lifecycle_enabled_for(workspace_dir: &Path) -> bool {
     SERVICES.lock().keys().any(|(workspace, _)| workspace == workspace_dir)
 }
 
+/// Summary of automated lifecycle maintenance executed on each scheduler tick.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScheduledLifecycleSummary {
+    pub patterns_created: usize,
+    pub patterns_updated: usize,
+    pub drafts_reviewed: usize,
+    pub regressions_rolled_back: usize,
+}
+
+/// Consolidate eligible experiences into knowledge patterns, run deterministic
+/// source review on newly staged drafts, and check published revisions for regressions.
+pub async fn run_scheduled_lifecycle_automation(config: &Config) -> anyhow::Result<ScheduledLifecycleSummary> {
+    let Some(service) = open_service(&config.workspace_dir, &config.skills_lifecycle)? else {
+        return Ok(ScheduledLifecycleSummary::default());
+    };
+    retry_busy(STARTUP_BUSY_RETRY, || {
+        let service = Arc::clone(&service);
+        async move {
+            crate::runtime::blocking::spawn_blocking(move || {
+                let consolidated = service.auto_consolidate_experiences()?;
+                let drafts_reviewed = service.auto_advance_draft_reviews()?;
+                let regressions_rolled_back = service.auto_rollback_regressed_publications()?;
+                Ok(ScheduledLifecycleSummary {
+                    patterns_created: consolidated.patterns_created,
+                    patterns_updated: consolidated.patterns_updated,
+                    drafts_reviewed,
+                    regressions_rolled_back,
+                })
+            })
+            .await
+            .map_err(|error| ServiceError::Worker(error.to_string()))?
+        }
+    })
+    .await
+    .map_err(Into::into)
+}
+
 /// Run one bounded retention pass at the evolution scheduler's cadence.
 /// Terminal records expire at the existing cold-retention horizon. Records
 /// without a terminal remain protected until recovery establishes their end.

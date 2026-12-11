@@ -1247,6 +1247,25 @@ async fn run_evolution_scheduler_worker(
                 crate::health::touch_component(EVOLUTION_JUDGE_COMPONENT);
             }
             _ = interval.tick() => {
+                match crate::skills::lifecycle_runtime::run_scheduled_lifecycle_automation(&config).await {
+                    Ok(auto)
+                        if auto.patterns_created > 0
+                            || auto.patterns_updated > 0
+                            || auto.drafts_reviewed > 0
+                            || auto.regressions_rolled_back > 0 =>
+                    {
+                        tracing::info!(
+                            target: "self_system",
+                            patterns_created = auto.patterns_created,
+                            patterns_updated = auto.patterns_updated,
+                            drafts_reviewed = auto.drafts_reviewed,
+                            regressions_rolled_back = auto.regressions_rolled_back,
+                            "skill lifecycle pre-cycle automation completed"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => tracing::warn!(%error, "skill lifecycle pre-cycle automation deferred"),
+                }
                 match crate::skills::lifecycle_runtime::run_experience_retention(
                     &config,
                     scheduler.experience_retention(),
@@ -1274,6 +1293,13 @@ async fn run_evolution_scheduler_worker(
                                 .iter()
                                 .map(|report| (report.judge_outcome, report.errors.as_slice())),
                         );
+                        if summary.cycle_ran {
+                            if let Err(error) =
+                                crate::skills::lifecycle_runtime::run_scheduled_lifecycle_automation(&config).await
+                            {
+                                tracing::warn!(%error, "skill lifecycle post-cycle draft review deferred");
+                            }
+                        }
                         crate::health::mark_component_ok("evolution_scheduler");
                     }
                     Err(error) => {
