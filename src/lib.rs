@@ -889,6 +889,36 @@ mod cli_subcommands {
             #[clap(long)]
             apply: bool,
         },
+        /// Inspect, freeze, or verify the L4 Trusted Computing Base (TCB) immutable kernel hash seal
+        Tcb {
+            #[command(subcommand)]
+            command: EvolutionTcbCommands,
+        },
+    }
+
+    /// L4 TCB immutable kernel seal subcommands (`prx evolution tcb ...`).
+    #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, Subcommand)]
+    pub enum EvolutionTcbCommands {
+        /// Show L4 TCB seal status and protected boundary summary
+        Status,
+        /// Compute and seal SHA-256 digests of the TCB kernel & running binary into `self/tcb/freeze_seal.json`
+        Freeze {
+            /// Explicitly rotate an existing L4 TCB seal after an authorized operator upgrade
+            #[clap(long)]
+            rotate: bool,
+            /// Optional PRX repository root to include TCB Rust source digests in the seal
+            #[clap(long)]
+            source_root: Option<Text>,
+        },
+        /// Verify `self/tcb/freeze_seal.json` against live binary, source tree, and workspace control files
+        Verify {
+            /// Exit with an error when no TCB freeze seal has been created yet
+            #[clap(long)]
+            require_seal: bool,
+            /// Optional PRX repository root override for verification
+            #[clap(long)]
+            source_root: Option<Text>,
+        },
     }
 
     /// Fitness snapshot and migration subcommands.
@@ -928,7 +958,7 @@ mod cli_subcommands {
 }
 
 pub use cli_subcommands::{
-    ChannelCommands, CronCommands, EvolutionCommands, EvolutionLayerArg, FitnessCommands, ForceCloseArg,
+    ChannelCommands, CronCommands, EvolutionCommands, EvolutionLayerArg, EvolutionTcbCommands, FitnessCommands, ForceCloseArg,
     IntegrationCommands, MigrateCommands, PermissionsCommands, ProjectCommands, ServiceCommands, SkillCommands,
     SkillExperimentCommands, SkillExperimentProductCommands, SkillExperimentStudyCommands, SkillLifecycleCommands,
     XinCommands, XinGoalCommands, XinStepCommands,
@@ -1023,6 +1053,7 @@ mod module_ownership_tests {
             "enum XinGoalCommands",
             "enum XinStepCommands",
             "enum EvolutionCommands",
+            "enum EvolutionTcbCommands",
             "enum FitnessCommands",
             "enum EvolutionLayerArg",
             "enum IntegrationCommands",

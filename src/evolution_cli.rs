@@ -8,7 +8,7 @@ use crate::self_system::evolution::{
     EvolutionTrigger, JsonlRetentionPolicy, JsonlStoragePaths, MemoryAccessLog, PromptEvolutionEngine,
     new_shared_evolution_config,
 };
-use crate::{EvolutionCommands, EvolutionLayerArg};
+use crate::{EvolutionCommands, EvolutionLayerArg, EvolutionTcbCommands};
 use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
@@ -27,6 +27,8 @@ struct StatusOutput {
     recent_cycles: Vec<CycleSummary>,
     circuit_breaker: CircuitBreakerState,
     layer_freeze: LayerFreezeStatus,
+    tcb_sealed: bool,
+    tcb_verified: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -85,6 +87,7 @@ pub async fn handle_command(command: EvolutionCommands, as_json: bool, config: &
         EvolutionCommands::Config => handle_config(as_json, config).await,
         EvolutionCommands::Trigger { layer } => handle_trigger(as_json, config, layer).await,
         EvolutionCommands::Calibrate { apply } => handle_calibrate(as_json, config, apply).await,
+        EvolutionCommands::Tcb { command } => handle_tcb(as_json, config, command),
     }
 }
 
@@ -135,6 +138,10 @@ async fn handle_status(as_json: bool, config: &Config) -> Result<()> {
 
     let breaker_state = infer_circuit_state(&evolution, &cfg, Utc::now());
     let frozen = matches!(breaker_state, CircuitBreakerState::Open);
+    let (tcb_sealed, tcb_verified) = match crate::self_system::tcb::verify_tcb_seal(&config.workspace_dir, None) {
+        Ok(report) => (report.seal_present, report.verified),
+        Err(_) => (true, false),
+    };
 
     let payload = StatusOutput {
         mode: cfg.runtime.mode,
@@ -151,6 +158,8 @@ async fn handle_status(as_json: bool, config: &Config) -> Result<()> {
             prompt: frozen,
             policy: frozen,
         },
+        tcb_sealed,
+        tcb_verified,
     };
 
     if as_json {
@@ -196,6 +205,11 @@ async fn handle_status(as_json: bool, config: &Config) -> Result<()> {
     println!("memory : {}", bool_flag(payload.layer_freeze.memory));
     println!("prompt : {}", bool_flag(payload.layer_freeze.prompt));
     println!("policy : {}", bool_flag(payload.layer_freeze.policy));
+    println!(
+        "l4_tcb : {} (verified: {})",
+        if payload.tcb_sealed { "sealed" } else { "unsealed" },
+        bool_flag(payload.tcb_verified)
+    );
 
     Ok(())
 }
@@ -694,6 +708,90 @@ where
 
 const fn bool_flag(v: bool) -> &'static str {
     if v { "yes" } else { "no" }
+}
+
+fn handle_tcb(as_json: bool, config: &Config, command: EvolutionTcbCommands) -> Result<()> {
+    use crate::self_system::tcb::{
+        TCB_IMMUTABLE_SOURCE_PREFIXES, TCB_PROTECTED_WORKSPACE_PATHS, freeze_tcb, verify_tcb_seal,
+    };
+
+    match command {
+        EvolutionTcbCommands::Status => {
+            let report = verify_tcb_seal(&config.workspace_dir, None)?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "report": report,
+                        "immutable_source_prefixes": TCB_IMMUTABLE_SOURCE_PREFIXES,
+                        "protected_workspace_paths": TCB_PROTECTED_WORKSPACE_PATHS,
+                    }))?
+                );
+                return Ok(());
+            }
+            println!("L4 TCB Kernel Seal Status");
+            println!("=========================");
+            println!("seal_path       : {}", report.seal_path);
+            println!("seal_present    : {}", bool_flag(report.seal_present));
+            println!("verified        : {}", bool_flag(report.verified));
+            println!("binary_matched  : {}", bool_flag(report.binary_matched));
+            println!("checked_entries : {}", report.checked_entries);
+            println!("actual_digest   : {}", report.aggregate_digest_actual);
+            if let Some(exp) = &report.aggregate_digest_expected {
+                println!("expected_digest : {exp}");
+            }
+            if !report.mismatched_entries.is_empty() {
+                println!("mismatches      : {}", report.mismatched_entries.join(", "));
+            }
+            Ok(())
+        }
+        EvolutionTcbCommands::Freeze { rotate, source_root } => {
+            let root_buf = source_root.map(PathBuf::from);
+            let seal = freeze_tcb(&config.workspace_dir, root_buf.as_deref(), "operator-cli", rotate)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&seal)?);
+                return Ok(());
+            }
+            println!(
+                "Frozen L4 TCB seal ({} entries, digest {}) at {}.",
+                seal.entries.len(),
+                seal.aggregate_digest,
+                crate::self_system::tcb::tcb_seal_path(&config.workspace_dir).display()
+            );
+            Ok(())
+        }
+        EvolutionTcbCommands::Verify {
+            require_seal,
+            source_root,
+        } => {
+            let root_buf = source_root.map(PathBuf::from);
+            let report = verify_tcb_seal(&config.workspace_dir, root_buf.as_deref())?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "L4 TCB verification: seal_present={}, verified={}, checked_entries={}, digest={}",
+                    bool_flag(report.seal_present),
+                    bool_flag(report.verified),
+                    report.checked_entries,
+                    report.aggregate_digest_actual
+                );
+            }
+            if require_seal && !report.seal_present {
+                anyhow::bail!(
+                    "L4 TCB freeze seal is required (`--require-seal`) but missing at {}",
+                    report.seal_path
+                );
+            }
+            if !report.verified {
+                anyhow::bail!(
+                    "L4 TCB kernel verification failed: mismatched entries [{}]",
+                    report.mismatched_entries.join(", ")
+                );
+            }
+            Ok(())
+        }
+    }
 }
 
 fn debug_value<T: Debug>(v: &T) -> String {

@@ -318,6 +318,48 @@ impl EvolutionPipeline {
             });
         };
 
+        // L4 TCB kernel freeze & target exclusion check (fail-closed):
+        // verify any active `<workspace>/self/tcb/freeze_seal.json` and ensure the
+        // selected candidate target lies strictly outside TCB-protected paths before
+        // authorizing or running any evolution engine.
+        if let Err(tcb_err) = crate::self_system::tcb::enforce_tcb_for_workspace(&self.workspace_root)
+            .and_then(|_| {
+                crate::self_system::tcb::verify_mutation_target_outside_tcb(
+                    Path::new(&selected_candidate.target),
+                    &self.workspace_root,
+                )
+            })
+        {
+            let reason = tcb_err.to_string();
+            tracing::error!(
+                layer = ?layer,
+                experiment_id = %experiment_id,
+                target = %selected_candidate.target,
+                reason = %reason,
+                "evolution commit blocked by L4 TCB immutable kernel guard; engine skipped"
+            );
+            gate_rejections.push(GateRejection {
+                reason: "l4_tcb_integrity_violation".to_string(),
+                details: reason,
+            });
+            return Ok(PipelineRunReport {
+                experiment_id,
+                layer,
+                trigger,
+                digest,
+                trend,
+                selected_candidate: Some(selected_candidate),
+                gate_rejections,
+                judge_result: None,
+                evolution_log: None,
+                shadow_mode: self.shared_config.load_full().runtime.mode.is_proposal_only(),
+                commit: CommitDecision::NothingProposed,
+                gate_denied: true,
+                judge_outcome: JudgeOutcome::NotRun,
+                errors,
+            });
+        }
+
         // FIX-P0-40 (fail-closed): authorize the self-modification through the
         // side-effect gate *before* the engine runs. The layer engines write their
         // target file (config/strategy/prompt) and `append_evolution` *inside*

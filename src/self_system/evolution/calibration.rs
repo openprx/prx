@@ -217,6 +217,21 @@ pub async fn run_l1_causal_calibration(
         });
     }
 
+    if let Err(tcb_err) = crate::self_system::tcb::enforce_tcb_for_workspace(&config.workspace_dir) {
+        #[cfg(feature = "llm-router")]
+        let (router_weights, _) = inspect_or_reconcile_router_weights(config, &causal, false).await;
+        return Ok(L1CalibrationOutcome {
+            causal,
+            #[cfg(feature = "llm-router")]
+            router_weights,
+            router_weights_updated: false,
+            applied: false,
+            gate_denied: true,
+            gate_reason: Some(format!("l4_tcb_integrity_violation: {tcb_err}")),
+            record_id: None,
+        });
+    }
+
     let experiment_id = generate_experiment_id();
     let security_policy = crate::runtime::bootstrap::build_security_policy(config);
     let gate_op = format!("evolution:policy:{experiment_id}");
