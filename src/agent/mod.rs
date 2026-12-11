@@ -28,6 +28,7 @@ pub(crate) mod refusal;
 pub(crate) mod response_guard;
 pub(crate) mod runtime_prompt;
 pub mod sanitize;
+pub mod schedule_capability_diag;
 pub(crate) mod scheduled_card;
 pub(crate) mod scheduled_delivery;
 pub(crate) mod scheduled_result;

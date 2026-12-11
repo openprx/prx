@@ -52,13 +52,166 @@ impl CronTool {
     }
 
     /// Note appended to an add result when no scheduler runs in this process:
-    /// the job is stored, and runs only while `prx daemon` is up.
+    /// the job is stored, and runs only while `prx daemon` or in-process `cron-chat` is up.
     fn scheduler_inactive_notice(_cfg: &Config) -> &'static str {
-        if crate::health::snapshot().components.contains_key("scheduler") {
+        Self::scheduler_inactive_notice_for_components(&crate::health::snapshot().components)
+    }
+
+    fn scheduler_inactive_notice_for_components<V>(components: &std::collections::BTreeMap<String, V>) -> &'static str {
+        if components.contains_key("scheduler") || components.contains_key("cron-chat") {
             ""
         } else {
             " [no scheduler is running in this process: scheduled jobs run only under `prx daemon`]"
         }
+    }
+
+    fn requests_capabilities_action(args: &serde_json::Value) -> bool {
+        args.as_object()
+            .and_then(|obj| obj.get("action"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|action| matches!(action, "capabilities" | "context_diag"))
+    }
+
+    fn capabilities_action_schema() -> &'static serde_json::Value {
+        static CAP_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["capabilities", "context_diag"]
+                    },
+                    "context": {
+                        "type": "string"
+                    },
+                    "project_id": {
+                        "type": "string"
+                    },
+                    "project_key": {
+                        "type": "string"
+                    },
+                    "required_capabilities": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    }
+                },
+                "required": ["action"]
+            })
+        });
+        &CAP_SCHEMA
+    }
+
+    fn parse_required_capabilities(
+        args: &serde_json::Value,
+    ) -> Result<Vec<crate::agent::schedule_capability_diag::RequiredCapability>, ToolResult> {
+        let Some(items) = args.get("required_capabilities").and_then(serde_json::Value::as_array) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let Some(raw) = item.as_str() else {
+                return Err(ToolResult {
+                    success: false,
+                    output: String::new(),
+                    error: Some("'required_capabilities' entries must be strings".to_string()),
+                });
+            };
+            let Some(cap) = crate::agent::schedule_capability_diag::RequiredCapability::parse(raw) else {
+                return Err(ToolResult {
+                    success: false,
+                    output: String::new(),
+                    error: Some(format!("Unknown required capability '{raw}'")),
+                });
+            };
+            out.push(cap);
+        }
+        Ok(out)
+    }
+
+    fn handle_capabilities(&self, cfg: &Config, args: &serde_json::Value) -> anyhow::Result<ToolResult> {
+        if let Some(r) = self.check_enabled(cfg) {
+            return Ok(r);
+        }
+        let context = match args.get("context").and_then(serde_json::Value::as_str) {
+            None => crate::agent::schedule_capability_diag::ScheduleExecutionContext::CronAgent,
+            Some(raw) => match crate::agent::schedule_capability_diag::ScheduleExecutionContext::parse(raw) {
+                Some(ctx) => ctx,
+                None => {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(format!("Unknown scheduling context '{raw}'")),
+                    });
+                }
+            },
+        };
+        let required = match Self::parse_required_capabilities(args) {
+            Ok(list) => list,
+            Err(err_result) => return Ok(err_result),
+        };
+        let project_key = args
+            .get("project_id")
+            .or_else(|| args.get("project_key"))
+            .and_then(serde_json::Value::as_str);
+        let report = crate::agent::schedule_capability_diag::build_context_diagnostics_json(
+            context,
+            Some(&cfg.workspace_dir),
+            project_key,
+            &required,
+        )?;
+        Ok(ToolResult {
+            success: true,
+            output: serde_json::to_string_pretty(&report)?,
+            error: None,
+        })
+    }
+
+    fn enforce_project_source_and_capabilities(
+        cfg: &Config,
+        args: &serde_json::Value,
+    ) -> anyhow::Result<Option<ToolResult>> {
+        let required = match Self::parse_required_capabilities(args) {
+            Ok(list) => list,
+            Err(err_result) => return Ok(Some(err_result)),
+        };
+        if !required.is_empty()
+            && let crate::agent::schedule_capability_diag::CapabilityCheckOutcome::DeniedMissingCapability {
+                handoff_guidance,
+                ..
+            } = crate::agent::schedule_capability_diag::diagnose_task_requirements(
+                crate::agent::schedule_capability_diag::ScheduleExecutionContext::CronAgent,
+                &required,
+            )
+        {
+            return Ok(Some(ToolResult {
+                success: false,
+                output: String::new(),
+                error: Some(handoff_guidance),
+            }));
+        }
+        if let Some(project_key) = args
+            .get("project_id")
+            .or_else(|| args.get("project_key"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let registry =
+                crate::agent::schedule_capability_diag::ScheduleSourceRegistry::for_workspace(&cfg.workspace_dir);
+            let guard = registry.try_fire(
+                project_key,
+                crate::agent::schedule_capability_diag::ScheduleSourceKind::Cron,
+            )?;
+            if let Some(refusal) = guard.refusal_message() {
+                return Ok(Some(ToolResult {
+                    success: false,
+                    output: String::new(),
+                    error: Some(refusal),
+                }));
+            }
+        }
+        Ok(None)
     }
 
     const fn check_enabled(&self, _cfg: &Config) -> Option<ToolResult> {
@@ -180,6 +333,9 @@ impl CronTool {
     /// agent jobs, plus `name`/`session_target`/`model`/`delivery`/
     /// `delete_after_run`). Callers must already have passed `enforce_mutation`.
     fn handle_add(&self, cfg: &Arc<Config>, args: &serde_json::Value) -> anyhow::Result<ToolResult> {
+        if let Some(refused) = Self::enforce_project_source_and_capabilities(cfg, args)? {
+            return Ok(refused);
+        }
         // Resolve the schedule: prefer an explicit `schedule` object, else fall
         // back to the plain `expression` string (treated as a cron expression).
         let schedule = if let Some(v) = args.get("schedule") {
@@ -817,6 +973,15 @@ impl Tool for CronTool {
     }
 
     async fn execute(&self, mut args: serde_json::Value) -> anyhow::Result<ToolResult> {
+        if Self::requests_capabilities_action(&args) {
+            crate::tools::schema::validate_execution_contract(
+                self.name(),
+                Self::capabilities_action_schema(),
+                &mut args,
+            )?;
+            let cfg = self.config.load_full();
+            return self.handle_capabilities(&cfg, &args);
+        }
         crate::tools::schema::validate_execution_contract(self.name(), self.execution_schema(), &mut args)?;
         let cfg = self.config.load_full();
         let action = match args.get("action").and_then(|v| v.as_str()) {
@@ -970,13 +1135,18 @@ impl Tool for CronTool {
                     .count();
                 let disabled_count = jobs.len() - enabled_count - terminal_count;
                 let claimed_count = jobs.iter().filter(|job| job.claim.is_some()).count();
+                let cap_summary = crate::agent::schedule_capability_diag::capability_profile(
+                    crate::agent::schedule_capability_diag::ScheduleExecutionContext::CronAgent,
+                )
+                .summary_line();
                 Ok(ToolResult {
                     success: true,
                     output: format!(
                         "⏰ Cron Status\n\
                          ─────────────\n\
                          Enabled:  true\n\
-                         Jobs:     {} total ({} active, {} paused, {} terminal, {} claimed)",
+                         Jobs:     {} total ({} active, {} paused, {} terminal, {} claimed)\n\
+                         {cap_summary}",
                         jobs.len(),
                         enabled_count,
                         disabled_count,
@@ -1084,6 +1254,9 @@ impl Tool for CronTool {
                 }
                 if once::requests_agent_job(&args) {
                     return self.handle_once_agent(&cfg, &args);
+                }
+                if let Some(refused) = Self::enforce_project_source_and_capabilities(&cfg, &args)? {
+                    return Ok(refused);
                 }
                 let command = match args.get("command").and_then(|v| v.as_str()) {
                     Some(v) if !v.trim().is_empty() => v,
@@ -1483,3 +1656,135 @@ mod once;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod capability_diag_tests {
+    use super::*;
+    use crate::agent::schedule_capability_diag::{ScheduleSourceKind, ScheduleSourceRegistry};
+    use crate::config::new_shared;
+    use std::collections::BTreeMap;
+    use tempfile::TempDir;
+
+    #[test]
+    fn scheduler_inactive_notice_recognizes_scheduler_and_cron_chat() {
+        let empty: BTreeMap<String, u8> = BTreeMap::new();
+        assert!(
+            CronTool::scheduler_inactive_notice_for_components(&empty).contains("no scheduler is running"),
+            "empty component map must emit inactive scheduler notice"
+        );
+
+        let mut with_scheduler = BTreeMap::new();
+        with_scheduler.insert("scheduler".to_string(), 1_u8);
+        assert_eq!(CronTool::scheduler_inactive_notice_for_components(&with_scheduler), "");
+
+        let mut with_cron_chat = BTreeMap::new();
+        with_cron_chat.insert("cron-chat".to_string(), 1_u8);
+        assert_eq!(CronTool::scheduler_inactive_notice_for_components(&with_cron_chat), "");
+
+        crate::health::mark_component_ok("cron-chat");
+        assert_eq!(CronTool::scheduler_inactive_notice(&Config::default()), "");
+    }
+
+    #[tokio::test]
+    async fn cron_capabilities_action_and_single_source_guard_work_without_privilege_expansion() {
+        let tmp = TempDir::new().expect("test: tempdir");
+        let workspace_dir = tmp.path().join("workspace");
+        std::fs::create_dir_all(&workspace_dir).expect("test: workspace dir");
+        let cfg = Config {
+            workspace_dir: workspace_dir.clone(),
+            config_path: tmp.path().join("config.toml"),
+            ..Config::default()
+        };
+        let security = Arc::new(SecurityPolicy::from_config(&cfg.autonomy, &cfg.workspace_dir));
+        let shared = new_shared(cfg);
+        let tool = CronTool::new(shared.clone(), security);
+
+        let registry = ScheduleSourceRegistry::for_workspace(&workspace_dir);
+        assert!(
+            registry
+                .activate_source(
+                    "proj:sylvode",
+                    ScheduleSourceKind::ChatSchedule,
+                    Some("main session self-wake"),
+                )
+                .expect("test: bind chat_schedule")
+                .is_acquired()
+        );
+
+        let diag = tool
+            .execute(json!({
+                "action": "capabilities",
+                "project_id": "proj:sylvode",
+                "required_capabilities": ["sessions_spawn:process"]
+            }))
+            .await
+            .expect("test: capabilities action");
+        assert!(diag.success, "{diag:?}");
+        let parsed: serde_json::Value = serde_json::from_str(&diag.output).expect("test: valid json");
+        assert_eq!(
+            parsed.pointer("/context").and_then(serde_json::Value::as_str),
+            Some("cron")
+        );
+        assert_eq!(
+            parsed
+                .pointer("/requirement_check/outcome")
+                .and_then(serde_json::Value::as_str),
+            Some("denied_missing_capability")
+        );
+        assert_eq!(
+            parsed
+                .pointer("/project_schedule_source/active_source")
+                .and_then(serde_json::Value::as_str),
+            Some("chat_schedule")
+        );
+
+        // Attempting to add a cron job for proj:sylvode while chat_schedule is active must refuse with 0 jobs created.
+        let conflict = tool
+            .execute(json!({
+                "action": "add",
+                "expression": "*/5 * * * *",
+                "command": "echo duplicate-driver",
+                "project_id": "proj:sylvode"
+            }))
+            .await
+            .expect("test: add conflict");
+        assert!(!conflict.success);
+        assert!(
+            conflict
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Single-schedule-source guard refused `cron`")
+        );
+        assert!(
+            cron::list_jobs(&shared.load_full())
+                .expect("test: list jobs")
+                .is_empty()
+        );
+
+        // Pre-flight capability check on cron add refuses missing capability with 0 jobs created.
+        let missing_cap = tool
+            .execute(json!({
+                "action": "add",
+                "schedule": { "kind": "cron", "expr": "0 9 * * *" },
+                "job_type": "agent",
+                "prompt": "spawn process worker",
+                "required_capabilities": ["sessions_spawn:process"]
+            }))
+            .await
+            .expect("test: missing capability preflight");
+        assert!(!missing_cap.success);
+        assert!(
+            missing_cap
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("do not expand scheduler permissions")
+        );
+        assert!(
+            cron::list_jobs(&shared.load_full())
+                .expect("test: list jobs")
+                .is_empty()
+        );
+    }
+}

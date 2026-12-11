@@ -8,6 +8,7 @@
 //! outputs of the step's dependencies). The block is data, not an instruction, and is redacted with the
 //! persistence redaction before it enters the request. It carries no
 //! transcript and decides nothing about delivery.
+use crate::agent::schedule_capability_diag::{ScheduleExecutionContext, capability_profile};
 use crate::config::Config;
 use crate::cron::{CronJob, Schedule};
 use crate::xin::types::{StepStatus, XinGoal, XinStep, XinTask};
@@ -102,7 +103,7 @@ pub(crate) fn for_xin_task(task: &XinTask) -> String {
         lines,
         previous,
         previous_label: "Previous run",
-        sections: Vec::new(),
+        sections: vec![context_capabilities_section(ScheduleExecutionContext::XinAgent)],
     }
     .render()
 }
@@ -133,7 +134,7 @@ pub(crate) fn for_xin_step(config: &Config, step: &XinStep, goal: &XinGoal) -> S
         format!("{} ({} of {total} steps; id {})", step.key, step.name, step.id),
     ));
     lines.push(("Attempt", step.attempts.saturating_add(1).to_string()));
-    let mut sections = Vec::new();
+    let mut sections = vec![context_capabilities_section(ScheduleExecutionContext::XinAgent)];
     if !steps.is_empty() {
         let by_id: HashMap<&str, &XinStep> = steps.iter().map(|s| (s.id.as_str(), s)).collect();
         let blocked = crate::xin::store::blocked_step_ids(&steps);
@@ -288,9 +289,13 @@ pub(crate) fn for_cron_job(config: &Config, job: &CronJob) -> String {
         lines,
         previous,
         previous_label: "Previous run",
-        sections: Vec::new(),
+        sections: vec![context_capabilities_section(ScheduleExecutionContext::CronAgent)],
     }
     .render()
+}
+
+fn context_capabilities_section(context: ScheduleExecutionContext) -> String {
+    format!("{}\n", capability_profile(context).summary_line())
 }
 
 fn schedule_text(schedule: &Schedule) -> String {
@@ -352,4 +357,113 @@ fn quoted_tail(label: &str, text: &str, max: usize) -> String {
         let _ = writeln!(out, "| {line}");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::xin::types::{ExecutionMode, NewXinGoal, NewXinStep, NewXinTask, TaskKind, TaskPriority, XinWorkLink};
+    use tempfile::TempDir;
+
+    fn test_config(tmp: &TempDir) -> Config {
+        let workspace_dir = tmp.path().join("workspace");
+        std::fs::create_dir_all(&workspace_dir).expect("test: workspace dir");
+        Config {
+            workspace_dir,
+            config_path: tmp.path().join("config.toml"),
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn scheduled_cards_surface_execution_context_capabilities_for_cron_and_xin() {
+        let tmp = TempDir::new().expect("test: tempdir");
+        let cfg = test_config(&tmp);
+
+        let cron_job = crate::cron::add_job(&cfg, "*/5 * * * *", "echo check").expect("test: add cron job");
+        let cron_card = for_cron_job(&cfg, &cron_job);
+        assert!(
+            cron_card.contains("[Execution Context Capabilities] context=cron"),
+            "{cron_card}"
+        );
+        assert!(
+            cron_card.contains("allowed=[ordinary_workspace_tools, project_coord]"),
+            "{cron_card}"
+        );
+        assert!(
+            cron_card
+                .contains("unavailable=[sessions_spawn:task, sessions_spawn:process, managed_session, chat_schedule]"),
+            "{cron_card}"
+        );
+
+        let xin_task = crate::xin::store::add_task(
+            &cfg,
+            &NewXinTask {
+                owner_id: None,
+                topic_id: None,
+                parent_task_id: None,
+                source_message_event_id: None,
+                name: "sync-board".to_owned(),
+                description: Some("sync project checklist".to_owned()),
+                kind: TaskKind::User,
+                priority: TaskPriority::Normal,
+                execution_mode: ExecutionMode::AgentSession,
+                payload: "check board".to_owned(),
+                recurring: false,
+                interval_secs: 0,
+                approval_grant_json: None,
+            },
+        )
+        .expect("test: add xin task");
+        let xin_card = for_xin_task(&xin_task);
+        assert!(
+            xin_card.contains("[Execution Context Capabilities] context=xin"),
+            "{xin_card}"
+        );
+        assert!(
+            xin_card.contains("allowed=[ordinary_workspace_tools, project_coord]"),
+            "{xin_card}"
+        );
+        assert!(xin_card.contains("sessions_spawn:process"), "{xin_card}");
+
+        let goal = crate::xin::store::add_goal(
+            &cfg,
+            &NewXinGoal {
+                owner_id: None,
+                topic_id: None,
+                parent_task_id: None,
+                source_message_event_id: None,
+                origin_link: XinWorkLink::default(),
+                name: "doc-verify".to_owned(),
+                description: None,
+                kind: TaskKind::User,
+                priority: TaskPriority::Normal,
+                deliver: crate::cron::ScheduledDeliver::Note,
+                default_provider: None,
+                default_model: None,
+                initial_steps: vec![NewXinStep {
+                    key: Some("s1".to_owned()),
+                    depends_on: Some(Vec::new()),
+                    name: "lint-docs".to_owned(),
+                    description: None,
+                    execution_mode: ExecutionMode::AgentSession,
+                    payload: "lint docs".to_owned(),
+                    max_attempts: Some(1),
+                    retry_backoff_secs: None,
+                    provider: None,
+                    model: None,
+                    approval_grant_json: None,
+                    lease_ttl_secs: 0,
+                }],
+            },
+        )
+        .expect("test: add xin goal");
+        let steps = crate::xin::store::list_steps(&cfg, &goal.id).expect("test: list xin steps");
+        let step = steps.first().expect("test: step exists");
+        let step_card = for_xin_step(&cfg, step, &goal);
+        assert!(
+            step_card.contains("[Execution Context Capabilities] context=xin"),
+            "{step_card}"
+        );
+    }
 }

@@ -5,7 +5,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -92,11 +94,18 @@ struct StoredWakeupRow {
     error: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct ProjectScheduleBinding {
+    workspace_dir: PathBuf,
+    project_key: Option<String>,
+}
+
 #[derive(Default)]
 struct ScheduledInputInner {
     input_tx: Mutex<Option<crate::runtime::h2_entry::ChatInputSender>>,
     state: Arc<Mutex<ScheduledInputState>>,
     store: Arc<Mutex<Option<ScheduledInputStoreBinding>>>,
+    schedule_binding: Mutex<Option<ProjectScheduleBinding>>,
     next_id: AtomicU64,
 }
 
@@ -127,6 +136,15 @@ impl ScheduledInputHandle {
 
     pub(crate) fn input_sender(&self) -> Option<crate::runtime::h2_entry::ChatInputSender> {
         self.inner.input_tx.lock().clone()
+    }
+
+    /// Bind a workspace directory and optional `project_key` so `chat_schedule`
+    /// enforces the single-active-schedule-source guard and reports active project drivers.
+    pub fn bind_project_schedule_source(&self, workspace_dir: &Path, project_key: Option<&str>) {
+        *self.inner.schedule_binding.lock() = Some(ProjectScheduleBinding {
+            workspace_dir: workspace_dir.to_path_buf(),
+            project_key: project_key.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        });
     }
 
     pub(crate) fn bind_session_store(
@@ -187,6 +205,9 @@ impl ScheduledInputHandle {
                 session_id: session_id.to_string(),
                 project_key: project_key.map(str::to_string),
             });
+        }
+        if let Some(workspace_dir) = infer_workspace_dir_from_schedule_db(&db_path) {
+            self.bind_project_schedule_source(&workspace_dir, project_key);
         }
 
         let now = Utc::now();
@@ -336,6 +357,9 @@ impl ScheduledInputTool {
     }
 
     fn execute_schedule(&self, message: &str, delay_seconds: u64, priority: bool) -> ToolResult {
+        if let Some(refused) = self.check_project_schedule_source_guard() {
+            return refused;
+        }
         let Some(input_tx) = self.handle.inner.input_tx.lock().clone() else {
             return ToolResult {
                 success: false,
@@ -445,6 +469,119 @@ impl ScheduledInputTool {
             error: None,
         }
     }
+
+    fn check_project_schedule_source_guard(&self) -> Option<ToolResult> {
+        let binding = self.handle.inner.schedule_binding.lock().clone()?;
+        let project_key = binding.project_key?;
+        let registry =
+            crate::agent::schedule_capability_diag::ScheduleSourceRegistry::for_workspace(&binding.workspace_dir);
+        match registry.try_fire(
+            &project_key,
+            crate::agent::schedule_capability_diag::ScheduleSourceKind::ChatSchedule,
+        ) {
+            Ok(outcome) => outcome.refusal_message().map(|msg| ToolResult {
+                success: false,
+                output: String::new(),
+                error: Some(msg),
+            }),
+            Err(err) => Some(ToolResult {
+                success: false,
+                output: String::new(),
+                error: Some(format!("Failed to verify project schedule source registry: {err}")),
+            }),
+        }
+    }
+
+    fn requests_capabilities_action(args: &serde_json::Value) -> bool {
+        args.as_object()
+            .and_then(|obj| obj.get("action"))
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|action| matches!(action, "capabilities" | "context_diag"))
+    }
+
+    fn capabilities_action_schema() -> &'static serde_json::Value {
+        static CAP_SCHEMA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["capabilities", "context_diag"]
+                    },
+                    "context": {
+                        "type": "string"
+                    },
+                    "project_id": {
+                        "type": "string"
+                    },
+                    "project_key": {
+                        "type": "string"
+                    },
+                    "required_capabilities": {
+                        "type": "array",
+                        "items": { "type": "string" }
+                    }
+                },
+                "required": ["action"]
+            })
+        });
+        &CAP_SCHEMA
+    }
+
+    fn execute_capabilities(&self, args: &serde_json::Value) -> anyhow::Result<ToolResult> {
+        let context = match args.get("context").and_then(serde_json::Value::as_str) {
+            None => crate::agent::schedule_capability_diag::ScheduleExecutionContext::ChatSchedule,
+            Some(raw) => match crate::agent::schedule_capability_diag::ScheduleExecutionContext::parse(raw) {
+                Some(ctx) => ctx,
+                None => {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(format!("Unknown scheduling context `{raw}`.")),
+                    });
+                }
+            },
+        };
+        let mut required = Vec::new();
+        if let Some(items) = args.get("required_capabilities").and_then(serde_json::Value::as_array) {
+            for item in items {
+                let Some(raw) = item.as_str() else {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some("`required_capabilities` entries must be strings.".to_string()),
+                    });
+                };
+                let Some(cap) = crate::agent::schedule_capability_diag::RequiredCapability::parse(raw) else {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(format!("Unknown required capability `{raw}`.")),
+                    });
+                };
+                required.push(cap);
+            }
+        }
+        let binding = self.handle.inner.schedule_binding.lock().clone();
+        let workspace_dir = binding.as_ref().map(|b| b.workspace_dir.as_path());
+        let arg_project = args
+            .get("project_id")
+            .or_else(|| args.get("project_key"))
+            .and_then(serde_json::Value::as_str);
+        let project_key = arg_project.or_else(|| binding.as_ref().and_then(|b| b.project_key.as_deref()));
+        let report = crate::agent::schedule_capability_diag::build_context_diagnostics_json(
+            context,
+            workspace_dir,
+            project_key,
+            &required,
+        )?;
+        Ok(ToolResult {
+            success: true,
+            output: serde_json::to_string_pretty(&report)?,
+            error: None,
+        })
+    }
 }
 
 impl ScheduledInputTool {
@@ -527,6 +664,14 @@ impl Tool for ScheduledInputTool {
     }
 
     async fn execute(&self, mut args: serde_json::Value) -> anyhow::Result<ToolResult> {
+        if Self::requests_capabilities_action(&args) {
+            crate::tools::schema::validate_execution_contract(
+                self.name(),
+                Self::capabilities_action_schema(),
+                &mut args,
+            )?;
+            return self.execute_capabilities(&args);
+        }
         crate::tools::schema::validate_execution_contract(self.name(), self.execution_schema(), &mut args)?;
         let action = args
             .get("action")
@@ -814,6 +959,365 @@ fn truncate_chars(input: &str, max_chars: usize) -> String {
     out
 }
 
+fn infer_workspace_dir_from_schedule_db(db_path: &Path) -> Option<PathBuf> {
+    let parent = db_path.parent()?;
+    if parent.file_name().and_then(|n| n.to_str()) == Some("state") {
+        parent.parent().map(Path::to_path_buf)
+    } else {
+        Some(parent.to_path_buf())
+    }
+}
+
+/// An approved ordinary project task registered to become ready when `trigger_stage_id` finishes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovedFollowupTask {
+    pub task_id: String,
+    pub trigger_stage_id: String,
+    pub summary: String,
+}
+
+/// Durable coordination notice queued when a registered project stage completes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingStageNotice {
+    pub notice_id: u64,
+    pub project_key: String,
+    pub stage_id: String,
+    pub epoch: u64,
+    pub ready_task_ids: Vec<String>,
+    pub message: String,
+    pub enqueued_at_rfc3339: String,
+    pub delivery_attempts: u32,
+    pub last_error: Option<String>,
+}
+
+/// Observability counters for [`StageCompletionCoordinator`] (`AUTO-02`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageCoordinationMetrics {
+    pub delivered_notices: usize,
+    pub queued_while_busy: usize,
+    pub busy_interruptions: usize,
+    pub unregistered_wakeups: usize,
+    pub ignored_unregistered_completions: usize,
+    pub deduplicated_duplicates: usize,
+    pub retained_failed_deliveries: usize,
+}
+
+/// Outcome of handling one stage-completion transition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StageCoordinationOutcome {
+    IgnoredNoApprovedFollowup {
+        stage_id: String,
+        epoch: u64,
+    },
+    Deduplicated {
+        stage_id: String,
+        epoch: u64,
+    },
+    Stopped {
+        stage_id: String,
+        epoch: u64,
+    },
+    QueuedWhileBusy {
+        notice_id: u64,
+        pending_len: usize,
+    },
+    Delivered {
+        notice_id: u64,
+        latency: std::time::Duration,
+    },
+    RetainedForNextCheck {
+        notice_id: u64,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct PersistedCoordinatorSnapshot {
+    next_notice_id: u64,
+    seen_stage_epochs: Vec<(String, u64)>,
+    pending_queue: VecDeque<PendingStageNotice>,
+}
+
+#[derive(Debug)]
+struct StageCoordinatorState {
+    project_key: String,
+    session_busy: bool,
+    stopped: bool,
+    next_notice_id: u64,
+    approved_followups: Vec<ApprovedFollowupTask>,
+    seen_stage_epochs: BTreeSet<(String, u64)>,
+    pending_queue: VecDeque<PendingStageNotice>,
+    metrics: StageCoordinationMetrics,
+    state_file: Option<PathBuf>,
+}
+
+/// Non-interrupting stage-completion coordinator for approved project task checklists (`AUTO-02`).
+pub struct StageCompletionCoordinator {
+    handle: ScheduledInputHandle,
+    state: Mutex<StageCoordinatorState>,
+    flush_gate: tokio::sync::Mutex<()>,
+}
+
+impl StageCompletionCoordinator {
+    #[must_use]
+    pub fn new(project_key: impl Into<String>, handle: ScheduledInputHandle) -> Self {
+        Self {
+            handle,
+            state: Mutex::new(StageCoordinatorState {
+                project_key: project_key.into(),
+                session_busy: false,
+                stopped: false,
+                next_notice_id: 1,
+                approved_followups: Vec::new(),
+                seen_stage_epochs: BTreeSet::new(),
+                pending_queue: VecDeque::new(),
+                metrics: StageCoordinationMetrics::default(),
+                state_file: None,
+            }),
+            flush_gate: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Attach an atomic `0o600` JSON persistence file so queued or retained notices survive restarts.
+    pub fn with_state_file(self, path: PathBuf) -> anyhow::Result<Self> {
+        {
+            let mut guard = self.state.lock();
+            if path.exists() {
+                let raw = std::fs::read_to_string(&path)
+                    .with_context(|| format!("failed to read stage coordinator state {}", path.display()))?;
+                if !raw.trim().is_empty() {
+                    let snap: PersistedCoordinatorSnapshot = serde_json::from_str(&raw)
+                        .with_context(|| format!("failed to decode stage coordinator state {}", path.display()))?;
+                    guard.next_notice_id = snap.next_notice_id.max(1);
+                    guard.seen_stage_epochs = snap.seen_stage_epochs.into_iter().collect();
+                    guard.pending_queue = snap.pending_queue;
+                }
+            }
+            guard.state_file = Some(path);
+        }
+        Ok(self)
+    }
+
+    pub fn register_approved_followup(&self, task: ApprovedFollowupTask) {
+        let mut guard = self.state.lock();
+        if !guard
+            .approved_followups
+            .iter()
+            .any(|existing| existing.task_id == task.task_id)
+        {
+            guard.approved_followups.push(task);
+        }
+    }
+
+    pub fn set_session_busy(&self, busy: bool) {
+        self.state.lock().session_busy = busy;
+    }
+
+    #[must_use]
+    pub fn is_session_busy(&self) -> bool {
+        self.state.lock().session_busy
+    }
+
+    pub fn stop(&self) {
+        self.state.lock().stopped = true;
+    }
+
+    pub fn resume(&self) {
+        self.state.lock().stopped = false;
+    }
+
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        self.state.lock().stopped
+    }
+
+    #[must_use]
+    pub fn pending_count(&self) -> usize {
+        self.state.lock().pending_queue.len()
+    }
+
+    #[must_use]
+    pub fn metrics(&self) -> StageCoordinationMetrics {
+        self.state.lock().metrics
+    }
+
+    /// Record a stage-completion event. Never wakes when no approved follow-up is registered,
+    /// deduplicates `(stage_id, epoch)`, queues durably while busy without interrupting the
+    /// active turn, and retains pending notices if the delivery channel fails.
+    pub async fn notify_stage_completed(&self, stage_id: &str, epoch: u64) -> StageCoordinationOutcome {
+        let started = std::time::Instant::now();
+        let notice_id = {
+            let mut guard = self.state.lock();
+            if guard.stopped {
+                return StageCoordinationOutcome::Stopped {
+                    stage_id: stage_id.to_string(),
+                    epoch,
+                };
+            }
+            let (ready_task_ids, summaries): (Vec<String>, Vec<String>) = guard
+                .approved_followups
+                .iter()
+                .filter(|task| task.trigger_stage_id == stage_id)
+                .map(|task| (task.task_id.clone(), task.summary.clone()))
+                .unzip();
+            if ready_task_ids.is_empty() {
+                guard.metrics.ignored_unregistered_completions =
+                    guard.metrics.ignored_unregistered_completions.saturating_add(1);
+                return StageCoordinationOutcome::IgnoredNoApprovedFollowup {
+                    stage_id: stage_id.to_string(),
+                    epoch,
+                };
+            }
+            let dedup_key = (stage_id.to_string(), epoch);
+            if !guard.seen_stage_epochs.insert(dedup_key) {
+                guard.metrics.deduplicated_duplicates = guard.metrics.deduplicated_duplicates.saturating_add(1);
+                return StageCoordinationOutcome::Deduplicated {
+                    stage_id: stage_id.to_string(),
+                    epoch,
+                };
+            }
+            let id = guard.next_notice_id;
+            guard.next_notice_id = guard.next_notice_id.saturating_add(1);
+            let project_key = guard.project_key.clone();
+            let message = format!(
+                "[Project Stage Ready] project={project_key} stage={stage_id} epoch={epoch} ready_tasks=[{}]: {}",
+                ready_task_ids.join(", "),
+                summaries.join("; "),
+            );
+            guard.pending_queue.push_back(PendingStageNotice {
+                notice_id: id,
+                project_key,
+                stage_id: stage_id.to_string(),
+                epoch,
+                ready_task_ids,
+                message,
+                enqueued_at_rfc3339: Utc::now().to_rfc3339(),
+                delivery_attempts: 0,
+                last_error: None,
+            });
+            persist_coordinator_state(&guard);
+            if guard.session_busy {
+                guard.metrics.queued_while_busy = guard.metrics.queued_while_busy.saturating_add(1);
+                return StageCoordinationOutcome::QueuedWhileBusy {
+                    notice_id: id,
+                    pending_len: guard.pending_queue.len(),
+                };
+            }
+            id
+        };
+
+        let outcomes = self.flush_pending_if_idle_with_clock(started).await;
+        outcomes
+            .into_iter()
+            .find(|outcome| match outcome {
+                StageCoordinationOutcome::Delivered { notice_id: id, .. }
+                | StageCoordinationOutcome::RetainedForNextCheck { notice_id: id, .. } => *id == notice_id,
+                _ => false,
+            })
+            .unwrap_or_else(|| StageCoordinationOutcome::QueuedWhileBusy {
+                notice_id,
+                pending_len: self.pending_count(),
+            })
+    }
+
+    /// Transition session from busy to idle and drain queued stage-ready coordination notices.
+    pub async fn transition_to_idle(&self) -> Vec<StageCoordinationOutcome> {
+        self.set_session_busy(false);
+        self.flush_pending_if_idle().await
+    }
+
+    /// Attempt to deliver any pending coordination notices while the session is idle and not stopped.
+    pub async fn flush_pending_if_idle(&self) -> Vec<StageCoordinationOutcome> {
+        self.flush_pending_if_idle_with_clock(std::time::Instant::now()).await
+    }
+
+    async fn flush_pending_if_idle_with_clock(&self, started: std::time::Instant) -> Vec<StageCoordinationOutcome> {
+        let _flush_lock = self.flush_gate.lock().await;
+        let mut results = Vec::new();
+        loop {
+            let candidate = {
+                let guard = self.state.lock();
+                if guard.session_busy || guard.stopped {
+                    break;
+                }
+                guard.pending_queue.front().cloned()
+            };
+            let Some(notice) = candidate else {
+                break;
+            };
+            let send_outcome = match self.handle.input_sender() {
+                Some(tx) => tx
+                    .send(scheduled_channel_message(notice.notice_id, notice.message.clone()))
+                    .await
+                    .map_err(|()| "chat input channel closed".to_string()),
+                None => Err("chat input sender not attached".to_string()),
+            };
+            match send_outcome {
+                Ok(()) => {
+                    let mut guard = self.state.lock();
+                    if guard
+                        .pending_queue
+                        .front()
+                        .is_some_and(|front| front.notice_id == notice.notice_id)
+                    {
+                        let _ = guard.pending_queue.pop_front();
+                    }
+                    guard.metrics.delivered_notices = guard.metrics.delivered_notices.saturating_add(1);
+                    persist_coordinator_state(&guard);
+                    results.push(StageCoordinationOutcome::Delivered {
+                        notice_id: notice.notice_id,
+                        latency: started.elapsed(),
+                    });
+                }
+                Err(reason) => {
+                    let mut guard = self.state.lock();
+                    if let Some(front) = guard
+                        .pending_queue
+                        .front_mut()
+                        .filter(|front| front.notice_id == notice.notice_id)
+                    {
+                        front.delivery_attempts = front.delivery_attempts.saturating_add(1);
+                        front.last_error = Some(reason.clone());
+                    }
+                    guard.metrics.retained_failed_deliveries =
+                        guard.metrics.retained_failed_deliveries.saturating_add(1);
+                    persist_coordinator_state(&guard);
+                    results.push(StageCoordinationOutcome::RetainedForNextCheck {
+                        notice_id: notice.notice_id,
+                        reason,
+                    });
+                    break;
+                }
+            }
+        }
+        results
+    }
+}
+
+fn persist_coordinator_state(state: &StageCoordinatorState) {
+    let Some(path) = state.state_file.as_ref() else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if crate::util::create_private_dir_all(parent).is_err() {
+        return;
+    }
+    let snapshot = PersistedCoordinatorSnapshot {
+        next_notice_id: state.next_notice_id,
+        seen_stage_epochs: state.seen_stage_epochs.iter().cloned().collect(),
+        pending_queue: state.pending_queue.clone(),
+    };
+    let Ok(bytes) = serde_json::to_vec_pretty(&snapshot) else {
+        return;
+    };
+    let tmp_path = parent.join(format!(".stage-coord.tmp.{}", std::process::id()));
+    if crate::agent::schedule_capability_diag::write_private_bytes(&tmp_path, &bytes).is_ok() {
+        let _ = std::fs::rename(&tmp_path, path);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1081,5 +1585,225 @@ mod tests {
             "both session-a wake-ups must be marked delivered: {}",
             list_a.output
         );
+    }
+
+    #[tokio::test]
+    async fn chat_schedule_capabilities_and_single_source_conflict_guard() {
+        let tempdir = tempfile::TempDir::new().expect("test: tempdir");
+        let workspace_dir = tempdir.path().join("workspace");
+        std::fs::create_dir_all(&workspace_dir).expect("test: workspace dir");
+
+        let registry = crate::agent::schedule_capability_diag::ScheduleSourceRegistry::for_workspace(&workspace_dir);
+        assert!(
+            registry
+                .activate_source(
+                    "proj:sylvode",
+                    crate::agent::schedule_capability_diag::ScheduleSourceKind::Cron,
+                    Some("cron currently active"),
+                )
+                .expect("test: activate cron")
+                .is_acquired()
+        );
+
+        let handle = ScheduledInputHandle::default();
+        let (tx, mut rx) = mpsc::channel(4);
+        handle.set_input_sender(tx);
+        handle.bind_project_schedule_source(&workspace_dir, Some("proj:sylvode"));
+        let tool = ScheduledInputTool::new(handle);
+
+        let diag = tool
+            .execute(json!({
+                "action": "capabilities",
+                "required_capabilities": ["sessions_spawn:process", "chat_schedule"]
+            }))
+            .await
+            .expect("test: capabilities action");
+        assert!(diag.success, "{diag:?}");
+        let parsed: serde_json::Value = serde_json::from_str(&diag.output).expect("test: valid json");
+        assert_eq!(
+            parsed.pointer("/context").and_then(serde_json::Value::as_str),
+            Some("chat_schedule")
+        );
+        assert_eq!(
+            parsed
+                .pointer("/requirement_check/outcome")
+                .and_then(serde_json::Value::as_str),
+            Some("allowed")
+        );
+        assert_eq!(
+            parsed
+                .pointer("/project_schedule_source/active_source")
+                .and_then(serde_json::Value::as_str),
+            Some("cron")
+        );
+
+        // Attempting to schedule a chat_schedule wakeup while cron owns proj:sylvode must refuse with 0 wakeups.
+        let refused = tool
+            .execute(json!({
+                "action": "schedule",
+                "message": "duplicate loop",
+                "delay_seconds": 1
+            }))
+            .await
+            .expect("test: schedule conflict");
+        assert!(!refused.success);
+        assert!(
+            refused
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Single-schedule-source guard refused `chat_schedule`")
+        );
+        assert!(rx.try_recv().is_err());
+
+        // Once cron is paused for proj:sylvode, chat_schedule acquires cleanly.
+        assert!(
+            registry
+                .pause_source(
+                    "proj:sylvode",
+                    crate::agent::schedule_capability_diag::ScheduleSourceKind::Cron,
+                )
+                .expect("test: pause cron")
+        );
+        let acquired = tool
+            .execute(json!({
+                "action": "schedule",
+                "message": "single active loop",
+                "delay_seconds": 60
+            }))
+            .await
+            .expect("test: schedule after pause");
+        assert!(acquired.success, "{acquired:?}");
+    }
+
+    #[tokio::test]
+    async fn auto_02_twenty_stage_notifications_idle_p95_under_5s_and_busy_non_interrupting() {
+        let tempdir = tempfile::TempDir::new().expect("test: tempdir");
+        let state_file = tempdir.path().join("state").join("stage-coord.json");
+        let handle = ScheduledInputHandle::default();
+        let (tx, mut rx) = mpsc::channel(64);
+        handle.set_input_sender(tx);
+
+        let coordinator = StageCompletionCoordinator::new("proj:sylvode", handle.clone())
+            .with_state_file(state_file.clone())
+            .expect("test: coordinator with state file");
+
+        for idx in 1..=20 {
+            coordinator.register_approved_followup(ApprovedFollowupTask {
+                task_id: format!("task-{idx:02}"),
+                trigger_stage_id: format!("stage-{idx:02}"),
+                summary: format!("run approved doc check {idx:02}"),
+            });
+        }
+
+        // 1. Unregistered stage completions must trigger 0 wakeups.
+        for idx in 1..=5 {
+            let outcome = coordinator
+                .notify_stage_completed(&format!("unregistered-{idx:02}"), 1)
+                .await;
+            assert!(matches!(
+                outcome,
+                StageCoordinationOutcome::IgnoredNoApprovedFollowup { .. }
+            ));
+        }
+        assert!(rx.try_recv().is_err(), "unregistered completions must emit 0 wakeups");
+        assert_eq!(coordinator.metrics().unregistered_wakeups, 0);
+        assert_eq!(coordinator.metrics().ignored_unregistered_completions, 5);
+
+        // 2. 15 idle stage transitions: delivered once each, duplicates suppressed, measure p95 latency.
+        let mut idle_latencies = Vec::with_capacity(15);
+        let mut delivered_messages = Vec::with_capacity(20);
+        for idx in 1..=15 {
+            let stage_id = format!("stage-{idx:02}");
+            let t0 = std::time::Instant::now();
+            let outcome = coordinator.notify_stage_completed(&stage_id, 1).await;
+            let msg = rx.try_recv().expect("test: idle notice delivered immediately");
+            idle_latencies.push(t0.elapsed());
+            assert!(
+                matches!(outcome, StageCoordinationOutcome::Delivered { .. }),
+                "{outcome:?}"
+            );
+            assert!(
+                !msg.content.starts_with("/now"),
+                "stage notice must never force /now interrupt"
+            );
+            delivered_messages.push(msg.content);
+
+            // Duplicate completion signal for same (stage_id, epoch) emits 0 extra wakeups.
+            let dup = coordinator.notify_stage_completed(&stage_id, 1).await;
+            assert!(matches!(dup, StageCoordinationOutcome::Deduplicated { .. }));
+            assert!(rx.try_recv().is_err());
+        }
+
+        idle_latencies.sort();
+        let p95_idx = (idle_latencies.len() * 95).div_ceil(100).saturating_sub(1);
+        let p95_latency = *idle_latencies.get(p95_idx).expect("test: p95 index in bounds");
+        assert!(
+            p95_latency <= std::time::Duration::from_secs(5),
+            "idle local p95 latency must be <= 5s, got {p95_latency:?}"
+        );
+
+        // 3. Busy turn: stages 16..=19 queue durably with 0 interruptions, then drain in FIFO on idle.
+        coordinator.set_session_busy(true);
+        for idx in 16..=19 {
+            let stage_id = format!("stage-{idx:02}");
+            let outcome = coordinator.notify_stage_completed(&stage_id, 1).await;
+            assert!(matches!(outcome, StageCoordinationOutcome::QueuedWhileBusy { .. }));
+            assert!(
+                rx.try_recv().is_err(),
+                "active turn must receive 0 interruptions while busy"
+            );
+        }
+        // Duplicate while busy is also deduplicated.
+        let busy_dup = coordinator.notify_stage_completed("stage-16", 1).await;
+        assert!(matches!(busy_dup, StageCoordinationOutcome::Deduplicated { .. }));
+        assert_eq!(coordinator.pending_count(), 4);
+        assert_eq!(coordinator.metrics().busy_interruptions, 0);
+
+        let drained = coordinator.transition_to_idle().await;
+        assert_eq!(drained.len(), 4);
+        for expected_idx in 16..=19 {
+            let msg = rx.try_recv().expect("test: queued notice drained on idle");
+            assert!(
+                msg.content.contains(&format!("stage=stage-{expected_idx:02}")),
+                "{}",
+                msg.content
+            );
+            assert!(!msg.content.starts_with("/now"));
+            delivered_messages.push(msg.content);
+        }
+        assert_eq!(coordinator.pending_count(), 0);
+
+        // 4. Failed delivery on stage-20 is retained for the next coordination check.
+        drop(rx);
+        let failed = coordinator.notify_stage_completed("stage-20", 1).await;
+        assert!(
+            matches!(failed, StageCoordinationOutcome::RetainedForNextCheck { .. }),
+            "{failed:?}"
+        );
+        assert_eq!(coordinator.pending_count(), 1);
+        assert_eq!(coordinator.metrics().retained_failed_deliveries, 1);
+
+        // Re-attach fresh input channel (and verify durable reload from state_file).
+        let (tx2, mut rx2) = mpsc::channel(8);
+        handle.set_input_sender(tx2);
+        let recovered = StageCompletionCoordinator::new("proj:sylvode", handle)
+            .with_state_file(state_file)
+            .expect("test: reload state file");
+        assert_eq!(recovered.pending_count(), 1);
+        let retried = recovered.flush_pending_if_idle().await;
+        assert_eq!(retried.len(), 1);
+        let final_msg = rx2.try_recv().expect("test: retained stage-20 delivered on next check");
+        assert!(final_msg.content.contains("stage=stage-20"));
+        delivered_messages.push(final_msg.content);
+        assert!(rx2.try_recv().is_err());
+
+        // Final accounting: 20 unique stage notifications, each delivered once.
+        assert_eq!(delivered_messages.len(), 20);
+        for idx in 1..=20 {
+            let needle = format!("stage=stage-{idx:02} ");
+            let count = delivered_messages.iter().filter(|m| m.contains(&needle)).count();
+            assert_eq!(count, 1, "stage-{idx:02} must be delivered exactly once");
+        }
     }
 }
