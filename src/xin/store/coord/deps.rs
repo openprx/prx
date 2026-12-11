@@ -103,9 +103,10 @@ fn dfs_cycle(node: &str, adj: &BTreeMap<String, Vec<String>>, state: &mut BTreeM
 /// - A predecessor with an explicit `qa_mode_required` (`real_runtime` | `mock_allowed`) satisfies
 ///   downstream dependencies once accepted (`coord_status = 'completed'` or `lifecycle_stage = 'accepted'`).
 /// - A predecessor without a mandatory `qa_mode_required` satisfies downstream dependencies monotonically
-///   once it reaches `executed` (or `delivered` / `acknowledged` / `accepted`) and has not entered a
-///   failure, cancellation, or `pending_verification` hold, so `task_deliver` (`completed -> pending_qa`)
-///   never regresses an already-ready downstream task back to `dependencies_unmet`.
+///   once it reaches `executed` (or `delivered` / `acknowledged` / `accepted`, including subsequent advisory
+///   `pending_qa` / `qa_blocked` review states) and has not entered an execution `failed`, `cancelled`, or
+///   `pending_verification` hold, so `task_deliver` or advisory QA never regresses an already-ready
+///   downstream task back to `dependencies_unmet`.
 pub(super) fn unmet_dependencies_in_tx(conn: &Connection, project_id: &str, task_id: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
         "SELECT d.depends_on

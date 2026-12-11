@@ -3,7 +3,7 @@
 
 use crate::config::Config;
 use crate::self_system::evolution::{
-    AnalyzerDataSource, AsyncJsonlWriter, CircuitBreakerState, EvolutionAnalyzer, EvolutionConfig, EvolutionLayer, EvolutionLog,
+    AsyncJsonlWriter, CircuitBreakerState, EvolutionAnalyzer, EvolutionConfig, EvolutionLayer, EvolutionLog,
     EvolutionMode, EvolutionPipeline, EvolutionResult, EvolutionRetentionConfig, EvolutionRuntimeConfig,
     EvolutionTrigger, JsonlRetentionPolicy, JsonlStoragePaths, MemoryAccessLog, PromptEvolutionEngine,
     new_shared_evolution_config,
@@ -103,9 +103,7 @@ async fn handle_status(as_json: bool, config: &Config) -> Result<()> {
     .await
     {
         let writer = Arc::new(writer);
-        if let Some(source) =
-            crate::self_system::evolution::LedgerAnalyzerDataSource::from_config(config, writer)
-        {
+        if let Some(source) = crate::self_system::evolution::LedgerAnalyzerDataSource::from_config(config, writer) {
             let since = Utc::now() - chrono::Duration::days(i64::from(cfg.runtime.retention.cold_days.max(30)));
             let dec = source.read_decisions_since(since).await.unwrap_or_default();
             let mem = source.read_memory_access_since(since).await.unwrap_or_default();
@@ -316,7 +314,6 @@ async fn handle_config(as_json: bool, config: &Config) -> Result<()> {
     Ok(())
 }
 
-
 async fn handle_calibrate(as_json: bool, config: &Config, apply: bool) -> Result<()> {
     let (cfg, _, _) = load_evolution_config(config).await?;
     let storage_root = resolve_storage_root(config, &cfg.runtime)?;
@@ -433,9 +430,7 @@ async fn handle_trigger_owned(as_json: bool, config: &Config, layer: Option<Evol
     );
 
     let mut analyzer_inner = EvolutionAnalyzer::new(writer.clone(), storage_root.join("analysis"));
-    if let Some(source) =
-        crate::self_system::evolution::LedgerAnalyzerDataSource::from_config(config, writer.clone())
-    {
+    if let Some(source) = crate::self_system::evolution::LedgerAnalyzerDataSource::from_config(config, writer.clone()) {
         analyzer_inner = analyzer_inner.with_data_source(source);
     }
     let analyzer = Arc::new(analyzer_inner);
@@ -727,38 +722,36 @@ fn handle_tcb(as_json: bool, config: &Config, command: EvolutionTcbCommands) -> 
                         "protected_workspace_paths": TCB_PROTECTED_WORKSPACE_PATHS,
                     }))?
                 );
-                return Ok(());
+            } else {
+                println!("L4 TCB Kernel Seal Status");
+                println!("=========================");
+                println!("seal_path       : {}", report.seal_path);
+                println!("seal_present    : {}", bool_flag(report.seal_present));
+                println!("verified        : {}", bool_flag(report.verified));
+                println!("binary_matched  : {}", bool_flag(report.binary_matched));
+                println!("checked_entries : {}", report.checked_entries);
+                println!("actual_digest   : {}", report.aggregate_digest_actual);
+                if let Some(exp) = &report.aggregate_digest_expected {
+                    println!("expected_digest : {exp}");
+                }
+                if !report.mismatched_entries.is_empty() {
+                    println!("mismatches      : {}", report.mismatched_entries.join(", "));
+                }
             }
-            println!("L4 TCB Kernel Seal Status");
-            println!("=========================");
-            println!("seal_path       : {}", report.seal_path);
-            println!("seal_present    : {}", bool_flag(report.seal_present));
-            println!("verified        : {}", bool_flag(report.verified));
-            println!("binary_matched  : {}", bool_flag(report.binary_matched));
-            println!("checked_entries : {}", report.checked_entries);
-            println!("actual_digest   : {}", report.aggregate_digest_actual);
-            if let Some(exp) = &report.aggregate_digest_expected {
-                println!("expected_digest : {exp}");
-            }
-            if !report.mismatched_entries.is_empty() {
-                println!("mismatches      : {}", report.mismatched_entries.join(", "));
-            }
-            Ok(())
         }
         EvolutionTcbCommands::Freeze { rotate, source_root } => {
             let root_buf = source_root.map(PathBuf::from);
             let seal = freeze_tcb(&config.workspace_dir, root_buf.as_deref(), "operator-cli", rotate)?;
             if as_json {
                 println!("{}", serde_json::to_string_pretty(&seal)?);
-                return Ok(());
+            } else {
+                println!(
+                    "Frozen L4 TCB seal ({} entries, digest {}) at {}.",
+                    seal.entries.len(),
+                    seal.aggregate_digest,
+                    crate::self_system::tcb::tcb_seal_path(&config.workspace_dir).display()
+                );
             }
-            println!(
-                "Frozen L4 TCB seal ({} entries, digest {}) at {}.",
-                seal.entries.len(),
-                seal.aggregate_digest,
-                crate::self_system::tcb::tcb_seal_path(&config.workspace_dir).display()
-            );
-            Ok(())
         }
         EvolutionTcbCommands::Verify {
             require_seal,
@@ -789,9 +782,9 @@ fn handle_tcb(as_json: bool, config: &Config, command: EvolutionTcbCommands) -> 
                     report.mismatched_entries.join(", ")
                 );
             }
-            Ok(())
         }
     }
+    Ok(())
 }
 
 fn debug_value<T: Debug>(v: &T) -> String {

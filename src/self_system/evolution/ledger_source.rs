@@ -67,7 +67,7 @@ impl LedgerAnalyzerDataSource {
         let lifecycle_owner = config.skills_lifecycle.owner().ok().flatten();
 
         Some(Arc::new(Self {
-            memory,
+            memory: Arc::from(memory),
             sqlite_defects,
             writer,
             workspace_dir: config.workspace_dir.clone(),
@@ -101,14 +101,21 @@ impl LedgerAnalyzerDataSource {
         events
             .into_iter()
             .filter(|event| {
-                event.workspace_id == self.workspace_id
-                    || event.workspace_id == self.worker_workspace_root
-                    || std::path::Path::new(&event.workspace_id).starts_with(&self.worker_workspace_root)
+                let event_ws = event.workspace_id.as_str();
+                let matches_main = event_ws == self.workspace_id.as_str();
+                let matches_worker = event_ws == self.worker_workspace_root.as_str()
+                    || std::path::Path::new(event_ws).starts_with(&self.worker_workspace_root);
+                matches_main || matches_worker
             })
             .collect()
     }
 
-    async fn append_defect_decisions(&self, since: DateTime<Utc>, seen: &mut HashSet<String>, out: &mut Vec<DecisionLog>) {
+    async fn append_defect_decisions(
+        &self,
+        since: DateTime<Utc>,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<DecisionLog>,
+    ) {
         let Some(sqlite) = self.sqlite_defects.as_ref() else {
             return;
         };
@@ -140,7 +147,7 @@ impl LedgerAnalyzerDataSource {
                 format!(
                     "qa_defect:{}:{}",
                     defect.severity.to_ascii_lowercase(),
-                    defect.title.trim()
+                    defect.defect_id.trim()
                 )
             });
             out.push(DecisionLog::new(
@@ -151,7 +158,7 @@ impl LedgerAnalyzerDataSource {
                 TaskType::Evaluation,
                 severity_to_risk(&defect.severity),
                 Actor::System,
-                defect.title,
+                format!("{}:{}", defect.project_id, defect.defect_id),
                 format!("project_defect:{status_lower}"),
                 outcome,
                 0,
@@ -162,7 +169,12 @@ impl LedgerAnalyzerDataSource {
         }
     }
 
-    fn read_skill_hydration_memory_logs(&self, since: DateTime<Utc>, seen: &mut HashSet<String>, out: &mut Vec<MemoryAccessLog>) {
+    fn read_skill_hydration_memory_logs(
+        &self,
+        since: DateTime<Utc>,
+        seen: &mut HashSet<String>,
+        out: &mut Vec<MemoryAccessLog>,
+    ) {
         let Some(owner) = self.lifecycle_owner.clone() else {
             return;
         };
@@ -291,7 +303,11 @@ fn map_event_to_decision(event: &MessageEvent) -> Option<DecisionLog> {
             ))
         }
         "tool.execution.finalized" => {
-            if payload.pointer("/outcome/replayed").and_then(serde_json::Value::as_bool) == Some(true) {
+            if payload
+                .pointer("/outcome/replayed")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
                 return None;
             }
             let status = payload

@@ -1638,7 +1638,10 @@ async fn auto_drive_evaluation_and_publication_stops_at_eligible_in_shadow_and_p
 
         assert_eq!(svc.auto_advance_draft_reviews().expect("test: review"), 1);
         assert_eq!(stored(&fx, &draft.proposal_id).status, ProposalStatus::SourceReviewed);
-        assert!(svc.has_actionable_evaluation_or_publication_work().expect("test: actionable"));
+        assert!(
+            svc.has_actionable_evaluation_or_publication_work()
+                .expect("test: actionable")
+        );
 
         let exec = all_better();
         let report = svc
@@ -1666,7 +1669,8 @@ async fn auto_drive_evaluation_and_publication_stops_at_eligible_in_shadow_and_p
         let suite_path = fx.tmp.path().join("self/suites/release-notes.json");
         crate::skills::lifecycle::write_suite_json_private(&suite_path, &suite).expect("test: write suite json");
         assert_eq!(
-            svc.sync_registered_workspace_suites(fx.tmp.path()).expect("test: sync suite"),
+            svc.sync_registered_workspace_suites(fx.tmp.path())
+                .expect("test: sync suite"),
             1
         );
 

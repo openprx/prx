@@ -64,9 +64,10 @@ impl SuiteSeedSpec {
             .filter(|pattern| pattern.skill_id.as_ref() == Some(skill_id))
             .max_by_key(|pattern| pattern.confidence_basis.distinct_tasks);
 
-        let raw_family = active_pattern
-            .as_ref()
-            .map_or_else(|| format!("skill_{}_workflow", skill_id.as_str()), |p| p.task_family.clone());
+        let raw_family = active_pattern.as_ref().map_or_else(
+            || format!("skill_{}_workflow", skill_id.as_str()),
+            |p| p.task_family.clone(),
+        );
         let task_family = sanitize_ident(&raw_family, "skill_workflow");
 
         let edge_lesson_hint = active_pattern.map_or_else(
@@ -325,8 +326,7 @@ pub fn read_frozen_suite_file(path: &Path) -> Result<FrozenSuite, EvaluationErro
             "suite JSON file exceeds 200 KiB limit".to_string(),
         ));
     }
-    let suite: EvalSuite =
-        serde_json::from_slice(&bytes).map_err(|e| EvaluationError::InvalidSuite(e.to_string()))?;
+    let suite: EvalSuite = serde_json::from_slice(&bytes).map_err(|e| EvaluationError::InvalidSuite(e.to_string()))?;
     suite.freeze()
 }
 
@@ -363,11 +363,7 @@ fn sanitize_ident(raw: &str, fallback: &str) -> String {
         out.remove(0);
     }
     out.truncate(60);
-    if out.is_empty() {
-        fallback.to_string()
-    } else {
-        out
-    }
+    if out.is_empty() { fallback.to_string() } else { out }
 }
 
 fn sanitize_prompt_line(raw: &str) -> String {

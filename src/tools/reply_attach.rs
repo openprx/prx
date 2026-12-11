@@ -113,7 +113,9 @@ fn sink_for_current_call(args: &serde_json::Value) -> Option<Arc<dyn ReplyOutput
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if trusted {
-        let chat = args.pointer("/_prx_scope/chat_id").and_then(serde_json::Value::as_str)?;
+        let chat = args
+            .pointer("/_prx_scope/chat_id")
+            .and_then(serde_json::Value::as_str)?;
         if chat != turn.conversation_id {
             return None;
         }

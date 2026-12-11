@@ -21,6 +21,7 @@ pub mod storage;
 pub mod trace;
 
 pub use analyzer::{AnalyzerDataSource, CandidatePriority, EvolutionAnalyzer, EvolutionCandidate, TrendAnalysis};
+pub use calibration::{L1CalibrationOutcome, collect_causal_telemetry_samples, run_l1_causal_calibration};
 pub use config::{
     EvolutionConfig, EvolutionMode, EvolutionRetentionConfig, EvolutionRuntimeConfig, SharedEvolutionConfig,
     new_shared_evolution_config,
@@ -46,4 +47,6 @@ pub use rollback::{CircuitBreaker, CircuitBreakerState, RollbackManager};
 pub use scheduler::EvolutionScheduler;
 pub use storage::{AsyncJsonlWriter, JsonlRetentionPolicy, JsonlStoragePaths};
 pub use trace::{TraceContext, current_trace, with_trace};
-pub use calibration::{L1CalibrationOutcome, collect_causal_telemetry_samples, run_l1_causal_calibration};
+
+#[cfg(test)]
+mod rsi_e2e_tests;

@@ -971,10 +971,10 @@ mod cli_subcommands {
 }
 
 pub use cli_subcommands::{
-    ChannelCommands, CronCommands, EvolutionCommands, EvolutionLayerArg, EvolutionTcbCommands, FitnessCommands, ForceCloseArg,
-    IntegrationCommands, MigrateCommands, PermissionsCommands, ProjectCommands, ServiceCommands, SkillCommands,
-    SkillExperimentCommands, SkillExperimentProductCommands, SkillExperimentStudyCommands, SkillLifecycleCommands,
-    XinCommands, XinGoalCommands, XinStepCommands,
+    ChannelCommands, CronCommands, EvolutionCommands, EvolutionLayerArg, EvolutionTcbCommands, FitnessCommands,
+    ForceCloseArg, IntegrationCommands, MigrateCommands, PermissionsCommands, ProjectCommands, ServiceCommands,
+    SkillCommands, SkillExperimentCommands, SkillExperimentProductCommands, SkillExperimentStudyCommands,
+    SkillLifecycleCommands, XinCommands, XinGoalCommands, XinStepCommands,
 };
 
 #[cfg(test)]

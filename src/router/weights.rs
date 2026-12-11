@@ -73,7 +73,7 @@ pub struct OnlineWeightObservation {
     pub success: bool,
 }
 
-fn sanitize_weight(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
+const fn sanitize_weight(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
     if value.is_finite() {
         value.clamp(min, max)
     } else {
@@ -114,13 +114,14 @@ fn compute_contextual_reward(intent: &RouterIntent, obs: &OnlineWeightObservatio
     let latency_norm = obs.latency_norm.clamp(0.0, 1.0);
     let fallback_penalty = if obs.fallback_used { 0.25 } else { 0.0 };
     if obs.success {
-        let (cost_w, lat_w) = match intent {
-            RouterIntent::Conversation => (0.32, 0.28),
-            RouterIntent::Code | RouterIntent::Analysis | RouterIntent::ToolUse => (0.16, 0.16),
+        let (cost_w, lat_w): (f32, f32) = match intent {
+            RouterIntent::Conversation | RouterIntent::Summary | RouterIntent::Unknown => (0.32, 0.28),
+            RouterIntent::Code | RouterIntent::Analysis | RouterIntent::LongDoc | RouterIntent::Tool => (0.16, 0.16),
         };
-        (1.0 - cost_w * cost_norm - lat_w * latency_norm - fallback_penalty).clamp(0.05, 1.0)
+        let after_cost = (-cost_w).mul_add(cost_norm, 1.0 - fallback_penalty);
+        (-lat_w).mul_add(latency_norm, after_cost).clamp(0.05, 1.0)
     } else {
-        (-0.80 - 0.20 * cost_norm).clamp(-1.0, -0.25)
+        (-0.20_f32).mul_add(cost_norm, -0.80).clamp(-1.0, -0.25)
     }
 }
 
@@ -132,7 +133,9 @@ impl RouterWeightsSnapshot {
             RouterIntent::Conversation,
             RouterIntent::Code,
             RouterIntent::Analysis,
-            RouterIntent::ToolUse,
+            RouterIntent::Summary,
+            RouterIntent::LongDoc,
+            RouterIntent::Tool,
         ] {
             arms.insert(intent.category_name().to_string(), IntentWeightArm::from_base(base));
         }
@@ -190,12 +193,9 @@ impl RouterWeightsSnapshot {
         obs: OnlineWeightObservation,
     ) -> IntentWeightArm {
         let key = intent.category_name().to_string();
-        let arm = self
-            .arms
-            .entry(key)
-            .or_insert_with(|| IntentWeightArm::from_base(base));
+        let arm = self.arms.entry(key).or_insert_with(|| IntentWeightArm::from_base(base));
 
-        let eta = (0.08 / (1.0 + 0.04 * (arm.samples as f32)).sqrt()).clamp(0.015, 0.08);
+        let eta = (0.08 / 0.04_f32.mul_add(arm.samples as f32, 1.0).sqrt()).clamp(0.015, 0.08);
         let reward = compute_contextual_reward(intent, &obs);
 
         if obs.has_knn_signal && arm.alpha < 0.05 {
@@ -204,8 +204,8 @@ impl RouterWeightsSnapshot {
 
         let quality_recovery = if !obs.success || obs.fallback_used {
             match intent {
-                RouterIntent::Code | RouterIntent::Analysis | RouterIntent::ToolUse => 0.35,
-                RouterIntent::Conversation => 0.20,
+                RouterIntent::Code | RouterIntent::Analysis | RouterIntent::LongDoc | RouterIntent::Tool => 0.35,
+                RouterIntent::Conversation | RouterIntent::Summary | RouterIntent::Unknown => 0.20,
             }
         } else {
             0.0
@@ -216,8 +216,12 @@ impl RouterWeightsSnapshot {
         } else {
             0.0
         };
-        let g_beta = (reward * obs.capability_advantage.clamp(-1.0, 1.0) + quality_recovery * 0.7).clamp(-0.6, 0.6);
-        let g_gamma = (reward * obs.elo_advantage.clamp(-1.0, 1.0) + quality_recovery).clamp(-0.6, 0.6);
+        let g_beta = reward
+            .mul_add(obs.capability_advantage.clamp(-1.0, 1.0), quality_recovery * 0.7)
+            .clamp(-0.6, 0.6);
+        let g_gamma = reward
+            .mul_add(obs.elo_advantage.clamp(-1.0, 1.0), quality_recovery)
+            .clamp(-0.6, 0.6);
         let g_delta = if obs.success && !obs.fallback_used {
             (reward * obs.cost_saving_advantage.clamp(-1.0, 1.0)).clamp(-0.5, 0.5)
         } else {
@@ -300,7 +304,9 @@ pub async fn load_router_weights(memory: &dyn Memory, base: &RouterConfig) -> Ro
         RouterIntent::Conversation,
         RouterIntent::Code,
         RouterIntent::Analysis,
-        RouterIntent::ToolUse,
+        RouterIntent::Summary,
+        RouterIntent::LongDoc,
+        RouterIntent::Tool,
     ] {
         let arm = parsed
             .arms
@@ -342,7 +348,11 @@ mod tests {
         assert!((cold.delta - base.delta).abs() < f32::EPSILON);
 
         let knn_warm = snap.effective_router_config(&RouterIntent::Code, &base, true);
-        assert!(knn_warm.alpha >= 0.10, "expected warm KNN alpha, got {}", knn_warm.alpha);
+        assert!(
+            knn_warm.alpha >= 0.10,
+            "expected warm KNN alpha, got {}",
+            knn_warm.alpha
+        );
     }
 
     #[test]
@@ -372,8 +382,14 @@ mod tests {
         }
 
         let tuned = snap.effective_router_config(&RouterIntent::Code, &base, true);
-        assert!(tuned.gamma > before_gamma, "gamma should rise after cheap-model failures");
-        assert!(tuned.delta < before_delta, "delta cost penalty should relax after failures");
+        assert!(
+            tuned.gamma > before_gamma,
+            "gamma should rise after cheap-model failures"
+        );
+        assert!(
+            tuned.delta < before_delta,
+            "delta cost penalty should relax after failures"
+        );
         assert!(tuned.alpha > 0.0);
     }
 

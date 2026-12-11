@@ -434,7 +434,7 @@ pub struct LifecycleStatus {
 /// The policy owner. Cheap to share behind an `Arc`.
 #[derive(Debug)]
 pub struct SkillsLifecycleService {
-    store: Arc<SkillLifecycleStore>,
+    pub(super) store: Arc<SkillLifecycleStore>,
     settings: SkillsLifecycleSettings,
     recovery_lock_timeout: Duration,
 }
@@ -510,7 +510,7 @@ impl SkillsLifecycleService {
         Ok(self.store.prune_unreferenced_experiences(retention, now)?)
     }
 
-    const fn require_enabled(&self) -> Result<(), ServiceError> {
+    pub(super) const fn require_enabled(&self) -> Result<(), ServiceError> {
         if self.settings.enabled {
             Ok(())
         } else {

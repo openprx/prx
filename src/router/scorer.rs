@@ -44,7 +44,9 @@ pub(crate) fn normalize_cost_penalty(cost_per_million_tokens: f32, estimated_tok
         return 0.0;
     }
     let rate_norm = (cost_per_million_tokens / REFERENCE_COST_PER_MILLION_USD).clamp(0.0, 1.0);
-    let token_norm = ((estimated_tokens.max(256) as f32).ln() / REFERENCE_TOKEN_BUDGET.ln()).clamp(0.4, 1.25);
+    let token_norm = (estimated_tokens.max(256) as f32)
+        .log(REFERENCE_TOKEN_BUDGET)
+        .clamp(0.4, 1.25);
     (rate_norm * token_norm).clamp(0.0, 1.0)
 }
 
@@ -52,7 +54,7 @@ fn ucb_exploration_bonus(sample_count: u32, total_samples: u32) -> f32 {
     if total_samples == 0 {
         return 0.0;
     }
-    let total_ln = ((total_samples as f32) + 1.0).ln().max(0.0);
+    let total_ln = (total_samples as f32).ln_1p().max(0.0);
     let denom = (sample_count as f32) + 1.0;
     (UCB_EXPLORATION_COEFFICIENT * (total_ln / denom).sqrt()).clamp(0.0, UCB_EXPLORATION_CAP)
 }
@@ -318,8 +320,7 @@ mod tests {
 
         let result = rank_models(&RouterIntent::Code, 1_000, &[degraded, healthy], &config, None);
         assert_eq!(result.chosen_model.as_deref(), Some("healthy"));
-        let winner = &result.candidates[0];
-        assert!(winner.exploration_bonus > 0.0);
+        assert!(result.candidates.first().is_some_and(|w| w.exploration_bonus > 0.0));
     }
 
     #[test]

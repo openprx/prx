@@ -222,7 +222,9 @@ impl SkillsLifecycleService {
     }
 
     /// Run one bounded automatic experience-to-pattern consolidation pass.
-    pub fn auto_consolidate_experiences(&self) -> Result<crate::skills::lifecycle::AutoConsolidationReport, ServiceError> {
+    pub fn auto_consolidate_experiences(
+        &self,
+    ) -> Result<crate::skills::lifecycle::AutoConsolidationReport, ServiceError> {
         self.require_enabled()?;
         Ok(self.store.auto_consolidate_experiences()?)
     }
@@ -266,7 +268,8 @@ impl SkillsLifecycleService {
         if self.settings.mode < super::LifecycleMode::Shadow {
             return Ok(false);
         }
-        let can_publish = self.settings.mode == super::LifecycleMode::Auto && self.settings.publication_block().is_none();
+        let can_publish =
+            self.settings.mode == super::LifecycleMode::Auto && self.settings.publication_block().is_none();
         let (proposals, _) = self.store.list_proposals_lenient()?;
         for proposal in proposals {
             let Some(suite_digest) = self.settings.suites.suite_for(&proposal.skill_id) else {
@@ -351,14 +354,15 @@ impl SkillsLifecycleService {
             processed += 1;
 
             // 1. SourceReviewed / Inconclusive -> Evaluating
-            if matches!(proposal.status, ProposalStatus::SourceReviewed | ProposalStatus::Inconclusive) {
+            if matches!(
+                proposal.status,
+                ProposalStatus::SourceReviewed | ProposalStatus::Inconclusive
+            ) {
                 let svc = Arc::clone(self);
                 let id = proposal.proposal_id.clone();
-                match crate::runtime::blocking::spawn_blocking(move || {
-                    svc.begin_evaluation(&id, "auto_lifecycle_tick")
-                })
-                .await
-                .map_err(|error| ServiceError::Worker(error.to_string()))?
+                match crate::runtime::blocking::spawn_blocking(move || svc.begin_evaluation(&id, "auto_lifecycle_tick"))
+                    .await
+                    .map_err(|error| ServiceError::Worker(error.to_string()))?
                 {
                     Ok(updated) => {
                         proposal = updated;
@@ -491,7 +495,7 @@ impl SkillsLifecycleService {
                 match self.gate(&proposal.proposal_id, &pins, judge, cancel).await {
                     Ok(outcome) => {
                         report.proposals_gated += 1;
-                        if outcome.gate.decision == GateDecision::Accept {
+                        if outcome.gate.decision.decision == GateDecision::Accept {
                             report.proposals_accepted += 1;
                         }
                         proposal = outcome.proposal;
@@ -603,7 +607,9 @@ impl SkillsLifecycleService {
                 match terminal.outcome {
                     ExperienceOutcome::Success => post_successes += 1,
                     ExperienceOutcome::Failure
-                        if terminal.facts.failure_attributable_to(&binding.skill_id, &binding.revision_id) =>
+                        if terminal
+                            .facts
+                            .failure_attributable_to(&binding.skill_id, &binding.revision_id) =>
                     {
                         post_failures += 1;
                         failed_tasks.insert(exp.task_id.clone());

@@ -80,7 +80,12 @@ pub(crate) async fn execute(
             let skill_for_gen = skill_id.clone();
             let frozen = blocking(&service, move |svc| svc.bootstrap_skill_suite(&skill_for_gen)).await?;
             let dest = out.map_or_else(
-                || config.workspace_dir.join("self/suites").join(format!("{skill_id}.json")),
+                || {
+                    config
+                        .workspace_dir
+                        .join("self/suites")
+                        .join(format!("{skill_id}.json"))
+                },
                 std::path::PathBuf::from,
             );
             let dest_for_write = dest.clone();
@@ -123,7 +128,10 @@ pub(crate) async fn execute(
                 .await?;
                 if let Some(refreshed_service) = open_service(&updated.workspace_dir, &updated.skills_lifecycle)? {
                     let frozen_install = frozen.clone();
-                    blocking(&refreshed_service, move |svc| svc.install_operator_suite(&frozen_install)).await?;
+                    blocking(&refreshed_service, move |svc| {
+                        svc.install_operator_suite(&frozen_install)
+                    })
+                    .await?;
                     installed = true;
                 }
             }
@@ -227,8 +235,7 @@ pub(crate) async fn execute(
             publish,
         } => {
             use crate::skills::lifecycle::{
-                PatternId, run_l3_missing_skill_synthesis_cycle,
-                synthesize_executable_skill_for_pattern,
+                PatternId, run_l3_missing_skill_synthesis_cycle, synthesize_executable_skill_for_pattern,
             };
             anyhow::ensure!(
                 config.skills_lifecycle.allow_executable_proposals,
@@ -237,18 +244,15 @@ pub(crate) async fn execute(
             if let Some(raw_id) = pattern {
                 let pattern_id = PatternId::parse(&raw_id).context("invalid --pattern id")?;
                 let loaded = blocking(&service, move |svc| svc.read_missing_skill_pattern(&pattern_id)).await?;
-                let outcome = synthesize_executable_skill_for_pattern(
-                    config,
-                    &service,
-                    &loaded,
-                    skill.as_deref(),
-                    publish,
-                )
-                .await?;
+                let outcome =
+                    synthesize_executable_skill_for_pattern(config, &service, &loaded, skill.as_deref(), publish)
+                        .await?;
                 if outcome.gate_denied {
                     bail!(
                         "L3 executable synthesis blocked by autonomy SideEffectGate: {}",
-                        outcome.gate_reason.unwrap_or_else(|| "high-risk operation denied".to_string())
+                        outcome
+                            .gate_reason
+                            .unwrap_or_else(|| "high-risk operation denied".to_string())
                     );
                 }
                 if !outcome.qa_passed {

@@ -95,8 +95,8 @@ impl KnnStore {
             .into_iter()
             .filter(|entry| entry.key.starts_with(ROUTER_HISTORY_KEY_PREFIX))
             .map(|entry| {
-                let ts = serde_json::from_str::<StoredQueryRecord>(&entry.content)
-                    .map_or(0_i64, |parsed| parsed.timestamp);
+                let ts =
+                    serde_json::from_str::<StoredQueryRecord>(&entry.content).map_or(0_i64, |parsed| parsed.timestamp);
                 (ts, entry.key)
             })
             .collect();

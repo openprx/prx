@@ -4,6 +4,27 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.9] - 2026-12-11
+
+### Added
+
+- **Native Controlled Recursive Self-Improvement (`RSI` L1–L4 Architecture)**:
+  - **L1 Parameter & Routing Adaptation**: Calibrated router quality tiers, structural code-marker intent detection, normalized token cost scoring, UCB1 cold-start exploration, and online Contextual Bandit weight tuning with durable intent-scoped weight persistence; added LCB causal decision-plane threshold calibration routed exclusively through `CAUSAL_POLICY_WRITERS` (`CausalConfigService` + `ConfigTransactions`).
+  - **L2 Skill Consolidation, FrozenSuite Bootstrap & Daemon Evaluation Loop**: Wired `LedgerAnalyzerDataSource`, empirical gate metrics, diff severity scoring, and learning fitness; added automatic experience consolidation, draft auto-review, regression rollback, deterministic 6-case `FrozenSuite` synthesis (`prx skills lifecycle bootstrap-suite` + workspace suite sync), and automatic `Evaluating -> Evaluated -> Gate -> Publish` progression in the daemon scheduler.
+  - **L3 Controlled `MissingSkill` Executable Bundle Synthesis**: Added `synthesize_executable_skill_for_pattern` (`prx skills lifecycle synthesize-executable`) driving serialized 1-slot `xin/coord` worktree synthesis (`prx-rsi-l3-synthesis` / `rsi_l3_worktree`), deterministic SL11 executable bundle review, independent `real_runtime` Stage 4 `qa_gate` verification (`sh -n` + `--self-test` under `ShellProcessAdapter` + post-run digest immutability check), and `Auto`-mode executable publication with `FrozenSuite` registration.
+  - **L4 Immutable TCB Kernel Hash Freeze & Circuit-Breaker**: Added `prx evolution tcb status|freeze|verify` sealing security policy, config mutation, skill lifecycle, `xin/coord`, and TCB source trees alongside the running binary and workspace hooks (`tcb_seal.json`), failing closed across L1 calibration and L3 synthesis immediately upon unauthorized modification.
+  - **End-to-End RSI & Harbor Verification Suites**: Added in-process 5-stage L1–L4 Rust E2E integration tests (`self_system::evolution::rsi_e2e_tests`) and standalone + live-binary Harbor evaluation harness (`scripts/bench/harbor/rsi_l1_to_l4_harbor_eval.py`).
+
+### Changed
+
+- Unified all internal runtime scope and security metadata markers under `_prx_*` / `prx_*` prefixes across tools, gateway, hooks, and tests.
+
+### Fixed
+
+- **Project Task Coordination `R9` Residual Convergence (`W2-R9-N1` & Hygiene Hardening)**:
+  - Bumped `lease_epoch` when `record_runtime_event_idempotent` transitions an `uncertain` execution outcome into `pending_verification` (aligning with `report_task_outcome`) and guarded `record_dev_delivery` / `evaluate_qa_gate` against bypassing unresolved `pending_verification` holds.
+  - Preserved existing `qa_verdict` display posture on `qa_evaluate` gate rejections (`OBS-R9-01`), bounded automatic notice delivery sweep retries on unresolvable recipients (`OBS-W3-02`), added `TEST_FAIL` output-marker symmetry (`OBS-W3-03`), bounded binary header sniffing in `dep_precheck` to 512 bytes (`S4`), and aligned `deps.rs` monotonic readiness documentation (`S1`).
+
 ## [0.9.8] - 2026-12-11
 
 ### Fixed
@@ -2410,7 +2431,7 @@ pending. See the migration warnings below before upgrading.
   Two behaviour changes come with it. A failed tool call on this path now
   emits `HookEvent::Error` where it used to emit `HookEvent::ToolCall` with
   `success: false`, so a hook that counts failures by subscribing to `ToolCall`
-  stops seeing them. And `_zc_scope_trusted` — which asserts "the runtime, not
+  stops seeing them. And `_prx_scope_authored` — which asserts "the runtime, not
   the caller, wrote this scope block" — is `true` on this path, where the old
   code forced it to `false`; the marker that gates destructive `gateway`
   actions is `_prx_scope_trusted`, and that one is still `false` here.

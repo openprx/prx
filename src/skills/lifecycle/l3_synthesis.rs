@@ -44,18 +44,18 @@ use super::knowledge::{FailureClass, KnowledgePattern, PatternId};
 use super::service::{LifecycleMode, ServiceError, SkillsLifecycleService};
 use super::suite_generator::write_suite_json_private;
 use super::types::{RevisionId, SkillId};
+use super::{ProposerModel, TallyCounters};
 use crate::config::Config;
 use crate::config::manage::{ApplyOptions, ConfigActor, ConfigChange, ConfigTransactions};
 use crate::config::skills_lifecycle::SkillSuiteRegistration;
-use crate::llm::ChatMessage;
-use crate::runtime::evolution_model::{EvolutionModel, EvolutionPurpose, ProposeParams};
+use crate::runtime::evolution_model::{EvolutionModel, EvolutionPurpose};
 use crate::runtime::shell_process::{ShellProcessAdapter, ShellProcessRequest};
 use crate::security::SideEffectGate;
 use crate::security::policy::ResourceRiskLevel;
 use crate::xin::store::{
-    ClaimProjectTaskInput, ClaimProjectTaskOutcome, DevDeliveryInput, LifecycleReceiptOutcome,
-    QaEvaluationInput, claim_project_task, configure_slot_pool, evaluate_qa_gate,
-    record_dev_delivery,
+    ClaimProjectTaskInput, ClaimProjectTaskOutcome, DevDeliveryInput, LifecycleReceiptOutcome, QaEvaluationInput,
+    RegisterProjectTaskSpec, claim_project_task, configure_slot_pool, evaluate_qa_gate, record_dev_delivery,
+    register_project_tasks,
 };
 
 /// Dedicated `xin/coord` project governing L3 executable synthesis worktrees.
@@ -167,10 +167,7 @@ impl SkillsLifecycleService {
 }
 
 fn l3_worktrees_root(workspace_dir: &Path) -> PathBuf {
-    workspace_dir
-        .join("self")
-        .join("skill-lifecycle")
-        .join("worktrees")
+    workspace_dir.join("self").join("skill-lifecycle").join("worktrees")
 }
 
 fn l3_receipt_path(workspace_dir: &Path, pattern_id: &PatternId) -> PathBuf {
@@ -213,8 +210,8 @@ fn sanitize_slug(raw: &str, fallback: &str, max_len: usize) -> String {
 
 fn derive_skill_and_tool_slugs(pattern: &KnowledgePattern, requested_skill: Option<&str>) -> Result<(String, String)> {
     let skill_slug = if let Some(explicit) = requested_skill {
-        let parsed = SkillId::parse(explicit.trim())
-            .with_context(|| format!("invalid requested --skill slug '{explicit}'"))?;
+        let parsed =
+            SkillId::parse(explicit.trim()).with_context(|| format!("invalid requested --skill slug '{explicit}'"))?;
         let mut s = parsed.as_str().to_string();
         if s.len() > 40 {
             s.truncate(40);
@@ -312,12 +309,9 @@ fn strip_code_fences(raw: &str) -> String {
     trimmed.to_string()
 }
 
-async fn synthesize_script_body(
-    config: &Config,
-    tool_name: &str,
-    pattern: &KnowledgePattern,
-) -> (String, bool) {
+async fn synthesize_script_body(config: &Config, tool_name: &str, pattern: &KnowledgePattern) -> (String, bool) {
     if let Ok(model) = EvolutionModel::from_config(config, EvolutionPurpose::ScriptProposer) {
+        let system = "You synthesize minimal, deterministic, safe POSIX /bin/sh scripts for OpenPRX SL11 executable skill bundles.";
         let prompt = format!(
             "Synthesize a minimal, safe POSIX `/bin/sh` script for tool `{tool_name}` addressing repeated uncovered task family `{}`.\n\
              Pattern statement: {}\n\
@@ -328,18 +322,26 @@ async fn synthesize_script_body(
              Output ONLY the raw script text.",
             pattern.task_family, pattern.statement
         );
-        let messages = [ChatMessage::user(prompt)];
-        if let Ok(reply) = model
-            .propose(
-                &messages,
-                ProposeParams {
-                    temperature: 0.1,
-                    max_tokens: Some(1_024),
-                },
-            )
-            .await
+        let tally = Arc::new(TallyCounters::default());
+        let model_reply = if crate::runtime::turn_cleanup::current_tracker().is_some() {
+            model.complete(system, &prompt, tally).await.ok()
+        } else if let Ok(cleanup) =
+            crate::runtime::turn_cleanup::CleanupScope::new(None, tokio_util::sync::CancellationToken::new())
         {
-            let candidate = format!("{}\n", strip_code_fences(&reply));
+            cleanup
+                .run(async {
+                    model
+                        .complete(system, &prompt, tally)
+                        .await
+                        .map_err(|err| anyhow::anyhow!("evolution model call failed: {err:?}"))
+                })
+                .await
+                .ok()
+        } else {
+            None
+        };
+        if let Some(reply) = model_reply {
+            let candidate = format!("{}\n", strip_code_fences(&reply.text));
             if validate_synthesized_script_safety(&candidate).is_ok() {
                 return (candidate, true);
             }
@@ -417,7 +419,10 @@ fn build_skill_markdown(
     pattern: &KnowledgePattern,
 ) -> String {
     let applicability = if pattern.applicability.is_empty() {
-        format!("- Tasks in family `{}` requiring structured workflow automation.", pattern.task_family)
+        format!(
+            "- Tasks in family `{}` requiring structured workflow automation.",
+            pattern.task_family
+        )
     } else {
         pattern
             .applicability
@@ -441,8 +446,7 @@ fn build_skill_markdown(
         "---\n\
 name: \"{}\"\n\
 description: \"{}\"\n\
-required-tools:\n\
-  - \"shell\"\n\
+required-tools: [filesystem:native:shell]\n\
 ---\n\
 \n\
 # {}\n\
@@ -486,6 +490,7 @@ fn build_skill_toml(display_name: &str, description: &str, tool_name: &str, scri
 name = \"{esc_name}\"\n\
 description = \"{esc_desc}\"\n\
 version = \"0.1.0\"\n\
+required-tools = [\"filesystem:native:shell\"]\n\
 \n\
 [[tools]]\n\
 name = \"{tool_name}\"\n\
@@ -509,8 +514,7 @@ async fn run_real_runtime_qa_verification(
     expected_revision: &RevisionId,
     script_rel_path: &str,
 ) -> Result<(bool, String, serde_json::Value)> {
-    let pre_bundle = Bundle::from_dir(worktree_bundle_dir)
-        .context("QA failed reading staged worktree bundle")?;
+    let pre_bundle = Bundle::from_dir(worktree_bundle_dir).context("QA failed reading staged worktree bundle")?;
     if pre_bundle.revision_id() != expected_revision {
         return Ok((
             false,
@@ -640,8 +644,7 @@ async fn run_real_runtime_qa_verification(
     }
 
     // Re-verify staged worktree bundle immutability after QA execution.
-    let post_bundle = Bundle::from_dir(worktree_bundle_dir)
-        .context("QA failed re-reading staged worktree bundle")?;
+    let post_bundle = Bundle::from_dir(worktree_bundle_dir).context("QA failed re-reading staged worktree bundle")?;
     if post_bundle.revision_id() != expected_revision {
         return Ok((
             false,
@@ -716,16 +719,14 @@ async fn register_and_install_synthesized_suite(
         .await?;
     }
 
-    if let Ok(Some(refreshed)) = crate::skills::lifecycle_runtime::open_service(
-        &updated.workspace_dir,
-        &updated.skills_lifecycle,
-    ) {
+    if let Ok(Some(refreshed)) =
+        crate::skills::lifecycle_runtime::open_service(&updated.workspace_dir, &updated.skills_lifecycle)
+    {
         let frozen_copy = frozen.clone();
-        let installed = crate::runtime::blocking::spawn_blocking(move || {
-            refreshed.install_operator_suite(&frozen_copy)
-        })
-        .await
-        .context("suite install worker failed")?;
+        let installed =
+            crate::runtime::blocking::spawn_blocking(move || refreshed.install_operator_suite(&frozen_copy))
+                .await
+                .context("suite install worker failed")?;
         if installed.is_ok() {
             return Ok(true);
         }
@@ -746,9 +747,7 @@ pub async fn synthesize_executable_skill_for_pattern(
         bail!("L3 executable synthesis requires `[skills_lifecycle] enabled = true`");
     }
     if !config.skills_lifecycle.allow_executable_proposals {
-        bail!(
-            "L3 executable synthesis requires `[skills_lifecycle] allow_executable_proposals = true`"
-        );
+        bail!("L3 executable synthesis requires `[skills_lifecycle] allow_executable_proposals = true`");
     }
     if pattern.failure_class != FailureClass::MissingSkill || !pattern.usable_for_new_skill() {
         bail!(
@@ -766,13 +765,8 @@ pub async fn synthesize_executable_skill_for_pattern(
     let run_suffix = &run_id[run_id.len().saturating_sub(8)..];
     let xin_task_id = format!("l3-synth-{pat_prefix}-{run_suffix}");
 
-    let worktree_bundle_dir = l3_worktrees_root(&config.workspace_dir)
-        .join(&run_id)
-        .join(&skill_slug);
-    crate::self_system::tcb::verify_mutation_target_outside_tcb(
-        &worktree_bundle_dir,
-        &config.workspace_dir,
-    )?;
+    let worktree_bundle_dir = l3_worktrees_root(&config.workspace_dir).join(&run_id).join(&skill_slug);
+    crate::self_system::tcb::verify_mutation_target_outside_tcb(&worktree_bundle_dir, &config.workspace_dir)?;
 
     // High-risk SideEffectGate check before allocating tasks or writing scripts.
     let security_policy = crate::runtime::bootstrap::build_security_policy(config);
@@ -808,16 +802,39 @@ pub async fn synthesize_executable_skill_for_pattern(
         });
     }
 
-    // Configure bounded 1-slot xin/coord resource pool & claim fenced synthesis task.
-    configure_slot_pool(config, L3_COORD_PROJECT_ID, L3_COORD_RESOURCE_POOL, 1)
+    // Configure bounded 1-slot xin/coord resource pool, register mandatory real_runtime QA task,
+    // and claim fenced synthesis task.
+    configure_slot_pool(config, L3_COORD_PROJECT_ID, L3_COORD_RESOURCE_POOL, 1, None)
         .context("failed configuring xin/coord rsi_l3_worktree slot pool")?;
+    let task_title = format!("L3 executable synthesis for {}", pattern.task_family);
+    register_project_tasks(
+        config,
+        L3_COORD_PROJECT_ID,
+        &[RegisterProjectTaskSpec {
+            task_id: xin_task_id.clone(),
+            name: task_title.clone(),
+            description: Some(pattern.statement.clone()),
+            priority: 2,
+            assignee_session_key: None,
+            owner_id: config.skills_lifecycle.owner_scope.clone(),
+            acceptance_criteria: Some(
+                "SL11 deterministic executable bundle review + real_runtime sh -n and --self-test".to_string(),
+            ),
+            depends_on: Vec::new(),
+            resource_pool: Some(L3_COORD_RESOURCE_POOL.to_string()),
+            qa_mode_required: Some("real_runtime".to_string()),
+            cancellable: true,
+            notify_session_key: None,
+        }],
+    )
+    .context("failed registering xin/coord L3 synthesis task")?;
 
     let claim_outcome = claim_project_task(
         config,
         ClaimProjectTaskInput {
             project_id: L3_COORD_PROJECT_ID.to_string(),
             task_id: Some(xin_task_id.clone()),
-            name: Some(format!("L3 executable synthesis for {}", pattern.task_family)),
+            name: Some(task_title),
             description: Some(pattern.statement.clone()),
             priority: 2,
             controller_id: L3_DEV_ACTOR.to_string(),
@@ -841,9 +858,7 @@ pub async fn synthesize_executable_skill_for_pattern(
             max_slots,
             ..
         } => {
-            bail!(
-                "xin/coord resource pool `{pool_name}` is busy ({active_slots}/{max_slots} active worktree slots)"
-            );
+            bail!("xin/coord resource pool `{pool_name}` is busy ({active_slots}/{max_slots} active worktree slots)");
         }
         ClaimProjectTaskOutcome::ProjectPaused { project_id, reason } => {
             bail!(
@@ -857,8 +872,7 @@ pub async fn synthesize_executable_skill_for_pattern(
     };
 
     // Synthesize SL11 bundle files inside the isolated worktree directory.
-    let (script_body, used_evolution_model) =
-        synthesize_script_body(config, &tool_name, pattern).await;
+    let (script_body, used_evolution_model) = synthesize_script_body(config, &tool_name, pattern).await;
     validate_synthesized_script_safety(&script_body)?;
 
     let script_rel_path = format!("scripts/{tool_name}.sh");
@@ -868,13 +882,7 @@ pub async fn synthesize_executable_skill_for_pattern(
         pattern.task_family,
         pattern.statement.chars().take(96).collect::<String>().trim()
     );
-    let skill_md = build_skill_markdown(
-        &display_name,
-        &description,
-        &tool_name,
-        &script_rel_path,
-        pattern,
-    );
+    let skill_md = build_skill_markdown(&display_name, &description, &tool_name, &script_rel_path, pattern);
     let skill_toml = build_skill_toml(&display_name, &description, &tool_name, &script_rel_path);
     let synthesized_at = Utc::now().to_rfc3339();
     let provenance_json = serde_json::to_vec_pretty(&serde_json::json!({
@@ -904,10 +912,8 @@ pub async fn synthesize_executable_skill_for_pattern(
         false,
     )?;
 
-    let bundle = Bundle::from_dir(&worktree_bundle_dir)
-        .context("failed hashing synthesized worktree bundle")?;
-    review_executable_bundle(&bundle)
-        .context("synthesized bundle failed deterministic SL11 executable review")?;
+    let bundle = Bundle::from_dir(&worktree_bundle_dir).context("failed hashing synthesized worktree bundle")?;
+    review_executable_bundle(&bundle).context("synthesized bundle failed deterministic SL11 executable review")?;
     let candidate_revision = bundle.revision_id().clone();
 
     // Stage 3: Record developer delivery in xin/coord (`running -> pending_qa`).
@@ -928,7 +934,8 @@ pub async fn synthesize_executable_skill_for_pattern(
             dev_actor: L3_DEV_ACTOR.to_string(),
             repo_sha: Some(candidate_revision.to_string()),
             artifact_path: Some(worktree_bundle_dir.display().to_string()),
-            self_test_mode: Some("sl11_bundle_review".to_string()),
+            self_test_mode: Some("real_runtime".to_string()),
+            verdict: None,
             evidence_json: Some(dev_evidence),
             summary: Some(format!(
                 "Synthesized SL11 executable bundle {} ({})",
@@ -944,13 +951,8 @@ pub async fn synthesize_executable_skill_for_pattern(
     };
 
     // Stage 4: Independent real-runtime QA execution & `evaluate_qa_gate` submission.
-    let (qa_ok, qa_summary, qa_evidence) = run_real_runtime_qa_verification(
-        config,
-        &worktree_bundle_dir,
-        &candidate_revision,
-        &script_rel_path,
-    )
-    .await?;
+    let (qa_ok, qa_summary, qa_evidence) =
+        run_real_runtime_qa_verification(config, &worktree_bundle_dir, &candidate_revision, &script_rel_path).await?;
     let verdict_str = if qa_ok { "passed" } else { "failed" };
 
     let qa_gate_outcome = evaluate_qa_gate(
@@ -986,11 +988,10 @@ pub async fn synthesize_executable_skill_for_pattern(
         let svc = Arc::clone(service);
         let dir_for_import = worktree_bundle_dir.clone();
         let rev_for_import = candidate_revision.clone();
-        let imported = crate::runtime::blocking::spawn_blocking(move || {
-            svc.import_executable(&dir_for_import, &rev_for_import)
-        })
-        .await
-        .context("L3 import_executable worker panicked")??;
+        let imported =
+            crate::runtime::blocking::spawn_blocking(move || svc.import_executable(&dir_for_import, &rev_for_import))
+                .await
+                .context("L3 import_executable worker panicked")??;
 
         published = true;
         published_skill_id = Some(imported.skill_id.to_string());
@@ -999,10 +1000,9 @@ pub async fn synthesize_executable_skill_for_pattern(
         // Bootstrap and persist deterministic 6-case FrozenSuite for the newly published executable skill.
         let svc_for_suite = Arc::clone(service);
         let skill_for_suite = imported.skill_id.clone();
-        if let Ok(Ok(frozen)) = crate::runtime::blocking::spawn_blocking(move || {
-            svc_for_suite.bootstrap_skill_suite(&skill_for_suite)
-        })
-        .await
+        if let Ok(Ok(frozen)) =
+            crate::runtime::blocking::spawn_blocking(move || svc_for_suite.bootstrap_skill_suite(&skill_for_suite))
+                .await
         {
             let dest = config
                 .workspace_dir
@@ -1011,10 +1011,9 @@ pub async fn synthesize_executable_skill_for_pattern(
                 .join(format!("{}.json", imported.skill_id));
             let dest_clone = dest.clone();
             let frozen_clone = frozen.clone();
-            let wrote = crate::runtime::blocking::spawn_blocking(move || {
-                write_suite_json_private(&dest_clone, &frozen_clone)
-            })
-            .await;
+            let wrote =
+                crate::runtime::blocking::spawn_blocking(move || write_suite_json_private(&dest_clone, &frozen_clone))
+                    .await;
             if matches!(wrote, Ok(Ok(()))) {
                 suite_digest = Some(frozen.digest().to_owned());
                 suite_path = Some(dest.display().to_string());
@@ -1079,8 +1078,7 @@ pub async fn run_l3_missing_skill_synthesis_cycle(
         .await
         .context("active_missing_skill_patterns worker failed")??;
 
-    let max_per_cycle = usize::try_from(service.settings().limits.max_proposals_per_cycle.max(1))
-        .unwrap_or(1);
+    let max_per_cycle = usize::try_from(service.settings().limits.max_proposals_per_cycle.max(1)).unwrap_or(1);
     let mut report = L3SynthesisCycleReport {
         patterns_considered: patterns.len(),
         ..L3SynthesisCycleReport::default()
@@ -1097,14 +1095,7 @@ pub async fn run_l3_missing_skill_synthesis_cycle(
         }
 
         let should_publish = publish_when_auto && service.mode() == LifecycleMode::Auto;
-        let outcome = synthesize_executable_skill_for_pattern(
-            config,
-            service,
-            &pattern,
-            None,
-            should_publish,
-        )
-        .await?;
+        let outcome = synthesize_executable_skill_for_pattern(config, service, &pattern, None, should_publish).await?;
 
         if outcome.gate_denied {
             report.outcomes.push(outcome);
@@ -1126,15 +1117,15 @@ pub async fn run_l3_missing_skill_synthesis_cycle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::skills_lifecycle::SkillsLifecycleModeConfig;
     use crate::security::AutonomyLevel;
     use crate::skills::lifecycle::{
-        ConsolidationRequest, Correlation, ExperienceOutcome, FactState, PatternKind,
-        PatternScope, TaskTerminal, TerminalFacts, TerminalObservations, on_task_terminal,
+        ConsolidationRequest, ExperienceOutcome, PatternScope, TaskTerminal, TerminalObservations, on_task_terminal,
     };
     use crate::xin::store::list_task_receipts;
     use tempfile::TempDir;
 
-    fn build_l3_test_config(tmp: &TempDir, mode: LifecycleMode, autonomy: AutonomyLevel) -> Config {
+    fn build_l3_test_config(tmp: &TempDir, mode: SkillsLifecycleModeConfig, autonomy: AutonomyLevel) -> Config {
         let ws = tmp.path().join("workspace");
         fs::create_dir_all(&ws).expect("test: create ws");
         let config_path = tmp.path().join("config.toml");
@@ -1153,50 +1144,41 @@ mod tests {
         cfg
     }
 
-    fn seed_missing_skill_pattern(
-        config: &Config,
-        service: &SkillsLifecycleService,
-    ) -> KnowledgePattern {
+    fn seed_missing_skill_pattern(config: &Config, service: &SkillsLifecycleService) -> KnowledgePattern {
+        let owner = service.owner_scope().clone();
+        let obs = TerminalObservations::default();
         let mut exp_ids = Vec::new();
         for idx in 0..3 {
             let task_id = format!("uncovered-root-task-{idx}");
-            let joined = on_task_terminal(
+            let tr_id = format!("tr-{task_id}");
+            let record = on_task_terminal(
                 &config.workspace_dir,
-                &config.skills_lifecycle,
-                TaskTerminal {
-                    task_id: task_id.clone(),
-                    correlation: Correlation {
-                        task_id: Some(task_id),
-                        ..Correlation::default()
-                    },
-                    outcome: ExperienceOutcome::Failure,
-                    ended_at: Utc::now(),
-                    facts: TerminalFacts {
-                        infrastructure_unavailable: FactState::Absent,
-                        permission_refused: FactState::Absent,
-                        ..TerminalFacts::default()
-                    },
-                    observations: TerminalObservations::default(),
+                &owner,
+                &TaskTerminal {
+                    task_id: &task_id,
+                    terminal_receipt_id: &tr_id,
+                    outcome: ExperienceOutcome::Success,
+                    observations: Some(&obs),
+                    root_task: true,
                 },
             )
-            .expect("test: record uncovered terminal");
-            let crate::skills::lifecycle::TerminalJoinOutcome::Recorded(record) = joined else {
-                panic!("expected Recorded uncovered experience, got {joined:?}");
-            };
-            exp_ids.push(record.experience.experience_id);
+            .expect("test: record uncovered terminal")
+            .expect("test: uncovered root task recorded");
+            exp_ids.push(record.experience.record_id);
         }
 
         let consolidated = service
+            .store
             .consolidate_pattern(&ConsolidationRequest {
                 task_family: "parquet-schema-audit".to_string(),
                 failure_class: FailureClass::MissingSkill,
                 skill_id: None,
-                kind: PatternKind::WorkflowStep,
                 scope: PatternScope {
                     environment: "linux".to_string(),
                     capabilities: vec!["shell".to_string()],
                 },
-                statement: "Inspect schema drift and emit deterministic JSON diagnostics before batch ingestion.".to_string(),
+                statement: "Inspect schema drift and emit deterministic JSON diagnostics before batch ingestion."
+                    .to_string(),
                 applicability: vec!["Batch ingestion pre-flight checks".to_string()],
                 exceptions: vec!["Single-row interactive queries".to_string()],
                 evidence: exp_ids,
@@ -1207,24 +1189,30 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::literal_string_with_formatting_args)]
     fn static_safety_guard_rejects_destructive_tokens_and_accepts_clean_posix_script() {
-        let bad = "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--self-test\" ]; then exit 0; fi\nrm -rf /tmp/foo && sudo id\n";
-        let err = validate_synthesized_script_safety(bad).expect_err("test: sudo must be rejected");
+        let bad_rm = "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--self-test\" ]; then exit 0; fi\nrm -rf /tmp/foo\n";
+        let rm_err = validate_synthesized_script_safety(bad_rm).expect_err("test: rm -rf / must be rejected");
+        assert!(rm_err.to_string().contains("rm -rf /"));
+
+        let bad_sudo = "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--self-test\" ]; then exit 0; fi\nsudo id\n";
+        let err = validate_synthesized_script_safety(bad_sudo).expect_err("test: sudo must be rejected");
         assert!(err.to_string().contains("sudo "));
 
         let bad_tcb = "#!/bin/sh\nset -eu\n# --self-test\ncat freeze_seal.json\n";
-        let tcb_err = validate_synthesized_script_safety(bad_tcb)
-            .expect_err("test: freeze_seal.json reference must be rejected");
+        let tcb_err =
+            validate_synthesized_script_safety(bad_tcb).expect_err("test: freeze_seal.json reference must be rejected");
         assert!(tcb_err.to_string().contains("freeze_seal.json"));
 
-        let clean = "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--self-test\" ]; then printf '{\"ok\":true}\\n'; exit 0; fi\n";
+        let clean =
+            "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--self-test\" ]; then printf '{\"ok\":true}\\n'; exit 0; fi\n";
         validate_synthesized_script_safety(clean).expect("test: clean POSIX script passes");
     }
 
     #[tokio::test]
     async fn l3_synthesis_supervised_autonomy_is_blocked_by_high_risk_gate() {
         let tmp = TempDir::new().expect("test: tempdir");
-        let cfg = build_l3_test_config(&tmp, LifecycleMode::Auto, AutonomyLevel::Supervised);
+        let cfg = build_l3_test_config(&tmp, SkillsLifecycleModeConfig::Auto, AutonomyLevel::Supervised);
         let service = crate::skills::lifecycle_runtime::open_service(&cfg.workspace_dir, &cfg.skills_lifecycle)
             .expect("test: open_service")
             .expect("test: enabled service");
@@ -1241,42 +1229,34 @@ mod tests {
     #[tokio::test]
     async fn l3_synthesis_end_to_end_xin_coord_worktree_qa_gate_publish_and_suite_bootstrap() {
         let tmp = TempDir::new().expect("test: tempdir");
-        let cfg = build_l3_test_config(&tmp, LifecycleMode::Auto, AutonomyLevel::Full);
+        let cfg = build_l3_test_config(&tmp, SkillsLifecycleModeConfig::Auto, AutonomyLevel::Full);
         let service = crate::skills::lifecycle_runtime::open_service(&cfg.workspace_dir, &cfg.skills_lifecycle)
             .expect("test: open_service")
             .expect("test: enabled service");
         let pattern = seed_missing_skill_pattern(&cfg, &service);
 
-        let outcome = synthesize_executable_skill_for_pattern(
-            &cfg,
-            &service,
-            &pattern,
-            Some("parquet-schema-helper"),
-            true,
-        )
-        .await
-        .expect("test: full L3 synthesis + QA gate + import_executable");
+        let outcome =
+            synthesize_executable_skill_for_pattern(&cfg, &service, &pattern, Some("parquet-schema-helper"), true)
+                .await
+                .expect("test: full L3 synthesis + QA gate + import_executable");
 
         assert!(!outcome.gate_denied);
         assert!(outcome.qa_passed, "QA summary: {}", outcome.qa_summary);
         assert_eq!(outcome.qa_verdict, "passed");
         assert!(outcome.published);
-        let published_skill = outcome
-            .published_skill_id
-            .as_deref()
-            .expect("test: published skill id");
+        let published_skill = outcome.published_skill_id.as_deref().expect("test: published skill id");
         assert!(published_skill.starts_with("parquet-schema-helper-"));
         assert_eq!(outcome.published_generation, Some(1));
         assert!(outcome.suite_digest.as_deref().is_some_and(|d| d.len() == 64));
 
         // Verify xin/coord recorded both Stage 3 `delivered` and Stage 4 `accepted` receipts
         // with independent actors (`rsi-l3-synthesizer` vs `rsi-l3-qa-verifier`).
-        let receipts = list_task_receipts(&cfg, &outcome.xin_task_id, Some(&outcome.xin_run_id))
-            .expect("test: list xin receipts");
+        let receipts =
+            list_task_receipts(&cfg, &outcome.xin_project_id, &outcome.xin_task_id).expect("test: list xin receipts");
         assert!(
-            receipts
-                .iter()
-                .any(|r| r.stage == "delivered" && r.actor.as_deref() == Some(L3_DEV_ACTOR)),
+            receipts.iter().any(|r| {
+                r.stage == "delivered" && r.actor.as_deref() == Some(L3_DEV_ACTOR) && r.run_id == outcome.xin_run_id
+            }),
             "expected Stage 3 dev delivery receipt: {receipts:?}"
         );
         assert!(
@@ -1284,6 +1264,7 @@ mod tests {
                 r.stage == "accepted"
                     && r.actor.as_deref() == Some(L3_QA_ACTOR)
                     && r.verification_mode.as_deref() == Some("real_runtime")
+                    && r.run_id == outcome.xin_run_id
             }),
             "expected Stage 4 real_runtime QA acceptance receipt: {receipts:?}"
         );

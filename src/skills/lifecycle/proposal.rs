@@ -455,7 +455,7 @@ pub(super) fn is_proposal_id(id: &str) -> bool {
 }
 
 /// Deterministic proposal id of `(owner, request id)`.
-pub(super) fn proposal_id_of(owner: &OwnerScope, request_id: &str) -> String {
+pub(crate) fn proposal_id_of(owner: &OwnerScope, request_id: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"prx-skill-proposal\0");
     for part in [owner.as_str(), request_id] {
@@ -552,6 +552,30 @@ impl SkillLifecycleStore {
             _skill: skill,
             lock_id,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stage_proposal_for_test(
+        &self,
+        proposal: &SkillProposal,
+        bundle: &Bundle,
+    ) -> Result<(), LifecycleError> {
+        let lock = self.lock_proposals()?;
+        self.stage_candidate(&proposal.proposal_id, bundle)?;
+        self.write_proposal(&lock, proposal)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn populate_revise_diff_for_test(
+        baseline_markdown: &str,
+        description: &str,
+        diff: &mut BoundedDiff,
+    ) -> Result<String, String> {
+        let figures = super::propose::reapply(super::propose::Mode::Revise, baseline_markdown, description, diff)?;
+        diff.changed_tokens = figures.changed_tokens;
+        diff.baseline_tokens = figures.baseline_tokens;
+        diff.allowed_tokens = figures.allowed_tokens;
+        Ok(figures.skill_md)
     }
 
     /// Reads one proposal; `None` when it does not exist. The record must

@@ -1401,9 +1401,7 @@ async fn build_evolution_scheduler(config: &Config) -> Result<(EvolutionSchedule
         .await?,
     );
     let mut analyzer_inner = EvolutionAnalyzer::new(writer.clone(), storage_root.join("analysis"));
-    if let Some(source) =
-        crate::self_system::evolution::LedgerAnalyzerDataSource::from_config(config, writer.clone())
-    {
+    if let Some(source) = crate::self_system::evolution::LedgerAnalyzerDataSource::from_config(config, writer.clone()) {
         analyzer_inner = analyzer_inner.with_data_source(source);
     }
     let analyzer = Arc::new(analyzer_inner);

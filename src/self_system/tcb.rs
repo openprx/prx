@@ -39,18 +39,10 @@ pub const TCB_IMMUTABLE_SOURCE_PREFIXES: &[&str] = &[
 
 /// Workspace-relative control files hashed into the TCB seal (recording both content and
 /// presence/absence so unauthorized post-seal creation of `hooks.json` or `.openprx` trips verification).
-pub const TCB_HASHED_WORKSPACE_CONTROL_FILES: &[&str] = &[
-    "hooks.json",
-    ".openprx",
-];
+pub const TCB_HASHED_WORKSPACE_CONTROL_FILES: &[&str] = &["hooks.json", ".openprx"];
 
 /// Workspace-relative paths prohibited as automated RSI mutation targets.
-pub const TCB_PROTECTED_WORKSPACE_PATHS: &[&str] = &[
-    "hooks.json",
-    ".openprx",
-    "self/tcb",
-    "self/tcb/freeze_seal.json",
-];
+pub const TCB_PROTECTED_WORKSPACE_PATHS: &[&str] = &["hooks.json", ".openprx", "self/tcb", "self/tcb/freeze_seal.json"];
 
 #[cfg(unix)]
 const PRIVATE_TCB_DIR_MODE: u32 = 0o700;
@@ -108,8 +100,7 @@ pub fn tcb_seal_path(workspace_dir: &Path) -> PathBuf {
 }
 
 fn sha256_file_streaming(path: &Path) -> Result<(String, u64)> {
-    let mut file = fs::File::open(path)
-        .with_context(|| format!("failed to open TCB file {}", path.display()))?;
+    let mut file = fs::File::open(path).with_context(|| format!("failed to open TCB file {}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut total: u64 = 0;
     let mut buf = [0_u8; 64 * 1024];
@@ -141,10 +132,7 @@ fn collect_rs_files_sorted(base: &Path, current: &Path, out: &mut Vec<PathBuf>) 
         Err(err) => return Err(err).with_context(|| format!("failed to stat {}", current.display())),
     };
     if meta.file_type().is_symlink() {
-        bail!(
-            "refusing symlink inside L4 TCB boundary: {}",
-            current.display()
-        );
+        bail!("refusing symlink inside L4 TCB boundary: {}", current.display());
     }
     if meta.is_file() {
         if current.extension().and_then(|ext| ext.to_str()) == Some("rs") {
@@ -158,8 +146,8 @@ fn collect_rs_files_sorted(base: &Path, current: &Path, out: &mut Vec<PathBuf>) 
     }
     if meta.is_dir() {
         let mut children = Vec::new();
-        for item in fs::read_dir(current)
-            .with_context(|| format!("failed reading TCB directory {}", current.display()))?
+        for item in
+            fs::read_dir(current).with_context(|| format!("failed reading TCB directory {}", current.display()))?
         {
             let entry = item?;
             children.push(entry.path());
@@ -217,11 +205,7 @@ pub fn compute_live_tcb_snapshot(
     source_root: Option<&Path>,
     include_binary: bool,
 ) -> Result<(Option<String>, Vec<TcbEntryDigest>, String)> {
-    let binary_sha256 = if include_binary {
-        current_binary_sha256()
-    } else {
-        None
-    };
+    let binary_sha256 = if include_binary { current_binary_sha256() } else { None };
 
     let mut entries = Vec::new();
 
@@ -281,8 +265,7 @@ pub fn compute_live_tcb_snapshot(
                 });
             }
             Err(err) => {
-                return Err(err)
-                    .with_context(|| format!("failed checking workspace control path {}", full.display()));
+                return Err(err).with_context(|| format!("failed checking workspace control path {}", full.display()));
             }
         }
     }
@@ -295,8 +278,7 @@ pub fn compute_live_tcb_snapshot(
 #[cfg(unix)]
 fn verify_private_permissions(path: &Path, label: &str) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
-    let meta = fs::symlink_metadata(path)
-        .with_context(|| format!("failed to stat {label} at {}", path.display()))?;
+    let meta = fs::symlink_metadata(path).with_context(|| format!("failed to stat {label} at {}", path.display()))?;
     if meta.file_type().is_symlink() {
         bail!("{label} at {} must not be a symlink", path.display());
     }
@@ -313,8 +295,7 @@ fn verify_private_permissions(path: &Path, label: &str) -> Result<()> {
 
 #[cfg(not(unix))]
 fn verify_private_permissions(path: &Path, label: &str) -> Result<()> {
-    let meta = fs::symlink_metadata(path)
-        .with_context(|| format!("failed to stat {label} at {}", path.display()))?;
+    let meta = fs::symlink_metadata(path).with_context(|| format!("failed to stat {label} at {}", path.display()))?;
     if meta.file_type().is_symlink() {
         bail!("{label} at {} must not be a symlink", path.display());
     }
@@ -409,10 +390,7 @@ pub fn freeze_tcb(
 /// (callers requiring an active seal check `report.seal_present`). Once a seal exists,
 /// any permission weakening, corrupted JSON, missing source root, binary mismatch, or
 /// entry SHA-256 drift sets `verified = false` with detailed `mismatched_entries`.
-pub fn verify_tcb_seal(
-    workspace_dir: &Path,
-    explicit_source_root: Option<&Path>,
-) -> Result<TcbVerifyReport> {
+pub fn verify_tcb_seal(workspace_dir: &Path, explicit_source_root: Option<&Path>) -> Result<TcbVerifyReport> {
     let seal_file = tcb_seal_path(workspace_dir);
     if !seal_file.exists() {
         let source_root = resolve_source_root(workspace_dir, explicit_source_root);
@@ -477,7 +455,8 @@ pub fn verify_tcb_seal(
 
     for (key, exp) in &expected_map {
         match actual_map.get(key) {
-            Some(act) if act.sha256 == exp.sha256 && act.present == exp.present && act.size_bytes == exp.size_bytes => {}
+            Some(act) if act.sha256 == exp.sha256 && act.present == exp.present && act.size_bytes == exp.size_bytes => {
+            }
             Some(act) => {
                 mismatched.push(format!(
                     "{key} (expected sha256={}, found sha256={})",
@@ -618,7 +597,7 @@ mod tests {
         let verified = enforce_tcb_for_workspace(&ws).expect("test: enforce sealed ws");
         assert!(verified.seal_present);
         assert!(verified.verified);
-        assert!(verified.mismatched_entries.is_empty());
+        assert_eq!(verified.mismatched_entries, Vec::<String>::new());
 
         // Explicit operator rotation succeeds.
         let rotated = freeze_tcb(&ws, Some(&repo), "operator-cli", true).expect("test: rotated freeze");

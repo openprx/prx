@@ -190,12 +190,12 @@ pub async fn run_scheduled_lifecycle_automation(config: &Config) -> anyhow::Resu
         let cancel = tokio_util::sync::CancellationToken::new();
         let cleanup = crate::runtime::turn_cleanup::CleanupScope::new(None, cancel.clone())?;
         let eval_report = cleanup
-            .run(service.auto_drive_evaluation_and_publication(
-                &executor,
-                judge_box.as_deref(),
-                allow_auto_publish,
-                &cancel,
-            ))
+            .run(async {
+                service
+                    .auto_drive_evaluation_and_publication(&executor, judge_box.as_deref(), allow_auto_publish, &cancel)
+                    .await
+                    .map_err(anyhow::Error::from)
+            })
             .await?;
 
         summary.evaluations_started = eval_report.evaluations_started;

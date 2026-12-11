@@ -183,15 +183,17 @@ fn is_executable_file(path: &Path) -> bool {
 }
 
 fn looks_like_binary_or_script(path: &Path) -> bool {
+    use std::io::Read as _;
     if is_executable_file(path) {
         return true;
     }
-    let Ok(bytes) = fs::read(path).map(|mut b| {
-        b.truncate(512);
-        b
-    }) else {
+    let Ok(file) = fs::File::open(path) else {
         return false;
     };
+    let mut bytes = Vec::with_capacity(512);
+    if file.take(512).read_to_end(&mut bytes).is_err() {
+        return false;
+    }
     bytes.contains(&0) || bytes.starts_with(b"#!")
 }
 

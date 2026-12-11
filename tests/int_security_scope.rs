@@ -205,14 +205,7 @@ fn every_known_runtime_only_key_is_recognised_by_production() {
 
     // Ordinary tool parameters must survive; the scrub is not allowed to eat
     // anything a tool schema actually declares.
-    for key in [
-        "command",
-        "path",
-        "message",
-        "scope",
-        "prx_scope",
-        "trusted",
-    ] {
+    for key in ["command", "path", "message", "scope", "prx_scope", "trusted"] {
         assert!(
             !openprx::tools::execution::is_runtime_only_arg(key),
             "test: {key} is a normal tool parameter and must not be stripped"

@@ -256,6 +256,7 @@ pub async fn deliver_stage_ready_notices(
                  WHERE project_id = ?1
                    AND delivery_status = 'pending'
                    AND target_session_key IS NOT NULL
+                   AND attempt_count < 8
                  ORDER BY created_at ASC, notice_id ASC
                  LIMIT 50",
             )?;

@@ -13,9 +13,9 @@ pub mod knn;
 pub mod models;
 #[cfg(feature = "llm-router")]
 pub mod scorer;
+pub(crate) mod turn_routing;
 #[cfg(feature = "llm-router")]
 pub mod weights;
-pub(crate) mod turn_routing;
 
 #[cfg(feature = "llm-router")]
 use anyhow::Result;
@@ -477,10 +477,10 @@ impl RouterEngine {
             };
         }
         let has_knn_signal = similarity_scores.values().any(|score| *score > 0.0);
-        let effective_config = self
-            .online_weights
-            .read()
-            .effective_router_config(&intent, &self.config, has_knn_signal);
+        let effective_config =
+            self.online_weights
+                .read()
+                .effective_router_config(&intent, &self.config, has_knn_signal);
         let result = rank_models(
             &intent,
             estimated_tokens,
@@ -754,13 +754,7 @@ impl RouterEngine {
                 load_recent_successes(self.memory.as_ref(), &normalize_model_id(planned_model)).await;
             let planned_snapshot = {
                 let mut models = self.models.write();
-                apply_outcome_update_locked(
-                    &mut models,
-                    planned_model,
-                    false,
-                    latency_ms,
-                    &mut planned_successes,
-                )
+                apply_outcome_update_locked(&mut models, planned_model, false, latency_ms, &mut planned_successes)
             };
             if let Some(planned) = planned_snapshot {
                 let _ = append_success_event(self.memory.as_ref(), &planned.model_id, false).await;
@@ -986,7 +980,6 @@ fn apply_outcome_at_index(
         metrics_entry,
     })
 }
-
 
 #[cfg(feature = "llm-router")]
 #[allow(clippy::too_many_arguments)]
@@ -1897,7 +1890,7 @@ mod tests {
         for _ in 0..6 {
             router
                 .record_outcome_detailed(
-                    "请重构这段 Rust 异步调度器代码并修复生命周期编译错误",
+                    "refactor this Rust async scheduler and fix lifetime compile error",
                     "cheap-coder",
                     "frontier-coder",
                     true,
@@ -1935,7 +1928,10 @@ mod tests {
         .await
         .unwrap();
         let decision = reloaded
-            .select_model("请重构这段 Rust 异步调度器代码并修复生命周期编译错误", &TaskIntent::Simple)
+            .select_model(
+                "refactor this Rust async scheduler and fix lifetime compile error",
+                &TaskIntent::Simple,
+            )
             .await;
         assert_eq!(decision.chosen_model.as_deref(), Some("frontier-coder"));
     }

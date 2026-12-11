@@ -114,16 +114,15 @@ pub use gate_judge::{
     MAX_JUDGE_REASON_BYTES, ModelJudge,
 };
 pub use generation::ActiveBinding;
-pub use l3_synthesis::{
-    L3_COORD_PROJECT_ID, L3_COORD_RESOURCE_POOL, L3_DEV_ACTOR, L3_QA_ACTOR,
-    L3SynthesisCycleReport, L3SynthesisOutcome, run_l3_missing_skill_synthesis_cycle,
-    synthesize_executable_skill_for_pattern, validate_synthesized_script_safety,
-};
 pub use journal::{JournalEntry, TransactionId, TransactionKind, TransactionState};
 pub use knowledge::{
     ConfidenceBasis, FailureClass, FailureFacts, KnowledgePattern, MAX_PATTERN_EVIDENCE,
     MIN_DISTINCT_TASKS_FOR_PROPOSAL, PatternId, PatternIndex, PatternIndexEntry, PatternKind, PatternScope,
     classify_failure,
+};
+pub use l3_synthesis::{
+    L3_COORD_PROJECT_ID, L3_COORD_RESOURCE_POOL, L3_DEV_ACTOR, L3_QA_ACTOR, L3SynthesisCycleReport, L3SynthesisOutcome,
+    run_l3_missing_skill_synthesis_cycle, synthesize_executable_skill_for_pattern, validate_synthesized_script_safety,
 };
 pub(crate) use lesson_delivery::{
     LessonDeliveryRequest, LessonDeliveryWriteUnconfirmed, LessonPhysicalIdentity, persist_lesson_delivery,
@@ -133,6 +132,8 @@ pub use migrate::{MigrationAction, MigrationEntry, MigrationPlan, MigrationRepor
 pub use operator_import::ExecutableImport;
 pub use product::*;
 pub use projection::ProjectionRepair;
+#[cfg(test)]
+pub(crate) use proposal::proposal_id_of;
 pub use proposal::{
     AppliedEdit, AttemptOutcome, AttemptRecord, AuthorBinding, BoundedDiff, BudgetRecord, DescriptionChange, EditOp,
     MAX_PROPOSAL_ATTEMPTS, MAX_PROPOSAL_LISTING, ProposalBasis, ProposalFailure, ProposalFailureKind, ProposalStatus,
@@ -155,12 +156,12 @@ pub use receipts::{
 };
 pub use rejection::{NewRejection, ProposalOperation, RejectionRecord, material_digest};
 pub use review::{ReviewCheck, ReviewFinding, SOURCE_REVIEW_IDENTITY, SourceReviewOutcome, SourceReviewRecord};
-pub(in crate::skills::lifecycle) use service::{GateReviewPin, VerifiedGateReviewHistory};
 pub use service::{
-    AutoEvaluationReport, LifecycleLimits, LifecycleMode, LifecycleStatus, MIN_PUBLICATION_CASES_FLOOR, ProposalDetail, ProposalSummary,
-    ReviewSummary, ServiceError, SkillsLifecycleService, SkillsLifecycleSettings, SkippedProposal, StartupReport,
-    StartupSummary, SuiteRegistry, default_gate_policy,
+    AutoEvaluationReport, LifecycleLimits, LifecycleMode, LifecycleStatus, MIN_PUBLICATION_CASES_FLOOR, ProposalDetail,
+    ProposalSummary, ReviewSummary, ServiceError, SkillsLifecycleService, SkillsLifecycleSettings, SkippedProposal,
+    StartupReport, StartupSummary, SuiteRegistry, default_gate_policy,
 };
+pub(in crate::skills::lifecycle) use service::{GateReviewPin, VerifiedGateReviewHistory};
 pub use store::{SkillLifecycleStore, VerifiedRevision, WriteOutcome, record_digest};
 pub use suite::{
     EvalCase, EvalSplit, EvalSuite, FixtureFile, FrozenSuite, MAX_ALLOWED_REGRESSIONS, MAX_HOLDOUT_ATTEMPTS,

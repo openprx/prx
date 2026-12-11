@@ -31,19 +31,6 @@ const CODE_KEYWORDS_ASCII: &[&str] = &[
     "segfault",
 ];
 
-const CODE_KEYWORDS_CJK: &[&str] = &[
-    "代码",
-    "源码",
-    "编译",
-    "调试",
-    "重构",
-    "函数",
-    "报错",
-    "修复bug",
-    "单元测试",
-    "补丁",
-];
-
 const SUMMARY_KEYWORDS_ASCII: &[&str] = &[
     "summary",
     "summarize",
@@ -54,8 +41,6 @@ const SUMMARY_KEYWORDS_ASCII: &[&str] = &[
     "tl;dr",
     "recap",
 ];
-
-const SUMMARY_KEYWORDS_CJK: &[&str] = &["总结", "摘要", "概括", "提炼", "翻译", "译成", "简述"];
 
 const ANALYSIS_KEYWORDS_ASCII: &[&str] = &[
     "analyze",
@@ -72,24 +57,14 @@ const ANALYSIS_KEYWORDS_ASCII: &[&str] = &[
     "architecture",
 ];
 
-const ANALYSIS_KEYWORDS_CJK: &[&str] = &[
-    "分析",
-    "审计",
-    "评估",
-    "对比",
-    "比较",
-    "优缺点",
-    "架构",
-    "瓶颈",
-    "评分",
-];
-
 fn has_structural_code_markers(message: &str) -> bool {
     message.contains("```")
         || message.contains("pub fn ")
         || message.contains("async fn ")
         || message.contains("pub struct ")
         || message.contains("let mut ")
+        || message.contains(".rs:")
+        || message.contains("error[e0")
 }
 
 pub fn infer_router_intent(task_intent: TaskIntent, message: &str) -> RouterIntent {
@@ -103,22 +78,15 @@ pub fn infer_router_intent(task_intent: TaskIntent, message: &str) -> RouterInte
 
     let lower = message.to_lowercase();
 
-    if has_structural_code_markers(&lower)
-        || CODE_KEYWORDS_ASCII.iter().any(|keyword| lower.contains(keyword))
-        || CODE_KEYWORDS_CJK.iter().any(|keyword| message.contains(keyword))
-    {
+    if has_structural_code_markers(&lower) || CODE_KEYWORDS_ASCII.iter().any(|keyword| lower.contains(keyword)) {
         return RouterIntent::Code;
     }
 
-    if SUMMARY_KEYWORDS_ASCII.iter().any(|keyword| lower.contains(keyword))
-        || SUMMARY_KEYWORDS_CJK.iter().any(|keyword| message.contains(keyword))
-    {
+    if SUMMARY_KEYWORDS_ASCII.iter().any(|keyword| lower.contains(keyword)) {
         return RouterIntent::Summary;
     }
 
-    if ANALYSIS_KEYWORDS_ASCII.iter().any(|keyword| lower.contains(keyword))
-        || ANALYSIS_KEYWORDS_CJK.iter().any(|keyword| message.contains(keyword))
-    {
+    if ANALYSIS_KEYWORDS_ASCII.iter().any(|keyword| lower.contains(keyword)) {
         return RouterIntent::Analysis;
     }
 
@@ -152,17 +120,20 @@ mod tests {
     }
 
     #[test]
-    fn infer_cjk_and_structural_intents() {
+    fn infer_structural_and_extended_intents() {
         assert_eq!(
-            infer_router_intent(TaskIntent::Stream, "请帮我重构这段函数并修复编译报错"),
+            infer_router_intent(
+                TaskIntent::Stream,
+                "src/router/mod.rs:42: error[E0308] mismatched types"
+            ),
             RouterIntent::Code
         );
         assert_eq!(
-            infer_router_intent(TaskIntent::Stream, "请重点审计决策体系和路由评分的架构瓶颈"),
+            infer_router_intent(TaskIntent::Stream, "audit the decision plane architecture tradeoff"),
             RouterIntent::Analysis
         );
         assert_eq!(
-            infer_router_intent(TaskIntent::Stream, "请总结并翻译这份发布说明"),
+            infer_router_intent(TaskIntent::Stream, "give a quick tl;dr recap of the release notes"),
             RouterIntent::Summary
         );
         assert_eq!(

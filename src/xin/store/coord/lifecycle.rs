@@ -305,6 +305,7 @@ pub fn record_lifecycle_receipt(config: &Config, input: LifecycleReceiptInput) -
                      lifecycle_stage = ?1,
                      current_run_id = COALESCE(current_run_id, ?2),
                      evidence_json = COALESCE(?3, evidence_json),
+                     lease_epoch = lease_epoch + 1,
                      lease_owner = NULL,
                      lease_expires_at = NULL,
                      updated_at = ?4

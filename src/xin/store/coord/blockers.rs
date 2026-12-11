@@ -227,6 +227,7 @@ pub fn classify_task_outcome_with_class(
     if upper_err.contains("TEST_FAIL")
         || upper_err.contains("ASSERT")
         || upper_err.contains("LOGIC_FAIL")
+        || upper_out.contains("TEST_FAIL")
         || upper_out.contains("TEST FAILED")
         || upper_out.contains("TESTS FAILED")
         || upper_out.contains("ASSERTION FAILED")

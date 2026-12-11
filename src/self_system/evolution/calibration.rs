@@ -21,7 +21,6 @@ use crate::decision_engine::contract::TurnResultClass;
 use crate::decision_engine::observe::{SqliteTelemetryWriter, TELEMETRY_FILE};
 use crate::security::SideEffectGate;
 use crate::security::policy::ResourceRiskLevel;
-use crate::self_system::evolution::analyzer::AnalyzerDataSource;
 use crate::self_system::evolution::ledger_source::LedgerAnalyzerDataSource;
 use crate::self_system::evolution::record::{
     ChangeType, DataBasis, EvolutionLayer, EvolutionLog, EvolutionResult, Outcome,
@@ -115,10 +114,7 @@ pub async fn collect_causal_telemetry_samples(
                     .unwrap_or((None, None));
                 samples.push(CausalTelemetrySample {
                     completed: matches!(outcome.result(), TurnResultClass::Completed),
-                    failed_or_refused: matches!(
-                        outcome.result(),
-                        TurnResultClass::Failed | TurnResultClass::Refused
-                    ),
+                    failed_or_refused: matches!(outcome.result(), TurnResultClass::Failed | TurnResultClass::Refused),
                     duration_ms: outcome.duration_ms(),
                     cost_micro_usd: outcome.cost_micro_usd(),
                     tool_count: outcome.tools().len(),
@@ -156,7 +152,6 @@ pub async fn collect_causal_telemetry_samples(
     Ok(samples)
 }
 
-
 #[cfg(feature = "llm-router")]
 async fn inspect_or_reconcile_router_weights(
     config: &Config,
@@ -165,7 +160,10 @@ async fn inspect_or_reconcile_router_weights(
 ) -> (Option<crate::router::weights::RouterWeightsSnapshot>, bool) {
     let memory_exists = config.workspace_dir.join("memory").exists() || apply_changes;
     if !memory_exists {
-        return (Some(crate::router::weights::RouterWeightsSnapshot::from_base(&config.router)), false);
+        return (
+            Some(crate::router::weights::RouterWeightsSnapshot::from_base(&config.router)),
+            false,
+        );
     }
     let Ok(memory) = crate::memory::create_memory_with_storage_and_routes(
         &config.memory,
@@ -174,16 +172,21 @@ async fn inspect_or_reconcile_router_weights(
         &config.workspace_dir,
         crate::memory::EmbeddingRootCredential::from_config(config),
     ) else {
-        return (Some(crate::router::weights::RouterWeightsSnapshot::from_base(&config.router)), false);
+        return (
+            Some(crate::router::weights::RouterWeightsSnapshot::from_base(&config.router)),
+            false,
+        );
     };
     let mut snapshot = crate::router::weights::load_router_weights(memory.as_ref(), &config.router).await;
-    if apply_changes && causal.sample_count >= crate::config::manage::mutation::decision_engine::MIN_CAUSAL_CALIBRATION_SAMPLES {
-        let changed = snapshot.reconcile_from_lcb(
-            &config.router,
-            causal.completed_rate_lcb,
-            causal.p90_duration_ms,
-        );
-        if changed && crate::router::weights::persist_router_weights(&snapshot, memory.as_ref()).await.is_ok() {
+    if apply_changes
+        && causal.sample_count >= crate::config::manage::mutation::decision_engine::MIN_CAUSAL_CALIBRATION_SAMPLES
+    {
+        let changed = snapshot.reconcile_from_lcb(&config.router, causal.completed_rate_lcb, causal.p90_duration_ms);
+        if changed
+            && crate::router::weights::persist_router_weights(&snapshot, memory.as_ref())
+                .await
+                .is_ok()
+        {
             return (Some(snapshot), true);
         }
     }
@@ -255,10 +258,10 @@ pub async fn run_l1_causal_calibration(
         });
     }
 
-    let transactions = match shared_config {
-        Some(shared) => ConfigTransactions::new(shared),
-        None => ConfigTransactions::new(crate::config::new_shared(config.clone())).deferring_activation(),
-    };
+    let transactions = shared_config.map_or_else(
+        || ConfigTransactions::new(crate::config::new_shared(config.clone())).deferring_activation(),
+        ConfigTransactions::new,
+    );
     let (applied_report, tx_outcome) = if mutations.is_empty() {
         (causal, None)
     } else {
@@ -306,10 +309,7 @@ pub async fn run_l1_causal_calibration(
             change_type: ChangeType::Tune,
             before_value,
             after_value,
-            trigger_reason: format!(
-                "l1_causal_lcb_calibration: {}",
-                applied_report.changed_keys.join(",")
-            ),
+            trigger_reason: format!("l1_causal_lcb_calibration: {}", applied_report.changed_keys.join(",")),
             data_basis: DataBasis {
                 sample_count: u32::try_from(applied_report.sample_count).unwrap_or(u32::MAX),
                 time_range_days: 30,
@@ -358,11 +358,14 @@ mod tests {
         for idx in 0..16 {
             let decision_id = format!("dec-{idx:02}");
             let mut global = BTreeMap::new();
-            global.insert("route_confidence".to_string(), IntentValue::Score {
-                distribution: vec![0.2, 0.8],
-                expected: 0.8,
-                confidence: 0.55,
-            });
+            global.insert(
+                "route_confidence".to_string(),
+                IntentValue::Score {
+                    distribution: vec![0.2, 0.8],
+                    expected: 0.8,
+                    confidence: 0.55,
+                },
+            );
             let analysis = IntentAnalysis {
                 decision_id: decision_id.clone(),
                 global,
@@ -376,7 +379,8 @@ mod tests {
             } else {
                 TurnResultClass::Failed
             };
-            let outcome = TurnOutcome::new(Some(decision_id), vec!["file_read".into()], result, Some(200), 1_900).unwrap();
+            let outcome =
+                TurnOutcome::new(Some(decision_id), vec!["file_read".into()], result, Some(200), 1_900).unwrap();
             writer.append_fifo(TelemetryRecord::Outcome(outcome), 100).unwrap();
         }
 

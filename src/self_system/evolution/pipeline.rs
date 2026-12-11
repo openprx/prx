@@ -322,19 +322,20 @@ impl EvolutionPipeline {
         // verify any active `<workspace>/self/tcb/freeze_seal.json` and ensure the
         // selected candidate target lies strictly outside TCB-protected paths before
         // authorizing or running any evolution engine.
-        if let Err(tcb_err) = crate::self_system::tcb::enforce_tcb_for_workspace(&self.workspace_root)
-            .and_then(|_| {
+        if let Err(tcb_err) = crate::self_system::tcb::enforce_tcb_for_workspace(&self.workspace_root).and_then(|_| {
+            for target_val in selected_candidate.target.values() {
                 crate::self_system::tcb::verify_mutation_target_outside_tcb(
-                    Path::new(&selected_candidate.target),
+                    Path::new(target_val),
                     &self.workspace_root,
-                )
-            })
-        {
+                )?;
+            }
+            Ok(())
+        }) {
             let reason = tcb_err.to_string();
             tracing::error!(
                 layer = ?layer,
                 experiment_id = %experiment_id,
-                target = %selected_candidate.target,
+                target = ?selected_candidate.target,
                 reason = %reason,
                 "evolution commit blocked by L4 TCB immutable kernel guard; engine skipped"
             );
@@ -806,13 +807,12 @@ fn metrics_for_candidate(candidate: &EvolutionCandidate, trend: &TrendAnalysis) 
             .find(|cluster| &cluster.pattern == pattern)
             .map_or(0.05, |cluster| (f64::from(cluster.count) * 0.02).clamp(0.03, 0.18))
     } else if candidate.target.contains_key("config_snapshot_hash") {
-        trend.lowest_efficiency_config.as_ref().map_or(0.04, |eff| {
-            if eff.token_per_success > 0.0 {
-                0.045
-            } else {
-                0.03
-            }
-        })
+        trend.lowest_efficiency_config.as_ref().map_or(
+            0.04,
+            |eff| {
+                if eff.token_per_success > 0.0 { 0.045 } else { 0.03 }
+            },
+        )
     } else {
         match candidate.priority {
             CandidatePriority::High => 0.07,

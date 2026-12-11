@@ -118,6 +118,15 @@ pub fn record_dev_delivery(config: &Config, input: DevDeliveryInput) -> Result<L
                 task: Box::new(existing),
             });
         }
+        if existing.status == "pending_verification" {
+            return Ok(LifecycleReceiptOutcome::GateRejected {
+                reason: format!(
+                    "delivery_rejected_pending_verification: task '{}' requires task_verify_state resolution before delivery",
+                    existing.task_id
+                ),
+                task: Box::new(existing),
+            });
+        }
         if let (Some(sub_run), Some(cur_run)) = (submitted_run.as_deref(), existing.current_run_id.as_deref())
             && sub_run != cur_run
         {
@@ -273,6 +282,15 @@ pub fn evaluate_qa_gate(config: &Config, input: QaEvaluationInput) -> Result<Lif
                 task: Box::new(existing),
             });
         }
+        if existing.status == "pending_verification" {
+            return Ok(LifecycleReceiptOutcome::GateRejected {
+                reason: format!(
+                    "qa_gate_rejected: task '{}' is in pending_verification and requires task_verify_state resolution before QA acceptance",
+                    existing.task_id
+                ),
+                task: Box::new(existing),
+            });
+        }
         if let (Some(sub_run), Some(cur_run)) = (submitted_run.as_deref(), existing.current_run_id.as_deref())
             && sub_run != cur_run
         {
@@ -367,6 +385,10 @@ pub fn evaluate_qa_gate(config: &Config, input: QaEvaluationInput) -> Result<Lif
             .then_some(clean_qa);
             let record_mode =
                 (!clean_mode.starts_with("invalid:") && clean_mode != "unspecified").then_some(clean_mode);
+            let display_verdict = match clean_verdict {
+                "failed" | "uncertain" => Some(clean_verdict),
+                _ => None,
+            };
             conn.execute(
                 "UPDATE xin_tasks
                  SET version = version + 1,
@@ -374,7 +396,7 @@ pub fn evaluate_qa_gate(config: &Config, input: QaEvaluationInput) -> Result<Lif
                      coord_status = ?2,
                      qa_actor = COALESCE(?3, qa_actor),
                      verification_mode = COALESCE(?4, verification_mode),
-                     qa_verdict = ?5,
+                     qa_verdict = COALESCE(?5, qa_verdict, 'gate_rejected'),
                      wait_reason = ?6,
                      updated_at = ?7,
                      last_output = COALESCE(?8, last_output)
@@ -384,7 +406,7 @@ pub fn evaluate_qa_gate(config: &Config, input: QaEvaluationInput) -> Result<Lif
                     hold_status,
                     record_actor,
                     record_mode,
-                    clean_verdict,
+                    display_verdict,
                     reason,
                     now_str,
                     bounded_summary,
