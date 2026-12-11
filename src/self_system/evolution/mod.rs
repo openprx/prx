@@ -7,6 +7,7 @@ pub mod cycle_types;
 pub mod engine;
 pub mod gate;
 pub mod judge;
+pub mod ledger_source;
 pub mod memory_safety;
 pub mod pipeline;
 pub mod prompt_evolution;
@@ -18,7 +19,7 @@ pub mod scheduler;
 pub mod storage;
 pub mod trace;
 
-pub use analyzer::{CandidatePriority, EvolutionAnalyzer, EvolutionCandidate, TrendAnalysis};
+pub use analyzer::{AnalyzerDataSource, CandidatePriority, EvolutionAnalyzer, EvolutionCandidate, TrendAnalysis};
 pub use config::{
     EvolutionConfig, EvolutionMode, EvolutionRetentionConfig, EvolutionRuntimeConfig, SharedEvolutionConfig,
     new_shared_evolution_config,
@@ -28,6 +29,7 @@ pub use cycle_types::{
     EvolutionValidation, FitnessTrend, RiskLevel, ValidationStatus,
 };
 pub use engine::{CycleResult, EngineCycleInput, EvolutionEngine, FileChange, PendingChange, run_engine_cycle};
+pub use ledger_source::LedgerAnalyzerDataSource;
 pub use memory_safety::{MemorySafetyFilter, SafetyIssueKind, SourceMetadata};
 pub use pipeline::{CommitDecision, EvolutionPipeline, EvolutionTrigger, JudgeOutcome, PipelineRunReport};
 pub use prompt_evolution::PromptEvolutionEngine;

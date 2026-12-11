@@ -652,6 +652,34 @@ struct RecordingEstimate {
 }
 
 impl SkillLifecycleStore {
+    /// Lists up to [`UNCOVERED_RECORDING_LIMIT`] learning-eligible terminal experiences
+    /// verified against owner scope and private permissions.
+    pub fn list_learning_experiences(&self) -> Result<Vec<SkillExperience>, LifecycleError> {
+        let dir = self.root().join(EXPERIENCES_DIR);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(LifecycleError::io(&dir, e)),
+        };
+        let mut records = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| LifecycleError::io(&dir, e))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(id) = name.strip_suffix(".json").filter(|id| is_experience_id(id)) else {
+                continue;
+            };
+            if let Some(record) = self.read_experience_by_id(id)?
+                && record.learning_eligible()
+            {
+                records.push(record);
+                if records.len() >= UNCOVERED_RECORDING_LIMIT {
+                    break;
+                }
+            }
+        }
+        Ok(records)
+    }
+
     /// Number of experience records, counting at most `limit`.
     fn experience_count_up_to(&self, limit: usize) -> Result<usize, LifecycleError> {
         let dir = self.root().join(EXPERIENCES_DIR);

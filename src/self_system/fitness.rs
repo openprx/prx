@@ -20,6 +20,7 @@ const WEIGHT_TASK_QUALITY: f64 = 7.0 / 18.0;
 const WEIGHT_NO_REPEAT: f64 = 5.0 / 18.0;
 const WEIGHT_PROACTIVE: f64 = 2.0 / 9.0;
 const WEIGHT_LEARNING: f64 = 0.0;
+const WEIGHT_LEARNING_ACTIVE: f64 = 0.10;
 const WEIGHT_EFFICIENCY: f64 = 1.0 / 9.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,22 +201,31 @@ async fn build_fitness_report(memory: &dyn Memory, config: &Config, window: Wind
         |error| event_ledger_unavailable("tool.execution.finalized", error),
     );
     let proactive = proactive_from_cron_runs(config, window, min_samples);
-    let learning = MetricResult::unavailable(serde_json::json!({
-        "source": "retrieval_outcome",
-        "reason": "no durable retrieval usefulness outcome is recorded yet",
-        "required_evidence": "retrieval selection linked to a later successful terminal outcome"
-    }));
+    let learning = learning_from_skill_lifecycle(config, window, min_samples);
     let efficiency = event_error.as_ref().map_or_else(
         || efficiency_from_events(&day_events, &baseline_events, min_samples),
         |error| event_ledger_unavailable("turn.finalized", error),
     );
 
+    let effective_weights = if learning.score.is_some() {
+        let scale = 1.0 - WEIGHT_LEARNING_ACTIVE;
+        FitnessWeights {
+            task_quality: WEIGHT_TASK_QUALITY * scale,
+            no_repeat: WEIGHT_NO_REPEAT * scale,
+            proactive: WEIGHT_PROACTIVE * scale,
+            learning: WEIGHT_LEARNING_ACTIVE,
+            efficiency: WEIGHT_EFFICIENCY * scale,
+        }
+    } else {
+        FitnessWeights::default()
+    };
+
     let metrics = [
-        (&task_quality, WEIGHT_TASK_QUALITY),
-        (&no_repeat, WEIGHT_NO_REPEAT),
-        (&proactive, WEIGHT_PROACTIVE),
-        (&learning, WEIGHT_LEARNING),
-        (&efficiency, WEIGHT_EFFICIENCY),
+        (&task_quality, effective_weights.task_quality),
+        (&no_repeat, effective_weights.no_repeat),
+        (&proactive, effective_weights.proactive),
+        (&learning, effective_weights.learning),
+        (&efficiency, effective_weights.efficiency),
     ];
     let coverage: f64 = metrics
         .iter()
@@ -269,7 +279,7 @@ async fn build_fitness_report(memory: &dyn Memory, config: &Config, window: Wind
             learning: learning.status,
             efficiency: efficiency.status,
         },
-        weights: FitnessWeights::default(),
+        weights: effective_weights,
         final_score,
         confidence,
         coverage: clamp_0_1(coverage),
@@ -461,6 +471,72 @@ fn proactive_from_cron_runs(config: &Config, window: WindowBounds, min_samples: 
     MetricResult::available(
         successes as f64 / runs as f64,
         sample_confidence(runs, min_samples),
+        evidence,
+    )
+}
+
+fn learning_from_skill_lifecycle(config: &Config, window: WindowBounds, min_samples: usize) -> MetricResult {
+    use crate::skills::lifecycle::{ExperienceOutcome, SkillLifecycleStore};
+
+    let Some(owner) = config.skills_lifecycle.owner().ok().flatten() else {
+        return MetricResult::unavailable(serde_json::json!({
+            "source": "skills_lifecycle.experiences",
+            "reason": "no durable retrieval usefulness outcome is recorded yet",
+            "required_evidence": "hydrated skill selection linked to a terminal outcome"
+        }));
+    };
+    let Ok(Some(store)) = SkillLifecycleStore::open_existing(&config.workspace_dir, owner) else {
+        return MetricResult::unavailable(serde_json::json!({
+            "source": "skills_lifecycle.experiences",
+            "reason": "skill lifecycle store has not recorded experiences yet"
+        }));
+    };
+    let Ok(experiences) = store.list_learning_experiences() else {
+        return MetricResult::unavailable(serde_json::json!({
+            "source": "skills_lifecycle.experiences",
+            "reason": "skill lifecycle experiences could not be read"
+        }));
+    };
+
+    let mut hydrated_success = 0_usize;
+    let mut hydrated_failure = 0_usize;
+    for exp in experiences {
+        if exp.hydration_receipts.is_empty() {
+            continue;
+        }
+        let Some(terminal) = exp.terminal.as_ref() else {
+            continue;
+        };
+        if terminal.joined_at < window.start || terminal.joined_at >= window.end {
+            continue;
+        }
+        match terminal.outcome {
+            ExperienceOutcome::Success => hydrated_success += 1,
+            ExperienceOutcome::Failure => hydrated_failure += 1,
+            _ => {}
+        }
+    }
+
+    let samples = hydrated_success + hydrated_failure;
+    if samples == 0 {
+        return MetricResult::unavailable(serde_json::json!({
+            "source": "skills_lifecycle.experiences",
+            "reason": "no hydrated skill terminals closed within this calendar window"
+        }));
+    }
+    let evidence = serde_json::json!({
+        "source": "skills_lifecycle.experiences",
+        "hydrated_success": hydrated_success,
+        "hydrated_failure": hydrated_failure,
+        "samples": samples,
+        "min_samples": min_samples
+    });
+    if samples < min_samples {
+        return MetricResult::insufficient(evidence);
+    }
+    MetricResult::available(
+        hydrated_success as f64 / samples as f64,
+        sample_confidence(samples, min_samples),
         evidence,
     )
 }

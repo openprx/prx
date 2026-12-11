@@ -3,7 +3,7 @@
 
 use crate::config::Config;
 use crate::self_system::evolution::{
-    AsyncJsonlWriter, CircuitBreakerState, EvolutionAnalyzer, EvolutionConfig, EvolutionLayer, EvolutionLog,
+    AnalyzerDataSource, AsyncJsonlWriter, CircuitBreakerState, EvolutionAnalyzer, EvolutionConfig, EvolutionLayer, EvolutionLog,
     EvolutionMode, EvolutionPipeline, EvolutionResult, EvolutionRetentionConfig, EvolutionRuntimeConfig,
     EvolutionTrigger, JsonlRetentionPolicy, JsonlStoragePaths, MemoryAccessLog, PromptEvolutionEngine,
     new_shared_evolution_config,
@@ -91,9 +91,33 @@ async fn handle_status(as_json: bool, config: &Config) -> Result<()> {
     let (cfg, _path, _exists) = load_evolution_config(config).await?;
     let storage_root = resolve_storage_root(config, &cfg.runtime)?;
 
-    let decisions =
-        read_all_jsonl::<crate::self_system::evolution::DecisionLog>(&storage_root.join("decisions")).await?;
-    let memory = read_all_jsonl::<MemoryAccessLog>(&storage_root.join("memory_access")).await?;
+    let (decisions, memory) = if let Ok(writer) = AsyncJsonlWriter::new(
+        JsonlStoragePaths::new(storage_root.clone()),
+        retention_from_runtime(&cfg.runtime.retention),
+        cfg.runtime.batch_size,
+    )
+    .await
+    {
+        let writer = Arc::new(writer);
+        if let Some(source) =
+            crate::self_system::evolution::LedgerAnalyzerDataSource::from_config(config, writer)
+        {
+            let since = Utc::now() - chrono::Duration::days(i64::from(cfg.runtime.retention.cold_days.max(30)));
+            let dec = source.read_decisions_since(since).await.unwrap_or_default();
+            let mem = source.read_memory_access_since(since).await.unwrap_or_default();
+            (dec, mem)
+        } else {
+            (
+                read_all_jsonl::<crate::self_system::evolution::DecisionLog>(&storage_root.join("decisions")).await?,
+                read_all_jsonl::<MemoryAccessLog>(&storage_root.join("memory_access")).await?,
+            )
+        }
+    } else {
+        (
+            read_all_jsonl::<crate::self_system::evolution::DecisionLog>(&storage_root.join("decisions")).await?,
+            read_all_jsonl::<MemoryAccessLog>(&storage_root.join("memory_access")).await?,
+        )
+    };
     let mut evolution = read_all_jsonl::<EvolutionLog>(&storage_root.join("evolution")).await?;
 
     evolution.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
@@ -300,7 +324,13 @@ async fn handle_trigger_owned(as_json: bool, config: &Config, layer: Option<Evol
         .await?,
     );
 
-    let analyzer = Arc::new(EvolutionAnalyzer::new(writer.clone(), storage_root.join("analysis")));
+    let mut analyzer_inner = EvolutionAnalyzer::new(writer.clone(), storage_root.join("analysis"));
+    if let Some(source) =
+        crate::self_system::evolution::LedgerAnalyzerDataSource::from_config(config, writer.clone())
+    {
+        analyzer_inner = analyzer_inner.with_data_source(source);
+    }
+    let analyzer = Arc::new(analyzer_inner);
     let writer_for_engine = writer.clone();
 
     // FIX-P0-40: the manual `prx evolution trigger` path is a production entry

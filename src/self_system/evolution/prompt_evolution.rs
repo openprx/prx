@@ -130,6 +130,39 @@ impl PromptEvolutionEngine {
         }
     }
 
+    fn grade_mutation_severity(
+        requested: &PromptMutationType,
+        before: &str,
+        after: &str,
+        diff_ratio_hint: Option<f64>,
+    ) -> u8 {
+        if before == after {
+            return 1;
+        }
+        let ratio = diff_ratio_hint.unwrap_or_else(|| {
+            let before_lines: Vec<&str> = before.lines().collect();
+            let after_lines: Vec<&str> = after.lines().collect();
+            let baseline = before_lines.len().max(1);
+            let removed = before_lines.iter().filter(|line| !after_lines.contains(line)).count();
+            let added = after_lines.iter().filter(|line| !before_lines.contains(line)).count();
+            (removed + added) as f64 / baseline as f64
+        });
+        let diff_severity = if ratio <= 0.08 {
+            Self::severity(&PromptMutationType::FineTune)
+        } else if ratio <= 0.16 {
+            Self::severity(&PromptMutationType::Reorder)
+        } else if ratio <= 0.30 {
+            Self::severity(&PromptMutationType::AddRemove)
+        } else {
+            Self::severity(&PromptMutationType::Rewrite)
+        };
+        if matches!(requested, PromptMutationType::Rewrite) && ratio > 0.16 {
+            Self::severity(&PromptMutationType::Rewrite)
+        } else {
+            diff_severity
+        }
+    }
+
     /// Build an owner-safe summary of a proposed prompt for DraftOnly persistence.
     ///
     /// Never includes the full prompt body; only a sha256 digest plus size metadata so
@@ -269,7 +302,7 @@ impl EvolutionEngine for PromptEvolutionEngine {
             .as_ref()
             .context("no managed evolution proposer is available")?;
         let name = managed_skill_name(&relative_target).context("invalid managed prompt target")?;
-        let (after, provenance, managed_target) = {
+        let (after, provenance, managed_target, diff_ratio_hint) = {
             let service = self
                 .lifecycle
                 .as_ref()
@@ -299,6 +332,10 @@ impl EvolutionEngine for PromptEvolutionEngine {
                 "input_sha256": attempt.prompt_sha256, "output_sha256": sha256_hex(&content),
                 "evidence_ids": draft.evidence_ids, "lifecycle_proposal_id": draft.proposal_id,
             }))?;
+            let diff_ratio = draft.diff.as_ref().map(|d| {
+                let denom = d.baseline_tokens.max(1) as f64;
+                d.changed_tokens as f64 / denom
+            });
             let target = ChangeTarget::SkillRevision {
                 proposal_id: draft.proposal_id,
                 skill_id: draft.skill_id.to_string(),
@@ -307,12 +344,12 @@ impl EvolutionEngine for PromptEvolutionEngine {
                     .context("lifecycle proposal has no candidate")?
                     .to_string(),
             };
-            (content, provenance, target)
+            (content, provenance, target, diff_ratio)
         };
         Self::validate_safety(&before, &after, &prompt_cfg.blocked_keywords)?;
 
-        // A whole-document model reply is a rewrite, regardless of the requested category.
-        let severity = Self::severity(&PromptMutationType::Rewrite);
+        // Grade severity from actual bounded token/line edit fraction rather than assuming a full rewrite.
+        let severity = Self::grade_mutation_severity(&mutation_type, &before, &after, diff_ratio_hint);
         let needs_human_approval = severity > prompt_cfg.human_approval_severity;
         let diff = Self::generate_diff(&before, &after);
 
@@ -468,7 +505,7 @@ mod tests {
             let model = ManagedPromptModel::new("Verify the result before reporting completion.");
             let mut cfg = config();
             cfg.runtime.mode = mode.clone();
-            cfg.prompt.human_approval_severity = 3;
+            cfg.prompt.human_approval_severity = 0;
             cfg.prompt.mutable_files = vec!["skills/a/SKILL.md".into()];
             let path = dir.path().join("skills/a/SKILL.md");
             let original = fs::read_to_string(&path).await.unwrap();

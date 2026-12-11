@@ -266,7 +266,7 @@ impl EvolutionPipeline {
         let mut gate_rejections = Vec::new();
         let mut passed_candidates = Vec::new();
         for candidate in &trend.candidates {
-            let metrics = metrics_for_candidate(candidate);
+            let metrics = metrics_for_candidate(candidate, &trend);
             match self.gate.evaluate(candidate, &metrics) {
                 GateResult::Passed => passed_candidates.push(candidate.clone()),
                 GateResult::Rejected(rejection) => gate_rejections.push(rejection),
@@ -744,18 +744,81 @@ const fn candidate_priority_rank(candidate: &EvolutionCandidate) -> u8 {
     }
 }
 
-const fn metrics_for_candidate(candidate: &EvolutionCandidate) -> GateMetrics {
-    let average_improvement = match candidate.priority {
-        CandidatePriority::High => 0.08,
-        CandidatePriority::Medium => 0.05,
-        CandidatePriority::Low => 0.03,
+fn metrics_for_candidate(candidate: &EvolutionCandidate, trend: &TrendAnalysis) -> GateMetrics {
+    let evidence_boost = ((candidate.evidence_ids.len().min(10) as f64) * 0.005).min(0.05);
+    let signal_improvement = if candidate.target.contains_key("task_type") {
+        trend
+            .weakest_task_type
+            .as_ref()
+            .map_or(0.06, |weak| (weak.failure_rate * 0.35).clamp(0.01, 0.25))
+    } else if let Some(mem_id) = candidate.target.get("memory_id") {
+        trend
+            .noise_memories
+            .iter()
+            .find(|item| &item.memory_id == mem_id)
+            .map_or(0.06, |noise| (f64::from(noise.load_count) * 0.025).clamp(0.03, 0.20))
+    } else if let Some(pattern) = candidate.target.get("user_correction_pattern") {
+        trend
+            .user_correction_clusters
+            .iter()
+            .find(|cluster| &cluster.pattern == pattern)
+            .map_or(0.05, |cluster| (f64::from(cluster.count) * 0.02).clamp(0.03, 0.18))
+    } else if candidate.target.contains_key("config_snapshot_hash") {
+        trend.lowest_efficiency_config.as_ref().map_or(0.04, |eff| {
+            if eff.token_per_success > 0.0 {
+                0.045
+            } else {
+                0.03
+            }
+        })
+    } else {
+        match candidate.priority {
+            CandidatePriority::High => 0.07,
+            CandidatePriority::Medium => 0.045,
+            CandidatePriority::Low => 0.03,
+        }
     };
+    let average_improvement = (signal_improvement + evidence_boost).clamp(0.0, 0.50);
+
+    // Empirical holdout regression and token degradation across observed daily digests.
+    let (holdout_regression, token_degradation) = empirical_window_drift(&trend.digests);
 
     GateMetrics {
         average_improvement,
-        holdout_regression: -0.01,
-        token_degradation: 0.02,
+        holdout_regression,
+        token_degradation,
     }
+}
+
+fn empirical_window_drift(digests: &[DailyDigest]) -> (f64, f64) {
+    let active: Vec<&DailyDigest> = digests.iter().filter(|d| d.total_tasks > 0).collect();
+    let Some((&latest, earlier)) = active.split_last() else {
+        return (0.0, 0.0);
+    };
+    if earlier.is_empty() {
+        return (0.0, 0.0);
+    }
+
+    let digest_success_rate = |d: &DailyDigest| -> f64 {
+        if d.total_tasks == 0 {
+            1.0
+        } else {
+            f64::from(d.successful_tasks) / f64::from(d.total_tasks)
+        }
+    };
+
+    let prior_success = earlier.iter().map(|d| digest_success_rate(d)).sum::<f64>() / earlier.len() as f64;
+    let latest_success = digest_success_rate(latest);
+    let holdout_regression = (latest_success - prior_success).min(0.0);
+
+    let prior_tokens = earlier.iter().map(|d| d.avg_tokens_consumed).sum::<f64>() / earlier.len() as f64;
+    let token_degradation = if prior_tokens > f64::EPSILON && latest.avg_tokens_consumed > prior_tokens {
+        ((latest.avg_tokens_consumed - prior_tokens) / prior_tokens).clamp(0.0, 5.0)
+    } else {
+        0.0
+    };
+
+    (holdout_regression, token_degradation)
 }
 
 /// Everything the verdict of one engine cycle needs, owned, so that it can
