@@ -4,6 +4,24 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-11
+
+### Added
+
+- **Deterministic Ordinary Project Task Coordination & Reliability (`PRX-REQ-AUTO-01`, `AUTO-01..AUTO-09`)**:
+  - Extended `xin/tasks.db` (non-destructive `v5 -> v6` migration) and `project_coord` with DAG-validated persistent task dependencies (`task_register`, `task_reconcile`), `0`-execution gating on unmet dependencies, and deduplicated stage-ready coordination notifications (`xin_coord_notices` + `StageCompletionCoordinator`) that queue behind active turns without interruption (`0` busy interruptions, `0` wakeups when no approved follow-up is ready).
+  - Added 4-stage monotonic result receipts (`executed -> delivered -> acknowledged -> accepted`) with `lease_epoch` CAS fencing, `pending_verification` crash-recovery gating, and idempotent scheduled-result recording (`record_runtime_event_idempotent`).
+  - Added 6-class deterministic blocker classification (`real_failure`, `resource_wait`, `dependency_missing`, `not_executed` preserving shell `exit 75` `EX_TEMPFAIL`, `capability_unavailable`, `human_decision_required`), evidence-fingerprint-gated bounded retry (`0` retries without new evidence, max `1` retry with new evidence, 2nd failure -> `blocked`), named resource slot pools (`slot_configure` / `slot_status` / FIFO-within-priority fair queueing), approved local dependency precheck & RAII scratch preparation (`dep_precheck` / `dep_prepare_isolated`), anti-self-certification independent QA exit gates (`task_deliver` / `qa_evaluate`), and hard `project_pause` / `task_cancel` / `human_decision_gate` latches.
+  - Added scheduling execution context capability diagnostics (`schedule_capability_diag`, task card `[Execution Context Capabilities]` headers, `cron` & `chat_schedule` `capabilities` actions, `"cron-chat"` health recognition, and `<workspace>/state/schedule-sources.json` single-active-schedule-source conflict guard with zero privilege expansion).
+
+### Changed
+
+- Completed clean-room modular rewrite across channels, providers, tools, memory, security/auth, runtime, integration tests, and CI workflows, and aligned dual `MIT OR Apache-2.0` copyright and attribution manifests (`LICENSE-MIT`, `LICENSE-APACHE`, `NOTICE`, `README.md`).
+
+### Security
+
+- Upgraded `lettre` to `0.11.26` (`RUSTSEC-2026-0665`..`RUSTSEC-2026-0669`).
+
 ## [0.9.6] - 2026-12-09
 
 ### Added
