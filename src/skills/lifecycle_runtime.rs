@@ -99,6 +99,8 @@ pub struct ScheduledLifecycleSummary {
     pub proposals_accepted: usize,
     pub proposals_published: usize,
     pub regressions_rolled_back: usize,
+    pub executables_synthesized: usize,
+    pub executables_published: usize,
 }
 
 impl ScheduledLifecycleSummary {
@@ -114,6 +116,8 @@ impl ScheduledLifecycleSummary {
             || self.proposals_gated > 0
             || self.proposals_published > 0
             || self.regressions_rolled_back > 0
+            || self.executables_synthesized > 0
+            || self.executables_published > 0
     }
 }
 
@@ -200,6 +204,27 @@ pub async fn run_scheduled_lifecycle_automation(config: &Config) -> anyhow::Resu
         summary.proposals_gated = eval_report.proposals_gated;
         summary.proposals_accepted = eval_report.proposals_accepted;
         summary.proposals_published = eval_report.proposals_published;
+    }
+
+    if config.skills_lifecycle.allow_executable_proposals && service.mode() >= LifecycleMode::Shadow {
+        match crate::skills::lifecycle::run_l3_missing_skill_synthesis_cycle(
+            config,
+            &service,
+            service.mode() == LifecycleMode::Auto,
+        )
+        .await
+        {
+            Ok(l3_report) => {
+                summary.executables_synthesized = l3_report.executables_synthesized;
+                summary.executables_published = l3_report.executables_published;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "scheduled L3 MissingSkill executable synthesis pass skipped"
+                );
+            }
+        }
     }
 
     Ok(summary)

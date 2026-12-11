@@ -429,6 +429,19 @@ mod cli_subcommands {
             #[clap(long)]
             reviewed: Text,
         },
+        /// Synthesize an SL11 executable skill bundle from a MissingSkill pattern inside an isolated
+        /// `xin/coord` worktree, verify it via real-runtime `qa_gate`, and stage or publish it
+        SynthesizeExecutable {
+            /// Specific `MissingSkill` pattern id (picks next unsynthesized eligible pattern when omitted)
+            #[clap(long)]
+            pattern: Option<Text>,
+            /// Optional target skill directory slug (`[a-z0-9][a-z0-9_-]{0,39}`)
+            #[clap(long)]
+            skill: Option<Text>,
+            /// Publish immediately after `qa_gate` passes (requires `mode = "auto"` and `SideEffectGate`)
+            #[clap(long)]
+            publish: bool,
+        },
         /// Run one complete scheduled lifecycle automation pass (suite sync, consolidation,
         /// source review, paired evaluation, gating, auto-publish and regression check).
         Tick,

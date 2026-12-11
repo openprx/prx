@@ -43,6 +43,7 @@ mod identity_evidence;
 mod journal;
 mod judge_deadline;
 mod knowledge;
+pub mod l3_synthesis;
 mod lesson_delivery;
 mod manifest;
 mod migrate;
@@ -113,6 +114,11 @@ pub use gate_judge::{
     MAX_JUDGE_REASON_BYTES, ModelJudge,
 };
 pub use generation::ActiveBinding;
+pub use l3_synthesis::{
+    L3_COORD_PROJECT_ID, L3_COORD_RESOURCE_POOL, L3_DEV_ACTOR, L3_QA_ACTOR,
+    L3SynthesisCycleReport, L3SynthesisOutcome, run_l3_missing_skill_synthesis_cycle,
+    synthesize_executable_skill_for_pattern, validate_synthesized_script_safety,
+};
 pub use journal::{JournalEntry, TransactionId, TransactionKind, TransactionState};
 pub use knowledge::{
     ConfidenceBasis, FailureClass, FailureFacts, KnowledgePattern, MAX_PATTERN_EVIDENCE,

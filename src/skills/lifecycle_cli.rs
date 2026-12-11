@@ -221,6 +221,48 @@ pub(crate) async fn execute(
                 outcome.skill_id, outcome.revision_id, outcome.generation
             ))
         }
+        SkillLifecycleCommands::SynthesizeExecutable {
+            pattern,
+            skill,
+            publish,
+        } => {
+            use crate::skills::lifecycle::{
+                PatternId, run_l3_missing_skill_synthesis_cycle,
+                synthesize_executable_skill_for_pattern,
+            };
+            anyhow::ensure!(
+                config.skills_lifecycle.allow_executable_proposals,
+                "L3 executable synthesis requires `[skills_lifecycle] allow_executable_proposals = true`"
+            );
+            if let Some(raw_id) = pattern {
+                let pattern_id = PatternId::parse(&raw_id).context("invalid --pattern id")?;
+                let loaded = blocking(&service, move |svc| svc.read_missing_skill_pattern(&pattern_id)).await?;
+                let outcome = synthesize_executable_skill_for_pattern(
+                    config,
+                    &service,
+                    &loaded,
+                    skill.as_deref(),
+                    publish,
+                )
+                .await?;
+                if outcome.gate_denied {
+                    bail!(
+                        "L3 executable synthesis blocked by autonomy SideEffectGate: {}",
+                        outcome.gate_reason.unwrap_or_else(|| "high-risk operation denied".to_string())
+                    );
+                }
+                if !outcome.qa_passed {
+                    bail!(
+                        "L3 executable synthesis rejected by xin/coord real-runtime qa_gate: {}",
+                        outcome.qa_summary
+                    );
+                }
+                Ok(serde_json::to_string_pretty(&outcome)?)
+            } else {
+                let cycle = run_l3_missing_skill_synthesis_cycle(config, &service, publish).await?;
+                Ok(serde_json::to_string_pretty(&cycle)?)
+            }
+        }
         SkillLifecycleCommands::Tick => {
             let summary = crate::skills::lifecycle_runtime::run_scheduled_lifecycle_automation(config).await?;
             Ok(serde_json::to_string_pretty(&summary)?)
