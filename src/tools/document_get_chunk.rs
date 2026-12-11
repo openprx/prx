@@ -360,8 +360,8 @@ mod tests {
         let result = tool
             .execute(json!({
                 "chunk_id": "doc-get-1:chunk:0",
-                "_zc_scope_trusted": true,
-                "_zc_scope": {
+                "_prx_scope_vouched": true,
+                "_prx_scope": {
                     "channel": "telegram",
                     "chat_id": "chat-a",
                     "sender": "alice"
@@ -457,8 +457,8 @@ mod tests {
             let result = tool
                 .execute(json!({
                     "chunk_id": chunk_id,
-                    "_zc_scope_trusted": true,
-                    "_zc_scope": isolated_scope,
+                    "_prx_scope_vouched": true,
+                    "_prx_scope": isolated_scope,
                 }))
                 .await
                 .unwrap();
@@ -510,8 +510,8 @@ mod tests {
         let result = tool
             .execute(json!({
                 "chunk_id": "doc-owned-by-b:chunk:0",
-                "_zc_scope_trusted": true,
-                "_zc_scope": {
+                "_prx_scope_vouched": true,
+                "_prx_scope": {
                     "channel": "mcp",
                     "chat_id": "mcp:shared-subject",
                     "sender": "shared-subject",
@@ -585,8 +585,8 @@ mod tests {
             let result = tool
                 .execute(json!({
                     "chunk_id": "doc-no-owner-caller:chunk:0",
-                    "_zc_scope_trusted": true,
-                    "_zc_scope": scope,
+                    "_prx_scope_vouched": true,
+                    "_prx_scope": scope,
                 }))
                 .await
                 .unwrap();
@@ -638,8 +638,8 @@ mod tests {
         let result = tool
             .execute(json!({
                 "chunk_id": "doc-hidden-1:chunk:0",
-                "_zc_scope_trusted": true,
-                "_zc_scope": {
+                "_prx_scope_vouched": true,
+                "_prx_scope": {
                     "channel": "telegram",
                     "chat_id": "chat-b",
                     "sender": "bob"

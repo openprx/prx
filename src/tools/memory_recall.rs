@@ -99,19 +99,19 @@ fn render_recalled_entries(matches: &[MemoryEntry]) -> String {
     buffer
 }
 
-/// Construct an owner-scoped [`MemoryWriteContext`] from the runtime-injected `_zc_scope` envelope.
+/// Construct an owner-scoped [`MemoryWriteContext`] from the runtime-injected `_prx_scope` envelope.
 ///
 /// Untrusted model-supplied scope fields are ignored. When no trusted scope exists, returns `None`
 /// so ACL-enabled recall falls back to an empty anonymous principal context.
 fn parse_scope_ctx(args: &JsonValue) -> Option<MemoryWriteContext> {
     let trusted = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(JsonValue::as_bool)
         .unwrap_or(false);
     if !trusted {
         return None;
     }
-    let scope = args.get("_zc_scope").and_then(JsonValue::as_object)?;
+    let scope = args.get("_prx_scope").and_then(JsonValue::as_object)?;
     let str_field = |key: &str| {
         scope
             .get(key)
@@ -370,8 +370,8 @@ mod tests {
         let recall_tool = MemoryRecallTool::new(backend, false);
         let scoped_payload = json!({
             "query": "Rust",
-            "_zc_scope_trusted": true,
-            "_zc_scope": {
+            "_prx_scope_vouched": true,
+            "_prx_scope": {
                 "channel": "mcp",
                 "chat_type": "gateway",
                 "chat_id": "mcp:shared-subject",

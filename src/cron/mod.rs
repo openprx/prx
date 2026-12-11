@@ -412,19 +412,19 @@ pub fn delivery_principal_from_trusted_scope(args: &'_ serde_json::Value) -> Del
     })
 }
 
-/// Return `_zc_scope` only when `_zc_scope_trusted == true`.
+/// Return `_prx_scope` only when `_prx_scope_vouched == true`.
 fn trusted_scope(args: &'_ serde_json::Value) -> Option<&'_ serde_json::Map<String, serde_json::Value>> {
     let vouched = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if !vouched {
         return Option::None;
     }
-    args.get("_zc_scope").and_then(serde_json::Value::as_object)
+    args.get("_prx_scope").and_then(serde_json::Value::as_object)
 }
 
-/// Build [`CronJobLineage`] from runtime-vouched `_zc_scope` metadata on a tool call.
+/// Build [`CronJobLineage`] from runtime-vouched `_prx_scope` metadata on a tool call.
 pub fn lineage_from_trusted_scope(cfg: &'_ Config, args: &'_ serde_json::Value) -> CronJobLineage {
     let Some(scope) = trusted_scope(args) else {
         return CronJobLineage::default();
@@ -555,8 +555,8 @@ mod tests {
         let dir = TempDir::new().expect("test: tempdir");
         let cfg = make_workspace_cfg(&dir, AutonomyLevel::Full);
         let payload = serde_json::json!({
-            "_zc_scope_trusted": true,
-            "_zc_scope": {
+            "_prx_scope_vouched": true,
+            "_prx_scope": {
                 "sender": "prx_user",
                 "channel": "telegram",
                 "chat_id": "room-7",

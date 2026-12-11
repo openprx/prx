@@ -398,8 +398,8 @@ impl ProvenanceStore {
             crate::tools::transcript_history_lookup::TranscriptHistoryLookupTool::new(Arc::clone(&self.memory))
                 .execute(serde_json::json!({
                     "handoff_event_id": note.get("handoff_event_id"),
-                    "_zc_scope_trusted": true,
-                    "_zc_scope": {
+                    "_prx_scope_vouched": true,
+                    "_prx_scope": {
                         "workspace_id": self.session.workspace_id,
                         "session_key": self.session.session_key,
                         "channel": self.session.channel,

@@ -351,14 +351,14 @@ impl SessionsSendTool {
             ))
         };
         let trusted = args
-            .get("_zc_scope_trusted")
+            .get("_prx_scope_vouched")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
         if !trusted {
             return Err(caller_missing());
         }
         let scope = args
-            .get("_zc_scope")
+            .get("_prx_scope")
             .and_then(serde_json::Value::as_object)
             .ok_or_else(caller_missing)?;
         let session_key = scope
@@ -581,11 +581,11 @@ mod tests {
             json!({
                 "run_id": run_id,
                 "message": message,
-                "_zc_scope": {
+                "_prx_scope": {
                     "owner_id": "owner:ws:agent:issuer-b:subject",
                     "owner_isolated": true,
                 },
-                "_zc_scope_trusted": true,
+                "_prx_scope_vouched": true,
             })
         };
 
@@ -623,8 +623,8 @@ mod tests {
                     .execute(json!({
                         "run_id": run_id,
                         "message": "steer without an owner",
-                        "_zc_scope": scope,
-                        "_zc_scope_trusted": true,
+                        "_prx_scope": scope,
+                        "_prx_scope_vouched": true,
                     }))
                     .await
                     .expect("test: scoped send");
@@ -866,7 +866,7 @@ mod tests {
             .execute(json!({
                 "to": "chat-beta",
                 "message": "from untrusted channel",
-                "_zc_scope": {
+                "_prx_scope": {
                     "sender": "remote-user",
                     "channel": "telegram",
                     "chat_type": "private",
@@ -875,7 +875,7 @@ mod tests {
                     "session_key": "chat:telegram:12345",
                     "runtime_source": "channel"
                 },
-                "_zc_scope_trusted": true,
+                "_prx_scope_vouched": true,
                 "_prx_scope_trusted": false
             }))
             .await;
@@ -889,7 +889,7 @@ mod tests {
             .execute(json!({
                 "to": "chat-beta",
                 "message": "handoff from controller alpha",
-                "_zc_scope": {
+                "_prx_scope": {
                     "sender": "user",
                     "channel": "terminal",
                     "chat_type": "private",
@@ -899,7 +899,7 @@ mod tests {
                     "runtime_source": "chat",
                     "owner_id": owner
                 },
-                "_zc_scope_trusted": true,
+                "_prx_scope_vouched": true,
                 "_prx_scope_trusted": true
             }))
             .await

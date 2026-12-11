@@ -64,10 +64,10 @@ pub(crate) fn owner_id_for_document_principal(principal: &MemoryPrincipal) -> Op
 
 pub(crate) fn parse_scope_principal(args: &serde_json::Value, workspace_id: String) -> MemoryPrincipal {
     let trusted = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    let scope = args.get("_zc_scope").and_then(serde_json::Value::as_object);
+    let scope = args.get("_prx_scope").and_then(serde_json::Value::as_object);
 
     let read_scope = |key: &str| {
         if !trusted {
@@ -85,7 +85,7 @@ pub(crate) fn parse_scope_principal(args: &serde_json::Value, workspace_id: Stri
         workspace_id,
         agent_id: None,
         persona_id: None,
-        // MA-01b3: the resolver stamps from `_zc_scope.session_key`. Console
+        // MA-01b3: the resolver stamps from `_prx_scope.session_key`. Console
         // still authors `chat_id` as the turn session (V02-R6), so that remains
         // the fallback when the session field is absent.
         session_key: read_scope("session_key").or_else(|| read_scope("chat_id")),
@@ -245,7 +245,7 @@ impl Tool for DocumentSearchTool {
             json!({
                 "tool": self.name(),
                 "limit": parse_limit(&args),
-                "scope_trusted": args.get("_zc_scope_trusted").and_then(serde_json::Value::as_bool).unwrap_or(false),
+                "scope_trusted": args.get("_prx_scope_vouched").and_then(serde_json::Value::as_bool).unwrap_or(false),
             }),
         )
         .await;
@@ -412,8 +412,8 @@ mod tests {
         let tool = DocumentSearchTool::new(tmp.path().to_path_buf(), Arc::new(memory));
         let args = json!({
             "query": "source evidence",
-            "_zc_scope_trusted": true,
-            "_zc_scope": {
+            "_prx_scope_vouched": true,
+            "_prx_scope": {
                 "session_key": session,
                 "owner_id": owner,
                 "agent_partition": partition

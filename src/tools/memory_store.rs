@@ -147,14 +147,14 @@ impl DurableMemoryStoreTool {
 
 pub(crate) fn parse_scope_ctx(args: &JsonValue) -> Option<MemoryWriteContext> {
     let trusted = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(JsonValue::as_bool)
         .unwrap_or(false);
     if !trusted {
         return None;
     }
 
-    let scope = args.get("_zc_scope").and_then(JsonValue::as_object)?;
+    let scope = args.get("_prx_scope").and_then(JsonValue::as_object)?;
     let channel = scope.get("channel").and_then(JsonValue::as_str).map(str::to_string);
     let chat_type = scope.get("chat_type").and_then(JsonValue::as_str).map(str::to_string);
     let chat_id = scope.get("chat_id").and_then(JsonValue::as_str).map(str::to_string);
@@ -189,13 +189,13 @@ pub(crate) fn parse_scope_ctx(args: &JsonValue) -> Option<MemoryWriteContext> {
 
 pub(crate) fn trusted_scope_project_id(args: &JsonValue) -> Option<String> {
     let trusted = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(JsonValue::as_bool)
         .unwrap_or(false);
     if !trusted {
         return None;
     }
-    args.get("_zc_scope")?
+    args.get("_prx_scope")?
         .get("project_id")?
         .as_str()
         .map(str::trim)
@@ -300,7 +300,7 @@ impl Tool for DurableMemoryStoreTool {
         let resolved_category = parse_category_argument(raw_cat);
 
         let operation_name = crate::security::approval_operation::memory_write_operation(
-            arguments.get("_zc_principal").and_then(JsonValue::as_str),
+            arguments.get("_prx_principal").and_then(JsonValue::as_str),
         );
         let approval_grant = ApprovalGrant::from_runtime_args(self.name(), &arguments);
         if let Err(gate_denial) = SideEffectGate::new(&crate::tools::effective_autonomy::call_policy(&self.policy))
@@ -480,8 +480,8 @@ mod tests {
         let store_tool = MemoryStoreTool::new(backend, default_policy());
 
         let mut args = approved_store_args("scoped-note", "Scoped memory", None);
-        args["_zc_scope_trusted"] = json!(true);
-        args["_zc_scope"] = json!({
+        args["_prx_scope_vouched"] = json!(true);
+        args["_prx_scope"] = json!({
             "sender": "prx_user",
             "channel": "telegram",
             "chat_type": "private",
@@ -566,8 +566,8 @@ mod tests {
 
     fn r9_args(key: &str, content: &str, owner_id: &str, isolated: bool) -> JsonValue {
         let mut args = approved_store_args(key, content, None);
-        args["_zc_scope_trusted"] = json!(true);
-        args["_zc_scope"] = json!({
+        args["_prx_scope_vouched"] = json!(true);
+        args["_prx_scope"] = json!({
             "owner_id": owner_id,
             "sender": "shared-subject",
             "channel": "mcp",
@@ -576,7 +576,7 @@ mod tests {
             "workspace_id": "ws-r9",
         });
         if isolated {
-            args["_zc_scope"]["owner_isolated"] = json!(true);
+            args["_prx_scope"]["owner_isolated"] = json!(true);
         }
         args
     }
@@ -835,9 +835,9 @@ mod tests {
         let tool = MemoryStoreTool::new(Arc::clone(&memory), default_policy());
         let scoped = |channel: &str, sender: &str, chat_id: &str, operator: bool| {
             let mut args = approved_store_args("surface-note", &format!("{channel} text"), None);
-            args["_zc_scope_trusted"] = json!(true);
+            args["_prx_scope_vouched"] = json!(true);
             args["_prx_scope_trusted"] = json!(operator);
-            args["_zc_scope"] = json!({
+            args["_prx_scope"] = json!({
                 "channel": channel,
                 "sender": sender,
                 "chat_type": "private",

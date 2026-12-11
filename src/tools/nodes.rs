@@ -326,11 +326,11 @@ impl NodesTool {
     }
 
     fn lineage_from_trusted_scope(args: &Value) -> NodeLineage {
-        let trusted = args.get("_zc_scope_trusted").and_then(Value::as_bool).unwrap_or(false);
+        let trusted = args.get("_prx_scope_vouched").and_then(Value::as_bool).unwrap_or(false);
         if !trusted {
             return NodeLineage::default();
         }
-        let Some(scope) = args.get("_zc_scope").and_then(Value::as_object) else {
+        let Some(scope) = args.get("_prx_scope").and_then(Value::as_object) else {
             return NodeLineage::default();
         };
         NodeLineage {

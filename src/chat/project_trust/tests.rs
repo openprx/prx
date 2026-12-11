@@ -69,9 +69,9 @@ impl WorkspaceFixture {
 
 fn trusted_scope_args(mut base: serde_json::Value, workspace_id: &str, project_id: Option<&str>) -> serde_json::Value {
     if let Some(obj) = base.as_object_mut() {
-        obj.insert("_zc_scope_trusted".to_string(), json!(true));
+        obj.insert("_prx_scope_vouched".to_string(), json!(true));
         obj.insert(
-            "_zc_scope".to_string(),
+            "_prx_scope".to_string(),
             json!({
                 "workspace_id": workspace_id,
                 "project_id": project_id,

@@ -158,7 +158,7 @@ struct XinLineageScope {
     topic_id: Option<String>,
     parent_task_id: Option<String>,
     source_message_event_id: Option<String>,
-    /// Session and run of the calling turn (runtime-authored `_zc_scope`).
+    /// Session and run of the calling turn (runtime-authored `_prx_scope`).
     session_key: Option<String>,
     run_id: Option<String>,
 }
@@ -185,13 +185,13 @@ fn scope_text(scope: &serde_json::Map<String, serde_json::Value>, key: &str) -> 
 
 fn parse_xin_lineage_scope(cfg: &Config, args: &serde_json::Value) -> XinLineageScope {
     let trusted = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if !trusted {
         return XinLineageScope::default();
     }
-    let Some(scope) = args.get("_zc_scope").and_then(serde_json::Value::as_object) else {
+    let Some(scope) = args.get("_prx_scope").and_then(serde_json::Value::as_object) else {
         return XinLineageScope::default();
     };
     let channel = scope
@@ -394,8 +394,8 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let config = test_config(&tmp);
         let args = serde_json::json!({
-            "_zc_scope_trusted": true,
-            "_zc_scope": {
+            "_prx_scope_vouched": true,
+            "_prx_scope": {
                 "sender": "alice",
                 "channel": "telegram",
                 "chat_id": "chat-1",
@@ -419,8 +419,8 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let config = test_config(&tmp);
         let args = serde_json::json!({
-            "_zc_scope_trusted": false,
-            "_zc_scope": {
+            "_prx_scope_vouched": false,
+            "_prx_scope": {
                 "owner_id": "owner-forged",
                 "topic_id": "topic-forged"
             }
@@ -577,8 +577,8 @@ mod tests {
                 "action": "add",
                 "name": "private-task",
                 "payload": "inspect",
-                "_zc_scope_trusted": true,
-                "_zc_scope": owner_a
+                "_prx_scope_vouched": true,
+                "_prx_scope": owner_a
             }))
             .await
             .unwrap()
@@ -590,8 +590,8 @@ mod tests {
             .execute(json!({
                 "action": "get",
                 "task_id": task.id,
-                "_zc_scope_trusted": true,
-                "_zc_scope": owner_b
+                "_prx_scope_vouched": true,
+                "_prx_scope": owner_b
             }))
             .await
             .unwrap();
@@ -672,8 +672,8 @@ mod tests {
                 "name": "scoped-shell-task",
                 "execution_mode": "shell",
                 "payload": "echo r31-xin-run-output",
-                "_zc_scope_trusted": true,
-                "_zc_scope": owner_a
+                "_prx_scope_vouched": true,
+                "_prx_scope": owner_a
             }))
             .await
             .unwrap();
@@ -685,8 +685,8 @@ mod tests {
             tool.execute(json!({
                 "action": "run",
                 "task_id": task.id,
-                "_zc_scope_trusted": true,
-                "_zc_scope": owner_a
+                "_prx_scope_vouched": true,
+                "_prx_scope": owner_a
             })),
         )
         .await
@@ -698,8 +698,8 @@ mod tests {
             .execute(json!({
                 "action": "get",
                 "task_id": task.id,
-                "_zc_scope_trusted": true,
-                "_zc_scope": owner_a
+                "_prx_scope_vouched": true,
+                "_prx_scope": owner_a
             }))
             .await
             .unwrap();
@@ -714,8 +714,8 @@ mod tests {
                 "task_id": task.id,
                 "goal_id": "",
                 "step_id": "",
-                "_zc_scope_trusted": true,
-                "_zc_scope": owner_a
+                "_prx_scope_vouched": true,
+                "_prx_scope": owner_a
             }))
             .await
             .unwrap();
@@ -732,8 +732,8 @@ mod tests {
                 "task_id": task.id,
                 "goal_id": "   ",
                 "step_id": "   ",
-                "_zc_scope_trusted": true,
-                "_zc_scope": owner_a
+                "_prx_scope_vouched": true,
+                "_prx_scope": owner_a
             }))
             .await
             .unwrap();
@@ -750,8 +750,8 @@ mod tests {
                 "task_id": task.id,
                 "goal_id": "",
                 "step_id": "",
-                "_zc_scope_trusted": true,
-                "_zc_scope": owner_b
+                "_prx_scope_vouched": true,
+                "_prx_scope": owner_b
             }))
             .await
             .unwrap();
@@ -769,8 +769,8 @@ mod tests {
                 "task_id": "",
                 "goal_id": "",
                 "step_id": "",
-                "_zc_scope_trusted": true,
-                "_zc_scope": owner_a
+                "_prx_scope_vouched": true,
+                "_prx_scope": owner_a
             }))
             .await
             .expect_err("all-empty runs IDs must be rejected by execution contract");
@@ -803,8 +803,8 @@ mod tests {
                 "task_id": task.id,
                 "goal_id": "",
                 "step_id": "",
-                "_zc_scope_trusted": true,
-                "_zc_scope": owner_a
+                "_prx_scope_vouched": true,
+                "_prx_scope": owner_a
             }))
             .await
             .unwrap();
@@ -877,8 +877,8 @@ mod tests {
                 "action": "goal_add",
                 "name": "scoped-goal",
                 "steps": [{"name": "step-one", "execution_mode": "shell", "payload": "echo step-one"}],
-                "_zc_scope_trusted": true,
-                "_zc_scope": owner_a
+                "_prx_scope_vouched": true,
+                "_prx_scope": owner_a
             }))
             .await
             .unwrap();
@@ -891,8 +891,8 @@ mod tests {
                 "task_id": "",
                 "goal_id": goal.id,
                 "step_id": "",
-                "_zc_scope_trusted": true,
-                "_zc_scope": owner_a
+                "_prx_scope_vouched": true,
+                "_prx_scope": owner_a
             }))
             .await
             .unwrap();
@@ -909,8 +909,8 @@ mod tests {
                 "task_id": "   ",
                 "goal_id": goal.id,
                 "step_id": "   ",
-                "_zc_scope_trusted": true,
-                "_zc_scope": owner_a
+                "_prx_scope_vouched": true,
+                "_prx_scope": owner_a
             }))
             .await
             .unwrap();
@@ -922,8 +922,8 @@ mod tests {
                 "task_id": "",
                 "goal_id": goal.id,
                 "step_id": "",
-                "_zc_scope_trusted": true,
-                "_zc_scope": owner_b
+                "_prx_scope_vouched": true,
+                "_prx_scope": owner_b
             }))
             .await
             .unwrap();

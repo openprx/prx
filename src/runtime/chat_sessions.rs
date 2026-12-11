@@ -294,7 +294,7 @@ impl ChatLiveness {
 /// neither of them reads a caller-supplied identity claim:
 /// [`AssignPrincipal::operator_plane`] is minted by a handler that has already
 /// passed the gateway's bearer check, and
-/// [`AssignPrincipal::from_trusted_scope`] reads only the `_zc_*` block the
+/// [`AssignPrincipal::from_trusted_scope`] reads only the `_prx_*` block the
 /// runtime writes immediately before a tool executes
 /// (`crate::tools::execution::RUNTIME_ONLY_ARG_PREFIXES` strips any forged copy
 /// first). A model, an MCP body or an HTTP payload therefore cannot name itself
@@ -323,20 +323,20 @@ impl AssignPrincipal {
 
     /// Build a correspondent principal from runtime-injected tool arguments.
     ///
-    /// Returns `None` unless `_zc_scope_trusted` is literally `true` and the
-    /// `_zc_scope` block carries both a sender and a channel. Failing closed
+    /// Returns `None` unless `_prx_scope_vouched` is literally `true` and the
+    /// `_prx_scope` block carries both a sender and a channel. Failing closed
     /// here is what keeps an untrusted call from becoming an anonymous one that
     /// some later rule might match.
     #[must_use]
     pub fn from_trusted_scope(args: &serde_json::Value) -> Option<Self> {
         if !args
-            .get("_zc_scope_trusted")
+            .get("_prx_scope_vouched")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false)
         {
             return None;
         }
-        let scope = args.get("_zc_scope")?.as_object()?;
+        let scope = args.get("_prx_scope")?.as_object()?;
         let sender = scope.get("sender").and_then(serde_json::Value::as_str)?.trim();
         let channel = scope.get("channel").and_then(serde_json::Value::as_str)?.trim();
         if sender.is_empty() || channel.is_empty() {

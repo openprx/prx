@@ -365,8 +365,8 @@ fn issue_v2_into_args(
     let grant_json = serde_json::to_value(&wrapped).unwrap();
     json!({
         RUNTIME_APPROVAL_GRANT_ARG: grant_json,
-        "_zc_scope_trusted": true,
-        "_zc_scope": { "principal_id": scope_principal },
+        "_prx_scope_vouched": true,
+        "_prx_scope": { "principal_id": scope_principal },
     })
 }
 
@@ -473,8 +473,8 @@ fn v2_glob_grant_matches_resolved_op_through_gate() {
     let wrapped = ApprovalGrant::from_verified_v2("file_write", "approval_manager", grant);
     let args = json!({
         RUNTIME_APPROVAL_GRANT_ARG: serde_json::to_value(&wrapped).unwrap(),
-        "_zc_scope_trusted": true,
-        "_zc_scope": { "principal_id": "telegram:alice" },
+        "_prx_scope_vouched": true,
+        "_prx_scope": { "principal_id": "telegram:alice" },
     });
     let read = ApprovalGrant::from_runtime_args("file_write", &args).expect("grant present");
 

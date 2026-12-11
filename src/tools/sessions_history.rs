@@ -331,8 +331,8 @@ mod tests {
                 let result = tool
                     .execute(json!({
                         "run_id": run_id,
-                        "_zc_scope": scope,
-                        "_zc_scope_trusted": true,
+                        "_prx_scope": scope,
+                        "_prx_scope_vouched": true,
                     }))
                     .await
                     .expect("test: scoped history");

@@ -370,7 +370,7 @@ async fn session_reads_keep_the_workspace_shared_view_for_a_non_isolated_caller(
     seed_workspace_visibility_spawn_run(&memory, &issuer_a, SPAWN_RUN_ID, SPAWN_TASK_TEXT, SPAWN_RESULT_TEXT).await;
     seed_workspace_visibility_spawn_run(&memory, &issuer_b, OTHER_RUN_ID, OTHER_TASK_TEXT, OTHER_RESULT_TEXT).await;
 
-    // An in-process call: no `_zc_scope_trusted`, no `owner_isolated`
+    // An in-process call: no `_prx_scope_vouched`, no `owner_isolated`
     // marker, which is what every non-MCP origin reaches these tools with.
     let list = registry
         .iter()

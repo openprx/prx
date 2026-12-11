@@ -8,7 +8,7 @@
 //!
 //! The turn comes only from the runtime: the task-local turn scope the channel
 //! turn loop sets around its work (`channels::rich_turn::scope`), cross-checked
-//! with the trusted `_zc_scope` the execution service authors for every call.
+//! with the trusted `_prx_scope` the execution service authors for every call.
 //! The model's arguments never name a turn, a conversation or an account. A
 //! surface that takes reply attachments binds a [`ReplyOutputSink`] for each of
 //! its live turns; on any other surface the tool answers one sentence and
@@ -109,11 +109,11 @@ fn sink_for_current_call(args: &serde_json::Value) -> Option<Arc<dyn ReplyOutput
     // call whose trusted chat is another conversation (a child session run
     // inside the turn's task) is not this turn's.
     let trusted = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if trusted {
-        let chat = args.pointer("/_zc_scope/chat_id").and_then(serde_json::Value::as_str)?;
+        let chat = args.pointer("/_prx_scope/chat_id").and_then(serde_json::Value::as_str)?;
         if chat != turn.conversation_id {
             return None;
         }

@@ -17,7 +17,7 @@ import re
 import sqlite3
 
 ATIF_VERSION = "ATIF-v1.4"
-TOKEN_PATTERN = re.compile(r"(?:zc_|sk-or-|sk-|ibk_)[A-Za-z0-9_-]+")
+TOKEN_PATTERN = re.compile(r"(?:prx_|sk-or-|sk-|ibk_)[A-Za-z0-9_-]+")
 MIN_SECRET = 8   # shorter environment values would mask ordinary text
 MAX_SESSION = 16 * 1024 * 1024
 TRANSCRIPT_SCHEMA = 1

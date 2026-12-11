@@ -315,8 +315,8 @@ fn file_edit_grant_authorizes_once() {
     let mut runtime_args = args;
     runtime_args[crate::security::policy::RUNTIME_APPROVAL_GRANT_ARG] =
         serde_json::to_value(&issued).expect("serialize grant");
-    runtime_args["_zc_scope_trusted"] = serde_json::Value::Bool(true);
-    runtime_args["_zc_scope"] = serde_json::json!({
+    runtime_args["_prx_scope_vouched"] = serde_json::Value::Bool(true);
+    runtime_args["_prx_scope"] = serde_json::json!({
         "workspace_id": workspace.path().to_string_lossy(),
         "channel": "terminal",
         "sender": "user",

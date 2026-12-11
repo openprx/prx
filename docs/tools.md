@@ -1063,7 +1063,7 @@ history through the default-exposed `sessions_list` and `sessions_history`
 tools.
 
 An externally authenticated envelope is therefore marked owner-isolated, and
-that mark travels to every tool through the `_zc_scope` block the execution
+that mark travels to every tool through the `_prx_scope` block the execution
 service re-authors from the envelope. Under it, the `session` and `private`
 arms of every principal-scoped read in both the SQLite and Postgres adapters
 additionally require `owner_id` equality — the legacy-key read merge included —
@@ -1495,8 +1495,8 @@ owner id, not `owner:{workspace}:agent:{issuer}:{subject}`, so they will not
 match. To share a memory with MCP callers deliberately, give it `public`
 visibility rather than relying on an unowned read.
 
-Caller-supplied `_zc_scope`, `_zc_scope_trusted`, owner id, run id or session id
-arguments cannot influence any of this. Every `_zc_*` / `_prx_*` key is dropped
+Caller-supplied `_prx_scope`, `_prx_scope_vouched`, owner id, run id or session id
+arguments cannot influence any of this. Every `_prx_*` key is dropped
 from the request body at the gateway and again in the execution service before
 the authoritative block is written from the authenticated envelope, so a forged
 scope can neither widen a read nor clear the isolation mark.

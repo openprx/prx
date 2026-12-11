@@ -604,7 +604,7 @@ mod tests {
         config.workspace_dir = workspace.clone();
         config.config_path = dir.path().join("config.toml");
         config.gateway.require_pairing = true;
-        let token = "zc_agent_erasure_hook_test_token";
+        let token = "prx_agent_erasure_hook_test_token";
         let token_hash = crate::security::pairing::hash_token(token);
         config.gateway.paired_tokens = vec![token_hash.clone()];
 

@@ -283,7 +283,7 @@ fn mint_six_digit_code() -> String {
 fn mint_bearer_token() -> String {
     let mut secret_bytes = [0_u8; TOKEN_RANDOM_BYTES];
     OsRng.fill_bytes(&mut secret_bytes);
-    format!("zc_{}", hex::encode(secret_bytes))
+    format!("prx_{}", hex::encode(secret_bytes))
 }
 
 /// Compute the lowercase 64-character SHA-256 hex digest of a bearer token.
@@ -338,26 +338,26 @@ mod tests {
             .await
             .expect("test: pair attempt ok")
             .expect("test: pair code accepted");
-        assert!(issued.starts_with("zc_"));
+        assert!(issued.starts_with("prx_"));
         assert!(guard.is_paired());
         assert!(guard.pairing_code().is_none(), "one-time code must be consumed");
         assert!(guard.is_authenticated(&issued));
-        assert!(!guard.is_authenticated("zc_wrong"));
+        assert!(!guard.is_authenticated("prx_wrong"));
     }
 
     #[test]
     fn seeded_and_disabled_guards_behave_as_expected() {
-        let seeded = PairingGuard::new(true, &["zc_existing".into()]);
+        let seeded = PairingGuard::new(true, &["prx_existing".into()]);
         assert!(seeded.pairing_code().is_none());
         assert!(seeded.is_paired());
-        assert!(seeded.is_authenticated("zc_existing"));
-        assert!(!seeded.is_authenticated("zc_other"));
+        assert!(seeded.is_authenticated("prx_existing"));
+        assert!(!seeded.is_authenticated("prx_other"));
         for stored in seeded.tokens() {
             assert!(is_token_hash(&stored), "stored token must be SHA-256 hex");
         }
 
-        let prehashed = PairingGuard::new(true, &[hash_token("zc_prehashed")]);
-        assert!(prehashed.is_authenticated("zc_prehashed"));
+        let prehashed = PairingGuard::new(true, &[hash_token("prx_prehashed")]);
+        assert!(prehashed.is_authenticated("prx_prehashed"));
 
         let open = PairingGuard::new(false, &[]);
         assert!(open.pairing_code().is_none());

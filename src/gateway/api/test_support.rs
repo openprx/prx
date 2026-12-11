@@ -20,7 +20,7 @@ use tokio::sync::broadcast;
 use tracing::instrument::WithSubscriber as _;
 
 /// The bearer token the served router accepts. Not a real credential.
-pub(super) const TOKEN: &str = "zc_management_api_test_token";
+pub(super) const TOKEN: &str = "prx_management_api_test_token";
 
 /// Provider the gateway state needs but these tests never reach.
 struct UnusedProvider;

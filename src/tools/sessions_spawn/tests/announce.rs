@@ -370,7 +370,7 @@ fn unfinishing_provider() -> Arc<dyn crate::providers::Provider> {
 }
 
 /// The argument shape the runtime hands this tool for `action='kill'`: the
-/// resource-operation grant plus the trusted `_zc_scope` that
+/// resource-operation grant plus the trusted `_prx_scope` that
 /// `normalize_arguments` injects into *every* tool call.
 fn kill_args(run_id: &str, channel: &str, chat_id: &str) -> serde_json::Value {
     let grant = serde_json::to_value(ApprovalGrant::for_resource_operation(

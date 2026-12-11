@@ -452,7 +452,7 @@ async fn process_mode_cross_provider_hint_route_seals_resolved_route_credential(
         "chat-d03",
     ));
     if let Some(scope) = spawn_args
-        .get_mut("_zc_scope")
+        .get_mut("_prx_scope")
         .and_then(serde_json::Value::as_object_mut)
     {
         scope.insert("workspace_id".to_owned(), json!(workspace.to_string_lossy().as_ref()));

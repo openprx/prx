@@ -649,7 +649,7 @@ mod tests {
 
         // 2. The tool ran exactly once with the streamed arguments.
         assert_eq!(run.tool_calls, 1, "the streamed native tool call must execute once");
-        // The executor adds its own `_zc_*` scope fields; the model's argument is `value`.
+        // The executor adds its own `_prx_*` scope fields; the model's argument is `value`.
         assert_eq!(run.tool_arguments.len(), 1);
         assert_eq!(
             run.tool_arguments

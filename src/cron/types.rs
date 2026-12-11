@@ -205,8 +205,8 @@ mod definitions {
 
     /// The principal an `announce` delivery is authorized as.
     ///
-    /// Captured from the runtime-injected trusted scope (`_zc_scope`, guarded
-    /// by `_zc_scope_trusted`) at creation or delivery-rewrite time. Unset axes
+    /// Captured from the runtime-injected trusted scope (`_prx_scope`, guarded
+    /// by `_prx_scope_vouched`) at creation or delivery-rewrite time. Unset axes
     /// degrade to [`Self::UNKNOWN`] so an unattributed row never widens outbound
     /// channel authorization.
     #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

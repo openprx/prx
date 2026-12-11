@@ -372,11 +372,11 @@ mod tests {
 
         let scoped = tool
             .execute(json!({
-                "_zc_scope": {
+                "_prx_scope": {
                     "owner_id": "owner:ws:agent:issuer-b:subject",
                     "owner_isolated": true,
                 },
-                "_zc_scope_trusted": true,
+                "_prx_scope_vouched": true,
             }))
             .await
             .expect("test: scoped status");
@@ -413,8 +413,8 @@ mod tests {
         let tool = make_tool_with_runs(vec![visible, private]);
         let result = tool
             .execute(json!({
-                "_zc_scope": {"owner_id": "prx_owner_a", "owner_isolated": true},
-                "_zc_scope_trusted": true,
+                "_prx_scope": {"owner_id": "prx_owner_a", "owner_isolated": true},
+                "_prx_scope_vouched": true,
             }))
             .await
             .unwrap();
@@ -424,8 +424,8 @@ mod tests {
         assert!(!result.output.contains("prx_private_run"));
         let result = tool
             .execute(json!({
-                "_zc_scope": {"owner_isolated": true},
-                "_zc_scope_trusted": true,
+                "_prx_scope": {"owner_isolated": true},
+                "_prx_scope_vouched": true,
             }))
             .await
             .unwrap();
@@ -449,7 +449,7 @@ mod tests {
             ("blank owner id", json!({ "owner_isolated": true, "owner_id": "   " })),
         ] {
             let result = tool
-                .execute(json!({ "_zc_scope": scope, "_zc_scope_trusted": true }))
+                .execute(json!({ "_prx_scope": scope, "_prx_scope_vouched": true }))
                 .await
                 .expect("test: scoped status");
             assert!(

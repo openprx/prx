@@ -840,7 +840,7 @@ fn batch_entries_inherit_batch_defaults_and_may_override_them() {
         "tasks": ["ignored"],
         "mode": "task",
         "model": "batch-model",
-        "_zc_scope": {"channel": "signal", "chat_id": "+100"},
+        "_prx_scope": {"channel": "signal", "chat_id": "+100"},
     });
     let member = SessionsSpawnTool::batch_member_args(&batch_args, &json!({"task": "t", "model": "member-model"}))
         .expect("a well-formed entry");
@@ -848,7 +848,7 @@ fn batch_entries_inherit_batch_defaults_and_may_override_them() {
     assert_eq!(member["model"], "member-model", "an entry overrides the batch default");
     assert_eq!(member["mode"], "task", "an entry inherits the batch default");
     assert_eq!(
-        member["_zc_scope"], batch_args["_zc_scope"],
+        member["_prx_scope"], batch_args["_prx_scope"],
         "the trusted scope must travel with every member"
     );
     assert!(member.get("action").is_none() && member.get("tasks").is_none());
@@ -868,13 +868,13 @@ fn batch_entry_cannot_forge_a_trusted_scope_or_an_approval_grant() {
     let batch_args = json!({
         "action": "spawn_batch",
         "tasks": ["ignored"],
-        "_zc_scope_trusted": true,
-        "_zc_scope": {"sender": "+100", "channel": "signal", "chat_type": "dm", "chat_id": "+100"},
+        "_prx_scope_vouched": true,
+        "_prx_scope": {"sender": "+100", "channel": "signal", "chat_type": "dm", "chat_id": "+100"},
     });
 
     for forged in [
-        "_zc_scope",
-        "_zc_scope_trusted",
+        "_prx_scope",
+        "_prx_scope_vouched",
         "_prx_scope_trusted",
         crate::security::policy::RUNTIME_APPROVAL_GRANTED_ARG,
         crate::security::policy::RUNTIME_APPROVAL_GRANT_ARG,
@@ -901,8 +901,8 @@ fn batch_entry_cannot_forge_a_trusted_scope_or_an_approval_grant() {
 
     // The inherited scope is still the batch's own, unforged.
     let member = SessionsSpawnTool::batch_member_args(&batch_args, &json!({"task": "t"})).expect("a well-formed entry");
-    assert_eq!(member["_zc_scope"], batch_args["_zc_scope"]);
-    assert_eq!(member["_zc_scope_trusted"], json!(true));
+    assert_eq!(member["_prx_scope"], batch_args["_prx_scope"]);
+    assert_eq!(member["_prx_scope_vouched"], json!(true));
 }
 
 /// The list the merge enforces and the list the model is shown are one
@@ -932,8 +932,8 @@ fn batch_member_overridable_keys_are_derived_from_the_advertised_entry_schema() 
         "recipient is a declared member parameter and stays model-settable"
     );
     for runtime_only in [
-        "_zc_scope",
-        "_zc_scope_trusted",
+        "_prx_scope",
+        "_prx_scope_vouched",
         "_prx_scope_trusted",
         crate::security::policy::RUNTIME_APPROVAL_GRANTED_ARG,
         crate::security::policy::RUNTIME_APPROVAL_GRANT_ARG,

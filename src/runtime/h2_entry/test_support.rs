@@ -80,9 +80,9 @@ impl ReviewedGateway {
             crate::security::policy::RUNTIME_APPROVAL_GRANT_ARG.into(),
             serde_json::to_value(grant).expect("test: grant json"),
         );
-        object.insert("_zc_scope_trusted".into(), serde_json::json!(true));
+        object.insert("_prx_scope_vouched".into(), serde_json::json!(true));
         object.insert(
-            "_zc_scope".into(),
+            "_prx_scope".into(),
             serde_json::json!({"principal_id": source.actor, "owner_id": source.actor}),
         );
         args

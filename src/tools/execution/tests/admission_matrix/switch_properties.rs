@@ -128,11 +128,11 @@ async fn direct_import(
         // operation, plus the trusted-scope and approval markers.
         let operation = format!("skills_manage:lifecycle_import_executable:{source_text}:{revision}");
         if let Some(object) = arguments.as_object_mut() {
-            object.insert("_zc_approval_grant".to_owned(), signed_grant(&operation, owner));
-            object.insert("_zc_approval_granted".to_owned(), serde_json::json!(true));
-            object.insert("_zc_scope_trusted".to_owned(), serde_json::json!(true));
+            object.insert("_prx_approval_grant".to_owned(), signed_grant(&operation, owner));
+            object.insert("_prx_approval_granted".to_owned(), serde_json::json!(true));
+            object.insert("_prx_scope_vouched".to_owned(), serde_json::json!(true));
             object.insert(
-                "_zc_scope".to_owned(),
+                "_prx_scope".to_owned(),
                 serde_json::json!({"principal_id": "terminal:prx_user", "owner_id": owner}),
             );
         }
@@ -601,9 +601,9 @@ async fn supervised_model_supplied_grant_is_stripped_before_backend_invocation()
     service.approval = Arc::new(ApproveWithoutGrant);
     let outcome = service.execute(ToolExecutionCommand::new("skills_manage", serde_json::json!({
         "value":1, "action":"lifecycle_import_executable", "source":"project-source", "revision_id":"project-revision",
-        "_zc_approval_grant":signed_grant("project-operation", "prx_owner"),
-        "_zc_approval_granted":true, "_zc_scope_trusted":true,
-        "_zc_scope":{"owner_id":"prx_forged_owner"}
+        "_prx_approval_grant":signed_grant("project-operation", "prx_owner"),
+        "_prx_approval_granted":true, "_prx_scope_vouched":true,
+        "_prx_scope":{"owner_id":"prx_forged_owner"}
     })), context(), None).await;
     assert_eq!(
         outcome.status,
@@ -620,7 +620,7 @@ async fn supervised_model_supplied_grant_is_stripped_before_backend_invocation()
     );
     assert_eq!(
         arguments
-            .pointer("/_zc_scope/owner_id")
+            .pointer("/_prx_scope/owner_id")
             .and_then(serde_json::Value::as_str),
         Some("owner-a"),
         "test: only the authenticated execution owner reaches the tool"

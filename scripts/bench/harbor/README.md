@@ -175,7 +175,7 @@ what each task would remove, without containers or waiting.
   trajectory `agent/trajectory.json` (ATIF) and `agent/prx-trial.json` (the record).
 
 Trajectories are masked before they are written: tokens matching
-`(zc_|sk-|sk-or-|ibk_)[A-Za-z0-9_-]+` and every value of an environment variable
+`(prx_|sk-|sk-or-|ibk_)[A-Za-z0-9_-]+` and every value of an environment variable
 whose name ends in `_KEY` or `_TOKEN` (8 characters or longer).
 
 Trajectory source: after the PRX exec ends (or is killed), the adapter runs

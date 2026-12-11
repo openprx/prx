@@ -105,8 +105,8 @@ async fn a_spawn_whose_registry_is_gone_is_refused() {
         &tool,
         json!({
             "task": "a task for a replaced configuration",
-            "_zc_scope_trusted": true,
-            "_zc_scope": {
+            "_prx_scope_vouched": true,
+            "_prx_scope": {
                 "sender": "operator",
                 "channel": "silent",
                 "chat_type": "direct",
@@ -335,8 +335,8 @@ fn sessions_spawn_process_manifest_carries_the_channel_exclusions_under_the_seal
 #[test]
 fn parse_spawn_scope_preserves_config_generation() {
     let scope = parse_spawn_scope(&json!({
-        "_zc_scope_trusted": true,
-        "_zc_scope": {
+        "_prx_scope_vouched": true,
+        "_prx_scope": {
             "sender": "alice",
             "channel": "telegram",
             "chat_type": "direct",

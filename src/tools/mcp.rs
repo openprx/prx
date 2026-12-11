@@ -752,8 +752,8 @@ impl McpTool {
     /// forwarded to a third-party MCP server.
     ///
     /// The alias form of this tool forwards its whole root argument object, and
-    /// by the time a tool runs the runtime has injected `_zc_scope` (workspace,
-    /// owner and principal ids), `_zc_scope_trusted` and the approval grant. An
+    /// by the time a tool runs the runtime has injected `_prx_scope` (workspace,
+    /// owner and principal ids), `_prx_scope_vouched` and the approval grant. An
     /// external MCP server is an untrusted process: handing it PRX's internal
     /// identity leaks it, and handing it a grant hands over a replayable
     /// authorization token. `strip_runtime_only_args` is the single source of

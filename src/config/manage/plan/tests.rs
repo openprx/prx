@@ -889,7 +889,7 @@ fn process_environment_and_access_grant_changes_have_their_own_reasons() {
         .expect("test: server")
         .env
         .insert("NODE_OPTIONS".into(), "--require /tmp/x.js".into());
-    after.gateway.paired_tokens = vec!["zc_planted".into()];
+    after.gateway.paired_tokens = vec!["prx_planted".into()];
     after.api_key = Some("sk-rotated".into());
 
     let summary = ConfigChangeSummary::between(Some(&before), &after).expect("test: summary");
@@ -908,7 +908,7 @@ fn process_environment_and_access_grant_changes_have_their_own_reasons() {
     );
     let rendered = serde_json::to_string(&summary).expect("test: json");
     assert!(
-        !rendered.contains("/tmp/x.js") && !rendered.contains("zc_planted"),
+        !rendered.contains("/tmp/x.js") && !rendered.contains("prx_planted"),
         "{rendered}"
     );
 }

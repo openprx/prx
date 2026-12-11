@@ -445,7 +445,7 @@ impl Tool for GatewayTool {
         // gateway/webhook client, the console UI, cron and every spawned worker
         // get `false`; the MCP HTTP surface never gets the key at all, because
         // `gateway::compat::inject_trusted_scope` strips the `_prx_` prefix and
-        // re-injects only `_zc_` scope. The value can never come from the
+        // re-injects only `_prx_scope` (`_prx_scope_vouched`). The value can never come from the
         // caller: `strip_runtime_only_args` drops any caller-supplied copy
         // before the runtime writes the authoritative one.
         //
@@ -1139,7 +1139,7 @@ mod tests {
             "this test is only meaningful while Full is the default"
         );
 
-        // No `_zc_approval_grant` anywhere in the arguments.
+        // No `_prx_approval_grant` anywhere in the arguments.
         let result = tool
             .execute(json!({
                 "action": "config.patch",

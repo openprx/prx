@@ -266,7 +266,7 @@ mod tests {
     fn a_save_after_pairing_does_not_report_a_gateway_restart() {
         let manager = ConfigGenerationManager::new(Config::default());
         let mut paired = (*manager.load_full()).clone();
-        paired.gateway.paired_tokens = vec![crate::security::pairing::hash_token("zc_paired_in_test")];
+        paired.gateway.paired_tokens = vec![crate::security::pairing::hash_token("prx_paired_in_test")];
 
         let pairing = manager
             .apply_runtime_config(paired.clone(), ConfigReloadTrigger::PairingPersistence)
@@ -306,7 +306,7 @@ mod tests {
         let manager = ConfigGenerationManager::new(Config::default());
         let original_port = manager.load_full().gateway.port;
         let mut desired = (*manager.load_full()).clone();
-        desired.gateway.paired_tokens = vec![crate::security::pairing::hash_token("zc_first")];
+        desired.gateway.paired_tokens = vec![crate::security::pairing::hash_token("prx_first")];
         desired.gateway.port = original_port.wrapping_add(1);
 
         let report = manager
@@ -1103,7 +1103,7 @@ mod pinned_parent_process_binding_tests {
         mutated
             .gateway
             .paired_tokens
-            .push(crate::security::pairing::hash_token("zc_daemon_token_update"));
+            .push(crate::security::pairing::hash_token("prx_daemon_token_update"));
         mutated.webhook.sylvode.enabled = !mutated.webhook.sylvode.enabled;
         mutated.channels_config.cli = !mutated.channels_config.cli;
         mutated.cron.max_run_history = mutated.cron.max_run_history.saturating_add(7);

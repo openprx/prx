@@ -172,8 +172,8 @@ async fn lookup(
     TranscriptHistoryLookupTool::new(Arc::clone(memory))
         .execute(json!({
             "handoff_event_id": note.get("handoff_event_id"),
-            "_zc_scope_trusted": true,
-            "_zc_scope": {
+            "_prx_scope_vouched": true,
+            "_prx_scope": {
                 "workspace_id": scope.workspace_id,
                 "session_key": scope.session_key,
                 "channel": scope.channel,

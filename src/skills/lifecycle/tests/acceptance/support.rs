@@ -816,8 +816,8 @@ pub(super) async fn read_skill_in_task(world: &World, config: &Config, task: &st
     let tool = crate::tools::SkillReadTool::new(world.ws.clone(), config.clone());
     let args = serde_json::json!({
         "name": SKILL_DIR,
-        "_zc_scope_trusted": true,
-        "_zc_scope": {"owner_id": world.owner.as_str(), "task_id": task}
+        "_prx_scope_vouched": true,
+        "_prx_scope": {"owner_id": world.owner.as_str(), "task_id": task}
     });
     let result = tool.execute(args).await.expect("test: skill_read executes");
     serde_json::from_str(&result.output).expect("test: skill_read json")

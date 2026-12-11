@@ -22,7 +22,7 @@ async fn a_configured_token_survives_a_later_pairing() {
     let mut config = Config::default();
     config.config_path = config_path.clone();
     config.workspace_dir = temp.path().join("workspace");
-    config.gateway.paired_tokens = vec!["zc_written_by_the_operator".to_string(), "a".repeat(64)];
+    config.gateway.paired_tokens = vec!["prx_written_by_the_operator".to_string(), "a".repeat(64)];
 
     // Empty at startup, so a code exists and a pairing can complete — the
     // entries above landed in the file afterwards.
@@ -37,13 +37,13 @@ async fn a_configured_token_survives_a_later_pairing() {
     // entry is `enc2:`, and the loader restores each spelling.
     let saved = tokio::fs::read_to_string(&config_path).await.unwrap();
     assert!(
-        !saved.contains("zc_written_by_the_operator"),
+        !saved.contains("prx_written_by_the_operator"),
         "paired tokens are encrypted at rest"
     );
     let parsed = Config::load_from_path(&config_path, temp.path().join("workspace")).unwrap();
     assert_eq!(
         parsed.gateway.paired_tokens.first().map(String::as_str),
-        Some("zc_written_by_the_operator"),
+        Some("prx_written_by_the_operator"),
         "the operator's plaintext entry must still be there, still plaintext: {:?}",
         parsed.gateway.paired_tokens
     );
@@ -76,7 +76,7 @@ async fn a_configured_token_survives_a_later_pairing() {
 /// would lose to the hash, which is the rewrite this exists to prevent.
 #[test]
 fn a_plaintext_entry_absorbs_the_hash_pairing_holds_for_it() {
-    let plaintext = "zc_written_by_the_operator";
+    let plaintext = "prx_written_by_the_operator";
     let hash = crate::security::pairing::hash_token(plaintext);
 
     let merged = merge_paired_tokens(

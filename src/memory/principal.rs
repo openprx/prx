@@ -615,15 +615,15 @@ pub struct MemoryWriteContext {
     /// Require `owner_id` equality on every non-public scope arm
     /// (C03 / V02-R5).
     ///
-    /// Set ONLY from the service-authored `_zc_scope.owner_isolated` marker, by
+    /// Set ONLY from the service-authored `_prx_scope.owner_isolated` marker, by
     /// way of [`crate::tools::execution::scope_requires_owner_match`]. Never
     /// from model-supplied arguments, and never from a config flag.
     pub require_owner_match: bool,
     /// Agent partition of the writing turn (MA-01b3), carried from the runtime
-    /// envelope or the trusted `_zc_scope`. Never from model-supplied arguments.
+    /// envelope or the trusted `_prx_scope`. Never from model-supplied arguments.
     pub agent_partition: Option<crate::memory::AgentPartition>,
     /// Durable session key of the writing turn (MA-01b3, H3), carried from the
-    /// runtime envelope or the trusted `_zc_scope`.
+    /// runtime envelope or the trusted `_prx_scope`.
     pub session_key: Option<String>,
 }
 

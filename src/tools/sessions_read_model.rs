@@ -115,8 +115,8 @@ pub(crate) async fn recover_run_history(
 }
 
 pub(crate) fn principal_from_args(args: &Value, workspace_id: &str) -> MemoryPrincipal {
-    let trusted = args.get("_zc_scope_trusted").and_then(Value::as_bool).unwrap_or(false);
-    let scope = args.get("_zc_scope").and_then(Value::as_object);
+    let trusted = args.get("_prx_scope_vouched").and_then(Value::as_bool).unwrap_or(false);
+    let scope = args.get("_prx_scope").and_then(Value::as_object);
     let read_scope = |key: &str| {
         if !trusted {
             return None;
@@ -204,10 +204,10 @@ pub(crate) fn effective_run_owner(args: &Value) -> Option<String> {
         let context = context.context();
         return effective_run_owner_from_context(context);
     }
-    if !args.get("_zc_scope_trusted").and_then(Value::as_bool).unwrap_or(false) {
+    if !args.get("_prx_scope_vouched").and_then(Value::as_bool).unwrap_or(false) {
         return None;
     }
-    let scope = args.get("_zc_scope").and_then(Value::as_object)?;
+    let scope = args.get("_prx_scope").and_then(Value::as_object)?;
     let field = |key: &str| {
         scope
             .get(key)
@@ -317,7 +317,7 @@ fn goal_step_session_key(key: &str) -> bool {
 /// or the heartbeat tasks Xin hosts) started for the local operator, whether
 /// from `prx xin run`, `prx cron run` or the daemon.
 ///
-/// Read only from the runtime-authored context or `_zc_scope` (the `_zc_`
+/// Read only from the runtime-authored context or `_prx_scope` (the `_prx_`
 /// prefix is stripped from caller input); see [`SchedulerRunFacts`].
 pub(crate) fn is_install_scheduler_caller(args: &Value) -> bool {
     if let Some(context) = crate::tools::execution::current_child_call_context() {
@@ -336,10 +336,10 @@ pub(crate) fn is_install_scheduler_caller(args: &Value) -> bool {
         }
         .is_scheduler_run();
     }
-    if !args.get("_zc_scope_trusted").and_then(Value::as_bool).unwrap_or(false) {
+    if !args.get("_prx_scope_vouched").and_then(Value::as_bool).unwrap_or(false) {
         return false;
     }
-    let Some(scope) = args.get("_zc_scope").and_then(Value::as_object) else {
+    let Some(scope) = args.get("_prx_scope").and_then(Value::as_object) else {
         return false;
     };
     let text = |key: &str| scope.get(key).and_then(Value::as_str);
@@ -360,7 +360,7 @@ pub(crate) fn is_install_scheduler_caller(args: &Value) -> bool {
 impl RunOwnerScope {
     /// Derive the confinement from the service-authored scope. The isolation
     /// marker, the operator tuple and the owner id are all read from
-    /// `_zc_scope` / `_prx_scope_trusted`, which the execution service
+    /// `_prx_scope` / `_prx_scope_trusted`, which the execution service
     /// rewrites from the authenticated envelope, so caller-supplied arguments
     /// cannot widen (or narrow) this.
     ///
@@ -402,7 +402,7 @@ impl RunOwnerScope {
         }
         if crate::tools::execution::scope_requires_owner_match(args) {
             return Self::Isolated(
-                args.get("_zc_scope")
+                args.get("_prx_scope")
                     .and_then(Value::as_object)
                     .and_then(|scope| scope.get("owner_id"))
                     .and_then(Value::as_str)
@@ -411,7 +411,7 @@ impl RunOwnerScope {
                     .map(str::to_string),
             );
         }
-        if !args.get("_zc_scope_trusted").and_then(Value::as_bool).unwrap_or(false)
+        if !args.get("_prx_scope_vouched").and_then(Value::as_bool).unwrap_or(false)
             || crate::tools::execution::scope_is_local_process_operator(args)
         {
             return Self::Unrestricted;
@@ -925,7 +925,7 @@ mod tests {
     const OWNER_B: &str = "owner:/tmp:agent:issuer-b.example:shared-subject";
 
     /// The scope an owner-isolated caller reaches this module with. The marker
-    /// and the owner id are both service-authored: `_zc_scope_trusted` is set
+    /// and the owner id are both service-authored: `_prx_scope_vouched` is set
     /// by the execution service, never by the model.
     fn isolated_args(owner_id: Option<&str>) -> Value {
         let mut scope = serde_json::Map::new();
@@ -933,7 +933,7 @@ mod tests {
         if let Some(owner_id) = owner_id {
             scope.insert("owner_id".to_string(), Value::String(owner_id.to_string()));
         }
-        json!({ "_zc_scope_trusted": true, "_zc_scope": Value::Object(scope) })
+        json!({ "_prx_scope_vouched": true, "_prx_scope": Value::Object(scope) })
     }
 
     /// One `workspace`-visibility sub-agent run, in the shapes `sessions_spawn`
@@ -1102,9 +1102,9 @@ mod tests {
     /// the shape `normalize_arguments` authors it.
     fn trusted_args(channel: &str, sender: &str, chat_type: &str, chat_id: &str, operator: bool) -> Value {
         json!({
-            "_zc_scope_trusted": true,
+            "_prx_scope_vouched": true,
             "_prx_scope_trusted": operator,
-            "_zc_scope": {
+            "_prx_scope": {
                 "channel": channel,
                 "sender": sender,
                 "chat_type": chat_type,
@@ -1220,7 +1220,7 @@ mod tests {
 
         let explicit = with_field(
             webhook_args("mallory"),
-            &["_zc_scope", "owner_id"],
+            &["_prx_scope", "owner_id"],
             json!(" owner:/tmp:telegram:alice "),
         );
         assert_eq!(
@@ -1229,11 +1229,11 @@ mod tests {
             "an authenticated owner id wins over the composed one"
         );
 
-        let untrusted = with_field(webhook_args("mallory"), &["_zc_scope_trusted"], json!(false));
+        let untrusted = with_field(webhook_args("mallory"), &["_prx_scope_vouched"], json!(false));
         assert_eq!(effective_run_owner(&untrusted), None);
         assert_eq!(RunOwnerScope::from_args(&untrusted), RunOwnerScope::Unrestricted);
 
-        let senderless = with_field(webhook_args("mallory"), &["_zc_scope", "sender"], json!("  "));
+        let senderless = with_field(webhook_args("mallory"), &["_prx_scope", "sender"], json!("  "));
         assert_eq!(effective_run_owner(&senderless), None);
         assert_eq!(
             RunOwnerScope::from_args(&senderless),

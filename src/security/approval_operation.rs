@@ -205,7 +205,7 @@ pub(crate) fn grant_op_for_call(tool_name: &str, args: &serde_json::Value) -> Op
             RiskLevel::High,
         )),
         // `DocumentIngestTool` / `DocumentSyncTool` bind the operation to the
-        // owner of the service-authored `_zc_principal`, which the loop cannot
+        // owner of the service-authored `_prx_principal`, which the loop cannot
         // read: scoped to `{tool}:ingest:*` at the gate's Medium, as
         // `memory_store` is.
         "document_ingest" => Some(GrantOp::ResourceGlob(
@@ -610,7 +610,7 @@ pub(crate) async fn confined_file_approval_operation(
 }
 
 /// The operation `chat_profile_update` checks: the chat the execution service
-/// authors into the call's `_zc_scope`, trimmed as the tool reads it. The one
+/// authors into the call's `_prx_scope`, trimmed as the tool reads it. The one
 /// derivation behind the tool's gate and the approved-call grant.
 pub(crate) fn chat_profile_update_operation(channel: &str, chat_id: &str) -> String {
     super::op_id::op_id(
@@ -638,7 +638,7 @@ pub(crate) fn resolves_at_call(tool: &str) -> bool {
 pub(crate) struct CallGrantInputs<'a> {
     /// The capability catalog the call was admitted from.
     pub(crate) catalog: Option<&'a crate::tools::capability::catalog::CapabilityCatalog>,
-    /// The channel and chat id the service authors into the call's `_zc_scope`.
+    /// The channel and chat id the service authors into the call's `_prx_scope`.
     pub(crate) scope_target: Option<(&'a str, &'a str)>,
     /// The operation the called tool resolved for this call, for the tools of
     /// [`resolves_at_call`].

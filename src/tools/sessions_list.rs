@@ -409,11 +409,11 @@ mod tests {
 
         let scoped = tool
             .execute(json!({
-                "_zc_scope": {
+                "_prx_scope": {
                     "owner_id": "owner:ws:agent:issuer-b:subject",
                     "owner_isolated": true,
                 },
-                "_zc_scope_trusted": true,
+                "_prx_scope_vouched": true,
             }))
             .await
             .expect("test: scoped listing");
@@ -465,7 +465,7 @@ mod tests {
             ("blank owner id", json!({ "owner_isolated": true, "owner_id": "   " })),
         ] {
             let result = tool
-                .execute(json!({ "_zc_scope": scope, "_zc_scope_trusted": true }))
+                .execute(json!({ "_prx_scope": scope, "_prx_scope_vouched": true }))
                 .await
                 .expect("test: scoped listing");
             assert!(

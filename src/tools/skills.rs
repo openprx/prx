@@ -153,13 +153,13 @@ impl Tool for SkillsListTool {
 /// Absent for untrusted or direct calls.
 fn trusted_scope_field(args: &serde_json::Value, keys: &[&str]) -> Option<String> {
     if !args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
     {
         return None;
     }
-    let scope = args.get("_zc_scope")?.as_object()?;
+    let scope = args.get("_prx_scope")?.as_object()?;
     keys.iter().find_map(|key| {
         scope
             .get(*key)
@@ -888,7 +888,7 @@ impl SkillsManageTool {
         let grant = Self::approval_grant(args);
         if (crate::tools::effective_autonomy::call_policy(&self.security).autonomy
             != crate::security::AutonomyLevel::Full
-            || args.get("_zc_approval_grant").is_some())
+            || args.get("_prx_approval_grant").is_some())
             && matches!(
                 action,
                 "lifecycle_publish" | "lifecycle_rollback" | "lifecycle_import_executable"
@@ -949,9 +949,9 @@ impl SkillsManageTool {
     /// scope, an incomplete one, or an owner-isolated caller without its own
     /// owner id (such a caller never gets an owner composed for it).
     fn lifecycle_caller_owner(args: &serde_json::Value) -> Option<String> {
-        let isolated_without_owner = args.get("_zc_scope_trusted").and_then(serde_json::Value::as_bool) == Some(true)
+        let isolated_without_owner = args.get("_prx_scope_vouched").and_then(serde_json::Value::as_bool) == Some(true)
             && args
-                .get("_zc_scope")
+                .get("_prx_scope")
                 .and_then(serde_json::Value::as_object)
                 .is_some_and(|scope| {
                     scope.get("owner_isolated").and_then(serde_json::Value::as_bool) == Some(true)

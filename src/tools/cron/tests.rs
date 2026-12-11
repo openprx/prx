@@ -273,8 +273,8 @@ async fn an_unreadable_job_row_is_logged_at_warn_for_an_owner_scoped_read() {
             "schedule": { "kind": "cron", "expr": "0 9 * * *" },
             "job_type": "agent",
             "prompt": "brief me",
-            "_zc_scope_trusted": true,
-            "_zc_scope": alice
+            "_prx_scope_vouched": true,
+            "_prx_scope": alice
         }))
         .await
         .unwrap();
@@ -294,7 +294,7 @@ async fn an_unreadable_job_row_is_logged_at_warn_for_an_owner_scoped_read() {
         )
         .unwrap();
 
-    let read_args = json!({ "_zc_scope_trusted": true, "_zc_scope": alice });
+    let read_args = json!({ "_prx_scope_vouched": true, "_prx_scope": alice });
     let sink = Sink::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(sink.clone())
@@ -591,8 +591,8 @@ async fn add_captures_the_creating_turns_trusted_scope_as_the_delivery_principal
             "job_type": "agent",
             "prompt": "brief me",
             "delivery": { "mode": "announce", "channel": "signal", "to": "+15551234567" },
-            "_zc_scope_trusted": true,
-            "_zc_scope": { "sender": "alice", "channel": "telegram", "chat_type": "direct" }
+            "_prx_scope_vouched": true,
+            "_prx_scope": { "sender": "alice", "channel": "telegram", "chat_type": "direct" }
         }))
         .await
         .unwrap();
@@ -609,7 +609,7 @@ async fn add_captures_the_creating_turns_trusted_scope_as_the_delivery_principal
 }
 
 /// A scope the runtime did not vouch for proves nothing, so a model that
-/// writes its own `_zc_scope` gets an anonymous principal — not the
+/// writes its own `_prx_scope` gets an anonymous principal — not the
 /// identity it claimed.
 #[tokio::test]
 async fn an_untrusted_scope_cannot_claim_a_delivery_principal() {
@@ -625,7 +625,7 @@ async fn an_untrusted_scope_cannot_claim_a_delivery_principal() {
             "job_type": "agent",
             "prompt": "brief me",
             "delivery": { "mode": "announce", "channel": "signal", "to": "+15551234567" },
-            "_zc_scope": { "sender": "root", "channel": "signal", "chat_type": "direct" }
+            "_prx_scope": { "sender": "root", "channel": "signal", "chat_type": "direct" }
         }))
         .await
         .unwrap();
@@ -664,8 +664,8 @@ async fn patching_delivery_re_anchors_the_principal_onto_the_updating_caller() {
             "schedule": { "kind": "cron", "expr": "0 9 * * *" },
             "job_type": "agent",
             "prompt": "brief me",
-            "_zc_scope_trusted": true,
-            "_zc_scope": { "sender": "alice", "channel": "telegram", "chat_type": "direct" }
+            "_prx_scope_vouched": true,
+            "_prx_scope": { "sender": "alice", "channel": "telegram", "chat_type": "direct" }
         }))
         .await
         .unwrap();
@@ -682,8 +682,8 @@ async fn patching_delivery_re_anchors_the_principal_onto_the_updating_caller() {
             "action": "update",
             "job_id": job_id,
             "patch": { "delivery": { "mode": "announce", "channel": "signal", "to": "+15550009999" } },
-            "_zc_scope_trusted": true,
-            "_zc_scope": { "sender": "bob", "channel": "signal", "chat_type": "direct" }
+            "_prx_scope_vouched": true,
+            "_prx_scope": { "sender": "bob", "channel": "signal", "chat_type": "direct" }
         }))
         .await
         .unwrap();
@@ -694,8 +694,8 @@ async fn patching_delivery_re_anchors_the_principal_onto_the_updating_caller() {
             "action": "update",
             "job_id": job_id,
             "patch": { "enabled": false },
-            "_zc_scope_trusted": true,
-            "_zc_scope": operator_scope
+            "_prx_scope_vouched": true,
+            "_prx_scope": operator_scope
         }))
         .await
         .unwrap();
@@ -711,8 +711,8 @@ async fn patching_delivery_re_anchors_the_principal_onto_the_updating_caller() {
             "action": "update",
             "job_id": job_id,
             "patch": { "delivery": { "mode": "announce", "channel": "signal", "to": "+15550009999" } },
-            "_zc_scope_trusted": true,
-            "_zc_scope": operator_scope
+            "_prx_scope_vouched": true,
+            "_prx_scope": operator_scope
         }))
         .await
         .unwrap();
@@ -1245,10 +1245,10 @@ async fn manual_run_claim_conflict_does_not_consume_single_use_grant() {
         "action": "run",
         "job_id": job.id,
         RUNTIME_APPROVAL_GRANT_ARG: serde_json::to_value(&wire_grant).unwrap(),
-        "_zc_scope_trusted": true,
+        "_prx_scope_vouched": true,
         // The local operator (local-operator CLI tuple): the job has no creator of its
         // own, so only the operator may run it (CRON-ORIGIN).
-        "_zc_scope": {
+        "_prx_scope": {
             "principal_id": "test:cron-user",
             "sender": "agent", "channel": "cli", "chat_type": "private",
             "chat_id": "agent:local", "runtime_source": "chat"

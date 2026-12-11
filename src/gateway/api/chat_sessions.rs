@@ -257,7 +257,7 @@ pub(super) struct AssignRequest {
     /// omits the field, which is why this can never be a privilege escalation.
     ///
     /// It exists so the daemon's own agent-facing assignment path, which does
-    /// hold a trusted `_zc_scope`, can be exercised over HTTP end to end.
+    /// hold a trusted `_prx_scope`, can be exercised over HTTP end to end.
     #[serde(default)]
     on_behalf_of: Option<OnBehalfOf>,
 }
@@ -575,7 +575,7 @@ mod tests {
     use tempfile::TempDir;
     use tokio::sync::broadcast;
 
-    const TOKEN: &str = "zc_chat_assign_test_token";
+    const TOKEN: &str = "prx_chat_assign_test_token";
     const SENDER: &str = "+15550001111";
     const CHANNEL: &str = "wacli";
     const LABEL: &str = "workstation";

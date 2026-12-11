@@ -654,7 +654,7 @@ enum CallerScope {
 impl CallerScope {
     fn from_args(cfg: &Config, args: &serde_json::Value) -> Self {
         let trusted = args
-            .get("_zc_scope_trusted")
+            .get("_prx_scope_vouched")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
         if !trusted || scope_is_local_process_operator(args) {
@@ -671,7 +671,7 @@ impl CallerScope {
             },
             Ok(_) => {
                 let console = args
-                    .get("_zc_scope")
+                    .get("_prx_scope")
                     .and_then(serde_json::Value::as_object)
                     .and_then(|scope| scope.get("runtime_source"))
                     .and_then(serde_json::Value::as_str)

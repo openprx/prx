@@ -161,20 +161,20 @@ pub(crate) fn current_outbound_origin_channel() -> Option<Arc<str>> {
 /// Sender / chat-type identity for the outbound authorization decision.
 ///
 /// Read only from the runtime-injected trusted scope (`crate::tools::execution`
-/// scrubs any model-supplied `_zc_scope*` before rewriting it), so a model
+/// scrubs any model-supplied `_prx_scope*` before rewriting it), so a model
 /// cannot claim a different sender to widen its own outbound reach. When no
 /// trusted scope is present — direct tool invocation, tests, non-turn calls —
 /// the identity is unknown and only wildcard scope rules can match.
 fn trusted_outbound_identity(args: &serde_json::Value) -> (String, String) {
     let trusted = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if !trusted {
         return ("unknown".to_string(), "unknown".to_string());
     }
     let field = |key: &str| {
-        args.pointer(&format!("/_zc_scope/{key}"))
+        args.pointer(&format!("/_prx_scope/{key}"))
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())

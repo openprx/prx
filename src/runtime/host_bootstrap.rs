@@ -99,7 +99,7 @@ pub async fn issue_token(config: Config, out: &Path, force: bool) -> Result<Stri
         .unwrap_or_else(|| Path::new("."));
     let mut file = private_temp(parent)?;
     let owner = crate::security::install_owner::load_or_create(&config.workspace_dir)?;
-    let token = zeroize::Zeroizing::new(format!("zc_{}", hex::encode(rand::random::<[u8; 32]>())));
+    let token = zeroize::Zeroizing::new(format!("prx_{}", hex::encode(rand::random::<[u8; 32]>())));
     file.write_all(token.as_bytes())?;
     file.as_file().sync_all()?;
     let hash = crate::security::pairing::hash_token(&token);

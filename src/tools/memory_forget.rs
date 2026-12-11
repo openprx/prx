@@ -80,21 +80,21 @@ impl DurableMemoryForgetTool {
     }
 }
 
-/// Parse a delete [`MemoryWriteContext`] from the service-authored `_zc_scope` block.
+/// Parse a delete [`MemoryWriteContext`] from the service-authored `_prx_scope` block.
 ///
 /// `require_owner_match` is set separately in [`Tool::execute`] from
 /// [`crate::tools::execution::scope_requires_owner_match`] so a missing or malformed
 /// scope block still fails closed for isolated callers.
 fn parse_scope_ctx(args: &JsonValue) -> Option<MemoryWriteContext> {
     let trusted = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(JsonValue::as_bool)
         .unwrap_or(false);
     if !trusted {
         return None;
     }
 
-    let scope = args.get("_zc_scope").and_then(JsonValue::as_object)?;
+    let scope = args.get("_prx_scope").and_then(JsonValue::as_object)?;
     let channel = scope.get("channel").and_then(JsonValue::as_str).map(str::to_string);
     let chat_type = scope.get("chat_type").and_then(JsonValue::as_str).map(str::to_string);
     let chat_id = scope.get("chat_id").and_then(JsonValue::as_str).map(str::to_string);
@@ -172,7 +172,7 @@ impl Tool for DurableMemoryForgetTool {
         let target_key = extract_forget_key(&arguments)?;
 
         let operation_name = crate::security::approval_operation::memory_delete_operation(
-            arguments.get("_zc_principal").and_then(JsonValue::as_str),
+            arguments.get("_prx_principal").and_then(JsonValue::as_str),
             target_key,
         );
         let approval_grant = ApprovalGrant::from_runtime_args(self.name(), &arguments);
@@ -359,8 +359,8 @@ mod tests {
 
         let forget_tool = MemoryForgetTool::new(mem.clone(), supervised_high_risk_policy());
         let mut args = approved_forget_args("user-a-private");
-        args["_zc_scope_trusted"] = json!(true);
-        args["_zc_scope"] = json!({
+        args["_prx_scope_vouched"] = json!(true);
+        args["_prx_scope"] = json!({
             "sender": "user_b",
             "channel": "telegram",
             "chat_type": "private",
@@ -404,8 +404,8 @@ mod tests {
 
         let forget_tool = MemoryForgetTool::new(mem.clone(), supervised_high_risk_policy());
         let mut args = approved_forget_args("user-a-private");
-        args["_zc_scope_trusted"] = json!(true);
-        args["_zc_scope"] = json!({
+        args["_prx_scope_vouched"] = json!(true);
+        args["_prx_scope"] = json!({
             "sender": "user_a",
             "channel": "telegram",
             "chat_type": "private",
@@ -425,8 +425,8 @@ mod tests {
 
     fn isolated_args(key: &str, owner_id: &str, isolated: bool) -> JsonValue {
         let mut args = approved_forget_args(key);
-        args["_zc_scope_trusted"] = json!(true);
-        args["_zc_scope"] = json!({
+        args["_prx_scope_vouched"] = json!(true);
+        args["_prx_scope"] = json!({
             "owner_id": owner_id,
             "sender": "shared-subject",
             "channel": "mcp",
@@ -435,7 +435,7 @@ mod tests {
             "workspace_id": "ws-isolation",
         });
         if isolated {
-            args["_zc_scope"]["owner_isolated"] = json!(true);
+            args["_prx_scope"]["owner_isolated"] = json!(true);
         }
         args
     }

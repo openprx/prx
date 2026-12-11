@@ -168,8 +168,8 @@ async fn spawn_fan_out_is_uncapped_by_concurrency_or_children() {
             &tool,
             with_spawn_grant(json!({
                 "task": format!("fan-out child {index}"),
-                "_zc_scope_trusted": true,
-                "_zc_scope": {
+                "_prx_scope_vouched": true,
+                "_prx_scope": {
                     "sender": "openprx_user",
                     "channel": "signal",
                     "chat_type": "direct",

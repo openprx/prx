@@ -254,7 +254,7 @@ names the exact operation, and runs nothing until the operator approves it.
 
 An "Always" answer in a terminal prompt never covers these three actions below
 `full`: each one needs its own approval. Read-only autonomy still refuses them outright, and
-a model cannot supply grant material: every `_zc_*` argument it sends is
+a model cannot supply grant material: every `_prx_*` argument it sends is
 dropped before the tool runs.
 
 ## Recovery, status and rollback

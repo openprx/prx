@@ -130,8 +130,8 @@ impl Managed {
             "skill": NAME,
             "tool": tool,
             "arguments": arguments,
-            "_zc_scope_trusted": true,
-            "_zc_scope": {
+            "_prx_scope_vouched": true,
+            "_prx_scope": {
                 "owner_id": self.owner,
                 "task_id": task,
                 "sender": "alice",
@@ -227,8 +227,8 @@ async fn a_task_that_read_the_skill_executes_the_revision_it_read() {
     let task = unique("task");
     let read_call = json!({
         "name": NAME,
-        "_zc_scope_trusted": true,
-        "_zc_scope": {"owner_id": m.owner, "task_id": task}
+        "_prx_scope_vouched": true,
+        "_prx_scope": {"owner_id": m.owner, "task_id": task}
     });
     let read = read.execute(read_call).await.expect("test: read");
     assert!(read.success, "{:?}", read.error);
@@ -496,8 +496,8 @@ async fn an_unmanaged_executable_skill_runs_exactly_as_before() {
             "tool": "where",
             // The legacy path takes arguments the manifest did not declare.
             "arguments": {"anything": "goes"},
-            "_zc_scope_trusted": true,
-            "_zc_scope": {"owner_id": owner, "task_id": unique("task")}
+            "_prx_scope_vouched": true,
+            "_prx_scope": {"owner_id": owner, "task_id": unique("task")}
         }))
         .await
         .expect("test: execute");
@@ -543,9 +543,9 @@ fn with_grant(mut args: serde_json::Value, operation: &str, owner: &str) -> serd
             crate::security::policy::RUNTIME_APPROVAL_GRANT_ARG.to_string(),
             grant_for(operation, owner),
         );
-        object.insert("_zc_scope_trusted".to_string(), json!(true));
+        object.insert("_prx_scope_vouched".to_string(), json!(true));
         object.insert(
-            "_zc_scope".to_string(),
+            "_prx_scope".to_string(),
             json!({"principal_id": "telegram:alice", "owner_id": owner}),
         );
     }
@@ -607,8 +607,8 @@ async fn supervised_publication_needs_a_grant_bound_to_the_reviewed_bundle_hash(
         let call = operation.map_or_else(
             || {
                 let mut call = args.clone();
-                call["_zc_scope_trusted"] = json!(true);
-                call["_zc_scope"] = json!({"owner_id": m.owner});
+                call["_prx_scope_vouched"] = json!(true);
+                call["_prx_scope"] = json!({"owner_id": m.owner});
                 call
             },
             |operation| with_grant(args.clone(), &operation, &m.owner),
@@ -651,7 +651,7 @@ async fn full_publication_executes_without_a_grant_and_supplied_grants_remain_si
         let (source, revision) = write_source(&m, "#!/bin/sh\necho A\n");
         let source_text = source.to_string_lossy().to_string();
         let mut args = json!({"action":"lifecycle_import_executable", "source":source_text, "revision_id":revision,
-            "_zc_scope_trusted":true, "_zc_scope":{"owner_id":m.owner}});
+            "_prx_scope_vouched":true, "_prx_scope":{"owner_id":m.owner}});
         if supplied {
             let operation = format!("skills_manage:lifecycle_import_executable:{source_text}:{revision}");
             args = with_grant(args, &operation, &m.owner);
@@ -783,7 +783,7 @@ async fn a_managed_skill_never_falls_back_to_the_unpinned_legacy_path() {
     assert!(untrusted.is_err(), "{untrusted:?}");
     // A trusted caller of another owner.
     let mut other = m.call(&unique("task"), "run", &args);
-    other["_zc_scope"]["owner_id"] = json!("owner:ws:cli:someone-else");
+    other["_prx_scope"]["owner_id"] = json!("owner:ws:cli:someone-else");
     let foreign = m.tool().execute(other).await;
     assert!(foreign.is_err(), "{foreign:?}");
     assert!(
@@ -840,7 +840,7 @@ async fn the_legacy_path_never_runs_a_projection_whatever_owner_scope_is_configu
     assert!(text.contains("projection"), "{text}");
     // A skill managed under another owner of the same workspace.
     let mut foreign = m.call(&unique("task"), "run", &args);
-    foreign["_zc_scope"]["owner_id"] = json!("owner:ws:cli:someone-else");
+    foreign["_prx_scope"]["owner_id"] = json!("owner:ws:cli:someone-else");
     assert!(tool.execute(foreign).await.is_err());
     assert!(!marks.join("ran").exists(), "the projection never ran");
 

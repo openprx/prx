@@ -48,7 +48,7 @@ const FORBIDDEN_SECRET_PREFIXES: [&str; 10] = [
     "AIza",
     "-----BEGIN ",
     "prx_tok_",
-    "zc_",
+    "prx_",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

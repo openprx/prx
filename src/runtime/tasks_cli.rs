@@ -843,7 +843,7 @@ mod tests {
     #[tokio::test]
     async fn a_rejected_token_is_told_apart_from_a_missing_one() {
         let url = refusing_gateway("HTTP/1.1 403 Forbidden", r#"{"error":"forbidden"}"#).await;
-        let endpoint = TasksEndpoint::resolve(&Config::default(), Some(url), Some("zc_wrong".to_string()));
+        let endpoint = TasksEndpoint::resolve(&Config::default(), Some(url), Some("prx_wrong".to_string()));
 
         let error = fetch_tasks(&endpoint).await.expect_err("test: a 403 is an error");
         let text = format!("{error:#}");

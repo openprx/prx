@@ -81,7 +81,7 @@ async fn child_skill_read_refuses_unbound_parent_skill() {
             .is_none(),
         "test: initially no task pin"
     );
-    let read = tool.execute(json!({"name":"prx_bound", "_zc_scope_trusted":true, "_zc_scope":{"owner_id":"prx_owner", "task_id":"prx_child_task"}})).await.expect("test: bound read");
+    let read = tool.execute(json!({"name":"prx_bound", "_prx_scope_vouched":true, "_prx_scope":{"owner_id":"prx_owner", "task_id":"prx_child_task"}})).await.expect("test: bound read");
     let output: serde_json::Value = serde_json::from_str(&read.output).expect("test: read receipt");
     assert_eq!(
         output.get("pinned"),

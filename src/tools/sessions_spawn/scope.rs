@@ -121,14 +121,14 @@ pub(super) fn parse_spawn_scope(args: &serde_json::Value) -> Option<SpawnScope> 
         });
     }
     let trusted = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if !trusted {
         return None;
     }
 
-    let scope = args.get("_zc_scope").and_then(serde_json::Value::as_object)?;
+    let scope = args.get("_prx_scope").and_then(serde_json::Value::as_object)?;
     let sender = scope
         .get("sender")
         .and_then(serde_json::Value::as_str)

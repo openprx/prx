@@ -102,9 +102,9 @@ async fn kill_action_requires_resource_grant() {
     let owned_task = TaskRunControl::observe_fixture_task(tokio::spawn(std::future::pending::<()>()));
     let with_owner_scope = |mut arguments: serde_json::Value| {
         let object = arguments.as_object_mut().expect("kill arguments object");
-        object.insert("_zc_scope_trusted".to_owned(), json!(true));
+        object.insert("_prx_scope_vouched".to_owned(), json!(true));
         object.insert(
-            "_zc_scope".to_owned(),
+            "_prx_scope".to_owned(),
             json!({
                 "workspace_id": "/tmp",
                 "channel": "telegram",
@@ -303,8 +303,8 @@ async fn active_runs_store_owner_topic_lineage() {
         &tool,
         with_spawn_grant(json!({
             "task": "lineage task",
-            "_zc_scope_trusted": true,
-            "_zc_scope": {
+            "_prx_scope_vouched": true,
+            "_prx_scope": {
                 "sender": "alice",
                 "channel": "telegram",
                 "chat_type": "direct",
@@ -991,8 +991,8 @@ async fn history_recovers_durable_entries_for_completed_process_run_without_tran
         let mut payload = json!({
             "action": "history",
             "run_id": run_id,
-            "_zc_scope_trusted": true,
-            "_zc_scope": {
+            "_prx_scope_vouched": true,
+            "_prx_scope": {
                 "workspace_id": "/tmp",
                 "channel": "telegram",
                 "sender": "alice",
@@ -1034,8 +1034,8 @@ async fn history_recovers_durable_entries_for_completed_process_run_without_tran
             "action": "history",
             "run_id": run_id,
             "transcript": false,
-            "_zc_scope_trusted": true,
-            "_zc_scope": {
+            "_prx_scope_vouched": true,
+            "_prx_scope": {
                 "workspace_id": "/tmp",
                 "channel": "telegram",
                 "sender": "bob",

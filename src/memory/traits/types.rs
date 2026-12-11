@@ -432,7 +432,7 @@ pub struct MemoryPrincipal {
     /// contract.
     ///
     /// This is never read from caller-supplied tool arguments: the execution
-    /// service re-authors `_zc_scope` from the authenticated envelope.
+    /// service re-authors `_prx_scope` from the authenticated envelope.
     #[serde(default)]
     pub require_owner_match: bool,
     /// Optional pre-cutover (legacy) `session_key` candidate for read-merge.

@@ -181,7 +181,7 @@ pub struct ScopeConfig {
     /// segment may be `"*"`; a bare `"*"` makes every correspondent an owner
     /// and is almost never what an operator wants.
     ///
-    /// The identity compared here is the runtime-injected `_zc_scope`, not
+    /// The identity compared here is the runtime-injected `_prx_scope`, not
     /// anything a model or an HTTP body claimed, so an entry names a real
     /// platform account. An owner still loses to a matching `assign_deny`.
     ///

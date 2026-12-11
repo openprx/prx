@@ -45,9 +45,9 @@ impl SkillsManageTool {
             crate::security::policy::RUNTIME_APPROVAL_GRANT_ARG.into(),
             serde_json::to_value(grant)?,
         );
-        object.insert("_zc_scope_trusted".into(), json!(true));
+        object.insert("_prx_scope_vouched".into(), json!(true));
         object.insert(
-            "_zc_scope".into(),
+            "_prx_scope".into(),
             json!({"principal_id":source.actor,"owner_id":source.actor}),
         );
         h2_entry::test_exact_call_scope(&args, tool.execute_h2("lifecycle_experiment_admit", &args)).await

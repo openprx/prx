@@ -23,13 +23,13 @@ pub(super) const SILENT_AGENT_JOB_NOTE: &str =
 /// recorded message, outside a scheduled run, a heartbeat or a child session.
 pub(super) fn from_conversation_turn(args: &serde_json::Value) -> bool {
     let trusted = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if !trusted {
         return false;
     }
-    let Some(scope) = args.get("_zc_scope").and_then(serde_json::Value::as_object) else {
+    let Some(scope) = args.get("_prx_scope").and_then(serde_json::Value::as_object) else {
         return false;
     };
     let field = |key: &str| {

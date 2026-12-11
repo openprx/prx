@@ -370,7 +370,7 @@ fn mask_awareness_tokens(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while !rest.is_empty() {
-        if let Some(after_prefix) = rest.strip_prefix("aw_").or_else(|| rest.strip_prefix("zc_")) {
+        if let Some(after_prefix) = rest.strip_prefix("aw_").or_else(|| rest.strip_prefix("prx_")) {
             let hex_len = after_prefix.bytes().take_while(u8::is_ascii_hexdigit).count();
             if hex_len >= 32 {
                 out.push_str("[REDACTED]");

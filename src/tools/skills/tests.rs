@@ -326,8 +326,8 @@ async fn skill_execute_exports_alias_and_runs_declared_shell_tool() {
 fn scoped_args(owner: &str, task: &str, extra: serde_json::Value) -> serde_json::Value {
     let mut args = extra;
     if let Some(object) = args.as_object_mut() {
-        object.insert("_zc_scope_trusted".to_string(), json!(true));
-        object.insert("_zc_scope".to_string(), json!({"owner_id": owner, "task_id": task}));
+        object.insert("_prx_scope_vouched".to_string(), json!(true));
+        object.insert("_prx_scope".to_string(), json!({"owner_id": owner, "task_id": task}));
     }
     args
 }
@@ -584,8 +584,8 @@ async fn skill_read_records_every_trusted_scope_identity_on_its_receipt() {
     // The scope exactly as the execution service authors it (task, run and parent).
     let args = json!({
         "name": "demo",
-        "_zc_scope_trusted": true,
-        "_zc_scope": {
+        "_prx_scope_vouched": true,
+        "_prx_scope": {
             "owner_id": owner,
             "task_id": "task-corr",
             "run_id": "run-corr",
@@ -814,9 +814,9 @@ fn grant_for(operation: &str) -> serde_json::Value {
 fn attach_grant(mut args: serde_json::Value, grant: serde_json::Value) -> serde_json::Value {
     if let Some(object) = args.as_object_mut() {
         object.insert(crate::security::policy::RUNTIME_APPROVAL_GRANT_ARG.to_string(), grant);
-        object.insert("_zc_scope_trusted".to_string(), json!(true));
+        object.insert("_prx_scope_vouched".to_string(), json!(true));
         object.insert(
-            "_zc_scope".to_string(),
+            "_prx_scope".to_string(),
             json!({"principal_id": "telegram:alice", "owner_id": "owner:ws:cli:alice"}),
         );
     }
@@ -826,8 +826,8 @@ fn attach_grant(mut args: serde_json::Value, grant: serde_json::Value) -> serde_
 /// A call from the configured owner, with no grant.
 fn owned(mut args: serde_json::Value) -> serde_json::Value {
     if let Some(object) = args.as_object_mut() {
-        object.insert("_zc_scope_trusted".to_string(), json!(true));
-        object.insert("_zc_scope".to_string(), json!({"owner_id": "owner:ws:cli:alice"}));
+        object.insert("_prx_scope_vouched".to_string(), json!(true));
+        object.insert("_prx_scope".to_string(), json!({"owner_id": "owner:ws:cli:alice"}));
     }
     args
 }
@@ -1161,7 +1161,7 @@ async fn another_owner_does_not_reach_the_lifecycle_store() {
         );
         if let Some(object) = args.as_object_mut() {
             object.insert(
-                "_zc_scope".to_string(),
+                "_prx_scope".to_string(),
                 json!({"principal_id": "telegram:alice", "owner_id": owner}),
             );
         }
@@ -1177,7 +1177,7 @@ async fn another_owner_does_not_reach_the_lifecycle_store() {
         "{:?}",
         denied.error
     );
-    let status = tool.execute(json!({"action": "lifecycle_status", "_zc_scope_trusted": true, "_zc_scope": {"owner_id": "owner:ws:cli:bob"}})).await.unwrap();
+    let status = tool.execute(json!({"action": "lifecycle_status", "_prx_scope_vouched": true, "_prx_scope": {"owner_id": "owner:ws:cli:bob"}})).await.unwrap();
     assert!(!status.success);
     // The configured owner is served.
     let served = tool.execute(foreign("owner:ws:cli:alice")).await.unwrap();
@@ -1237,12 +1237,12 @@ async fn a_caller_with_an_unknown_owner_reaches_no_lifecycle_action() {
         json!({"action": "lifecycle_status"}),
         json!({"action": "lifecycle_list"}),
         // A scope the runtime did not mark trusted.
-        json!({"action": "lifecycle_status", "_zc_scope": {"owner_id": "owner:ws:cli:alice"}}),
+        json!({"action": "lifecycle_status", "_prx_scope": {"owner_id": "owner:ws:cli:alice"}}),
         // Trusted but incomplete.
-        json!({"action": "lifecycle_status", "_zc_scope_trusted": true, "_zc_scope": {"workspace_id": "ws"}}),
+        json!({"action": "lifecycle_status", "_prx_scope_vouched": true, "_prx_scope": {"workspace_id": "ws"}}),
         // Owner-isolated with workspace, channel and sender but no owner id.
-        json!({"action": "lifecycle_status", "_zc_scope_trusted": true, "_zc_scope": {"owner_isolated": true, "workspace_id": "ws", "channel": "cli", "sender": "alice"}}),
-        json!({"action": "lifecycle_status", "_zc_scope_trusted": true, "_zc_scope": {"owner_isolated": true, "owner_id": "  ", "workspace_id": "ws", "channel": "cli", "sender": "alice"}}),
+        json!({"action": "lifecycle_status", "_prx_scope_vouched": true, "_prx_scope": {"owner_isolated": true, "workspace_id": "ws", "channel": "cli", "sender": "alice"}}),
+        json!({"action": "lifecycle_status", "_prx_scope_vouched": true, "_prx_scope": {"owner_isolated": true, "owner_id": "  ", "workspace_id": "ws", "channel": "cli", "sender": "alice"}}),
     ];
     for call in calls {
         let result = tool.execute(call.clone()).await.unwrap();
@@ -1281,7 +1281,7 @@ async fn a_caller_with_an_unknown_owner_reaches_no_lifecycle_action() {
     );
     // An owner-isolated caller with its own owner id is served.
     let isolated = tool
-        .execute(json!({"action": "lifecycle_status", "_zc_scope_trusted": true, "_zc_scope": {"owner_isolated": true, "owner_id": "owner:ws:cli:alice"}}))
+        .execute(json!({"action": "lifecycle_status", "_prx_scope_vouched": true, "_prx_scope": {"owner_isolated": true, "owner_id": "owner:ws:cli:alice"}}))
         .await
         .unwrap();
     assert!(isolated.success, "{:?}", isolated.error);
@@ -1308,8 +1308,8 @@ async fn isolated_lifecycle_callers_cannot_write_the_shared_workspace() {
     ] {
         let result = tool
             .execute(json!({"action": action, "name":"prx-fixture", "description":"Fixture", "instructions":"Fixture instructions", "source":"fixture", "proposal_id":"prop-fixture", "skill_id":"prx-fixture", "revision_id":"0".repeat(64), "expected_generation":1,
-                "_zc_scope_trusted": true,
-                "_zc_scope": {"owner_isolated": true, "owner_id": "owner:ws:cli:alice"}
+                "_prx_scope_vouched": true,
+                "_prx_scope": {"owner_isolated": true, "owner_id": "owner:ws:cli:alice"}
             }))
             .await
             .unwrap();
@@ -1317,8 +1317,8 @@ async fn isolated_lifecycle_callers_cannot_write_the_shared_workspace() {
         assert!(result.error.unwrap_or_default().contains("local operator"), "{action}");
     }
     let foreign = tool
-        .execute(json!({"action":"lifecycle_list", "_zc_scope_trusted":true,
-        "_zc_scope":{"owner_isolated":true,"owner_id":"owner:ws:cli:prx_other"}}))
+        .execute(json!({"action":"lifecycle_list", "_prx_scope_vouched":true,
+        "_prx_scope":{"owner_isolated":true,"owner_id":"owner:ws:cli:prx_other"}}))
         .await
         .unwrap();
     assert!(!foreign.success);

@@ -583,7 +583,7 @@ async fn execute_bound_mcp_tool_call(
 ) -> crate::tools::ToolExecutionOutcome {
     let mut service: crate::tools::ToolExecutionService = mcp_tool_execution_service(tools, config);
     // Runtime-only keys in the request body are dropped and re-authored by the
-    // service from this context, so a forged `_zc_scope` / `_zc_approval_grant`
+    // service from this context, so a forged `_prx_scope` / `_prx_approval_grant`
     // in the body cannot survive into execution.
     let mut command = crate::tools::ToolExecutionCommand::new(tool_name, normalize_mcp_arguments(args));
     if let Some(idempotency) = idempotency {
@@ -1148,7 +1148,7 @@ fn header_value(headers: &HeaderMap, name: &'static str) -> Option<String> {
 ///
 /// The service strips these again in `normalize_arguments` before it authors
 /// the authoritative ones, so this is defence in depth rather than the only
-/// scrub: it keeps a forged `_zc_*` / `_prx_*` key out of the audited input
+/// scrub: it keeps a forged `_prx_*` key out of the audited input
 /// hash and out of the schema-validation candidate as well.
 fn normalize_mcp_arguments(args: Value) -> Value {
     let mut args = match args {
@@ -1163,7 +1163,7 @@ fn normalize_mcp_arguments(args: Value) -> Value {
 
 /// The execution context an authenticated external MCP caller runs under.
 ///
-/// The service re-authors `_zc_scope` from this envelope, so the scope a tool
+/// The service re-authors `_prx_scope` from this envelope, so the scope a tool
 /// sees is the gateway-authenticated identity and nothing else. `source` is
 /// `Gateway` and the channel is `mcp`, which makes
 /// `ToolExecutionContext::is_local_operator` false by construction — a remote

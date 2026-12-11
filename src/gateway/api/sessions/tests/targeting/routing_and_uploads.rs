@@ -1306,7 +1306,7 @@ async fn sqlite_targeted_scope_supported() {
 
 const SCOPE_TOOL: &str = "file_read";
 
-/// Records every argument set the runtime delivers to it, `_zc_scope` included.
+/// Records every argument set the runtime delivers to it, `_prx_scope` included.
 /// Named and catalogued as `file_read` (CountingTool pattern) so the published
 /// surface includes it.
 struct ScopeRecorder {
@@ -1380,7 +1380,7 @@ fn digest_cell_input(agent_partition: Option<AgentPartition>) -> crate::memory::
 
 /// MA-01b3 part 0: the partition and session reach every writer input. The
 /// envelope views are asserted directly; the POST views assert what the
-/// runtime delivers to a tool (`_zc_scope`) and what `parse_scope_ctx` reads
+/// runtime delivers to a tool (`_prx_scope`) and what `parse_scope_ctx` reads
 /// back from it.
 #[tokio::test]
 async fn agent_partition_reaches_every_writer_input() {
@@ -1464,16 +1464,16 @@ async fn agent_partition_reaches_every_writer_input() {
                 drop(provider);
                 assert_eq!(status, StatusCode::OK, "{label}: {value}");
                 let args = seen.lock().last().cloned().expect("test: recorder ran");
-                let scope = args.get("_zc_scope").expect("test: runtime scope");
+                let scope = args.get("_prx_scope").expect("test: runtime scope");
                 assert_eq!(
                     scope.get("agent_partition"),
                     Some(&serde_json::to_value(&expected).expect("test: partition json")),
-                    "{label}: _zc_scope carries the partition"
+                    "{label}: _prx_scope carries the partition"
                 );
                 assert_eq!(
                     scope.get("session_key").and_then(serde_json::Value::as_str),
                     Some(SESSION),
-                    "{label}: _zc_scope carries the session"
+                    "{label}: _prx_scope carries the session"
                 );
                 let context = crate::tools::memory_store::parse_scope_ctx(&args).expect("test: trusted scope");
                 assert_eq!(

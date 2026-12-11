@@ -313,7 +313,7 @@ async fn document_search_keeps_the_workspace_shared_view_for_a_call_without_a_tr
     )
     .await;
 
-    // An in-process call: no `_zc_scope_trusted`, no `owner_isolated`
+    // An in-process call: no `_prx_scope_vouched`, no `owner_isolated`
     // marker, which is what every non-MCP origin reaches this tool with.
     let search = registry
         .iter()

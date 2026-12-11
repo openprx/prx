@@ -266,8 +266,8 @@ fn creation(
     let lineage = crate::cron::lineage_from_trusted_scope(
         config,
         &json!({
-            "_zc_scope_trusted": true,
-            "_zc_scope": { "owner_id": principal.owner_id, "owner_isolated": true },
+            "_prx_scope_vouched": true,
+            "_prx_scope": { "owner_id": principal.owner_id, "owner_isolated": true },
         }),
     );
     let owner_id = lineage

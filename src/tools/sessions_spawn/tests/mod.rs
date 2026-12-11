@@ -769,10 +769,10 @@ async fn execute_admitted_spawn_with_plane(
 
     static WORKSPACES: std::sync::OnceLock<parking_lot::Mutex<Vec<tempfile::TempDir>>> = std::sync::OnceLock::new();
     let trusted_scope = arguments
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .filter(|trusted| *trusted)
-        .and_then(|_| arguments.get("_zc_scope"))
+        .and_then(|_| arguments.get("_prx_scope"))
         .and_then(serde_json::Value::as_object);
     let field = |key: &str| {
         trusted_scope
@@ -1023,13 +1023,13 @@ fn make_tool_with_channels(
 }
 
 /// Build a trusted per-turn spawn scope arg pinning the originating channel
-/// and chat_id (recipient) — mirrors the `_zc_scope` the agent loop injects
+/// and chat_id (recipient) — mirrors the `_prx_scope` the agent loop injects
 /// for the message currently being processed.
 fn with_scope(mut args: serde_json::Value, channel: &str, chat_id: &str) -> serde_json::Value {
     if let Some(obj) = args.as_object_mut() {
-        obj.insert("_zc_scope_trusted".to_string(), json!(true));
+        obj.insert("_prx_scope_vouched".to_string(), json!(true));
         obj.insert(
-            "_zc_scope".to_string(),
+            "_prx_scope".to_string(),
             // `workspace_id` as `normalize_arguments` always authors it:
             // the run owner (OWNER-VIS) is composed from it on both the
             // spawn and the kill/steer side.

@@ -143,10 +143,10 @@ impl Tool for ImageTool {
             let generation_id = crate::tools::execution::current_child_call_context()
                 .and_then(|caller| caller.context().envelope.config_generation_id)
                 .or_else(|| {
-                    args.get("_zc_scope_trusted")
+                    args.get("_prx_scope_vouched")
                         .and_then(serde_json::Value::as_bool)
                         .filter(|trusted| *trusted)
-                        .and_then(|_| args.pointer("/_zc_scope/config_generation_id"))
+                        .and_then(|_| args.pointer("/_prx_scope/config_generation_id"))
                         .and_then(serde_json::Value::as_u64)
                 })
                 .ok_or_else(|| anyhow::anyhow!("image execution is missing its pinned configuration generation"))?;

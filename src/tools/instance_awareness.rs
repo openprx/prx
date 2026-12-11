@@ -50,12 +50,12 @@ const MAX_PROJECTED_FIELD_CHARS: usize = 96;
 const MAX_COMPACT_ITEM_CHARS: usize = 40;
 
 const RUNTIME_INJECTED_ARG_KEYS: &[&str] = &[
-    "_zc_scope",
-    "_zc_scope_trusted",
+    "_prx_scope",
+    "_prx_scope_vouched",
     "_prx_scope_trusted",
     "_prx_local_root",
-    "_zc_approval_granted",
-    "_zc_approval_grant",
+    "_prx_approval_granted",
+    "_prx_approval_grant",
 ];
 
 const INJECTION_MARKERS_LOWER: &[&str] = &[
@@ -610,8 +610,8 @@ fn resolve_caller_scope(
         ));
     }
 
-    let scope_trusted = args.get("_zc_scope_trusted").and_then(Value::as_bool).unwrap_or(false);
-    if scope_trusted && let Some(scope_obj) = args.get("_zc_scope").and_then(Value::as_object) {
+    let scope_trusted = args.get("_prx_scope_vouched").and_then(Value::as_bool).unwrap_or(false);
+    if scope_trusted && let Some(scope_obj) = args.get("_prx_scope").and_then(Value::as_object) {
         let field = |key: &str| {
             scope_obj
                 .get(key)
@@ -1650,8 +1650,8 @@ mod tests {
             json!({
                 "section": "summary",
                 "include_recent_history": true,
-                "_zc_scope_trusted": true,
-                "_zc_scope": { "owner_id": "owner-alice", "project_id": "proj-alpha", "session_key": "chat:alice-1" }
+                "_prx_scope_vouched": true,
+                "_prx_scope": { "owner_id": "owner-alice", "project_id": "proj-alpha", "session_key": "chat:alice-1" }
             }),
         )
         .await;

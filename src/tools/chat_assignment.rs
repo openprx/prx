@@ -14,7 +14,7 @@
 //!
 //! Why a trip per assignment rather than one daemon-wide consumer: the
 //! conversation to reply into is a fact of the *assigning turn* (its trusted
-//! `_zc_scope`), and the channel object to reply on is resolved from that same
+//! `_prx_scope`), and the channel object to reply on is resolved from that same
 //! turn. Capturing both at assignment time is what makes the reply immune to
 //! whatever channel happens to be active minutes later, in exactly the way
 //! `sessions_spawn`'s completion announcement captures its own recipient at

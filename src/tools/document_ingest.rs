@@ -126,7 +126,7 @@ impl DocumentIngestRuntime {
         let (content, source_uri, title, mime_type) = self.content_from_args(&args, require_path).await?;
 
         let owner_ref = args
-            .get("_zc_principal")
+            .get("_prx_principal")
             .and_then(serde_json::Value::as_str)
             .map(op_id::ref_for_owner)
             .unwrap_or_else(|| "default".to_string());
@@ -217,7 +217,7 @@ impl DocumentIngestRuntime {
                 mime_type,
                 visibility,
                 metadata_json: Some(metadata_json),
-                // MA-01b3: prefer `_zc_scope.session_key`; V02-R6 still falls
+                // MA-01b3: prefer `_prx_scope.session_key`; V02-R6 still falls
                 // back to chat_id inside `parse_scope_principal`.
                 session_key: principal.session_key,
                 agent_id: None,
@@ -574,7 +574,7 @@ mod tests {
     }
 
     /// V02-R6: the only test that proves the key travels from the trusted
-    /// `_zc_scope.chat_id` to the `memory_events.session_key` column.
+    /// `_prx_scope.chat_id` to the `memory_events.session_key` column.
     ///
     /// The scope is not owner-isolated: since V02-R9 an isolated caller may
     /// only store `private` documents, and the key this test follows is the
@@ -592,8 +592,8 @@ mod tests {
                 json!({
                     "content": "scoped ingest body",
                     "visibility": "session",
-                    "_zc_scope_trusted": true,
-                    "_zc_scope": {"chat_id": "chat-1", "owner_id": owner},
+                    "_prx_scope_vouched": true,
+                    "_prx_scope": {"chat_id": "chat-1", "owner_id": owner},
                 }),
             ))
             .await
@@ -625,7 +625,7 @@ mod tests {
                 "document_ingest",
                 json!({
                     "content": "unscoped ingest body",
-                    "_zc_scope": {"chat_id": "chat-1", "owner_id": "owner:ws:agent:issuer-a:subject-a"},
+                    "_prx_scope": {"chat_id": "chat-1", "owner_id": "owner:ws:agent:issuer-a:subject-a"},
                 }),
             ))
             .await
@@ -667,8 +667,8 @@ mod tests {
             scope.insert("owner_isolated".to_string(), json!(true));
         }
         let object = fields.as_object_mut().expect("test: ingest fields are an object");
-        object.insert("_zc_scope_trusted".to_string(), json!(true));
-        object.insert("_zc_scope".to_string(), scope);
+        object.insert("_prx_scope_vouched".to_string(), json!(true));
+        object.insert("_prx_scope".to_string(), scope);
         approved_args(tool_name, fields)
     }
 

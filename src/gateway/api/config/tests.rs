@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
 /// The bearer token the served router accepts. Not a real credential.
-const TOKEN: &str = "zc_config_api_test_token";
+const TOKEN: &str = "prx_config_api_test_token";
 
 /// Provider the gateway state needs but these tests never reach.
 struct UnusedProvider;

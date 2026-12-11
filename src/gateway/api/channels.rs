@@ -443,7 +443,7 @@ pub async fn post_channel_send(
     let registry = outbound_registry::snapshot();
 
     // Arguments are built here, from typed fields. Anything else the caller put
-    // in the body — a `_zc_scope`, a `channel`, a claim of prior approval — is
+    // in the body — a `_prx_scope`, a `channel`, a claim of prior approval — is
     // not carried into the tool, so the identity behind this send is always the
     // unknown operator plane and only rules that match it can permit anything.
     // The one server-authored exception: the operator's own send carries the
@@ -702,7 +702,7 @@ mod tests {
     use tempfile::TempDir;
     use tokio::sync::broadcast;
 
-    const TOKEN: &str = "zc_channel_send_test_token";
+    const TOKEN: &str = "prx_channel_send_test_token";
     const CHANNEL: &str = "fake-im";
     const RECIPIENT: &str = "+15550009999";
 

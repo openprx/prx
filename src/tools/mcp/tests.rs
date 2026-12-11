@@ -135,16 +135,16 @@ fn scrub_forwarded_arguments_removes_internal_identity_and_grant() {
     let grant = crate::security::policy::ApprovalGrant::for_command("mcp", "call", "approval_manager", None);
     let args = serde_json::json!({
         "query": "hello",
-        "_zc_scope": {
+        "_prx_scope": {
             "workspace_id": "ws-secret",
             "owner_id": "owner:ws-secret:agent",
             "principal_id": "agent:internal",
             "session_key": "mcp:internal",
         },
-        "_zc_scope_trusted": true,
+        "_prx_scope_vouched": true,
         "_prx_scope_trusted": false,
-        "_zc_approval_granted": true,
-        "_zc_principal": "agent:internal",
+        "_prx_approval_granted": true,
+        "_prx_principal": "agent:internal",
         crate::security::policy::RUNTIME_APPROVAL_GRANT_ARG:
             serde_json::to_value(&grant).expect("grant serializes"),
     });
@@ -158,12 +158,12 @@ fn scrub_forwarded_arguments_removes_internal_identity_and_grant() {
         "real tool arguments must still be forwarded"
     );
     for key in [
-        "_zc_scope",
-        "_zc_scope_trusted",
+        "_prx_scope",
+        "_prx_scope_vouched",
         "_prx_scope_trusted",
-        "_zc_approval_granted",
-        "_zc_approval_grant",
-        "_zc_principal",
+        "_prx_approval_granted",
+        "_prx_approval_grant",
+        "_prx_principal",
     ] {
         assert!(
             forwarded.get(key).is_none(),

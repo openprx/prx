@@ -244,16 +244,16 @@ async fn an_unknown_session_is_authorized_before_it_is_reported_as_unknown() {
 #[tokio::test]
 async fn a_forged_scope_produces_no_principal() {
     let forged = serde_json::json!({
-        "_zc_scope": {"sender": SENDER, "channel": CHANNEL, "chat_type": "direct"},
+        "_prx_scope": {"sender": SENDER, "channel": CHANNEL, "chat_type": "direct"},
     });
     assert_eq!(AssignPrincipal::from_trusted_scope(&forged), None);
 
-    let claimed_trust_without_scope = serde_json::json!({"_zc_scope_trusted": true});
+    let claimed_trust_without_scope = serde_json::json!({"_prx_scope_vouched": true});
     assert_eq!(AssignPrincipal::from_trusted_scope(&claimed_trust_without_scope), None);
 
     let genuine = serde_json::json!({
-        "_zc_scope_trusted": true,
-        "_zc_scope": {"sender": SENDER, "channel": CHANNEL, "chat_type": "direct"},
+        "_prx_scope_vouched": true,
+        "_prx_scope": {"sender": SENDER, "channel": CHANNEL, "chat_type": "direct"},
     });
     assert_eq!(AssignPrincipal::from_trusted_scope(&genuine), Some(correspondent()));
 }

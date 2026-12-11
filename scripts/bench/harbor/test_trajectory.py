@@ -34,7 +34,7 @@ TRANSCRIPT = {"schema_version": 1, "session_key": "chat:terminal:local-user:s", 
 class TrajectoryTests(unittest.TestCase):
     def test_mask_tokens_and_env_values(self):
         env = {"MY_API_KEY": "supersecretvalue", "OTHER": "unrelatedvalue", "SHORT_TOKEN": "abc"}
-        text = "a zc_AbC-1 b sk-xyz c ibk_9 d supersecretvalue e unrelatedvalue f abc"
+        text = "a prx_AbC-1 b sk-xyz c ibk_9 d supersecretvalue e unrelatedvalue f abc"
         out = trajectory.mask(text, env)
         self.assertEqual(out, "a [masked] b [masked] c [masked] d [masked] e unrelatedvalue f abc")
 

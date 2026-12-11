@@ -740,7 +740,7 @@ impl ToolExecutionContext {
     /// What a grant mint for a call in this context knows besides the call:
     /// the catalog the call was admitted from (the approval ledger's, else
     /// the execution admission's), the chat the service authors into the
-    /// call's `_zc_scope`, and the operation the tool resolved, if any.
+    /// call's `_prx_scope`, and the operation the tool resolved, if any.
     pub(crate) fn grant_inputs<'a>(
         &'a self,
         resolved: Option<&'a (String, crate::acl::approval_grant::RiskLevel)>,
@@ -862,7 +862,7 @@ const LOCAL_CLI_CHAT_ID: &str = "agent:local";
 /// MCP, IM channels) and every sub-agent worker answers `false`.
 ///
 /// Fail-closed like its sibling: both tuples are compared field for field
-/// against the values the runtime itself authored into `_zc_scope`
+/// against the values the runtime itself authored into `_prx_scope`
 /// (`normalize_arguments`), an owner-isolated scope never qualifies, and an
 /// untrusted or missing scope is `false`. No network surface can mint either
 /// tuple: gateway chat ids carry a literal `gateway:` prefix, IM chat ids are
@@ -870,7 +870,7 @@ const LOCAL_CLI_CHAT_ID: &str = "agent:local";
 #[must_use]
 pub fn scope_is_local_process_operator(args: &serde_json::Value) -> bool {
     let trusted = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if !trusted || scope_requires_owner_match(args) {
@@ -883,7 +883,7 @@ pub fn scope_is_local_process_operator(args: &serde_json::Value) -> bool {
     {
         return true;
     }
-    let Some(scope) = args.get("_zc_scope").and_then(serde_json::Value::as_object) else {
+    let Some(scope) = args.get("_prx_scope").and_then(serde_json::Value::as_object) else {
         return false;
     };
     let field = |key: &str| scope.get(key).and_then(serde_json::Value::as_str);
@@ -947,18 +947,18 @@ const JOB_ORIGIN_UNKNOWN: &str = "unknown";
 impl JobOrigin {
     /// The origin a set of tool arguments proves for a job it creates.
     ///
-    /// Read only from the service-authored `_zc_scope` (guarded by
-    /// `_zc_scope_trusted`): a caller can neither claim the operator origin nor
+    /// Read only from the service-authored `_prx_scope` (guarded by
+    /// `_prx_scope_vouched`): a caller can neither claim the operator origin nor
     /// shed its own. `owner_id` is the owner the creating tool resolved for the
     /// job's lineage, so the origin and the job's `owner_id` column agree.
     #[must_use]
     pub fn from_trusted_args(args: &serde_json::Value, owner_id: Option<&str>) -> Self {
         let trusted = args
-            .get("_zc_scope_trusted")
+            .get("_prx_scope_vouched")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
         let Some(scope) = args
-            .get("_zc_scope")
+            .get("_prx_scope")
             .and_then(serde_json::Value::as_object)
             .filter(|_| trusted)
         else {
@@ -1235,7 +1235,7 @@ pub async fn with_scheduled_job_tool_scope<F: Future>(scope: Option<ScheduledToo
 /// The tool scope installed by [`with_scheduled_job_tool_scope`] for the
 /// current task, if any. Task-locals do not cross `tokio::spawn`; sub-agents
 /// spawned from a scheduled run take their scope from the service-authored
-/// `_zc_scope` of the spawning call instead, which this context produced.
+/// `_prx_scope` of the spawning call instead, which this context produced.
 #[must_use]
 pub fn scheduled_job_tool_scope() -> Option<ScheduledToolScope> {
     SCHEDULED_JOB_TOOL_SCOPE.try_with(Clone::clone).ok().flatten()

@@ -107,10 +107,10 @@ impl MemoryGetTool {
 }
 
 /// Build a read context from the runtime-trusted scope block
-/// (`_zc_scope`, guarded by `_zc_scope_trusted`).
+/// (`_prx_scope`, guarded by `_prx_scope_vouched`).
 ///
 /// Model- and caller-supplied scope fields never reach here: the execution
-/// service strips every `_zc_*` / `_prx_*` key from the request and re-authors
+/// service strips every `_prx_*` key from the request and re-authors
 /// this block from the authenticated envelope. Blank fields are treated as
 /// absent so a `Some("")` can never stand in for a real anchor.
 ///
@@ -119,14 +119,14 @@ impl MemoryGetTool {
 /// survives even a missing or malformed scope block.
 fn parse_scope_ctx(args: &serde_json::Value) -> Option<MemoryWriteContext> {
     let trusted = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if !trusted {
         return None;
     }
 
-    let scope = args.get("_zc_scope").and_then(serde_json::Value::as_object)?;
+    let scope = args.get("_prx_scope").and_then(serde_json::Value::as_object)?;
     let str_field = |key: &str| {
         scope
             .get(key)
@@ -509,8 +509,8 @@ mod tests {
         let result = tool
             .execute(json!({
                 "path": "open",
-                "_zc_scope_trusted": true,
-                "_zc_scope": {
+                "_prx_scope_vouched": true,
+                "_prx_scope": {
                     "channel": "telegram",
                     "chat_type": "dm",
                     "chat_id": "chat-1",
@@ -565,8 +565,8 @@ mod tests {
         let result = tool
             .execute(json!({
                 "path": "private_key",
-                "_zc_scope_trusted": true,
-                "_zc_scope": {
+                "_prx_scope_vouched": true,
+                "_prx_scope": {
                     "channel": "telegram",
                     "chat_type": "dm",
                     "chat_id": "chat-1",
@@ -612,7 +612,7 @@ mod tests {
         let result = tool
             .execute(json!({
                 "path": "private_key",
-                "_zc_scope": {
+                "_prx_scope": {
                     "channel": "telegram",
                     "chat_type": "dm",
                     "chat_id": "chat-1",
@@ -669,8 +669,8 @@ mod tests {
         let in_process = tool
             .execute(json!({
                 "path": "MEMORY.md",
-                "_zc_scope_trusted": true,
-                "_zc_scope": {
+                "_prx_scope_vouched": true,
+                "_prx_scope": {
                     "channel": "telegram",
                     "chat_type": "dm",
                     "chat_id": "chat-1",
@@ -689,8 +689,8 @@ mod tests {
         let isolated = tool
             .execute(json!({
                 "path": "MEMORY.md",
-                "_zc_scope_trusted": true,
-                "_zc_scope": {
+                "_prx_scope_vouched": true,
+                "_prx_scope": {
                     "channel": "mcp",
                     "chat_type": "gateway",
                     "chat_id": "mcp:shared-subject",

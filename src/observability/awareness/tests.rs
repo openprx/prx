@@ -199,7 +199,7 @@ async fn three_tier_scope_isolation_synchronous_erasure_and_secret_url_redaction
         .with_erasure_tag(ErasureTag::rf_conversation("conv-secret-1"))
         .with_erasure_tag(ErasureTag::Message(Arc::from("msg-42")));
 
-    // Include credentials in provider URL, bearer secret, paired zc_ token, and aw_ observer token!
+    // Include credentials in provider URL, bearer secret, paired prx_ token, and aw_ observer token!
     hub.publish(AwarenessPublishInput::new(
         "observer",
         "provider:byo",
@@ -216,7 +216,7 @@ async fn three_tier_scope_isolation_synchronous_erasure_and_secret_url_redaction
             retry_in_ms: Some(5_000),
             consecutive_failures: 3,
             error_class: Some(
-                "upstream failed for Bearer sk-live-secret1234567890abcdef and zc_0123456789abcdef0123456789abcdef and aw_fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+                "upstream failed for Bearer sk-live-secret1234567890abcdef and prx_0123456789abcdef0123456789abcdef and aw_fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
                     .to_owned(),
             ),
         }),
@@ -293,7 +293,7 @@ async fn three_tier_scope_isolation_synchronous_erasure_and_secret_url_redaction
         "alice:",
         "sk-1234567890",
         "sk-live-secret",
-        "zc_0123456789abcdef",
+        "prx_0123456789abcdef",
         "aw_fedcba9876543210",
     ] {
         assert!(

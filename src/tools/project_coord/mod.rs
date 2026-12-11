@@ -41,11 +41,11 @@ impl ProjectCoordTool {
     }
 
     pub(super) fn trusted_str_field(args: &Value, key: &str) -> Option<String> {
-        let trusted = args.get("_zc_scope_trusted").and_then(Value::as_bool).unwrap_or(false);
+        let trusted = args.get("_prx_scope_vouched").and_then(Value::as_bool).unwrap_or(false);
         if !trusted {
             return None;
         }
-        args.get("_zc_scope")?
+        args.get("_prx_scope")?
             .get(key)?
             .as_str()
             .map(str::trim)

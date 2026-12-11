@@ -37,14 +37,14 @@ fn truncate_chars(value: &str, max_chars: usize) -> (String, bool) {
 
 fn trusted_scope(args: &serde_json::Value) -> anyhow::Result<(&str, &str, &str)> {
     if !args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
     {
         anyhow::bail!("chat_profile_update: internal scope unavailable");
     }
     let scope = args
-        .get("_zc_scope")
+        .get("_prx_scope")
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| anyhow::anyhow!("chat_profile_update: internal scope unavailable"))?;
     let channel = scope
@@ -281,8 +281,8 @@ mod tests {
         let target_ref = format!("{channel}:{chat_id}");
         let operation = op_id::op_id("chat_profile_update", "update", &[&target_ref]);
         json!({
-            "_zc_scope_trusted": true,
-            "_zc_scope": {
+            "_prx_scope_vouched": true,
+            "_prx_scope": {
                 "channel": channel,
                 "chat_id": chat_id,
                 "chat_type": chat_type,

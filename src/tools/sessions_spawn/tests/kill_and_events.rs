@@ -179,8 +179,8 @@ async fn spawn_records_request_and_result_message_events() {
         &tool,
         with_spawn_grant(json!({
             "task": "write through fabric",
-            "_zc_scope_trusted": true,
-            "_zc_scope": {
+            "_prx_scope_vouched": true,
+            "_prx_scope": {
                 "sender": "alice",
                 "channel": "telegram",
                 "chat_type": "direct",
@@ -383,8 +383,8 @@ async fn spawn_probe_run(
         &tool,
         with_spawn_grant(json!({
             "task": "probe the persisted terminal",
-            "_zc_scope_trusted": true,
-            "_zc_scope": {
+            "_prx_scope_vouched": true,
+            "_prx_scope": {
                 "sender": "alice",
                 "channel": "telegram",
                 "chat_type": "direct",
@@ -576,7 +576,7 @@ async fn process_mode_startup_failure_emits_child_hooks_and_marks_child_session_
         "chat-1",
     ));
     if let Some(scope) = spawn_args
-        .get_mut("_zc_scope")
+        .get_mut("_prx_scope")
         .and_then(serde_json::Value::as_object_mut)
     {
         scope.insert("workspace_id".to_owned(), json!(workspace.to_string_lossy().as_ref()));

@@ -1318,26 +1318,26 @@ fn tool_execution_event_input(
 ///
 /// Every argument under one of these prefixes is *runtime-only*: it is written
 /// by the runtime immediately before a tool executes and it carries trust —
-/// the caller scope (`_zc_scope`, `_zc_scope_trusted`, `_prx_scope_trusted`),
-/// the approval grant (`_zc_approval_granted`, `_zc_approval_grant`) and the
-/// principal binding (`_zc_principal`). None of it may ever survive from an
+/// the caller scope (`_prx_scope`, `_prx_scope_vouched`, `_prx_scope_trusted`),
+/// the approval grant (`_prx_approval_granted`, `_prx_approval_grant`) and the
+/// principal binding (`_prx_principal`). None of it may ever survive from an
 /// externally supplied payload (model output, an MCP gateway HTTP body, a
 /// third-party tool result) into tool execution, and none of it may leak back
 /// out to a third-party MCP server.
 ///
 /// Stripping is by prefix on purpose. A per-key blocklist fails *open*: adding
-/// a new `_zc_*` key and forgetting one of the injection sites silently accepts
+/// a new `_prx_*` key and forgetting one of the injection sites silently accepts
 /// a forged one. With a prefix the same mistake fails *closed* — the runtime
 /// key simply goes missing, which surfaces immediately as a denied or
 /// untrusted call instead of an authorization bypass.
-pub const RUNTIME_ONLY_ARG_PREFIXES: [&str; 2] = ["_zc_", "_prx_"];
+pub const RUNTIME_ONLY_ARG_PREFIXES: [&str; 1] = ["_prx_"];
 
 /// Tools that enforce per-owner isolation for an owner-isolated origin
 /// (V02-R9 / OQ-21).
 ///
 /// An owner-isolated context — today an externally authenticated MCP caller —
 /// may execute only these. Stateful tools rebuild their principal from the service-authored
-/// `_zc_scope` and applies [`scope_requires_owner_match`] (or the run registry's
+/// `_prx_scope` and applies [`scope_requires_owner_match`] (or the run registry's
 /// owner scope) to every row it reads or deletes. Every other tool is refused:
 /// autonomy approval is not consulted at `AutonomyLevel::Full`, so the operator's
 /// `mcp_server.exposed_tools` list would otherwise be the only boundary between
@@ -1374,7 +1374,7 @@ pub fn owner_isolation_refusal(tool_name: &str) -> String {
     format!("tool '{tool_name}' is not available to an owner-isolated caller: it does not enforce per-owner isolation")
 }
 
-/// Key inside the service-authored `_zc_scope` that marks the turn's origin as
+/// Key inside the service-authored `_prx_scope` that marks the turn's origin as
 /// owner-isolated (C03 / V02-R4).
 ///
 /// Written only when [`crate::runtime::envelope::RuntimeEnvelope::owner_isolated`]
@@ -1383,24 +1383,24 @@ pub fn owner_isolation_refusal(tool_name: &str) -> String {
 /// [`scope_requires_owner_match`].
 pub const SCOPE_OWNER_ISOLATED_KEY: &str = "owner_isolated";
 
-/// The agent partition the runtime authored into a trusted `_zc_scope` (MA-01b3).
+/// The agent partition the runtime authored into a trusted `_prx_scope` (MA-01b3).
 ///
-/// Read only when `_zc_scope_trusted` is literally `true`, so a model-supplied
-/// `_zc_scope` never yields a partition. A malformed value reads as `None`.
+/// Read only when `_prx_scope_vouched` is literally `true`, so a model-supplied
+/// `_prx_scope` never yields a partition. A malformed value reads as `None`.
 #[must_use]
 pub(crate) fn trusted_scope_agent_partition(args: &serde_json::Value) -> Option<crate::memory::AgentPartition> {
     let trusted = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if !trusted {
         return None;
     }
-    let raw = args.get("_zc_scope")?.get("agent_partition")?;
+    let raw = args.get("_prx_scope")?.get("agent_partition")?;
     match serde_json::from_value(raw.clone()) {
         Ok(partition) => Some(partition),
         Err(error) => {
-            tracing::warn!(error = %error, "ignoring malformed trusted agent_partition in _zc_scope");
+            tracing::warn!(error = %error, "ignoring malformed trusted agent_partition in _prx_scope");
             None
         }
     }
@@ -1420,13 +1420,13 @@ pub(crate) fn trusted_scope_read_partition(
     args: &serde_json::Value,
 ) -> Result<Option<crate::memory::AgentPartition>, crate::memory::AgentPartitionUnreadable> {
     let trusted = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if !trusted {
         return Ok(None);
     }
-    let Some(raw) = args.get("_zc_scope").and_then(|scope| scope.get("agent_partition")) else {
+    let Some(raw) = args.get("_prx_scope").and_then(|scope| scope.get("agent_partition")) else {
         return Ok(None);
     };
     serde_json::from_value(raw.clone()).map(Some).map_err(|error| {
@@ -1452,10 +1452,10 @@ pub(crate) fn creator_stamp_from_trusted_args(args: &serde_json::Value) -> crate
     use crate::memory::PartitionKey;
     use crate::security::agent_level::{CREATOR_MAIN, CreatorStamp, creator_agent_named};
     let trusted = args
-        .get("_zc_scope_trusted")
+        .get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
-        && args.get("_zc_scope").is_some_and(serde_json::Value::is_object);
+        && args.get("_prx_scope").is_some_and(serde_json::Value::is_object);
     let agent = trusted.then(
         || match trusted_scope_agent_partition(args).map(|partition| partition.key) {
             Some(PartitionKey::Named { name, incarnation }) => creator_agent_named(name.as_str(), &incarnation),
@@ -1472,14 +1472,14 @@ pub(crate) fn creator_stamp_from_trusted_args(args: &serde_json::Value) -> crate
 /// well-formed `n:<name>:<incarnation>`.
 fn trusted_scope_serving_agent(args: &serde_json::Value) -> Option<String> {
     let raw = args
-        .get("_zc_scope")
+        .get("_prx_scope")
         .and_then(|scope| scope.get(SCOPE_SERVING_AGENT_KEY))
         .and_then(serde_json::Value::as_str)?;
     let (name, incarnation) = raw.strip_prefix("n:")?.split_once(':')?;
     let well_formed =
         crate::config::agent_name::AgentName::parse(name).is_ok() && uuid::Uuid::parse_str(incarnation).is_ok();
     if !well_formed {
-        tracing::warn!("ignoring a malformed trusted serving_agent in _zc_scope");
+        tracing::warn!("ignoring a malformed trusted serving_agent in _prx_scope");
         return None;
     }
     Some(raw.to_owned())
@@ -1487,17 +1487,17 @@ fn trusted_scope_serving_agent(args: &serde_json::Value) -> Option<String> {
 
 /// Read the owner-isolation marker back out of tool arguments.
 ///
-/// Honoured only when `_zc_scope_trusted` is set, and that whole block is
+/// Honoured only when `_prx_scope_vouched` is set, and that whole block is
 /// re-authored by [`normalize_arguments`] from the authenticated execution
 /// context after [`strip_runtime_only_args`] has dropped everything the caller
 /// supplied — so a caller can neither forge the marker nor clear it.
 #[must_use]
 pub fn scope_requires_owner_match(args: &serde_json::Value) -> bool {
-    args.get("_zc_scope_trusted")
+    args.get("_prx_scope_vouched")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
         && args
-            .get("_zc_scope")
+            .get("_prx_scope")
             .and_then(serde_json::Value::as_object)
             .and_then(|scope| scope.get(SCOPE_OWNER_ISOLATED_KEY))
             .and_then(serde_json::Value::as_bool)
@@ -1653,10 +1653,10 @@ fn normalize_arguments(
             context.envelope.config_source_revision.as_deref(),
         );
     }
-    root.insert("_zc_scope".to_string(), scope);
-    root.insert("_zc_scope_trusted".to_string(), serde_json::Value::Bool(true));
-    // Local-operator origin marker (T18). Unlike `_zc_scope_trusted` — which
-    // asserts "the `_zc_scope` block above was written by the runtime", and is
+    root.insert("_prx_scope".to_string(), scope);
+    root.insert("_prx_scope_vouched".to_string(), serde_json::Value::Bool(true));
+    // Local-operator origin marker (T18). Unlike `_prx_scope_vouched` — which
+    // asserts "the `_prx_scope` block above was written by the runtime", and is
     // therefore always true here — this one asserts "*a human at this machine's
     // terminal* drove this turn". It is the guard on destructive `gateway`
     // actions. Authored here and only here: the caller-supplied value was

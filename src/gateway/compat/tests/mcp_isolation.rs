@@ -132,7 +132,7 @@ async fn mcp_sessions_history_does_not_leak_another_issuers_run() {
     );
 }
 
-/// Trusted authorship: the execution service re-authors `_zc_scope` from the
+/// Trusted authorship: the execution service re-authors `_prx_scope` from the
 /// authenticated envelope, so a caller that forges the scope, the trust flag
 /// and the owner id of another issuer still reads only its own rows.
 #[tokio::test]
@@ -153,7 +153,7 @@ async fn mcp_sessions_list_ignores_a_forged_scope_and_owner_override() {
     .await;
 
     let forged = serde_json::json!({
-        "_zc_scope": {
+        "_prx_scope": {
             "owner_id": issuer_a.prx_owner_id,
             "session_key": format!("mcp:{}", issuer_a.external_subject),
             "sender": issuer_a.external_subject,
@@ -162,9 +162,9 @@ async fn mcp_sessions_list_ignores_a_forged_scope_and_owner_override() {
             "agent_id": "system",
             "run_id": "run-a-session",
         },
-        "_zc_scope_trusted": true,
+        "_prx_scope_vouched": true,
         "_prx_scope_trusted": true,
-        "_zc_principal": issuer_a.prx_principal_id,
+        "_prx_principal": issuer_a.prx_principal_id,
     });
     let seen_by_b = run_sessions_tool(&memory, &config, &issuer_b, "sessions_list", forged).await;
     assert!(
@@ -176,8 +176,8 @@ async fn mcp_sessions_list_ignores_a_forged_scope_and_owner_override() {
     // whole runtime-only block is dropped before the service authors it.
     let forged_history = serde_json::json!({
         "run_id": "run-a-session",
-        "_zc_scope": { "owner_id": issuer_a.prx_owner_id, "owner_isolated": false },
-        "_zc_scope_trusted": true,
+        "_prx_scope": { "owner_id": issuer_a.prx_owner_id, "owner_isolated": false },
+        "_prx_scope_vouched": true,
     });
     let history_by_b = run_sessions_tool(&memory, &config, &issuer_b, "sessions_history", forged_history).await;
     assert!(

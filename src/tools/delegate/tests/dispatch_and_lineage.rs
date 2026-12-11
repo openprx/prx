@@ -873,8 +873,8 @@
     #[test]
     fn parse_delegate_scope_preserves_owner_topic_task_lineage() {
         let scope = parse_delegate_scope(&json!({
-            "_zc_scope_trusted": true,
-            "_zc_scope": {
+            "_prx_scope_vouched": true,
+            "_prx_scope": {
                 "sender": "alice",
                 "channel": "telegram",
                 "chat_type": "direct",

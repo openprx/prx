@@ -45,7 +45,7 @@ pub(crate) fn plan_intercepts_tool(name: &str) -> bool {
 ///
 /// An owner-isolated context — today an externally authenticated MCP caller —
 /// may execute only these. Stateful tools rebuild their principal from the service-authored
-/// `_zc_scope` and applies [`crate::tools::execution::scope_requires_owner_match`] (or the run registry's
+/// `_prx_scope` and applies [`crate::tools::execution::scope_requires_owner_match`] (or the run registry's
 /// owner scope) to every row it reads or deletes. Every other tool is refused:
 /// autonomy approval is not consulted at `AutonomyLevel::Full`, so the operator's
 /// `mcp_server.exposed_tools` list would otherwise be the only boundary between

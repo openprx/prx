@@ -53,8 +53,8 @@ fn config_for_project(workspace_dir: &std::path::Path, workdir: &std::path::Path
 }
 
 fn trusted_scope_args(mut base: Value, workspace_id: &str, project_id: Option<&str>, session_key: &str) -> Value {
-    base["_zc_scope_trusted"] = json!(true);
-    base["_zc_scope"] = json!({
+    base["_prx_scope_vouched"] = json!(true);
+    base["_prx_scope"] = json!({
         "workspace_id": workspace_id,
         "owner_id": "owner-local",
         "channel": "console",

@@ -196,14 +196,14 @@ impl ApprovalGrant {
     }
 
     /// Reconstruct an [`ApprovalGrant`] from injected runtime tool arguments, attaching the
-    /// caller principal only when `_zc_scope_trusted` is explicitly `true`.
+    /// caller principal only when `_prx_scope_vouched` is explicitly `true`.
     #[must_use]
     pub fn from_runtime_args(_tool_name: &str, args: &Value) -> Option<Self> {
         let raw_grant = args.get(RUNTIME_APPROVAL_GRANT_ARG)?;
         let mut parsed = serde_json::from_value::<Self>(raw_grant.clone()).ok()?;
-        if args.get("_zc_scope_trusted").and_then(Value::as_bool) == Some(true) {
+        if args.get("_prx_scope_vouched").and_then(Value::as_bool) == Some(true) {
             parsed.caller_principal_id = args
-                .get("_zc_scope")
+                .get("_prx_scope")
                 .and_then(Value::as_object)
                 .and_then(resolve_principal_from_trusted_scope);
         }

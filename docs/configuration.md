@@ -1375,7 +1375,7 @@ daemon's control plane.
 ```toml
 [chat.daemon]
 url = "http://127.0.0.1:16830"
-token = "zc_..."
+token = "prx_..."
 ```
 
 The token is the same kind `prx tasks --token` takes. A paired token is stored

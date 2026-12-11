@@ -27,11 +27,11 @@ impl TranscriptHistoryLookupTool {
 
     pub(crate) fn trusted_principal(args: &serde_json::Value) -> anyhow::Result<MemoryPrincipal> {
         anyhow::ensure!(
-            args.get("_zc_scope_trusted").and_then(serde_json::Value::as_bool) == Some(true),
+            args.get("_prx_scope_vouched").and_then(serde_json::Value::as_bool) == Some(true),
             "transcript lookup requires a runtime-authenticated scope"
         );
         let scope = args
-            .get("_zc_scope")
+            .get("_prx_scope")
             .and_then(serde_json::Value::as_object)
             .ok_or_else(|| anyhow::anyhow!("transcript lookup requires a runtime scope"))?;
         let required = |name: &str| {
@@ -360,8 +360,8 @@ mod tests {
         TranscriptHistoryLookupTool::new(Arc::clone(memory))
             .execute(json!({
                 "handoff_event_id": handoff_event_id,
-                "_zc_scope_trusted": true,
-                "_zc_scope": {
+                "_prx_scope_vouched": true,
+                "_prx_scope": {
                     "workspace_id": scope.workspace_id,
                     "session_key": scope.session_key,
                     "channel": scope.channel,

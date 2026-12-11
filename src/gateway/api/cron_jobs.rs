@@ -87,8 +87,8 @@ fn unavailable(error: impl Into<String>) -> ApiResponse {
 
 fn scope_args(owner_id: &str) -> Value {
     json!({
-        "_zc_scope_trusted": true,
-        "_zc_scope": {
+        "_prx_scope_vouched": true,
+        "_prx_scope": {
             "owner_id": owner_id,
             "owner_isolated": true
         }

@@ -12,7 +12,7 @@ use tokio::sync::RwLock;
 /// straight from the model's tool call, but it leaves the process long after the
 /// launching turn ended — there is no turn context left to authorize it against.
 /// The only trustworthy identity is the one captured atomically from the
-/// launching message's `_zc_scope`, in the very same snapshot `recipient` and
+/// launching message's `_prx_scope`, in the very same snapshot `recipient` and
 /// `channel_name` come from. Nothing may stand in for it: a synthesised
 /// "system" sender would make the outbound ACL *look* enforced while letting
 /// every announcement through, which is worse than not gating the path at all.
@@ -46,7 +46,7 @@ impl AnnounceOrigin {
     /// is gone, while `action='kill'` reads the *killing* turn's scope off its
     /// own arguments, since that turn is still running when its receipt goes out.
     ///
-    /// `None` — an absent or untrusted `_zc_scope`, i.e. the CLI and
+    /// `None` — an absent or untrusted `_prx_scope`, i.e. the CLI and
     /// single-channel paths — degrades to the same `"unknown"` identity
     /// `message_send` falls back to in exactly that situation (see
     /// `trusted_outbound_identity` there), never to a privileged one.

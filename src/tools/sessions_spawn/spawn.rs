@@ -500,7 +500,7 @@ impl SessionsSpawnTool {
         //
         // Precedence: explicit `recipient` arg > per-turn scope `chat_id` >
         // shared `default_recipient`. The per-turn scope (parsed from the trusted
-        // `_zc_scope` injected for *this* execution) is atomic — it travels with
+        // `_prx_scope` injected for *this* execution) is atomic — it travels with
         // the launching message — whereas `default_recipient`/`channel` are shared
         // and a concurrently-processed message can overwrite them between this
         // turn entering the LLM loop and the spawn actually executing. Binding

@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 pub const PERSISTED_APPROVAL_GRANT_TTL_SECS: i64 = 24 * 60 * 60;
 
 /// Internal JSON argument flag injected by the runtime after an approval grant is issued.
-pub const RUNTIME_APPROVAL_GRANTED_ARG: &str = "_zc_approval_granted";
+pub const RUNTIME_APPROVAL_GRANTED_ARG: &str = "_prx_approval_granted";
 
 /// Internal JSON argument key carrying a serialized [`super::ApprovalGrant`].
-pub const RUNTIME_APPROVAL_GRANT_ARG: &str = "_zc_approval_grant";
+pub const RUNTIME_APPROVAL_GRANT_ARG: &str = "_prx_approval_grant";
 
 /// Execution autonomy mode governing tool and shell permissions.
 ///

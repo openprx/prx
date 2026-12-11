@@ -381,7 +381,7 @@ impl SessionsSpawnTool {
     /// Derived rather than restated: a parameter added to the entry schema is
     /// accepted here the same day, and — the point of it — a *runtime* field
     /// added elsewhere is refused here without anyone remembering to extend a
-    /// denylist. `_zc_scope`, `_zc_scope_trusted`, `_prx_scope_trusted` and
+    /// denylist. `_prx_scope`, `_prx_scope_vouched`, `_prx_scope_trusted` and
     /// the two approval-grant keys are not in the schema, so they are not in
     /// this set, so a member entry cannot set them.
     ///
@@ -405,8 +405,8 @@ impl SessionsSpawnTool {
     /// approval grant for this tool call, so members inherit them by
     /// construction. Inheritance is only half the story, and the half that
     /// was reasoned about here before: the entry is written by the model, so
-    /// any key it names *overwrites* what was inherited. `_zc_scope_trusted`
-    /// is the single boolean [`parse_spawn_scope`] consults, and `_zc_scope`
+    /// any key it names *overwrites* what was inherited. `_prx_scope_vouched`
+    /// is the single boolean [`parse_spawn_scope`] consults, and `_prx_scope`
     /// beside it names the sender, channel and chat id the sub-agent then
     /// speaks as — an entry allowed to set those picks its own identity and
     /// its own recipient, on a channel this turn never came from.
@@ -442,7 +442,7 @@ impl SessionsSpawnTool {
                 let overridable = Self::batch_member_overridable_keys();
                 for (key, value) in fields {
                     // MUTATION GUARD: delete this refusal and a member entry
-                    // carrying `_zc_scope_trusted`/`_zc_scope` overwrites the
+                    // carrying `_prx_scope_vouched`/`_prx_scope` overwrites the
                     // batch's real scope, choosing its own sender, channel and
                     // recipient.
                     if !overridable.contains(key) {

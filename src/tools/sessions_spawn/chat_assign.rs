@@ -11,7 +11,7 @@ impl SessionsSpawnTool {
     /// The identity behind a chat-assignment call, or the refusal that replaces
     /// it.
     ///
-    /// The only source is the `_zc_*` block the runtime writes immediately
+    /// The only source is the `_prx_*` block the runtime writes immediately
     /// before a tool executes, and an absent or untrusted one is a hard refusal
     /// rather than a fallback: an anonymous principal is something a later rule
     /// could match, and the operator plane is the *most* privileged principal
