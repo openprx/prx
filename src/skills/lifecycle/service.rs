@@ -26,6 +26,7 @@ mod experiment_product;
 mod experiments;
 pub(in crate::skills::lifecycle) use experiments::{GateReviewPin, VerifiedGateReviewHistory};
 mod proposals;
+pub use proposals::AutoEvaluationReport;
 mod script_proposals;
 
 use super::authorize::{Finalization, ForceClose, PublicationOutcome};

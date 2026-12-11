@@ -86,40 +86,123 @@ pub fn lifecycle_enabled_for(workspace_dir: &Path) -> bool {
 }
 
 /// Summary of automated lifecycle maintenance executed on each scheduler tick.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct ScheduledLifecycleSummary {
+    pub suites_synced: usize,
     pub patterns_created: usize,
     pub patterns_updated: usize,
     pub drafts_reviewed: usize,
+    pub evaluations_started: usize,
+    pub splits_evaluated: usize,
+    pub proposals_evaluated: usize,
+    pub proposals_gated: usize,
+    pub proposals_accepted: usize,
+    pub proposals_published: usize,
     pub regressions_rolled_back: usize,
 }
 
-/// Consolidate eligible experiences into knowledge patterns, run deterministic
-/// source review on newly staged drafts, and check published revisions for regressions.
+impl ScheduledLifecycleSummary {
+    #[must_use]
+    pub const fn has_activity(&self) -> bool {
+        self.suites_synced > 0
+            || self.patterns_created > 0
+            || self.patterns_updated > 0
+            || self.drafts_reviewed > 0
+            || self.evaluations_started > 0
+            || self.splits_evaluated > 0
+            || self.proposals_evaluated > 0
+            || self.proposals_gated > 0
+            || self.proposals_published > 0
+            || self.regressions_rolled_back > 0
+    }
+}
+
+/// Synchronize registered workspace suites, consolidate experiences into patterns,
+/// review newly staged drafts, drive `Evaluating -> Evaluated -> Gate -> Publish`
+/// under `SideEffectGate`, and roll back regressed publications.
 pub async fn run_scheduled_lifecycle_automation(config: &Config) -> anyhow::Result<ScheduledLifecycleSummary> {
+    use crate::security::SideEffectGate;
+    use crate::security::policy::ResourceRiskLevel;
+    use crate::skills::lifecycle::{AccountingOwner, AgentCaseExecutor, GateJudge, LifecycleMode, ModelJudge};
+
     let Some(service) = open_service(&config.workspace_dir, &config.skills_lifecycle)? else {
         return Ok(ScheduledLifecycleSummary::default());
     };
-    retry_busy(STARTUP_BUSY_RETRY, || {
+    let workspace_for_sync = config.workspace_dir.clone();
+    let (mut summary, has_eval_work) = retry_busy(STARTUP_BUSY_RETRY, || {
         let service = Arc::clone(&service);
+        let ws = workspace_for_sync.clone();
         async move {
             crate::runtime::blocking::spawn_blocking(move || {
+                let suites_synced = service.sync_registered_workspace_suites(&ws)?;
                 let consolidated = service.auto_consolidate_experiences()?;
                 let drafts_reviewed = service.auto_advance_draft_reviews()?;
                 let regressions_rolled_back = service.auto_rollback_regressed_publications()?;
-                Ok(ScheduledLifecycleSummary {
-                    patterns_created: consolidated.patterns_created,
-                    patterns_updated: consolidated.patterns_updated,
-                    drafts_reviewed,
-                    regressions_rolled_back,
-                })
+                let actionable = service.has_actionable_evaluation_or_publication_work()?;
+                Ok((
+                    ScheduledLifecycleSummary {
+                        suites_synced,
+                        patterns_created: consolidated.patterns_created,
+                        patterns_updated: consolidated.patterns_updated,
+                        drafts_reviewed,
+                        regressions_rolled_back,
+                        ..ScheduledLifecycleSummary::default()
+                    },
+                    actionable,
+                ))
             })
             .await
             .map_err(|error| ServiceError::Worker(error.to_string()))?
         }
     })
-    .await
-    .map_err(Into::into)
+    .await?;
+
+    if has_eval_work && service.mode() >= LifecycleMode::Shadow {
+        let security_policy = crate::runtime::bootstrap::build_security_policy(config);
+        let allow_auto_publish = SideEffectGate::new(security_policy.as_ref())
+            .authorize_resource_operation("skills_lifecycle", "auto_publish", ResourceRiskLevel::Medium, None)
+            .is_ok();
+
+        let scratch = tempfile::Builder::new()
+            .prefix("prx-auto-eval-")
+            .tempdir_in(&config.workspace_dir)?;
+        let executor = AgentCaseExecutor::new(
+            config.clone(),
+            scratch.path().to_path_buf(),
+            0.0,
+            AccountingOwner::new(config.workspace_dir.clone()),
+        );
+        let judge_box: Option<Box<dyn GateJudge>> = if service.settings().gate_policy.judge_required {
+            crate::runtime::evolution_model::EvolutionModel::from_config(
+                config,
+                crate::runtime::evolution_model::EvolutionPurpose::Judge,
+            )
+            .ok()
+            .map(|model| Box::new(ModelJudge::new(model)) as Box<dyn GateJudge>)
+        } else {
+            None
+        };
+
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let cleanup = crate::runtime::turn_cleanup::CleanupScope::new(None, cancel.clone())?;
+        let eval_report = cleanup
+            .run(service.auto_drive_evaluation_and_publication(
+                &executor,
+                judge_box.as_deref(),
+                allow_auto_publish,
+                &cancel,
+            ))
+            .await?;
+
+        summary.evaluations_started = eval_report.evaluations_started;
+        summary.splits_evaluated = eval_report.splits_evaluated;
+        summary.proposals_evaluated = eval_report.proposals_evaluated;
+        summary.proposals_gated = eval_report.proposals_gated;
+        summary.proposals_accepted = eval_report.proposals_accepted;
+        summary.proposals_published = eval_report.proposals_published;
+    }
+
+    Ok(summary)
 }
 
 /// Run one bounded retention pass at the evolution scheduler's cadence.

@@ -13,6 +13,17 @@ pub(crate) struct ManagedPromptTarget {
     pub(crate) name: String,
 }
 
+/// Summary of one async `Evaluating -> Evaluated -> Gate -> Publish` automation pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct AutoEvaluationReport {
+    pub evaluations_started: usize,
+    pub splits_evaluated: usize,
+    pub proposals_evaluated: usize,
+    pub proposals_gated: usize,
+    pub proposals_accepted: usize,
+    pub proposals_published: usize,
+}
+
 impl SkillsLifecycleService {
     /// Discover eligible prompts in the store's stable skill-id order.
     pub(crate) fn managed_prompt_targets(&self) -> Result<Vec<ManagedPromptTarget>, ServiceError> {
@@ -217,8 +228,8 @@ impl SkillsLifecycleService {
     }
 
     /// Run deterministic source review on newly staged `Draft` proposals (up to
-    /// `limits.max_proposals_per_cycle`), and transition reviewed proposals into
-    /// `Evaluating` when `mode >= Shadow` and the governing suite is installed.
+    /// `limits.max_proposals_per_cycle`), advancing passing candidates to
+    /// `SourceReviewed` for the async evaluation driver.
     pub fn auto_advance_draft_reviews(&self) -> Result<usize, ServiceError> {
         self.require_enabled()?;
         let limit = usize::try_from(self.settings.limits.max_proposals_per_cycle.max(1)).unwrap_or(1);
@@ -227,38 +238,304 @@ impl SkillsLifecycleService {
 
         for proposal in proposals
             .into_iter()
-            .filter(|item| item.status == crate::skills::lifecycle::ProposalStatus::Draft && item.candidate_revision.is_some())
+            .filter(|item| {
+                item.status == crate::skills::lifecycle::ProposalStatus::Draft && item.candidate_revision.is_some()
+            })
             .take(limit)
         {
-            let outcome = match self.review_source(&proposal.proposal_id, "auto_lifecycle_tick") {
-                Ok(outcome) => outcome,
+            match self.review_source(&proposal.proposal_id, "auto_lifecycle_tick") {
+                Ok(_) => reviewed += 1,
                 Err(error) => {
                     tracing::warn!(
                         proposal_id = %proposal.proposal_id,
                         %error,
                         "automatic source review deferred"
                     );
-                    continue;
-                }
-            };
-            reviewed += 1;
-
-            if outcome.record.passed
-                && self.settings.mode >= super::LifecycleMode::Shadow
-                && let Some(suite_digest) = self.settings.suites.suite_for(&proposal.skill_id)
-                && self.store.read_suite(suite_digest).is_ok()
-            {
-                if let Err(error) = self.begin_evaluation(&proposal.proposal_id, "auto_lifecycle_tick") {
-                    tracing::debug!(
-                        proposal_id = %proposal.proposal_id,
-                        %error,
-                        "proposal remained in SourceReviewed awaiting evaluation capacity"
-                    );
                 }
             }
         }
 
         Ok(reviewed)
+    }
+
+    /// Whether at least one proposal is ready for evaluation, gating, or `Auto`
+    /// publication under a registered and installed governing suite.
+    pub fn has_actionable_evaluation_or_publication_work(&self) -> Result<bool, ServiceError> {
+        use crate::skills::lifecycle::{MAX_GATE_EPOCHS, ProposalStatus};
+        self.require_enabled()?;
+        if self.settings.mode < super::LifecycleMode::Shadow {
+            return Ok(false);
+        }
+        let can_publish = self.settings.mode == super::LifecycleMode::Auto && self.settings.publication_block().is_none();
+        let (proposals, _) = self.store.list_proposals_lenient()?;
+        for proposal in proposals {
+            let Some(suite_digest) = self.settings.suites.suite_for(&proposal.skill_id) else {
+                continue;
+            };
+            if self.store.read_suite(suite_digest).is_err() {
+                continue;
+            }
+            let actionable = match proposal.status {
+                ProposalStatus::SourceReviewed | ProposalStatus::Evaluating | ProposalStatus::Evaluated => true,
+                ProposalStatus::Inconclusive => proposal.evaluation_epoch < MAX_GATE_EPOCHS,
+                ProposalStatus::Eligible | ProposalStatus::PublicationAuthorized => can_publish,
+                _ => false,
+            };
+            if actionable {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Automatically drive eligible proposals through `SourceReviewed` ->
+    /// `Evaluating` (Validation + Holdout splits) -> `Evaluated` -> `Gate` ->
+    /// `Eligible` -> `Publish` (`Committed`, when `mode == Auto` and `allow_auto_publish`).
+    pub async fn auto_drive_evaluation_and_publication(
+        self: &Arc<Self>,
+        executor: &dyn crate::skills::lifecycle::CaseExecutor,
+        judge: Option<&dyn crate::skills::lifecycle::GateJudge>,
+        allow_auto_publish: bool,
+        cancel: &CancellationToken,
+    ) -> Result<AutoEvaluationReport, ServiceError> {
+        use crate::skills::lifecycle::{EvalSplit, EvaluationPin, GateDecision, MAX_GATE_EPOCHS, ProposalStatus};
+
+        self.require_enabled()?;
+        let mut report = AutoEvaluationReport::default();
+        if self.settings.mode < super::LifecycleMode::Shadow || cancel.is_cancelled() {
+            return Ok(report);
+        }
+
+        let limit = usize::try_from(self.settings.limits.max_concurrent_evaluations.max(1)).unwrap_or(1);
+        let service_list = Arc::clone(self);
+        let proposals = crate::runtime::blocking::spawn_blocking(move || {
+            let (items, _) = service_list.store.list_proposals_lenient()?;
+            Ok::<_, ServiceError>(items)
+        })
+        .await
+        .map_err(|error| ServiceError::Worker(error.to_string()))??;
+
+        let can_publish = allow_auto_publish
+            && self.settings.mode == super::LifecycleMode::Auto
+            && self.settings.publication_block().is_none();
+        let mut processed = 0_usize;
+
+        for mut proposal in proposals {
+            if processed >= limit || cancel.is_cancelled() {
+                break;
+            }
+            let Some(registered_digest) = self.settings.suites.suite_for(&proposal.skill_id).map(str::to_owned) else {
+                continue;
+            };
+            let suite = {
+                let store = Arc::clone(&self.store);
+                let digest = registered_digest.clone();
+                match crate::runtime::blocking::spawn_blocking(move || store.read_suite(&digest))
+                    .await
+                    .map_err(|error| ServiceError::Worker(error.to_string()))?
+                {
+                    Ok(suite) => suite,
+                    Err(_) => continue,
+                }
+            };
+
+            let qualifies = match proposal.status {
+                ProposalStatus::SourceReviewed | ProposalStatus::Evaluating | ProposalStatus::Evaluated => true,
+                ProposalStatus::Inconclusive => proposal.evaluation_epoch < MAX_GATE_EPOCHS,
+                ProposalStatus::Eligible | ProposalStatus::PublicationAuthorized => can_publish,
+                _ => false,
+            };
+            if !qualifies {
+                continue;
+            }
+            processed += 1;
+
+            // 1. SourceReviewed / Inconclusive -> Evaluating
+            if matches!(proposal.status, ProposalStatus::SourceReviewed | ProposalStatus::Inconclusive) {
+                let svc = Arc::clone(self);
+                let id = proposal.proposal_id.clone();
+                match crate::runtime::blocking::spawn_blocking(move || {
+                    svc.begin_evaluation(&id, "auto_lifecycle_tick")
+                })
+                .await
+                .map_err(|error| ServiceError::Worker(error.to_string()))?
+                {
+                    Ok(updated) => {
+                        proposal = updated;
+                        report.evaluations_started += 1;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            proposal_id = %proposal.proposal_id,
+                            %error,
+                            "automatic begin_evaluation deferred"
+                        );
+                        continue;
+                    }
+                }
+            }
+
+            // 2. Evaluating -> run missing splits -> finish_evaluation (Evaluated)
+            if proposal.status == ProposalStatus::Evaluating {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                let has_holdout = suite.cases_of(EvalSplit::Holdout).next().is_some();
+                let mut required_splits = vec![EvalSplit::Validation];
+                if has_holdout {
+                    required_splits.push(EvalSplit::Holdout);
+                }
+
+                let mut pins_by_split = {
+                    let store = Arc::clone(&self.store);
+                    let snap = proposal.clone();
+                    match crate::runtime::blocking::spawn_blocking(move || store.bound_epoch_evaluation_pins(&snap))
+                        .await
+                        .map_err(|error| ServiceError::Worker(error.to_string()))?
+                    {
+                        Ok(pins) => pins,
+                        Err(error) => {
+                            tracing::warn!(
+                                proposal_id = %proposal.proposal_id,
+                                %error,
+                                "could not inspect bound evaluation pins"
+                            );
+                            continue;
+                        }
+                    }
+                };
+
+                let mut split_failed = false;
+                for split in &required_splits {
+                    if pins_by_split.contains_key(split) {
+                        continue;
+                    }
+                    if cancel.is_cancelled() {
+                        split_failed = true;
+                        break;
+                    }
+                    match self.evaluate(&proposal.proposal_id, *split, executor, cancel).await {
+                        Ok(recorded) => {
+                            pins_by_split.insert(
+                                *split,
+                                EvaluationPin {
+                                    evaluation_id: recorded.receipt.record_id.clone(),
+                                    receipt_digest: recorded.receipt_digest,
+                                },
+                            );
+                            report.splits_evaluated += 1;
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                proposal_id = %proposal.proposal_id,
+                                ?split,
+                                %error,
+                                "automatic split evaluation failed"
+                            );
+                            split_failed = true;
+                            break;
+                        }
+                    }
+                }
+                if split_failed || required_splits.iter().any(|s| !pins_by_split.contains_key(s)) {
+                    continue;
+                }
+
+                let svc = Arc::clone(self);
+                let id = proposal.proposal_id.clone();
+                match crate::runtime::blocking::spawn_blocking(move || {
+                    svc.finish_evaluation(&id, "auto_lifecycle_tick: paired splits recorded")
+                })
+                .await
+                .map_err(|error| ServiceError::Worker(error.to_string()))?
+                {
+                    Ok(updated) => {
+                        proposal = updated;
+                        report.proposals_evaluated += 1;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            proposal_id = %proposal.proposal_id,
+                            %error,
+                            "automatic finish_evaluation deferred"
+                        );
+                        continue;
+                    }
+                }
+            }
+
+            // 3. Evaluated -> Gate (Eligible / Rejected / Inconclusive)
+            if proposal.status == ProposalStatus::Evaluated {
+                if cancel.is_cancelled() {
+                    break;
+                }
+                let pins: Vec<EvaluationPin> = {
+                    let store = Arc::clone(&self.store);
+                    let snap = proposal.clone();
+                    match crate::runtime::blocking::spawn_blocking(move || store.bound_epoch_evaluation_pins(&snap))
+                        .await
+                        .map_err(|error| ServiceError::Worker(error.to_string()))?
+                    {
+                        Ok(map) => map.into_values().collect(),
+                        Err(error) => {
+                            tracing::warn!(
+                                proposal_id = %proposal.proposal_id,
+                                %error,
+                                "could not read evaluation pins before gating"
+                            );
+                            continue;
+                        }
+                    }
+                };
+
+                match self.gate(&proposal.proposal_id, &pins, judge, cancel).await {
+                    Ok(outcome) => {
+                        report.proposals_gated += 1;
+                        if outcome.gate.decision == GateDecision::Accept {
+                            report.proposals_accepted += 1;
+                        }
+                        proposal = outcome.proposal;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            proposal_id = %proposal.proposal_id,
+                            %error,
+                            "automatic proposal gating deferred"
+                        );
+                        continue;
+                    }
+                }
+            }
+
+            // 4. Eligible / PublicationAuthorized -> Publish (Committed)
+            if can_publish
+                && !cancel.is_cancelled()
+                && matches!(
+                    proposal.status,
+                    ProposalStatus::Eligible | ProposalStatus::PublicationAuthorized
+                )
+            {
+                let svc = Arc::clone(self);
+                let id = proposal.proposal_id.clone();
+                match crate::runtime::blocking::spawn_blocking(move || svc.publish(&id))
+                    .await
+                    .map_err(|error| ServiceError::Worker(error.to_string()))?
+                {
+                    Ok(_) => {
+                        report.proposals_published += 1;
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            proposal_id = %proposal.proposal_id,
+                            %error,
+                            "automatic proposal publication deferred"
+                        );
+                    }
+                }
+            }
+        }
+
+        Ok(report)
     }
 
     /// Monitor published `Auto`-mode revisions against post-publication task terminals,

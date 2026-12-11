@@ -1333,6 +1333,42 @@ impl SkillLifecycleStore {
         Ok((sealed.receipt, sealed.digest))
     }
 
+    /// Verified [`super::EvaluationPin`]s already recorded for `proposal`'s
+    /// current `evaluation_epoch`, keyed by [`EvalSplit`]. Enables crash-safe
+    /// resumption of an `Evaluating` or `Evaluated` proposal without re-running
+    /// an already-settled split.
+    pub(crate) fn bound_epoch_evaluation_pins(
+        &self,
+        proposal: &super::SkillProposal,
+    ) -> Result<std::collections::BTreeMap<EvalSplit, super::EvaluationPin>, EvaluationError> {
+        let mut pins = std::collections::BTreeMap::new();
+        for eval_id in &proposal.bound_evaluation_attempts {
+            let (receipt, digest) = match self.read_sealed_receipt(eval_id) {
+                Ok(pair) => pair,
+                Err(EvaluationError::NotFound(_)) => continue,
+                Err(err) => return Err(err),
+            };
+            if receipt.split == EvalSplit::Development {
+                continue;
+            }
+            let matches_epoch = receipt.proposal_evaluation.as_ref().is_some_and(|binding| {
+                binding.proposal_id == proposal.proposal_id && binding.evaluation_epoch == proposal.evaluation_epoch
+            });
+            if !matches_epoch {
+                continue;
+            }
+            self.verify_evaluation(eval_id, Some(&digest))?;
+            pins.insert(
+                receipt.split,
+                super::EvaluationPin {
+                    evaluation_id: eval_id.clone(),
+                    receipt_digest: digest,
+                },
+            );
+        }
+        Ok(pins)
+    }
+
     /// Ids of every recorded evaluation, bounded.
     pub fn list_evaluation_ids(&self) -> Result<Vec<String>, EvaluationError> {
         let dir = self.root().join(EVALUATIONS_DIR);

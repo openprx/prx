@@ -151,7 +151,7 @@ pub use rejection::{NewRejection, ProposalOperation, RejectionRecord, material_d
 pub use review::{ReviewCheck, ReviewFinding, SOURCE_REVIEW_IDENTITY, SourceReviewOutcome, SourceReviewRecord};
 pub(in crate::skills::lifecycle) use service::{GateReviewPin, VerifiedGateReviewHistory};
 pub use service::{
-    LifecycleLimits, LifecycleMode, LifecycleStatus, MIN_PUBLICATION_CASES_FLOOR, ProposalDetail, ProposalSummary,
+    AutoEvaluationReport, LifecycleLimits, LifecycleMode, LifecycleStatus, MIN_PUBLICATION_CASES_FLOOR, ProposalDetail, ProposalSummary,
     ReviewSummary, ServiceError, SkillsLifecycleService, SkillsLifecycleSettings, SkippedProposal, StartupReport,
     StartupSummary, SuiteRegistry, default_gate_policy,
 };

@@ -429,6 +429,9 @@ mod cli_subcommands {
             #[clap(long)]
             reviewed: Text,
         },
+        /// Run one complete scheduled lifecycle automation pass (suite sync, consolidation,
+        /// source review, paired evaluation, gating, auto-publish and regression check).
+        Tick,
         /// Show the lifecycle mode, policy, proposal counts and startup recovery
         Status,
         /// List proposals, oldest first

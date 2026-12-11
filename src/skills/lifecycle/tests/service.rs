@@ -1625,3 +1625,70 @@ async fn the_startup_summary_does_not_collide_with_a_skill_named_startup_summary
         .count();
     assert_eq!(leftovers, 0, "the staged summary was committed, not left behind");
 }
+
+#[tokio::test]
+async fn auto_drive_evaluation_and_publication_stops_at_eligible_in_shadow_and_publishes_in_auto() {
+    // 1. Shadow mode: Draft -> SourceReviewed -> Evaluating -> Evaluated -> Eligible (never Committed)
+    {
+        let (fx, bundle) = fixture_candidate_unwritten();
+        let suite = governing_suite();
+        let draft = stage_draft(&fx, "req-auto-shadow", &bundle, "ANSWER=report-v2");
+        let svc = Arc::new(service_over(&fx, LifecycleMode::Shadow, &suite));
+        svc.install_operator_suite(&suite).expect("test: install suite");
+
+        assert_eq!(svc.auto_advance_draft_reviews().expect("test: review"), 1);
+        assert_eq!(stored(&fx, &draft.proposal_id).status, ProposalStatus::SourceReviewed);
+        assert!(svc.has_actionable_evaluation_or_publication_work().expect("test: actionable"));
+
+        let exec = all_better();
+        let report = svc
+            .auto_drive_evaluation_and_publication(&exec, None, true, &CancellationToken::new())
+            .await
+            .expect("test: shadow drive");
+        assert_eq!(report.evaluations_started, 1);
+        assert_eq!(report.splits_evaluated, 2);
+        assert_eq!(report.proposals_evaluated, 1);
+        assert_eq!(report.proposals_gated, 1);
+        assert_eq!(report.proposals_accepted, 1);
+        assert_eq!(report.proposals_published, 0);
+        assert_eq!(stored(&fx, &draft.proposal_id).status, ProposalStatus::Eligible);
+        assert_eq!(active(&fx).1, 1, "shadow mode must not advance active generation");
+    }
+
+    // 2. Auto mode: Draft -> SourceReviewed -> Evaluating -> Evaluated -> Eligible -> Committed
+    {
+        let (fx, bundle) = fixture_candidate_unwritten();
+        let suite = governing_suite();
+        let draft = stage_draft(&fx, "req-auto-publish", &bundle, "ANSWER=report-v2");
+        let svc = Arc::new(service_over(&fx, LifecycleMode::Auto, &suite));
+
+        // Write suite to workspace self/suites/ and verify digest-authenticated auto-sync
+        let suite_path = fx.tmp.path().join("self/suites/release-notes.json");
+        crate::skills::lifecycle::write_suite_json_private(&suite_path, &suite).expect("test: write suite json");
+        assert_eq!(
+            svc.sync_registered_workspace_suites(fx.tmp.path()).expect("test: sync suite"),
+            1
+        );
+
+        assert_eq!(svc.auto_advance_draft_reviews().expect("test: review"), 1);
+        let exec = all_better();
+        let report = svc
+            .auto_drive_evaluation_and_publication(&exec, None, true, &CancellationToken::new())
+            .await
+            .expect("test: auto drive");
+        assert_eq!(report.proposals_published, 1);
+        assert_eq!(stored(&fx, &draft.proposal_id).status, ProposalStatus::Committed);
+        assert_eq!(active(&fx), (fx.candidate.clone(), 2));
+    }
+}
+
+#[test]
+fn bootstrap_skill_suite_produces_valid_six_case_frozen_suite_from_active_store() {
+    let (fx, _) = fixture_candidate_unwritten();
+    let probe_suite = governing_suite();
+    let svc = service_over(&fx, LifecycleMode::Auto, &probe_suite);
+    let generated = svc.bootstrap_skill_suite(&skill()).expect("test: bootstrap suite");
+    assert_eq!(generated.cases_of(EvalSplit::Validation).count(), 3);
+    assert_eq!(generated.cases_of(EvalSplit::Holdout).count(), 3);
+    assert_eq!(generated.digest().len(), 64);
+}

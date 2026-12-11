@@ -221,6 +221,10 @@ pub(crate) async fn execute(
                 outcome.skill_id, outcome.revision_id, outcome.generation
             ))
         }
+        SkillLifecycleCommands::Tick => {
+            let summary = crate::skills::lifecycle_runtime::run_scheduled_lifecycle_automation(config).await?;
+            Ok(serde_json::to_string_pretty(&summary)?)
+        }
         SkillLifecycleCommands::Status => {
             let status = blocking(&service, |s| s.status()).await?;
             Ok(render_status(&status))

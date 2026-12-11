@@ -1248,17 +1248,17 @@ async fn run_evolution_scheduler_worker(
             }
             _ = interval.tick() => {
                 match crate::skills::lifecycle_runtime::run_scheduled_lifecycle_automation(&config).await {
-                    Ok(auto)
-                        if auto.patterns_created > 0
-                            || auto.patterns_updated > 0
-                            || auto.drafts_reviewed > 0
-                            || auto.regressions_rolled_back > 0 =>
-                    {
+                    Ok(auto) if auto.has_activity() => {
                         tracing::info!(
                             target: "self_system",
+                            suites_synced = auto.suites_synced,
                             patterns_created = auto.patterns_created,
                             patterns_updated = auto.patterns_updated,
                             drafts_reviewed = auto.drafts_reviewed,
+                            evaluations_started = auto.evaluations_started,
+                            splits_evaluated = auto.splits_evaluated,
+                            proposals_gated = auto.proposals_gated,
+                            proposals_published = auto.proposals_published,
                             regressions_rolled_back = auto.regressions_rolled_back,
                             "skill lifecycle pre-cycle automation completed"
                         );
