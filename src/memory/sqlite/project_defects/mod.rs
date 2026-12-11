@@ -91,6 +91,9 @@ pub(super) fn init_schema(conn: &Connection) -> anyhow::Result<()> {
             fix_commit_sha    TEXT,
             created_at        TEXT NOT NULL,
             updated_at        TEXT NOT NULL,
+            blocker_class     TEXT,
+            verification_mode TEXT,
+            qa_actor          TEXT,
             UNIQUE(workspace_id, project_id, dedup_fingerprint)
         );
         CREATE INDEX IF NOT EXISTS idx_project_defects_lookup
@@ -112,6 +115,15 @@ pub(super) fn init_schema(conn: &Connection) -> anyhow::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_topics_project_id
             ON topics(project_id, status, updated_at DESC);",
     )?;
+
+    let defect_cols = table_columns(conn, "project_defects")?;
+    for (col, ddl_type) in [
+        ("blocker_class", "TEXT"),
+        ("verification_mode", "TEXT"),
+        ("qa_actor", "TEXT"),
+    ] {
+        add_column_if_missing(conn, &defect_cols, "project_defects", col, ddl_type)?;
+    }
 
     Ok(())
 }
@@ -209,14 +221,17 @@ fn defect_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectDefectRec
         artifact_path: row.get(11)?,
         test_result: row.get(12)?,
         fix_commit_sha: row.get(13)?,
-        created_at: row.get(14)?,
-        updated_at: row.get(15)?,
+        blocker_class: row.get(14)?,
+        verification_mode: row.get(15)?,
+        qa_actor: row.get(16)?,
+        created_at: row.get(17)?,
+        updated_at: row.get(18)?,
     })
 }
 
 const SELECT_DEFECT_COLS: &str = "defect_id, workspace_id, project_id, dedup_fingerprint, severity, status, \
     title, summary, session_key, repo_sha, worktree_path, artifact_path, test_result, fix_commit_sha, \
-    created_at, updated_at";
+    blocker_class, verification_mode, qa_actor, created_at, updated_at";
 
 #[async_trait]
 impl ProjectDefectStore for SqliteMemory {
@@ -263,8 +278,11 @@ impl ProjectDefectStore for SqliteMemory {
                          artifact_path = COALESCE(?8, artifact_path),
                          test_result = COALESCE(?9, test_result),
                          fix_commit_sha = COALESCE(?10, fix_commit_sha),
-                         updated_at = ?11
-                     WHERE defect_id = ?12 AND workspace_id = ?13 AND project_id = ?14",
+                         blocker_class = COALESCE(?11, blocker_class),
+                         verification_mode = COALESCE(?12, verification_mode),
+                         qa_actor = COALESCE(?13, qa_actor),
+                         updated_at = ?14
+                     WHERE defect_id = ?15 AND workspace_id = ?16 AND project_id = ?17",
                     params![
                         input.severity,
                         input.status,
@@ -276,6 +294,9 @@ impl ProjectDefectStore for SqliteMemory {
                         input.artifact_path,
                         input.test_result,
                         input.fix_commit_sha,
+                        input.blocker_class,
+                        input.verification_mode,
+                        input.qa_actor,
                         now,
                         id,
                         input.workspace_id,
@@ -300,8 +321,9 @@ impl ProjectDefectStore for SqliteMemory {
                     "INSERT INTO project_defects (
                         defect_id, workspace_id, project_id, dedup_fingerprint, severity, status,
                         title, summary, session_key, repo_sha, worktree_path, artifact_path,
-                        test_result, fix_commit_sha, created_at, updated_at
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15)",
+                        test_result, fix_commit_sha, blocker_class, verification_mode, qa_actor,
+                        created_at, updated_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?18)",
                     params![
                         id,
                         input.workspace_id,
@@ -317,6 +339,9 @@ impl ProjectDefectStore for SqliteMemory {
                         input.artifact_path,
                         input.test_result,
                         input.fix_commit_sha,
+                        input.blocker_class,
+                        input.verification_mode,
+                        input.qa_actor,
                         now,
                     ],
                 )?;
@@ -343,13 +368,17 @@ impl ProjectDefectStore for SqliteMemory {
                      test_result = COALESCE(?2, test_result),
                      fix_commit_sha = COALESCE(?3, fix_commit_sha),
                      artifact_path = COALESCE(?4, artifact_path),
-                     updated_at = ?5
-                 WHERE defect_id = ?6 AND workspace_id = ?7 AND project_id = ?8",
+                     verification_mode = COALESCE(?5, verification_mode),
+                     qa_actor = COALESCE(?6, qa_actor),
+                     updated_at = ?7
+                 WHERE defect_id = ?8 AND workspace_id = ?9 AND project_id = ?10",
                 params![
                     input.status,
                     input.test_result,
                     input.fix_commit_sha,
                     input.artifact_path,
+                    input.verification_mode,
+                    input.qa_actor,
                     now,
                     input.defect_id,
                     input.workspace_id,

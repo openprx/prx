@@ -56,10 +56,34 @@ fn warn_wal_once(db_path: &Path, reason: &str) {
 }
 
 /// Schema version of the Xin store (`PRAGMA user_version`).
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
-/// Previous schema version supported via non-destructive in-place migration.
+/// Previous schema versions supported via non-destructive in-place migration.
+const LEGACY_V5_SCHEMA_VERSION: i64 = 5;
 const LEGACY_V4_SCHEMA_VERSION: i64 = 4;
+
+const V6_TASK_COLUMNS: &[(&str, &str)] = &[
+    ("coord_status", "TEXT"),
+    ("acceptance_criteria", "TEXT"),
+    ("resource_pool", "TEXT"),
+    ("queued_at", "TEXT"),
+    ("wait_reason", "TEXT"),
+    ("qa_mode_required", "TEXT"),
+    ("blocker_class", "TEXT"),
+    ("real_fail_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("last_evidence_fingerprint", "TEXT"),
+    ("current_run_id", "TEXT"),
+    ("lifecycle_stage", "TEXT"),
+    ("dev_actor", "TEXT"),
+    ("qa_actor", "TEXT"),
+    ("verification_mode", "TEXT"),
+    ("qa_verdict", "TEXT"),
+    ("repo_sha", "TEXT"),
+    ("artifact_path", "TEXT"),
+    ("control_state", "TEXT"),
+    ("cancellable", "INTEGER NOT NULL DEFAULT 1"),
+    ("notify_session_key", "TEXT"),
+];
 
 fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
     let sql = format!("PRAGMA table_info({table})");
@@ -98,19 +122,30 @@ fn migrate_v4_to_v5(conn: &Connection) -> Result<()> {
              ON xin_steps(project_id, manual_claim, status);",
     )
     .context("Failed to create xin v5 project indexes")?;
-    conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
+    conn.execute_batch(&format!("PRAGMA user_version = {LEGACY_V5_SCHEMA_VERSION}"))
         .context("Failed to bump xin schema version to v5")?;
     Ok(())
 }
 
-/// Create the schema on a fresh file, migrate `v4 -> v5` non-destructively,
-/// accept the current version, and refuse older unsupported versions.
+fn migrate_v5_to_v6(conn: &Connection) -> Result<()> {
+    for (col, ddl) in V6_TASK_COLUMNS {
+        add_xin_column_if_missing(conn, "xin_tasks", col, ddl)?;
+    }
+    conn.execute_batch(COORD_V6_TABLES_SQL)
+        .context("Failed to create xin v6 coordination tables")?;
+    conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
+        .context("Failed to bump xin schema version to v6")?;
+    Ok(())
+}
+
+/// Create the schema on a fresh file, migrate `v4 -> v5 -> v6` or `v5 -> v6`
+/// non-destructively, accept the current version, and refuse unsupported versions.
 fn create_or_check_schema(conn: &Connection, db_path: &Path) -> Result<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version == SCHEMA_VERSION {
         return Ok(());
     }
-    if version != 0 && version != LEGACY_V4_SCHEMA_VERSION {
+    if version != 0 && version != LEGACY_V4_SCHEMA_VERSION && version != LEGACY_V5_SCHEMA_VERSION {
         return Err(schema_outdated(db_path));
     }
     conn.execute_batch("BEGIN IMMEDIATE")?;
@@ -122,7 +157,11 @@ fn create_or_check_schema(conn: &Connection, db_path: &Path) -> Result<()> {
             return Ok(());
         }
         if version == LEGACY_V4_SCHEMA_VERSION {
-            return migrate_v4_to_v5(conn);
+            migrate_v4_to_v5(conn)?;
+            return migrate_v5_to_v6(conn);
+        }
+        if version == LEGACY_V5_SCHEMA_VERSION {
+            return migrate_v5_to_v6(conn);
         }
         let xin_tables: i64 = conn.query_row(
             r"SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'xin\_%' ESCAPE '\'",
@@ -134,6 +173,8 @@ fn create_or_check_schema(conn: &Connection, db_path: &Path) -> Result<()> {
         }
         conn.execute_batch(SCHEMA_SQL)
             .context("Failed to initialize xin schema")?;
+        conn.execute_batch(COORD_V6_TABLES_SQL)
+            .context("Failed to initialize xin v6 coordination tables")?;
         conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
             .context("Failed to record xin schema version")?;
         Ok(())
@@ -203,7 +244,27 @@ const SCHEMA_SQL: &str =
             assignee_session_key TEXT,
             manual_claim     INTEGER NOT NULL DEFAULT 0,
             evidence_json    TEXT,
-            handoff_json     TEXT
+            handoff_json     TEXT,
+            coord_status     TEXT,
+            acceptance_criteria TEXT,
+            resource_pool    TEXT,
+            queued_at        TEXT,
+            wait_reason      TEXT,
+            qa_mode_required TEXT,
+            blocker_class    TEXT,
+            real_fail_count  INTEGER NOT NULL DEFAULT 0,
+            last_evidence_fingerprint TEXT,
+            current_run_id   TEXT,
+            lifecycle_stage  TEXT,
+            dev_actor        TEXT,
+            qa_actor         TEXT,
+            verification_mode TEXT,
+            qa_verdict       TEXT,
+            repo_sha         TEXT,
+            artifact_path    TEXT,
+            control_state    TEXT,
+            cancellable      INTEGER NOT NULL DEFAULT 1,
+            notify_session_key TEXT
          );
          CREATE INDEX idx_xin_tasks_next_run ON xin_tasks(next_run_at);
          CREATE INDEX idx_xin_tasks_status ON xin_tasks(status);
@@ -378,6 +439,80 @@ const SCHEMA_SQL: &str =
             started_at   TEXT NOT NULL,
             heartbeat_at TEXT NOT NULL
          );";
+
+const COORD_V6_TABLES_SQL: &str = "
+         CREATE INDEX IF NOT EXISTS idx_xin_tasks_coord_pool
+             ON xin_tasks(resource_pool, coord_status, priority DESC, queued_at ASC, created_at ASC);
+
+         CREATE TABLE IF NOT EXISTS xin_coord_deps (
+            project_id      TEXT NOT NULL,
+            task_id         TEXT NOT NULL,
+            depends_on      TEXT NOT NULL,
+            created_at      TEXT NOT NULL,
+            PRIMARY KEY (project_id, task_id, depends_on),
+            CHECK (task_id <> depends_on)
+         );
+         CREATE INDEX IF NOT EXISTS idx_xin_coord_deps_dependents
+             ON xin_coord_deps(project_id, depends_on);
+
+         CREATE TABLE IF NOT EXISTS xin_coord_slots (
+            project_id      TEXT NOT NULL,
+            pool_name       TEXT NOT NULL,
+            max_slots       INTEGER NOT NULL CHECK(max_slots >= 1),
+            wait_warn_secs  INTEGER NOT NULL DEFAULT 900 CHECK(wait_warn_secs >= 0),
+            updated_at      TEXT NOT NULL,
+            PRIMARY KEY (project_id, pool_name)
+         );
+
+         CREATE TABLE IF NOT EXISTS xin_coord_controls (
+            project_id             TEXT PRIMARY KEY,
+            paused                 INTEGER NOT NULL DEFAULT 0,
+            pause_reason           TEXT,
+            active_schedule_source TEXT,
+            notify_session_key     TEXT,
+            notify_owner_id        TEXT,
+            updated_at             TEXT NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS xin_coord_receipts (
+            receipt_id        TEXT PRIMARY KEY,
+            project_id        TEXT NOT NULL,
+            task_id           TEXT NOT NULL,
+            run_id            TEXT NOT NULL,
+            lease_epoch       INTEGER NOT NULL,
+            stage             TEXT NOT NULL CHECK(stage IN ('executed', 'delivered', 'acknowledged', 'accepted')),
+            actor             TEXT,
+            verdict           TEXT,
+            verification_mode TEXT,
+            repo_sha          TEXT,
+            artifact_path     TEXT,
+            evidence_json     TEXT,
+            summary           TEXT,
+            created_at        TEXT NOT NULL,
+            UNIQUE (task_id, run_id, stage)
+         );
+         CREATE INDEX IF NOT EXISTS idx_xin_coord_receipts_task
+             ON xin_coord_receipts(project_id, task_id, lease_epoch);
+
+         CREATE TABLE IF NOT EXISTS xin_coord_notices (
+            notice_id          TEXT PRIMARY KEY,
+            project_id         TEXT NOT NULL,
+            completed_task_id  TEXT NOT NULL,
+            completed_epoch    INTEGER NOT NULL,
+            ready_task_id      TEXT NOT NULL,
+            target_session_key TEXT,
+            delivery_status    TEXT NOT NULL DEFAULT 'pending'
+                CHECK(delivery_status IN ('pending', 'delivered', 'acknowledged')),
+            attempt_count      INTEGER NOT NULL DEFAULT 0,
+            last_error         TEXT,
+            payload_json       TEXT NOT NULL,
+            created_at         TEXT NOT NULL,
+            delivered_at       TEXT,
+            UNIQUE (project_id, completed_task_id, completed_epoch, ready_task_id)
+         );
+         CREATE INDEX IF NOT EXISTS idx_xin_coord_notices_pending
+             ON xin_coord_notices(project_id, delivery_status, created_at);
+";
 
 /// Path of the Xin store of `config`'s workspace (`{workspace}/xin/tasks.db`).
 pub(crate) fn xin_db_path(config: &Config) -> PathBuf {

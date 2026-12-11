@@ -1067,3 +1067,62 @@ fn config_schema_fixture_matches_live_schemars_output() {
         "tests/fixtures/config-schema.json must stay synced with Config JsonSchema"
     );
 }
+
+#[tokio::test]
+async fn xin_v5_to_v6_migration_preserves_legacy_coord_rows() {
+    let umbrella = TempDir::new().unwrap();
+    let stage_ws = umbrella.path().join("v5-stage-ws");
+    let target_ws = umbrella.path().join("v5-target-ws");
+    let repo = umbrella.path().join("repo-v5");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(&stage_ws).unwrap();
+    fs::create_dir_all(target_ws.join("xin")).unwrap();
+
+    let stage_cfg = config_for_project(&stage_ws, &repo);
+    let target_cfg = config_for_project(&target_ws, &repo);
+    let pid = target_cfg.active_project_id().unwrap().to_string();
+    let _ = list_tasks(&stage_cfg).unwrap();
+
+    let staged_db = stage_ws.join("xin").join("tasks.db");
+    {
+        let conn = Connection::open(&staged_db).unwrap();
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS xin_coord_deps;
+             DROP TABLE IF EXISTS xin_coord_slots;
+             DROP TABLE IF EXISTS xin_coord_controls;
+             DROP TABLE IF EXISTS xin_coord_receipts;
+             DROP TABLE IF EXISTS xin_coord_notices;
+             DROP INDEX IF EXISTS idx_xin_tasks_coord_pool;
+             ALTER TABLE xin_tasks DROP COLUMN coord_status;
+             ALTER TABLE xin_tasks DROP COLUMN acceptance_criteria;
+             ALTER TABLE xin_tasks DROP COLUMN resource_pool;
+             INSERT INTO xin_tasks (id, project_id, name, manual_claim, status, created_at, updated_at, next_run_at)
+             VALUES ('legacy-v5-coord', 'proj-v5', 'Legacy V5 Coord', 1, 'pending',
+                     '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z', '2026-12-08T00:00:00Z');
+             PRAGMA user_version = 5;
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .unwrap();
+    }
+    fs::copy(&staged_db, target_ws.join("xin").join("tasks.db")).unwrap();
+
+    let migrated = list_tasks(&target_cfg).unwrap();
+    assert_eq!(migrated.len(), 1);
+    assert_eq!(migrated[0].id, "legacy-v5-coord");
+
+    let mem: Arc<dyn Memory> = Arc::new(SqliteMemory::new(&target_ws).unwrap());
+    let coord = ProjectCoordTool::new(new_shared(target_cfg), mem, full_security(&target_ws));
+    crate::tools::effective_autonomy::scope(AutonomyLevel::Full, async {
+        let reg = coord
+            .execute(json!({
+                "action": "task_register",
+                "project_id": pid,
+                "task_id": "v6-after-v5",
+                "title": "Post V5->V6 Task"
+            }))
+            .await
+            .unwrap();
+        assert!(reg.success, "{:?}", reg.error);
+    })
+    .await;
+}

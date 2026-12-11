@@ -55,6 +55,12 @@ pub struct ProjectDefectRecord {
     pub test_result: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_commit_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocker_class: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qa_actor: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -86,6 +92,9 @@ pub struct ProjectDefectUpsert {
     pub artifact_path: Option<String>,
     pub test_result: Option<String>,
     pub fix_commit_sha: Option<String>,
+    pub blocker_class: Option<String>,
+    pub verification_mode: Option<String>,
+    pub qa_actor: Option<String>,
 }
 
 /// Input for `defect_verify`.
@@ -98,6 +107,8 @@ pub struct ProjectDefectVerify {
     pub test_result: Option<String>,
     pub fix_commit_sha: Option<String>,
     pub artifact_path: Option<String>,
+    pub verification_mode: Option<String>,
+    pub qa_actor: Option<String>,
 }
 
 /// Verified memory candidate returned for `distill_to_md`.

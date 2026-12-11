@@ -86,14 +86,21 @@ pub(crate) async fn record(
         "delivered": delivered,
     });
     crate::runtime::workflow_lineage::insert_payload_keys(&mut payload, &scope);
+    let idempotency_key = format!(
+        "schedule.result:{}:{}:{}",
+        envelope.source.as_str(),
+        meta.task_id,
+        meta.finished_at
+    );
     let fabric = MemoryFabric::new(Arc::clone(memory), envelope.workspace_id.clone())
         .with_event_recording(config.memory.event_recording_config());
     if let Err(error) = fabric
-        .record_tool_round_event(
+        .record_runtime_event_idempotent(
             scope,
             SCHEDULE_RESULT_EVENT_TYPE,
             "scheduled run result",
             Some(payload.to_string()),
+            idempotency_key,
         )
         .await
     {
@@ -207,18 +214,140 @@ pub(crate) async fn record_goal(
         "steps_total": meta.steps_total,
         "workflow_id": result.task_id,
     });
+    let idempotency_key = format!("schedule.goal_result:{}:{}", result.task_id, result.finished_at);
     let fabric = MemoryFabric::new(Arc::clone(memory), envelope.workspace_id.clone())
         .with_event_recording(config.memory.event_recording_config());
     if let Err(error) = fabric
-        .record_tool_round_event(
+        .record_runtime_event_idempotent(
             scope,
             SCHEDULE_RESULT_EVENT_TYPE,
             "scheduled goal result",
             Some(payload.to_string()),
+            idempotency_key,
         )
         .await
     {
         tracing::warn!(error = %error_class(&error), "Failed to record scheduled goal result");
     }
     delivered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GoalResultMeta, SCHEDULE_RESULT_EVENT_TYPE, record, record_goal};
+    use crate::agent::scheduled_source::{ScheduledAgentOrigin, ScheduledResultMeta};
+    use crate::config::Config;
+    use crate::cron::{JobCreator, ScheduledContext, ScheduledDeliver};
+    use crate::memory::{Memory, MemoryPrincipal, SqliteMemory};
+    use crate::runtime::envelope::RuntimeEnvelope;
+    use crate::security::agent_level::CreatorStamp;
+    use crate::tools::execution::JobOrigin;
+    use crate::xin::store;
+    use crate::xin::types::{ExecutionMode, NewXinTask, TaskKind, TaskPriority, XinWorkLink};
+    use std::sync::Arc;
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn duplicate_record_and_record_goal_calls_are_idempotent() {
+        let tmp = TempDir::new().expect("tempdir");
+        let mut cfg = Config::default();
+        cfg.workspace_dir = tmp.path().to_path_buf();
+        cfg.config_path = tmp.path().join("config.toml");
+        let ws_id = cfg.workspace_id().into_owned();
+        let mem: Arc<dyn Memory> = Arc::new(SqliteMemory::new(tmp.path()).expect("sqlite memory"));
+
+        // 1. `record_goal` called twice for the same (goal_id, finished_at) writes exactly 1 row.
+        let mut env = RuntimeEnvelope::console(&ws_id, "xin:goal:g-idem");
+        env.owner_id = Some("owner-idem".to_string());
+        let goal_meta = GoalResultMeta {
+            result: ScheduledResultMeta {
+                task_id: "goal-idem-01".to_string(),
+                name: Some("Idempotent Goal".to_string()),
+                deliver: ScheduledDeliver::Note,
+                local_operator: true,
+                has_owner: true,
+                source_event_id: None,
+                finished_at: "2026-12-11T04:00:00Z".to_string(),
+            },
+            completed: true,
+            final_output: "all steps green".to_string(),
+            steps_completed: 3,
+            steps_failed: 0,
+            steps_total: 3,
+            origin_session_key: None,
+        };
+        let _ = record_goal(&mem, &cfg, &env, &goal_meta).await;
+        let _ = record_goal(&mem, &cfg, &env, &goal_meta).await;
+
+        let principal = MemoryPrincipal {
+            workspace_id: ws_id.clone(),
+            agent_id: None,
+            persona_id: None,
+            session_key: None,
+            channel: None,
+            sender: None,
+            owner_id: Some("owner-idem".to_string()),
+            require_owner_match: false,
+            legacy_session_key: None,
+            agent_partition: None,
+        };
+        let goal_rows = mem
+            .newest_owner_events_of_type(&principal, SCHEDULE_RESULT_EVENT_TYPE, None, 20)
+            .await
+            .expect("query goal result rows");
+        assert_eq!(
+            goal_rows.len(),
+            1,
+            "duplicate record_goal for same goal_id + finished_at must emit 1 row"
+        );
+
+        // 2. `record` called twice inside the same scheduled invocation writes exactly 1 row.
+        let task = store::add_task_with_stored_options(
+            &cfg,
+            &NewXinTask {
+                owner_id: Some("owner-idem".to_string()),
+                topic_id: None,
+                parent_task_id: None,
+                source_message_event_id: None,
+                name: "idem-task".to_string(),
+                description: None,
+                kind: TaskKind::User,
+                priority: TaskPriority::Normal,
+                execution_mode: ExecutionMode::AgentSession,
+                payload: "check docs".to_string(),
+                recurring: false,
+                interval_secs: 0,
+                approval_grant_json: None,
+            },
+            &JobOrigin::LocalOperator,
+            JobCreator::OperatorCli,
+            &CreatorStamp::default(),
+            ScheduledContext::Task,
+            ScheduledDeliver::Note,
+            &XinWorkLink::default(),
+        )
+        .expect("add xin task");
+        let mut task_env = RuntimeEnvelope::console(&ws_id, "xin:task:idem");
+        task_env.owner_id = Some("owner-idem".to_string());
+        task_env.task_id = Some(task.id.clone());
+        let ok_reply: anyhow::Result<String> = Ok("doc check complete".to_string());
+        ScheduledAgentOrigin::from_xin(&task)
+            .scope(async {
+                record(&mem, &cfg, &task_env, None, &ok_reply).await;
+                record(&mem, &cfg, &task_env, None, &ok_reply).await;
+                Ok(())
+            })
+            .await
+            .expect("scheduled origin scope");
+
+        let all_rows = mem
+            .newest_owner_events_of_type(&principal, SCHEDULE_RESULT_EVENT_TYPE, None, 20)
+            .await
+            .expect("query all result rows");
+        assert_eq!(
+            all_rows.len(),
+            2,
+            "1 goal result + 1 scheduled task result = 2 rows total (0 duplicates)"
+        );
+    }
 }

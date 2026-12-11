@@ -171,6 +171,10 @@ fn task_run_level(config: &Config, task: &XinTask) -> Result<crate::security::Au
     .map_err(|error| format!("blocked by security policy: {error}"))
 }
 
+/// Sysexits temporary failure exit code (`EX_TEMPFAIL` / `QA_BUSY`), classified as `not_executed`
+/// rather than a functional test pass or real test failure (`AUTO-04`).
+const SHELL_EXIT_TEMPFAIL: i32 = 75;
+
 pub(super) async fn run_shell_with_adapter(
     config: &Config,
     task: &XinTask,
@@ -187,9 +191,16 @@ pub(super) async fn run_shell_with_adapter(
         .await
     {
         Ok(output) => {
+            let code_opt = output.status.code();
+            let meta_prefix = match code_opt {
+                Some(SHELL_EXIT_TEMPFAIL) => {
+                    format!("status={}\nexit_code=75\nclassification=not_executed", output.status)
+                }
+                Some(code) => format!("status={}\nexit_code={code}", output.status),
+                None => format!("status={}", output.status),
+            };
             let combined = format!(
-                "status={}\nstdout:\n{}\nstderr:\n{}",
-                output.status,
+                "{meta_prefix}\nstdout:\n{}\nstderr:\n{}",
                 output.stdout.trim(),
                 output.stderr.trim()
             );
@@ -203,7 +214,12 @@ pub(super) async fn run_shell_with_adapter(
 
 #[cfg(test)]
 mod tests {
-    use super::boxed_agent_run;
+    use super::{boxed_agent_run, run_shell};
+    use crate::config::Config;
+    use crate::xin::store::coord::blockers::TaskOutcomeClassification;
+    use crate::xin::store::{self, BlockerClass, classify_task_outcome};
+    use crate::xin::types::{ExecutionMode, NewXinTask, TaskKind, TaskPriority};
+    use tempfile::TempDir;
 
     #[tokio::test]
     async fn a_boxed_agent_run_leaves_a_pointer_in_the_caller_frame() {
@@ -214,5 +230,44 @@ mod tests {
         });
         assert!(std::mem::size_of_val(&run) <= 2 * std::mem::size_of::<usize>());
         assert_eq!(run.await, 3 * 64 * 1024);
+    }
+
+    #[tokio::test]
+    async fn shell_exit_75_preserves_tempfail_not_executed_classification() {
+        let tmp = TempDir::new().expect("tempdir");
+        let mut cfg = Config::default();
+        cfg.workspace_dir = tmp.path().to_path_buf();
+        cfg.config_path = tmp.path().join("config.toml");
+        cfg.autonomy.level = crate::security::AutonomyLevel::Full;
+        let task = store::add_task(
+            &cfg,
+            &NewXinTask {
+                owner_id: None,
+                topic_id: None,
+                parent_task_id: None,
+                source_message_event_id: None,
+                name: "qa_busy_probe".into(),
+                description: None,
+                kind: TaskKind::User,
+                priority: TaskPriority::Normal,
+                execution_mode: ExecutionMode::Shell,
+                payload: "exit 75".into(),
+                recurring: false,
+                interval_secs: 0,
+                approval_grant_json: None,
+            },
+        )
+        .expect("add_task");
+        let (success, output) = run_shell(&cfg, &task).await;
+        assert!(!success, "exit 75 must not be counted as a test pass");
+        assert!(output.contains("exit_code=75"), "unexpected output: {output}");
+        assert!(
+            output.contains("classification=not_executed"),
+            "unexpected output: {output}"
+        );
+        assert_eq!(
+            classify_task_outcome(None, None, &output),
+            TaskOutcomeClassification::Blocked(BlockerClass::NotExecuted)
+        );
     }
 }

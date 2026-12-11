@@ -31,8 +31,16 @@ mod workers;
 
 pub(crate) use connection::xin_db_path;
 pub use coord::{
-    ClaimProjectTaskInput, ClaimProjectTaskOutcome, CoordMutationOutcome, claim_project_task, complete_project_task,
-    handoff_project_task, heartbeat_project_task, list_project_tasks,
+    BlockerClass, CancelTaskOutcome, ClaimProjectTaskInput, ClaimProjectTaskOutcome, CoordMutationOutcome,
+    DevDeliveryInput, LifecycleReceiptInput, LifecycleReceiptOutcome, LifecycleStage, QaEvaluationInput,
+    RegisterProjectTaskSpec, ReportOutcomeResult, ReportTaskOutcomeInput, RetryTaskOutcome, VerifyResolution,
+    bind_project_schedule_source, cancel_project_task, claim_next_ready_project_task, claim_project_task,
+    classify_task_outcome, complete_project_task, configure_slot_pool, deliver_stage_ready_notices, evaluate_qa_gate,
+    finish_uncancellable_task_exit, gate_task_human_decision, get_project_control_state, get_slot_pool_status,
+    handoff_project_task, heartbeat_project_task, list_project_tasks, list_task_receipts, pause_project,
+    poll_project_notices, reconcile_project_tasks, record_dev_delivery, record_lifecycle_receipt,
+    register_project_tasks, report_task_outcome, resolve_task_human_decision, resume_project,
+    retry_project_task_with_evidence, verify_interrupted_task_state,
 };
 pub(crate) use goals::record_retired_goal;
 #[cfg(test)]
