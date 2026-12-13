@@ -294,6 +294,19 @@ fn on_hello(inner: &Inner, params: &Value) -> Result<Value, InboundError> {
             .iter()
             .any(|capability| capability == protocol::CAPABILITY_UNSOLICITED_TURN),
     );
+    inner.auth.set_group_roster(
+        hello
+            .capabilities
+            .iter()
+            .any(|capability| capability == protocol::CAP_BRIDGE_GROUP_ROSTER_V1),
+    );
+    inner.auth.set_reply_mentions(
+        hello
+            .capabilities
+            .iter()
+            .any(|capability| capability == protocol::CAP_BRIDGE_REPLY_MENTIONS_V1),
+    );
+    inner.clear_group_rosters();
     inner.set_account(&hello.agent_account_id);
     let persona = inner.bound_persona.clone();
     let prompt_bytes = persona.system_prompt.as_ref().map(String::len).unwrap_or(0);
@@ -548,6 +561,7 @@ fn admit(
     // Self-echo guard: ignore frames echoed back from our own account before
     // duplicate or conversation caching so they never start a turn or duplicate context.
     if message.sender.is_self {
+        inner.remember_self_principal(&message.sender.principal_id);
         tracing::debug!(
             account = %account,
             conversation_id = %message.conversation_id,
@@ -867,7 +881,10 @@ async fn on_control(inner: &Inner, params: &Value) -> Result<Value, InboundError
             super::accounts::clear_removed(&inner.store, &account_id, &control.conversation_id)
                 .map_err(|error| InboundError::Failed(error.to_string()))?;
         }
-        ControlKind::MemberJoined | ControlKind::MemberLeft | ControlKind::ConversationRenamed => {}
+        ControlKind::MemberJoined | ControlKind::MemberLeft => {
+            inner.invalidate_group_roster(&control.conversation_id);
+        }
+        ControlKind::ConversationRenamed => {}
     }
     super::awareness::sync_bridge_state(inner, super::awareness::BridgeStateHint::ControlChanged);
     inner

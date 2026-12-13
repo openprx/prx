@@ -15,6 +15,7 @@ mod erase;
 mod erase_failure;
 mod inbound;
 mod protocol;
+mod roster_mentions;
 mod socket;
 mod surface_burst;
 mod surface_schema;

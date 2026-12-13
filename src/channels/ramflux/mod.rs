@@ -22,6 +22,7 @@ mod outbound;
 mod outbox;
 mod protocol;
 mod registry;
+mod roster;
 mod rpc;
 mod socket;
 mod storage;
@@ -194,6 +195,12 @@ pub(crate) struct Inner {
     group_epochs: Mutex<HashMap<String, u64>>,
     /// Per-group consecutive `HeadlessAi` mentioned turn counter (reset on any `Human` group post).
     bot_hops: Mutex<HashMap<String, u32>>,
+    /// Short-lived bounded cache of `group.peers` results per `(host_id, conversation_id)`.
+    roster_cache: Mutex<roster::GroupRosterCache>,
+    /// Per-turn cumulative mention tracker enforcing the 8-mention cap across chunks.
+    turn_mentions: Mutex<roster::TurnMentionBudgets>,
+    /// Observed own `principal_id` from a self-echo frame, if seen.
+    self_principal_id: Mutex<Option<String>>,
     expected_peer: Mutex<Option<u32>>,
     scopes: Mutex<HashMap<(String, String), Arc<dyn crate::memory::Memory>>>,
     message_memories: Mutex<HashMap<MessageKey, Arc<dyn crate::memory::Memory>>>,
@@ -395,6 +402,7 @@ impl Inner {
     fn unbind_turn(&self, conversation_id: &str, turn_id: &str) {
         self.rpc.turn_ids.unbind(turn_id);
         self.rpc.unbind_turn_token(turn_id);
+        self.turn_mentions.lock().clear_turn(turn_id);
         let mut turns = self.turns.lock();
         if let Some(slots) = turns.get_mut(conversation_id) {
             slots.retain(|slot| slot.turn_id != turn_id);
@@ -633,6 +641,8 @@ impl Inner {
         };
         self.hello_done.store(false, Ordering::Release);
         self.auth.clear_hello();
+        self.clear_group_rosters();
+        self.turn_mentions.lock().clear_turns(&lost_turn_ids);
         // A kept turn holds its conversation's slot until it releases it, so
         // no message of that conversation starts before its last frame.
         self.queue.drain_all_except(&kept);
@@ -1137,6 +1147,32 @@ impl RamfluxChannel {
     #[cfg(test)]
     pub(crate) fn set_expected_peer(&self, uid: Option<u32>) {
         *self.inner.expected_peer.lock() = uid;
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn supports_group_roster(&self) -> bool {
+        self.inner.auth.supports_group_roster()
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn supports_reply_mentions(&self) -> bool {
+        self.inner.auth.supports_reply_mentions()
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn fetch_group_peers_for_test(
+        &self,
+        conversation_id: &str,
+        page_limit: Option<u32>,
+    ) -> Result<Vec<roster::SanitizedGroupPeer>, roster::GroupPeersError> {
+        self.inner.fetch_group_peers(conversation_id, page_limit).await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_roster_cache_ttls_for_test(&self, ttl: std::time::Duration, negative_ttl: std::time::Duration) {
+        self.inner.roster_cache.lock().set_ttls(ttl, negative_ttl);
     }
 
     pub(crate) fn claim_admitted(&self, conversation_id: &str, message_id: &str, turn_id: &str) -> bool {

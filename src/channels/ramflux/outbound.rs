@@ -53,7 +53,7 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
             if text.reply_target.is_none() {
                 text.reply_target = inner.reply_target_for(&text.conversation_id);
             }
-            send_text(&inner.rpc, &text).await
+            send_text(inner, &text).await
         }
         RichReply::Typing(typing) => send_typing(&inner.rpc, typing).await,
         RichReply::Status(status) => {
@@ -200,6 +200,23 @@ pub(super) async fn post_status(inner: &Inner, status: &TurnStatus) -> anyhow::R
 }
 
 pub async fn send_surface(inner: &super::Inner, surface: &SurfaceReply) -> anyhow::Result<()> {
+    let is_group = inner.is_group_conversation(&surface.conversation_id);
+    if is_group
+        && matches!(
+            surface.op,
+            crate::channels::rich::SurfaceOp::StreamAppend | crate::channels::rich::SurfaceOp::Close
+        )
+    {
+        tracing::debug!(
+            account = %inner_account_hash(inner),
+            conversation_id = %surface.conversation_id,
+            turn_id = %surface.turn_id,
+            surface_id = %surface.surface_id,
+            op = ?surface.op,
+            "ramflux group reply.surface stream frame suppressed"
+        );
+        return Ok(());
+    }
     if let Err(error) =
         super::surface_schema::validate(surface, &inner.config.surface_limits, &inner.config.allowed_block_types)
     {
@@ -220,6 +237,33 @@ pub async fn send_surface(inner: &super::Inner, surface: &SurfaceReply) -> anyho
         Box::pin(send_reply(inner, &RichReply::Status(status))).await?;
         anyhow::bail!("surface rejected: {error}");
     }
+    if is_group {
+        let Some(fallback) = surface_fallback_text(surface) else {
+            tracing::debug!(
+                account = %inner_account_hash(inner),
+                conversation_id = %surface.conversation_id,
+                turn_id = %surface.turn_id,
+                surface_id = %surface.surface_id,
+                "ramflux group reply.surface suppressed without fallback text"
+            );
+            return Ok(());
+        };
+        tracing::debug!(
+            account = %inner_account_hash(inner),
+            conversation_id = %surface.conversation_id,
+            turn_id = %surface.turn_id,
+            surface_id = %surface.surface_id,
+            "ramflux group reply.surface suppressed; falling back to reply.text"
+        );
+        let fallback_reply = TextReply {
+            conversation_id: surface.conversation_id.clone(),
+            turn_id: surface.turn_id.clone(),
+            text: fallback,
+            is_final: surface.is_final.unwrap_or(true),
+            reply_target: None,
+        };
+        return Box::pin(send_reply(inner, &RichReply::Text(fallback_reply))).await;
+    }
     if surface.is_final.unwrap_or(true) {
         super::awareness::on_outbound_reply_submitted(
             inner,
@@ -228,6 +272,56 @@ pub async fn send_surface(inner: &super::Inner, surface: &SurfaceReply) -> anyho
         );
     }
     send_surface_frame(&inner.rpc, surface).await
+}
+
+/// Extract a human-readable text fallback from a [`SurfaceReply`] for group
+/// conversations where `reply.surface` cards are not delivered.
+#[must_use]
+pub(super) fn surface_fallback_text(surface: &SurfaceReply) -> Option<String> {
+    if let Some(fallback) = surface.fallback_text.as_deref() {
+        let trimmed = fallback.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    let blocks = surface.blocks.as_deref()?;
+    let mut lines = Vec::new();
+    for block in blocks {
+        let Some(obj) = block.data.as_object() else {
+            continue;
+        };
+        if let Some(text) = obj
+            .get("text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            lines.push(text.to_owned());
+            continue;
+        }
+        if let Some(title) = obj
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        {
+            lines.push(title.to_owned());
+        }
+        if let Some(label) = obj
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            && let Some(val) = obj
+                .get("value")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|val| !val.is_empty())
+        {
+            lines.push(format!("{label}: {val}"));
+        }
+    }
+    if lines.is_empty() { None } else { Some(lines.join("\n")) }
 }
 
 async fn send_surface_frame(rpc: &RpcHub, surface: &SurfaceReply) -> anyhow::Result<()> {
@@ -446,12 +540,29 @@ fn wire_steps(steps: &[TaskStep]) -> Vec<TaskStepWire<'_>> {
         .collect()
 }
 
-pub async fn send_text(rpc: &RpcHub, text: &TextReply) -> anyhow::Result<()> {
+async fn send_text(inner: &Inner, text: &TextReply) -> anyhow::Result<()> {
+    let mentions = if inner.is_group_conversation(&text.conversation_id) && inner.auth.supports_reply_mentions() {
+        let peers = match inner.cached_group_peers(&text.conversation_id) {
+            Some(cached) => Some(cached),
+            None if inner.auth.supports_group_roster() => {
+                inner.fetch_group_peers(&text.conversation_id, None).await.ok()
+            }
+            None => None,
+        };
+        let self_owned = inner.self_principals();
+        let self_refs: Vec<&str> = self_owned.iter().map(String::as_str).collect();
+        let candidates = super::roster::extract_reply_mentions(&text.text, peers.as_deref(), &self_refs);
+        inner.reserve_turn_mentions(&text.turn_id, &candidates)
+    } else {
+        Vec::new()
+    };
+
     if text.is_final {
         tracing::info!(
             conversation_id = %text.conversation_id,
             turn_id = %text.turn_id,
             bytes = text.text.len(),
+            mentions = mentions.len(),
             "ramflux reply text"
         );
     } else {
@@ -459,17 +570,48 @@ pub async fn send_text(rpc: &RpcHub, text: &TextReply) -> anyhow::Result<()> {
             conversation_id = %text.conversation_id,
             turn_id = %text.turn_id,
             bytes = text.text.len(),
+            mentions = mentions.len(),
             "ramflux reply text chunk"
         );
     }
+
     let params = ReplyTextParams {
         conversation_id: &text.conversation_id,
         turn_id: &text.turn_id,
         text: &text.text,
         is_final: text.is_final,
         reply_target: text.reply_target.as_deref(),
+        mentions: mentions.clone(),
     };
-    request(rpc, protocol::METHOD_REPLY_TEXT, &params).await
+    let value = serde_json::to_value(&params)?;
+    match inner.rpc.request(protocol::METHOD_REPLY_TEXT, &value).await {
+        Ok(_) | Err(RpcFailure::Cancelled) => Ok(()),
+        Err(RpcFailure::Remote {
+            code: super::roster::JSONRPC_INVALID_PARAMS,
+            ..
+        }) if !mentions.is_empty() => {
+            inner.release_turn_mentions(&text.turn_id, &mentions);
+            inner.invalidate_group_roster(&text.conversation_id);
+            tracing::warn!(
+                account = %inner_account_hash(inner),
+                conversation_id = %text.conversation_id,
+                turn_id = %text.turn_id,
+                mention_count = mentions.len(),
+                code = super::roster::JSONRPC_INVALID_PARAMS,
+                "ramflux reply.text with mentions rejected with -32602; retrying once without mentions"
+            );
+            let retry_params = ReplyTextParams {
+                conversation_id: &text.conversation_id,
+                turn_id: &text.turn_id,
+                text: &text.text,
+                is_final: text.is_final,
+                reply_target: text.reply_target.as_deref(),
+                mentions: Vec::new(),
+            };
+            request(&inner.rpc, protocol::METHOD_REPLY_TEXT, &retry_params).await
+        }
+        Err(error) => Err(anyhow::anyhow!(error)),
+    }
 }
 
 pub async fn send_typing(rpc: &RpcHub, typing: &TypingReply) -> anyhow::Result<()> {

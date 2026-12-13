@@ -20,6 +20,7 @@ pub(super) async fn enrich_inbound(
     conversation_id: &str,
     message_id: &str,
 ) -> String {
+    channel.inner.prefetch_group_peers(conversation_id).await;
     let attachments = channel.take_attachments(conversation_id, message_id);
     if attachments.is_empty() {
         return content.to_string();
@@ -207,7 +208,7 @@ pub(super) async fn project_final_surface(
     turn_id: &str,
     text: &str,
 ) -> anyhow::Result<()> {
-    if text.trim().is_empty() {
+    if text.trim().is_empty() || inner.is_group_conversation(conversation_id) {
         return Ok(());
     }
     let surface = SurfaceReply {
@@ -459,12 +460,14 @@ pub(super) async fn erase_conversation_scope(
         inner.group_epochs.lock().remove(conv);
         inner.bot_hops.lock().remove(conv);
         inner.conversations.lock().remove(conv);
+        inner.invalidate_group_roster(conv);
         inner.context_posts.lock().retain(|key| key.conversation != *conv);
         refresh_history(inner, &account, conv).await?;
         super::erase::erase_conversation(&inner.store, &account, conv).map_err(|error| error.to_string())?;
     }
     if across {
         inner.bot_hops.lock().clear();
+        inner.clear_group_rosters();
     }
     for origin in origins {
         super::eraser::storage(backend.clone(), move |store| store.finish_delete(&origin)).await?;

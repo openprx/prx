@@ -514,6 +514,31 @@ async fn write_surface_turn(inner: &Inner, conversation_id: &str, turn_id: &str,
                 message: "cancelled".to_owned(),
             }),
         )
+    } else if inner.is_group_conversation(conversation_id) {
+        if let Some(fallback) = super::outbound::surface_fallback_text(&surface) {
+            let reply = RichReply::Text(TextReply {
+                conversation_id: conversation_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+                text: fallback,
+                is_final: true,
+                reply_target: None,
+            });
+            let sent = Box::pin(super::outbound::send_reply(inner, &reply)).await;
+            log_frame("reply.text", conversation_id, turn_id, &sent, true);
+            match sent {
+                Ok(()) => {}
+                Err(error) => match error.downcast_ref::<super::rpc::RpcFailure>() {
+                    Some(super::rpc::RpcFailure::ConnectionLost) => {
+                        tracing::debug!("ramflux unsolicited group fallback text queued for replay");
+                    }
+                    _ => tracing::warn!(
+                        %error,
+                        "ramflux host refused an unsolicited group fallback text turn"
+                    ),
+                },
+            }
+        }
+        status(TurnState::Done, None)
     } else {
         let sent = Box::pin(super::outbound::send_reply(inner, &RichReply::Surface(surface))).await;
         log_frame("reply.surface", conversation_id, turn_id, &sent, true);

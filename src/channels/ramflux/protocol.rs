@@ -37,6 +37,8 @@ pub const BRIDGE_CAPABILITIES: &[&str] = &[
     "bridge_reply_replay_durable_v1",
     CAPABILITY_ATTACHMENT_REFUSED,
     CAPABILITY_UNSOLICITED_TURN,
+    CAP_BRIDGE_GROUP_ROSTER_V1,
+    CAP_BRIDGE_REPLY_MENTIONS_V1,
 ];
 
 /// A host that lists this in `bridge.hello` capabilities gets `turn.status`
@@ -51,6 +53,14 @@ pub const CAPABILITY_ATTACHMENT_REFUSED: &str = "bridge_attachment_refused_v1";
 /// agent turns: a turn with no inbound message before it (a scheduled result,
 /// a child's completion notice), in a conversation the agent is a member of.
 pub const CAPABILITY_UNSOLICITED_TURN: &str = "bridge_unsolicited_turn_v1";
+
+/// A host that lists this in `bridge.hello` capabilities accepts `group.peers`
+/// requests to list the current members of a group conversation.
+pub const CAP_BRIDGE_GROUP_ROSTER_V1: &str = "bridge_group_roster_v1";
+
+/// A host that lists this in `bridge.hello` capabilities accepts a `mentions`
+/// list on `reply.text` frames in group conversations.
+pub const CAP_BRIDGE_REPLY_MENTIONS_V1: &str = "bridge_reply_mentions_v1";
 
 pub const METHOD_HELLO: &str = "bridge.hello";
 pub const METHOD_PING: &str = "bridge.ping";
@@ -74,6 +84,7 @@ pub const METHOD_APPROVAL_RESOLVED: &str = "approval.resolved";
 pub const METHOD_ATTACHMENT_FETCH: &str = "attachment.fetch";
 pub const METHOD_TURN_STATUS: &str = "turn.status";
 pub const METHOD_ATTACHMENT_REFUSED: &str = "attachment.refused";
+pub const METHOD_GROUP_PEERS: &str = "group.peers";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProtocolError {
@@ -414,6 +425,29 @@ pub struct TurnCancelParams {
     pub idempotency_key: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GroupPeersParams {
+    pub conversation_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupPeerInfo {
+    pub principal_id: String,
+    pub display_name: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupPeersResult {
+    pub peers: Vec<GroupPeerInfo>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ReplyTextParams<'a> {
     pub conversation_id: &'a str,
@@ -423,6 +457,8 @@ pub struct ReplyTextParams<'a> {
     pub is_final: bool,
     #[serde(rename = "reply_to", skip_serializing_if = "Option::is_none")]
     pub reply_target: Option<&'a str>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

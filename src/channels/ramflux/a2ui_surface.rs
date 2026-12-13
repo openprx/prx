@@ -8,7 +8,7 @@
 use super::Inner;
 use super::outbound;
 use super::surface_schema;
-use crate::channels::rich::{RichReply, SurfaceAction, SurfaceBlock, SurfaceOp, SurfaceReply};
+use crate::channels::rich::{RichReply, SurfaceAction, SurfaceBlock, SurfaceOp, SurfaceReply, TextReply};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
@@ -56,6 +56,29 @@ pub(super) async fn emit_a2ui_surface(
             "ramflux a2ui surface rejected by pre-validation; skipping"
         );
         return Ok(());
+    }
+    if inner.is_group_conversation(conversation_id) {
+        let Some(fallback) = outbound::surface_fallback_text(&surface) else {
+            return Ok(());
+        };
+        tracing::debug!(
+            conversation_id = %conversation_id,
+            turn_id = %turn_id,
+            call_id = %call_id,
+            surface_id = %surface.surface_id,
+            "ramflux group a2ui surface suppressed; sending fallback reply.text"
+        );
+        return outbound::send_reply(
+            inner,
+            &RichReply::Text(TextReply {
+                conversation_id: conversation_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+                text: fallback,
+                is_final: false,
+                reply_target: None,
+            }),
+        )
+        .await;
     }
     outbound::send_reply(inner, &RichReply::Surface(surface)).await
 }

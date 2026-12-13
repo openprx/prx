@@ -76,6 +76,10 @@ pub struct Authority {
     /// by the next hello alone: they are dropped when it does not list the
     /// token.
     unsolicited_turn: std::sync::atomic::AtomicBool,
+    /// The latest hello listed `bridge_group_roster_v1`.
+    supports_group_roster: std::sync::atomic::AtomicBool,
+    /// The latest hello listed `bridge_reply_mentions_v1`.
+    supports_reply_mentions: std::sync::atomic::AtomicBool,
 }
 
 impl Authority {
@@ -90,6 +94,8 @@ impl Authority {
             provider_waiting: std::sync::atomic::AtomicBool::new(false),
             attachment_refused: std::sync::atomic::AtomicBool::new(false),
             unsolicited_turn: std::sync::atomic::AtomicBool::new(false),
+            supports_group_roster: std::sync::atomic::AtomicBool::new(false),
+            supports_reply_mentions: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -142,6 +148,32 @@ impl Authority {
         self.unsolicited_turn.load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Record whether the hello of this connection listed
+    /// `bridge_group_roster_v1`.
+    pub fn set_group_roster(&self, listed: bool) {
+        self.supports_group_roster
+            .store(listed, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the connected host supports `group.peers`.
+    #[must_use]
+    pub fn supports_group_roster(&self) -> bool {
+        self.supports_group_roster.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Record whether the hello of this connection listed
+    /// `bridge_reply_mentions_v1`.
+    pub fn set_reply_mentions(&self, listed: bool) {
+        self.supports_reply_mentions
+            .store(listed, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the connected host accepts `mentions` on group `reply.text` frames.
+    #[must_use]
+    pub fn supports_reply_mentions(&self) -> bool {
+        self.supports_reply_mentions.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// Forget the host's authorization and capabilities, except
     /// `bridge_unsolicited_turn_v1` (see [`Self::unsolicited_turn`]). Only the configured
     /// mode applies until the next hello.
@@ -149,6 +181,8 @@ impl Authority {
         *self.hello.lock() = None;
         self.set_provider_waiting(false);
         self.set_attachment_refused(false);
+        self.set_group_roster(false);
+        self.set_reply_mentions(false);
     }
 
     #[must_use]
