@@ -4,6 +4,15 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.12] - 2026-12-13
+
+### Fixed
+
+- **POSIX Shell-Quoted Stale-Marker Reset Guidance (`R12-INIT-01`)**:
+  - Unified `prx init` active-workspace redirection notices and stale-marker recovery errors (`src/runtime/init_cli.rs`) onto a single `format_default_workspace_reset_command` / `shell_quoted_path` helper so reset commands copy-paste cleanly even when `HOME` contains spaces or shell metacharacters, backed by a whitespace-`HOME` end-to-end test in `tests/init_cli.rs`.
+- **Harbor Live Evaluation Relative `--repo-root` & `--prx-bin` Resolution (`R12-HARBOR-01`)**:
+  - Normalized `--prx-bin` and `--repo-root` to absolute paths via `.resolve()` before spawning isolated-`cwd` subprocesses in `scripts/bench/harbor/rsi_l1_to_l4_harbor_eval.py`, ensuring documented relative invocations (`--prx-bin ./target/release/prx --repo-root .`) behave identically to absolute paths, backed by a relative-path unit regression test.
+
 ## [0.9.11] - 2026-12-13
 
 ### Added

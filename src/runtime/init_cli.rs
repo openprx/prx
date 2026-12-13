@@ -8,13 +8,30 @@ pub(crate) const fn should_persist_active_marker(activate: bool, dir: Option<&st
     activate || (dir.is_none() && config_dir.is_none())
 }
 
+fn shell_quoted_path(path: &Path) -> String {
+    let value = path.to_string_lossy();
+    let plain = !value.is_empty()
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/' | b'@' | b'+' | b'=' | b',')
+        });
+    if plain {
+        value.into_owned()
+    } else {
+        format!("'{}'", value.replace('\'', r"'\''"))
+    }
+}
+
+fn format_default_workspace_reset_command(default_dir: &Path) -> String {
+    format!("prx init --dir {} --force --activate", shell_quoted_path(default_dir))
+}
+
 #[allow(clippy::print_stderr)]
 fn emit_active_marker_init_notice(default_dir: &Path, marker_path: &Path, target_dir: &Path) {
+    let reset_cmd = format_default_workspace_reset_command(default_dir);
     eprintln!(
-        "Note: active workspace marker {} redirects `prx init` to {} (pass `--dir <DIR>` to target another directory, or `prx init --dir {} --force --activate` to reset to the default workspace).",
+        "Note: active workspace marker {} redirects `prx init` to {} (pass `--dir <DIR>` to target another directory, or `{reset_cmd}` to reset to the default workspace).",
         marker_path.display(),
         target_dir.display(),
-        default_dir.display()
     );
 }
 
@@ -23,13 +40,15 @@ fn attach_marker_recovery_context<T>(
     redirect: Option<&(std::path::PathBuf, std::path::PathBuf, std::path::PathBuf)>,
 ) -> Result<T> {
     match (result, redirect) {
-        (Err(err), Some((default_dir, marker_path, target_dir))) => Err(err.context(format!(
-            "active workspace marker {} points to {} which failed initialization; remove {} or run `prx init --dir {} --force --activate` to reset to the default directory (or pass `--dir <DIR>` to initialize a different target)",
-            marker_path.display(),
-            target_dir.display(),
-            marker_path.display(),
-            default_dir.display()
-        ))),
+        (Err(err), Some((default_dir, marker_path, target_dir))) => {
+            let reset_cmd = format_default_workspace_reset_command(default_dir);
+            Err(err.context(format!(
+                "active workspace marker {} points to {} which failed initialization; remove {} or run `{reset_cmd}` to reset to the default directory (or pass `--dir <DIR>` to initialize a different target)",
+                marker_path.display(),
+                target_dir.display(),
+                marker_path.display(),
+            )))
+        }
         (other, _) => other,
     }
 }

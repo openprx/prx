@@ -245,3 +245,56 @@ fn config_dir_channels_only_and_stale_marker_recovery_respect_active_workspace_c
     );
     assert!(!marker.exists());
 }
+
+#[test]
+fn stale_marker_recovery_quotes_whitespace_home_for_direct_copy_paste() {
+    let root = tempfile::TempDir::new().unwrap();
+    let home_dir = root.path().join("home with spaces");
+    let default_dir = home_dir.join(".openprx");
+    std::fs::create_dir_all(&default_dir).unwrap();
+    let marker = default_dir.join("active_workspace.toml");
+    std::fs::write(&marker, "config_dir = \"/dev/null/stale-prx-target\"\n").unwrap();
+
+    let stale_bare = Command::new(env!("CARGO_BIN_EXE_prx"))
+        .arg("init")
+        .env("HOME", &home_dir)
+        .env_remove("OPENPRX_CONFIG_DIR")
+        .env_remove("OPENPRX_WORKSPACE")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!stale_bare.status.success());
+
+    let stderr = String::from_utf8_lossy(&stale_bare.stderr);
+    let quoted_default = format!("'{}'", default_dir.display());
+    let expected_cmd = format!("prx init --dir {quoted_default} --force --activate");
+    let occurrences = stderr.matches(&expected_cmd).count();
+    assert_eq!(
+        occurrences, 2,
+        "expected quoted reset command in both redirect notice and error context (`{expected_cmd}`), got:\n{stderr}"
+    );
+
+    #[cfg(unix)]
+    {
+        // Execute the exact copy-pasted remediation command via POSIX sh.
+        let prx_bin = env!("CARGO_BIN_EXE_prx");
+        let shell_cmd = expected_cmd.replacen("prx ", &format!("'{}' ", prx_bin.replace('\'', r"'\''")), 1);
+        let reset = Command::new("/bin/sh")
+            .args(["-c", &shell_cmd])
+            .env("HOME", &home_dir)
+            .env_remove("OPENPRX_CONFIG_DIR")
+            .env_remove("OPENPRX_WORKSPACE")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            reset.status.success(),
+            "copy-pasted reset command failed (`{shell_cmd}`): {}",
+            String::from_utf8_lossy(&reset.stderr)
+        );
+        assert!(
+            !marker.exists(),
+            "copy-pasted reset command must clear stale active_workspace.toml"
+        );
+    }
+}

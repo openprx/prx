@@ -636,8 +636,10 @@ def run_self_test_simulation() -> HarborRsiReport:
 
 def run_live_prx_binary_e2e(prx_bin: Path, repo_root: Path | None) -> HarborRsiReport:
     """Drive a compiled `prx` binary end-to-end across L4 freeze, L1 calibrate, L2 bootstrap/tick, L3 synthesis & TCB tamper."""
-    if not prx_bin.is_file() or not os.access(prx_bin, os.X_OK):
-        raise FileNotFoundError(f"Executable PRX binary not found at {prx_bin}")
+    resolved_prx_bin = prx_bin.resolve()
+    resolved_repo_root = repo_root.resolve() if repo_root is not None else None
+    if not resolved_prx_bin.is_file() or not os.access(resolved_prx_bin, os.X_OK):
+        raise FileNotFoundError(f"Executable PRX binary not found at {resolved_prx_bin}")
 
     suite_start = time.perf_counter()
     stages: list[StageVerdict] = []
@@ -659,7 +661,7 @@ def run_live_prx_binary_e2e(prx_bin: Path, repo_root: Path | None) -> HarborRsiR
                 "OPENPRX_WORKSPACE": str(ws),
             }
             return subprocess.run(
-                [str(prx_bin), "--config-dir", str(cfg_dir), *cli_args],
+                [str(resolved_prx_bin), "--config-dir", str(cfg_dir), *cli_args],
                 cwd=ws,
                 env=env,
                 capture_output=True,
@@ -671,8 +673,8 @@ def run_live_prx_binary_e2e(prx_bin: Path, repo_root: Path | None) -> HarborRsiR
         # Stage 0: L4 TCB Freeze & Verify
         t0 = time.perf_counter()
         freeze_args = ["evolution", "tcb", "freeze"]
-        if repo_root is not None:
-            freeze_args.extend(["--source-root", str(repo_root)])
+        if resolved_repo_root is not None:
+            freeze_args.extend(["--source-root", str(resolved_repo_root)])
         r_freeze = invoke_prx(*freeze_args)
         r_verify = invoke_prx("evolution", "tcb", "verify", "--require-seal")
         stages.append(
@@ -836,6 +838,36 @@ class TestHarborRsiE2E(unittest.TestCase):
         for stage in report.stages:
             self.assertTrue(stage.passed, f"Stage {stage.stage} failed: {stage.details}")
 
+    def test_live_runner_resolves_relative_repo_root_and_prx_bin(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="prx-harbor-relpath-") as tmp_str:
+            caller_dir = Path(tmp_str).resolve()
+            fake_bin = caller_dir / "prx-fake"
+            fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_bin.chmod(0o755)
+
+            seen_cmds: list[list[str]] = []
+
+            def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                seen_cmds.append(cmd)
+                return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="{}", stderr="")
+
+            prev_cwd = Path.cwd()
+            try:
+                os.chdir(caller_dir)
+                with mock.patch.object(subprocess, "run", side_effect=fake_run):
+                    run_live_prx_binary_e2e(Path("./prx-fake"), Path("."))
+            finally:
+                os.chdir(prev_cwd)
+
+            self.assertTrue(seen_cmds, "expected subprocess.run invocations")
+            freeze_cmd = seen_cmds[0]
+            self.assertEqual(freeze_cmd[0], str(fake_bin))
+            self.assertIn("--source-root", freeze_cmd)
+            source_root_idx = freeze_cmd.index("--source-root") + 1
+            self.assertEqual(freeze_cmd[source_root_idx], str(caller_dir))
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -865,7 +897,9 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.prx_bin is not None:
-        report = run_live_prx_binary_e2e(args.prx_bin, args.repo_root)
+        resolved_prx = args.prx_bin.resolve()
+        resolved_repo = args.repo_root.resolve() if args.repo_root is not None else None
+        report = run_live_prx_binary_e2e(resolved_prx, resolved_repo)
     else:
         report = run_self_test_simulation()
 
