@@ -4,6 +4,29 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.19] - 2026-12-13
+
+### Added
+
+- **Long-Run Mid-Turn Context Aging, Structured Build Diagnostics & `verify_cmd` Guard (`src/agent/turn_engine/`, `src/tools/build_diagnostics.rs`)**:
+  - Added `mid_turn_aging::age_stale_tool_results` to progressively fold older oversized tool outputs (`> 1.5 KiB`) once accumulated tool history exceeds `48 KiB`, preserving recent messages, native `tool_call_id` envelopes, `[document_ingest_ref]` blocks, and tail errors.
+  - Added pure-Rust read-only parallel-safe `build_diagnostics` tool (`cargo_json`, `rustc`, `tsc`, `pytest`, `go`, `auto`) registered in `default_tools` (`10 -> 11`), `STATIC_PUBLIC_TOOL_NAMES` (`68 -> 69`), `READ_ONLY_TOOLS`, and Plan mode.
+  - Wired executed `shell` command tracking in `turn_engine` to verify `task_plan` `Done` steps' `verify_cmd` execution evidence before premature turn completion.
+- **Durable `xin` Plan Bridge & Parallel DAG Fan-Out (`src/xin/plan_bridge.rs`, `src/tools/task_plan.rs`)**:
+  - Added idempotent `promote_plan_to_xin` and `sync_plan_from_xin` bridging in-session `task_plan` DAGs to durable SQLite `xin` goals/steps across restarts (`action = "promote_to_xin" | "sync_from_xin"`).
+  - Added `task_plan(action = "parallel_batch")` producing ready-to-call `sessions_spawn(action = "spawn_batch", mode = "process", ...)` payloads for independent dependency-satisfied DAG steps.
+- **S8 Isolated-Worktree Dev Loop, Auto-Distillation & Holdout Benchmark Gate (`src/self_system/evolution/{s8_sandbox_loop,auto_distill}.rs`, `src/evolution_cli.rs`)**:
+  - Added `run_s8_sandbox_loop` + `prx evolution s8-loop`: multi-round RAII detached git-worktree patch-apply -> real `verify_cmd` execution -> error-tail feedback -> `NegativeResultLedger` logging -> verified `CodeProposalRecord` staging with live repository left untouched.
+  - Added `distill_turn_outcome` (`prx evolution distill`) for secret-redacted automatic distillation into Unified Operational Lessons and `NegativeResultLedger`, plus `run_benchmark_gate` (`prx evolution benchmark-gate`) for isolated quantitative holdout non-regression gating.
+
+### Fixed
+
+- **Hardened `task_plan` DAG & `verify_cmd` Validation (`R18-DAG-N2`, `R18-PLAN-N1`, `src/tools/task_plan.rs`)**:
+  - Rejected `depends_on` lists exceeding 16 entries explicitly without silent truncation, preserving any existing plan untouched.
+  - Restricted `verify_cmd` clearing strictly to exact empty string `""`, rejecting non-empty whitespace-only strings (`"\t\n"`, `"   "`) on both `set` and `update` while preserving valid commands with internal whitespace/newlines verbatim.
+- **Dockerfile Comment-Line Continuation Handling (`R18-GATE-N3`, `scripts/ci/installer_contract_gate.sh`)**:
+  - Preserved `in_run` state across standalone `#` comment lines inside backslash-continued `RUN` instructions in `check_dockerfile_mounts` with negative and positive regression fixtures.
+
 ## [0.9.18] - 2026-12-13
 
 ### Added

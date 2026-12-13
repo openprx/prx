@@ -34,7 +34,8 @@ if grep -q "prx onboard" "$repo_root/install.ps1"; then
 fi
 
 # Ensure Dockerfile BuildKit --mount flags always precede shell commands on RUN instructions
-# (case-insensitive, optional leading whitespace, catching both continuation-line and same-line forms).
+# (case-insensitive, optional leading whitespace, catching both continuation-line and same-line forms,
+# and honoring Dockerfile comment lines inside backslash-continued RUN instructions).
 check_dockerfile_mounts() {
     awk '
         /^[[:space:]]*[Rr][Uu][Nn][[:space:]]/ {
@@ -43,7 +44,12 @@ check_dockerfile_mounts() {
             line = $0
             sub(/^[[:space:]]*[Rr][Uu][Nn][[:space:]]+/, "", line)
         }
-        in_run && !/^[[:space:]]*[Rr][Uu][Nn][[:space:]]/ { line = $0 }
+        in_run && !/^[[:space:]]*[Rr][Uu][Nn][[:space:]]/ {
+            if ($0 ~ /^[[:space:]]*#/) {
+                next
+            }
+            line = $0
+        }
         in_run {
             gsub(/\\[[:space:]]*$/, "", line)
             n = split(line, toks, /[[:space:]]+/)
@@ -72,7 +78,8 @@ check_dockerfile_mounts() {
 }
 check_dockerfile_mounts "$repo_root/Dockerfile" || fail "Dockerfile --mount placement invalid"
 
-# Negative controls (R16-OBS-GATE-01 + R17-GATE-N2): uppercase, lowercase, and indented bad --mount must fail.
+# Negative controls (R16-OBS-GATE-01 + R17-GATE-N2 + R18-GATE-N3): uppercase, lowercase, indented,
+# and comment-interleaved bad --mount placements must fail.
 cat >"$temp_dir/Dockerfile.bad-inline" <<'EOF'
 FROM rust:1.100.1-slim
 RUN mkdir -p out && --mount=type=cache,target=/tmp/cache echo bad
@@ -98,12 +105,31 @@ if check_dockerfile_mounts "$temp_dir/Dockerfile.bad-indent" 2>/dev/null; then
     fail "Dockerfile mount checker failed to reject indented RUN with bad --mount"
 fi
 
+cat >"$temp_dir/Dockerfile.bad-comment-continuation" <<'EOF'
+FROM rust:1.100.1-slim
+RUN mkdir -p out && \
+    # standalone comment inside continuation does not end RUN
+    --mount=type=cache,target=/tmp/cache echo bad
+EOF
+if check_dockerfile_mounts "$temp_dir/Dockerfile.bad-comment-continuation" 2>/dev/null; then
+    fail "Dockerfile mount checker failed to reject comment-interleaved continuation bad --mount"
+fi
+
 cat >"$temp_dir/Dockerfile.good-indent-lower" <<'EOF'
 FROM rust:1.100.1-slim
   run --mount=type=cache,target=/tmp/cache mkdir -p out && echo ok
 EOF
 check_dockerfile_mounts "$temp_dir/Dockerfile.good-indent-lower" \
     || fail "Dockerfile mount checker rejected valid indented lowercase run --mount"
+
+cat >"$temp_dir/Dockerfile.good-comment-continuation" <<'EOF'
+FROM rust:1.100.1-slim
+RUN --mount=type=cache,target=/tmp/cache \
+    # standalone comment inside valid RUN continuation
+    mkdir -p out && echo ok
+EOF
+check_dockerfile_mounts "$temp_dir/Dockerfile.good-comment-continuation" \
+    || fail "Dockerfile mount checker rejected valid comment-interleaved RUN --mount"
 
 fixture_dir="$temp_dir/fixtures"
 mock_bin="$temp_dir/mock-bin"

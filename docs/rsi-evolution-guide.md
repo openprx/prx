@@ -244,4 +244,24 @@ prx evolution negatives add --domain s8 --subject src/lib.rs --hypothesis "stale
 prx evolution replay --transcript ./fixture.json --candidate-transcript ./candidate.json --record-negative --json
 prx evolution replay --transcript ./fixture.json --use-model --record-negative --json
 prx evolution replays --json
+
+# S8 Isolated-Worktree Dev Loop: multi-round patch -> real verify_cmd -> error feedback -> verified proposal
+prx evolution --json s8-loop \
+  --repo . \
+  --title "Fix parser edge case" \
+  --goal "Handle empty trailing token without error" \
+  --verify-cmd "cargo test --locked --lib parser_edge_case" \
+  --max-rounds 3 \
+  --use-model
+
+# Auto-Distillation: turn task/failure outcomes into redacted Unified Lessons & Negative-Result Ledger entries
+prx evolution --json distill \
+  --task "Normalize line endings in file_edit" \
+  --failure "CRLF fixture mismatched LF template" \
+  --resolution "Inspect EOL style before editing" \
+  --domain coding \
+  --tag rust
+
+# Quantitative Holdout Benchmark Gate: run manifest cases in isolated workdirs and enforce non-regression
+prx evolution --json benchmark-gate --suite ./bench/suite.json --baseline-report ./bench/baseline.json
 ```

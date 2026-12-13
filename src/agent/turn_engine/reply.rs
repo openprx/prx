@@ -272,6 +272,8 @@ mod tests {
             open_risks: Vec::new(),
             last_verification: None,
             updated_at: Utc::now(),
+            xin_goal_id: None,
+            xin_step_map: std::collections::BTreeMap::new(),
         }
     }
 

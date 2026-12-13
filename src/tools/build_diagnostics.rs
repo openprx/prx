@@ -399,7 +399,7 @@ fn parse_pytest(cleaned: &str) -> Vec<DiagnosticItem> {
         {
             let (node_id, detail) = rest
                 .split_once(" - ")
-                .map_or((rest.trim(), None), |(n, m)| (n.trim(), Some(m.trim())));
+                .map_or_else(|| (rest.trim(), None), |(n, m)| (n.trim(), Some(m.trim())));
             let (file, test_name) = node_id
                 .split_once("::")
                 .map_or((node_id, None), |(f, t)| (f.trim(), Some(t.trim())));
