@@ -34,11 +34,16 @@ if grep -q "prx onboard" "$repo_root/install.ps1"; then
 fi
 
 # Ensure Dockerfile BuildKit --mount flags always precede shell commands on RUN instructions
-# (catching both continuation-line and same-line `RUN cmd && --mount=...` forms).
+# (case-insensitive, optional leading whitespace, catching both continuation-line and same-line forms).
 check_dockerfile_mounts() {
     awk '
-        /^RUN[[:space:]]/ { in_run = 1; seen_cmd = 0; line = substr($0, 5) }
-        in_run && !/^RUN[[:space:]]/ { line = $0 }
+        /^[[:space:]]*[Rr][Uu][Nn][[:space:]]/ {
+            in_run = 1
+            seen_cmd = 0
+            line = $0
+            sub(/^[[:space:]]*[Rr][Uu][Nn][[:space:]]+/, "", line)
+        }
+        in_run && !/^[[:space:]]*[Rr][Uu][Nn][[:space:]]/ { line = $0 }
         in_run {
             gsub(/\\[[:space:]]*$/, "", line)
             n = split(line, toks, /[[:space:]]+/)
@@ -53,7 +58,7 @@ check_dockerfile_mounts() {
                         print "Dockerfile line " NR ": --mount appears after shell command" > "/dev/stderr"
                         exit 1
                     }
-                } else if (tok ~ /^--[a-z]+=/ && !seen_cmd) {
+                } else if (tok ~ /^--[a-zA-Z]+=/ && !seen_cmd) {
                     # Valid RUN instruction flag before shell command (e.g., --network=none, --security=insecure)
                 } else {
                     seen_cmd = 1
@@ -67,7 +72,7 @@ check_dockerfile_mounts() {
 }
 check_dockerfile_mounts "$repo_root/Dockerfile" || fail "Dockerfile --mount placement invalid"
 
-# Negative control for R16-OBS-GATE-01: same-line `RUN cmd && --mount=...` must be rejected.
+# Negative controls (R16-OBS-GATE-01 + R17-GATE-N2): uppercase, lowercase, and indented bad --mount must fail.
 cat >"$temp_dir/Dockerfile.bad-inline" <<'EOF'
 FROM rust:1.100.1-slim
 RUN mkdir -p out && --mount=type=cache,target=/tmp/cache echo bad
@@ -75,6 +80,30 @@ EOF
 if check_dockerfile_mounts "$temp_dir/Dockerfile.bad-inline" 2>/dev/null; then
     fail "Dockerfile mount checker failed to reject same-line --mount after shell command"
 fi
+
+cat >"$temp_dir/Dockerfile.bad-lower" <<'EOF'
+FROM rust:1.100.1-slim
+run mkdir -p out && --mount=type=cache,target=/tmp/cache echo bad
+EOF
+if check_dockerfile_mounts "$temp_dir/Dockerfile.bad-lower" 2>/dev/null; then
+    fail "Dockerfile mount checker failed to reject lowercase run with bad --mount"
+fi
+
+cat >"$temp_dir/Dockerfile.bad-indent" <<'EOF'
+FROM rust:1.100.1-slim
+  RUN mkdir -p out && \
+      --mount=type=cache,target=/tmp/cache echo bad
+EOF
+if check_dockerfile_mounts "$temp_dir/Dockerfile.bad-indent" 2>/dev/null; then
+    fail "Dockerfile mount checker failed to reject indented RUN with bad --mount"
+fi
+
+cat >"$temp_dir/Dockerfile.good-indent-lower" <<'EOF'
+FROM rust:1.100.1-slim
+  run --mount=type=cache,target=/tmp/cache mkdir -p out && echo ok
+EOF
+check_dockerfile_mounts "$temp_dir/Dockerfile.good-indent-lower" \
+    || fail "Dockerfile mount checker rejected valid indented lowercase run --mount"
 
 fixture_dir="$temp_dir/fixtures"
 mock_bin="$temp_dir/mock-bin"

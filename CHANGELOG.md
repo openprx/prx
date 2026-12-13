@@ -4,6 +4,22 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.18] - 2026-12-13
+
+### Added
+
+- **In-Session Autonomous DAG Planning (`src/tools/task_plan.rs`)**:
+  - Added optional `depends_on` step prerequisites with unique-ID, unknown-target, and cycle validation on `set`, plus `action = "next"` returning dependency-satisfied ready steps and progress counts.
+- **Bounded Fuzzy Typo Recovery in `file_edit` (`R17-EDIT-O1`, `src/tools/file_edit.rs`)**:
+  - Added bounded Levenshtein line-similarity scoring (`>= 65%` floor) to `closest_match_hint` so single-character typos (`price / 11` vs `price / 10`) locate exact `L<start>-L<end>` lines while unrelated strings still emit no misleading hint.
+
+### Fixed
+
+- **Raw Control-Character Validation on `verify_cmd` (`R17-PLAN-N1`, `src/tools/task_plan.rs`)**:
+  - Validated raw `verify_cmd` strings for disallowed control characters (`\r`, `\x0b`, `\x0c`, `\0`, etc.) before trimming on both `set` and `update`, preserving internal whitespace, tabs, and newlines verbatim.
+- **Case-Insensitive & Indented Dockerfile `RUN --mount` Gate (`R17-GATE-N2`, `scripts/ci/installer_contract_gate.sh`)**:
+  - Matched `^[[:space:]]*[Rr][Uu][Nn][[:space:]]` in `check_dockerfile_mounts` with negative controls for lowercase `run` and indented `  RUN` plus a valid indented lowercase positive control.
+
 ## [0.9.17] - 2026-12-13
 
 ### Added

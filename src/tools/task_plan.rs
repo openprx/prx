@@ -64,6 +64,8 @@ pub struct PlanStep {
     pub id: String,
     pub title: String,
     pub status: PlanStepStatus,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -154,19 +156,26 @@ pub fn active_plan_unfinished_summary(workspace_dir: &Path) -> Option<Unfinished
         .count();
     let has_blocked = plan.steps.iter().any(|s| s.status == PlanStepStatus::Blocked);
     let remaining: Vec<&PlanStep> = plan.steps.iter().filter(|s| s.status.is_unfinished()).collect();
-    let next = remaining
+    let ready = ready_steps(&plan);
+    let next = ready
         .iter()
         .find(|s| s.status == PlanStepStatus::InProgress)
+        .or_else(|| ready.first())
+        .or_else(|| remaining.iter().find(|s| s.status == PlanStepStatus::InProgress))
         .or_else(|| remaining.first())?;
+
+    let remaining_count = remaining.len();
+    let next_step_id = next.id.clone();
+    let next_step_title = next.title.clone();
 
     Some(UnfinishedPlanSummary {
         goal: plan.goal,
         done_count,
         total_count,
-        remaining_count: remaining.len(),
+        remaining_count,
         has_blocked,
-        next_step_id: next.id.clone(),
-        next_step_title: next.title.clone(),
+        next_step_id,
+        next_step_title,
     })
 }
 
@@ -312,18 +321,93 @@ fn sanitize_text(raw: &str, max_chars: usize) -> String {
         .collect()
 }
 
+/// Return unfinished steps whose `depends_on` prerequisites are all `done` or `skipped`.
+fn ready_steps(plan: &ActiveTaskPlan) -> Vec<&PlanStep> {
+    let completed: std::collections::HashSet<&str> = plan
+        .steps
+        .iter()
+        .filter(|s| matches!(s.status, PlanStepStatus::Done | PlanStepStatus::Skipped))
+        .map(|s| s.id.as_str())
+        .collect();
+    plan.steps
+        .iter()
+        .filter(|s| s.status.is_unfinished() && s.depends_on.iter().all(|dep| completed.contains(dep.as_str())))
+        .collect()
+}
+
+/// Validate step IDs and `depends_on` DAG invariants (unique IDs, known targets, no cycles).
+fn validate_step_dag(steps: &[PlanStep]) -> Result<()> {
+    let mut ids = std::collections::HashSet::with_capacity(steps.len());
+    for step in steps {
+        if !ids.insert(step.id.as_str()) {
+            bail!("duplicate step id `{}`", step.id);
+        }
+    }
+    let mut adj: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::with_capacity(steps.len());
+    for step in steps {
+        let mut deps = Vec::with_capacity(step.depends_on.len());
+        for dep in &step.depends_on {
+            if dep == &step.id {
+                bail!("step `{}` cannot depend on itself", step.id);
+            }
+            if !ids.contains(dep.as_str()) {
+                bail!("step `{}` depends on unknown step `{dep}`", step.id);
+            }
+            deps.push(dep.as_str());
+        }
+        adj.insert(step.id.as_str(), deps);
+    }
+    // 3-color DFS cycle detection: 0=unvisited, 1=visiting, 2=done.
+    let mut color: std::collections::HashMap<&str, u8> = std::collections::HashMap::with_capacity(steps.len());
+    for step in steps {
+        if color.get(step.id.as_str()).copied().unwrap_or(0) != 0 {
+            continue;
+        }
+        let mut stack: Vec<(&str, bool)> = vec![(step.id.as_str(), false)];
+        while let Some((node, expanded)) = stack.pop() {
+            if expanded {
+                color.insert(node, 2);
+                continue;
+            }
+            match color.get(node).copied().unwrap_or(0) {
+                2 => continue,
+                1 => bail!("cyclic depends_on detected involving step `{node}`"),
+                _ => {
+                    color.insert(node, 1);
+                    stack.push((node, true));
+                    if let Some(deps) = adj.get(node) {
+                        for &dep in deps {
+                            let c = color.get(dep).copied().unwrap_or(0);
+                            if c == 1 {
+                                bail!("cyclic depends_on detected involving step `{dep}`");
+                            }
+                            if c == 0 {
+                                stack.push((dep, false));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validate and preserve a `verify_cmd` command string without collapsing
 /// internal whitespace or significant newlines.
+///
+/// Rejects disallowed control characters on the raw input *before* trimming so
+/// leading/trailing CR/VT/FF/NUL are never silently stripped (R17-PLAN-N1).
 fn validate_verify_cmd(raw: &str) -> Result<Option<String>> {
+    if raw.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
+        bail!("verify_cmd contains unsupported control characters");
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(None);
     }
     if trimmed.chars().count() > MAX_TEXT_CHARS {
         bail!("verify_cmd exceeds maximum length of {MAX_TEXT_CHARS} characters");
-    }
-    if trimmed.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
-        bail!("verify_cmd contains unsupported control characters");
     }
     Ok(Some(trimmed.to_owned()))
 }
@@ -397,8 +481,8 @@ impl Tool for TaskPlanTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["set", "update", "get", "clear", "list"],
-                    "description": "Operation: 'set' creates/replaces plan, 'update' updates one step, 'get' inspects plan, 'clear' removes finished plan, 'list' lists all saved plans"
+                    "enum": ["set", "update", "get", "next", "clear", "list"],
+                    "description": "Operation: 'set' creates/replaces plan, 'update' updates one step, 'get' inspects plan, 'next' returns ready dependency-satisfied steps, 'clear' removes finished plan, 'list' lists all saved plans"
                 },
                 "plan_id": {
                     "type": "string",
@@ -422,6 +506,11 @@ impl Tool for TaskPlanTool {
                             },
                             "verification": { "type": "string", "description": "Concrete check or expected outcome proving this step done" },
                             "verify_cmd": { "type": "string", "description": "Optional verification command (e.g. 'cargo test --lib foo')" },
+                            "depends_on": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Optional list of prerequisite step ids that must finish before this step becomes ready"
+                            },
                             "notes": { "type": "string", "description": "Optional progress or root-cause notes" }
                         },
                         "required": ["id", "title"]
@@ -510,6 +599,45 @@ impl Tool for TaskPlanTool {
                     output: serde_json::to_string_pretty(&plan)?,
                     error: None,
                 }),
+                Ok(None) => Ok(ToolResult {
+                    success: true,
+                    output: format!("No task plan found for plan_id='{plan_id}'."),
+                    error: None,
+                }),
+                Err(err) => Ok(ToolResult {
+                    success: false,
+                    output: String::new(),
+                    error: Some(err.to_string()),
+                }),
+            },
+            "next" => match load_plan_at(&plan_path) {
+                Ok(Some(plan)) => {
+                    let ready = ready_steps(&plan);
+                    let done = plan
+                        .steps
+                        .iter()
+                        .filter(|s| matches!(s.status, PlanStepStatus::Done | PlanStepStatus::Skipped))
+                        .count();
+                    let remaining = plan.steps.iter().filter(|s| s.status.is_unfinished()).count();
+                    let next_step = ready
+                        .iter()
+                        .find(|s| s.status == PlanStepStatus::InProgress)
+                        .or_else(|| ready.first())
+                        .copied();
+                    Ok(ToolResult {
+                        success: true,
+                        output: serde_json::to_string_pretty(&json!({
+                            "plan_id": plan_id,
+                            "goal": plan.goal,
+                            "done": done,
+                            "total": plan.steps.len(),
+                            "remaining": remaining,
+                            "next_step": next_step,
+                            "ready_step_ids": ready.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+                        }))?,
+                        error: None,
+                    })
+                }
                 Ok(None) => Ok(ToolResult {
                     success: true,
                     output: format!("No task plan found for plan_id='{plan_id}'."),
@@ -615,6 +743,7 @@ impl Tool for TaskPlanTool {
                         },
                         None => None,
                     };
+                    let depends_on = parse_string_list(item.get("depends_on"), 16);
                     let notes = item
                         .get("notes")
                         .and_then(Value::as_str)
@@ -624,9 +753,17 @@ impl Tool for TaskPlanTool {
                         id,
                         title,
                         status,
+                        depends_on,
                         verification,
                         verify_cmd,
                         notes,
+                    });
+                }
+                if let Err(err) = validate_step_dag(&steps) {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(err.to_string()),
                     });
                 }
                 let plan = ActiveTaskPlan {
@@ -730,7 +867,9 @@ impl Tool for TaskPlanTool {
             other => Ok(ToolResult {
                 success: false,
                 output: String::new(),
-                error: Some(format!("unknown action `{other}`; expected set|update|get|clear|list")),
+                error: Some(format!(
+                    "unknown action `{other}`; expected set|update|get|next|clear|list"
+                )),
             }),
         }
     }
@@ -896,5 +1035,86 @@ mod tests {
             .expect("still active");
         assert_eq!(active_after.goal, "Main lane goal");
         assert!(dir.path().join("self/plans/plan_worker-run123.json").is_file());
+
+        // R17-PLAN-N1: leading/trailing CR, VT, FF, and all-control verify_cmd must be rejected on set & update.
+        for bad_cmd in ["abc\r", "\u{000b}abc", "abc\u{000c}", "\r\u{000b}"] {
+            let bad_set = tool
+                .execute(json!({
+                    "action": "set",
+                    "plan_id": "bad-ctrl",
+                    "goal": "Reject control chars",
+                    "steps": [{"id": "c1", "title": "Check", "verify_cmd": bad_cmd}]
+                }))
+                .await
+                .expect("bad_set");
+            assert!(!bad_set.success, "expected rejection for {bad_cmd:?}");
+            assert!(!dir.path().join("self/plans/plan_bad-ctrl.json").exists());
+
+            let bad_upd = tool
+                .execute(json!({
+                    "action": "update",
+                    "plan_id": "ws-fidelity",
+                    "step_id": "w1",
+                    "verify_cmd": bad_cmd
+                }))
+                .await
+                .expect("bad_upd");
+            assert!(!bad_upd.success, "expected update rejection for {bad_cmd:?}");
+        }
+        let got_after = tool
+            .execute(json!({"action": "get", "plan_id": "ws-fidelity"}))
+            .await
+            .expect("get ws-fidelity after");
+        let parsed_after: ActiveTaskPlan = serde_json::from_str(&got_after.output).expect("parse after");
+        assert_eq!(
+            parsed_after.steps.first().and_then(|s| s.verify_cmd.as_deref()),
+            Some(exact_cmd)
+        );
+
+        // DAG depends_on + action='next' + cycle rejection.
+        let cyclic = tool
+            .execute(json!({
+                "action": "set",
+                "plan_id": "dag-cyc",
+                "goal": "Cycle test",
+                "steps": [
+                    {"id": "a", "title": "A", "depends_on": ["b"]},
+                    {"id": "b", "title": "B", "depends_on": ["a"]}
+                ]
+            }))
+            .await
+            .expect("cyclic");
+        assert!(!cyclic.success);
+
+        let dag_set = tool
+            .execute(json!({
+                "action": "set",
+                "plan_id": "dag-ok",
+                "goal": "DAG test",
+                "steps": [
+                    {"id": "d2", "title": "Second", "depends_on": ["d1"]},
+                    {"id": "d1", "title": "First"}
+                ]
+            }))
+            .await
+            .expect("dag set");
+        assert!(dag_set.success, "{:?}", dag_set.error);
+        let nxt1 = tool
+            .execute(json!({"action": "next", "plan_id": "dag-ok"}))
+            .await
+            .expect("next 1");
+        assert!(nxt1.success);
+        assert!(nxt1.output.contains("\"id\": \"d1\""));
+
+        let done_d1 = tool
+            .execute(json!({"action": "update", "plan_id": "dag-ok", "step_id": "d1", "status": "done"}))
+            .await
+            .expect("done d1");
+        assert!(done_d1.success);
+        let nxt2 = tool
+            .execute(json!({"action": "next", "plan_id": "dag-ok"}))
+            .await
+            .expect("next 2");
+        assert!(nxt2.output.contains("\"id\": \"d2\""));
     }
 }

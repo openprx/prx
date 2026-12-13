@@ -355,10 +355,60 @@ impl FileEditTool {
     }
 }
 
+/// Compute bounded Levenshtein similarity score (0..=100) between two normalized lines.
+///
+/// Uses a two-row O(min(m, n)) DP capped at 160 chars per line to keep mismatch
+/// diagnostics instant and allocation-light even on large files.
+fn bounded_line_similarity(a: &str, b: &str) -> usize {
+    if a == b {
+        return 100;
+    }
+    if a.is_empty() || b.is_empty() {
+        return 0;
+    }
+    if a.contains(b) || b.contains(a) {
+        let min_len = a.chars().count().min(b.chars().count());
+        let max_len = a.chars().count().max(b.chars().count());
+        if max_len > 0 && min_len.saturating_mul(100) / max_len >= 50 {
+            return 80;
+        }
+    }
+    let a_chars: Vec<char> = a.chars().take(160).collect();
+    let b_chars: Vec<char> = b.chars().take(160).collect();
+    let max_len = a_chars.len().max(b_chars.len());
+    if max_len < 4 {
+        return 0;
+    }
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    let mut curr: Vec<usize> = vec![0; b_chars.len().saturating_add(1)];
+    for (i, &ca) in a_chars.iter().enumerate() {
+        if let Some(slot) = curr.first_mut() {
+            *slot = i.saturating_add(1);
+        }
+        for (j, &cb) in b_chars.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            let del = prev
+                .get(j.saturating_add(1))
+                .copied()
+                .unwrap_or(max_len)
+                .saturating_add(1);
+            let ins = curr.get(j).copied().unwrap_or(max_len).saturating_add(1);
+            let sub = prev.get(j).copied().unwrap_or(max_len).saturating_add(cost);
+            if let Some(slot) = curr.get_mut(j.saturating_add(1)) {
+                *slot = del.min(ins).min(sub);
+            }
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    let dist = prev.last().copied().unwrap_or(max_len);
+    max_len.saturating_sub(dist).saturating_mul(100) / max_len
+}
+
 /// Compute a concise closest-match line-window hint when `old_string` fails to match verbatim.
 ///
 /// Helps autonomous coding loops recover in one turn via targeted `file_read(start_line, end_line)`
-/// instead of re-reading entire files blindly.
+/// instead of re-reading entire files blindly. Handles both whitespace drift and minor typos
+/// while staying silent when no genuine candidate exists.
 fn closest_match_hint(file_content: &str, needle: &str) -> String {
     let normalize = |line: &str| -> String { line.split_whitespace().collect::<Vec<_>>().join(" ") };
     let needle_lines: Vec<String> = needle.lines().map(normalize).filter(|s| !s.is_empty()).collect();
@@ -372,27 +422,23 @@ fn closest_match_hint(file_content: &str, needle: &str) -> String {
     let file_norm: Vec<String> = file_lines.iter().map(|line| normalize(line)).collect();
     let window = needle_lines.len().min(file_norm.len());
     let mut best_start = 0usize;
-    let mut best_score = 0usize;
+    let mut best_avg_sim = 0usize;
     let max_start = file_norm.len().saturating_sub(window);
     for start in 0..=max_start {
-        let mut score = 0usize;
+        let mut total_sim = 0usize;
         for (offset, target) in needle_lines.iter().enumerate() {
             if let Some(candidate) = file_norm.get(start.saturating_add(offset)) {
-                if candidate == target {
-                    score = score.saturating_add(4);
-                } else if !candidate.is_empty()
-                    && (candidate.contains(target.as_str()) || target.contains(candidate.as_str()))
-                {
-                    score = score.saturating_add(2);
-                }
+                total_sim = total_sim.saturating_add(bounded_line_similarity(candidate, target));
             }
         }
-        if score > best_score {
-            best_score = score;
+        let avg_sim = total_sim / window.max(1);
+        if avg_sim > best_avg_sim {
+            best_avg_sim = avg_sim;
             best_start = start;
         }
     }
-    if best_score < 2 {
+    // Require >= 65% average line similarity so unrelated text never emits a misleading line hint.
+    if best_avg_sim < 65 {
         return String::new();
     }
     let start_line = best_start.saturating_add(1);
@@ -924,5 +970,16 @@ mod tests {
         let hint = closest_match_hint(content, "fn compute_tax(price: i64) -> i64 {\n  price / 10\n}");
         assert!(hint.contains("L2-L4"), "expected L2-L4 hint, got: {hint}");
         assert!(hint.contains("file_read start_line=1, end_line=5"));
+
+        // R17-EDIT-O1: single-character typo on a standalone line locates L3.
+        let typo_hint = closest_match_hint(content, "price / 11");
+        assert!(
+            typo_hint.contains("L3-L3"),
+            "expected L3-L3 typo hint, got: {typo_hint}"
+        );
+
+        // Guard: completely unrelated needle must emit no misleading line hint.
+        let unrelated = closest_match_hint(content, "totally_different_identifier_xyz(999)");
+        assert!(unrelated.is_empty(), "unrelated needle must not emit hint: {unrelated}");
     }
 }
