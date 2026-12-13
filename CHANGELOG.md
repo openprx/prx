@@ -4,6 +4,16 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.22] - 2026-12-13
+
+### Added
+
+- **Hands-Free Turn-End Auto-Distillation (`src/agent/turn_engine/auto_distill_hook.rs`)**:
+  - Tracked bounded in-turn tool failures and recoveries in `TurnState` and wired fail-open `maybe_distill_turn_outcome` at turn completion so failure-then-recovery turns automatically distill secret-redacted, deduplicated Unified Operational Lessons and `NegativeResultLedger` entries (and repeated unrecovered failures record negative entries) with zero overhead on clean turns.
+- **Daemon Evolution Autopilot Tick (`src/self_system/evolution/autopilot.rs`, `src/daemon/mod.rs`, `src/evolution_cli.rs`)**:
+  - Added `run_autopilot_tick` and `prx evolution autopilot-tick` scanning recurring `NegativeResultLedger` clusters, running holdout `benchmark-gate` suites (explicit or `default_suite.json`), optionally staging isolated-worktree `s8-loop` PR proposals on regressions (`--use-model --repo`), and persisting `autopilot_last.json` (`0600`) + `autopilot_history.jsonl` (`0600`).
+  - Wired fail-open autopilot tick invocation into `run_evolution_scheduler_worker` after scheduled evolution runs.
+
 ## [0.9.21] - 2026-12-13
 
 ### Fixed
