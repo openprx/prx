@@ -127,6 +127,12 @@ pub(super) struct TurnState {
     /// Bounded log of `(trimmed_command, succeeded)` executed via `shell` in this turn,
     /// used to verify `task_plan` `verify_cmd` execution evidence before concluding.
     pub(super) executed_shell_commands: Vec<(String, bool)>,
+    /// Bounded log of `(tool_name, trimmed_error_snippet)` for failed tool calls in this turn,
+    /// used for turn-end automatic failure/recovery distillation (capped at 8 entries).
+    pub(super) failed_tool_traces: Vec<(String, String)>,
+    /// Deduplicated tool names that succeeded after an earlier tool failure in this turn,
+    /// indicating in-turn recovery (capped at 8 entries).
+    pub(super) recovered_tools: Vec<String>,
     /// Memoized rendered prompt sections and fingerprint of the tool snapshot.
     pub(super) tool_snapshot_render_cache: crate::agent::turn_context::ToolSnapshotRenderCache,
     pub(super) request_tool_surface_cache: crate::agent::turn_context::RequestToolSurfaceCache,
@@ -160,6 +166,8 @@ impl TurnState {
             plan_continuation_nudges: 0,
             inject_plan_continuation_instruction: None,
             executed_shell_commands: Vec::new(),
+            failed_tool_traces: Vec::new(),
+            recovered_tools: Vec::new(),
             tool_snapshot_render_cache: crate::agent::turn_context::ToolSnapshotRenderCache::default(),
             request_tool_surface_cache,
         }
@@ -178,6 +186,42 @@ impl TurnState {
             self.executed_shell_commands.remove(0);
         }
         self.executed_shell_commands.push((trimmed.to_owned(), succeeded));
+    }
+
+    /// Record a tool execution outcome for bounded turn-end failure/recovery distillation.
+    pub(super) fn record_tool_outcome(&mut self, tool_name: &str, success: bool, output_or_error: &str) {
+        const MAX_FAILED_TOOL_TRACES: usize = 8;
+        const MAX_RECOVERED_TOOLS: usize = 8;
+        const MAX_ERROR_SNIPPET_CHARS: usize = 240;
+
+        let name = tool_name.trim();
+        if name.is_empty() {
+            return;
+        }
+        if success {
+            if !self.failed_tool_traces.is_empty()
+                && self.recovered_tools.len() < MAX_RECOVERED_TOOLS
+                && !self.recovered_tools.iter().any(|existing| existing == name)
+            {
+                self.recovered_tools.push(name.to_owned());
+            }
+            return;
+        }
+
+        let snippet: String = output_or_error
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(MAX_ERROR_SNIPPET_CHARS)
+            .collect();
+        if snippet.is_empty() {
+            return;
+        }
+        if self.failed_tool_traces.len() >= MAX_FAILED_TOOL_TRACES && !self.failed_tool_traces.is_empty() {
+            self.failed_tool_traces.remove(0);
+        }
+        self.failed_tool_traces.push((name.to_owned(), snippet));
     }
 
     /// The trace a returning turn hands back: the cross-turn fallback flag and

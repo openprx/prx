@@ -2,6 +2,7 @@
 
 pub mod analyzer;
 pub mod auto_distill;
+pub mod autopilot;
 pub mod calibration;
 pub mod code_proposals;
 pub mod commit;
@@ -30,6 +31,9 @@ pub use analyzer::{AnalyzerDataSource, CandidatePriority, EvolutionAnalyzer, Evo
 pub use auto_distill::{
     BenchmarkCase, BenchmarkGateReport, BenchmarkSuiteManifest, DistillOutcomeReport, DistillOutcomeRequest,
     benchmarks_dir, distill_turn_outcome, load_baseline_results, load_benchmark_suite, run_benchmark_gate,
+};
+pub use autopilot::{
+    AutopilotTickReport, AutopilotTickRequest, autopilot_history_path, autopilot_last_path, run_autopilot_tick,
 };
 pub use calibration::{L1CalibrationOutcome, collect_causal_telemetry_samples, run_l1_causal_calibration};
 pub use code_proposals::{

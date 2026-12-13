@@ -253,6 +253,24 @@ pub(super) async fn finish_text_reply(
         }
     }
     history.push(ChatMessage::assistant(display_text.clone()));
+    let user_message = history
+        .iter()
+        .rev()
+        .find(|message| {
+            message.role == "user"
+                && !message
+                    .content
+                    .starts_with(crate::agent::turn_contracts::TOOL_RESULTS_PREFIX)
+                && !message
+                    .content
+                    .starts_with(crate::agent::response_guard::CORRECTIVE_ASIDE_PREFIX)
+        })
+        .map_or("", |message| message.content.as_str());
+    let _ = super::auto_distill_hook::maybe_distill_turn_outcome(
+        &turn.service.security().workspace_dir,
+        user_message,
+        state,
+    );
     Ok(TextReply::Deliver(display_text))
 }
 

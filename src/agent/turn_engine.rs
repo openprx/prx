@@ -10,6 +10,7 @@ use std::io::Write as _;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+mod auto_distill_hook;
 mod batch_forget;
 mod mid_turn_aging;
 mod overflow;

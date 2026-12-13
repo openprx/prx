@@ -1027,6 +1027,25 @@ mod cli_subcommands {
             #[clap(long)]
             baseline_report: Option<Text>,
         },
+        /// Run one hands-free evolution autopilot tick (recurring-failure scan, holdout benchmark gate, optional S8 sandbox proposal)
+        #[clap(name = "autopilot-tick")]
+        AutopilotTick {
+            /// Optional repository root for isolated S8 sandbox loop when `--use-model` is set
+            #[clap(long)]
+            repo: Option<Text>,
+            /// Optional path to a holdout benchmark suite manifest JSON (defaults to `self/evolution/benchmarks/default_suite.json` if present)
+            #[clap(long)]
+            suite: Option<Text>,
+            /// Optional path to a baseline benchmark report JSON (or boolean array)
+            #[clap(long)]
+            baseline_report: Option<Text>,
+            /// Maximum S8 sandbox refinement rounds when triggered (clamped to 1..=3; defaults to 3)
+            #[clap(long, default_value_t = 3)]
+            max_rounds: usize,
+            /// Allow invoking the configured EvolutionModel to draft/refine S8 sandbox proposals on regression or recurring failures
+            #[clap(long)]
+            use_model: bool,
+        },
     }
 
     /// Subcommands for `prx evolution lessons`.

@@ -400,6 +400,9 @@ pub(super) async fn run_tools(
         {
             state.record_shell_command(cmd, success);
         }
+        if outcome.executed {
+            state.record_tool_outcome(&call.name, success, &outcome.content);
+        }
         let result = &outcome.content;
         let replaced = effective_texts
             .get(index)

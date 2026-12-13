@@ -264,4 +264,8 @@ prx evolution --json distill \
 
 # Quantitative Holdout Benchmark Gate: run manifest cases in isolated workdirs and enforce non-regression
 prx evolution --json benchmark-gate --suite ./bench/suite.json --baseline-report ./bench/baseline.json
+
+# Evolution Autopilot Tick: scan recurring failures, run holdout benchmark gate, and optionally stage S8 proposals
+prx evolution --json autopilot-tick
+prx evolution --json autopilot-tick --repo . --suite ./bench/suite.json --max-rounds 3 --use-model
 ```

@@ -1337,6 +1337,36 @@ async fn run_evolution_scheduler_worker(
                                 }
                             }
                         }
+                        // Fail-open best-effort evolution autopilot tick: scans recurring
+                        // failures and runs any configured holdout `default_suite.json`
+                        // without spending model tokens or mutating git repositories.
+                        let autopilot_cfg = (*manager.load_full()).clone();
+                        let autopilot_req = crate::self_system::evolution::AutopilotTickRequest::default();
+                        match crate::self_system::evolution::run_autopilot_tick(
+                            &autopilot_cfg,
+                            &autopilot_cfg.workspace_dir,
+                            &autopilot_req,
+                        )
+                        .await
+                        {
+                            Ok(report) => {
+                                tracing::info!(
+                                    target: "self_system",
+                                    tick_id = %report.tick_id,
+                                    status = %report.status,
+                                    recurring_failures = report.recurring_failures.len(),
+                                    benchmark_ran = report.benchmark_report.is_some(),
+                                    "evolution autopilot tick completed"
+                                );
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    target: "self_system",
+                                    "evolution autopilot tick deferred: {}",
+                                    redacted_chain(&error)
+                                );
+                            }
+                        }
                         crate::health::mark_component_ok("evolution_scheduler");
                     }
                     Err(error) => {

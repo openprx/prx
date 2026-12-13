@@ -181,6 +181,23 @@ pub async fn handle_command(command: EvolutionCommands, as_json: bool, config: &
         EvolutionCommands::BenchmarkGate { suite, baseline_report } => {
             handle_benchmark_gate(as_json, config, &suite, baseline_report.as_deref())
         }
+        EvolutionCommands::AutopilotTick {
+            repo,
+            suite,
+            baseline_report,
+            max_rounds,
+            use_model,
+        } => {
+            let request = crate::self_system::evolution::AutopilotTickRequest {
+                repo_root: repo.map(PathBuf::from),
+                suite_path: suite.map(PathBuf::from),
+                baseline_report_path: baseline_report.map(PathBuf::from),
+                max_s8_rounds: max_rounds,
+                use_model,
+                recurring_failure_threshold: 2,
+            };
+            handle_autopilot_tick(as_json, config, &request).await
+        }
     }
 }
 
@@ -1235,6 +1252,53 @@ fn handle_benchmark_gate(
     }
     if !report.regressed_cases.is_empty() {
         println!("regressed_cases     : {}", report.regressed_cases.join(", "));
+    }
+    Ok(())
+}
+
+async fn handle_autopilot_tick(
+    as_json: bool,
+    config: &Config,
+    request: &crate::self_system::evolution::AutopilotTickRequest,
+) -> Result<()> {
+    let report = crate::self_system::evolution::run_autopilot_tick(config, &config.workspace_dir, request).await?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    println!("Evolution Autopilot Tick");
+    println!("========================");
+    println!("tick_id             : {}", report.tick_id);
+    println!("timestamp           : {}", report.timestamp);
+    println!("status              : {}", report.status);
+    println!("recurring_failures  : {}", report.recurring_failures.len());
+    for item in &report.recurring_failures {
+        println!("  - {item}");
+    }
+    if let Some(ref bench) = report.benchmark_report {
+        println!(
+            "benchmark_gate      : suite={} passed={} ({}/{}, delta={:+.1}%)",
+            bench.suite_id,
+            bool_flag(bench.gate_passed),
+            bench.candidate_passed,
+            bench.total_cases,
+            bench.delta_pass_rate * 100.0
+        );
+        if !bench.regressed_cases.is_empty() {
+            println!("regressed_cases     : {}", bench.regressed_cases.join(", "));
+        }
+    }
+    if let Some(ref s8) = report.s8_report {
+        println!(
+            "s8_sandbox_loop     : run_id={} verified={} rounds={} proposal={}",
+            s8.run_id,
+            bool_flag(s8.verified),
+            s8.rounds_used,
+            s8.proposal_id.as_deref().unwrap_or("(none)")
+        );
+    }
+    for note in &report.notes {
+        println!("note                : {note}");
     }
     Ok(())
 }
