@@ -101,6 +101,16 @@ pub fn negative_ledger_path(workspace_dir: &Path) -> PathBuf {
 /// Record a failed evolution hypothesis, incrementing `attempts_count` when the exact
 /// `(domain, subject, hypothesis)` fingerprint has failed before.
 pub fn record_negative_result(workspace_dir: &Path, input: &RecordNegativeResultInput) -> Result<NegativeResultEntry> {
+    record_negative_result_with_count(workspace_dir, input, 1)
+}
+
+/// Record a failed evolution hypothesis with an explicit occurrence count (`>= 1`).
+pub fn record_negative_result_with_count(
+    workspace_dir: &Path,
+    input: &RecordNegativeResultInput,
+    occurrences: u64,
+) -> Result<NegativeResultEntry> {
+    let increment = occurrences.max(1);
     let subject = sanitize_field(&input.subject, 200);
     let hypothesis = sanitize_field(&input.hypothesis, MAX_FIELD_CHARS);
     let reason = sanitize_field(&input.reason, MAX_FIELD_CHARS);
@@ -122,7 +132,7 @@ pub fn record_negative_result(workspace_dir: &Path, input: &RecordNegativeResult
         existing.recorded_at = now;
         existing.outcome_kind = input.outcome_kind;
         existing.reason = reason;
-        existing.attempts_count = existing.attempts_count.saturating_add(1);
+        existing.attempts_count = existing.attempts_count.saturating_add(increment);
         existing.clone()
     } else {
         let created = NegativeResultEntry {
@@ -133,7 +143,7 @@ pub fn record_negative_result(workspace_dir: &Path, input: &RecordNegativeResult
             hypothesis,
             outcome_kind: input.outcome_kind,
             reason,
-            attempts_count: 1,
+            attempts_count: increment,
         };
         entries.push(created.clone());
         created

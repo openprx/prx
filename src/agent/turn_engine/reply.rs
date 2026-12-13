@@ -253,7 +253,7 @@ pub(super) async fn finish_text_reply(
         }
     }
     history.push(ChatMessage::assistant(display_text.clone()));
-    let user_message = history
+    let fallback_user_message = history
         .iter()
         .rev()
         .find(|message| {
@@ -266,6 +266,11 @@ pub(super) async fn finish_text_reply(
                     .starts_with(crate::agent::response_guard::CORRECTIVE_ASIDE_PREFIX)
         })
         .map_or("", |message| message.content.as_str());
+    let user_message = turn
+        .canonical_user_message
+        .as_deref()
+        .filter(|msg| !msg.trim().is_empty())
+        .unwrap_or(fallback_user_message);
     let _ = super::auto_distill_hook::maybe_distill_turn_outcome(
         &turn.service.security().workspace_dir,
         user_message,

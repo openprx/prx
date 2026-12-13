@@ -175,6 +175,8 @@ pub async fn handle_command(command: EvolutionCommands, as_json: bool, config: &
                 resolution_summary: resolution,
                 domain,
                 tags,
+                failure_occurrences: 1,
+                pre_redacted: false,
             };
             handle_distill(as_json, config, &request)
         }

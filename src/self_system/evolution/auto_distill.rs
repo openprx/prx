@@ -23,7 +23,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::lessons::{LessonSource, RecordLessonInput, record_lesson};
-use super::negative_ledger::{NegativeDomain, NegativeOutcomeKind, RecordNegativeResultInput, record_negative_result};
+use super::negative_ledger::{
+    NegativeDomain, NegativeOutcomeKind, RecordNegativeResultInput, record_negative_result_with_count,
+};
 use crate::runtime::RuntimeAdapter;
 use crate::runtime::native::NativeRuntime;
 use crate::security::redaction::redact_secrets;
@@ -42,6 +44,12 @@ pub struct DistillOutcomeRequest {
     pub domain: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Number of observed failures represented by this request (`0` or `1` counts as `1`).
+    #[serde(default)]
+    pub failure_occurrences: u32,
+    /// True when the caller already redacted secrets before truncating inputs.
+    #[serde(default)]
+    pub pre_redacted: bool,
 }
 
 /// Receipt returned after distilling a turn outcome.
@@ -102,7 +110,7 @@ pub fn distill_turn_outcome(workspace_dir: &Path, req: &DistillOutcomeRequest) -
         bail!("distill `--task` summary must not be empty");
     }
 
-    let mut redacted = false;
+    let mut redacted = req.pre_redacted;
     let task_summary = redact_and_track(&req.task_summary, &mut redacted);
     let domain_clean = redact_and_track(&req.domain, &mut redacted);
     let failure_clean = req
@@ -136,7 +144,8 @@ pub fn distill_turn_outcome(workspace_dir: &Path, req: &DistillOutcomeRequest) -
     };
 
     let negative_id = if let Some(ref trace) = failure_clean {
-        let entry = record_negative_result(
+        let occurrences = u64::from(req.failure_occurrences.max(1));
+        let entry = record_negative_result_with_count(
             workspace_dir,
             &RecordNegativeResultInput {
                 domain: map_domain_to_negative(&scope_tag),
@@ -145,6 +154,7 @@ pub fn distill_turn_outcome(workspace_dir: &Path, req: &DistillOutcomeRequest) -
                 outcome_kind: NegativeOutcomeKind::Rejected,
                 reason: trace.clone(),
             },
+            occurrences,
         )?;
         Some(entry.entry_id)
     } else {
@@ -471,6 +481,8 @@ mod tests {
             )),
             domain: "global".to_string(),
             tags: vec!["auth".to_string()],
+            failure_occurrences: 1,
+            pre_redacted: false,
         };
 
         let first = distill_turn_outcome(dir.path(), &req).expect("test: first distill");

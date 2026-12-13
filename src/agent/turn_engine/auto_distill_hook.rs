@@ -11,6 +11,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
+use crate::security::redaction::redact_secrets;
 use crate::self_system::evolution::auto_distill::{DistillOutcomeReport, DistillOutcomeRequest, distill_turn_outcome};
 
 use super::state::TurnState;
@@ -21,6 +22,16 @@ const MAX_RESOLUTION_CHARS: usize = 480;
 const MAX_TAGS: usize = 6;
 
 const CODING_TOOLS: &[&str] = &["file_edit", "shell", "build_diagnostics", "git_inspect", "task_plan"];
+
+/// Injected context preamble headers that may wrap a user prompt on non-canonical
+/// entrypoints. Stripping them keeps the distilled task fingerprint stable across runs.
+const INJECTED_PREAMBLE_HEADERS: &[&str] = &[
+    "[Memory context]",
+    "[Document evidence]",
+    "[Active task plan]",
+    "[Current time]",
+    "[Operational lessons]",
+];
 
 /// Inspect bounded in-turn tool outcomes and distill durable lessons / negative
 /// constraints when a failure-then-recovery or repeated tool failure occurred.
@@ -37,16 +48,21 @@ pub(super) fn maybe_distill_turn_outcome(
     }
 
     let has_recovery = !state.recovered_tools.is_empty();
-    let has_repeated_failure = has_repeated_tool_failure(&state.failed_tool_traces);
+    let max_same_tool_failures = max_single_tool_failures(&state.failed_tool_traces);
+    let has_repeated_failure = max_same_tool_failures >= 2;
     if !has_recovery && !has_repeated_failure {
         return None;
     }
 
     let failing_tools = collect_unique_tools(&state.failed_tool_traces);
     let domain = infer_domain(&failing_tools, &state.recovered_tools);
-    let task_summary = build_task_summary(user_message, &failing_tools);
-    let failure_trace = build_failure_trace(&state.failed_tool_traces);
-    let resolution_summary = has_recovery.then(|| build_resolution_summary(&failing_tools, &state.recovered_tools));
+    let mut pre_redacted = state.redacted_any_tool_trace;
+    let stripped_user_message = strip_injected_user_context(user_message);
+    let task_summary = build_task_summary(stripped_user_message, &failing_tools, &mut pre_redacted);
+    let failure_trace = build_failure_trace(&state.failed_tool_traces, &mut pre_redacted);
+    let resolution_summary =
+        has_recovery.then(|| build_resolution_summary(&failing_tools, &state.recovered_tools, &mut pre_redacted));
+    let failure_occurrences = u32::try_from(max_same_tool_failures.max(1)).unwrap_or(u32::MAX);
 
     let req = DistillOutcomeRequest {
         task_summary,
@@ -54,6 +70,8 @@ pub(super) fn maybe_distill_turn_outcome(
         resolution_summary,
         domain: domain.to_owned(),
         tags: failing_tools.into_iter().take(MAX_TAGS).collect(),
+        failure_occurrences,
+        pre_redacted,
     };
 
     match distill_turn_outcome(workspace_dir, &req) {
@@ -79,16 +97,17 @@ pub(super) fn maybe_distill_turn_outcome(
     }
 }
 
-fn has_repeated_tool_failure(traces: &[(String, String)]) -> bool {
+fn max_single_tool_failures(traces: &[(String, String)]) -> usize {
     let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut max_count = 0usize;
     for (tool, _) in traces {
         let count = counts.entry(tool.as_str()).or_insert(0);
         *count = count.saturating_add(1);
-        if *count >= 2 {
-            return true;
+        if *count > max_count {
+            max_count = *count;
         }
     }
-    false
+    max_count
 }
 
 fn collect_unique_tools(traces: &[(String, String)]) -> Vec<String> {
@@ -110,35 +129,63 @@ fn infer_domain(failing_tools: &[String], recovered_tools: &[String]) -> &'stati
     if is_coding { "coding" } else { "runtime" }
 }
 
-fn build_task_summary(user_message: &str, failing_tools: &[String]) -> String {
-    let cleaned = collapse_and_truncate(user_message, MAX_TASK_SUMMARY_CHARS);
+/// Strip leading injected context preamble blocks (`[Memory context]`, `[Document evidence]`,
+/// etc.) when a non-chat caller passes an enriched user message, returning the trailing
+/// raw user prompt.
+fn strip_injected_user_context(raw: &str) -> &str {
+    let mut current = raw.trim();
+    loop {
+        let has_preamble = INJECTED_PREAMBLE_HEADERS
+            .iter()
+            .any(|header| current.starts_with(header));
+        if !has_preamble {
+            return current;
+        }
+        let Some((_, rest)) = current.split_once("\n\n") else {
+            return current;
+        };
+        let next = rest.trim();
+        if next.is_empty() || next == current {
+            return current;
+        }
+        current = next;
+    }
+}
+
+fn build_task_summary(user_message: &str, failing_tools: &[String], pre_redacted: &mut bool) -> String {
+    let cleaned = redact_collapse_and_truncate(user_message, MAX_TASK_SUMMARY_CHARS, pre_redacted);
     if !cleaned.is_empty() {
         return cleaned;
     }
     let fallback = format!("tool recovery for {}", failing_tools.join(", "));
-    collapse_and_truncate(&fallback, MAX_TASK_SUMMARY_CHARS)
+    redact_collapse_and_truncate(&fallback, MAX_TASK_SUMMARY_CHARS, pre_redacted)
 }
 
-fn build_failure_trace(traces: &[(String, String)]) -> String {
+fn build_failure_trace(traces: &[(String, String)], pre_redacted: &mut bool) -> String {
     let joined = traces
         .iter()
         .map(|(tool, err)| format!("{tool}: {err}"))
         .collect::<Vec<_>>()
         .join("; ");
-    collapse_and_truncate(&joined, MAX_FAILURE_TRACE_CHARS)
+    redact_collapse_and_truncate(&joined, MAX_FAILURE_TRACE_CHARS, pre_redacted)
 }
 
-fn build_resolution_summary(failing_tools: &[String], recovered_tools: &[String]) -> String {
+fn build_resolution_summary(failing_tools: &[String], recovered_tools: &[String], pre_redacted: &mut bool) -> String {
     let raw = format!(
         "When {} fails, inspect the error and recover with adjusted inputs via {} rather than repeating the same failing call.",
         failing_tools.join(", "),
         recovered_tools.join(", ")
     );
-    collapse_and_truncate(&raw, MAX_RESOLUTION_CHARS)
+    redact_collapse_and_truncate(&raw, MAX_RESOLUTION_CHARS, pre_redacted)
 }
 
-fn collapse_and_truncate(raw: &str, max_chars: usize) -> String {
-    raw.split_whitespace()
+fn redact_collapse_and_truncate(raw: &str, max_chars: usize, pre_redacted: &mut bool) -> String {
+    let redacted = redact_secrets(raw);
+    if redacted != raw {
+        *pre_redacted = true;
+    }
+    redacted
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
@@ -256,6 +303,13 @@ mod tests {
             "test: unrecovered failure must not write a recovery lesson"
         );
 
+        let after_first = list_negative_results(dir.path(), None, None, 10).expect("test: list negatives after first");
+        assert_eq!(after_first.len(), 1);
+        assert_eq!(
+            after_first[0].attempts_count, 2,
+            "test: first turn with 2 failures must record within-turn attempts_count=2 (R22-DISTILL-O1)"
+        );
+
         let second =
             maybe_distill_turn_outcome(dir.path(), "check local endpoint", &state).expect("test: repeated distill");
         assert_eq!(first.negative_id, second.negative_id);
@@ -266,11 +320,43 @@ mod tests {
             1,
             "test: repeated failures must deduplicate into one entry"
         );
-        assert_eq!(negatives[0].attempts_count, 2);
+        assert_eq!(negatives[0].attempts_count, 4);
         assert!(negatives[0].subject.starts_with("runtime:"));
         assert!(
             !lessons_store_path(dir.path()).exists(),
             "test: no lesson file created for unrecovered failure"
         );
+    }
+
+    #[test]
+    fn redacts_secret_straddling_truncation_boundaries_and_dedups_enriched_prompts() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let secret = "sk-boundary-secret9876543210abcdef";
+        let pad_230 = "a".repeat(230);
+        let mut state = fresh_turn_state();
+        // Secret straddles the 240-char per-trace cap AND two traces straddle the 480-char joined cap.
+        state.record_tool_outcome("shell", false, &format!("{pad_230} token={secret} trailing"));
+        state.record_tool_outcome("shell", false, &format!("{pad_230} Bearer {secret} trailing"));
+
+        let prompt_run1 = "[Memory context]\n- old: recall [created_at=2026-12-13T11:00Z]\n\nrun billing verification";
+        let prompt_run2 = "[Memory context]\n- newer: recall [created_at=2026-12-13T11:05Z]\n\n[Active task plan]\n- step 1\n\nrun billing verification";
+
+        let r1 = maybe_distill_turn_outcome(dir.path(), prompt_run1, &state).expect("test: first run");
+        let r2 = maybe_distill_turn_outcome(dir.path(), prompt_run2, &state).expect("test: second run");
+        assert!(r1.redacted, "test: pre-truncation redaction must be reported");
+        assert_eq!(
+            r1.negative_id, r2.negative_id,
+            "varying injected context preambles must deduplicate to identical negative_id (R22-DISTILL-F2)"
+        );
+
+        let raw_negatives =
+            std::fs::read_to_string(negative_ledger_path(dir.path())).expect("test: read negative_results.jsonl");
+        assert!(
+            !raw_negatives.contains("sk-boundary"),
+            "no partial secret prefix may survive truncation (R22-DISTILL-F1): {raw_negatives}"
+        );
+        let negatives = list_negative_results(dir.path(), None, None, 10).expect("test: list negatives");
+        assert_eq!(negatives.len(), 1);
+        assert_eq!(negatives[0].attempts_count, 4);
     }
 }

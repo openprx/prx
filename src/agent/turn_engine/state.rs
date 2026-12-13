@@ -44,6 +44,10 @@ pub(super) struct TurnInputs<'a> {
     pub(super) mode_capabilities: crate::providers::ProviderCapabilities,
     pub(super) inherited_exclusions: Vec<String>,
     pub(super) safety_surface: Arc<crate::tools::execution::admission::TurnSurface>,
+    /// Un-enriched plain user request captured from `CanonicalHistory` when available,
+    /// giving turn-end auto-distillation a stable cross-session fingerprint free of
+    /// recalled memory/timestamp preambles.
+    pub(super) canonical_user_message: Option<String>,
 }
 
 /// The request of one round as it leaves for the provider, with the adapter
@@ -127,9 +131,11 @@ pub(super) struct TurnState {
     /// Bounded log of `(trimmed_command, succeeded)` executed via `shell` in this turn,
     /// used to verify `task_plan` `verify_cmd` execution evidence before concluding.
     pub(super) executed_shell_commands: Vec<(String, bool)>,
-    /// Bounded log of `(tool_name, trimmed_error_snippet)` for failed tool calls in this turn,
+    /// Bounded log of `(tool_name, redacted_error_snippet)` for failed tool calls in this turn,
     /// used for turn-end automatic failure/recovery distillation (capped at 8 entries).
     pub(super) failed_tool_traces: Vec<(String, String)>,
+    /// True when secret redaction modified any captured tool error trace before truncation.
+    pub(super) redacted_any_tool_trace: bool,
     /// Deduplicated tool names that succeeded after an earlier tool failure in this turn,
     /// indicating in-turn recovery (capped at 8 entries).
     pub(super) recovered_tools: Vec<String>,
@@ -167,6 +173,7 @@ impl TurnState {
             inject_plan_continuation_instruction: None,
             executed_shell_commands: Vec::new(),
             failed_tool_traces: Vec::new(),
+            redacted_any_tool_trace: false,
             recovered_tools: Vec::new(),
             tool_snapshot_render_cache: crate::agent::turn_context::ToolSnapshotRenderCache::default(),
             request_tool_surface_cache,
@@ -208,7 +215,13 @@ impl TurnState {
             return;
         }
 
-        let snippet: String = output_or_error
+        // Redact secrets BEFORE collapsing/truncating so a secret straddling the
+        // truncation boundary can never survive as a partial unredacted prefix.
+        let redacted_raw = crate::security::redaction::redact_secrets(output_or_error);
+        if redacted_raw != output_or_error {
+            self.redacted_any_tool_trace = true;
+        }
+        let snippet: String = redacted_raw
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")

@@ -559,6 +559,25 @@ async fn run_turn_unguarded(
         runtime_adapter.as_ref().is_none_or(|adapter| adapter.events.is_none()) || canonical_history.is_some(),
         "a turn that reports to a session authority requires its canonical history"
     );
+    // Capture the raw un-enriched user request from canonical history before opening
+    // TurnHistory so turn-end auto-distillation fingerprints never drift with recalled
+    // memory or wall-clock context preambles.
+    let canonical_user_message = canonical_history.as_ref().and_then(|canonical| {
+        canonical
+            .messages()
+            .iter()
+            .rev()
+            .find(|message| {
+                message.role == "user"
+                    && !message
+                        .content
+                        .starts_with(crate::agent::turn_contracts::TOOL_RESULTS_PREFIX)
+                    && !message
+                        .content
+                        .starts_with(crate::agent::response_guard::CORRECTIVE_ASIDE_PREFIX)
+            })
+            .map(|message| message.content.clone())
+    });
     // The canonical history every durable compaction of this turn is built
     // from; `history` is the provider view projected from it.
     let mut turn_history = TurnHistory::open(history, canonical_history, caller_rollover, history_event_ids, rendered);
@@ -736,6 +755,7 @@ async fn run_turn_unguarded(
         mode_capabilities,
         inherited_exclusions,
         safety_surface,
+        canonical_user_message,
     };
     let mut state = TurnState::new(decision_brief, request_tool_surface_cache);
     let TurnInputs {

@@ -4,6 +4,16 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.23] - 2026-12-13
+
+### Fixed
+
+- **Stage D Auto-Distillation & Autopilot Convergence (`R22-DISTILL-F1`, `R22-DISTILL-F2`, `R22-DISTILL-O1`, `R22-EVO-O1`)**:
+  - Redacted secrets **before** truncating tool error snippets and distillation fields (`src/agent/turn_engine/{state,auto_distill_hook}.rs`) so secrets straddling truncation boundaries never leave partial prefixes on disk.
+  - Sourced turn-end distillation task fingerprints from un-enriched `CanonicalHistory` user messages (plus injected context preamble stripping for non-chat callers), guaranteeing idempotent deduplication of lessons and negative-result entries across reruns.
+  - Recorded exact within-turn repeated failure counts (`attempts_count >= 2`) via `record_negative_result_with_count` so a single turn with repeated failures immediately surfaces as recurring in `autopilot-tick`.
+  - Pinned automatic `autopilot-tick` baseline resolution strictly to previously accepted passing reports (`gate_passed == true`) so regressed snapshots never mask ongoing regressions on subsequent ticks.
+
 ## [0.9.22] - 2026-12-13
 
 ### Added

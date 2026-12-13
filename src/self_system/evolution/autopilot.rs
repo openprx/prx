@@ -319,8 +319,19 @@ fn find_latest_baseline_results(workspace_dir: &Path, suite_id: &str, expected_l
         .collect();
 
     candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    // Pin automatic baselines strictly to previously accepted (`gate_passed == true`)
+    // reports so a regressed snapshot never rolls forward and masks ongoing regressions.
     for (_, path) in candidates {
-        if let Ok(results) = load_baseline_results(&path)
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if let Ok(report) = serde_json::from_str::<BenchmarkGateReport>(&raw) {
+            if report.gate_passed && report.case_results.len() == expected_len {
+                return Some(report.case_results);
+            }
+            continue;
+        }
+        if let Ok(results) = serde_json::from_str::<Vec<bool>>(&raw)
             && results.len() == expected_len
         {
             return Some(results);
@@ -639,9 +650,24 @@ mod tests {
         assert!(!reg_bench.gate_passed);
         assert_eq!(reg_bench.regressed_cases, vec!["case-b"]);
 
-        // History file recorded all 3 ticks.
+        // 4. A consecutive tick while still regressed MUST keep reporting `regression_detected`
+        //    against the accepted passing baseline `[true, true]` (never absorbing the failed 1/2 snapshot).
+        let still_regressed = run_autopilot_tick(&config, dir.path(), &AutopilotTickRequest::default())
+            .await
+            .expect("test: consecutive regression tick");
+        assert_eq!(
+            still_regressed.status, "regression_detected",
+            "regressed snapshot must not replace accepted passing baseline (R22-EVO-O1)"
+        );
+        let still_bench = still_regressed
+            .benchmark_report
+            .expect("test: consecutive regressed benchmark report");
+        assert!(!still_bench.gate_passed);
+        assert_eq!(still_bench.regressed_cases, vec!["case-b"]);
+
+        // History file recorded all 4 ticks.
         let history_raw = fs::read_to_string(autopilot_history_path(dir.path())).expect("test: read history");
         let line_count = history_raw.lines().filter(|l| !l.trim().is_empty()).count();
-        assert_eq!(line_count, 3);
+        assert_eq!(line_count, 4);
     }
 }
