@@ -402,15 +402,50 @@ fn python_exception_type(msg: &str) -> Option<&str> {
 }
 
 fn pytest_func_matches_test_name(func_name: &str, test_name: &str) -> bool {
-    let leaf = test_name.rsplit("::").next().unwrap_or(test_name);
-    let base = leaf.split('[').next().unwrap_or(leaf);
-    base == func_name
+    let norm_func = func_name.trim().replace('.', "::");
+    let norm_test = test_name.trim().replace('.', "::");
+    if norm_func == norm_test {
+        return true;
+    }
+    let func_leaf = norm_func.rsplit("::").next().unwrap_or(&norm_func);
+    let test_leaf = norm_test.rsplit("::").next().unwrap_or(&norm_test);
+    if func_leaf == test_leaf {
+        return true;
+    }
+    // If both carry explicit parameter suffixes (e.g. `test_add[1]` vs `test_add[2]`),
+    // they denote distinct parametrized cases and must not merge.
+    if func_leaf.contains('[') && test_leaf.contains('[') {
+        return false;
+    }
+    let func_base = func_leaf.split('[').next().unwrap_or(func_leaf);
+    let test_base = test_leaf.split('[').next().unwrap_or(test_leaf);
+    func_base == test_base
+}
+
+fn parse_pytest_section_header(trimmed: &str) -> Option<String> {
+    if !trimmed.starts_with("___") || !trimmed.ends_with("___") {
+        return None;
+    }
+    let inner = trimmed.trim_matches('_').trim();
+    if inner.is_empty() || inner.chars().all(|c| c == '=' || c == '-') {
+        return None;
+    }
+    Some(inner.to_owned())
 }
 
 fn pytest_detail_matches(tb_msg: &str, summary_detail: &str) -> bool {
     let tb = tb_msg.trim();
     let sum = summary_detail.trim();
     if tb == sum || tb.starts_with(sum) || sum.starts_with(tb) {
+        return true;
+    }
+    if let Some((_, tb_body)) = tb.split_once(": ") {
+        let tb_body = tb_body.trim();
+        if !tb_body.is_empty() && (tb_body == sum || tb_body.starts_with(sum) || sum.starts_with(tb_body)) {
+            return true;
+        }
+    }
+    if tb == "AssertionError" && sum.starts_with("assert ") {
         return true;
     }
     match (python_exception_type(tb), python_exception_type(sum)) {
@@ -449,9 +484,22 @@ struct PytestEntry {
 fn parse_pytest(cleaned: &str) -> Vec<DiagnosticItem> {
     let mut entries: Vec<PytestEntry> = Vec::new();
     let mut pending_frame: Option<(String, u32, Option<String>)> = None;
+    let mut current_section_test: Option<String> = None;
+    let mut pending_e_detail: Option<String> = None;
 
     for line in cleaned.lines() {
         let trimmed = line.trim();
+
+        if trimmed.starts_with("===") && trimmed.ends_with("===") {
+            current_section_test = None;
+            pending_e_detail = None;
+            continue;
+        }
+        if let Some(section_test) = parse_pytest_section_header(trimmed) {
+            current_section_test = Some(section_test);
+            pending_e_detail = None;
+            continue;
+        }
 
         // 1. Short summary lines: `FAILED path::test - msg` or `ERROR path::test - msg`
         if let Some(rest) = trimmed
@@ -492,6 +540,15 @@ fn parse_pytest(cleaned: &str) -> Vec<DiagnosticItem> {
             continue;
         }
 
+        // Track pytest `E   <detail>` lines (e.g. `E       assert 3 == 4`) so bare
+        // `path.py:line: AssertionError` frames carry the assertion expression.
+        if let Some(e_rest) = trimmed.strip_prefix("E   ").or_else(|| trimmed.strip_prefix("E\t")) {
+            let detail = e_rest.trim();
+            if !detail.is_empty() && pending_e_detail.is_none() {
+                pending_e_detail = Some(detail.to_owned());
+            }
+        }
+
         // 2. Python traceback frame: `File "path", line N[, in func]`
         if let Some(after_file) = trimmed.strip_prefix("File \"")
             && let Some((file_path, after_quote)) = after_file.split_once("\", line ")
@@ -501,7 +558,8 @@ fn parse_pytest(cleaned: &str) -> Vec<DiagnosticItem> {
                 let func = after_quote
                     .split_once(", in ")
                     .map(|(_, f)| f.trim().to_owned())
-                    .filter(|f| !f.is_empty());
+                    .filter(|f| !f.is_empty())
+                    .or_else(|| current_section_test.clone());
                 pending_frame = Some((file_path.to_owned(), line_no, func));
                 continue;
             }
@@ -515,6 +573,7 @@ fn parse_pytest(cleaned: &str) -> Vec<DiagnosticItem> {
                     .or_else(|| trimmed.strip_prefix("E\t"))
                     .unwrap_or(trimmed)
                     .trim();
+                pending_e_detail = None;
                 entries.push(PytestEntry {
                     item: DiagnosticItem {
                         file,
@@ -535,7 +594,7 @@ fn parse_pytest(cleaned: &str) -> Vec<DiagnosticItem> {
             continue;
         }
 
-        // 3. Pytest `--tb=short` inline frame: `path.py:line: ExceptionName: msg`
+        // 3. Pytest `--tb=short` / `--tb=long` inline frame: `path.py:line: ExceptionName[: msg]`
         if let Some(py_idx) = trimmed.find(".py:") {
             let file_end = py_idx.saturating_add(3);
             if let Some(file_part) = trimmed.get(..file_end)
@@ -546,6 +605,13 @@ fn parse_pytest(cleaned: &str) -> Vec<DiagnosticItem> {
             {
                 let rest_trimmed = rest.trim();
                 if is_python_exception_line(rest_trimmed) {
+                    let e_detail = pending_e_detail.take();
+                    let message = match e_detail.as_deref() {
+                        Some(detail) if !rest_trimmed.contains(':') && !detail.starts_with(rest_trimmed) => {
+                            format!("{rest_trimmed}: {detail}")
+                        }
+                        _ => rest_trimmed.to_owned(),
+                    };
                     entries.push(PytestEntry {
                         item: DiagnosticItem {
                             file: file_part.to_owned(),
@@ -553,13 +619,13 @@ fn parse_pytest(cleaned: &str) -> Vec<DiagnosticItem> {
                             col: None,
                             severity: "error".to_owned(),
                             code: None,
-                            message: rest_trimmed.to_owned(),
+                            message,
                             tool: "pytest",
                         },
                         is_summary: false,
                         test_name: None,
-                        detail: None,
-                        func_name: None,
+                        detail: e_detail,
+                        func_name: current_section_test.clone(),
                         merged: false,
                     });
                 }
@@ -591,6 +657,9 @@ fn parse_pytest(cleaned: &str) -> Vec<DiagnosticItem> {
 
     // Merge pytest summary lines into matching same-file traceback entries so
     // a single failure is not double-counted while preserving line + test name.
+    // Deduplicate identical summary lines first so repeated `FAILED` lines in
+    // `-ra` output do not survive as unmerged line-less duplicates.
+    let mut seen_summaries: HashSet<(String, Option<String>, Option<String>)> = HashSet::new();
     let entry_count = entries.len();
     for idx in 0..entry_count {
         let Some(is_summary) = entries.get(idx).map(|e| e.is_summary) else {
@@ -606,6 +675,13 @@ fn parse_pytest(cleaned: &str) -> Vec<DiagnosticItem> {
             continue;
         };
         let norm_sum_file = normalize_pytest_file(&sum_file);
+        let summary_key = (norm_sum_file.to_owned(), sum_test_name.clone(), sum_detail.clone());
+        if !seen_summaries.insert(summary_key) {
+            if let Some(sum_entry) = entries.get_mut(idx) {
+                sum_entry.merged = true;
+            }
+            continue;
+        }
 
         let mut target_idx = entries.iter().position(|e| {
             !e.is_summary
@@ -1222,5 +1298,80 @@ FAILED tests/test_app.py::test_calc - AssertionError
         let msg2 = diags2[0]["message"].as_str().expect("message str");
         assert!(msg2.contains("test_calc"), "expected test name: {msg2}");
         assert!(msg2.contains("assert 4 == 5"), "expected rich detail preserved: {msg2}");
+    }
+
+    #[tokio::test]
+    async fn deduplicates_pytest_bare_assert_and_keeps_parametrized_cases_separate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tool = make_tool(dir.path());
+
+        // Exact R20 bare-assert fixture with duplicate `-ra` summary line.
+        let bare_assert_log = "\
+============================= test session starts ==============================
+platform darwin -- Python 3.12.0, pytest-8.0.0
+collected 3 items
+
+tests/test_math.py F..                                                   [100%]
+
+=================================== FAILURES ===================================
+__________________________________ test_add ____________________________________
+
+    def test_add():
+>       assert add(1, 2) == 4
+E       assert 3 == 4
+
+tests/test_math.py:10: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_math.py::test_add - assert 3 == 4
+FAILED tests/test_math.py::test_add - assert 3 == 4
+========================= 1 failed, 2 passed in 0.02s ==========================
+";
+
+        for fmt in ["pytest", "auto"] {
+            let res = tool
+                .execute(json!({"text": bare_assert_log, "format": fmt}))
+                .await
+                .expect("execute bare assert");
+            assert!(res.success, "{:?}", res.error);
+            let parsed: Value = serde_json::from_str(&res.output).expect("json");
+            assert_eq!(
+                parsed["errors"], 1,
+                "format={fmt} expected single merged error: {parsed}"
+            );
+            let diags = parsed["diagnostics"].as_array().expect("diagnostics array");
+            assert_eq!(diags.len(), 1);
+            assert_eq!(diags[0]["file"], "tests/test_math.py");
+            assert_eq!(diags[0]["line"], 10);
+            let msg = diags[0]["message"].as_str().expect("message");
+            assert!(msg.contains("test_add"), "expected test_add in message: {msg}");
+            assert!(
+                msg.contains("assert 3 == 4"),
+                "expected assert detail in message: {msg}"
+            );
+        }
+
+        // Parametrized tests in the same file must remain distinct diagnostics.
+        let param_log = "\
+=================================== FAILURES ===================================
+_________________________________ test_add[1] __________________________________
+E       assert 1 == 2
+tests/test_math.py:10: AssertionError
+_________________________________ test_add[2] __________________________________
+E       assert 2 == 3
+tests/test_math.py:10: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_math.py::test_add[1] - assert 1 == 2
+FAILED tests/test_math.py::test_add[2] - assert 2 == 3
+";
+        let res_param = tool
+            .execute(json!({"text": param_log, "format": "pytest"}))
+            .await
+            .expect("execute parametrized");
+        assert!(res_param.success, "{:?}", res_param.error);
+        let parsed_param: Value = serde_json::from_str(&res_param.output).expect("json");
+        assert_eq!(
+            parsed_param["errors"], 2,
+            "distinct parametrized cases must stay separate: {parsed_param}"
+        );
     }
 }

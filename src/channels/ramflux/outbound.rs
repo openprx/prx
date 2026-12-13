@@ -259,7 +259,7 @@ pub async fn send_surface(inner: &super::Inner, surface: &SurfaceReply) -> anyho
             conversation_id: surface.conversation_id.clone(),
             turn_id: surface.turn_id.clone(),
             text: fallback,
-            is_final: surface.is_final.unwrap_or(true),
+            is_final: surface.is_final.unwrap_or(false),
             reply_target: None,
         };
         return Box::pin(send_reply(inner, &RichReply::Text(fallback_reply))).await;

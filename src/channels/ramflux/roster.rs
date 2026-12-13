@@ -309,9 +309,10 @@ pub fn format_group_roster_prompt(peers: &[SanitizedGroupPeer], supports_reply_m
             peer.display_name.as_str()
         };
         let escaped_name = serde_json::to_string(name).unwrap_or_else(|_| "\"(unnamed)\"".to_owned());
+        let escaped_principal = serde_json::to_string(&peer.principal_id).unwrap_or_else(|_| "\"\"".to_owned());
+        let escaped_kind = serde_json::to_string(&peer.kind).unwrap_or_else(|_| "\"unknown\"".to_owned());
         lines.push(format!(
-            "- display_name={escaped_name} principal_id={} kind={}",
-            peer.principal_id, peer.kind
+            "- display_name={escaped_name} principal_id={escaped_principal} kind={escaped_kind}"
         ));
     }
     if supports_reply_mentions {

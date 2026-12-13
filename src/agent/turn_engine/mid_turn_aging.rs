@@ -184,7 +184,9 @@ pub(super) fn age_stale_tool_results(history: &mut [ChatMessage]) -> usize {
                 let folded = fold_tool_output(&raw_content);
                 if folded.len() < raw_content.len() {
                     obj.insert("content".to_owned(), Value::String(folded));
-                    if let Ok(serialized) = serde_json::to_string(&parsed) {
+                    if let Ok(serialized) = serde_json::to_string(&parsed)
+                        && serialized.len() < msg.content.len()
+                    {
                         msg.content = serialized;
                         aged_count = aged_count.saturating_add(1);
                     }
@@ -414,5 +416,40 @@ mod tests {
 
         // Idempotent on second pass.
         assert_eq!(age_stale_tool_results(&mut history), 0);
+    }
+
+    #[test]
+    fn skips_native_tool_aging_when_serialized_envelope_would_grow() {
+        // Dense array of small quoted strings (~1.6 KiB) where escaping every quote inside a
+        // folded string would expand the final JSON envelope if unchecked.
+        let dense_items: Vec<&str> = vec!["a"; 400];
+        let borderline = ChatMessage::tool(
+            serde_json::json!({
+                "tool_call_id": "call_border",
+                "content": dense_items,
+            })
+            .to_string(),
+        );
+        let original = borderline.content.clone();
+        let padding = native_tool_msg("call_pad", &"p".repeat(55_000));
+        let mut history = vec![
+            ChatMessage::system("sys"),
+            borderline,
+            padding,
+            ChatMessage::assistant("1"),
+            ChatMessage::user("2"),
+            ChatMessage::assistant("3"),
+            ChatMessage::user("4"),
+            ChatMessage::assistant("5"),
+            ChatMessage::user("6"),
+        ];
+
+        age_stale_tool_results(&mut history);
+        assert!(
+            history[1].content.len() <= original.len(),
+            "aged serialized envelope must never exceed original byte size ({} > {})",
+            history[1].content.len(),
+            original.len()
+        );
     }
 }

@@ -4,6 +4,17 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.21] - 2026-12-13
+
+### Fixed
+
+- **Pytest Bare-Assert & Repeated Summary Deduplication (`R20-DIAG-N1`, `src/tools/build_diagnostics.rs`)**:
+  - Tracked pytest `___ <test> ___` failure section headers and `E   <detail>` lines so bare `path.py:line: AssertionError` frames attach both test name and assertion detail, deduplicated repeated `-ra` `FAILED` summary lines, and preserved separation across distinct parametrized cases (`test[1]` vs `test[2]`) in the same file.
+- **Ramflux Roster Prompt Escaping & Group Surface Backstop (`R20` F1/F2, `src/channels/ramflux/{roster,outbound}.rs`)**:
+  - JSON-escaped `principal_id` and `kind` alongside `display_name` in `format_group_roster_prompt` for defense-in-depth at the host-trust boundary, and defaulted `send_surface`'s group fallback backstop `is_final` to `false` when unset.
+- **Mid-Turn Aging Serialized-Size Non-Growth Guard (`src/agent/turn_engine/mid_turn_aging.rs`)**:
+  - Verified the final re-serialized JSON envelope shrinks strictly below the original message byte length before committing native `tool` message aging.
+
 ## [0.9.20] - 2026-12-13
 
 ### Added
