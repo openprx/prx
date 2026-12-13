@@ -454,7 +454,7 @@ pub(super) async fn run_sub_agent_task(
                             expose_stay_silent: false,
                             multimodal: &multimodal_config_owned,
                             schedule: crate::agent::turn_request::TurnSchedule {
-                                read_only_tool_concurrency_window: 2,
+                                read_only_tool_concurrency_window: 8,
                                 priority_scheduling_enabled: false,
                                 low_priority_tool_names: vec![
                                     "sessions_spawn".to_string(),

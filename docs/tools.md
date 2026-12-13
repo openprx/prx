@@ -73,7 +73,8 @@ seen by its next turn without a restart.
 | Category | Tools |
 |----------|-------|
 | **Capability discovery** | `capability_search` (tool-capable turns with eligible deferred features) |
-| **Shell & Files** | `shell`, `file_read`, `file_write`, `file_edit` |
+| **Shell & Files** | `shell`, `file_read`, `file_write`, `file_edit`, `code_search`, `find_files` |
+| **Autonomous Planning** | `task_plan` |
 | **Web** | `web_search_tool`, `web_fetch`, `http_request` |
 | **Memory & Documents** | `memory_store`, `memory_recall`, `memory_search`, `memory_get`, `project_coord`, `transcript_history_lookup`, `transcript_search`, `memory_forget`, `memory_reindex`, `chat_profile_update`, `document_search`, `document_get_chunk`, `document_ingest`, `document_sync` |
 | **Skills** | `skills_list`, `skill_read`, `skills_manage`, `skill_execute`, plus up to 32 declared skill-tool aliases |
@@ -89,6 +90,14 @@ seen by its next turn without a restart.
 | **Web Console UI** | `render_ui` (declarative A2UI surfaces), `ui_action` (allowlisted client-side Console actions) |
 | **Browser Live View** | `browser_session_status` (read-only session status), `browser_request_takeover` (pause for human browser takeover) |
 | **Integrations** | `composio` (1000+ OAuth apps), `pushover` (notifications) |
+
+## Code exploration, surgical editing, and autonomous planning
+
+- **`code_search`** (read-only, parallel-safe): Pure-Rust workspace search with optional regex (`regex: true`) or literal matching, `case_sensitive`, `glob` path filter, `context_lines`, and `max_matches`, automatically skipping `.git`, `target`, and `node_modules`.
+- **`find_files`** (read-only, parallel-safe): Pure-Rust recursive path discovery with `pattern` (glob or substring), `max_depth`, `include_dirs`, and `max_results`, automatically skipping `.git`, `target`, and `node_modules`.
+- **`file_read`** (read-only, parallel-safe): Supports optional 1-based inclusive line slicing (`start_line`, `end_line`) and `with_line_numbers: true` so large source files can be inspected surgically without truncating or exhausting context.
+- **`file_edit`**: Supports either a single replacement (`old_string` + `new_string`) or an atomic all-or-nothing batch (`edits: [{old_string, new_string, replace_all?}]`) validated and written through atomic compare-and-swap.
+- **`task_plan`**: Persists an explicit structured multi-step engineering plan at `<workspace>/self/plans/active_plan.json` (`action: "set" | "update" | "get" | "clear"`). The active plan is re-injected into the runtime prompt and across durable context compaction checkpoints, and active unfinished non-blocked steps are checked before ending a turn prematurely.
 
 ## OS permissions status
 

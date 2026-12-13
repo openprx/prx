@@ -637,6 +637,17 @@ pub(super) fn native_working_root_selection_sites_are_explicit() {
             "src/tools/file_write.rs::working_root::.working_root=1",
             "src/tools/file_edit.rs::working_root::effective_root=1",
             "src/tools/file_edit.rs::working_root::.working_root=1",
+            // code_search and find_files resolve their roots exactly as file_read does.
+            "src/tools/code_search.rs::with_workdir::.working_root=1",
+            "src/tools/code_search.rs::working_root::effective_root=1",
+            "src/tools/code_search.rs::working_root::.working_root=1",
+            "src/tools/code_search.rs::resolve_search_root::.working_root=1",
+            "src/tools/code_search.rs::execute::.working_root=2",
+            "src/tools/find_files.rs::with_workdir::.working_root=1",
+            "src/tools/find_files.rs::working_root::effective_root=1",
+            "src/tools/find_files.rs::working_root::.working_root=1",
+            "src/tools/find_files.rs::resolve_root::.working_root=1",
+            "src/tools/find_files.rs::execute::.working_root=2",
             // reply_attach resolves its path exactly as file_read does.
             "src/tools/reply_attach.rs::with_workdir::.working_root=1",
             "src/tools/reply_attach.rs::working_root::effective_root=1",

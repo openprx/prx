@@ -578,7 +578,10 @@ async fn phase3_unified_lessons_negative_ledger_and_offline_replay_end_to_end() 
     )
     .expect("list S8 negatives");
     assert_eq!(s8_negatives.len(), 1);
-    assert_eq!(s8_negatives[0].outcome_kind, NegativeOutcomeKind::DryRunFailed);
+    assert_eq!(
+        s8_negatives.first().expect("first S8 negative").outcome_kind,
+        NegativeOutcomeKind::DryRunFailed
+    );
     let constraints =
         render_negative_constraints(&cfg.workspace_dir, NegativeDomain::S8CodeProposal, &["src/demo.rs"], 5)
             .expect("render constraints")

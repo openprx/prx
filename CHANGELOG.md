@@ -4,6 +4,27 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.15] - 2026-12-13
+
+### Added
+
+- **Native Codebase Analysis Tools (`src/tools/code_search.rs`, `src/tools/find_files.rs`)**:
+  - Added pure-Rust, read-only, parallel-schedulable `code_search` (regex/literal search with file glob filters, context lines, and automatic `.git`/`target`/`node_modules` skipping) and `find_files` (recursive glob/substring file discovery with depth caps) to `default_tools_with_runtime`, `all_tools`, `READ_ONLY_TOOLS`, and Plan mode.
+- **Surgical Coding Upgrades (`src/tools/file_read/reader.rs`, `src/tools/file_edit.rs`)**:
+  - Added `start_line`, `end_line`, and `with_line_numbers` slicing to `file_read` for low-token targeted file inspection.
+  - Added atomic all-or-nothing batched multi-edit support (`edits: [{old_string, new_string, replace_all}]`) to `file_edit` inside `mutate_file_atomic_cas`.
+- **Persistent Autonomous Decomposition & Long-Running Execution (`src/tools/task_plan.rs`, `src/agent/turn_engine/`, `src/agent/runtime_prompt.rs`)**:
+  - Added first-class `task_plan` tool persisting ordered, verifiable plans (`<workspace>/self/plans/active_plan.json`) across context compactions (`overflow.rs` + `runtime_prompt.rs`) with a bounded anti-premature-stop continuation guard in `turn_engine/reply.rs` and stronger multi-step engineering discipline in `OrchestrationSection`.
+- **Higher Parallel Read/Analysis Throughput (`src/config/schema/agent.rs`)**:
+  - Raised default `[agent] read_only_tool_concurrency_window` from `2` to `8` (including delegated and spawned task workers).
+
+### Fixed
+
+- **Harbor Isolated `TMPDIR` Propagation (`R14-HARBOR-01`)**:
+  - Explicitly created and passed a private `0700` `TMPDIR` inside `invoke_prx` in `scripts/bench/harbor/rsi_l1_to_l4_harbor_eval.py` (with regression test coverage) so L1 config staging succeeds under strict write sandboxes.
+- **Strict-Delta Test Clippy Compliance**:
+  - Replaced three direct `[0]` slice accesses in `lessons.rs`, `replay.rs`, and `rsi_e2e_tests.rs` tests with `.first().expect(...)` to satisfy `clippy::indexing_slicing` in CI strict delta gates.
+
 ### Changed
 
 - **Rust Toolchain & MSRV Synchronization (`1.100.1`)**:

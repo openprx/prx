@@ -113,6 +113,13 @@ pub(super) struct TurnState {
     pub(super) overflow_recovery_passes: usize,
     pub(super) empty_response_retry_attempted: bool,
     pub(super) inject_empty_response_retry_instruction: bool,
+    /// Whether this turn updated or set the persistent autonomous `task_plan`.
+    pub(super) used_task_plan_tool: bool,
+    /// Bounded count of anti-premature-stop continuation nudges issued in this turn.
+    pub(super) plan_continuation_nudges: u8,
+    /// One-shot corrective/checkpoint aside injected on the next provider round
+    /// (keeps system prompt prefix cache intact).
+    pub(super) inject_plan_continuation_instruction: Option<String>,
     /// Memoized rendered prompt sections and fingerprint of the tool snapshot.
     pub(super) tool_snapshot_render_cache: crate::agent::turn_context::ToolSnapshotRenderCache,
     pub(super) request_tool_surface_cache: crate::agent::turn_context::RequestToolSurfaceCache,
@@ -140,6 +147,9 @@ impl TurnState {
             overflow_recovery_passes: 0,
             empty_response_retry_attempted: false,
             inject_empty_response_retry_instruction: false,
+            used_task_plan_tool: false,
+            plan_continuation_nudges: 0,
+            inject_plan_continuation_instruction: None,
             tool_snapshot_render_cache: crate::agent::turn_context::ToolSnapshotRenderCache::default(),
             request_tool_surface_cache,
         }

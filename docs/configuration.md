@@ -99,7 +99,7 @@ on load; they are not live switches.
 | `[reliability]` | `provider_retries = 2`; `provider_backoff_ms = 500`; `fallback_providers = []`; `acknowledge_single_provider_risk = false`; `api_keys = []`; `model_fallbacks = {}`; `channel_initial_backoff_secs = 2`; `channel_max_backoff_secs = 60`; `scheduler_poll_secs = 15`; `scheduler_retries = 2`; `provider_stall_secs = 120`; `provider_read_timeout_secs` unset (off); `provider_silence_notice_secs = 60`; `provider_wait_max_secs = 600` |
 | `[reliability.circuit_breaker]` | `enabled = true`; `failure_threshold = 5`; `open_secs = 30`; `max_open_secs = 300` |
 | `[scheduler]` | `max_tasks = 64`; `claim_lease_secs = 90` |
-| `[agent]` | `compact_context = false`; `read_only_tool_concurrency_window = 2`; `priority_scheduling_enabled = false`; `low_priority_tools = ["sessions_spawn", "delegate"]`; `[agent.prompt] share_host_identity = true`; `profile` unset; `tool_approvals = {}` |
+| `[agent]` | `compact_context = false`; `read_only_tool_concurrency_window = 8`; `priority_scheduling_enabled = false`; `low_priority_tools = ["sessions_spawn", "delegate"]`; `[agent.prompt] share_host_identity = true`; `profile` unset; `tool_approvals = {}` |
 | `[agent]` roster keys | `profile` (`[agent.profile]`): Main's display metadata, the same shape and bounds as `agents.<name>.profile`; unset means none. `tool_approvals`: Main's per-tool approval preset, the same shape as `agents.<name>.tool_approvals`; empty means every tool asks |
 | `[agent.compaction]` | `mode = "switch"`; `reserve_tokens = 4096`; `keep_recent_messages = 12`; `max_context_tokens = 128000` |
 | `[agent.compaction]` mode values | `mode` accepts `off` and `switch` (default `switch`). The removed values `safeguard` and `aggressive` load as `switch` with a warning, and a config written back is saved as `switch` |
@@ -795,8 +795,8 @@ active_hours = [8, 23]
 # `delegate` in one session never makes another session's call wait or fail.
 # Stores keep their own write serialization (database transactions, the
 # config writer lock).
-# Max concurrent read-only tools in one batch (default: 2)
-read_only_tool_concurrency_window = 2
+# Max concurrent read-only tools in one batch (default: 8)
+read_only_tool_concurrency_window = 8
 # Enable priority scheduling so foreground tools run before background batches.
 priority_scheduling_enabled = false
 # Optional list of low-priority/background tools.

@@ -1,0 +1,651 @@
+//! Persistent autonomous task decomposition & working-state checkpoint tool (`task_plan`).
+//!
+//! Enables PRX to break complex multi-step coding, analysis, and long-running tasks into
+//! ordered verifiable steps persisted atomically under `<workspace>/self/plans/active_plan.json`.
+//! The active plan survives context compaction and is re-injected into the runtime prompt
+//! and used by the turn engine's anti-premature-stop continuation guard.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context, Result, bail};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::traits::{Tool, ToolCategory, ToolResult, ToolTier};
+use crate::security::SecurityPolicy;
+
+const TOOL_NAME: &str = "task_plan";
+const PLAN_SCHEMA_VERSION: u32 = 1;
+const MAX_PLAN_STEPS: usize = 32;
+const MAX_TEXT_CHARS: usize = 400;
+
+#[cfg(unix)]
+const PRIVATE_DIR_MODE: u32 = 0o700;
+#[cfg(unix)]
+const PRIVATE_FILE_MODE: u32 = 0o600;
+
+/// Lifecycle state of an individual step in [`ActiveTaskPlan`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStepStatus {
+    Pending,
+    InProgress,
+    Done,
+    Blocked,
+    Skipped,
+}
+
+impl PlanStepStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in_progress",
+            Self::Done => "done",
+            Self::Blocked => "blocked",
+            Self::Skipped => "skipped",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_unfinished(self) -> bool {
+        matches!(self, Self::Pending | Self::InProgress)
+    }
+}
+
+/// One decomposed executable/verifiable step inside [`ActiveTaskPlan`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStep {
+    pub id: String,
+    pub title: String,
+    pub status: PlanStepStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+/// Persisted autonomous working-state plan (`<workspace>/self/plans/active_plan.json`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveTaskPlan {
+    pub schema_version: u32,
+    pub goal: String,
+    pub steps: Vec<PlanStep>,
+    #[serde(default)]
+    pub touched_files: Vec<String>,
+    #[serde(default)]
+    pub open_risks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verification: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Compact summary consumed by the turn engine's anti-premature-stop guard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnfinishedPlanSummary {
+    pub goal: String,
+    pub done_count: usize,
+    pub total_count: usize,
+    pub remaining_count: usize,
+    pub has_blocked: bool,
+    pub next_step_id: String,
+    pub next_step_title: String,
+}
+
+/// Canonical path to the active autonomous plan file inside `workspace_dir`.
+#[must_use]
+pub fn active_plan_path(workspace_dir: &Path) -> PathBuf {
+    workspace_dir.join("self").join("plans").join("active_plan.json")
+}
+
+/// Load the workspace's active task plan, returning `Ok(None)` when none is present.
+pub fn load_active_plan(workspace_dir: &Path) -> Result<Option<ActiveTaskPlan>> {
+    let path = active_plan_path(workspace_dir);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(&path).with_context(|| format!("failed reading active plan {}", path.display()))?;
+    let plan: ActiveTaskPlan =
+        serde_json::from_str(&raw).with_context(|| format!("failed parsing active plan {}", path.display()))?;
+    Ok(Some(plan))
+}
+
+/// Return unfinished step summary when an active plan still has `pending` or `in_progress` work.
+#[must_use]
+pub fn active_plan_unfinished_summary(workspace_dir: &Path) -> Option<UnfinishedPlanSummary> {
+    let plan = load_active_plan(workspace_dir).ok().flatten()?;
+    let total_count = plan.steps.len();
+    let done_count = plan
+        .steps
+        .iter()
+        .filter(|s| matches!(s.status, PlanStepStatus::Done | PlanStepStatus::Skipped))
+        .count();
+    let has_blocked = plan.steps.iter().any(|s| s.status == PlanStepStatus::Blocked);
+    let remaining: Vec<&PlanStep> = plan.steps.iter().filter(|s| s.status.is_unfinished()).collect();
+    let next = remaining
+        .iter()
+        .find(|s| s.status == PlanStepStatus::InProgress)
+        .or_else(|| remaining.first())?;
+
+    Some(UnfinishedPlanSummary {
+        goal: plan.goal,
+        done_count,
+        total_count,
+        remaining_count: remaining.len(),
+        has_blocked,
+        next_step_id: next.id.clone(),
+        next_step_title: next.title.clone(),
+    })
+}
+
+/// Render a bounded Markdown checkpoint of the active plan for prompt/compaction injection.
+///
+/// Returns `Ok(None)` when no active plan has unfinished steps so idle workspaces keep
+/// byte-identical prompts.
+pub fn render_active_plan_checkpoint(workspace_dir: &Path, max_chars: usize) -> Result<Option<String>> {
+    let Some(plan) = load_active_plan(workspace_dir)? else {
+        return Ok(None);
+    };
+    let has_unfinished = plan.steps.iter().any(|s| s.status.is_unfinished());
+    if !has_unfinished {
+        return Ok(None);
+    }
+
+    let done = plan
+        .steps
+        .iter()
+        .filter(|s| matches!(s.status, PlanStepStatus::Done | PlanStepStatus::Skipped))
+        .count();
+    let mut out = format!(
+        "## Active Autonomous Task Plan ({done}/{} completed)\n\nGoal: {}\n",
+        plan.steps.len(),
+        plan.goal
+    );
+    for step in &plan.steps {
+        let mut line = format!("- [{}] {}: {}", step.status.as_str(), step.id, step.title);
+        if let Some(ver) = &step.verification {
+            line.push_str(&format!(" (verify: {ver})"));
+        }
+        if let Some(notes) = &step.notes {
+            line.push_str(&format!(" — {notes}"));
+        }
+        line.push('\n');
+        if out.chars().count().saturating_add(line.chars().count()) > max_chars.max(512) {
+            break;
+        }
+        out.push_str(&line);
+    }
+    if !plan.touched_files.is_empty() {
+        let files_line = format!("\nTouched files: {}\n", plan.touched_files.join(", "));
+        if out.chars().count().saturating_add(files_line.chars().count()) <= max_chars.max(512) {
+            out.push_str(&files_line);
+        }
+    }
+    if let Some(last_ver) = &plan.last_verification {
+        let ver_line = format!("Last verification: {last_ver}\n");
+        if out.chars().count().saturating_add(ver_line.chars().count()) <= max_chars.max(512) {
+            out.push_str(&ver_line);
+        }
+    }
+    Ok(Some(out))
+}
+
+fn save_active_plan(workspace_dir: &Path, plan: &ActiveTaskPlan) -> Result<()> {
+    let path = active_plan_path(workspace_dir);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("failed creating {}", parent.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(parent, fs::Permissions::from_mode(PRIVATE_DIR_MODE))
+                .with_context(|| format!("failed setting 0700 on {}", parent.display()))?;
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(plan).context("failed serializing active plan")?;
+    let tmp = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
+    let mut file = fs::File::create(&tmp).with_context(|| format!("failed creating {}", tmp.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(PRIVATE_FILE_MODE))
+            .with_context(|| format!("failed setting 0600 on {}", tmp.display()))?;
+    }
+    file.write_all(&bytes)
+        .with_context(|| format!("failed writing {}", tmp.display()))?;
+    file.write_all(b"\n")
+        .with_context(|| format!("failed finishing {}", tmp.display()))?;
+    file.sync_all()
+        .with_context(|| format!("failed syncing {}", tmp.display()))?;
+    fs::rename(&tmp, &path).with_context(|| format!("failed replacing {}", path.display()))
+}
+
+fn clear_active_plan(workspace_dir: &Path) -> Result<bool> {
+    let path = active_plan_path(workspace_dir);
+    if !path.is_file() {
+        return Ok(false);
+    }
+    fs::remove_file(&path).with_context(|| format!("failed removing {}", path.display()))?;
+    Ok(true)
+}
+
+fn sanitize_text(raw: &str, max_chars: usize) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+fn parse_status(raw: &str) -> Result<PlanStepStatus> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "pending" => Ok(PlanStepStatus::Pending),
+        "in_progress" | "in-progress" => Ok(PlanStepStatus::InProgress),
+        "done" | "completed" => Ok(PlanStepStatus::Done),
+        "blocked" => Ok(PlanStepStatus::Blocked),
+        "skipped" => Ok(PlanStepStatus::Skipped),
+        other => bail!("invalid step status `{other}`; expected pending|in_progress|done|blocked|skipped"),
+    }
+}
+
+fn parse_string_list(val: Option<&Value>, cap: usize) -> Vec<String> {
+    val.and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| sanitize_text(s, 200))
+                .filter(|s| !s.is_empty())
+                .take(cap)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// First-class autonomous task decomposition & checkpoint tool.
+pub struct TaskPlanTool {
+    policy: Arc<SecurityPolicy>,
+}
+
+impl TaskPlanTool {
+    #[must_use]
+    pub const fn new(policy: Arc<SecurityPolicy>) -> Self {
+        Self { policy }
+    }
+
+    fn workspace_dir(&self) -> PathBuf {
+        self.policy.workspace_dir.clone()
+    }
+}
+
+#[async_trait]
+impl Tool for TaskPlanTool {
+    fn name(&self) -> &str {
+        TOOL_NAME
+    }
+
+    fn description(&self) -> &str {
+        "Manage a persistent autonomous task decomposition plan (set, update, get, clear) that survives context compaction and tracks step verification across long-running work."
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["set", "update", "get", "clear"],
+                    "description": "Operation: 'set' creates/replaces plan, 'update' updates one step, 'get' inspects active plan, 'clear' removes finished plan"
+                },
+                "goal": {
+                    "type": "string",
+                    "description": "Overall task goal (required for action='set')"
+                },
+                "steps": {
+                    "type": "array",
+                    "description": "Ordered list of verifiable steps (required for action='set')",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string", "description": "Short unique step id such as 's1'" },
+                            "title": { "type": "string", "description": "Concise imperative step title" },
+                            "status": {
+                                "type": "string",
+                                "enum": ["pending", "in_progress", "done", "blocked", "skipped"]
+                            },
+                            "verification": { "type": "string", "description": "Concrete command or check proving this step done" },
+                            "notes": { "type": "string", "description": "Optional progress or root-cause notes" }
+                        },
+                        "required": ["id", "title"]
+                    }
+                },
+                "step_id": {
+                    "type": "string",
+                    "description": "Target step id (required for action='update')"
+                },
+                "status": {
+                    "type": "string",
+                    "enum": ["pending", "in_progress", "done", "blocked", "skipped"],
+                    "description": "New status for step_id (for action='update')"
+                },
+                "notes": {
+                    "type": "string",
+                    "description": "Updated progress or verification notes for step_id"
+                },
+                "touched_files": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional list of modified files to track across compactions"
+                },
+                "open_risks": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional list of unresolved risks or blockers"
+                },
+                "last_verification": {
+                    "type": "string",
+                    "description": "Summary of the most recent build/test verification result"
+                }
+            },
+            "required": ["action"]
+        })
+    }
+
+    fn tier(&self) -> ToolTier {
+        ToolTier::Core
+    }
+
+    fn categories(&self) -> &'static [ToolCategory] {
+        &[ToolCategory::Automation]
+    }
+
+    async fn execute(&self, args: Value) -> anyhow::Result<ToolResult> {
+        let Some(action) = args.get("action").and_then(Value::as_str) else {
+            return Ok(ToolResult {
+                success: false,
+                output: String::new(),
+                error: Some("Missing 'action' parameter (set|update|get|clear)".into()),
+            });
+        };
+
+        let ws = self.workspace_dir();
+        match action {
+            "get" => match load_active_plan(&ws) {
+                Ok(Some(plan)) => Ok(ToolResult {
+                    success: true,
+                    output: serde_json::to_string_pretty(&plan)?,
+                    error: None,
+                }),
+                Ok(None) => Ok(ToolResult {
+                    success: true,
+                    output: "No active task plan.".to_string(),
+                    error: None,
+                }),
+                Err(err) => Ok(ToolResult {
+                    success: false,
+                    output: String::new(),
+                    error: Some(err.to_string()),
+                }),
+            },
+            "clear" => match clear_active_plan(&ws) {
+                Ok(removed) => Ok(ToolResult {
+                    success: true,
+                    output: if removed {
+                        "Active task plan cleared.".to_string()
+                    } else {
+                        "No active task plan to clear.".to_string()
+                    },
+                    error: None,
+                }),
+                Err(err) => Ok(ToolResult {
+                    success: false,
+                    output: String::new(),
+                    error: Some(err.to_string()),
+                }),
+            },
+            "set" => {
+                let goal = args
+                    .get("goal")
+                    .and_then(Value::as_str)
+                    .map(|s| sanitize_text(s, MAX_TEXT_CHARS))
+                    .unwrap_or_default();
+                if goal.is_empty() {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some("action='set' requires non-empty 'goal'".into()),
+                    });
+                }
+                let Some(raw_steps) = args.get("steps").and_then(Value::as_array) else {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some("action='set' requires non-empty 'steps' array".into()),
+                    });
+                };
+                if raw_steps.is_empty() {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some("'steps' array must contain at least one step".into()),
+                    });
+                }
+                let mut steps = Vec::with_capacity(raw_steps.len().min(MAX_PLAN_STEPS));
+                for (idx, item) in raw_steps.iter().take(MAX_PLAN_STEPS).enumerate() {
+                    let id = item
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(|s| sanitize_text(s, 32))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| format!("s{}", idx.saturating_add(1)));
+                    let title = item
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(|s| sanitize_text(s, MAX_TEXT_CHARS))
+                        .unwrap_or_default();
+                    if title.is_empty() {
+                        return Ok(ToolResult {
+                            success: false,
+                            output: String::new(),
+                            error: Some(format!("step `{id}` is missing non-empty 'title'")),
+                        });
+                    }
+                    let status = match item.get("status").and_then(Value::as_str) {
+                        Some(raw_st) => match parse_status(raw_st) {
+                            Ok(parsed) => parsed,
+                            Err(err) => {
+                                return Ok(ToolResult {
+                                    success: false,
+                                    output: String::new(),
+                                    error: Some(err.to_string()),
+                                });
+                            }
+                        },
+                        None => PlanStepStatus::Pending,
+                    };
+                    let verification = item
+                        .get("verification")
+                        .and_then(Value::as_str)
+                        .map(|s| sanitize_text(s, MAX_TEXT_CHARS))
+                        .filter(|s| !s.is_empty());
+                    let notes = item
+                        .get("notes")
+                        .and_then(Value::as_str)
+                        .map(|s| sanitize_text(s, MAX_TEXT_CHARS))
+                        .filter(|s| !s.is_empty());
+                    steps.push(PlanStep {
+                        id,
+                        title,
+                        status,
+                        verification,
+                        notes,
+                    });
+                }
+                let plan = ActiveTaskPlan {
+                    schema_version: PLAN_SCHEMA_VERSION,
+                    goal,
+                    steps,
+                    touched_files: parse_string_list(args.get("touched_files"), 64),
+                    open_risks: parse_string_list(args.get("open_risks"), 16),
+                    last_verification: args
+                        .get("last_verification")
+                        .and_then(Value::as_str)
+                        .map(|s| sanitize_text(s, MAX_TEXT_CHARS))
+                        .filter(|s| !s.is_empty()),
+                    updated_at: Utc::now(),
+                };
+                save_active_plan(&ws, &plan)?;
+                Ok(ToolResult {
+                    success: true,
+                    output: serde_json::to_string_pretty(&plan)?,
+                    error: None,
+                })
+            }
+            "update" => {
+                let Some(mut plan) = load_active_plan(&ws)? else {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some("No active task plan; call action='set' first".into()),
+                    });
+                };
+                let Some(step_id) = args.get("step_id").and_then(Value::as_str).map(str::trim) else {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some("action='update' requires 'step_id'".into()),
+                    });
+                };
+                let Some(step) = plan.steps.iter_mut().find(|s| s.id == step_id) else {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(format!("step `{step_id}` not found in active plan")),
+                    });
+                };
+                if let Some(raw_st) = args.get("status").and_then(Value::as_str) {
+                    match parse_status(raw_st) {
+                        Ok(parsed) => step.status = parsed,
+                        Err(err) => {
+                            return Ok(ToolResult {
+                                success: false,
+                                output: String::new(),
+                                error: Some(err.to_string()),
+                            });
+                        }
+                    }
+                }
+                if let Some(notes) = args
+                    .get("notes")
+                    .and_then(Value::as_str)
+                    .map(|s| sanitize_text(s, MAX_TEXT_CHARS))
+                    .filter(|s| !s.is_empty())
+                {
+                    step.notes = Some(notes);
+                }
+                for file in parse_string_list(args.get("touched_files"), 64) {
+                    if !plan.touched_files.contains(&file) && plan.touched_files.len() < 64 {
+                        plan.touched_files.push(file);
+                    }
+                }
+                if args.get("open_risks").is_some() {
+                    plan.open_risks = parse_string_list(args.get("open_risks"), 16);
+                }
+                if let Some(ver) = args
+                    .get("last_verification")
+                    .and_then(Value::as_str)
+                    .map(|s| sanitize_text(s, MAX_TEXT_CHARS))
+                    .filter(|s| !s.is_empty())
+                {
+                    plan.last_verification = Some(ver);
+                }
+                plan.updated_at = Utc::now();
+                save_active_plan(&ws, &plan)?;
+                Ok(ToolResult {
+                    success: true,
+                    output: serde_json::to_string_pretty(&plan)?,
+                    error: None,
+                })
+            }
+            other => Ok(ToolResult {
+                success: false,
+                output: String::new(),
+                error: Some(format!("unknown action `{other}`; expected set|update|get|clear")),
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn task_plan_persists_steps_renders_checkpoint_and_tracks_unfinished_work() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let policy = Arc::new(SecurityPolicy {
+            workspace_dir: dir.path().to_path_buf(),
+            ..SecurityPolicy::default()
+        });
+        let tool = TaskPlanTool::new(policy);
+
+        assert!(
+            render_active_plan_checkpoint(dir.path(), 2048)
+                .expect("empty")
+                .is_none()
+        );
+        assert!(active_plan_unfinished_summary(dir.path()).is_none());
+
+        let set_res = tool
+            .execute(json!({
+                "action": "set",
+                "goal": "Refactor parser and pass unit tests",
+                "steps": [
+                    {"id": "s1", "title": "Locate parser call sites", "status": "in_progress", "verification": "code_search"},
+                    {"id": "s2", "title": "Apply edit and run cargo test", "status": "pending", "verification": "cargo test"}
+                ]
+            }))
+            .await
+            .expect("set");
+        assert!(set_res.success);
+
+        let checkpoint = render_active_plan_checkpoint(dir.path(), 2048)
+            .expect("render")
+            .expect("active checkpoint");
+        assert!(checkpoint.contains("0/2 completed"));
+        assert!(checkpoint.contains("Locate parser call sites"));
+
+        let summary = active_plan_unfinished_summary(dir.path()).expect("unfinished");
+        assert_eq!(summary.remaining_count, 2);
+        assert_eq!(summary.next_step_id, "s1");
+        assert!(!summary.has_blocked);
+
+        let upd1 = tool
+            .execute(json!({
+                "action": "update",
+                "step_id": "s1",
+                "status": "done",
+                "touched_files": ["src/parser.rs"],
+                "last_verification": "code_search found 3 call sites"
+            }))
+            .await
+            .expect("update s1");
+        assert!(upd1.success);
+
+        let summary2 = active_plan_unfinished_summary(dir.path()).expect("unfinished 2");
+        assert_eq!(summary2.remaining_count, 1);
+        assert_eq!(summary2.next_step_id, "s2");
+
+        let upd2 = tool
+            .execute(json!({"action": "update", "step_id": "s2", "status": "done"}))
+            .await
+            .expect("update s2");
+        assert!(upd2.success);
+        assert!(active_plan_unfinished_summary(dir.path()).is_none());
+        assert!(render_active_plan_checkpoint(dir.path(), 2048).expect("done").is_none());
+    }
+}

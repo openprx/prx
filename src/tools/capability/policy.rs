@@ -11,8 +11,11 @@ pub fn core_dependency_is_available(name: &str, config: &crate::config::ToolTier
 pub(crate) fn plan_intercepts_tool(name: &str) -> bool {
     !matches!(
         name,
-        // Read tools: safe to run in plan mode.
+        // Read & planning tools: safe to run in plan mode.
         "file_read"
+            | "code_search"
+            | "find_files"
+            | "task_plan"
             | "grep"
             | "web_search"
             | "web_search_tool"

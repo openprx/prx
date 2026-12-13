@@ -16,7 +16,7 @@ pub struct AgentConfig {
     #[serde(default)]
     pub compact_context: bool,
     /// Max concurrent read-only tool calls in an iteration batch.
-    /// Defaults to 2 to preserve existing scheduler behavior.
+    /// Defaults to 8 for parallel codebase analysis and multi-file reading.
     #[serde(default = "default_read_only_tool_concurrency_window")]
     pub read_only_tool_concurrency_window: usize,
     /// Enables priority scheduling so foreground tool calls run before background batches.
@@ -317,7 +317,7 @@ impl Default for SelfSystemConfig {
 }
 
 pub(super) const fn default_read_only_tool_concurrency_window() -> usize {
-    2
+    8
 }
 
 pub(super) fn default_agent_low_priority_tools() -> Vec<String> {

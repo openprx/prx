@@ -76,40 +76,82 @@ impl FileEditTool {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing 'path' parameter"))?;
 
-        let old_string = args
-            .get("old_string")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow::anyhow!("Missing 'old_string' parameter"))?;
-
-        let new_string = args
-            .get("new_string")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow::anyhow!("Missing 'new_string' parameter"))?;
-
-        let replace_all = args
-            .get("replace_all")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
         let expected_sha256 = args
             .get("expected_sha256")
             .and_then(serde_json::Value::as_str)
             .map(str::to_string);
 
-        if old_string.is_empty() {
-            return Ok(ToolResult {
-                success: false,
-                output: String::new(),
-                error: Some("'old_string' must not be empty".into()),
-            });
-        }
+        let edit_specs: Vec<(String, String, bool)> =
+            if let Some(raw_edits) = args.get("edits").and_then(serde_json::Value::as_array) {
+                if raw_edits.is_empty() {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some("'edits' array must contain at least one edit".into()),
+                    });
+                }
+                let mut specs = Vec::with_capacity(raw_edits.len());
+                for (idx, item) in raw_edits.iter().enumerate() {
+                    let old_s = item
+                        .get("old_string")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| anyhow::anyhow!("Missing 'old_string' in edits[{idx}]"))?;
+                    let new_s = item
+                        .get("new_string")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| anyhow::anyhow!("Missing 'new_string' in edits[{idx}]"))?;
+                    let rep_all = item
+                        .get("replace_all")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    if old_s.is_empty() {
+                        return Ok(ToolResult {
+                            success: false,
+                            output: String::new(),
+                            error: Some(format!("'old_string' in edits[{idx}] must not be empty")),
+                        });
+                    }
+                    if old_s == new_s {
+                        return Ok(ToolResult {
+                            success: false,
+                            output: String::new(),
+                            error: Some(format!("'old_string' and 'new_string' in edits[{idx}] are identical")),
+                        });
+                    }
+                    specs.push((old_s.to_string(), new_s.to_string(), rep_all));
+                }
+                specs
+            } else {
+                let old_string = args
+                    .get("old_string")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("Missing 'old_string' parameter"))?;
+                let new_string = args
+                    .get("new_string")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("Missing 'new_string' parameter"))?;
+                let replace_all = args
+                    .get("replace_all")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
 
-        if old_string == new_string {
-            return Ok(ToolResult {
-                success: false,
-                output: String::new(),
-                error: Some("'old_string' and 'new_string' are identical; nothing to change".into()),
-            });
-        }
+                if old_string.is_empty() {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some("'old_string' must not be empty".into()),
+                    });
+                }
+
+                if old_string == new_string {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some("'old_string' and 'new_string' are identical; nothing to change".into()),
+                    });
+                }
+                vec![(old_string.to_string(), new_string.to_string(), replace_all)]
+            };
 
         if !crate::tools::effective_autonomy::call_policy(&self.security).can_act() {
             return Ok(ToolResult {
@@ -189,8 +231,6 @@ impl FileEditTool {
             })
             .transpose()?;
         let read_limit = experiment.as_ref().map(|stage| stage.scratch_limit());
-        let old_owned = old_string.to_string();
-        let new_owned = new_string.to_string();
         let path_label = path.to_string();
         let edit_result = crate::runtime::blocking::spawn_blocking(
             move || -> anyhow::Result<Result<super::atomic_file_cas::AtomicCasOutcome<usize>, String>> {
@@ -204,37 +244,55 @@ impl FileEditTool {
                     read_limit,
                     "edit",
                     |existing_opt| {
-                        let contents =
+                        let original =
                             existing_opt.ok_or_else(|| format!("File not found: {}", cas_target.display()))?;
-                        let occurrences = contents.matches(&old_owned).count();
-                        if occurrences == 0 {
-                            return Err(format!(
-                                "old_string not found in {path_label}; the file was not modified. \
-                                 Ensure it matches the file content exactly (including whitespace)."
-                            ));
+                        let mut working = original.to_string();
+                        let mut total_replacements = 0usize;
+                        let multi_batch = edit_specs.len() > 1;
+                        for (idx, (old_owned, new_owned, replace_all)) in edit_specs.iter().enumerate() {
+                            let occurrences = working.matches(old_owned.as_str()).count();
+                            let prefix = if multi_batch {
+                                format!("edits[{idx}]: ")
+                            } else {
+                                String::new()
+                            };
+                            if occurrences == 0 {
+                                return Err(format!(
+                                    "{prefix}old_string not found in {path_label}; the file was not modified. \
+                                     Ensure it matches the file content exactly (including whitespace)."
+                                ));
+                            }
+                            if !*replace_all && occurrences > 1 {
+                                return Err(format!(
+                                    "{prefix}old_string is not unique in {path_label}: found {occurrences} occurrences. \
+                                     The file was not modified. Add more surrounding context to make the match \
+                                     unique, or set replace_all=true to replace every occurrence."
+                                ));
+                            }
+                            let replacements = if *replace_all { occurrences } else { 1 };
+                            let Some(resulting_bytes) = replacements
+                                .checked_mul(old_owned.len())
+                                .and_then(|removed| working.len().checked_sub(removed))
+                                .and_then(|remaining| {
+                                    replacements
+                                        .checked_mul(new_owned.len())
+                                        .and_then(|added| remaining.checked_add(added))
+                                })
+                            else {
+                                let err = anyhow::anyhow!("file edit size overflow");
+                                let msg = err.to_string();
+                                fatal_error = Some(err);
+                                return Err(msg);
+                            };
+                            let _ = resulting_bytes;
+                            working = if *replace_all {
+                                working.replace(old_owned.as_str(), new_owned.as_str())
+                            } else {
+                                working.replacen(old_owned.as_str(), new_owned.as_str(), 1)
+                            };
+                            total_replacements = total_replacements.saturating_add(replacements);
                         }
-                        if !replace_all && occurrences > 1 {
-                            return Err(format!(
-                                "old_string is not unique in {path_label}: found {occurrences} occurrences. \
-                                 The file was not modified. Add more surrounding context to make the match \
-                                 unique, or set replace_all=true to replace every occurrence."
-                            ));
-                        }
-                        let replacements = if replace_all { occurrences } else { 1 };
-                        let Some(resulting_bytes) = replacements
-                            .checked_mul(old_owned.len())
-                            .and_then(|removed| contents.len().checked_sub(removed))
-                            .and_then(|remaining| {
-                                replacements
-                                    .checked_mul(new_owned.len())
-                                    .and_then(|added| remaining.checked_add(added))
-                            })
-                        else {
-                            let err = anyhow::anyhow!("file edit size overflow");
-                            let msg = err.to_string();
-                            fatal_error = Some(err);
-                            return Err(msg);
-                        };
+                        let resulting_bytes = working.len();
                         if let (Some(stage), Some(owner)) = (experiment.as_ref(), experiment_owner.as_ref()) {
                             match stage.prepare_native_write_owned(&workspace_root, &cas_target, resulting_bytes, owner)
                             {
@@ -252,12 +310,7 @@ impl FileEditTool {
                                 }
                             }
                         }
-                        let new_contents = if replace_all {
-                            contents.replace(&old_owned, &new_owned)
-                        } else {
-                            contents.replacen(&old_owned, &new_owned, 1)
-                        };
-                        Ok((new_contents, replacements))
+                        Ok((working, total_replacements))
                     },
                 );
                 if let Some(admission) = pending_admission {
@@ -308,13 +361,10 @@ impl Tool for FileEditTool {
     }
 
     fn description(&self) -> &str {
-        "Perform an exact string replacement in an existing file (like Claude Code's Edit). \
-         Reads the file, replaces 'old_string' with 'new_string', and writes it back. \
-         Prefer this over file_write for targeted edits to large files — it never rewrites \
-         unrelated content. By default 'old_string' must match exactly once: include enough \
-         surrounding context to make it unique. Set 'replace_all' to true to replace every \
-         occurrence (e.g. renaming a symbol). If 'old_string' is missing or not unique the file \
-         is left unchanged and an error is returned."
+        "Perform exact surgical string replacement(s) in an existing file. \
+         Supports either a single ('old_string', 'new_string') edit or an atomic multi-edit \
+         'edits' array ([{\"old_string\", \"new_string\", \"replace_all\"}]) applied in order \
+         all-or-nothing. Prefer this over file_write for targeted edits to large files."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -327,22 +377,35 @@ impl Tool for FileEditTool {
                 },
                 "old_string": {
                     "type": "string",
-                    "description": "The exact text to replace. Must match the file content verbatim, including whitespace and indentation."
+                    "description": "The exact text to replace (for single-edit mode). Must match the file content verbatim."
                 },
                 "new_string": {
                     "type": "string",
-                    "description": "The text to replace it with. Must differ from old_string."
+                    "description": "The replacement text (for single-edit mode). Must differ from old_string."
                 },
                 "replace_all": {
                     "type": "boolean",
                     "description": "Replace all occurrences instead of requiring a unique match. Default: false."
+                },
+                "edits": {
+                    "type": "array",
+                    "description": "Optional atomic batch of sequential edits to apply in one call instead of single old_string/new_string",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old_string": { "type": "string" },
+                            "new_string": { "type": "string" },
+                            "replace_all": { "type": "boolean" }
+                        },
+                        "required": ["old_string", "new_string"]
+                    }
                 },
                 "expected_sha256": {
                     "type": "string",
                     "description": "Optional SHA-256 hex digest expected before editing; rejects concurrent edits with revision_conflict if the file changed."
                 }
             },
-            "required": ["path", "old_string", "new_string"]
+            "required": ["path"]
         })
     }
 
@@ -503,11 +566,11 @@ mod tests {
         assert!(schema["properties"]["old_string"].is_object());
         assert!(schema["properties"]["new_string"].is_object());
         assert!(schema["properties"]["replace_all"].is_object());
+        assert!(schema["properties"]["edits"].is_object());
         let required = schema["required"].as_array().unwrap();
         assert!(required.contains(&json!("path")));
-        assert!(required.contains(&json!("old_string")));
-        assert!(required.contains(&json!("new_string")));
         assert!(!required.contains(&json!("replace_all")));
+        assert!(!required.contains(&json!("edits")));
     }
 
     // ① exactly-one-occurrence replacement succeeds
@@ -702,6 +765,55 @@ mod tests {
         assert_eq!(content, "hello", "read-only mode must not modify the file");
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn file_edit_atomic_multi_edit_applies_all_or_rolls_back_on_failure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("multi.rs");
+        std::fs::write(&file, "let a = 1;\nlet b = 2;\nlet c = 3;\n").expect("write");
+
+        let policy = Arc::new(SecurityPolicy {
+            autonomy: crate::security::AutonomyLevel::Full,
+            workspace_dir: dir.path().to_path_buf(),
+            ..SecurityPolicy::default()
+        });
+        let tool = FileEditTool::new(policy).with_workdir(Some(dir.path().to_path_buf()));
+
+        // Atomic failure: edit #1 matches, edit #2 fails -> file must stay untouched.
+        let fail_res = tool
+            .execute(json!({
+                "path": "multi.rs",
+                "edits": [
+                    {"old_string": "let a = 1;", "new_string": "let a = 10;"},
+                    {"old_string": "let z = 999;", "new_string": "let z = 0;"}
+                ]
+            }))
+            .await
+            .expect("fail batch");
+        assert!(!fail_res.success);
+        assert!(fail_res.error.as_deref().unwrap_or("").contains("edits[1]"));
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("read after fail"),
+            "let a = 1;\nlet b = 2;\nlet c = 3;\n"
+        );
+
+        // Atomic success: both edits apply cleanly in one call.
+        let ok_res = tool
+            .execute(json!({
+                "path": "multi.rs",
+                "edits": [
+                    {"old_string": "let a = 1;", "new_string": "let a = 10;"},
+                    {"old_string": "let c = 3;", "new_string": "let c = 30;"}
+                ]
+            }))
+            .await
+            .expect("ok batch");
+        assert!(ok_res.success, "error: {:?}", ok_res.error);
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("read after ok"),
+            "let a = 10;\nlet b = 2;\nlet c = 30;\n"
+        );
     }
 
     #[cfg(unix)]

@@ -1189,7 +1189,7 @@ impl DelegateLoopResources {
                 expose_stay_silent: false,
                 multimodal: &child_config.multimodal,
                 schedule: crate::agent::turn_request::TurnSchedule {
-                    read_only_tool_concurrency_window: 2,
+                    read_only_tool_concurrency_window: child_config.agent.read_only_tool_concurrency_window,
                     priority_scheduling_enabled: false,
                     low_priority_tool_names: vec![
                         "sessions_spawn".to_string(),

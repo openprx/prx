@@ -139,6 +139,9 @@ fn build_prompt_at_level(
     {
         builder = builder.add_section(Box::new(LearnedLessonsSection { text: lesson_block }));
     }
+    if let Ok(Some(plan_block)) = crate::tools::task_plan::render_active_plan_checkpoint(&config.workspace_dir, 2000) {
+        builder = builder.add_section(Box::new(ActivePlanSection { text: plan_block }));
+    }
     crate::channels::build_system_prompt_with_builder(
         builder,
         &config.workspace_dir,
@@ -158,6 +161,20 @@ struct LearnedLessonsSection {
 impl crate::agent::prompt::PromptSection for LearnedLessonsSection {
     fn name(&'_ self) -> &'_ str {
         "learned_operational_lessons"
+    }
+
+    fn build(&'_ self, _inputs: &'_ crate::agent::prompt::PromptContext<'_>) -> anyhow::Result<String> {
+        Ok(self.text.clone())
+    }
+}
+
+struct ActivePlanSection {
+    text: String,
+}
+
+impl crate::agent::prompt::PromptSection for ActivePlanSection {
+    fn name(&'_ self) -> &'_ str {
+        "active_autonomous_task_plan"
     }
 
     fn build(&'_ self, _inputs: &'_ crate::agent::prompt::PromptContext<'_>) -> anyhow::Result<String> {

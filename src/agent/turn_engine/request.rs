@@ -94,6 +94,9 @@ pub(super) async fn prepare_request(
         append_corrective_aside(&mut prepared_messages.messages, EMPTY_ASSISTANT_RESPONSE_RETRY_MESSAGE);
         state.inject_empty_response_retry_instruction = false;
     }
+    if let Some(plan_note) = state.inject_plan_continuation_instruction.take() {
+        append_corrective_aside(&mut prepared_messages.messages, &plan_note);
+    }
     let required_lookup_spec = context_lookup_required
         .then(|| {
             tool_specs

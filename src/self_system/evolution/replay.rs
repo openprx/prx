@@ -761,6 +761,9 @@ mod tests {
 
         let negatives = list_negative_results(dir.path(), Some(NegativeDomain::Replay), None, 10).expect("list neg");
         assert_eq!(negatives.len(), 1);
-        assert_eq!(negatives[0].outcome_kind, NegativeOutcomeKind::Diverged);
+        assert_eq!(
+            negatives.first().expect("first negative").outcome_kind,
+            NegativeOutcomeKind::Diverged
+        );
     }
 }

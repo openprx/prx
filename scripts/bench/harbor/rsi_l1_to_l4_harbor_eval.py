@@ -677,6 +677,9 @@ def run_live_prx_binary_e2e(prx_bin: Path, repo_root: Path | None) -> HarborRsiR
 
     with tempfile.TemporaryDirectory(prefix="prx-live-rsi-e2e-") as tmp_str:
         tmp = Path(tmp_str)
+        sub_tmp = tmp / "tmp"
+        sub_tmp.mkdir(mode=0o700)
+        os.chmod(sub_tmp, 0o700)
         cfg_dir = tmp / "cfg"
         cfg_dir.mkdir(mode=0o700)
         ws = cfg_dir / "workspace"
@@ -688,6 +691,7 @@ def run_live_prx_binary_e2e(prx_bin: Path, repo_root: Path | None) -> HarborRsiR
             env = {
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 "HOME": str(tmp),
+                "TMPDIR": str(sub_tmp),
                 "OPENPRX_CONFIG_DIR": str(target_cfg_dir),
                 "OPENPRX_WORKSPACE": str(target_ws),
             }
@@ -891,9 +895,13 @@ class TestHarborRsiE2E(unittest.TestCase):
             fake_bin.chmod(0o755)
 
             seen_cmds: list[list[str]] = []
+            seen_envs: list[dict[str, str]] = []
 
-            def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
                 seen_cmds.append(cmd)
+                env_val = kwargs.get("env")
+                if isinstance(env_val, dict):
+                    seen_envs.append({str(k): str(v) for k, v in env_val.items()})
                 return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="{}", stderr="")
 
             prev_cwd = Path.cwd()
@@ -906,6 +914,13 @@ class TestHarborRsiE2E(unittest.TestCase):
 
             self.assertTrue(seen_cmds, "expected subprocess.run invocations")
             self.assertEqual(seen_cmds[0][0], str(fake_bin))
+            self.assertTrue(seen_envs, "expected isolated subprocess env")
+            for env_map in seen_envs:
+                self.assertIn("TMPDIR", env_map)
+                self.assertTrue(
+                    env_map["TMPDIR"].startswith(env_map["HOME"]),
+                    f"TMPDIR must stay isolated inside HOME temp dir: {env_map}",
+                )
             propose_cmds = [cmd for cmd in seen_cmds if "propose-code" in cmd]
             self.assertTrue(propose_cmds, "expected `evolution propose-code` invocation")
             propose_cmd = propose_cmds[0]

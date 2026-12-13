@@ -13,6 +13,7 @@ pub mod browser_takeover;
 pub(crate) mod capability;
 pub(crate) mod chat_assignment;
 pub mod chat_profile_update;
+pub mod code_search;
 pub mod composio;
 pub mod config_reload;
 pub mod cron;
@@ -26,6 +27,7 @@ pub mod execution;
 pub mod file_edit;
 pub mod file_read;
 pub mod file_write;
+pub mod find_files;
 pub mod gateway;
 pub mod http_request;
 pub mod image;
@@ -67,6 +69,7 @@ pub mod skills;
 pub mod stay_silent;
 pub mod subagents;
 pub(crate) mod surface_owner;
+pub mod task_plan;
 pub(crate) mod tool_diff;
 pub mod traits;
 pub mod transcript_history_lookup;
@@ -82,6 +85,7 @@ pub use self::browser_takeover::{
     BrowserSessionStatusTool,
 };
 pub use self::chat_profile_update::ChatProfileUpdateTool;
+pub use self::code_search::CodeSearchTool;
 pub use self::composio::ComposioTool;
 pub use self::config_reload::ConfigReloadTool;
 pub use self::cron::CronTool;
@@ -103,6 +107,7 @@ pub use self::execution::{
 pub use self::file_edit::FileEditTool;
 pub use self::file_read::FileReadTool;
 pub use self::file_write::FileWriteTool;
+pub use self::find_files::FindFilesTool;
 pub use self::gateway::GatewayTool;
 pub use self::http_request::HttpRequestTool;
 pub use self::image::ImageTool;
@@ -132,6 +137,7 @@ pub use self::shell::ShellTool;
 pub use self::skills::{SkillExecuteTool, SkillReadTool, SkillsListTool, SkillsManageTool};
 pub use self::stay_silent::{STAY_SILENT_TOOL_NAME, StaySilentTool};
 pub use self::subagents::SubagentsTool;
+pub use self::task_plan::TaskPlanTool;
 pub use self::traits::{Tool, ToolCategory, ToolResult, ToolSpec, ToolTier};
 pub use self::transcript_history_lookup::{TRANSCRIPT_HISTORY_LOOKUP_TOOL_NAME, TranscriptHistoryLookupTool};
 pub use self::web_fetch::WebFetchTool;
@@ -146,6 +152,9 @@ pub const STATIC_PUBLIC_TOOL_NAMES: &[&str] = &[
     "file_read",
     "file_write",
     "file_edit",
+    "code_search",
+    "find_files",
+    "task_plan",
     "web_search_tool",
     "web_fetch",
     "http_request",
@@ -408,12 +417,15 @@ pub fn default_tools(policy_handle: SecurityRef) -> BoxedToolList {
 #[must_use]
 pub fn default_tools_with_runtime(policy: SecurityRef, rt: RuntimeRef) -> BoxedToolList {
     let root_dir = crate::security::path_policy::effective_root(None, &policy).to_path_buf();
-    let core_array: [Box<dyn Tool>; 5] = [
+    let core_array: [Box<dyn Tool>; 8] = [
         Box::new(capability::search_tool::CapabilitySearchTool),
         Box::new(ShellTool::new(rt, root_dir).with_path_policy(Arc::clone(&policy))),
         Box::new(FileReadTool::new(Arc::clone(&policy), false)),
         Box::new(FileWriteTool::new(Arc::clone(&policy))),
-        Box::new(FileEditTool::new(policy)),
+        Box::new(FileEditTool::new(Arc::clone(&policy))),
+        Box::new(CodeSearchTool::new(Arc::clone(&policy))),
+        Box::new(FindFilesTool::new(Arc::clone(&policy))),
+        Box::new(TaskPlanTool::new(policy)),
     ];
     BoxedToolList::from(core_array)
 }
@@ -563,6 +575,9 @@ pub fn all_tools_with_runtime_ext_and_extensions(
         Arc::new(FileReadTool::new(Arc::clone(policy_handle), acl_flag).with_workdir(Some(working_root.clone()))),
         Arc::new(FileWriteTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root.clone()))),
         Arc::new(FileEditTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root.clone()))),
+        Arc::new(CodeSearchTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root.clone()))),
+        Arc::new(FindFilesTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root.clone()))),
+        Arc::new(TaskPlanTool::new(Arc::clone(policy_handle))),
         Arc::new(ReplyAttachTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root))),
         Arc::new(ProxyConfigTool::new(live_cfg.clone(), Arc::clone(policy_handle))),
         Arc::new(PushoverTool::new(Arc::clone(policy_handle), ws_buf.clone())),
@@ -851,7 +866,7 @@ mod tests {
 
     #[unit_test]
     fn static_public_tool_inventory_is_complete_unique_and_documented() {
-        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 63);
+        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 66);
         let unique = STATIC_PUBLIC_TOOL_NAMES.iter().copied().collect::<HashSet<_>>();
         assert_eq!(unique.len(), STATIC_PUBLIC_TOOL_NAMES.len());
 

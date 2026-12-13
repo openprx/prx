@@ -84,6 +84,7 @@ const ORCHESTRATION: &str = concat!(
     memory_capabilities!(),
     scheduling!(),
     lifecycle!(),
+    "\nFor multi-step analysis or coding work: inspect relevant files and references in parallel before editing, decompose non-trivial work into ordered verifiable steps with explicit completion checks, make surgical edits, immediately run targeted build/test checks and iterate on full diagnostics until green, and do not stop partway while unfinished non-blocked steps remain.\n",
     "Never claim or simulate a capability that is absent."
 );
 

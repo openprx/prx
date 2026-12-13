@@ -505,7 +505,10 @@ mod tests {
         }
         let active_list = list_lessons(dir.path(), Some("rust"), false, 10).expect("list active");
         assert_eq!(active_list.len(), 1);
-        assert_eq!(active_list[0].lesson_id, first.lesson_id);
+        assert_eq!(
+            active_list.first().expect("first active lesson").lesson_id,
+            first.lesson_id
+        );
 
         let block = render_lesson_context(dir.path(), &["rust"], 5, 2048)
             .expect("render context")

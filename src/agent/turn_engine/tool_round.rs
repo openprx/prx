@@ -284,6 +284,13 @@ pub(super) async fn run_tools(
     if individual_results.iter().any(|result| result.executed) {
         state.executed_any_tool_call = true;
     }
+    if tool_calls
+        .iter()
+        .zip(individual_results.iter())
+        .any(|(call, result)| call.name == "task_plan" && result.executed && result.succeeded())
+    {
+        state.used_task_plan_tool = true;
+    }
 
     // K-H3: the tool-result context hooks may replace the text the model reads
     // back or add a note. The notify event and the failure counters keep the raw

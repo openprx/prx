@@ -20,6 +20,20 @@ pub(super) fn parameters_contract() -> Value {
                 "type": "string",
                 "description": "File path, relative to the working directory or absolute when policy permits"
             },
+            "start_line": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Optional 1-based start line (inclusive) to read a focused slice of a large file"
+            },
+            "end_line": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Optional 1-based end line (inclusive); defaults to start_line + 399 when start_line is set"
+            },
+            "with_line_numbers": {
+                "type": "boolean",
+                "description": "Prefix lines with 1-based line numbers (defaults to true when start_line/end_line is set, false otherwise)"
+            },
             "max_bytes": {
                 "type": "integer",
                 "minimum": 0,
@@ -128,6 +142,69 @@ pub(super) async fn read_verified_file(canonical_target: &Path, args: &Value) ->
             "File too large: {} bytes (limit: {FILE_READ_HARD_CAP_BYTES} bytes)",
             meta.len()
         ));
+    }
+
+    let start_line = args
+        .get("start_line")
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .filter(|&v| v >= 1);
+    let end_line = args
+        .get("end_line")
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .filter(|&v| v >= 1);
+    let line_slice_requested = start_line.is_some() || end_line.is_some();
+    let with_line_numbers = args
+        .get("with_line_numbers")
+        .and_then(Value::as_bool)
+        .unwrap_or(line_slice_requested);
+
+    if line_slice_requested || with_line_numbers {
+        let text = match tokio::fs::read_to_string(canonical_target).await {
+            Ok(t) => t,
+            Err(io_err) => return failed_read_result(format!("Failed to read file: {io_err}")),
+        };
+        let all_lines: Vec<&str> = text.lines().collect();
+        let total_lines = all_lines.len();
+        if total_lines == 0 {
+            return succeeded_read_result("[empty file: 0 lines]".to_string());
+        }
+        let from_1 = start_line.unwrap_or(1).min(total_lines);
+        let to_1 = end_line
+            .unwrap_or_else(|| {
+                if start_line.is_some() {
+                    from_1.saturating_add(399)
+                } else {
+                    total_lines
+                }
+            })
+            .min(total_lines);
+        if to_1 < from_1 {
+            return failed_read_result(format!(
+                "Invalid line range: end_line ({to_1}) is less than start_line ({from_1})"
+            ));
+        }
+        let mut out = format!("[lines {from_1}-{to_1} of {total_lines}]\n");
+        for line_no in from_1..=to_1 {
+            if let Some(content) = all_lines.get(line_no.saturating_sub(1)) {
+                if with_line_numbers {
+                    out.push_str(&format!("{line_no}: {content}\n"));
+                } else {
+                    out.push_str(content);
+                    out.push('\n');
+                }
+            }
+        }
+        if let Some(budget) = requested_byte_budget(args) {
+            let budget_usize = usize::try_from(budget).unwrap_or(usize::MAX);
+            if out.len() > budget_usize {
+                let aligned = clamp_to_valid_utf8_prefix(out.into_bytes(), budget_usize);
+                out = String::from_utf8(aligned).unwrap_or_default();
+                out.push_str(&format!("\n[content truncated: {budget} byte limit]"));
+            }
+        }
+        return succeeded_read_result(out);
     }
 
     if let Some(budget) = requested_byte_budget(args) {

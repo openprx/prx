@@ -57,7 +57,7 @@ min_coverage = 0.75
 async fn agent_config_defaults() {
     let cfg = AgentConfig::default();
     assert!(!cfg.compact_context);
-    assert_eq!(cfg.read_only_tool_concurrency_window, 2);
+    assert_eq!(cfg.read_only_tool_concurrency_window, 8);
     assert!(!cfg.priority_scheduling_enabled);
     assert_eq!(cfg.low_priority_tools, default_agent_low_priority_tools());
 }

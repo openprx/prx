@@ -116,6 +116,34 @@ pub(super) async fn finish_text_reply(
             anyhow::bail!("model returned a tool-summary-only response after one corrective retry");
         }
     }
+    // Anti-premature-stop continuation guard for long-running autonomous plans:
+    // when this turn actively maintained a `task_plan` that still has unfinished
+    // non-blocked steps, nudge the model (bounded to 2 nudges per turn) to keep
+    // executing with tools instead of stopping halfway.
+    if state.used_task_plan_tool && state.plan_continuation_nudges < 2 && !turn.chat_mode.intercepts_writes() {
+        let ws = &turn.service.security().workspace_dir;
+        if let Some(summary) = crate::tools::task_plan::active_plan_unfinished_summary(ws)
+            && !summary.has_blocked
+        {
+            state.plan_continuation_nudges = state.plan_continuation_nudges.saturating_add(1);
+            let checkpoint = crate::tools::task_plan::render_active_plan_checkpoint(ws, 1600)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            state.inject_plan_continuation_instruction = Some(format!(
+                "Autonomous continuation checkpoint: your active `task_plan` still has {} unfinished step(s) \
+                 ({}/{} done; next: `{}` — {}). Do not stop partway; continue executing the next step with tools \
+                 until every step is verified `done` (or explicitly marked `blocked` with root cause).\n\n{}",
+                summary.remaining_count,
+                summary.done_count,
+                summary.total_count,
+                summary.next_step_id,
+                summary.next_step_title,
+                checkpoint
+            ));
+            return Ok(TextReply::Retry);
+        }
+    }
     // One outbound middleware pass per accepted, delivered turn. Every
     // retry, repair and marker guard above has accepted this response,
     // and nothing below can replace it: the next statements stream it,

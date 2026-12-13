@@ -129,6 +129,13 @@ pub(super) async fn recover_from_overflow(
         };
         if let Some((before, replacement_floor)) = compaction {
             durable_applied = true;
+            if let Ok(Some(plan_checkpoint)) =
+                crate::tools::task_plan::render_active_plan_checkpoint(&turn.service.security().workspace_dir, 1800)
+            {
+                state.inject_plan_continuation_instruction = Some(format!(
+                    "Context compaction completed. Resume seamlessly from your surviving active task plan:\n\n{plan_checkpoint}"
+                ));
+            }
             report_durable_compaction(
                 &runtime_adapter,
                 Some(before),
