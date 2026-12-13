@@ -158,6 +158,52 @@ pub(crate) fn neutralise_reference_tags(text: &str) -> String {
         .replace("[/document_ingest_ref]", "[/document_ingest_ref ]")
 }
 
+const SHELL_HEAD_TAIL_MARKER: &str = "\n\n... [middle omitted; showing head + tail] ...\n\n";
+
+/// Build an inline preview of `masked` within `max_inline_chars` bytes.
+///
+/// For `shell` outputs, compiler diagnostics, stack traces, and test failure
+/// summaries normally appear at the tail of long build/test logs, so a 30/70
+/// head+tail split is preserved when `max_inline_chars >= 512`.
+fn build_inline_preview(tool_name: &str, masked: &str, max_inline_chars: usize) -> (String, usize) {
+    if tool_name == "shell"
+        && max_inline_chars >= 512
+        && masked.len() > max_inline_chars
+        && max_inline_chars > SHELL_HEAD_TAIL_MARKER.len() + 64
+    {
+        let avail = max_inline_chars.saturating_sub(SHELL_HEAD_TAIL_MARKER.len());
+        let head_budget = (avail.saturating_mul(3)) / 10;
+        let tail_budget = avail.saturating_sub(head_budget);
+        let head_end = masked
+            .char_indices()
+            .map(|(i, _)| i)
+            .take_while(|&i| i <= head_budget)
+            .last()
+            .unwrap_or(0);
+        let target_tail_start = masked.len().saturating_sub(tail_budget);
+        let tail_start = masked
+            .char_indices()
+            .map(|(i, _)| i)
+            .find(|&i| i >= target_tail_start)
+            .unwrap_or(masked.len());
+        if head_end < tail_start {
+            let head = masked.get(..head_end).unwrap_or("");
+            let tail = masked.get(tail_start..).unwrap_or("");
+            let combined = format!("{head}{SHELL_HEAD_TAIL_MARKER}{tail}");
+            let len = combined.len();
+            return (combined, len);
+        }
+    }
+    let boundary = masked
+        .char_indices()
+        .map(|(i, _)| i)
+        .take_while(|&i| i <= max_inline_chars)
+        .last()
+        .unwrap_or(0);
+    let head = masked.get(..boundary).unwrap_or("");
+    (head.to_owned(), boundary)
+}
+
 /// Compact a large tool result before inserting it into LLM history.
 ///
 /// This is the Phase-0 document-ingest spike: the full document backend is not
@@ -184,13 +230,7 @@ pub(super) fn compact_tool_result_for_history_with_status(
         return crate::security::redaction::redact_secrets(&neutral);
     }
     let masked = crate::security::redaction::redact_secrets(&neutral);
-    let boundary = masked
-        .char_indices()
-        .map(|(i, _)| i)
-        .take_while(|&i| i <= max_inline_chars)
-        .last()
-        .unwrap_or(0);
-    let preview = &masked[..boundary];
+    let (preview, boundary) = build_inline_preview(tool_name, &masked, max_inline_chars);
     // A reference is written only for a document that was stored. Without a
     // stored copy the cut is stated plainly and nothing points at a document.
     if status != PERSISTED_DOCUMENT_STATUS {

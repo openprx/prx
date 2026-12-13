@@ -14,7 +14,9 @@ pub(crate) fn plan_intercepts_tool(name: &str) -> bool {
         // Read & planning tools: safe to run in plan mode.
         "file_read"
             | "code_search"
+            | "code_outline"
             | "find_files"
+            | "git_inspect"
             | "task_plan"
             | "grep"
             | "web_search"

@@ -116,3 +116,19 @@ fn the_inline_tool_result_budget_keeps_a_preview_when_the_window_is_spent() {
         "the stub must carry a preview of the result, not only a reference to it"
     );
 }
+
+#[test]
+fn compact_shell_output_preserves_head_and_tail_errors() {
+    let head = "Compiling openprx v0.9.16\n";
+    let middle = "   Compiling filler_crate v1.0.0\n".repeat(400);
+    let tail = "\nerror[E0308]: mismatched types\ntest result: FAILED. 0 passed; 1 failed;\n";
+    let content = format!("{head}{middle}{tail}");
+    let compacted =
+        compact_tool_result_for_history_with_status("shell", &content, 2048, "persisted_document_backend", true);
+
+    assert!(compacted.starts_with(head));
+    assert!(compacted.contains("middle omitted; showing head + tail"));
+    assert!(compacted.contains("error[E0308]: mismatched types"));
+    assert!(compacted.contains("test result: FAILED. 0 passed; 1 failed;"));
+    assert!(compacted.contains("[document_ingest_ref]"));
+}

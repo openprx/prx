@@ -1,8 +1,8 @@
 # Install PRX
 
-This page tracks the installer contract in this tree: Cargo.toml `0.9.0`
+This page tracks the installer contract in this tree: `Cargo.toml` (`0.9.16`)
 and `rust-version = 1.100.1`. The binary installer downloads the latest GitHub
-Release (v0.8.167); there is no v0.9.0 tag.
+Release (currently `v0.9.6`, or pass `--version <tag>` for an explicit release).
 
 ## Linux and macOS
 

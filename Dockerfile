@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Multi-stage OpenPRX v0.9.6 container build (`dev` Debian runtime and `release` distroless image).
+# Multi-stage OpenPRX container build (`dev` Debian runtime and `release` distroless image).
 
 FROM rust:1.100.1-slim@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS builder
 
@@ -20,10 +20,10 @@ COPY benches ./benches
 COPY src ./src
 
 ARG PRX_BUILD_COMMIT=unknown
-RUN mkdir -p console/dist && \
-    --mount=type=cache,id=openprx-cargo-reg,sharing=locked,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,id=openprx-cargo-reg,sharing=locked,target=/usr/local/cargo/registry \
     --mount=type=cache,id=openprx-cargo-git,sharing=locked,target=/usr/local/cargo/git \
     --mount=type=cache,id=openprx-cargo-tgt,sharing=locked,target=/build/openprx/target \
+    mkdir -p console/dist && \
     PRX_BUILD_COMMIT="${PRX_BUILD_COMMIT}" cargo build --locked --release --bin prx --bin prx-node && \
     install -Dm0755 target/release/prx /out/bin/prx && \
     install -Dm0755 target/release/prx-node /out/bin/prx-node && \

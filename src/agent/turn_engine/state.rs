@@ -105,6 +105,10 @@ pub(super) struct TurnState {
     pub(super) any_turn_had_fallback: bool,
     pub(super) consecutive_failures: HashMap<String, usize>,
     pub(super) unrecoverable_failures: HashMap<String, u8>,
+    /// Canonical `(tool_name, args_json)` of the immediately preceding tool call
+    /// and how many consecutive identical invocations have occurred (thrash guard).
+    pub(super) last_call_signature: Option<String>,
+    pub(super) consecutive_identical_calls: usize,
     pub(super) tool_summary_retry_attempted: bool,
     pub(super) inject_tool_summary_retry_instruction: bool,
     /// Whether this turn ever really dispatched a tool batch. A response that
@@ -141,6 +145,8 @@ impl TurnState {
             any_turn_had_fallback: false,
             consecutive_failures: HashMap::new(),
             unrecoverable_failures: HashMap::new(),
+            last_call_signature: None,
+            consecutive_identical_calls: 0,
             tool_summary_retry_attempted: false,
             inject_tool_summary_retry_instruction: false,
             executed_any_tool_call: false,

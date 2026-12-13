@@ -26,6 +26,33 @@ for suffix in linux-amd64 linux-arm64 macos-amd64 macos-arm64 windows-amd64; do
     grep -q "prx-${suffix}" "$release_workflow" || fail "release workflow is missing prx-${suffix}"
 done
 
+# Ensure install.ps1 points users to the live `prx init --interactive` CLI subcommand.
+grep -q "prx init --interactive" "$repo_root/install.ps1" \
+    || fail "install.ps1 must recommend 'prx init --interactive'"
+if grep -q "prx onboard" "$repo_root/install.ps1"; then
+    fail "install.ps1 references removed 'prx onboard' subcommand"
+fi
+
+# Ensure Dockerfile BuildKit --mount flags always precede shell commands on RUN instructions.
+awk '
+    /^RUN[[:space:]]/ { in_run = 1; seen_cmd = 0; line = substr($0, 5) }
+    in_run && !/^RUN[[:space:]]/ { line = $0 }
+    in_run {
+        gsub(/^[[:space:]]+/, "", line)
+        if (line ~ /^--mount=/) {
+            if (seen_cmd) {
+                print "Dockerfile line " NR ": --mount appears after shell command" > "/dev/stderr"
+                exit 1
+            }
+        } else if (line != "" && line !~ /^#/) {
+            seen_cmd = 1
+        }
+        if ($0 !~ /\\[[:space:]]*$/) {
+            in_run = 0
+        }
+    }
+' "$repo_root/Dockerfile" || fail "Dockerfile --mount placement invalid"
+
 fixture_dir="$temp_dir/fixtures"
 mock_bin="$temp_dir/mock-bin"
 install_dir="$temp_dir/install/bin"

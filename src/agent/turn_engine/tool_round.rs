@@ -352,6 +352,7 @@ pub(super) async fn run_tools(
     // mode. The native-history branch below reuses the document status captured
     // here instead of persisting a second time.
     let mut document_statuses: Vec<&'static str> = Vec::with_capacity(individual_results.len());
+    let mut repeated_hints: Vec<String> = Vec::with_capacity(individual_results.len());
     // A memory read of this batch that printed a key a later call of the batch
     // forgot is stored without that text; the rows are written below, after
     // the forget's sweep ran, so the sweep never saw them.
@@ -441,8 +442,9 @@ pub(super) async fn run_tools(
             }
         }
 
-        // Track consecutive failures per tool for repeated-failure hints.
-        let repeated_hint = if success {
+        // Track consecutive failures per tool and identical-call thrashing so both
+        // XML/prompt and native tool-calling modes break unproductive loops early.
+        let mut repeated_hint = if success {
             state.consecutive_failures.remove(&call.name);
             String::new()
         } else {
@@ -450,13 +452,32 @@ pub(super) async fn run_tools(
             *count += 1;
             if *count >= 2 {
                 format!(
-                    "\n[System: tool '{}' has failed {} times consecutively. Consider a different approach or tool.]",
+                    "\n[System: tool '{}' has failed {} times consecutively. Stop retrying the same failing call; inspect the root cause, update task_plan if needed, and try a different approach or tool.]",
                     call.name, count
                 )
             } else {
                 String::new()
             }
         };
+        let call_signature = format!(
+            "{}:{}",
+            call.name,
+            serde_json::to_string(&call.arguments).unwrap_or_default()
+        );
+        if state.last_call_signature.as_deref() == Some(call_signature.as_str()) {
+            state.consecutive_identical_calls = state.consecutive_identical_calls.saturating_add(1);
+        } else {
+            state.last_call_signature = Some(call_signature);
+            state.consecutive_identical_calls = 1;
+        }
+        if state.consecutive_identical_calls >= 3 {
+            let _ = write!(
+                repeated_hint,
+                "\n[System: you called '{}' with identical arguments {} times consecutively without changing strategy. Stop repeating this call; synthesize what you already observed, update task_plan, and take a different next step.]",
+                call.name, state.consecutive_identical_calls
+            );
+        }
+        repeated_hints.push(repeated_hint.clone());
 
         // FIX-P2-02: keep a verbatim, read-only, untrusted copy of successful
         // external content fetches (web_fetch / http_request / file_read).
@@ -585,9 +606,15 @@ pub(super) async fn run_tools(
                 document_status,
                 chunk_reader,
             );
+            let native_hint = repeated_hints.get(index).map_or("", String::as_str);
+            let native_content = if native_hint.is_empty() {
+                truncated_result
+            } else {
+                format!("{truncated_result}{native_hint}")
+            };
             let tool_msg = serde_json::json!({
                 "tool_call_id": native_call.id,
-                "content": truncated_result,
+                "content": native_content,
             });
             result_messages.push(ChatMessage::tool(tool_msg.to_string()));
         }

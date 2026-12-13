@@ -18,7 +18,9 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     // Filesystem / memory reads.
     "file_read",
     "code_search",
+    "code_outline",
     "find_files",
+    "git_inspect",
     "memory_recall",
     "memory_search",
     "memory_get",

@@ -4,6 +4,29 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.16] - 2026-12-13
+
+### Added
+
+- **Native Structural Code Outline Tool (`src/tools/code_outline.rs`)**:
+  - Added pure-Rust, read-only, parallel-safe `code_outline` to extract declarations (`fn`, `struct`, `enum`, `trait`, `impl`, `mod`, `class`, `interface`, `def`, `func`, `type`) with exact 1-based line numbers across Rust, TypeScript/JavaScript, Python, Go, and C-style files while skipping `.git`, `target`, and `node_modules`.
+- **Hardened Read-Only Git Inspection Tool (`src/tools/git_inspect.rs`)**:
+  - Added parallel-safe `git_inspect` (`status`, `diff`, `log`, `show`, `branch`) built on `crate::security::git_launch::git_command` with stripped environment, neutralized repository hooks, `DIFF_SAFETY_ARGS`, bounded 32 KiB output, timeout + `kill_on_drop`, and flag-injection guards (`--` path separation).
+- **Multi-Plan Concurrent Worker Isolation (`src/tools/task_plan.rs`)**:
+  - Added optional `plan_id` (sanitized slug isolating concurrent subagent/session plans under `<workspace>/self/plans/plan_<slug>.json`), `action = "list"`, and optional per-step `verify_cmd` rendering in checkpoints.
+
+### Fixed
+
+- **Native Tool-Calling Loop & Identical-Call Thrash Guard (`src/agent/turn_engine/tool_round.rs`, `state.rs`)**:
+  - Delivered `repeated_hint` into native `tool_calls` results (previously only appended in XML/prompt mode) and added consecutive identical `(tool_name, args)` thrash detection (`>= 3` repeats) to break unproductive autonomous loops early.
+- **Head + Tail Preservation for Oversized `shell` Outputs (`src/agent/tool_result_recording.rs`)**:
+  - Preserved a 30/70 head+tail split for oversized `shell` outputs (`max_inline_chars >= 512`) so compiler errors, stack traces, and `FAILED` test summaries at the tail remain immediately visible alongside the `[document_ingest_ref]` anchor.
+- **R15 Packaging & Toolchain Gate Convergence (`R15-W5-D1..D4`)**:
+  - Moved Dockerfile BuildKit `--mount=type=cache,...` flags directly onto the `RUN` instruction (`Dockerfile:23-26`) and added a static Dockerfile `--mount` ordering assertion to `scripts/ci/installer_contract_gate.sh` (`R15-W5-D1`).
+  - Updated `install.ps1` next-step guidance from removed `prx onboard --interactive` to `prx init --interactive` with an installer contract assertion (`R15-W5-D2`).
+  - Synchronized `docs/one-click-bootstrap.md` with current `Cargo.toml` and latest GitHub Release `v0.9.6` (`R15-W5-D3`).
+  - Replaced bash-4-only `mapfile` in `scripts/ci/rust_toolchain_sync_gate.sh` with a portable `while IFS= read -r` loop verified on both stock macOS Bash 3.2 and Homebrew Bash 5 (`R15-W5-D4`).
+
 ## [0.9.15] - 2026-12-13
 
 ### Added

@@ -16,7 +16,12 @@ test -n "$toolchain_version"
 test "$cargo_version" = "$toolchain_version"
 test "$docker_version" = "$toolchain_version"
 
-mapfile -t workflow_versions < <(
+workflow_versions=()
+while IFS= read -r ver; do
+    if [ -n "$ver" ]; then
+        workflow_versions+=("$ver")
+    fi
+done < <(
     grep -rhoE 'toolchain: [0-9]+\.[0-9]+\.[0-9]+' .github/workflows \
         | awk '{print $2}' \
         | sort -u

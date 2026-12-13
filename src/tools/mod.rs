@@ -13,6 +13,7 @@ pub mod browser_takeover;
 pub(crate) mod capability;
 pub(crate) mod chat_assignment;
 pub mod chat_profile_update;
+pub mod code_outline;
 pub mod code_search;
 pub mod composio;
 pub mod config_reload;
@@ -29,6 +30,7 @@ pub mod file_read;
 pub mod file_write;
 pub mod find_files;
 pub mod gateway;
+pub mod git_inspect;
 pub mod http_request;
 pub mod image;
 pub mod image_info;
@@ -85,6 +87,7 @@ pub use self::browser_takeover::{
     BrowserSessionStatusTool,
 };
 pub use self::chat_profile_update::ChatProfileUpdateTool;
+pub use self::code_outline::CodeOutlineTool;
 pub use self::code_search::CodeSearchTool;
 pub use self::composio::ComposioTool;
 pub use self::config_reload::ConfigReloadTool;
@@ -109,6 +112,7 @@ pub use self::file_read::FileReadTool;
 pub use self::file_write::FileWriteTool;
 pub use self::find_files::FindFilesTool;
 pub use self::gateway::GatewayTool;
+pub use self::git_inspect::GitInspectTool;
 pub use self::http_request::HttpRequestTool;
 pub use self::image::ImageTool;
 pub use self::image_info::ImageInfoTool;
@@ -153,7 +157,9 @@ pub const STATIC_PUBLIC_TOOL_NAMES: &[&str] = &[
     "file_write",
     "file_edit",
     "code_search",
+    "code_outline",
     "find_files",
+    "git_inspect",
     "task_plan",
     "web_search_tool",
     "web_fetch",
@@ -417,14 +423,16 @@ pub fn default_tools(policy_handle: SecurityRef) -> BoxedToolList {
 #[must_use]
 pub fn default_tools_with_runtime(policy: SecurityRef, rt: RuntimeRef) -> BoxedToolList {
     let root_dir = crate::security::path_policy::effective_root(None, &policy).to_path_buf();
-    let core_array: [Box<dyn Tool>; 8] = [
+    let core_array: [Box<dyn Tool>; 10] = [
         Box::new(capability::search_tool::CapabilitySearchTool),
         Box::new(ShellTool::new(rt, root_dir).with_path_policy(Arc::clone(&policy))),
         Box::new(FileReadTool::new(Arc::clone(&policy), false)),
         Box::new(FileWriteTool::new(Arc::clone(&policy))),
         Box::new(FileEditTool::new(Arc::clone(&policy))),
         Box::new(CodeSearchTool::new(Arc::clone(&policy))),
+        Box::new(CodeOutlineTool::new(Arc::clone(&policy))),
         Box::new(FindFilesTool::new(Arc::clone(&policy))),
+        Box::new(GitInspectTool::new(Arc::clone(&policy))),
         Box::new(TaskPlanTool::new(policy)),
     ];
     BoxedToolList::from(core_array)
@@ -576,7 +584,9 @@ pub fn all_tools_with_runtime_ext_and_extensions(
         Arc::new(FileWriteTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root.clone()))),
         Arc::new(FileEditTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root.clone()))),
         Arc::new(CodeSearchTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root.clone()))),
+        Arc::new(CodeOutlineTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root.clone()))),
         Arc::new(FindFilesTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root.clone()))),
+        Arc::new(GitInspectTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root.clone()))),
         Arc::new(TaskPlanTool::new(Arc::clone(policy_handle))),
         Arc::new(ReplyAttachTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root))),
         Arc::new(ProxyConfigTool::new(live_cfg.clone(), Arc::clone(policy_handle))),
@@ -866,7 +876,7 @@ mod tests {
 
     #[unit_test]
     fn static_public_tool_inventory_is_complete_unique_and_documented() {
-        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 66);
+        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 68);
         let unique = STATIC_PUBLIC_TOOL_NAMES.iter().copied().collect::<HashSet<_>>();
         assert_eq!(unique.len(), STATIC_PUBLIC_TOOL_NAMES.len());
 

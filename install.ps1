@@ -83,7 +83,7 @@ try {
     & $destination --version
     Write-Host ""
     Write-Host "Next:"
-    Write-Host "  prx onboard --interactive"
+    Write-Host "  prx init --interactive"
     Write-Host ""
     Write-Host "Optional daemon service:"
     Write-Host "  prx service install"
