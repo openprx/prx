@@ -6,7 +6,7 @@ use crate::providers::catalog::discovery::{self, DiscoveredModel};
 use crate::providers::{
     canonical_china_provider_name, is_docker_model_runner_alias, is_exo_alias, is_foundry_local_alias,
     is_huggingface_alias, is_lemonade_alias, is_litellm_alias, is_llamacpp_alias, is_lmstudio_alias, is_mlx_lm_alias,
-    is_omlx_alias, is_qwen_oauth_alias, is_sglang_alias, is_vllm_alias, is_vllm_mlx_alias,
+    is_omlx_alias, is_qwen_oauth_alias, is_sglang_alias, is_tensvode_alias, is_vllm_alias, is_vllm_mlx_alias,
 };
 use anyhow::{Context, Result, bail};
 use console::style;
@@ -59,6 +59,9 @@ pub(crate) fn canonical_provider_name(provider_name: &str) -> &str {
     if is_mlx_lm_alias(provider_name) {
         return "mlx-lm";
     }
+    if is_tensvode_alias(provider_name) {
+        return "tensvode";
+    }
     if is_huggingface_alias(provider_name) {
         return "huggingface";
     }
@@ -95,6 +98,7 @@ pub(crate) fn allows_unauthenticated_model_fetch(provider_name: &str) -> bool {
             | "omlx"
             | "vllm-mlx"
             | "mlx-lm"
+            | "tensvode"
             | "compatible"
             | "venice"
             | "astrai"
@@ -266,6 +270,7 @@ pub(crate) fn supports_live_model_fetch(provider_name: &str) -> bool {
             | "omlx"
             | "vllm-mlx"
             | "mlx-lm"
+            | "tensvode"
             | "huggingface"
             | "compatible"
             | "astrai"
@@ -316,6 +321,7 @@ pub(crate) fn models_endpoint_for_provider(provider_name: &str) -> Option<&'stat
             "omlx" => Some("http://localhost:8000/v1/models"),
             "vllm-mlx" => Some("http://localhost:8000/v1/models"),
             "mlx-lm" => Some("http://localhost:8080/v1/models"),
+            "tensvode" => Some("http://127.0.0.1:18080/v1/models"),
             "huggingface" => Some("https://router.huggingface.co/v1/models"),
             _ => None,
         },

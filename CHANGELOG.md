@@ -4,7 +4,12 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
-## [0.9.11] - 2026-12-11
+## [0.9.11] - 2026-12-13
+
+### Added
+
+- **Built-In `tensvode` (`tv`) Local OpenAI-Compatible Provider**:
+  - Registered `tensvode` (alias `tv`, default endpoint `http://127.0.0.1:18080/v1`) across provider aliases, factory, catalog metadata, unauthenticated live `/v1/models` discovery, `prx init` Tier 5 local runtime wizard & loopback port detection across all 15 CLI locales, Gateway `/api/providers/local/probe`, Web Console provider catalog & quick-connect, and provider documentation.
 
 ### Fixed
 

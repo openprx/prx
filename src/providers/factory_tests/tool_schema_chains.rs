@@ -255,6 +255,47 @@ fn factory_llamacpp() {
 }
 
 #[test]
+fn factory_tensvode_and_alias_tv_resolve_to_local_openai_compat() {
+    assert_eq!(TENSVODE_DEFAULT_BASE_URL, "http://127.0.0.1:18080/v1");
+    assert!(is_local_openai_compat_alias("tensvode"));
+    assert!(is_local_openai_compat_alias("tv"));
+    assert!(is_self_hosted_model_server("tensvode"));
+    assert!(is_self_hosted_model_server("tv"));
+    assert_eq!(model_discovery::canonical_provider_name("tensvode"), "tensvode");
+    assert_eq!(model_discovery::canonical_provider_name("tv"), "tensvode");
+    assert_eq!(
+        model_discovery::models_endpoint_for_provider("tensvode"),
+        Some("http://127.0.0.1:18080/v1/models")
+    );
+    assert_eq!(
+        model_discovery::models_endpoint_for_provider("tv"),
+        Some("http://127.0.0.1:18080/v1/models")
+    );
+    assert!(model_discovery::allows_unauthenticated_model_fetch("tensvode"));
+    assert!(model_discovery::allows_unauthenticated_model_fetch("tv"));
+    assert!(model_discovery::supports_live_model_fetch("tensvode"));
+
+    let info = list_providers()
+        .into_iter()
+        .find(|entry| entry.name == "tensvode")
+        .expect("test: tensvode should be listed in built-in providers");
+    assert_eq!(info.display_name, "Tensvode");
+    assert_eq!(info.aliases, &["tv"]);
+    assert!(info.local);
+
+    let canonical = create_provider("tensvode", None).expect("test: tensvode constructs without API key");
+    assert!(canonical.capabilities().native_tool_calling);
+    assert!(canonical.supports_streaming());
+
+    let alias = create_provider("tv", None).expect("test: tv alias constructs without API key");
+    assert!(alias.capabilities().native_tool_calling);
+    assert!(alias.supports_streaming());
+
+    assert!(create_provider("tensvode", Some("key")).is_ok());
+    assert!(create_provider_with_url("tensvode", None, Some("http://127.0.0.1:18081/v1")).is_ok());
+}
+
+#[test]
 fn factory_litellm() {
     assert!(create_provider("litellm", Some("key")).is_ok());
     assert!(create_provider("lite-llm", Some("key")).is_ok());

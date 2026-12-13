@@ -1039,6 +1039,7 @@
   "init.provider.opt.sglang_macos": "SGLang — uzak sunucu veya macOS eklentisi (:30000)",
   "init.provider.opt.sglang_windows": "SGLang — WSL2 / Docker üzerinden RadixAttention çıkarımı (:30000)",
   "init.provider.opt.synthetic": "Synthetic — Synthetic AI modelleri",
+  "init.provider.opt.tensvode": "Tensvode — yerel OpenAI uyumlu çıkarım sunucusu (:18080)",
   "init.provider.opt.together_ai": "Together AI — açık kaynak model barındırma",
   "init.provider.opt.venice": "Venice AI — gizlilik öncelikli (Llama, Opus)",
   "init.provider.opt.vercel": "Vercel AI Gateway",

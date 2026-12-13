@@ -79,6 +79,7 @@ const catalog = [
   "lemonade",
   "omlx",
   "vllm-mlx",
+  "tensvode",
 ];
 const safeUrl = (value: string) => {
   try {
@@ -218,7 +219,9 @@ export function Providers() {
     const id =
       runtime.id === "mlx"
         ? "mlx-lm"
-        : ["ollama", "lmstudio", "llamacpp", "vllm", "sglang", "exo"].includes(runtime.id)
+        : ["ollama", "lmstudio", "llamacpp", "vllm", "sglang", "exo", "tensvode"].includes(
+              runtime.id,
+            )
           ? runtime.id
           : `custom:${runtime.base_url}`;
     const existing = rows().find((row) => row.provider === id || row.identity === `catalog:${id}`);

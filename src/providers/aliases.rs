@@ -24,6 +24,7 @@ pub(crate) const EXO_DEFAULT_BASE_URL: &str = "http://localhost:8000/v1";
 pub(crate) const OMLX_DEFAULT_BASE_URL: &str = "http://localhost:8000/v1";
 pub(crate) const VLLM_MLX_DEFAULT_BASE_URL: &str = "http://localhost:8000/v1";
 pub(crate) const MLX_LM_DEFAULT_BASE_URL: &str = "http://localhost:8080/v1";
+pub(crate) const TENSVODE_DEFAULT_BASE_URL: &str = "http://127.0.0.1:18080/v1";
 
 pub(crate) fn is_minimax_intl_alias(name: &str) -> bool {
     matches!(
@@ -176,6 +177,10 @@ pub(crate) fn is_mlx_lm_alias(name: &str) -> bool {
     matches!(name, "mlx-lm" | "mlx")
 }
 
+pub(crate) fn is_tensvode_alias(name: &str) -> bool {
+    matches!(name, "tensvode" | "tv")
+}
+
 pub(crate) fn is_local_openai_compat_alias(name: &str) -> bool {
     is_lmstudio_alias(name)
         || is_llamacpp_alias(name)
@@ -188,6 +193,7 @@ pub(crate) fn is_local_openai_compat_alias(name: &str) -> bool {
         || is_omlx_alias(name)
         || is_vllm_mlx_alias(name)
         || is_mlx_lm_alias(name)
+        || is_tensvode_alias(name)
 }
 
 pub(crate) fn is_kimi_code_alias(name: &str) -> bool {

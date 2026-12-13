@@ -1039,6 +1039,7 @@
   "init.provider.opt.sglang_macos": "SGLang — 원격 서버 또는 macOS 플러그인 (:30000)",
   "init.provider.opt.sglang_windows": "SGLang — WSL2 / Docker 기반 RadixAttention 추론 (:30000)",
   "init.provider.opt.synthetic": "Synthetic — Synthetic AI 모델",
+  "init.provider.opt.tensvode": "Tensvode — 로컬 OpenAI 호환 추론 서버 (:18080)",
   "init.provider.opt.together_ai": "Together AI — 오픈소스 모델 호스팅",
   "init.provider.opt.venice": "Venice AI — 프라이버시 우선 (Llama, Opus)",
   "init.provider.opt.vercel": "Vercel AI Gateway",

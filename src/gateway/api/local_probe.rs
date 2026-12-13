@@ -17,11 +17,16 @@ struct Runtime {
     port: u16,
 }
 
-const RUNTIMES: [Runtime; 12] = [
+const RUNTIMES: [Runtime; 13] = [
     Runtime {
         id: "ollama",
         name: "Ollama",
         port: 11434,
+    },
+    Runtime {
+        id: "tensvode",
+        name: "Tensvode",
+        port: 18080,
     },
     Runtime {
         id: "lmstudio",
@@ -96,7 +101,7 @@ pub(super) struct LocalHealth {
     runtimes: Vec<RuntimeHealth>,
 }
 
-fn ordered_runtimes(os: &str) -> [Runtime; 12] {
+fn ordered_runtimes(os: &str) -> [Runtime; 13] {
     let priority: &[&str] = match os {
         "macos" => &["mlx", "lmstudio", "ollama", "llamacpp"],
         "linux" => &["vllm", "ollama", "sglang", "llamacpp"],
@@ -168,8 +173,30 @@ mod tests {
                     .get("runtimes")
                     .and_then(serde_json::Value::as_array)
                     .map(Vec::len),
-                Some(12),
+                Some(13),
                 "runtime catalog incomplete"
+            );
+            let tensvode = response
+                .get("runtimes")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .find(|item| item.get("id").and_then(serde_json::Value::as_str) == Some("tensvode"))
+                });
+            assert_eq!(
+                tensvode
+                    .and_then(|item| item.get("port"))
+                    .and_then(serde_json::Value::as_u64),
+                Some(18080),
+                "tensvode runtime port missing"
+            );
+            assert_eq!(
+                tensvode
+                    .and_then(|item| item.get("base_url"))
+                    .and_then(serde_json::Value::as_str),
+                Some("http://127.0.0.1:18080/v1"),
+                "tensvode runtime base_url mismatch"
             );
             Ok::<(), anyhow::Error>(())
         })

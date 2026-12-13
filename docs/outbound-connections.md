@@ -114,7 +114,7 @@ stored auth profile) and one of these holds:
   or agent `api_key` or `credential_ref`, a stored `cred-<name>` reference, or
   an auth profile (OAuth or token) for it; or
 - it needs none: a local runtime in the catalog (`ollama`, `llamacpp`, `vllm`,
-  `lmstudio`) or a `custom:<url>` endpoint the operator wrote; or
+  `lmstudio`, `tensvode`) or a `custom:<url>` endpoint the operator wrote; or
 - it is named explicitly on the command line (`--provider`).
 
 A `default_provider` value that only came from the `prx init` template, with

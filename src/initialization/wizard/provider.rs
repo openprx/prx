@@ -957,6 +957,7 @@ pub(super) fn local_runtime_options_for_os(os: &str) -> Vec<(&'static str, &'sta
             ("omlx", "init.provider.opt.omlx"),
             ("vllm-mlx", "init.provider.opt.vllm_mlx"),
             ("mlx-lm", "init.provider.opt.mlx_lm"),
+            ("tensvode", "init.provider.opt.tensvode"),
             ("lmstudio", "init.provider.opt.lmstudio"),
             ("llamacpp", "init.provider.opt.llamacpp"),
             ("docker-model-runner", "init.provider.opt.docker_model_runner"),
@@ -971,6 +972,7 @@ pub(super) fn local_runtime_options_for_os(os: &str) -> Vec<(&'static str, &'sta
             ("vllm", "init.provider.opt.vllm"),
             ("sglang", "init.provider.opt.sglang"),
             ("llamacpp", "init.provider.opt.llamacpp"),
+            ("tensvode", "init.provider.opt.tensvode"),
             ("lmstudio", "init.provider.opt.lmstudio"),
             ("docker-model-runner", "init.provider.opt.docker_model_runner"),
             ("lemonade", "init.provider.opt.lemonade"),
@@ -981,6 +983,7 @@ pub(super) fn local_runtime_options_for_os(os: &str) -> Vec<(&'static str, &'sta
             ("ollama", "init.provider.opt.ollama"),
             ("lmstudio", "init.provider.opt.lmstudio"),
             ("llamacpp", "init.provider.opt.llamacpp"),
+            ("tensvode", "init.provider.opt.tensvode"),
             ("foundry-local", "init.provider.opt.foundry_local"),
             ("lemonade", "init.provider.opt.lemonade"),
             ("docker-model-runner", "init.provider.opt.docker_model_runner"),
@@ -991,6 +994,7 @@ pub(super) fn local_runtime_options_for_os(os: &str) -> Vec<(&'static str, &'sta
         _ => vec![
             ("ollama", "init.provider.opt.ollama"),
             ("llamacpp", "init.provider.opt.llamacpp"),
+            ("tensvode", "init.provider.opt.tensvode"),
             ("lmstudio", "init.provider.opt.lmstudio"),
             ("docker-model-runner", "init.provider.opt.docker_model_runner"),
             ("foundry-local", "init.provider.opt.foundry_local"),
@@ -1022,14 +1026,16 @@ pub(super) fn local_runtime_setup_meta(provider_name: &str) -> Option<(&'static 
         "omlx" => Some(("oMLX", crate::providers::OMLX_DEFAULT_BASE_URL)),
         "vllm-mlx" => Some(("vLLM-MLX", crate::providers::VLLM_MLX_DEFAULT_BASE_URL)),
         "mlx-lm" => Some(("mlx-lm", crate::providers::MLX_LM_DEFAULT_BASE_URL)),
+        "tensvode" => Some(("Tensvode", crate::providers::TENSVODE_DEFAULT_BASE_URL)),
         _ => None,
     }
 }
 
-fn local_port_labels_for_os(os: &str) -> [(u16, &'static str); 8] {
+fn local_port_labels_for_os(os: &str) -> [(u16, &'static str); 9] {
     if os == "macos" {
         [
             (11434, "Ollama"),
+            (18080, "Tensvode"),
             (8000, "oMLX / vLLM-MLX / exo / vLLM"),
             (8080, "llama.cpp / mlx-lm"),
             (1234, "LM Studio"),
@@ -1041,6 +1047,7 @@ fn local_port_labels_for_os(os: &str) -> [(u16, &'static str); 8] {
     } else {
         [
             (11434, "Ollama"),
+            (18080, "Tensvode"),
             (8000, "vLLM / exo"),
             (30000, "SGLang"),
             (8080, "llama.cpp"),
@@ -1072,8 +1079,9 @@ async fn detect_running_local_ports(os: &str) -> Vec<(u16, &'static str)> {
         (p5, l5),
         (p6, l6),
         (p7, l7),
+        (p8, l8),
     ] = entries;
-    let (r0, r1, r2, r3, r4, r5, r6, r7) = tokio::join!(
+    let (r0, r1, r2, r3, r4, r5, r6, r7, r8) = tokio::join!(
         probe_loopback_port(p0),
         probe_loopback_port(p1),
         probe_loopback_port(p2),
@@ -1082,6 +1090,7 @@ async fn detect_running_local_ports(os: &str) -> Vec<(u16, &'static str)> {
         probe_loopback_port(p5),
         probe_loopback_port(p6),
         probe_loopback_port(p7),
+        probe_loopback_port(p8),
     );
     [
         (p0, l0, r0),
@@ -1092,6 +1101,7 @@ async fn detect_running_local_ports(os: &str) -> Vec<(u16, &'static str)> {
         (p5, l5, r5),
         (p6, l6, r6),
         (p7, l7, r7),
+        (p8, l8, r8),
     ]
     .into_iter()
     .filter_map(|(port, label, open)| open.then_some((port, label)))
@@ -1113,6 +1123,7 @@ pub(super) fn provider_supports_keyless_local_usage(provider_name: &str) -> bool
             | "omlx"
             | "vllm-mlx"
             | "mlx-lm"
+            | "tensvode"
     )
 }
 

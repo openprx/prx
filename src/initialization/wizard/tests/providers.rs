@@ -190,6 +190,8 @@ fn provider_supports_keyless_local_usage_for_local_providers() {
         "vllm-metal",
         "mlx-lm",
         "mlx",
+        "tensvode",
+        "tv",
     ] {
         assert!(
             provider_supports_keyless_local_usage(local),
@@ -212,6 +214,7 @@ fn local_runtime_options_for_os_filters_and_orders_per_platform() {
             "omlx",
             "vllm-mlx",
             "mlx-lm",
+            "tensvode",
             "lmstudio",
             "llamacpp",
             "docker-model-runner",
@@ -235,6 +238,7 @@ fn local_runtime_options_for_os_filters_and_orders_per_platform() {
             "vllm",
             "sglang",
             "llamacpp",
+            "tensvode",
             "lmstudio",
             "docker-model-runner",
             "lemonade",
@@ -257,6 +261,7 @@ fn local_runtime_options_for_os_filters_and_orders_per_platform() {
             "ollama",
             "lmstudio",
             "llamacpp",
+            "tensvode",
             "foundry-local",
             "lemonade",
             "docker-model-runner",
@@ -282,6 +287,7 @@ fn local_runtime_options_for_os_filters_and_orders_per_platform() {
     }
     assert!(fallback_ids.contains(&"ollama"));
     assert!(fallback_ids.contains(&"llamacpp"));
+    assert!(fallback_ids.contains(&"tensvode"));
 
     // Every runtime listed for any OS must construct without a key, support live
     // unauthenticated model discovery, accept HF repo model IDs, and honour a

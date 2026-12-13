@@ -94,6 +94,7 @@ setting remains adapter-owned.
 | `ollama` | installed model tags | default `http://localhost:11434`; [list models](https://docs.ollama.com/api/tags) | unauthenticated `GET /api/tags` locally |
 | `llamacpp` | server-loaded model ID | default `http://localhost:8080/v1`; [llama.cpp server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) | `GET /v1/models`; capabilities depend on template/server flags |
 | `vllm` | server-loaded model ID | default `http://localhost:8000/v1`; [vLLM OpenAI server](https://docs.vllm.ai/en/stable/serving/openai_compatible_server/) | `GET /v1/models`; tools depend on served model/parser |
+| `tensvode` (`tv`) | server-loaded model ID | default `http://127.0.0.1:18080/v1`; local OpenAI-compatible runtime | `GET /v1/models` (unauthenticated locally); supports streaming & native tools |
 | `litellm` | proxy alias or upstream model ID | default `http://localhost:4000`; [LiteLLM proxy](https://docs.litellm.ai/) | `GET /v1/models`; upstream capabilities are route-dependent |
 | `huggingface` | router model ID | `https://router.huggingface.co/v1`; [chat completion](https://huggingface.co/docs/inference-providers/en/tasks/chat-completion) | `GET /v1/models`, bearer token |
 | `compatible` | endpoint-defined | configured OpenAI-compatible `/v1` base URL | `GET <base>/models`; capabilities are endpoint/model-dependent |

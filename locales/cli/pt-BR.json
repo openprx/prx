@@ -1039,6 +1039,7 @@
   "init.provider.opt.sglang_macos": "SGLang — servidor remoto ou plugin macOS (:30000)",
   "init.provider.opt.sglang_windows": "SGLang — inferência RadixAttention via WSL2 / Docker (:30000)",
   "init.provider.opt.synthetic": "Synthetic — modelos Synthetic AI",
+  "init.provider.opt.tensvode": "Tensvode — servidor local de inferência compatível com OpenAI (:18080)",
   "init.provider.opt.together_ai": "Together AI — hospedagem de modelos open-source",
   "init.provider.opt.venice": "Venice AI — privacidade em primeiro lugar (Llama, Opus)",
   "init.provider.opt.vercel": "Vercel AI Gateway",

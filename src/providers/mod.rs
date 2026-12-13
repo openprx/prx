@@ -702,6 +702,15 @@ fn create_provider_with_url_and_options(k: &str, c: CredInput<'_>, u: OptStr<'_>
             name,
             runtime_opts,
         )),
+        alias if is_tensvode_alias(alias) => Ok(build_local_openai_compat_provider(
+            "Tensvode",
+            TENSVODE_DEFAULT_BASE_URL,
+            "tensvode",
+            endpoint_override,
+            token_ref,
+            name,
+            runtime_opts,
+        )),
         alias if is_huggingface_alias(alias) => Ok(Box::new(
             OpenAiCompatibleProvider::new(
                 "Hugging Face",

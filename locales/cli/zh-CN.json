@@ -1039,6 +1039,7 @@
   "init.provider.opt.sglang_macos": "SGLang — 远程服务器或 macOS 插件（:30000）",
   "init.provider.opt.sglang_windows": "SGLang — 通过 WSL2 / Docker 运行的 RadixAttention 推理（:30000）",
   "init.provider.opt.synthetic": "Synthetic — Synthetic AI 模型",
+  "init.provider.opt.tensvode": "Tensvode — 本地 OpenAI 兼容推理服务器（:18080）",
   "init.provider.opt.together_ai": "Together AI — 开源模型托管推理",
   "init.provider.opt.venice": "Venice AI — 隐私优先（Llama、Opus）",
   "init.provider.opt.vercel": "Vercel AI 网关",

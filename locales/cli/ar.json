@@ -1039,6 +1039,7 @@
   "init.provider.opt.sglang_macos": "SGLang — خادم بعيد أو ملحق macOS (:30000)",
   "init.provider.opt.sglang_windows": "SGLang — استدلال RadixAttention عبر WSL2 / Docker (:30000)",
   "init.provider.opt.synthetic": "Synthetic — نماذج Synthetic AI",
+  "init.provider.opt.tensvode": "Tensvode — خادم استدلال محلي متوافق مع OpenAI (:18080)",
   "init.provider.opt.together_ai": "Together AI — استضافة النماذج مفتوحة المصدر",
   "init.provider.opt.venice": "Venice AI — الخصوصية أولًا (Llama، Opus)",
   "init.provider.opt.vercel": "Vercel AI Gateway",

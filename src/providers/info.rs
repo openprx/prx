@@ -174,6 +174,7 @@ pub(super) const SELF_HOSTED_MODEL_SERVERS: &[&str] = &[
     "omlx",
     "vllm-mlx",
     "mlx-lm",
+    "tensvode",
 ];
 
 /// Whether `provider_name` is a self-hosted model server (llama.cpp),
@@ -673,6 +674,13 @@ pub fn list_providers() -> Vec<ProviderInfo> {
             name: "mlx-lm",
             display_name: "mlx-lm (macOS MLX)",
             aliases: &["mlx"],
+            local: true,
+            accepts_any_model: false,
+        },
+        ProviderInfo {
+            name: "tensvode",
+            display_name: "Tensvode",
+            aliases: &["tv"],
             local: true,
             accepts_any_model: false,
         },
