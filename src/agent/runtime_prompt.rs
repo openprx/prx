@@ -129,11 +129,16 @@ fn build_prompt_at_level(
     } else {
         &[]
     };
-    let builder = builder.with_runtime_project_context(
+    let mut builder = builder.with_runtime_project_context(
         config.effective_working_dir().to_path_buf(),
         config.active_project_id(),
         config.runtime_project_context.clone(),
     );
+    if let Ok(Some(lesson_block)) =
+        crate::self_system::evolution::render_lesson_context(&config.workspace_dir, &["global"], 8, 2400)
+    {
+        builder = builder.add_section(Box::new(LearnedLessonsSection { text: lesson_block }));
+    }
     crate::channels::build_system_prompt_with_builder(
         builder,
         &config.workspace_dir,
@@ -144,6 +149,20 @@ fn build_prompt_at_level(
         native_tools,
         autonomy,
     )
+}
+
+struct LearnedLessonsSection {
+    text: String,
+}
+
+impl crate::agent::prompt::PromptSection for LearnedLessonsSection {
+    fn name(&'_ self) -> &'_ str {
+        "learned_operational_lessons"
+    }
+
+    fn build(&'_ self, _inputs: &'_ crate::agent::prompt::PromptContext<'_>) -> anyhow::Result<String> {
+        Ok(self.text.clone())
+    }
 }
 
 #[path = "turn_tests/runtime_prompt.rs"]

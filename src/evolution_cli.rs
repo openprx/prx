@@ -8,7 +8,10 @@ use crate::self_system::evolution::{
     EvolutionTrigger, JsonlRetentionPolicy, JsonlStoragePaths, MemoryAccessLog, PromptEvolutionEngine,
     new_shared_evolution_config,
 };
-use crate::{EvolutionCommands, EvolutionLayerArg};
+use crate::{
+    EvolutionCommands, EvolutionLayerArg, EvolutionLessonCommands, EvolutionNegativeCommands, LessonSourceArg,
+    NegativeDomainArg, NegativeOutcomeKindArg,
+};
 use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
@@ -110,6 +113,29 @@ pub async fn handle_command(command: EvolutionCommands, as_json: bool, config: &
         }
         EvolutionCommands::Proposals { limit } => handle_proposals(as_json, config, limit),
         EvolutionCommands::ShowProposal { proposal_id } => handle_show_proposal(as_json, config, &proposal_id),
+        EvolutionCommands::Lessons { command } => handle_lessons(as_json, config, command),
+        EvolutionCommands::Negatives { command } => handle_negatives(as_json, config, command),
+        EvolutionCommands::Replay {
+            transcript,
+            candidate_transcript,
+            candidate_label,
+            candidate_prompt_file,
+            use_model,
+            record_negative,
+        } => {
+            handle_replay(
+                as_json,
+                config,
+                &transcript,
+                candidate_transcript.as_deref(),
+                candidate_label,
+                candidate_prompt_file.as_deref(),
+                use_model,
+                record_negative,
+            )
+            .await
+        }
+        EvolutionCommands::Replays { limit } => handle_replays(as_json, config, limit),
     }
 }
 
@@ -801,6 +827,277 @@ const fn bool_flag(v: bool) -> &'static str {
 
 fn debug_value<T: Debug>(v: &T) -> String {
     format!("{v:?}").to_ascii_lowercase()
+}
+
+const fn map_lesson_source(arg: LessonSourceArg) -> crate::self_system::evolution::LessonSource {
+    match arg {
+        LessonSourceArg::Episode => crate::self_system::evolution::LessonSource::Episode,
+        LessonSourceArg::Correction => crate::self_system::evolution::LessonSource::UserCorrection,
+        LessonSourceArg::Retry => crate::self_system::evolution::LessonSource::RetryRecovery,
+        LessonSourceArg::Skill => crate::self_system::evolution::LessonSource::SkillLifecycle,
+        LessonSourceArg::Manual => crate::self_system::evolution::LessonSource::Manual,
+    }
+}
+
+const fn map_negative_domain(arg: NegativeDomainArg) -> crate::self_system::evolution::NegativeDomain {
+    match arg {
+        NegativeDomainArg::L1 => crate::self_system::evolution::NegativeDomain::L1Calibration,
+        NegativeDomainArg::L2 => crate::self_system::evolution::NegativeDomain::L2Skill,
+        NegativeDomainArg::L3 => crate::self_system::evolution::NegativeDomain::L3Executable,
+        NegativeDomainArg::S8 => crate::self_system::evolution::NegativeDomain::S8CodeProposal,
+        NegativeDomainArg::Replay => crate::self_system::evolution::NegativeDomain::Replay,
+    }
+}
+
+const fn map_negative_kind(arg: NegativeOutcomeKindArg) -> crate::self_system::evolution::NegativeOutcomeKind {
+    match arg {
+        NegativeOutcomeKindArg::Rejected => crate::self_system::evolution::NegativeOutcomeKind::Rejected,
+        NegativeOutcomeKindArg::RolledBack => crate::self_system::evolution::NegativeOutcomeKind::RolledBack,
+        NegativeOutcomeKindArg::QaFailed => crate::self_system::evolution::NegativeOutcomeKind::QaFailed,
+        NegativeOutcomeKindArg::DryRunFailed => crate::self_system::evolution::NegativeOutcomeKind::DryRunFailed,
+        NegativeOutcomeKindArg::Diverged => crate::self_system::evolution::NegativeOutcomeKind::Diverged,
+    }
+}
+
+fn handle_lessons(as_json: bool, config: &Config, command: EvolutionLessonCommands) -> Result<()> {
+    use crate::self_system::evolution::{
+        RecordLessonInput, list_lessons, record_lesson, record_lesson_outcome, render_lesson_context,
+    };
+
+    match command {
+        EvolutionLessonCommands::List { scope, all, limit } => {
+            let items = list_lessons(&config.workspace_dir, scope.as_deref(), all, limit)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&items)?);
+                return Ok(());
+            }
+            if items.is_empty() {
+                println!("No lessons recorded yet.");
+                return Ok(());
+            }
+            for item in &items {
+                println!(
+                    "{} | scope={} | active={} | score={:.0}% ({}/{}) | when {}: {}",
+                    item.lesson_id,
+                    item.scope_tag,
+                    bool_flag(item.active),
+                    item.effectiveness_score() * 100.0,
+                    item.success_after_use,
+                    item.use_count,
+                    item.trigger,
+                    item.guidance
+                );
+            }
+        }
+        EvolutionLessonCommands::Add {
+            scope,
+            trigger,
+            guidance,
+            source,
+            evidence,
+            ttl_days,
+        } => {
+            let entry = record_lesson(
+                &config.workspace_dir,
+                &RecordLessonInput {
+                    scope_tag: scope,
+                    source: map_lesson_source(source),
+                    trigger,
+                    guidance,
+                    evidence_id: evidence,
+                    ttl_days,
+                },
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&entry)?);
+            } else {
+                println!(
+                    "Recorded lesson {} (scope={}, score={:.0}%)",
+                    entry.lesson_id,
+                    entry.scope_tag,
+                    entry.effectiveness_score() * 100.0
+                );
+            }
+        }
+        EvolutionLessonCommands::Feedback { lesson_id, failed } => {
+            let entry = record_lesson_outcome(&config.workspace_dir, &lesson_id, !failed)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&entry)?);
+            } else {
+                println!(
+                    "Updated lesson {} (active={}, score={:.0}%, {}/{})",
+                    entry.lesson_id,
+                    bool_flag(entry.active),
+                    entry.effectiveness_score() * 100.0,
+                    entry.success_after_use,
+                    entry.use_count
+                );
+            }
+        }
+        EvolutionLessonCommands::Context { tags, limit } => {
+            let tag_refs: Vec<&str> = tags.iter().map(String::as_str).collect();
+            let block = render_lesson_context(&config.workspace_dir, &tag_refs, limit, 4096)?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({ "context": block }))?
+                );
+            } else if let Some(text) = block {
+                print!("{text}");
+            } else {
+                println!("No active lessons match the requested tags.");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn handle_negatives(as_json: bool, config: &Config, command: EvolutionNegativeCommands) -> Result<()> {
+    use crate::self_system::evolution::{RecordNegativeResultInput, list_negative_results, record_negative_result};
+
+    match command {
+        EvolutionNegativeCommands::List { domain, subject, limit } => {
+            let items = list_negative_results(
+                &config.workspace_dir,
+                domain.map(map_negative_domain),
+                subject.as_deref(),
+                limit,
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&items)?);
+                return Ok(());
+            }
+            if items.is_empty() {
+                println!("No negative results recorded yet.");
+                return Ok(());
+            }
+            for item in &items {
+                println!(
+                    "{} | {} | {} x{} | subject={} | {} -> {}",
+                    item.entry_id,
+                    item.domain.as_str(),
+                    item.outcome_kind.as_str(),
+                    item.attempts_count,
+                    item.subject,
+                    item.hypothesis,
+                    item.reason
+                );
+            }
+        }
+        EvolutionNegativeCommands::Add {
+            domain,
+            subject,
+            hypothesis,
+            kind,
+            reason,
+        } => {
+            let entry = record_negative_result(
+                &config.workspace_dir,
+                &RecordNegativeResultInput {
+                    domain: map_negative_domain(domain),
+                    subject,
+                    hypothesis,
+                    outcome_kind: map_negative_kind(kind),
+                    reason,
+                },
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&entry)?);
+            } else {
+                println!(
+                    "Recorded negative result {} ({} / {} x{})",
+                    entry.entry_id,
+                    entry.domain.as_str(),
+                    entry.outcome_kind.as_str(),
+                    entry.attempts_count
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_replay(
+    as_json: bool,
+    config: &Config,
+    transcript_path: &str,
+    candidate_transcript_path: Option<&str>,
+    candidate_label: Option<String>,
+    candidate_prompt_file: Option<&str>,
+    use_model: bool,
+    record_negative: bool,
+) -> Result<()> {
+    use crate::self_system::evolution::{
+        ReplayRunOptions, load_candidate_transcript, load_replay_transcript, run_offline_transcript_replay,
+    };
+
+    let transcript = load_replay_transcript(Path::new(transcript_path))?;
+    let candidate = candidate_transcript_path
+        .map(|p| load_candidate_transcript(Path::new(p)))
+        .transpose()?;
+    let prompt_override = candidate_prompt_file
+        .map(|p| std::fs::read_to_string(p).with_context(|| format!("failed reading --candidate-prompt-file `{p}`")))
+        .transpose()?;
+
+    let report = run_offline_transcript_replay(
+        config,
+        &transcript,
+        candidate.as_ref(),
+        &ReplayRunOptions {
+            candidate_label,
+            candidate_prompt_override: prompt_override,
+            use_evolution_model: use_model,
+            record_negative_on_regression: record_negative,
+        },
+    )
+    .await?;
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "Replay {} | transcript={} | candidate={} | verdict={} | baseline={}/{} | candidate={}/{} | matched_tools={} | diverged_tools={}",
+            report.replay_id,
+            report.transcript_id,
+            report.candidate_label,
+            report.verdict.as_str(),
+            report.baseline_passed_turns,
+            report.turns_total,
+            report.candidate_passed_turns,
+            report.turns_total,
+            report.matched_tool_calls,
+            report.diverged_tool_calls
+        );
+    }
+    Ok(())
+}
+
+fn handle_replays(as_json: bool, config: &Config, limit: usize) -> Result<()> {
+    let items = crate::self_system::evolution::list_replay_reports(&config.workspace_dir, limit)?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&items)?);
+        return Ok(());
+    }
+    if items.is_empty() {
+        println!("No offline replay reports recorded yet.");
+        return Ok(());
+    }
+    for item in &items {
+        println!(
+            "{} | {} | {} | verdict={} | {}/{} -> {}/{} | diverged={}",
+            item.replay_id,
+            item.transcript_id,
+            item.candidate_label,
+            item.verdict.as_str(),
+            item.baseline_passed_turns,
+            item.turns_total,
+            item.candidate_passed_turns,
+            item.turns_total,
+            item.diverged_tool_calls
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

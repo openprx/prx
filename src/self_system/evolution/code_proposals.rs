@@ -399,8 +399,21 @@ async fn draft_patch_with_evolution_model(
         file_context.push_str(&format!("\n### FILE: {rel}\n```\n{snippet}\n```\n"));
     }
 
+    let target_hints: Vec<&str> = normalized_targets.iter().map(String::as_str).collect();
+    let lesson_block = super::lessons::render_lesson_context(&config.workspace_dir, &["rust", "code", "s8"], 6, 1600)
+        .ok()
+        .flatten();
+    let negative_block = super::negative_ledger::render_negative_constraints(
+        &config.workspace_dir,
+        super::negative_ledger::NegativeDomain::S8CodeProposal,
+        &target_hints,
+        5,
+    )
+    .ok()
+    .flatten();
+
     let system = "You are OpenPRX's S8 controlled source-code proposer. Output ONLY a valid unified diff (`--- a/<path>` / `+++ b/<path>` / `@@ ... @@`) touching ONLY the listed target files. Never include prose outside the diff.";
-    let prompt = format!(
+    let mut prompt = format!(
         "Title: {}\nHypothesis: {}\nEvidence:\n- {}\nTarget files: {}\n{}\n\
          Produce a minimal, exact unified diff that applies cleanly to the target files above.",
         request.title,
@@ -413,6 +426,14 @@ async fn draft_patch_with_evolution_model(
         normalized_targets.join(", "),
         file_context
     );
+    if let Some(lessons) = lesson_block {
+        prompt.push_str("\n\n");
+        prompt.push_str(&lessons);
+    }
+    if let Some(negatives) = negative_block {
+        prompt.push_str("\n\n");
+        prompt.push_str(&negatives);
+    }
 
     let tally = Arc::new(TallyCounters::default());
     let reply = if crate::runtime::turn_cleanup::current_tracker().is_some() {
@@ -557,22 +578,59 @@ pub async fn create_code_proposal(config: &Config, request: &CodeProposalRequest
         ),
     };
 
-    let parsed_files = parse_unified_diff(&patch_text)?;
+    let parsed_files = match parse_unified_diff(&patch_text) {
+        Ok(files) => files,
+        Err(err) => {
+            let _ = super::negative_ledger::record_negative_result(
+                &config.workspace_dir,
+                &super::negative_ledger::RecordNegativeResultInput {
+                    domain: super::negative_ledger::NegativeDomain::S8CodeProposal,
+                    subject: normalized_targets.join(","),
+                    hypothesis: request.hypothesis.clone(),
+                    outcome_kind: super::negative_ledger::NegativeOutcomeKind::DryRunFailed,
+                    reason: format!("unified diff parse failed: {err:#}"),
+                },
+            );
+            return Err(err);
+        }
+    };
     let mut touched_files = Vec::with_capacity(parsed_files.len());
     let mut total_hunks = 0usize;
 
     for diff_file in &parsed_files {
         if !allowed_set.contains(&diff_file.rel_path) {
-            bail!(
+            let reason = format!(
                 "S8 patch touches undeclared file `{}` (allowed targets: {:?})",
-                diff_file.rel_path,
-                normalized_targets
+                diff_file.rel_path, normalized_targets
             );
+            let _ = super::negative_ledger::record_negative_result(
+                &config.workspace_dir,
+                &super::negative_ledger::RecordNegativeResultInput {
+                    domain: super::negative_ledger::NegativeDomain::S8CodeProposal,
+                    subject: diff_file.rel_path.clone(),
+                    hypothesis: request.hypothesis.clone(),
+                    outcome_kind: super::negative_ledger::NegativeOutcomeKind::Rejected,
+                    reason: reason.clone(),
+                },
+            );
+            bail!("{reason}");
         }
         let full = resolved_repo.join(&diff_file.rel_path);
         let original = fs::read_to_string(&full)
             .with_context(|| format!("failed reading `{}` for dry-run verification", diff_file.rel_path))?;
-        let _applied_preview = verify_hunks_apply_in_memory(&diff_file.rel_path, &original, &diff_file.hunks)?;
+        if let Err(err) = verify_hunks_apply_in_memory(&diff_file.rel_path, &original, &diff_file.hunks) {
+            let _ = super::negative_ledger::record_negative_result(
+                &config.workspace_dir,
+                &super::negative_ledger::RecordNegativeResultInput {
+                    domain: super::negative_ledger::NegativeDomain::S8CodeProposal,
+                    subject: diff_file.rel_path.clone(),
+                    hypothesis: request.hypothesis.clone(),
+                    outcome_kind: super::negative_ledger::NegativeOutcomeKind::DryRunFailed,
+                    reason: format!("{err:#}"),
+                },
+            );
+            return Err(err);
+        }
         total_hunks += diff_file.hunks.len();
         touched_files.push(diff_file.rel_path.clone());
     }

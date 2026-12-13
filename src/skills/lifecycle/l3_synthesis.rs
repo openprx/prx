@@ -316,8 +316,24 @@ fn strip_code_fences(raw: &str) -> String {
 
 async fn synthesize_script_body(config: &Config, tool_name: &str, pattern: &KnowledgePattern) -> (String, bool) {
     if let Ok(model) = EvolutionModel::from_config(config, EvolutionPurpose::ScriptProposer) {
+        let lesson_block = crate::self_system::evolution::render_lesson_context(
+            &config.workspace_dir,
+            &["shell", "l3", &pattern.task_family],
+            5,
+            1200,
+        )
+        .ok()
+        .flatten();
+        let negative_block = crate::self_system::evolution::render_negative_constraints(
+            &config.workspace_dir,
+            crate::self_system::evolution::NegativeDomain::L3Executable,
+            &[&pattern.task_family, tool_name],
+            5,
+        )
+        .ok()
+        .flatten();
         let system = "You synthesize minimal, deterministic, safe POSIX /bin/sh scripts for OpenPRX SL11 executable skill bundles.";
-        let prompt = format!(
+        let mut prompt = format!(
             "Synthesize a minimal, safe POSIX `/bin/sh` script for tool `{tool_name}` addressing repeated uncovered task family `{}`.\n\
              Pattern statement: {}\n\
              Requirements:\n\
@@ -327,6 +343,14 @@ async fn synthesize_script_body(config: &Config, tool_name: &str, pattern: &Know
              Output ONLY the raw script text.",
             pattern.task_family, pattern.statement
         );
+        if let Some(lessons) = lesson_block {
+            prompt.push_str("\n\n");
+            prompt.push_str(&lessons);
+        }
+        if let Some(negatives) = negative_block {
+            prompt.push_str("\n\n");
+            prompt.push_str(&negatives);
+        }
         let tally = Arc::new(TallyCounters::default());
         let model_reply = if crate::runtime::turn_cleanup::current_tracker().is_some() {
             model.complete(system, &prompt, tally).await.ok()
@@ -1137,6 +1161,19 @@ pub async fn synthesize_executable_skill_with_kind(
             bail!("unexpected xin/coord QA gate outcome: {other:?}");
         }
     };
+
+    if !qa_gate_accepted {
+        let _ = crate::self_system::evolution::record_negative_result(
+            &config.workspace_dir,
+            &crate::self_system::evolution::RecordNegativeResultInput {
+                domain: crate::self_system::evolution::NegativeDomain::L3Executable,
+                subject: format!("{}:{}", pattern.task_family, bundle_kind.as_str()),
+                hypothesis: format!("synthesize L3 {} bundle for tool `{tool_name}`", bundle_kind.as_str()),
+                outcome_kind: crate::self_system::evolution::NegativeOutcomeKind::QaFailed,
+                reason: qa_summary.clone(),
+            },
+        );
+    }
 
     let mut published = false;
     let mut published_skill_id = None;

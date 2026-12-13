@@ -4,6 +4,17 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.14] - 2026-12-13
+
+### Added
+
+- **Unified Operational Lesson Layer (`src/self_system/evolution/lessons.rs`)**:
+  - Persists deduplicated, outcome-scored operational lessons (`<workspace>/self/evolve/lessons.json`) with Laplace-smoothed effectiveness scoring, automatic retirement of stale or consistently failing rules, canonical runtime system prompt injection (`src/agent/runtime_prompt.rs`), L3/S8 proposer context injection, and `prx evolution lessons {list,add,feedback,context}` CLI commands.
+- **Negative-Result Ledger (`src/self_system/evolution/negative_ledger.rs`)**:
+  - Persists rejected, rolled-back, QA-failed, dry-run-failed, and replay-diverged hypotheses (`<workspace>/self/evolve/negative_results.jsonl`) with automatic capture from L3 `qa_gate` rejections and S8 dry-run failures, automatic proposer prompt injection to avoid repeating dead ends, and `prx evolution negatives {list,add}` CLI commands.
+- **Offline Transcript Replay Evaluator (`src/self_system/evolution/replay.rs`)**:
+  - Replays recorded multi-turn transcripts against baseline vs. candidate (deterministic `--candidate-transcript` or live `--use-model`) without executing external side effects: matching tool calls are answered from recorded tool stubs, divergent tool calls are flagged and blocked, and reports are persisted under `<workspace>/self/evolve/replays/` via `prx evolution replay` / `prx evolution replays`.
+
 ## [0.9.13] - 2026-12-13
 
 ### Added

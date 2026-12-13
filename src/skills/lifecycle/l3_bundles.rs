@@ -402,16 +402,40 @@ async fn maybe_synthesize_mcp_python_with_model(
     pattern: &KnowledgePattern,
 ) -> (String, bool) {
     if let Ok(model) = EvolutionModel::from_config(config, EvolutionPurpose::ScriptProposer) {
+        let lesson_block = crate::self_system::evolution::render_lesson_context(
+            &config.workspace_dir,
+            &["mcp", "python", &pattern.task_family],
+            5,
+            1200,
+        )
+        .ok()
+        .flatten();
+        let negative_block = crate::self_system::evolution::render_negative_constraints(
+            &config.workspace_dir,
+            crate::self_system::evolution::NegativeDomain::L3Executable,
+            &[&pattern.task_family, tool_name, "mcp"],
+            5,
+        )
+        .ok()
+        .flatten();
         let system = "You synthesize pure-logic Python 3 stdlib stdio JSON-RPC 2.0 MCP servers for OpenPRX. \
                       Output ONLY raw Python source code with zero prose. \
                       Must support `--self-test` printing a single JSON object and stdio JSON-RPC 2.0 `initialize`, \
                       `tools/list`, and `tools/call`. Never import subprocess, socket, urllib, http.client, ctypes, \
                       or touch `.openprx` or `config.toml`.";
-        let prompt = format!(
+        let mut prompt = format!(
             "Task family: {}\nMissing skill lesson: {}\nTool name: {}\n\
              Generate a safe stdlib-only Python 3 stdio JSON-RPC 2.0 MCP server implementing `{}`.",
             pattern.task_family, pattern.statement, tool_name, tool_name
         );
+        if let Some(lessons) = lesson_block {
+            prompt.push_str("\n\n");
+            prompt.push_str(&lessons);
+        }
+        if let Some(negatives) = negative_block {
+            prompt.push_str("\n\n");
+            prompt.push_str(&negatives);
+        }
         let tally = Arc::new(TallyCounters::default());
         let reply = if crate::runtime::turn_cleanup::current_tracker().is_some() {
             model.complete(system, &prompt, tally).await.ok()

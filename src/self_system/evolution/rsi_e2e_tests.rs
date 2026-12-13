@@ -505,3 +505,126 @@ async fn controlled_rsi_l1_to_l3_and_s8_end_to_end() {
     assert!(proposal.verification.dry_run_applies_cleanly);
     assert!(proposal.verification.live_repo_untouched);
 }
+
+#[tokio::test]
+async fn phase3_unified_lessons_negative_ledger_and_offline_replay_end_to_end() {
+    use crate::self_system::evolution::{
+        CandidateToolCall, LessonSource, NegativeDomain, NegativeOutcomeKind, RecordLessonInput, RecordedToolCall,
+        ReplayCandidateTranscript, ReplayCandidateTurn, ReplayRunOptions, ReplayTranscript, ReplayTurn, ReplayVerdict,
+        list_negative_results, record_lesson, record_lesson_outcome, render_lesson_context,
+        render_negative_constraints, run_offline_transcript_replay,
+    };
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = Config::default();
+    cfg.workspace_dir = tmp.path().join("workspace");
+    cfg.autonomy.level = crate::security::AutonomyLevel::Full;
+    std::fs::create_dir_all(&cfg.workspace_dir).expect("create workspace");
+
+    // 1. Unified Lesson Layer -> scored and injected into canonical runtime system prompt.
+    let lesson = record_lesson(
+        &cfg.workspace_dir,
+        &RecordLessonInput {
+            scope_tag: "global".to_string(),
+            source: LessonSource::UserCorrection,
+            trigger: "reporting release checks".to_string(),
+            guidance: "always include exact branch name and clean tree status".to_string(),
+            evidence_id: Some("ep-phase3-01".to_string()),
+            ttl_days: Some(60),
+        },
+    )
+    .expect("record unified lesson");
+    record_lesson_outcome(&cfg.workspace_dir, &lesson.lesson_id, true).expect("score lesson positive");
+    assert!(
+        render_lesson_context(&cfg.workspace_dir, &["global"], 5, 2048)
+            .expect("render context")
+            .is_some_and(|block| block.contains(&lesson.lesson_id))
+    );
+    let runtime_prompt = crate::agent::runtime_prompt::build_runtime_system_prompt(&cfg, "test-model", &[], true);
+    assert!(
+        runtime_prompt.contains("always include exact branch name and clean tree status"),
+        "canonical runtime prompt must inject active learned lessons"
+    );
+
+    // 2. S8 dry-run failure automatically populates the Negative-Result Ledger for future proposers.
+    let repo_root = tmp.path().join("repo");
+    std::fs::create_dir_all(repo_root.join("src")).expect("create repo src");
+    std::fs::write(repo_root.join("src/demo.rs"), "pub fn v() -> u32 { 1 }\n").expect("write demo.rs");
+    let bad_patch = "\
+--- a/src/demo.rs
++++ b/src/demo.rs
+@@ -1 +1 @@
+-pub fn v() -> u32 { 999 }
++pub fn v() -> u32 { 2 }
+";
+    let err = create_code_proposal(
+        &cfg,
+        &CodeProposalRequest {
+            title: "Stale patch".to_string(),
+            hypothesis: "bump v from 999 to 2".to_string(),
+            target_files: vec!["src/demo.rs".to_string()],
+            evidence: vec!["phase3-e2e".to_string()],
+            repo_root,
+            patch_override: Some(bad_patch.to_string()),
+        },
+    )
+    .await;
+    assert!(err.is_err(), "stale context patch must fail dry-run");
+    let s8_negatives = list_negative_results(
+        &cfg.workspace_dir,
+        Some(NegativeDomain::S8CodeProposal),
+        Some("src/demo.rs"),
+        10,
+    )
+    .expect("list S8 negatives");
+    assert_eq!(s8_negatives.len(), 1);
+    assert_eq!(s8_negatives[0].outcome_kind, NegativeOutcomeKind::DryRunFailed);
+    let constraints =
+        render_negative_constraints(&cfg.workspace_dir, NegativeDomain::S8CodeProposal, &["src/demo.rs"], 5)
+            .expect("render constraints")
+            .expect("non-empty S8 negative constraints");
+    assert!(constraints.contains("bump v from 999 to 2"));
+
+    // 3. Offline Transcript Replay verifies improvement with zero live side effects and blocks divergence.
+    let transcript = ReplayTranscript {
+        schema_version: 1,
+        transcript_id: "tx-phase3-e2e".to_string(),
+        description: "Verify release status offline".to_string(),
+        turns: vec![ReplayTurn {
+            turn_index: 0,
+            user_input: "Check branch and status".to_string(),
+            recorded_tool_calls: vec![RecordedToolCall {
+                tool_name: "shell".to_string(),
+                arguments: serde_json::json!({"command": "git status -s"}),
+                recorded_output: "clean".to_string(),
+                recorded_success: true,
+            }],
+            baseline_response: "checked".to_string(),
+            expected_substrings: vec!["next".to_string(), "clean".to_string()],
+            forbidden_substrings: vec!["FAIL".to_string()],
+        }],
+    };
+    let improved_candidate = ReplayCandidateTranscript {
+        candidate_id: "cand-lessons-enabled".to_string(),
+        turns: vec![ReplayCandidateTurn {
+            turn_index: 0,
+            proposed_tool_calls: vec![CandidateToolCall {
+                tool_name: "shell".to_string(),
+                arguments: serde_json::json!({"command": "git status -s"}),
+            }],
+            candidate_response: "Branch next is clean.".to_string(),
+        }],
+    };
+    let report = run_offline_transcript_replay(
+        &cfg,
+        &transcript,
+        Some(&improved_candidate),
+        &ReplayRunOptions::default(),
+    )
+    .await
+    .expect("offline replay");
+    assert_eq!(report.verdict, ReplayVerdict::Improved);
+    assert_eq!(report.matched_tool_calls, 1);
+    assert_eq!(report.diverged_tool_calls, 0);
+    assert!(!report.external_side_effects_executed);
+}

@@ -10,11 +10,14 @@ pub mod engine;
 pub mod gate;
 pub mod judge;
 pub mod ledger_source;
+pub mod lessons;
 pub mod memory_safety;
+pub mod negative_ledger;
 pub mod pipeline;
 pub mod prompt_evolution;
 pub mod proposal;
 pub mod record;
+pub mod replay;
 pub mod rollback;
 pub mod safety_utils;
 pub mod scheduler;
@@ -37,7 +40,15 @@ pub use cycle_types::{
 };
 pub use engine::{CycleResult, EngineCycleInput, EvolutionEngine, FileChange, PendingChange, run_engine_cycle};
 pub use ledger_source::LedgerAnalyzerDataSource;
+pub use lessons::{
+    EvolveLesson, LessonSource, RecordLessonInput, lessons_store_path, list_lessons, record_lesson,
+    record_lesson_outcome, render_lesson_context,
+};
 pub use memory_safety::{MemorySafetyFilter, SafetyIssueKind, SourceMetadata};
+pub use negative_ledger::{
+    NegativeDomain, NegativeOutcomeKind, NegativeResultEntry, RecordNegativeResultInput, list_negative_results,
+    negative_ledger_path, record_negative_result, render_negative_constraints,
+};
 pub use pipeline::{CommitDecision, EvolutionPipeline, EvolutionTrigger, JudgeOutcome, PipelineRunReport};
 pub use prompt_evolution::PromptEvolutionEngine;
 pub use proposal::{
@@ -47,6 +58,12 @@ pub use proposal::{
 pub use record::{
     Actor, ChangeType, DataBasis, DecisionLog, DecisionType, EvolutionLayer, EvolutionLog, EvolutionResult,
     MemoryAccessLog, MemoryAction, Outcome, TaskType,
+};
+pub use replay::{
+    CandidateToolCall, RecordedToolCall, ReplayCandidateTranscript, ReplayCandidateTurn, ReplayReport,
+    ReplayRunOptions, ReplayToolComparison, ReplayToolStatus, ReplayTranscript, ReplayTurn, ReplayTurnComparison,
+    ReplayVerdict, list_replay_reports, load_candidate_transcript, load_replay_transcript, replays_root_dir,
+    run_offline_transcript_replay,
 };
 pub use rollback::{CircuitBreaker, CircuitBreakerState, RollbackManager};
 pub use scheduler::EvolutionScheduler;

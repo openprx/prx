@@ -937,6 +937,180 @@ mod cli_subcommands {
             /// S8 proposal id (`s8-...`)
             proposal_id: Text,
         },
+        /// Manage the unified operational lesson layer (`self/evolve/lessons.json`)
+        Lessons {
+            #[clap(subcommand)]
+            command: EvolutionLessonCommands,
+        },
+        /// Manage the negative-result ledger (`self/evolve/negative_results.jsonl`)
+        Negatives {
+            #[clap(subcommand)]
+            command: EvolutionNegativeCommands,
+        },
+        /// Evaluate a recorded transcript offline without re-executing external side-effect tools
+        Replay {
+            /// Path to the recorded baseline transcript JSON fixture
+            #[clap(long)]
+            transcript: Text,
+            /// Optional path to a deterministic candidate transcript JSON fixture
+            #[clap(long)]
+            candidate_transcript: Option<Text>,
+            /// Optional candidate label for the persisted replay report
+            #[clap(long)]
+            candidate_label: Option<Text>,
+            /// Optional file containing extra candidate system instructions (for `--use-model`)
+            #[clap(long)]
+            candidate_prompt_file: Option<Text>,
+            /// Run candidate turns through the configured EvolutionModel against recorded tool stubs
+            #[clap(long)]
+            use_model: bool,
+            /// Record regressions or tool divergences into the negative-result ledger automatically
+            #[clap(long)]
+            record_negative: bool,
+        },
+        /// List persisted offline transcript replay evaluation reports
+        Replays {
+            /// Maximum replay reports to display
+            #[clap(long, default_value_t = 20)]
+            limit: usize,
+        },
+    }
+
+    /// Subcommands for `prx evolution lessons`.
+    #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, Subcommand)]
+    pub enum EvolutionLessonCommands {
+        /// List lessons sorted by empirical effectiveness
+        List {
+            /// Optional scope tag filter (e.g. `rust`, `mcp`, `global`)
+            #[clap(long)]
+            scope: Option<Text>,
+            /// Include inactive or expired lessons
+            #[clap(long)]
+            all: bool,
+            /// Maximum lessons to display
+            #[clap(long, default_value_t = 20)]
+            limit: usize,
+        },
+        /// Record or reinforce an operational lesson
+        Add {
+            /// Scope tag (e.g. `global`, `rust`, `mcp`, `shell`)
+            #[clap(long, default_value = "global")]
+            scope: Text,
+            /// Condition describing when this lesson applies
+            #[clap(long)]
+            trigger: Text,
+            /// Concrete actionable rule to inject
+            #[clap(long)]
+            guidance: Text,
+            /// Origin category for the lesson
+            #[clap(long, value_enum, default_value_t = LessonSourceArg::Manual)]
+            source: LessonSourceArg,
+            /// Optional supporting episode or proposal identifier
+            #[clap(long)]
+            evidence: Option<Text>,
+            /// Retention TTL in days (defaults to 90)
+            #[clap(long)]
+            ttl_days: Option<i64>,
+        },
+        /// Record whether applying a lesson led to a successful or failed outcome
+        Feedback {
+            /// Lesson id (`les-...`)
+            lesson_id: Text,
+            /// Mark outcome as failed (omit for success)
+            #[clap(long)]
+            failed: bool,
+        },
+        /// Preview the exact prompt context block rendered from active lessons
+        Context {
+            /// Optional query scope tags (repeatable)
+            #[clap(long = "tag")]
+            tags: Vec<Text>,
+            /// Maximum lessons to include
+            #[clap(long, default_value_t = 8)]
+            limit: usize,
+        },
+    }
+
+    /// CLI source enum for `prx evolution lessons add --source`.
+    #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, clap::ValueEnum, Serialize, Deserialize)]
+    pub enum LessonSourceArg {
+        #[value(name = "episode")]
+        Episode,
+        #[value(name = "correction")]
+        Correction,
+        #[value(name = "retry")]
+        Retry,
+        #[value(name = "skill")]
+        Skill,
+        #[default]
+        #[value(name = "manual")]
+        Manual,
+    }
+
+    /// Subcommands for `prx evolution negatives`.
+    #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, Subcommand)]
+    pub enum EvolutionNegativeCommands {
+        /// List recorded negative results
+        List {
+            /// Optional domain filter
+            #[clap(long, value_enum)]
+            domain: Option<NegativeDomainArg>,
+            /// Optional substring filter over subject, hypothesis, or failure reason
+            #[clap(long)]
+            subject: Option<Text>,
+            /// Maximum entries to display
+            #[clap(long, default_value_t = 20)]
+            limit: usize,
+        },
+        /// Record a rejected or failed evolution hypothesis
+        Add {
+            /// Evolution domain where the failure occurred
+            #[clap(long, value_enum)]
+            domain: NegativeDomainArg,
+            /// Subject path, skill id, or task family
+            #[clap(long)]
+            subject: Text,
+            /// Hypothesis that was attempted
+            #[clap(long)]
+            hypothesis: Text,
+            /// Failure outcome classification
+            #[clap(long, value_enum, default_value_t = NegativeOutcomeKindArg::Rejected)]
+            kind: NegativeOutcomeKindArg,
+            /// Concise root-cause failure reason
+            #[clap(long)]
+            reason: Text,
+        },
+    }
+
+    /// CLI domain enum for `prx evolution negatives`.
+    #[derive(Copy, Clone, Debug, Eq, PartialEq, clap::ValueEnum, Serialize, Deserialize)]
+    pub enum NegativeDomainArg {
+        #[value(name = "l1")]
+        L1,
+        #[value(name = "l2")]
+        L2,
+        #[value(name = "l3")]
+        L3,
+        #[value(name = "s8")]
+        S8,
+        #[value(name = "replay")]
+        Replay,
+    }
+
+    /// CLI outcome kind enum for `prx evolution negatives add --kind`.
+    #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, clap::ValueEnum, Serialize, Deserialize)]
+    pub enum NegativeOutcomeKindArg {
+        #[default]
+        #[value(name = "rejected")]
+        Rejected,
+        #[value(name = "rolled-back")]
+        RolledBack,
+        #[value(name = "qa-failed")]
+        QaFailed,
+        #[value(name = "dry-run-failed")]
+        DryRunFailed,
+        #[value(name = "diverged")]
+        Diverged,
     }
 
     /// Bundle shape synthesized by `prx skills lifecycle synthesize-executable --kind`.
@@ -991,8 +1165,9 @@ mod cli_subcommands {
 }
 
 pub use cli_subcommands::{
-    ChannelCommands, CronCommands, EvolutionCommands, EvolutionLayerArg, FitnessCommands, ForceCloseArg,
-    IntegrationCommands, L3BundleKindArg, MigrateCommands, PermissionsCommands, ProjectCommands, ServiceCommands,
+    ChannelCommands, CronCommands, EvolutionCommands, EvolutionLayerArg, EvolutionLessonCommands,
+    EvolutionNegativeCommands, FitnessCommands, ForceCloseArg, IntegrationCommands, L3BundleKindArg, LessonSourceArg,
+    MigrateCommands, NegativeDomainArg, NegativeOutcomeKindArg, PermissionsCommands, ProjectCommands, ServiceCommands,
     SkillCommands, SkillExperimentCommands, SkillExperimentProductCommands, SkillExperimentStudyCommands,
     SkillLifecycleCommands, XinCommands, XinGoalCommands, XinStepCommands,
 };

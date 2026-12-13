@@ -229,4 +229,19 @@ prx evolution propose-code \
 # S8: Inspect staged proposals and PR drafts
 prx evolution proposals --json
 prx evolution show-proposal <proposal_id> --json
+
+# Unified Lesson Layer: record, score, and preview injected prompt context
+prx evolution lessons add --scope rust --trigger "editing production modules" --guidance "avoid unwrap() outside tests"
+prx evolution lessons feedback <lesson_id>
+prx evolution lessons list --json
+prx evolution lessons context --tag rust
+
+# Negative-Result Ledger: inspect or append rejected/failed hypotheses
+prx evolution negatives list --json
+prx evolution negatives add --domain s8 --subject src/lib.rs --hypothesis "stale hunk" --kind dry-run-failed --reason "hunk context mismatch"
+
+# Offline Transcript Replay: evaluate candidates against recorded tool stubs (zero external side effects)
+prx evolution replay --transcript ./fixture.json --candidate-transcript ./candidate.json --record-negative --json
+prx evolution replay --transcript ./fixture.json --use-model --record-negative --json
+prx evolution replays --json
 ```
