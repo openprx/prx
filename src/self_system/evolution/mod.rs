@@ -2,6 +2,7 @@
 
 pub mod analyzer;
 pub mod calibration;
+pub mod code_proposals;
 pub mod commit;
 pub mod config;
 pub mod cycle_types;
@@ -22,6 +23,10 @@ pub mod trace;
 
 pub use analyzer::{AnalyzerDataSource, CandidatePriority, EvolutionAnalyzer, EvolutionCandidate, TrendAnalysis};
 pub use calibration::{L1CalibrationOutcome, collect_causal_telemetry_samples, run_l1_causal_calibration};
+pub use code_proposals::{
+    CodeProposalRecord, CodeProposalRequest, CodeProposalStatus, CodeProposalVerification, create_code_proposal,
+    list_code_proposals, read_code_proposal,
+};
 pub use config::{
     EvolutionConfig, EvolutionMode, EvolutionRetentionConfig, EvolutionRuntimeConfig, SharedEvolutionConfig,
     new_shared_evolution_config,

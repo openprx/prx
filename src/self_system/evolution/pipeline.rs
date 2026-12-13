@@ -276,39 +276,7 @@ impl EvolutionPipeline {
         passed_candidates.sort_by_key(candidate_priority_rank);
         let selected_candidate = passed_candidates.into_iter().next();
 
-        // L4 TCB kernel freeze check (fail-closed) runs before zero-candidate early return
-        // so `prx evolution trigger` always surfaces active TCB seal violations.
-        if let Err(tcb_err) = crate::self_system::tcb::enforce_tcb_for_workspace(&self.workspace_root) {
-            let reason = tcb_err.to_string();
-            tracing::error!(
-                layer = ?layer,
-                experiment_id = %experiment_id,
-                reason = %reason,
-                "evolution pipeline blocked by L4 TCB immutable kernel guard"
-            );
-            gate_rejections.push(GateRejection {
-                reason: "l4_tcb_integrity_violation".to_string(),
-                details: reason,
-            });
-            return Ok(PipelineRunReport {
-                experiment_id,
-                layer,
-                trigger,
-                digest,
-                trend,
-                selected_candidate,
-                gate_rejections,
-                judge_result: None,
-                evolution_log: None,
-                shadow_mode: self.shared_config.load_full().runtime.mode.is_proposal_only(),
-                commit: CommitDecision::NothingProposed,
-                gate_denied: true,
-                judge_outcome: JudgeOutcome::NotRun,
-                errors,
-            });
-        }
-
-        if selected_candidate.is_none() {
+        let Some(selected_candidate) = selected_candidate else {
             if let Err(err) = self.backfill_results(now).await {
                 tracing::warn!(error = %err, "failed to backfill evolution results");
             }
@@ -328,68 +296,7 @@ impl EvolutionPipeline {
                 judge_outcome: JudgeOutcome::NotRun,
                 errors,
             });
-        }
-
-        let Some(selected_candidate) = selected_candidate else {
-            // Guard above already returned when no candidate; keep fail-fast invariant explicit.
-            return Ok(PipelineRunReport {
-                experiment_id,
-                layer,
-                trigger,
-                digest,
-                trend,
-                selected_candidate: None,
-                gate_rejections,
-                judge_result: None,
-                evolution_log: None,
-                shadow_mode: self.shared_config.load_full().runtime.mode.is_proposal_only(),
-                commit: CommitDecision::NothingProposed,
-                gate_denied: false,
-                judge_outcome: JudgeOutcome::NotRun,
-                errors,
-            });
         };
-
-        // Target exclusion check (fail-closed): ensure the selected candidate target
-        // lies strictly outside TCB-protected paths before authorizing or running any engine.
-        if let Err(tcb_err) = (|| -> Result<()> {
-            for target_val in selected_candidate.target.values() {
-                crate::self_system::tcb::verify_mutation_target_outside_tcb(
-                    Path::new(target_val),
-                    &self.workspace_root,
-                )?;
-            }
-            Ok(())
-        })() {
-            let reason = tcb_err.to_string();
-            tracing::error!(
-                layer = ?layer,
-                experiment_id = %experiment_id,
-                target = ?selected_candidate.target,
-                reason = %reason,
-                "evolution commit blocked by L4 TCB immutable kernel guard; engine skipped"
-            );
-            gate_rejections.push(GateRejection {
-                reason: "l4_tcb_integrity_violation".to_string(),
-                details: reason,
-            });
-            return Ok(PipelineRunReport {
-                experiment_id,
-                layer,
-                trigger,
-                digest,
-                trend,
-                selected_candidate: Some(selected_candidate),
-                gate_rejections,
-                judge_result: None,
-                evolution_log: None,
-                shadow_mode: self.shared_config.load_full().runtime.mode.is_proposal_only(),
-                commit: CommitDecision::NothingProposed,
-                gate_denied: true,
-                judge_outcome: JudgeOutcome::NotRun,
-                errors,
-            });
-        }
 
         // FIX-P0-40 (fail-closed): authorize the self-modification through the
         // side-effect gate *before* the engine runs. The layer engines write their

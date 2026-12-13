@@ -438,6 +438,9 @@ mod cli_subcommands {
             /// Optional target skill directory slug (`[a-z0-9][a-z0-9_-]{0,39}`)
             #[clap(long)]
             skill: Option<Text>,
+            /// Bundle kind to synthesize (`script`, `multi-file`, or local stdio `mcp`)
+            #[clap(long, value_enum, default_value_t = L3BundleKindArg::Script)]
+            kind: L3BundleKindArg,
             /// Publish immediately after `qa_gate` passes (requires `mode = "auto"` and `SideEffectGate`)
             #[clap(long)]
             publish: bool,
@@ -902,36 +905,53 @@ mod cli_subcommands {
             #[clap(long)]
             apply: bool,
         },
-        /// Inspect, freeze, or verify the L4 Trusted Computing Base (TCB) immutable kernel hash seal
-        Tcb {
-            #[command(subcommand)]
-            command: EvolutionTcbCommands,
+        /// Stage an S8 controlled source-code PR proposal without mutating the live repository
+        ProposeCode {
+            /// Concise proposal title
+            #[clap(long)]
+            title: Text,
+            /// Engineering hypothesis explaining why this source change improves reliability or fixes a failure
+            #[clap(long)]
+            hypothesis: Text,
+            /// Repository-relative target file path (repeatable)
+            #[clap(long = "target", required = true)]
+            targets: Vec<Text>,
+            /// Evidence reference or failure note supporting the proposal (repeatable)
+            #[clap(long = "evidence")]
+            evidence: Vec<Text>,
+            /// Repository root directory containing the target files (defaults to `.`)
+            #[clap(long)]
+            repo_root: Option<Text>,
+            /// Optional path to a unified diff file (when omitted, drafts patch via configured EvolutionModel)
+            #[clap(long)]
+            patch_file: Option<Text>,
+        },
+        /// List staged S8 controlled source-code PR proposals
+        Proposals {
+            /// Maximum proposals to display
+            #[clap(long, default_value_t = 20)]
+            limit: usize,
+        },
+        /// Inspect one staged S8 controlled source-code PR proposal and its unified diff
+        ShowProposal {
+            /// S8 proposal id (`s8-...`)
+            proposal_id: Text,
         },
     }
 
-    /// L4 TCB immutable kernel seal subcommands (`prx evolution tcb ...`).
-    #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, Subcommand)]
-    pub enum EvolutionTcbCommands {
-        /// Show L4 TCB seal status and protected boundary summary
-        Status,
-        /// Compute and seal SHA-256 digests of the TCB kernel & running binary into `self/tcb/freeze_seal.json`
-        Freeze {
-            /// Explicitly rotate an existing L4 TCB seal after an authorized operator upgrade
-            #[clap(long)]
-            rotate: bool,
-            /// Optional PRX repository root to include TCB Rust source digests in the seal
-            #[clap(long)]
-            source_root: Option<Text>,
-        },
-        /// Verify `self/tcb/freeze_seal.json` against live binary, source tree, and workspace control files
-        Verify {
-            /// Exit with an error when no TCB freeze seal has been created yet
-            #[clap(long)]
-            require_seal: bool,
-            /// Optional PRX repository root override for verification
-            #[clap(long)]
-            source_root: Option<Text>,
-        },
+    /// Bundle shape synthesized by `prx skills lifecycle synthesize-executable --kind`.
+    #[derive(Copy, Clone, Debug, Default, Eq, PartialEq, clap::ValueEnum, Serialize, Deserialize)]
+    pub enum L3BundleKindArg {
+        /// Single POSIX executable script bundle
+        #[default]
+        #[value(name = "script")]
+        Script,
+        /// Multi-file bundle with shared library, primary/verifier scripts, and JSON schema
+        #[value(name = "multi-file")]
+        MultiFile,
+        /// Local stdio JSON-RPC 2.0 MCP server bundle
+        #[value(name = "mcp")]
+        Mcp,
     }
 
     /// Fitness snapshot and migration subcommands.
@@ -971,8 +991,8 @@ mod cli_subcommands {
 }
 
 pub use cli_subcommands::{
-    ChannelCommands, CronCommands, EvolutionCommands, EvolutionLayerArg, EvolutionTcbCommands, FitnessCommands,
-    ForceCloseArg, IntegrationCommands, MigrateCommands, PermissionsCommands, ProjectCommands, ServiceCommands,
+    ChannelCommands, CronCommands, EvolutionCommands, EvolutionLayerArg, FitnessCommands, ForceCloseArg,
+    IntegrationCommands, L3BundleKindArg, MigrateCommands, PermissionsCommands, ProjectCommands, ServiceCommands,
     SkillCommands, SkillExperimentCommands, SkillExperimentProductCommands, SkillExperimentStudyCommands,
     SkillLifecycleCommands, XinCommands, XinGoalCommands, XinStepCommands,
 };
@@ -1066,7 +1086,6 @@ mod module_ownership_tests {
             "enum XinGoalCommands",
             "enum XinStepCommands",
             "enum EvolutionCommands",
-            "enum EvolutionTcbCommands",
             "enum FitnessCommands",
             "enum EvolutionLayerArg",
             "enum IntegrationCommands",

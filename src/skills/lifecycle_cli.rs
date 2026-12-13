@@ -15,7 +15,7 @@ use crate::skills::lifecycle::{
     ForceClose, LifecycleStatus, ProposalSummary, RevisionId, ServiceError, SkillId, SkillsLifecycleService,
 };
 use crate::skills::lifecycle_runtime::open_service;
-use crate::{ForceCloseArg, SkillLifecycleCommands};
+use crate::{ForceCloseArg, L3BundleKindArg, SkillLifecycleCommands};
 use anyhow::{Context, Result, bail};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -232,21 +232,34 @@ pub(crate) async fn execute(
         SkillLifecycleCommands::SynthesizeExecutable {
             pattern,
             skill,
+            kind,
             publish,
         } => {
             use crate::skills::lifecycle::{
-                PatternId, run_l3_missing_skill_synthesis_cycle, synthesize_executable_skill_for_pattern,
+                L3BundleKind, PatternId, l3_synthesis::synthesize_executable_skill_with_kind,
+                run_l3_missing_skill_synthesis_cycle,
             };
             anyhow::ensure!(
                 config.skills_lifecycle.allow_executable_proposals,
                 "L3 executable synthesis requires `[skills_lifecycle] allow_executable_proposals = true`"
             );
+            let bundle_kind = match kind {
+                L3BundleKindArg::Script => L3BundleKind::Script,
+                L3BundleKindArg::MultiFile => L3BundleKind::MultiFile,
+                L3BundleKindArg::Mcp => L3BundleKind::Mcp,
+            };
             if let Some(raw_id) = pattern {
                 let pattern_id = PatternId::parse(&raw_id).context("invalid --pattern id")?;
                 let loaded = blocking(&service, move |svc| svc.read_missing_skill_pattern(&pattern_id)).await?;
-                let outcome =
-                    synthesize_executable_skill_for_pattern(config, &service, &loaded, skill.as_deref(), publish)
-                        .await?;
+                let outcome = synthesize_executable_skill_with_kind(
+                    config,
+                    &service,
+                    &loaded,
+                    skill.as_deref(),
+                    bundle_kind,
+                    publish,
+                )
+                .await?;
                 if outcome.gate_denied {
                     bail!(
                         "L3 executable synthesis blocked by autonomy SideEffectGate: {}",
@@ -262,9 +275,41 @@ pub(crate) async fn execute(
                     );
                 }
                 Ok(serde_json::to_string_pretty(&outcome)?)
-            } else {
+            } else if bundle_kind == L3BundleKind::Script {
                 let cycle = run_l3_missing_skill_synthesis_cycle(config, &service, publish).await?;
                 Ok(serde_json::to_string_pretty(&cycle)?)
+            } else {
+                let patterns = blocking(&service, move |svc| svc.active_missing_skill_patterns()).await?;
+                let Some(first) = patterns.into_iter().next() else {
+                    bail!(
+                        "no eligible MissingSkill pattern found for `--kind {}` synthesis",
+                        bundle_kind.as_str()
+                    );
+                };
+                let outcome = synthesize_executable_skill_with_kind(
+                    config,
+                    &service,
+                    &first,
+                    skill.as_deref(),
+                    bundle_kind,
+                    publish,
+                )
+                .await?;
+                if outcome.gate_denied {
+                    bail!(
+                        "L3 executable synthesis blocked by autonomy SideEffectGate: {}",
+                        outcome
+                            .gate_reason
+                            .unwrap_or_else(|| "high-risk operation denied".to_string())
+                    );
+                }
+                if !outcome.qa_passed {
+                    bail!(
+                        "L3 executable synthesis rejected by xin/coord real-runtime qa_gate: {}",
+                        outcome.qa_summary
+                    );
+                }
+                Ok(serde_json::to_string_pretty(&outcome)?)
             }
         }
         SkillLifecycleCommands::Tick => {

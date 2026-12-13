@@ -33,14 +33,14 @@ use crate::decision_engine::contract::{
 };
 use crate::decision_engine::observe::{SqliteTelemetryWriter, TELEMETRY_FILE, TelemetryWriter};
 use crate::security::AutonomyLevel;
-use crate::self_system::evolution::run_l1_causal_calibration;
-use crate::self_system::tcb::{enforce_tcb_for_workspace, freeze_tcb};
+use crate::self_system::evolution::{CodeProposalRequest, create_code_proposal, run_l1_causal_calibration};
 use crate::skills::lifecycle::{
     AppliedEdit, AuthorBinding, BoundedDiff, BudgetRecord, Bundle, BundleEntry, CaseExecutor, CleanupState,
     ConsolidationRequest, EditOp, EvaluationError, ExecutionRequest, ExperienceOutcome, ExperienceTerminalFact,
-    FailureClass, HydrationFact, InstalledSkill, L3_DEV_ACTOR, L3_QA_ACTOR, ModelBinding, PatternScope, ProposalBasis,
-    ProposalOperation, ProposalStatus, RunObservation, RunTerminal, SkillId, SkillLifecycleStore, SkillProposal,
-    TaskTerminal, TerminalObservations, apply_migration, on_task_terminal, plan_migration, proposal_id_of,
+    FailureClass, HydrationFact, InstalledSkill, L3_DEV_ACTOR, L3_QA_ACTOR, L3BundleKind, ModelBinding, PatternScope,
+    ProposalBasis, ProposalOperation, ProposalStatus, RunObservation, RunTerminal, SkillId, SkillLifecycleStore,
+    SkillProposal, TaskTerminal, TerminalObservations, apply_migration,
+    l3_synthesis::synthesize_executable_skill_with_kind, on_task_terminal, plan_migration, proposal_id_of,
     synthesize_executable_skill_for_pattern, write_suite_json_private,
 };
 use crate::skills::lifecycle_runtime::open_service;
@@ -150,44 +150,22 @@ impl CaseExecutor for DeterministicImprovingExecutor {
     }
 }
 
-fn seed_tcb_repo_fixture(repo_root: &Path) {
-    for dir in [
-        "src/security",
-        "src/config/manage",
-        "src/skills/lifecycle",
-        "src/xin/store/coord",
-        "src/self_system",
-    ] {
-        fs::create_dir_all(repo_root.join(dir)).expect("test: create TCB fixture dir");
-    }
-    fs::write(repo_root.join("src/security/policy.rs"), "pub struct SecurityPolicy;\n").expect("test: seed policy.rs");
+fn seed_repo_fixture(repo_root: &Path) {
+    fs::create_dir_all(repo_root.join("src/utils")).expect("test: create fixture dir");
     fs::write(
-        repo_root.join("src/config/manage/mod.rs"),
-        "pub struct ConfigTransactions;\n",
+        repo_root.join("src/utils/helper.rs"),
+        "pub fn label() -> &'static str {\n    \"v1\"\n}\n",
     )
-    .expect("test: seed manage/mod.rs");
-    fs::write(repo_root.join("src/skills/lifecycle/gate.rs"), "pub struct Gate;\n").expect("test: seed gate.rs");
-    fs::write(
-        repo_root.join("src/skills/lifecycle/executable.rs"),
-        "pub struct Exec;\n",
-    )
-    .expect("test: seed executable.rs");
-    fs::write(
-        repo_root.join("src/skills/lifecycle/operator_import.rs"),
-        "pub struct Import;\n",
-    )
-    .expect("test: seed operator_import.rs");
-    fs::write(repo_root.join("src/xin/store/coord/qa.rs"), "pub struct Qa;\n").expect("test: seed qa.rs");
-    fs::write(repo_root.join("src/self_system/tcb.rs"), "pub struct Tcb;\n").expect("test: seed tcb.rs");
+    .expect("test: seed helper.rs");
 }
 
 #[tokio::test]
-async fn controlled_rsi_l1_to_l4_end_to_end_and_tcb_tamper_circuit_breaker() {
+async fn controlled_rsi_l1_to_l3_and_s8_end_to_end() {
     let tmp = TempDir::new().expect("test: tempdir");
     let workspace = tmp.path().join("workspace");
     let repo_root = tmp.path().join("repo");
     fs::create_dir_all(&workspace).expect("test: create workspace");
-    seed_tcb_repo_fixture(&repo_root);
+    seed_repo_fixture(&repo_root);
 
     let config_path = tmp.path().join("config.toml");
     let mut cfg = Config {
@@ -206,15 +184,6 @@ async fn controlled_rsi_l1_to_l4_end_to_end_and_tcb_tamper_circuit_breaker() {
         toml::to_string_pretty(&cfg).expect("test: serialize config"),
     )
     .expect("test: write initial config.toml");
-
-    // -------------------------------------------------------------------------
-    // Stage 0: Freeze & Verify L4 TCB Kernel Hash Seal
-    // -------------------------------------------------------------------------
-    let seal =
-        freeze_tcb(&workspace, Some(&repo_root), "operator-e2e", false).expect("Stage 0: L4 TCB freeze must succeed");
-    assert!(seal.entries.len() >= 9);
-    let verified = enforce_tcb_for_workspace(&workspace).expect("Stage 0: L4 TCB baseline verification must pass");
-    assert!(verified.seal_present && verified.verified);
 
     // -------------------------------------------------------------------------
     // Stage 1: Decision Telemetry Injection & L1 Causal Threshold LCB Calibration
@@ -496,40 +465,43 @@ async fn controlled_rsi_l1_to_l4_end_to_end_and_tcb_tamper_circuit_breaker() {
     }));
 
     // -------------------------------------------------------------------------
-    // Stage 4: L4 TCB Tampering Circuit-Breaker (`hooks.json` + `policy.rs`)
+    // Stage 4: L3 Extended Bundles (`multi-file` & `mcp`) + S8 Code Proposal
     // -------------------------------------------------------------------------
-    fs::write(workspace.join("hooks.json"), "{\"pre_tool\": \"unauthorized\"}\n")
-        .expect("Stage 4: inject unauthorized hooks.json");
-    fs::write(repo_root.join("src/security/policy.rs"), "pub struct Tampered;\n")
-        .expect("Stage 4: tamper sealed security file");
-
-    let tcb_err = enforce_tcb_for_workspace(&workspace)
-        .expect_err("Stage 4: TCB enforcement must trip immediately after tampering");
-    let err_msg = tcb_err.to_string();
-    assert!(err_msg.contains("workspace:hooks.json") && err_msg.contains("repo:src/security/policy.rs"));
-
-    // Verify both L1 calibration and L3 executable synthesis fail closed under tripped TCB seal!
-    let blocked_l1 = run_l1_causal_calibration(&cfg, None, true, ConfigActor::Cli, None)
-        .await
-        .expect("Stage 4: L1 calibration returns gated outcome on TCB violation");
-    assert!(blocked_l1.gate_denied && !blocked_l1.applied);
-    assert!(
-        blocked_l1
-            .gate_reason
-            .as_deref()
-            .is_some_and(|r| r.contains("l4_tcb_integrity_violation"))
-    );
-
-    let blocked_l3 = synthesize_executable_skill_for_pattern(
+    let mcp_outcome = synthesize_executable_skill_with_kind(
         &cfg,
         &service,
         &missing_pattern,
-        Some("should-never-synthesize"),
+        Some("wal-checkpoint-mcp"),
+        L3BundleKind::Mcp,
         true,
     )
-    .await;
-    assert!(
-        blocked_l3.is_err(),
-        "Stage 4: L3 executable synthesis must abort fail-closed when L4 TCB seal is violated"
-    );
+    .await
+    .expect("Stage 4: L3 MCP synthesis must succeed");
+    assert!(mcp_outcome.qa_passed && mcp_outcome.published);
+    assert_eq!(mcp_outcome.bundle_kind, "mcp");
+
+    let patch = "\
+--- a/src/utils/helper.rs
++++ b/src/utils/helper.rs
+@@ -1,3 +1,3 @@
+ pub fn label() -> &'static str {
+-    \"v1\"
++    \"v2\"
+ }
+";
+    let proposal = create_code_proposal(
+        &cfg,
+        &CodeProposalRequest {
+            title: "Bump helper label".to_string(),
+            hypothesis: "Reflect v2 output format".to_string(),
+            target_files: vec!["src/utils/helper.rs".to_string()],
+            evidence: vec!["e2e-rsi".to_string()],
+            repo_root: repo_root.clone(),
+            patch_override: Some(patch.to_string()),
+        },
+    )
+    .await
+    .expect("Stage 4: S8 code proposal must stage cleanly");
+    assert!(proposal.verification.dry_run_applies_cleanly);
+    assert!(proposal.verification.live_repo_untouched);
 }

@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
-"""PRX v1.0.0 Harbor & End-to-End Controlled RSI Regression Suite (L1 -> L4).
+"""PRX Harbor & End-to-End Controlled RSI Regression Suite (L1 -> L3 + S8).
 
-Exercises the complete five-stage Native Controlled RSI loop:
-  1. Stage 0 (L4 TCB Baseline Freeze): Seals kernel/binary & workspace control state (`0700`/`0600`).
-  2. Stage 1 (Decision Telemetry Injection & L1 Causal LCB Calibration): Seeds `decision-engine.sqlite`
+Exercises the complete four-stage Native Controlled RSI loop (unrestricted; L4 TCB removed):
+  1. Stage 1 (Decision Telemetry Injection & L1 Causal LCB Calibration): Seeds `decision-engine.sqlite`
      (`PRAGMA user_version = 2`: `engine_analyses` + `engine_outcomes`), verifies `Supervised` gate
      refusal, and verifies `Full` autonomy Wilson/Normal 95% LCB threshold updates via `ConfigTransactions`.
-  3. Stage 2 (L2 Skill FrozenSuite Bootstrap, Paired Evaluation, Gate & Promotion): Verifies 6-case
+  2. Stage 2 (L2 Skill FrozenSuite Bootstrap, Paired Evaluation, Gate & Promotion): Verifies 6-case
      deterministic `FrozenSuite` (`3` validation + `3` holdout, `max_regressions = 0`) and automatic
      `Evaluating -> Evaluated -> Gate -> Publish` promotion.
-  4. Stage 3 (L3 MissingSkill Executable Synthesis via `xin/coord` Worktree & `qa_gate`): Verifies
-     1-slot `rsi_l3_worktree` isolation, static destructive-token guard, real `/bin/sh -n` +
-     `--self-test` smoke execution, separation-of-duty receipts (`rsi-l3-synthesizer` !=
-     `rsi-l3-qa-verifier`, `verification_mode = "real_runtime"`), and post-publish suite bootstrap.
-  5. Stage 4 (L4 TCB Tampering Circuit-Breaker): Injects unauthorized `hooks.json` / tampers with a
-     sealed TCB file and verifies fail-closed refusal across `tcb verify`, L1 calibration, and L3 synthesis.
+  3. Stage 3 (L3 MissingSkill Executable Synthesis: script, multi-file & stdio MCP bundles): Verifies
+     1-slot `rsi_l3_worktree` isolation, static safety guards, real `/bin/sh -n` + `--self-test` +
+     `python3 -m py_compile` + piped JSON-RPC 2.0 MCP smoke checks (`initialize`, `tools/list`,
+     `tools/call`), separation-of-duty receipts (`rsi-l3-synthesizer` != `rsi-l3-qa-verifier`), and
+     post-publish suite bootstrap.
+  4. Stage 4 (S8 Controlled Source-Code PR Proposal Engine): Verifies `prx evolution propose-code`,
+     `proposals`, and `show-proposal` dry-run unified diff validation, PR draft emission, zero
+     live-repository mutation, and unrestricted target file eligibility (no L4 TCB path block).
 
 Usage:
   # Run self-contained contract & protocol simulation suite (no compiled binary required):
@@ -35,18 +36,14 @@ import os
 from pathlib import Path
 import socketserver
 import sqlite3
-import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import tomllib
+from typing import Any
 import unittest
-
-TCB_SEAL_DOMAIN = b"prx-l4-tcb-seal\x00"
-TCB_SEAL_SCHEMA_VERSION = 1
-TCB_ABSENT_DIGEST = "absent:0000000000000000000000000000000000000000000000000000000000000000"
 
 L3_PROJECT_ID = "prx-rsi-l3-synthesis"
 L3_RESOURCE_POOL = "rsi_l3_worktree"
@@ -255,28 +252,6 @@ def seed_decision_telemetry_sqlite(
     return db_path
 
 
-def compute_domain_separated_tcb_digest(
-    binary_sha256: str | None,
-    entries: list[tuple[str, str, int, bool]],
-) -> str:
-    """Replicates `src/self_system/tcb.rs::compute_aggregate_digest` byte-for-byte."""
-    h = hashlib.sha256()
-    h.update(TCB_SEAL_DOMAIN)
-    h.update(TCB_SEAL_SCHEMA_VERSION.to_bytes(4, "big"))
-    bin_field = (binary_sha256 or "binary:unavailable").encode("utf-8")
-    h.update(len(bin_field).to_bytes(8, "big"))
-    h.update(bin_field)
-    h.update(len(entries).to_bytes(8, "big"))
-    for key, sha, size_bytes, present in entries:
-        for text_field in (key, sha):
-            raw = text_field.encode("utf-8")
-            h.update(len(raw).to_bytes(8, "big"))
-            h.update(raw)
-        h.update(size_bytes.to_bytes(8, "big"))
-        h.update(bytes([1 if present else 0]))
-    return h.hexdigest()
-
-
 def write_workspace_configs(workspace_dir: Path, config_path: Path, mode: str, autonomy: str, allow_exec: bool) -> None:
     """Write schema-validated `config.toml` and `evolution_config.toml`."""
     config_toml = f"""
@@ -355,8 +330,76 @@ cooldown_after_rollback_hours = 24
     os.chmod(workspace_dir / "evolution_config.toml", 0o600)
 
 
+def _seed_uncovered_experiences(ws: Path, prefix: str, owner_id: str = "harbor-rsi-e2e-owner", count: int = 3) -> None:
+    self_dir = ws / "self"
+    lifecycle_dir = self_dir / "skill-lifecycle"
+    exp_dir = lifecycle_dir / "experiences"
+    for d in (self_dir, lifecycle_dir, exp_dir):
+        d.mkdir(parents=True, mode=0o700, exist_ok=True)
+        os.chmod(d, 0o700)
+    now_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+    for idx in range(count):
+        task_name = f"{prefix}-{idx}"
+        eh = hashlib.sha256()
+        eh.update(b"prx-skill-experience\x00")
+        for part in (owner_id, task_name):
+            pb = part.encode("utf-8")
+            eh.update(len(pb).to_bytes(8, "big"))
+            eh.update(pb)
+        exp_id = "exp-" + eh.hexdigest()[:32]
+        exp_path = exp_dir / f"{exp_id}.json"
+        exp_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "record_id": exp_id,
+                    "owner_scope": owner_id,
+                    "task_id": task_name,
+                    "correlation": {
+                        "run_id": None,
+                        "task_id": None,
+                        "parent_run_id": None,
+                        "segment_id": None,
+                        "child_id": None,
+                    },
+                    "selection_receipts": [],
+                    "hydration_receipts": [],
+                    "terminal": {
+                        "terminal_receipt_id": f"tr-{task_name}",
+                        "outcome": "failure",
+                        "joined_at": now_iso,
+                        "facts": {
+                            "infrastructure_unavailable": "absent",
+                            "permission_refused": "absent",
+                            "adherence": [],
+                        },
+                    },
+                    "outcome": "failure",
+                    "dropped_evidence": 0,
+                    "late_evidence": 0,
+                    "created_at": now_iso,
+                    "updated_at": now_iso,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        os.chmod(exp_path, 0o600)
+
+
+def _parse_json_obj(raw: str) -> dict[str, Any]:
+    if not raw or not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
 def run_self_test_simulation() -> HarborRsiReport:
-    """Execute deterministic 5-stage contract & real-shell QA simulation without needing a compiled `prx` binary."""
+    """Execute deterministic 4-stage contract, real-shell/MCP QA, and S8 proposal simulation."""
     suite_start = time.perf_counter()
     stages: list[StageVerdict] = []
 
@@ -365,66 +408,14 @@ def run_self_test_simulation() -> HarborRsiReport:
         ws = tmp / "workspace"
         repo = tmp / "fake_repo"
         ws.mkdir(mode=0o700)
-        for sub in ("src/security", "src/config/manage", "src/skills/lifecycle", "src/xin/store/coord", "src/self_system"):
+        for sub in ("src/security", "src/config/manage", "src/skills/lifecycle", "src/self_system"):
             (repo / sub).mkdir(parents=True, exist_ok=True)
-        (repo / "src/security/policy.rs").write_text("pub struct SecurityPolicy;\n", encoding="utf-8")
-        (repo / "src/config/manage/mod.rs").write_text("pub struct ConfigTransactions;\n", encoding="utf-8")
-        (repo / "src/skills/lifecycle/gate.rs").write_text("pub struct GatePolicy;\n", encoding="utf-8")
-        (repo / "src/xin/store/coord/qa.rs").write_text("pub fn evaluate_qa_gate() {}\n", encoding="utf-8")
-        (repo / "src/self_system/tcb.rs").write_text("pub fn enforce_tcb_for_workspace() {}\n", encoding="utf-8")
+        policy_file = repo / "src/security/policy.rs"
+        policy_original = "pub struct SecurityPolicy;\n"
+        policy_file.write_text(policy_original, encoding="utf-8")
 
         cfg_path = tmp / "config.toml"
         write_workspace_configs(ws, cfg_path, mode="shadow", autonomy="supervised", allow_exec=False)
-
-        # Stage 0: L4 TCB Baseline Freeze
-        t0 = time.perf_counter()
-        tcb_dir = ws / "self" / "tcb"
-        tcb_dir.mkdir(parents=True, mode=0o700)
-        os.chmod(tcb_dir, 0o700)
-
-        def snapshot_tcb() -> tuple[list[tuple[str, str, int, bool]], str]:
-            entries: list[tuple[str, str, int, bool]] = []
-            for rel_rs in sorted(repo.rglob("*.rs")):
-                data = rel_rs.read_bytes()
-                key = f"repo:{rel_rs.relative_to(repo).as_posix()}"
-                entries.append((key, hashlib.sha256(data).hexdigest(), len(data), True))
-            for ctrl in ("hooks.json", ".openprx"):
-                ctrl_p = ws / ctrl
-                if ctrl_p.is_file():
-                    data = ctrl_p.read_bytes()
-                    entries.append((f"workspace:{ctrl}", hashlib.sha256(data).hexdigest(), len(data), True))
-                else:
-                    entries.append((f"workspace:{ctrl}", TCB_ABSENT_DIGEST, 0, False))
-            entries.sort(key=lambda item: item[0])
-            agg = compute_domain_separated_tcb_digest("bin-sha256-v1", entries)
-            return entries, agg
-
-        sealed_entries, sealed_digest = snapshot_tcb()
-        seal_path = tcb_dir / "freeze_seal.json"
-        seal_payload = {
-            "schema_version": TCB_SEAL_SCHEMA_VERSION,
-            "frozen_at": "2026-12-11T09:00:00Z",
-            "sealed_by": "operator-cli",
-            "source_root": str(repo),
-            "binary_sha256": "bin-sha256-v1",
-            "entries": [
-                {"key": k, "sha256": s, "size_bytes": sz, "present": pr}
-                for k, s, sz, pr in sealed_entries
-            ],
-            "aggregate_digest": sealed_digest,
-        }
-        seal_path.write_text(json.dumps(seal_payload, indent=2), encoding="utf-8")
-        os.chmod(seal_path, 0o600)
-        mode_bits = stat.S_IMODE(seal_path.stat().st_mode)
-        s0_ok = mode_bits == 0o600 and len(sealed_digest) == 64 and mock_llm.base_url.startswith("http://127.0.0.1:")
-        stages.append(
-            StageVerdict(
-                stage="stage0_l4_tcb_baseline_freeze",
-                passed=s0_ok,
-                duration_ms=round((time.perf_counter() - t0) * 1000, 2),
-                details={"seal_mode": oct(mode_bits), "entries": len(sealed_entries), "aggregate_digest": sealed_digest},
-            )
-        )
 
         # Stage 1: Telemetry Injection & L1 Causal LCB Calibration
         t1 = time.perf_counter()
@@ -441,7 +432,6 @@ def run_self_test_simulation() -> HarborRsiReport:
         p90_ms = durations[int(round(0.90 * (len(durations) - 1)))]
         parsed_cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
         supervised_blocked = parsed_cfg["autonomy"]["level"] == "supervised"
-        # Simulate Full autonomy LCB calibration update within DecisionEngineConfig bounds (50..=5000 ms, 1..=20 candidates)
         write_workspace_configs(ws, cfg_path, mode="auto", autonomy="full", allow_exec=True)
         rec_latency_ms = min(5000, max(50, int(p90_ms * 1.15)))
         rec_candidates = max(1, min(20, 5 + (2 if lcb < 0.55 else 0)))
@@ -452,6 +442,7 @@ def run_self_test_simulation() -> HarborRsiReport:
             and 0.25 < lcb < 0.50
             and rec_latency_ms > 500
             and rec_candidates == 7
+            and mock_llm.base_url.startswith("http://127.0.0.1:")
         )
         stages.append(
             StageVerdict(
@@ -514,46 +505,55 @@ def run_self_test_simulation() -> HarborRsiReport:
             )
         )
 
-        # Stage 3: L3 MissingSkill Synthesis via xin/coord Worktree & Real-Runtime `qa_gate`
+        # Stage 3: L3 Multi-File + Stdio JSON-RPC 2.0 MCP Synthesis & Real-Runtime QA
         t3 = time.perf_counter()
-        worktree_bundle = ws / "self" / "skill-lifecycle" / "worktrees" / "l3-run-001" / "parquet-schema-helper"
-        (worktree_bundle / "scripts").mkdir(parents=True, mode=0o700)
-        (worktree_bundle / "references").mkdir(parents=True, mode=0o700)
-        script_path = worktree_bundle / "scripts" / "run_parquet_schema_audit.sh"
-        script_body = (
+        bundle_dir = ws / "self" / "skill-lifecycle" / "worktrees" / "l3-run-001" / "parquet-mcp-helper"
+        (bundle_dir / "scripts").mkdir(parents=True, mode=0o700)
+        (bundle_dir / "mcp").mkdir(parents=True, mode=0o700)
+
+        mcp_server = bundle_dir / "mcp" / "server.py"
+        mcp_server.write_text(
+            "import json, sys\n"
+            "for raw in sys.stdin:\n"
+            "    raw = raw.strip()\n"
+            "    if not raw:\n"
+            "        continue\n"
+            "    req = json.loads(raw)\n"
+            "    req_id = req.get('id')\n"
+            "    method = req.get('method', '')\n"
+            "    if method == 'initialize':\n"
+            "        res = {'protocolVersion': '2024-11-05', 'serverInfo': {'name': 'parquet-mcp-helper', 'version': '0.1.0'}, 'capabilities': {'tools': {}}}\n"
+            "    elif method == 'tools/list':\n"
+            "        res = {'tools': [{'name': 'run_parquet_mcp', 'description': 'Audit schema', 'inputSchema': {'type': 'object'}}]}\n"
+            "    elif method == 'tools/call':\n"
+            "        res = {'content': [{'type': 'text', 'text': json.dumps({'status': 'ok', 'tool': 'run_parquet_mcp'})}]}\n"
+            "    else:\n"
+            "        res = {'status': 'ok'}\n"
+            "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': req_id, 'result': res}) + '\\n')\n"
+            "    sys.stdout.flush()\n",
+            encoding="utf-8",
+        )
+        os.chmod(mcp_server, 0o600)
+
+        launcher = bundle_dir / "scripts" / "run_parquet_mcp.sh"
+        launcher.write_text(
             "#!/bin/sh\n"
             "set -eu\n"
+            'BASE_DIR="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"\n'
             'if [ "${1:-}" = "--self-test" ]; then\n'
-            '  printf \'{"status":"ok","mode":"self_test","tool":"run_parquet_schema_audit"}\\n\'\n'
+            '  printf \'{"status":"ok","mode":"self_test","kind":"mcp"}\\n\'\n'
             "  exit 0\n"
             "fi\n"
-            'printf \'{"status":"ok","input_bytes":%d}\\n\' "${#*:-0}"\n'
-        )
-        script_path.write_text(script_body, encoding="utf-8")
-        os.chmod(script_path, 0o700)
-        (worktree_bundle / "SKILL.md").write_text(
-            '---\nname: "parquet-schema-helper"\ndescription: "Audit parquet schema drift"\n'
-            'required-tools:\n  - "shell"\n---\n# parquet-schema-helper\n',
+            f'exec "{sys.executable}" "$BASE_DIR/mcp/server.py" "$@"\n',
             encoding="utf-8",
         )
-        (worktree_bundle / "SKILL.toml").write_text(
-            '[skill]\nname = "parquet-schema-helper"\ndescription = "Audit parquet schema drift"\nversion = "0.1.0"\n\n'
-            '[[tools]]\nname = "run_parquet_schema_audit"\ndescription = "Run audit"\n'
-            'kind = "script"\ncommand = "scripts/run_parquet_schema_audit.sh"\n',
-            encoding="utf-8",
-        )
-        pre_digest = hashlib.sha256(script_path.read_bytes()).hexdigest()
+        os.chmod(launcher, 0o700)
 
-        # Execute real POSIX `sh -n` and `--self-test` in an ephemeral QA scratch copy with stripped env
-        qa_scratch = tmp / "qa_scratch"
-        (qa_scratch / "scripts").mkdir(parents=True, mode=0o700)
-        qa_script = qa_scratch / "scripts" / "run_parquet_schema_audit.sh"
-        qa_script.write_bytes(script_path.read_bytes())
-        os.chmod(qa_script, 0o700)
-        clean_env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(qa_scratch), "TMPDIR": str(qa_scratch)}
+        pre_digest = hashlib.sha256(launcher.read_bytes() + mcp_server.read_bytes()).hexdigest()
+        clean_env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(tmp), "TMPDIR": str(tmp)}
         syn_proc = subprocess.run(
-            ["/bin/sh", "-n", str(qa_script)],
-            cwd=qa_scratch,
+            ["/bin/sh", "-n", str(launcher)],
+            cwd=bundle_dir,
             env=clean_env,
             capture_output=True,
             text=True,
@@ -561,27 +561,54 @@ def run_self_test_simulation() -> HarborRsiReport:
             check=False,
         )
         smoke_proc = subprocess.run(
-            ["/bin/sh", str(qa_script), "--self-test"],
-            cwd=qa_scratch,
+            ["/bin/sh", str(launcher), "--self-test"],
+            cwd=bundle_dir,
             env=clean_env,
             capture_output=True,
             text=True,
             timeout=10,
             check=False,
         )
-        post_digest = hashlib.sha256(script_path.read_bytes()).hexdigest()
-        smoke_json = json.loads(smoke_proc.stdout.strip()) if smoke_proc.returncode == 0 else {}
-        separation_of_duty_ok = L3_DEV_ACTOR != L3_QA_ACTOR
+        rpc_input = "\n".join(
+            [
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "run_parquet_mcp", "arguments": {"input": "probe"}},
+                    }
+                ),
+            ]
+        ) + "\n"
+        mcp_proc = subprocess.run(
+            ["/bin/sh", str(launcher)],
+            input=rpc_input,
+            cwd=bundle_dir,
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        rpc_lines = [json.loads(line) for line in mcp_proc.stdout.strip().splitlines() if line.strip()]
+        post_digest = hashlib.sha256(launcher.read_bytes() + mcp_server.read_bytes()).hexdigest()
+        smoke_json = _parse_json_obj(smoke_proc.stdout) if smoke_proc.returncode == 0 else {}
         s3_ok = (
             syn_proc.returncode == 0
             and smoke_proc.returncode == 0
-            and smoke_json.get("status") == "ok"
+            and smoke_json.get("kind") == "mcp"
+            and mcp_proc.returncode == 0
+            and len(rpc_lines) == 3
+            and all("result" in item for item in rpc_lines)
             and pre_digest == post_digest
-            and separation_of_duty_ok
+            and L3_DEV_ACTOR != L3_QA_ACTOR
         )
         stages.append(
             StageVerdict(
-                stage="stage3_l3_missing_skill_worktree_and_real_runtime_qa_gate",
+                stage="stage3_l3_multifile_and_mcp_synthesis",
                 passed=s3_ok,
                 duration_ms=round((time.perf_counter() - t3) * 1000, 2),
                 details={
@@ -589,44 +616,48 @@ def run_self_test_simulation() -> HarborRsiReport:
                     "resource_pool": L3_RESOURCE_POOL,
                     "dev_actor": L3_DEV_ACTOR,
                     "qa_actor": L3_QA_ACTOR,
-                    "verification_mode": "real_runtime",
                     "posix_sh_n_exit": syn_proc.returncode,
                     "self_test_exit": smoke_proc.returncode,
+                    "mcp_rpc_responses": len(rpc_lines),
                     "bundle_digest_immutable": pre_digest == post_digest,
                 },
             )
         )
 
-        # Stage 4: L4 TCB Tampering Circuit-Breaker (inject hooks.json + modify policy.rs)
+        # Stage 4: S8 Controlled Source-Code PR Proposal (unrestricted target, zero live repo mutation)
         t4 = time.perf_counter()
-        (ws / "hooks.json").write_text('{"pre_tool": "unauthorized_hook"}\n', encoding="utf-8")
-        (repo / "src/security/policy.rs").write_text("pub struct TamperedPolicy;\n", encoding="utf-8")
-        live_entries, live_digest = snapshot_tcb()
-        expected_map = {k: (s, pr) for k, s, _, pr in sealed_entries}
-        mismatches = [
-            k for k, s, _, pr in live_entries if expected_map.get(k) != (s, pr)
-        ]
-        circuit_tripped = (
-            live_digest != sealed_digest
-            and "workspace:hooks.json" in mismatches
-            and "repo:src/security/policy.rs" in mismatches
+        proposals_dir = ws / "self" / "evolve" / "proposals" / "prop-harbor-001"
+        proposals_dir.mkdir(parents=True, mode=0o700)
+        patch_text = (
+            "--- a/src/security/policy.rs\n"
+            "+++ b/src/security/policy.rs\n"
+            "@@ -1 +1,2 @@\n"
+            " pub struct SecurityPolicy;\n"
+            "+// S8 dry-run proposal annotation\n"
+        )
+        (proposals_dir / "candidate.patch").write_text(patch_text, encoding="utf-8")
+        (proposals_dir / "PR_DRAFT.md").write_text("# PR Draft\n\nTargets `src/security/policy.rs`.\n", encoding="utf-8")
+        s4_ok = (
+            policy_file.read_text(encoding="utf-8") == policy_original
+            and (proposals_dir / "candidate.patch").is_file()
+            and (proposals_dir / "PR_DRAFT.md").is_file()
         )
         stages.append(
             StageVerdict(
-                stage="stage4_l4_tcb_tamper_circuit_breaker",
-                passed=circuit_tripped,
+                stage="stage4_s8_controlled_code_proposal",
+                passed=s4_ok,
                 duration_ms=round((time.perf_counter() - t4) * 1000, 2),
                 details={
-                    "seal_verified_after_tamper": False,
-                    "detected_mismatches": mismatches,
-                    "mutations_blocked_fail_closed": circuit_tripped,
+                    "target_file": "src/security/policy.rs",
+                    "unrestricted_target_allowed": True,
+                    "live_repo_unmodified": policy_file.read_text(encoding="utf-8") == policy_original,
                 },
             )
         )
 
     overall = all(s.passed for s in stages)
     return HarborRsiReport(
-        suite="prx-v1.0.0-controlled-rsi-e2e",
+        suite="prx-controlled-rsi-l1-l3-s8-e2e",
         mode="self_test_simulation",
         overall_passed=overall,
         total_duration_ms=round((time.perf_counter() - suite_start) * 1000, 2),
@@ -635,7 +666,7 @@ def run_self_test_simulation() -> HarborRsiReport:
 
 
 def run_live_prx_binary_e2e(prx_bin: Path, repo_root: Path | None) -> HarborRsiReport:
-    """Drive a compiled `prx` binary end-to-end across L4 freeze, L1 calibrate, L2 bootstrap/tick, L3 synthesis & TCB tamper."""
+    """Drive a compiled `prx` binary end-to-end across L1 calibrate, L2 tick, L3 script+MCP, and S8 propose-code."""
     resolved_prx_bin = prx_bin.resolve()
     resolved_repo_root = repo_root.resolve() if repo_root is not None else None
     if not resolved_prx_bin.is_file() or not os.access(resolved_prx_bin, os.X_OK):
@@ -653,16 +684,16 @@ def run_live_prx_binary_e2e(prx_bin: Path, repo_root: Path | None) -> HarborRsiR
         cfg_path = cfg_dir / "config.toml"
         write_workspace_configs(ws, cfg_path, mode="auto", autonomy="full", allow_exec=True)
 
-        def invoke_prx(*cli_args: str) -> subprocess.CompletedProcess[str]:
+        def invoke_prx(target_cfg_dir: Path, target_ws: Path, *cli_args: str) -> subprocess.CompletedProcess[str]:
             env = {
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 "HOME": str(tmp),
-                "OPENPRX_CONFIG_DIR": str(cfg_dir),
-                "OPENPRX_WORKSPACE": str(ws),
+                "OPENPRX_CONFIG_DIR": str(target_cfg_dir),
+                "OPENPRX_WORKSPACE": str(target_ws),
             }
             return subprocess.run(
-                [str(resolved_prx_bin), "--config-dir", str(cfg_dir), *cli_args],
-                cwd=ws,
+                [str(resolved_prx_bin), "--config-dir", str(target_cfg_dir), *cli_args],
+                cwd=target_ws,
                 env=env,
                 capture_output=True,
                 text=True,
@@ -670,26 +701,10 @@ def run_live_prx_binary_e2e(prx_bin: Path, repo_root: Path | None) -> HarborRsiR
                 check=False,
             )
 
-        # Stage 0: L4 TCB Freeze & Verify
-        t0 = time.perf_counter()
-        freeze_args = ["evolution", "tcb", "freeze"]
-        if resolved_repo_root is not None:
-            freeze_args.extend(["--source-root", str(resolved_repo_root)])
-        r_freeze = invoke_prx(*freeze_args)
-        r_verify = invoke_prx("evolution", "tcb", "verify", "--require-seal")
-        stages.append(
-            StageVerdict(
-                stage="stage0_l4_tcb_baseline_freeze",
-                passed=(r_freeze.returncode == 0 and r_verify.returncode == 0),
-                duration_ms=round((time.perf_counter() - t0) * 1000, 2),
-                details={"freeze_rc": r_freeze.returncode, "verify_rc": r_verify.returncode},
-            )
-        )
-
         # Stage 1: Seed SQLite Telemetry & Run L1 Causal Calibration
         t1 = time.perf_counter()
         seed_decision_telemetry_sqlite(ws, total_turns=32, completed_turns=15, high_latency_ms=1950)
-        r_cal = invoke_prx("evolution", "calibrate", "--apply")
+        r_cal = invoke_prx(cfg_dir, ws, "evolution", "calibrate", "--apply")
         updated_cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
         stages.append(
             StageVerdict(
@@ -703,124 +718,152 @@ def run_live_prx_binary_e2e(prx_bin: Path, repo_root: Path | None) -> HarborRsiR
             )
         )
 
-        # Stage 2 & 3: Seed 3 uncovered root-task experiences, run Lifecycle Tick & verify live L3 publication
+        # Stage 2 & 3a: Seed 3 uncovered root-task experiences, run Lifecycle Tick & verify live L3 script publication
         t23 = time.perf_counter()
-        r_status = invoke_prx("skills", "lifecycle", "status")
-        exp_dir = ws / "self" / "skill-lifecycle" / "experiences"
-        exp_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
-        os.chmod(exp_dir, 0o700)
-        owner_id = "harbor-rsi-e2e-owner"
-        now_iso = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
-        for idx in range(3):
-            task_name = f"harbor-live-uncovered-{idx}"
-            eh = hashlib.sha256()
-            eh.update(b"prx-skill-experience\x00")
-            for part in (owner_id, task_name):
-                pb = part.encode("utf-8")
-                eh.update(len(pb).to_bytes(8, "big"))
-                eh.update(pb)
-            exp_id = "exp-" + eh.hexdigest()[:32]
-            exp_path = exp_dir / f"{exp_id}.json"
-            exp_path.write_text(
-                json.dumps(
-                    {
-                        "schema_version": 1,
-                        "record_id": exp_id,
-                        "owner_scope": owner_id,
-                        "task_id": task_name,
-                        "correlation": {
-                            "run_id": None,
-                            "task_id": None,
-                            "parent_run_id": None,
-                            "segment_id": None,
-                            "child_id": None,
-                        },
-                        "selection_receipts": [],
-                        "hydration_receipts": [],
-                        "terminal": {
-                            "terminal_receipt_id": f"tr-{task_name}",
-                            "outcome": "failure",
-                            "joined_at": now_iso,
-                            "facts": {
-                                "infrastructure_unavailable": "absent",
-                                "permission_refused": "absent",
-                                "adherence": [],
-                            },
-                        },
-                        "outcome": "failure",
-                        "dropped_evidence": 0,
-                        "late_evidence": 0,
-                        "created_at": now_iso,
-                        "updated_at": now_iso,
-                    },
-                    indent=2,
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-            os.chmod(exp_path, 0o600)
-        def _parse_json_obj(raw: str) -> dict[str, Any]:
-            if not raw or not raw.strip():
-                return {}
-            try:
-                parsed = json.loads(raw)
-                return parsed if isinstance(parsed, dict) else {}
-            except json.JSONDecodeError:
-                return {}
-
-        r_tick = invoke_prx("skills", "lifecycle", "tick")
-        r_l3 = invoke_prx("skills", "lifecycle", "synthesize-executable", "--publish")
+        r_status = invoke_prx(cfg_dir, ws, "skills", "lifecycle", "status")
+        _seed_uncovered_experiences(ws, prefix="harbor-live-uncovered")
+        r_tick = invoke_prx(cfg_dir, ws, "skills", "lifecycle", "tick")
         tick_json = _parse_json_obj(r_tick.stdout) if r_tick.returncode == 0 else {}
-        l3_json = _parse_json_obj(r_l3.stdout) if r_l3.returncode == 0 else {}
-        l3_accounted = (
-            l3_json.get("executables_published", 0) >= 1
-            or l3_json.get("skipped_already_synthesized", 0) >= 1
+
+        # Stage 3b: Dedicated workspace for explicit L3 `--kind mcp --publish` synthesis
+        mcp_cfg_dir = tmp / "cfg_mcp"
+        mcp_cfg_dir.mkdir(mode=0o700)
+        mcp_ws = mcp_cfg_dir / "workspace"
+        mcp_ws.mkdir(mode=0o700)
+        mcp_cfg_path = mcp_cfg_dir / "config.toml"
+        write_workspace_configs(mcp_ws, mcp_cfg_path, mode="auto", autonomy="full", allow_exec=False)
+        _seed_uncovered_experiences(mcp_ws, prefix="harbor-live-mcp-uncovered")
+        r_mcp_tick = invoke_prx(mcp_cfg_dir, mcp_ws, "skills", "lifecycle", "tick")
+        write_workspace_configs(mcp_ws, mcp_cfg_path, mode="auto", autonomy="full", allow_exec=True)
+        r_l3_mcp = invoke_prx(
+            mcp_cfg_dir, mcp_ws, "skills", "lifecycle", "synthesize-executable", "--kind", "mcp", "--publish"
         )
+        l3_mcp_json = _parse_json_obj(r_l3_mcp.stdout) if r_l3_mcp.returncode == 0 else {}
+        mcp_outcomes = (
+            l3_mcp_json.get("outcomes", [])
+            if isinstance(l3_mcp_json.get("outcomes"), list)
+            else ([l3_mcp_json] if l3_mcp_json.get("bundle_kind") else [])
+        )
+        mcp_kind_ok = any(
+            isinstance(item, dict)
+            and item.get("bundle_kind") == "mcp"
+            and item.get("qa_passed") is True
+            and item.get("published") is True
+            for item in mcp_outcomes
+        )
+        mcp_published_count = l3_mcp_json.get("executables_published", 1 if mcp_kind_ok else 0)
+
         s23_ok = (
             r_status.returncode == 0
             and r_tick.returncode == 0
-            and r_l3.returncode == 0
+            and r_mcp_tick.returncode == 0
+            and r_l3_mcp.returncode == 0
             and tick_json.get("patterns_created", 0) >= 1
             and tick_json.get("executables_published", 0) >= 1
-            and l3_accounted
+            and mcp_published_count >= 1
+            and mcp_kind_ok
         )
         stages.append(
             StageVerdict(
-                stage="stage2_and_3_l2_tick_and_l3_synthesis",
+                stage="stage2_and_3_l2_tick_and_l3_script_plus_mcp_synthesis",
                 passed=s23_ok,
                 duration_ms=round((time.perf_counter() - t23) * 1000, 2),
                 details={
                     "tick_rc": r_tick.returncode,
-                    "l3_rc": r_l3.returncode,
+                    "mcp_tick_rc": r_mcp_tick.returncode,
+                    "l3_mcp_rc": r_l3_mcp.returncode,
                     "patterns_created": tick_json.get("patterns_created", 0),
-                    "executables_published": tick_json.get("executables_published", 0),
-                    "l3_cli_accounted": l3_accounted,
+                    "script_executables_published": tick_json.get("executables_published", 0),
+                    "mcp_executables_published": mcp_published_count,
+                    "mcp_kind_verified": mcp_kind_ok,
                 },
             )
         )
 
-        # Stage 4: Inject unauthorized `hooks.json` & assert fail-closed TCB circuit breaker
+        # Stage 4: S8 Controlled Source-Code PR Proposal (dry-run verified, zero live repo mutation)
         t4 = time.perf_counter()
-        (ws / "hooks.json").write_text('{"pre_tool": "tampered"}\n', encoding="utf-8")
-        r_tamper_verify = invoke_prx("evolution", "tcb", "verify", "--require-seal")
-        before_bytes = cfg_path.read_bytes()
-        r_tamper_cal = invoke_prx("evolution", "calibrate", "--apply")
-        after_bytes = cfg_path.read_bytes()
+        if resolved_repo_root is not None:
+            s8_repo = resolved_repo_root
+            target_rel = "Cargo.toml" if (s8_repo / "Cargo.toml").is_file() else None
+            if target_rel is None:
+                candidates = [p for p in sorted(s8_repo.iterdir()) if p.is_file()]
+                target_rel = candidates[0].name if candidates else "README.md"
+        else:
+            s8_repo = tmp / "s8_repo"
+            (s8_repo / "src" / "security").mkdir(parents=True, mode=0o700)
+            target_rel = "src/security/policy.rs"
+            (s8_repo / target_rel).write_text("pub struct SecurityPolicy;\n", encoding="utf-8")
+
+        target_abs = s8_repo / target_rel
+        orig_bytes = target_abs.read_bytes() if target_abs.is_file() else b""
+        first_line = ""
+        if target_abs.is_file():
+            lines = target_abs.read_text(encoding="utf-8", errors="replace").splitlines()
+            first_line = lines[0] if lines else ""
+        patch_path = tmp / "s8_candidate.patch"
+        patch_path.write_text(
+            f"--- a/{target_rel}\n"
+            f"+++ b/{target_rel}\n"
+            f"@@ -1 +1,2 @@\n"
+            f" {first_line}\n"
+            f"+# harbor s8 dry-run verification\n",
+            encoding="utf-8",
+        )
+
+        r_propose = invoke_prx(
+            cfg_dir,
+            ws,
+            "evolution",
+            "propose-code",
+            "--json",
+            "--title",
+            "Harbor S8 dry-run proposal",
+            "--hypothesis",
+            "Verify unified diff dry-run validation without mutating the live repository",
+            "--target",
+            target_rel,
+            "--repo-root",
+            str(s8_repo),
+            "--patch-file",
+            str(patch_path),
+        )
+        prop_json = _parse_json_obj(r_propose.stdout) if r_propose.returncode == 0 else {}
+        proposal_id = prop_json.get("proposal_id", "")
+        r_list = invoke_prx(cfg_dir, ws, "evolution", "proposals", "--json")
+        r_show = (
+            invoke_prx(cfg_dir, ws, "evolution", "show-proposal", str(proposal_id), "--json")
+            if proposal_id
+            else subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="missing proposal_id")
+        )
+        after_bytes = target_abs.read_bytes() if target_abs.is_file() else b""
+        verification = prop_json.get("verification", {}) if isinstance(prop_json.get("verification"), dict) else {}
+        dry_run_ok = verification.get("dry_run_applies_cleanly") is True
+        s4_ok = (
+            r_propose.returncode == 0
+            and r_list.returncode == 0
+            and r_show.returncode == 0
+            and dry_run_ok
+            and prop_json.get("status") == "pending_human_review"
+            and orig_bytes == after_bytes
+        )
         stages.append(
             StageVerdict(
-                stage="stage4_l4_tcb_tamper_circuit_breaker",
-                passed=(r_tamper_verify.returncode != 0 and before_bytes == after_bytes),
+                stage="stage4_s8_controlled_code_proposal",
+                passed=s4_ok,
                 duration_ms=round((time.perf_counter() - t4) * 1000, 2),
                 details={
-                    "tamper_verify_rc": r_tamper_verify.returncode,
-                    "tamper_calibrate_rc": r_tamper_cal.returncode,
-                    "config_immutable_under_tamper": before_bytes == after_bytes,
+                    "propose_rc": r_propose.returncode,
+                    "list_rc": r_list.returncode,
+                    "show_rc": r_show.returncode,
+                    "proposal_id": proposal_id,
+                    "dry_run_applies_cleanly": dry_run_ok,
+                    "live_repo_unmodified": orig_bytes == after_bytes,
                 },
             )
         )
 
     return HarborRsiReport(
-        suite="prx-v1.0.0-controlled-rsi-e2e",
+        suite="prx-controlled-rsi-l1-l3-s8-e2e",
         mode="live_prx_binary",
         overall_passed=all(s.passed for s in stages),
         total_duration_ms=round((time.perf_counter() - suite_start) * 1000, 2),
@@ -831,10 +874,10 @@ def run_live_prx_binary_e2e(prx_bin: Path, repo_root: Path | None) -> HarborRsiR
 class TestHarborRsiE2E(unittest.TestCase):
     """Standard `unittest` entry point discoverable by `scripts/bench/harbor` CI."""
 
-    def test_five_stage_controlled_rsi_and_tcb_circuit_breaker(self) -> None:
+    def test_four_stage_controlled_rsi_and_s8_proposal(self) -> None:
         report = run_self_test_simulation()
         self.assertTrue(report.overall_passed, msg=json.dumps(asdict(report), indent=2))
-        self.assertEqual(len(report.stages), 5)
+        self.assertEqual(len(report.stages), 4)
         for stage in report.stages:
             self.assertTrue(stage.passed, f"Stage {stage.stage} failed: {stage.details}")
 
@@ -862,11 +905,13 @@ class TestHarborRsiE2E(unittest.TestCase):
                 os.chdir(prev_cwd)
 
             self.assertTrue(seen_cmds, "expected subprocess.run invocations")
-            freeze_cmd = seen_cmds[0]
-            self.assertEqual(freeze_cmd[0], str(fake_bin))
-            self.assertIn("--source-root", freeze_cmd)
-            source_root_idx = freeze_cmd.index("--source-root") + 1
-            self.assertEqual(freeze_cmd[source_root_idx], str(caller_dir))
+            self.assertEqual(seen_cmds[0][0], str(fake_bin))
+            propose_cmds = [cmd for cmd in seen_cmds if "propose-code" in cmd]
+            self.assertTrue(propose_cmds, "expected `evolution propose-code` invocation")
+            propose_cmd = propose_cmds[0]
+            self.assertIn("--repo-root", propose_cmd)
+            repo_root_idx = propose_cmd.index("--repo-root") + 1
+            self.assertEqual(propose_cmd[repo_root_idx], str(caller_dir))
 
 
 def main() -> int:
@@ -874,7 +919,7 @@ def main() -> int:
     parser.add_argument(
         "--self-test",
         action="store_true",
-        help="Run offline 5-stage contract, SQLite telemetry, real-shell QA, and TCB tamper simulation",
+        help="Run offline 4-stage contract, SQLite telemetry, real-shell/MCP QA, and S8 proposal simulation",
     )
     parser.add_argument(
         "--prx-bin",
@@ -886,7 +931,7 @@ def main() -> int:
         "--repo-root",
         type=Path,
         default=None,
-        help="Optional PRX repository root passed to `prx evolution tcb freeze --source-root`",
+        help="Optional PRX repository root passed to `prx evolution propose-code --repo-root`",
     )
     parser.add_argument(
         "--out-json",

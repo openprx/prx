@@ -4,6 +4,27 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.13] - 2026-12-13
+
+### Added
+
+- **L3 Multi-File & Local Stdio MCP Tool Bundle Synthesis (`src/skills/lifecycle/l3_bundles.rs`)**:
+  - Extended `prx skills lifecycle synthesize-executable --kind <script|multi-file|mcp>` to synthesize SL11-reviewed multi-file bundles (shared POSIX helper library `scripts/lib/common.sh`, primary & verification entrypoints, and `references/schema.json`) and stdlib-only local stdio JSON-RPC 2.0 MCP tool server bundles (`scripts/<tool>_mcp.sh`, `mcp/server.py`, `mcp/manifest.json`) with static Python/shell safety guards, `python3 -m py_compile`, per-entrypoint `--self-test`, and real piped JSON-RPC 2.0 `initialize`/`tools/list`/`tools/call` QA handshake verification.
+- **S8 Controlled Source-Code PR Proposal Engine (`src/self_system/evolution/code_proposals.rs`)**:
+  - Added `prx evolution propose-code`, `prx evolution proposals`, and `prx evolution show-proposal` to draft, in-memory dry-run verify, and stage human-reviewable source-code patch proposals (`proposal.json`, `candidate.patch`, `PR_DRAFT.md`) under `<workspace>/self/evolve/proposals/` without mutating the live repository.
+- **Controlled RSI Operations Guide (`docs/rsi-evolution-guide.md`)**:
+  - Added `shadow` and `auto` configuration templates and CLI workflows covering L1 calibration, L2 lifecycle ticks, L3 `script`/`multi-file`/`mcp` synthesis, and S8 source-code proposals.
+
+### Fixed
+
+- **OpenRouter `EvolutionModel` Attempt Accounting & Transport Binding (`src/providers/openrouter/client.rs`)**:
+  - Wired `OpenRouterProvider` through `attempt_accounting::send_json` and implemented `accounting_targets` / `supports_attempt_accounting`, enabling live `EvolutionModel` calls (L2/L3/S8) on OpenRouter without failing with `"evolution provider has no transport binding"`.
+
+### Removed
+
+- **L4 TCB Kernel Freeze Restrictions (`src/self_system/tcb.rs`, `prx evolution tcb`)**:
+  - Removed L4 TCB seal checks, `prx evolution tcb` subcommands, and TCB path-exclusion gates across L1 calibration, L2 pipeline trigger, L3 skill synthesis, and S8 source-code proposals in accordance with PRX's unrestricted-by-default autonomy policy.
+
 ## [0.9.12] - 2026-12-13
 
 ### Fixed

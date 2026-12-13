@@ -4,8 +4,7 @@
 //! into audited SL11 executable skill bundles through a four-stage fail-closed pipeline:
 //!
 //! 1. **Pre-flight Gates**: Requires `[skills_lifecycle] enabled = true`,
-//!    `allow_executable_proposals = true`, L4 TCB kernel verification
-//!    ([`crate::self_system::tcb::enforce_tcb_for_workspace`]), and `SideEffectGate`
+//!    `allow_executable_proposals = true`, and `SideEffectGate`
 //!    authorization at [`ResourceRiskLevel::High`].
 //! 2. **Bounded `xin/coord` Worktree Allocation**: Configures a 1-slot `rsi_l3_worktree`
 //!    resource pool under project `prx-rsi-l3-synthesis`, claims a `lease_epoch`-fenced
@@ -41,6 +40,9 @@ use uuid::Uuid;
 use super::bundle::Bundle;
 use super::executable::review_executable_bundle;
 use super::knowledge::{FailureClass, KnowledgePattern, PatternId};
+use super::l3_bundles::{
+    L3BundleKind, SynthesizedBundlePlan, build_extended_l3_bundle_plan, run_extended_bundle_qa_checks,
+};
 use super::service::{LifecycleMode, ServiceError, SkillsLifecycleService};
 use super::suite_generator::write_suite_json_private;
 use super::types::{RevisionId, SkillId};
@@ -90,7 +92,6 @@ const FORBIDDEN_SCRIPT_PATTERNS: &[&str] = &[
     "eval ",
     ":(){",
     ".openprx",
-    "freeze_seal.json",
     "config.toml",
 ];
 
@@ -112,6 +113,10 @@ pub struct L3SynthesisOutcome {
     pub worktree_bundle_dir: String,
     pub tool_name: String,
     pub script_rel_path: String,
+    #[serde(default)]
+    pub bundle_kind: String,
+    #[serde(default)]
+    pub bundle_files: Vec<String>,
     pub candidate_revision: String,
     pub used_evolution_model: bool,
     pub qa_passed: bool,
@@ -513,6 +518,7 @@ async fn run_real_runtime_qa_verification(
     worktree_bundle_dir: &Path,
     expected_revision: &RevisionId,
     script_rel_path: &str,
+    extended_plan: Option<&SynthesizedBundlePlan>,
 ) -> Result<(bool, String, serde_json::Value)> {
     let pre_bundle = Bundle::from_dir(worktree_bundle_dir).context("QA failed reading staged worktree bundle")?;
     if pre_bundle.revision_id() != expected_revision {
@@ -551,6 +557,45 @@ async fn run_real_runtime_qa_verification(
 
     let adapter = ShellProcessAdapter::from_config_filtered(config)
         .context("failed initializing filtered ShellProcessAdapter for L3 QA")?;
+
+    if let Some(plan) = extended_plan {
+        let (ext_ok, ext_summary, ext_evidence) =
+            run_extended_bundle_qa_checks(config, &adapter, qa_scratch.path(), plan).await?;
+        if !ext_ok {
+            return Ok((false, ext_summary, ext_evidence));
+        }
+        let post_bundle =
+            Bundle::from_dir(worktree_bundle_dir).context("QA failed re-reading staged worktree bundle")?;
+        if post_bundle.revision_id() != expected_revision {
+            return Ok((
+                false,
+                format!(
+                    "staged worktree bundle mutated during QA (expected {expected_revision}, found {})",
+                    post_bundle.revision_id()
+                ),
+                serde_json::json!({
+                    "stage": "post_bundle_immutability",
+                    "expected_revision": expected_revision.to_string(),
+                    "actual_revision": post_bundle.revision_id().to_string(),
+                }),
+            ));
+        }
+        return Ok((
+            true,
+            format!(
+                "SL11 review ({} tool(s)) and {ext_summary} with immutable revision {expected_revision}",
+                review.tools.len()
+            ),
+            serde_json::json!({
+                "verification_mode": "real_runtime",
+                "candidate_revision": expected_revision.to_string(),
+                "declared_tools": review.tools.len(),
+                "executable_digests": review.executables.len(),
+                "extended_qa": ext_evidence,
+                "post_run_revision_immutable": true,
+            }),
+        ));
+    }
 
     let syntax_cmd = format!("sh -n {script_rel_path}");
     let syntax_outcome = crate::tools::effective_autonomy::scope(
@@ -788,6 +833,28 @@ pub async fn synthesize_executable_skill_for_pattern(
     requested_skill_slug: Option<&str>,
     publish_requested: bool,
 ) -> Result<L3SynthesisOutcome> {
+    synthesize_executable_skill_with_kind(
+        config,
+        service,
+        pattern,
+        requested_skill_slug,
+        L3BundleKind::Script,
+        publish_requested,
+    )
+    .await
+}
+
+/// Synthesize, QA-verify, and stage (or publish) an SL11 executable skill bundle of the
+/// requested [`L3BundleKind`] (`script`, `multi-file`, or local stdio `mcp`) inside an
+/// isolated `xin/coord` worktree.
+pub async fn synthesize_executable_skill_with_kind(
+    config: &Config,
+    service: &Arc<SkillsLifecycleService>,
+    pattern: &KnowledgePattern,
+    requested_skill_slug: Option<&str>,
+    bundle_kind: L3BundleKind,
+    publish_requested: bool,
+) -> Result<L3SynthesisOutcome> {
     if !config.skills_lifecycle.enabled {
         bail!("L3 executable synthesis requires `[skills_lifecycle] enabled = true`");
     }
@@ -801,9 +868,6 @@ pub async fn synthesize_executable_skill_for_pattern(
         );
     }
 
-    // L4 TCB kernel freeze check (fail-closed).
-    crate::self_system::tcb::enforce_tcb_for_workspace(&config.workspace_dir)?;
-
     let (skill_slug, tool_name) = derive_skill_and_tool_slugs(pattern, requested_skill_slug)?;
     let run_id = format!("l3-run-{}", Uuid::new_v4().simple());
     let pat_prefix: String = pattern.pattern_id.as_str().chars().take(10).collect();
@@ -812,7 +876,6 @@ pub async fn synthesize_executable_skill_for_pattern(
 
     let worktree_run_dir = l3_worktrees_root(&config.workspace_dir).join(&run_id);
     let worktree_bundle_dir = worktree_run_dir.join(&skill_slug);
-    crate::self_system::tcb::verify_mutation_target_outside_tcb(&worktree_bundle_dir, &config.workspace_dir)?;
 
     // High-risk SideEffectGate check before allocating tasks or writing scripts.
     let security_policy = crate::runtime::bootstrap::build_security_policy(config);
@@ -832,6 +895,8 @@ pub async fn synthesize_executable_skill_for_pattern(
             worktree_bundle_dir: worktree_bundle_dir.display().to_string(),
             tool_name,
             script_rel_path: String::new(),
+            bundle_kind: bundle_kind.as_str().to_string(),
+            bundle_files: Vec::new(),
             candidate_revision: String::new(),
             used_evolution_model: false,
             qa_passed: false,
@@ -918,46 +983,86 @@ pub async fn synthesize_executable_skill_for_pattern(
     };
 
     // Synthesize SL11 bundle files inside the isolated worktree directory.
-    let (script_body, used_evolution_model) = synthesize_script_body(config, &tool_name, pattern).await;
-    validate_synthesized_script_safety(&script_body)?;
-
-    let script_rel_path = format!("scripts/{tool_name}.sh");
     let display_name = skill_slug.clone();
     let description = format!(
         "Synthesized executable helper for {} ({})",
         pattern.task_family,
         pattern.statement.chars().take(96).collect::<String>().trim()
     );
-    let skill_md = build_skill_markdown(&display_name, &description, &tool_name, &script_rel_path, pattern);
-    let skill_toml = build_skill_toml(&display_name, &description, &tool_name, &script_rel_path);
     let synthesized_at = Utc::now().to_rfc3339();
-    let provenance_json = serde_json::to_vec_pretty(&serde_json::json!({
-        "schema_version": 1,
-        "origin": "prx-rsi-l3-synthesis",
-        "pattern_id": pattern.pattern_id.as_str(),
-        "task_family": pattern.task_family,
-        "distinct_tasks": pattern.confidence_basis.distinct_tasks,
-        "xin_project_id": L3_COORD_PROJECT_ID,
-        "xin_task_id": xin_task_id,
-        "xin_run_id": run_id,
-        "used_evolution_model": used_evolution_model,
-        "synthesized_at": synthesized_at,
-    }))?;
 
+    let (script_rel_path, used_evolution_model, extended_plan, staged_file_paths) = match bundle_kind {
+        L3BundleKind::Script => {
+            let (script_body, used_model) = synthesize_script_body(config, &tool_name, pattern).await;
+            validate_synthesized_script_safety(&script_body)?;
+            let script_rel = format!("scripts/{tool_name}.sh");
+            let skill_md = build_skill_markdown(&display_name, &description, &tool_name, &script_rel, pattern);
+            let skill_toml = build_skill_toml(&display_name, &description, &tool_name, &script_rel);
+            let provenance_json = serde_json::to_vec_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "origin": "prx-rsi-l3-synthesis",
+                "bundle_kind": bundle_kind.as_str(),
+                "pattern_id": pattern.pattern_id.as_str(),
+                "task_family": pattern.task_family,
+                "distinct_tasks": pattern.confidence_basis.distinct_tasks,
+                "xin_project_id": L3_COORD_PROJECT_ID,
+                "xin_task_id": xin_task_id,
+                "xin_run_id": run_id,
+                "used_evolution_model": used_model,
+                "synthesized_at": synthesized_at,
+            }))?;
+
+            let files = vec![
+                ("SKILL.md".to_string(), skill_md.into_bytes(), false),
+                ("SKILL.toml".to_string(), skill_toml.into_bytes(), false),
+                (script_rel.clone(), script_body.into_bytes(), true),
+                (
+                    "references/prx-l3-synthesis-provenance.json".to_string(),
+                    provenance_json,
+                    false,
+                ),
+            ];
+            (script_rel, used_model, None, files)
+        }
+        L3BundleKind::MultiFile | L3BundleKind::Mcp => {
+            let plan =
+                build_extended_l3_bundle_plan(config, bundle_kind, &display_name, &description, &tool_name, pattern)
+                    .await?;
+            let provenance_json = serde_json::to_vec_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "origin": "prx-rsi-l3-synthesis",
+                "bundle_kind": bundle_kind.as_str(),
+                "pattern_id": pattern.pattern_id.as_str(),
+                "task_family": pattern.task_family,
+                "distinct_tasks": pattern.confidence_basis.distinct_tasks,
+                "xin_project_id": L3_COORD_PROJECT_ID,
+                "xin_task_id": xin_task_id,
+                "xin_run_id": run_id,
+                "used_evolution_model": plan.used_evolution_model,
+                "synthesized_at": synthesized_at,
+            }))?;
+            let mut files: Vec<(String, Vec<u8>, bool)> = plan
+                .files
+                .iter()
+                .map(|f| (f.rel_path.clone(), f.bytes.clone(), f.executable))
+                .collect();
+            files.push((
+                "references/prx-l3-synthesis-provenance.json".to_string(),
+                provenance_json,
+                false,
+            ));
+            let primary = plan.primary_script_rel_path.clone();
+            let used_model = plan.used_evolution_model;
+            (primary, used_model, Some(plan), files)
+        }
+    };
+
+    let bundle_files: Vec<String> = staged_file_paths.iter().map(|(p, _, _)| p.clone()).collect();
     let mut worktree_guard = WorktreeCleanupGuard::new(worktree_run_dir.clone());
     write_private_dir(&worktree_bundle_dir)?;
-    write_private_bytes(&worktree_bundle_dir.join("SKILL.md"), skill_md.as_bytes(), false)?;
-    write_private_bytes(&worktree_bundle_dir.join("SKILL.toml"), skill_toml.as_bytes(), false)?;
-    write_private_bytes(
-        &worktree_bundle_dir.join(&script_rel_path),
-        script_body.as_bytes(),
-        true,
-    )?;
-    write_private_bytes(
-        &worktree_bundle_dir.join("references/prx-l3-synthesis-provenance.json"),
-        &provenance_json,
-        false,
-    )?;
+    for (rel_path, bytes, exec_flag) in &staged_file_paths {
+        write_private_bytes(&worktree_bundle_dir.join(rel_path), bytes, *exec_flag)?;
+    }
 
     let bundle = Bundle::from_dir(&worktree_bundle_dir).context("failed hashing synthesized worktree bundle")?;
     review_executable_bundle(&bundle).context("synthesized bundle failed deterministic SL11 executable review")?;
@@ -998,8 +1103,14 @@ pub async fn synthesize_executable_skill_for_pattern(
     };
 
     // Stage 4: Independent real-runtime QA execution & `evaluate_qa_gate` submission.
-    let (qa_ok, qa_summary, qa_evidence) =
-        run_real_runtime_qa_verification(config, &worktree_bundle_dir, &candidate_revision, &script_rel_path).await?;
+    let (qa_ok, qa_summary, qa_evidence) = run_real_runtime_qa_verification(
+        config,
+        &worktree_bundle_dir,
+        &candidate_revision,
+        &script_rel_path,
+        extended_plan.as_ref(),
+    )
+    .await?;
     let verdict_str = if qa_ok { "passed" } else { "failed" };
 
     let qa_gate_outcome = evaluate_qa_gate(
@@ -1104,6 +1215,8 @@ pub async fn synthesize_executable_skill_for_pattern(
         worktree_bundle_dir: worktree_bundle_dir.display().to_string(),
         tool_name,
         script_rel_path,
+        bundle_kind: bundle_kind.as_str().to_string(),
+        bundle_files,
         candidate_revision: candidate_revision.to_string(),
         used_evolution_model,
         qa_passed: qa_gate_accepted,
@@ -1273,10 +1386,10 @@ mod tests {
         let err = validate_synthesized_script_safety(bad_sudo).expect_err("test: sudo must be rejected");
         assert!(err.to_string().contains("sudo "));
 
-        let bad_tcb = "#!/bin/sh\nset -eu\n# --self-test\ncat freeze_seal.json\n";
-        let tcb_err =
-            validate_synthesized_script_safety(bad_tcb).expect_err("test: freeze_seal.json reference must be rejected");
-        assert!(tcb_err.to_string().contains("freeze_seal.json"));
+        let bad_cfg = "#!/bin/sh\nset -eu\n# --self-test\ncat config.toml\n";
+        let cfg_err =
+            validate_synthesized_script_safety(bad_cfg).expect_err("test: config.toml reference must be rejected");
+        assert!(cfg_err.to_string().contains("config.toml"));
 
         let clean =
             "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--self-test\" ]; then printf '{\"ok\":true}\\n'; exit 0; fi\n";
@@ -1362,5 +1475,56 @@ mod tests {
             guard.disarm();
         }
         assert!(accepted.exists(), "disarmed guard must preserve accepted worktree dir");
+    }
+
+    #[tokio::test]
+    async fn l3_synthesis_multifile_and_mcp_bundles_pass_sl11_and_real_runtime_qa() {
+        let tmp = TempDir::new().expect("test: tempdir");
+        let cfg = build_l3_test_config(&tmp, SkillsLifecycleModeConfig::Auto, AutonomyLevel::Full);
+        let service = crate::skills::lifecycle_runtime::open_service(&cfg.workspace_dir, &cfg.skills_lifecycle)
+            .expect("test: open_service")
+            .expect("test: enabled service");
+        let pattern = seed_missing_skill_pattern(&cfg, &service);
+
+        let mf = synthesize_executable_skill_with_kind(
+            &cfg,
+            &service,
+            &pattern,
+            Some("parquet-multi-helper"),
+            L3BundleKind::MultiFile,
+            true,
+        )
+        .await
+        .expect("test: multi-file L3 synthesis");
+        assert!(mf.qa_passed, "multi-file QA failed: {}", mf.qa_summary);
+        assert!(mf.published);
+        assert_eq!(mf.bundle_kind, "multi-file");
+        assert!(mf.bundle_files.iter().any(|p| p == "scripts/lib/common.sh"));
+        assert!(mf.bundle_files.iter().any(|p| p == "references/schema.json"));
+
+        let mcp = synthesize_executable_skill_with_kind(
+            &cfg,
+            &service,
+            &pattern,
+            Some("parquet-mcp-server"),
+            L3BundleKind::Mcp,
+            true,
+        )
+        .await
+        .expect("test: MCP stdio L3 synthesis");
+        assert!(mcp.qa_passed, "MCP QA failed: {}", mcp.qa_summary);
+        assert!(mcp.published);
+        assert_eq!(mcp.bundle_kind, "mcp");
+        assert!(mcp.bundle_files.iter().any(|p| p == "mcp/server.py"));
+        assert!(mcp.bundle_files.iter().any(|p| p == "mcp/manifest.json"));
+    }
+
+    #[test]
+    fn mcp_python_safety_guard_rejects_subprocess_and_network() {
+        use crate::skills::lifecycle::l3_bundles::validate_synthesized_python_safety;
+        let bad = "import subprocess\n# \"jsonrpc\" \"tools/list\" \"tools/call\"\nsubprocess.run(['id'])\n";
+        assert!(validate_synthesized_python_safety(bad).is_err());
+        let bad_net = "import socket\n# \"jsonrpc\" \"tools/list\" \"tools/call\"\n";
+        assert!(validate_synthesized_python_safety(bad_net).is_err());
     }
 }

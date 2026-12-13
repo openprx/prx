@@ -8,7 +8,7 @@ use crate::self_system::evolution::{
     EvolutionTrigger, JsonlRetentionPolicy, JsonlStoragePaths, MemoryAccessLog, PromptEvolutionEngine,
     new_shared_evolution_config,
 };
-use crate::{EvolutionCommands, EvolutionLayerArg, EvolutionTcbCommands};
+use crate::{EvolutionCommands, EvolutionLayerArg};
 use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
@@ -27,8 +27,6 @@ struct StatusOutput {
     recent_cycles: Vec<CycleSummary>,
     circuit_breaker: CircuitBreakerState,
     layer_freeze: LayerFreezeStatus,
-    tcb_sealed: bool,
-    tcb_verified: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -87,7 +85,31 @@ pub async fn handle_command(command: EvolutionCommands, as_json: bool, config: &
         EvolutionCommands::Config => handle_config(as_json, config).await,
         EvolutionCommands::Trigger { layer } => handle_trigger(as_json, config, layer).await,
         EvolutionCommands::Calibrate { apply } => handle_calibrate(as_json, config, apply).await,
-        EvolutionCommands::Tcb { command } => handle_tcb(as_json, config, command),
+        EvolutionCommands::ProposeCode {
+            title,
+            hypothesis,
+            targets,
+            evidence,
+            repo_root,
+            patch_file,
+        } => {
+            let patch_override = patch_file
+                .map(|path| {
+                    std::fs::read_to_string(&path).with_context(|| format!("failed reading --patch-file `{path}`"))
+                })
+                .transpose()?;
+            let request = crate::self_system::evolution::CodeProposalRequest {
+                title,
+                hypothesis,
+                target_files: targets,
+                evidence,
+                repo_root: repo_root.map_or_else(|| PathBuf::from("."), PathBuf::from),
+                patch_override,
+            };
+            handle_propose_code(as_json, config, &request).await
+        }
+        EvolutionCommands::Proposals { limit } => handle_proposals(as_json, config, limit),
+        EvolutionCommands::ShowProposal { proposal_id } => handle_show_proposal(as_json, config, &proposal_id),
     }
 }
 
@@ -136,10 +158,6 @@ async fn handle_status(as_json: bool, config: &Config) -> Result<()> {
 
     let breaker_state = infer_circuit_state(&evolution, &cfg, Utc::now());
     let frozen = matches!(breaker_state, CircuitBreakerState::Open);
-    let (tcb_sealed, tcb_verified) = match crate::self_system::tcb::verify_tcb_seal(&config.workspace_dir, None) {
-        Ok(report) => (report.seal_present, report.verified),
-        Err(_) => (true, false),
-    };
 
     let payload = StatusOutput {
         mode: cfg.runtime.mode,
@@ -156,8 +174,6 @@ async fn handle_status(as_json: bool, config: &Config) -> Result<()> {
             prompt: frozen,
             policy: frozen,
         },
-        tcb_sealed,
-        tcb_verified,
     };
 
     if as_json {
@@ -203,11 +219,6 @@ async fn handle_status(as_json: bool, config: &Config) -> Result<()> {
     println!("memory : {}", bool_flag(payload.layer_freeze.memory));
     println!("prompt : {}", bool_flag(payload.layer_freeze.prompt));
     println!("policy : {}", bool_flag(payload.layer_freeze.policy));
-    println!(
-        "l4_tcb : {} (verified: {})",
-        if payload.tcb_sealed { "sealed" } else { "unsealed" },
-        bool_flag(payload.tcb_verified)
-    );
 
     Ok(())
 }
@@ -492,11 +503,6 @@ async fn handle_trigger_owned(as_json: bool, config: &Config, layer: Option<Evol
     // only correct behaviour is to surface the denial clearly and exit non-zero —
     // never silently report a "completed" trigger that actually applied nothing.
     let gate_denied = report.gate_denied;
-    let tcb_detail = report
-        .gate_rejections
-        .iter()
-        .find(|rejection| rejection.reason == "l4_tcb_integrity_violation")
-        .map(|rejection| rejection.details.clone());
     let gate_detail = report
         .gate_rejections
         .iter()
@@ -520,9 +526,6 @@ async fn handle_trigger_owned(as_json: bool, config: &Config, layer: Option<Evol
         // `gate_denied`/`gate_rejections`, then signal failure via a non-zero exit.
         println!("{}", serde_json::to_string_pretty(&payload)?);
         if gate_denied {
-            if let Some(detail) = tcb_detail.as_deref() {
-                return Err(tcb_denied_error(detail));
-            }
             return Err(gate_denied_error(&autonomy_level));
         }
         return Ok(());
@@ -541,16 +544,6 @@ async fn handle_trigger_owned(as_json: bool, config: &Config, layer: Option<Evol
 
     if gate_denied {
         println!();
-        if let Some(detail) = tcb_detail.as_deref() {
-            println!("status : BLOCKED by L4 TCB immutable kernel seal");
-            println!("reason : {detail}");
-            println!("note   : no change was applied — self-modification failed closed before touching disk.");
-            println!("how to resolve:");
-            println!("         - Run `prx evolution tcb verify` to inspect tampered or unsealed entries.");
-            println!("         - Restore unauthorized modifications, or re-seal an intentional operator");
-            println!("           upgrade with `prx evolution tcb freeze --rotate`.");
-            return Err(tcb_denied_error(detail));
-        }
         println!("status : BLOCKED by autonomy side-effect gate");
         if let Some(detail) = &gate_detail {
             println!("reason : {detail}");
@@ -579,20 +572,7 @@ fn gate_denied_error(autonomy_level: &str) -> anyhow::Error {
     )
 }
 
-fn tcb_denied_error(reason: &str) -> anyhow::Error {
-    anyhow::anyhow!(
-        "evolution blocked by L4 TCB immutable kernel seal ({reason}); no change was applied. \
-         Inspect mismatches with `prx evolution tcb verify` or re-seal an intentional operator \
-         upgrade with `prx evolution tcb freeze --rotate`."
-    )
-}
-
-fn calibration_gate_error(autonomy_level: &str, gate_reason: Option<&str>) -> anyhow::Error {
-    if let Some(reason) = gate_reason
-        && reason.contains("l4_tcb_integrity_violation")
-    {
-        return tcb_denied_error(reason);
-    }
+fn calibration_gate_error(autonomy_level: &str, _gate_reason: Option<&str>) -> anyhow::Error {
     anyhow::anyhow!(
         "L1 calibration blocked by autonomy side-effect gate (autonomy level `{autonomy_level}`); \
          no change was applied. Raise autonomy to `full` ([autonomy] level = \"full\") to allow \
@@ -610,6 +590,81 @@ fn map_layer(layer: Option<EvolutionLayerArg>) -> Result<EvolutionLayer> {
         Some(EvolutionLayerArg::L3) => Err(RemovedEvolutionLayer("L3").into()),
         Some(EvolutionLayerArg::L2) | None => Ok(EvolutionLayer::Prompt),
     }
+}
+
+async fn handle_propose_code(
+    as_json: bool,
+    config: &Config,
+    request: &crate::self_system::evolution::CodeProposalRequest,
+) -> Result<()> {
+    let record = crate::self_system::evolution::create_code_proposal(config, request).await?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&record)?);
+        return Ok(());
+    }
+    println!("S8 Controlled Source-Code Proposal Staged");
+    println!("=========================================");
+    println!("proposal_id : {}", record.proposal_id);
+    println!(
+        "status      : {} (human review & merge required)",
+        record.status.as_str()
+    );
+    println!("title       : {}", record.title);
+    println!("touched     : {}", record.touched_files.join(", "));
+    println!("patch_sha   : {}", record.patch_sha256);
+    println!("patch_path  : {}", record.patch_path);
+    println!("pr_draft    : {}", record.pr_draft_path);
+    println!(
+        "verified    : dry_run_clean={}, live_repo_untouched={}",
+        record.verification.dry_run_applies_cleanly, record.verification.live_repo_untouched
+    );
+    Ok(())
+}
+
+fn handle_proposals(as_json: bool, config: &Config, limit: usize) -> Result<()> {
+    let records = crate::self_system::evolution::list_code_proposals(&config.workspace_dir, limit)?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&records)?);
+        return Ok(());
+    }
+    if records.is_empty() {
+        println!("No S8 source-code proposals staged.");
+        return Ok(());
+    }
+    println!("S8 Controlled Source-Code Proposals ({})", records.len());
+    println!("=========================================");
+    for rec in &records {
+        println!(
+            "- {} | {} | {} | files={} | sha={}",
+            rec.proposal_id,
+            rec.status.as_str(),
+            rec.title,
+            rec.touched_files.join(","),
+            rec.patch_sha256.chars().take(12).collect::<String>()
+        );
+    }
+    Ok(())
+}
+
+fn handle_show_proposal(as_json: bool, config: &Config, proposal_id: &str) -> Result<()> {
+    let (record, patch) = crate::self_system::evolution::read_code_proposal(&config.workspace_dir, proposal_id)?;
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "proposal": record,
+                "patch": patch,
+            }))?
+        );
+        return Ok(());
+    }
+    println!("Proposal : {} ({})", record.proposal_id, record.status.as_str());
+    println!("Title    : {}", record.title);
+    println!("Hypothesis: {}", record.hypothesis);
+    println!("Touched  : {}", record.touched_files.join(", "));
+    println!("PR Draft : {}", record.pr_draft_path);
+    println!("--- candidate.patch ---\n{patch}");
+    Ok(())
 }
 
 const fn retention_from_runtime(retention: &EvolutionRetentionConfig) -> JsonlRetentionPolicy {
@@ -742,88 +797,6 @@ where
 
 const fn bool_flag(v: bool) -> &'static str {
     if v { "yes" } else { "no" }
-}
-
-fn handle_tcb(as_json: bool, config: &Config, command: EvolutionTcbCommands) -> Result<()> {
-    use crate::self_system::tcb::{
-        TCB_IMMUTABLE_SOURCE_PREFIXES, TCB_PROTECTED_WORKSPACE_PATHS, freeze_tcb, verify_tcb_seal,
-    };
-
-    match command {
-        EvolutionTcbCommands::Status => {
-            let report = verify_tcb_seal(&config.workspace_dir, None)?;
-            if as_json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "report": report,
-                        "immutable_source_prefixes": TCB_IMMUTABLE_SOURCE_PREFIXES,
-                        "protected_workspace_paths": TCB_PROTECTED_WORKSPACE_PATHS,
-                    }))?
-                );
-            } else {
-                println!("L4 TCB Kernel Seal Status");
-                println!("=========================");
-                println!("seal_path       : {}", report.seal_path);
-                println!("seal_present    : {}", bool_flag(report.seal_present));
-                println!("verified        : {}", bool_flag(report.verified));
-                println!("binary_matched  : {}", bool_flag(report.binary_matched));
-                println!("checked_entries : {}", report.checked_entries);
-                println!("actual_digest   : {}", report.aggregate_digest_actual);
-                if let Some(exp) = &report.aggregate_digest_expected {
-                    println!("expected_digest : {exp}");
-                }
-                if !report.mismatched_entries.is_empty() {
-                    println!("mismatches      : {}", report.mismatched_entries.join(", "));
-                }
-            }
-        }
-        EvolutionTcbCommands::Freeze { rotate, source_root } => {
-            let root_buf = source_root.map(PathBuf::from);
-            let seal = freeze_tcb(&config.workspace_dir, root_buf.as_deref(), "operator-cli", rotate)?;
-            if as_json {
-                println!("{}", serde_json::to_string_pretty(&seal)?);
-            } else {
-                println!(
-                    "Frozen L4 TCB seal ({} entries, digest {}) at {}.",
-                    seal.entries.len(),
-                    seal.aggregate_digest,
-                    crate::self_system::tcb::tcb_seal_path(&config.workspace_dir).display()
-                );
-            }
-        }
-        EvolutionTcbCommands::Verify {
-            require_seal,
-            source_root,
-        } => {
-            let root_buf = source_root.map(PathBuf::from);
-            let report = verify_tcb_seal(&config.workspace_dir, root_buf.as_deref())?;
-            if as_json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
-            } else {
-                println!(
-                    "L4 TCB verification: seal_present={}, verified={}, checked_entries={}, digest={}",
-                    bool_flag(report.seal_present),
-                    bool_flag(report.verified),
-                    report.checked_entries,
-                    report.aggregate_digest_actual
-                );
-            }
-            if require_seal && !report.seal_present {
-                anyhow::bail!(
-                    "L4 TCB freeze seal is required (`--require-seal`) but missing at {}",
-                    report.seal_path
-                );
-            }
-            if !report.verified {
-                anyhow::bail!(
-                    "L4 TCB kernel verification failed: mismatched entries [{}]",
-                    report.mismatched_entries.join(", ")
-                );
-            }
-        }
-    }
-    Ok(())
 }
 
 fn debug_value<T: Debug>(v: &T) -> String {

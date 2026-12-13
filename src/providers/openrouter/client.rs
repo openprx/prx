@@ -10,7 +10,7 @@ use super::wire::{
 use crate::llm::route_decision::{AttemptStatus, ProviderAttempt, TokenUsage, sanitize_provider_response_id};
 use crate::providers::traits::{
     ChatMessage, ChatRequest as ProviderChatRequest, ChatResponse as ProviderChatResponse, ChatTrace, Provider,
-    ProviderCapabilities, StreamChunk, StreamError, StreamOptions, StreamResult, response_id_from_headers,
+    ProviderCapabilities, StreamChunk, StreamError, StreamOptions, StreamResult,
 };
 use crate::tools::{ToolSchemaDialect, ToolSpec};
 use async_trait::async_trait;
@@ -115,26 +115,32 @@ impl OpenRouterProvider {
             prompt_cache_key: crate::providers::current_prompt_cache_key(),
         };
 
-        let http_resp = self
-            .build_http_client()
-            .post(self.target_chat_url())
-            .header("Authorization", format!("Bearer {api_key}"))
-            .headers(self.identity_headers())
-            .json(&crate::providers::parameter_wire::request(
-                "openrouter",
-                crate::providers::parameter_wire::Format::OpenRouter,
-                &body.model,
-                &body,
-            ))
-            .send()
-            .await?;
+        let endpoint = self.target_chat_url();
+        let parameterized = crate::providers::parameter_wire::request(
+            "openrouter",
+            crate::providers::parameter_wire::Format::OpenRouter,
+            &body.model,
+            &body,
+        );
+        let accounted_resp = crate::providers::attempt_accounting::send_json(
+            self.build_http_client()
+                .post(endpoint)
+                .header("Authorization", format!("Bearer {api_key}"))
+                .headers(self.identity_headers()),
+            model,
+            endpoint,
+            Some(api_key),
+            &parameterized,
+            crate::providers::attempt_accounting::PhysicalKind::Chat,
+        )
+        .await?;
 
-        if !http_resp.status().is_success() {
-            return Err(crate::providers::api_error("OpenRouter", http_resp).await);
+        if !accounted_resp.status().is_success() {
+            return Err(accounted_resp.api_error("OpenRouter").await);
         }
 
-        let header_id = response_id_from_headers(http_resp.headers());
-        let decoded: FullOpenRouterResponse = http_resp.json().await?;
+        let header_id = accounted_resp.header_response_id();
+        let decoded: FullOpenRouterResponse = accounted_resp.json().await?;
         let response_id = decoded
             .id
             .as_deref()
@@ -165,25 +171,31 @@ impl OpenRouterProvider {
             prompt_cache_key: crate::providers::current_prompt_cache_key(),
         };
 
-        let http_resp = self
-            .build_http_client()
-            .post(self.target_chat_url())
-            .header("Authorization", format!("Bearer {api_key}"))
-            .headers(self.identity_headers())
-            .json(&crate::providers::parameter_wire::request(
-                "openrouter",
-                crate::providers::parameter_wire::Format::OpenRouter,
-                &body.model,
-                &body,
-            ))
-            .send()
-            .await?;
+        let endpoint = self.target_chat_url();
+        let parameterized = crate::providers::parameter_wire::request(
+            "openrouter",
+            crate::providers::parameter_wire::Format::OpenRouter,
+            &body.model,
+            &body,
+        );
+        let accounted_resp = crate::providers::attempt_accounting::send_json(
+            self.build_http_client()
+                .post(endpoint)
+                .header("Authorization", format!("Bearer {api_key}"))
+                .headers(self.identity_headers()),
+            model,
+            endpoint,
+            Some(api_key),
+            &parameterized,
+            crate::providers::attempt_accounting::PhysicalKind::Chat,
+        )
+        .await?;
 
-        if !http_resp.status().is_success() {
-            return Err(crate::providers::api_error("OpenRouter", http_resp).await);
+        if !accounted_resp.status().is_success() {
+            return Err(accounted_resp.api_error("OpenRouter").await);
         }
 
-        let decoded: PlainChatResponse = http_resp.json().await?;
+        let decoded: PlainChatResponse = accounted_resp.json().await?;
         decoded
             .choices
             .into_iter()
@@ -195,6 +207,18 @@ impl OpenRouterProvider {
 
 #[async_trait]
 impl Provider for OpenRouterProvider {
+    fn accounting_targets(&self, model: &str) -> Option<crate::providers::AccountingTargets> {
+        Some(crate::providers::AccountingTargets::chat(
+            model,
+            vec![self.target_chat_url().to_owned()],
+            self.credential.as_deref(),
+        ))
+    }
+
+    fn supports_attempt_accounting(&self) -> bool {
+        true
+    }
+
     fn tool_schema_dialect_for(&self, model: &str) -> ToolSchemaDialect {
         crate::providers::catalog::builtin_tool_schema_dialect(&crate::providers::ProviderId::of("openrouter"), model)
     }
