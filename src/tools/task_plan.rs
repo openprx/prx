@@ -583,6 +583,11 @@ impl Tool for TaskPlanTool {
                     "maximum": 8,
                     "description": "Optional maximum parallel worker tasks for action='parallel_batch' (default: 4, range: 1..=8; out-of-range values are rejected by schema)"
                 },
+                "auto_run": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Optional flag for action='promote_to_xin' (default: false). When false, persists the DAG in xin as a paused durable checkpoint so background xin workers do not race foreground sessions_spawn; set true only to hand off immediately to unattended background xin execution."
+                },
                 "goal": {
                     "type": "string",
                     "description": "Overall task goal (required for action='set')"
@@ -991,7 +996,18 @@ impl Tool for TaskPlanTool {
                         error: Some(format!("No task plan '{plan_id}'; call action='set' first")),
                     });
                 };
-                match crate::xin::plan_bridge::promote_plan_to_xin(&ws, &plan_id, &plan) {
+                let auto_run = match args.get("auto_run") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::Bool(flag)) => *flag,
+                    Some(_) => {
+                        return Ok(ToolResult {
+                            success: false,
+                            output: String::new(),
+                            error: Some("'auto_run' must be a boolean".to_owned()),
+                        });
+                    }
+                };
+                match crate::xin::plan_bridge::promote_plan_to_xin_with_mode(&ws, &plan_id, &plan, auto_run) {
                     Ok(report) => {
                         plan.xin_goal_id = Some(report.goal_id.clone());
                         plan.xin_step_map = report.step_id_map.clone();
@@ -1004,6 +1020,7 @@ impl Tool for TaskPlanTool {
                                 "goal_id": report.goal_id,
                                 "created_new_goal": report.created_new_goal,
                                 "created_steps": report.created_steps,
+                                "auto_run": report.auto_run,
                                 "step_id_map": report.step_id_map,
                             }))?,
                             error: None,

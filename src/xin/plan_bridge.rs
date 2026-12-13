@@ -36,6 +36,7 @@ pub struct XinPromotionReport {
     pub goal_id: String,
     pub created_new_goal: bool,
     pub created_steps: usize,
+    pub auto_run: bool,
     pub step_id_map: BTreeMap<String, String>,
 }
 
@@ -60,6 +61,14 @@ pub(crate) fn config_for_workspace(workspace_dir: &Path) -> Config {
     }
 }
 
+/// Promote `plan` into the durable `xin` Goal/Step store under `workspace_dir`
+/// as a paused durable checkpoint (`auto_run = false`) so background `xin`
+/// runners do not race foreground `sessions_spawn` execution.
+#[cfg(test)]
+pub fn promote_plan_to_xin(workspace_dir: &Path, plan_id: &str, plan: &ActiveTaskPlan) -> Result<XinPromotionReport> {
+    promote_plan_to_xin_with_mode(workspace_dir, plan_id, plan, false)
+}
+
 /// Promote `plan` into the durable `xin` Goal/Step store under `workspace_dir`.
 ///
 /// Promotion is idempotent: if `plan.xin_goal_id` already resolves to an
@@ -67,7 +76,17 @@ pub(crate) fn config_for_workspace(workspace_dir: &Path) -> Config {
 /// only steps missing from `plan.xin_step_map` (or deleted from the goal) are
 /// inserted. Steps are inserted in topological order so every `depends_on`
 /// dependency maps to an already-created `xin` step.
-pub fn promote_plan_to_xin(workspace_dir: &Path, plan_id: &str, plan: &ActiveTaskPlan) -> Result<XinPromotionReport> {
+///
+/// When `auto_run` is `false` (default), the goal is paused (`enabled = false`)
+/// BEFORE any steps are added so background `xin` runners never race active
+/// foreground execution. Pass `auto_run = true` to explicitly hand off to
+/// unattended background `xin` execution.
+pub fn promote_plan_to_xin_with_mode(
+    workspace_dir: &Path,
+    plan_id: &str,
+    plan: &ActiveTaskPlan,
+    auto_run: bool,
+) -> Result<XinPromotionReport> {
     if plan.steps.is_empty() {
         bail!("cannot promote empty task plan '{plan_id}' to xin");
     }
@@ -76,31 +95,38 @@ pub fn promote_plan_to_xin(workspace_dir: &Path, plan_id: &str, plan: &ActiveTas
     let cfg = config_for_workspace(workspace_dir);
     let creator = CreatorStamp::default();
 
-    let (goal_id, created_new_goal) = match plan.xin_goal_id.as_deref() {
+    let (goal_id, created_new_goal, mut goal_enabled) = match plan.xin_goal_id.as_deref() {
         Some(existing_id) => match store::get_goal(&cfg, existing_id) {
-            Ok(goal) => (goal.id, false),
+            Ok(goal) => (goal.id, false, goal.enabled),
             Err(err) if err.downcast_ref::<store::JobLookupError>().is_some() => {
                 let goal = create_goal_for_plan(&cfg, plan_id, plan, &creator)?;
-                (goal.id, true)
+                (goal.id, true, goal.enabled)
             }
             Err(err) => return Err(err),
         },
         None => {
             let goal = create_goal_for_plan(&cfg, plan_id, plan, &creator)?;
-            (goal.id, true)
+            (goal.id, true, goal.enabled)
         }
     };
+
+    // Pause before adding steps when `auto_run` is false so there is zero
+    // race window with the in-process `xin` scheduler.
+    if !auto_run && goal_enabled {
+        store::pause_goal(&cfg, &goal_id).with_context(|| format!("failed pausing promoted xin goal '{goal_id}'"))?;
+        goal_enabled = false;
+    }
 
     let existing_steps = if created_new_goal {
         Vec::new()
     } else {
         store::list_steps(&cfg, &goal_id)?
     };
-    let mut existing_id_to_key: HashMap<String, String> = HashMap::with_capacity(existing_steps.len());
+    let mut existing_by_id: HashMap<String, XinStep> = HashMap::with_capacity(existing_steps.len());
     let mut used_keys: HashSet<String> = HashSet::with_capacity(existing_steps.len().saturating_add(plan.steps.len()));
-    for step in &existing_steps {
-        existing_id_to_key.insert(step.id.clone(), step.key.clone());
+    for step in existing_steps {
         used_keys.insert(step.key.clone());
+        existing_by_id.insert(step.id.clone(), step);
     }
 
     let mut step_id_map: BTreeMap<String, String> = BTreeMap::new();
@@ -110,9 +136,23 @@ pub fn promote_plan_to_xin(workspace_dir: &Path, plan_id: &str, plan: &ActiveTas
     for step in ordered_steps {
         if !created_new_goal {
             if let Some(existing_xin_id) = plan.xin_step_map.get(&step.id) {
-                if let Some(existing_key) = existing_id_to_key.get(existing_xin_id) {
+                if let Some(existing_step) = existing_by_id.get(existing_xin_id) {
+                    // Propagate locally finished foreground steps up to xin on re-promote.
+                    if matches!(existing_step.status, StepStatus::Pending | StepStatus::Stale) {
+                        match step.status {
+                            PlanStepStatus::Skipped => {
+                                store::skip_step(&cfg, &existing_step.id).with_context(|| {
+                                    format!("failed marking existing step '{}' skipped in xin", step.id)
+                                })?;
+                            }
+                            PlanStepStatus::Done => {
+                                complete_or_skip_done_step(&cfg, existing_step, step)?;
+                            }
+                            PlanStepStatus::Pending | PlanStepStatus::InProgress | PlanStepStatus::Blocked => {}
+                        }
+                    }
                     step_id_map.insert(step.id.clone(), existing_xin_id.clone());
-                    plan_to_xin_key.insert(step.id.clone(), existing_key.clone());
+                    plan_to_xin_key.insert(step.id.clone(), existing_step.key.clone());
                     continue;
                 }
             }
@@ -165,10 +205,17 @@ pub fn promote_plan_to_xin(workspace_dir: &Path, plan_id: &str, plan: &ActiveTas
         created_steps = created_steps.saturating_add(1);
     }
 
+    // Resume only after all steps and dependencies are persisted.
+    if auto_run && !goal_enabled {
+        store::resume_goal(&cfg, &goal_id).with_context(|| format!("failed enabling promoted xin goal '{goal_id}'"))?;
+        goal_enabled = true;
+    }
+
     Ok(XinPromotionReport {
         goal_id,
         created_new_goal,
         created_steps,
+        auto_run: goal_enabled,
         step_id_map,
     })
 }
@@ -202,7 +249,12 @@ pub fn sync_plan_from_xin(workspace_dir: &Path, plan: &mut ActiveTaskPlan) -> Re
             blocked_ids.contains(xin_step.id.as_str()),
             &goal.status,
         );
-        let status_changed = plan_step.status != mapped_status;
+        // When a promoted goal is paused (passive checkpoint), do not regress
+        // steps already completed or skipped by foreground execution back to pending.
+        let preserve_foreground_terminal = !goal.enabled
+            && matches!(xin_step.status, StepStatus::Pending | StepStatus::Stale)
+            && matches!(plan_step.status, PlanStepStatus::Done | PlanStepStatus::Skipped);
+        let status_changed = !preserve_foreground_terminal && plan_step.status != mapped_status;
         if status_changed {
             plan_step.status = mapped_status;
         }
@@ -277,6 +329,9 @@ fn complete_or_skip_done_step(cfg: &Config, created: &XinStep, step: &PlanStep) 
         if committed {
             return Ok(());
         }
+    }
+    if store::complete_step(cfg, &created.id, output).is_ok() {
+        return Ok(());
     }
     store::skip_step(cfg, &created.id)
         .with_context(|| format!("failed marking already-done step '{}' satisfied in xin", step.id))?;
@@ -527,9 +582,12 @@ mod tests {
 
         let mut plan = sample_plan();
 
-        // 1. Initial promotion inserts steps in topological order and marks already-Done step completed.
+        // 1. Initial promotion inserts steps in topological order, defaults to paused
+        // (`auto_run = false`) to avoid racing foreground `sessions_spawn`, and marks
+        // already-Done step completed.
         let report1 = promote_plan_to_xin(&ws, "active", &plan).expect("test: initial promote");
         assert!(report1.created_new_goal);
+        assert!(!report1.auto_run);
         assert_eq!(report1.created_steps, 3);
         assert_eq!(report1.step_id_map.len(), 3);
 
@@ -537,6 +595,8 @@ mod tests {
         plan.xin_step_map = report1.step_id_map.clone();
 
         let cfg = config_for_workspace(&ws);
+        let goal1 = store::get_goal(&cfg, &report1.goal_id).expect("test: load goal");
+        assert!(!goal1.enabled, "default promote_to_xin must create paused xin goal");
         let xin_steps = store::list_steps(&cfg, &report1.goal_id).expect("test: list xin steps");
         assert_eq!(xin_steps.len(), 3);
 
@@ -595,5 +655,25 @@ mod tests {
         let xin_s3_id = report3.step_id_map.get("s3").expect("test: s3 mapped");
         let xin_s3 = store::get_step(&cfg, xin_s3_id).expect("test: load s3");
         assert_eq!(xin_s3.depends_on, vec![xin_s2_id.clone()]);
+
+        // 5. Locally completing s2 on a paused goal survives sync_from_xin and propagates on re-promote.
+        let plan_s2 = plan.steps.iter_mut().find(|s| s.id == "s2").expect("test: plan s2");
+        plan_s2.status = PlanStepStatus::Done;
+        plan_s2.notes = Some("completed by foreground worker".to_owned());
+
+        let sync_paused = sync_plan_from_xin(&ws, &mut plan).expect("test: sync paused goal");
+        assert_eq!(sync_paused.done, 3);
+        assert_eq!(
+            plan.steps.iter().find(|s| s.id == "s2").expect("test: s2").status,
+            PlanStepStatus::Done
+        );
+
+        let report_enable =
+            promote_plan_to_xin_with_mode(&ws, "active", &plan, true).expect("test: enable auto_run on repromote");
+        assert!(report_enable.auto_run);
+        let goal_enabled = store::get_goal(&cfg, &report1.goal_id).expect("test: load enabled goal");
+        assert!(goal_enabled.enabled);
+        let xin_s2_after = store::get_step(&cfg, xin_s2_id).expect("test: load s2 after repromote");
+        assert_eq!(xin_s2_after.status, StepStatus::Completed);
     }
 }

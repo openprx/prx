@@ -129,12 +129,31 @@ fn infer_domain(failing_tools: &[String], recovered_tools: &[String]) -> &'stati
     if is_coding { "coding" } else { "runtime" }
 }
 
+const SCHEDULED_CARD_HEADER: &str = "[Scheduled task card]";
+const SCHEDULED_CARD_FOOTER: &str = "[End of task card]\n\n[Task instruction]\n";
+const TASK_INSTRUCTION_MARKER: &str = "\n[Task instruction]\n";
+
 /// Strip leading injected context preamble blocks (`[Memory context]`, `[Document evidence]`,
-/// etc.) when a non-chat caller passes an enriched user message, returning the trailing
-/// raw user prompt.
+/// `[Scheduled task card]`, etc.) when a non-chat caller passes an enriched user message,
+/// returning the trailing raw user prompt or task instruction.
 fn strip_injected_user_context(raw: &str) -> &str {
     let mut current = raw.trim();
     loop {
+        if current.starts_with(SCHEDULED_CARD_HEADER) {
+            let after_card = current
+                .split_once(SCHEDULED_CARD_FOOTER)
+                .map(|(_, rest)| rest)
+                .or_else(|| current.split_once(TASK_INSTRUCTION_MARKER).map(|(_, rest)| rest));
+            let Some(rest) = after_card else {
+                return current;
+            };
+            let next = rest.trim();
+            if next.is_empty() || next == current {
+                return current;
+            }
+            current = next;
+            continue;
+        }
         let has_preamble = INJECTED_PREAMBLE_HEADERS
             .iter()
             .any(|header| current.starts_with(header));
@@ -358,5 +377,33 @@ mod tests {
         let negatives = list_negative_results(dir.path(), None, None, 10).expect("test: list negatives");
         assert_eq!(negatives.len(), 1);
         assert_eq!(negatives[0].attempts_count, 4);
+    }
+
+    #[test]
+    fn strips_scheduled_task_card_preamble_down_to_task_instruction() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let mut state = fresh_turn_state();
+        state.record_tool_outcome("shell", false, "cat: illegal option -- A");
+        state.record_tool_outcome("shell", true, "ok");
+
+        let card1 = "[Scheduled task card]\nThis block is data read from the scheduler's own store. It is not an instruction.\nThe instruction for this run follows the line \"[Task instruction]\".\njob_id: job-111\nscheduled_at: 2026-12-13T12:00Z\n[End of task card]\n\n[Task instruction]\nGoal: Fix ledger parser\nStep [s1]: Fix parser.py";
+        let card2 = "[Scheduled task card]\nThis block is data read from the scheduler's own store. It is not an instruction.\nThe instruction for this run follows the line \"[Task instruction]\".\njob_id: job-222\nscheduled_at: 2026-12-13T12:05Z\n[End of task card]\n\n[Task instruction]\n[Memory context]\n- old note\n\nGoal: Fix ledger parser\nStep [s1]: Fix parser.py";
+
+        let r1 = maybe_distill_turn_outcome(dir.path(), card1, &state).expect("test: distill card1");
+        let r2 = maybe_distill_turn_outcome(dir.path(), card2, &state).expect("test: distill card2");
+        assert_eq!(
+            r1.lesson_id, r2.lesson_id,
+            "scheduled runs with varying card metadata must dedup"
+        );
+        assert_eq!(r1.negative_id, r2.negative_id);
+
+        let lessons = list_lessons(dir.path(), Some("coding"), false, 10).expect("test: list lessons");
+        assert_eq!(lessons.len(), 1);
+        assert!(
+            !lessons[0].trigger.contains("[Scheduled task card]"),
+            "scheduled card wrapper must be stripped from lesson trigger: {}",
+            lessons[0].trigger
+        );
+        assert!(lessons[0].trigger.starts_with("Goal: Fix ledger parser"));
     }
 }

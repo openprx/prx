@@ -723,7 +723,6 @@ pub(crate) fn fail_step_with_lease(config: &Config, step_id: &str, lease: &XinSt
 
 /// Mark a step completed without a lease, recompute the goal's progress and
 /// roll it up.
-#[cfg(test)]
 pub fn complete_step(config: &Config, step_id: &str, output: &str) -> Result<()> {
     let bounded = stored_task_output(output);
     with_immediate_connection(config, |conn| {

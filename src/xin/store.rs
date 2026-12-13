@@ -64,10 +64,9 @@ pub use steps::{
 };
 #[cfg(test)]
 pub use steps::{
-    claim_step, complete_step, expired_step_leases, fail_step, mark_step_running, renew_step_lease,
-    renew_step_lease_with_expiry,
+    claim_step, expired_step_leases, fail_step, mark_step_running, renew_step_lease, renew_step_lease_with_expiry,
 };
-pub(crate) use steps::{clear_goal_backoff, remove_step, skip_step};
+pub(crate) use steps::{clear_goal_backoff, complete_step, remove_step, skip_step};
 pub(crate) use steps::{mark_step_failure_reported, unreported_step_failures};
 pub(crate) use workers::{WorkerKind, WorkerRelease, live_daemon, release_dead_workers, release_worker, upsert_worker};
 
