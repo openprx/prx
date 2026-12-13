@@ -5,6 +5,7 @@
 //! The active plan survives context compaction and is re-injected into the runtime prompt
 //! and used by the turn engine's anti-premature-stop continuation guard.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -22,7 +23,10 @@ use crate::security::SecurityPolicy;
 const TOOL_NAME: &str = "task_plan";
 const PLAN_SCHEMA_VERSION: u32 = 1;
 const MAX_PLAN_STEPS: usize = 32;
+const MAX_DEPENDS_PER_STEP: usize = 16;
 const MAX_TEXT_CHARS: usize = 400;
+const DEFAULT_PARALLEL_WORKERS: usize = 4;
+const MAX_PARALLEL_WORKERS: usize = 8;
 
 #[cfg(unix)]
 const PRIVATE_DIR_MODE: u32 = 0o700;
@@ -87,6 +91,10 @@ pub struct ActiveTaskPlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_verification: Option<String>,
     pub updated_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xin_goal_id: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub xin_step_map: BTreeMap<String, String>,
 }
 
 /// Compact summary consumed by the turn engine's anti-premature-stop guard.
@@ -396,20 +404,101 @@ fn validate_step_dag(steps: &[PlanStep]) -> Result<()> {
 /// Validate and preserve a `verify_cmd` command string without collapsing
 /// internal whitespace or significant newlines.
 ///
+/// Only the exact empty string `""` maps to `Ok(None)` (explicit clear).
 /// Rejects disallowed control characters on the raw input *before* trimming so
-/// leading/trailing CR/VT/FF/NUL are never silently stripped (R17-PLAN-N1).
+/// leading/trailing CR/VT/FF/NUL are never silently stripped (R17-PLAN-N1),
+/// and rejects non-empty whitespace-only strings such as `"\t\n"` or `"   "`
+/// so they never silently erase an existing command (R18-PLAN-N1).
 fn validate_verify_cmd(raw: &str) -> Result<Option<String>> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
     if raw.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
         bail!("verify_cmd contains unsupported control characters");
     }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Ok(None);
+        bail!("verify_cmd must not be whitespace-only; pass an empty string \"\" to clear it");
     }
     if trimmed.chars().count() > MAX_TEXT_CHARS {
         bail!("verify_cmd exceeds maximum length of {MAX_TEXT_CHARS} characters");
     }
     Ok(Some(trimmed.to_owned()))
+}
+
+/// Parse a step's `depends_on` list without silent truncation (R18-DAG-N2).
+///
+/// Rejects lists exceeding [`MAX_DEPENDS_PER_STEP`] entries so trailing
+/// prerequisites (whether unknown or unfinished) are never silently dropped.
+fn parse_depends_on(step_id: &str, val: Option<&Value>) -> Result<Vec<String>> {
+    let Some(raw) = val else {
+        return Ok(Vec::new());
+    };
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(arr) = raw.as_array() else {
+        bail!("step `{step_id}` depends_on must be an array of step ids");
+    };
+    if arr.len() > MAX_DEPENDS_PER_STEP {
+        bail!(
+            "step `{step_id}` declares {} depends_on entries (maximum is {MAX_DEPENDS_PER_STEP})",
+            arr.len()
+        );
+    }
+    let mut deps = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(dep_raw) = item.as_str() else {
+            bail!("step `{step_id}` depends_on entries must be strings");
+        };
+        let sanitized = sanitize_text(dep_raw, 200);
+        if !sanitized.is_empty() {
+            deps.push(sanitized);
+        }
+    }
+    Ok(deps)
+}
+
+fn worker_plan_slug(step_id: &str) -> String {
+    let mut suffix = String::new();
+    for ch in step_id.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+            suffix.push(ch.to_ascii_lowercase());
+        } else {
+            suffix.push('-');
+        }
+        if suffix.len() >= 40 {
+            break;
+        }
+    }
+    let trimmed = suffix.trim_matches('-');
+    if trimmed.is_empty() {
+        "worker-step".to_owned()
+    } else {
+        format!("worker-{trimmed}")
+    }
+}
+
+fn build_parallel_worker_prompt(plan_id: &str, goal: &str, step: &PlanStep) -> String {
+    let worker_plan_id = worker_plan_slug(&step.id);
+    let mut lines = vec![
+        format!("Execute step `{}` of plan `{plan_id}`.", step.id),
+        format!("Goal: {goal}"),
+        format!("Step {}: {}", step.id, step.title),
+    ];
+    if let Some(verification) = &step.verification {
+        lines.push(format!("Verification criteria: {verification}"));
+    }
+    if let Some(verify_cmd) = &step.verify_cmd {
+        lines.push(format!("Verification command:\n{verify_cmd}"));
+    }
+    if let Some(notes) = &step.notes {
+        lines.push(format!("Context notes: {notes}"));
+    }
+    lines.push(format!(
+        "Track progress with task_plan(plan_id=\"{worker_plan_id}\") so you do not overwrite the parent plan, run the verification check, and report concrete evidence when done."
+    ));
+    lines.join("\n")
 }
 
 fn parse_status(raw: &str) -> Result<PlanStepStatus> {
@@ -472,7 +561,7 @@ impl Tool for TaskPlanTool {
     }
 
     fn description(&self) -> &str {
-        "Manage persistent autonomous task decomposition plans (set, update, get, clear, list) with optional plan_id isolation for concurrent workers, surviving context compaction and tracking step verification."
+        "Manage persistent autonomous task decomposition plans (set, update, get, next, clear, list, promote_to_xin, sync_from_xin, parallel_batch) with optional plan_id isolation, durable xin Goal/Step promotion, and parallel DAG batch fan-out."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -481,12 +570,18 @@ impl Tool for TaskPlanTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["set", "update", "get", "next", "clear", "list"],
-                    "description": "Operation: 'set' creates/replaces plan, 'update' updates one step, 'get' inspects plan, 'next' returns ready dependency-satisfied steps, 'clear' removes finished plan, 'list' lists all saved plans"
+                    "enum": ["set", "update", "get", "next", "clear", "list", "promote_to_xin", "sync_from_xin", "parallel_batch"],
+                    "description": "Operation: 'set' creates/replaces plan, 'update' updates one step, 'get' inspects plan, 'next' returns ready dependency-satisfied steps, 'clear' removes finished plan, 'list' lists all saved plans, 'promote_to_xin' persists plan DAG into durable xin SQLite store, 'sync_from_xin' pulls live xin step statuses into plan, 'parallel_batch' builds ready-step fan-out arguments for sessions_spawn"
                 },
                 "plan_id": {
                     "type": "string",
                     "description": "Optional plan slug (default: 'active' -> active_plan.json; named slug creates an isolated plan for concurrent workers/sessions)"
+                },
+                "max_workers": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8,
+                    "description": "Optional maximum parallel worker tasks for action='parallel_batch' (default: 4, clamped to 1..=8)"
                 },
                 "goal": {
                     "type": "string",
@@ -561,7 +656,10 @@ impl Tool for TaskPlanTool {
             return Ok(ToolResult {
                 success: false,
                 output: String::new(),
-                error: Some("Missing 'action' parameter (set|update|get|clear|list)".into()),
+                error: Some(
+                    "Missing 'action' parameter (set|update|get|next|clear|list|promote_to_xin|sync_from_xin|parallel_batch)"
+                        .into(),
+                ),
             });
         };
 
@@ -743,7 +841,16 @@ impl Tool for TaskPlanTool {
                         },
                         None => None,
                     };
-                    let depends_on = parse_string_list(item.get("depends_on"), 16);
+                    let depends_on = match parse_depends_on(&id, item.get("depends_on")) {
+                        Ok(deps) => deps,
+                        Err(err) => {
+                            return Ok(ToolResult {
+                                success: false,
+                                output: String::new(),
+                                error: Some(err.to_string()),
+                            });
+                        }
+                    };
                     let notes = item
                         .get("notes")
                         .and_then(Value::as_str)
@@ -778,6 +885,8 @@ impl Tool for TaskPlanTool {
                         .map(|s| sanitize_text(s, MAX_TEXT_CHARS))
                         .filter(|s| !s.is_empty()),
                     updated_at: Utc::now(),
+                    xin_goal_id: None,
+                    xin_step_map: BTreeMap::new(),
                 };
                 save_plan_at(&plan_path, &plan)?;
                 Ok(ToolResult {
@@ -864,11 +973,119 @@ impl Tool for TaskPlanTool {
                     error: None,
                 })
             }
+            "promote_to_xin" => {
+                let Some(mut plan) = load_plan_at(&plan_path)? else {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(format!("No task plan '{plan_id}'; call action='set' first")),
+                    });
+                };
+                match crate::xin::plan_bridge::promote_plan_to_xin(&ws, &plan_id, &plan) {
+                    Ok(report) => {
+                        plan.xin_goal_id = Some(report.goal_id.clone());
+                        plan.xin_step_map = report.step_id_map.clone();
+                        plan.updated_at = Utc::now();
+                        save_plan_at(&plan_path, &plan)?;
+                        Ok(ToolResult {
+                            success: true,
+                            output: serde_json::to_string_pretty(&json!({
+                                "plan_id": plan_id,
+                                "goal_id": report.goal_id,
+                                "created_new_goal": report.created_new_goal,
+                                "created_steps": report.created_steps,
+                                "step_id_map": report.step_id_map,
+                            }))?,
+                            error: None,
+                        })
+                    }
+                    Err(err) => Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(err.to_string()),
+                    }),
+                }
+            }
+            "sync_from_xin" => {
+                let Some(mut plan) = load_plan_at(&plan_path)? else {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(format!("No task plan '{plan_id}'; call action='set' first")),
+                    });
+                };
+                match crate::xin::plan_bridge::sync_plan_from_xin(&ws, &mut plan) {
+                    Ok(report) => {
+                        save_plan_at(&plan_path, &plan)?;
+                        let ready_step_ids: Vec<&str> = ready_steps(&plan).iter().map(|s| s.id.as_str()).collect();
+                        Ok(ToolResult {
+                            success: true,
+                            output: serde_json::to_string_pretty(&json!({
+                                "plan_id": plan_id,
+                                "goal": plan.goal,
+                                "goal_id": report.goal_id,
+                                "updated_steps": report.updated_steps,
+                                "done": report.done,
+                                "total": report.total,
+                                "remaining": report.remaining,
+                                "ready_step_ids": ready_step_ids,
+                                "steps": plan.steps,
+                            }))?,
+                            error: None,
+                        })
+                    }
+                    Err(err) => Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(err.to_string()),
+                    }),
+                }
+            }
+            "parallel_batch" => {
+                let Some(plan) = load_plan_at(&plan_path)? else {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(format!("No task plan '{plan_id}'; call action='set' first")),
+                    });
+                };
+                let max_workers = args
+                    .get("max_workers")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| usize::try_from(v).ok())
+                    .unwrap_or(DEFAULT_PARALLEL_WORKERS)
+                    .clamp(1, MAX_PARALLEL_WORKERS);
+                let ready = ready_steps(&plan);
+                let selected: Vec<&PlanStep> = ready.iter().copied().take(max_workers).collect();
+                let tasks: Vec<Value> = selected
+                    .iter()
+                    .map(|step| json!({ "task": build_parallel_worker_prompt(&plan_id, &plan.goal, step) }))
+                    .collect();
+                Ok(ToolResult {
+                    success: true,
+                    output: serde_json::to_string_pretty(&json!({
+                        "plan_id": plan_id,
+                        "goal": plan.goal,
+                        "ready_count": ready.len(),
+                        "selected_count": selected.len(),
+                        "max_workers": max_workers,
+                        "ready_step_ids": ready.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+                        "selected_step_ids": selected.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+                        "recommended_tool": "sessions_spawn",
+                        "spawn_batch_arguments": {
+                            "action": "spawn_batch",
+                            "mode": "process",
+                            "tasks": tasks,
+                        },
+                    }))?,
+                    error: None,
+                })
+            }
             other => Ok(ToolResult {
                 success: false,
                 output: String::new(),
                 error: Some(format!(
-                    "unknown action `{other}`; expected set|update|get|next|clear|list"
+                    "unknown action `{other}`; expected set|update|get|next|clear|list|promote_to_xin|sync_from_xin|parallel_batch"
                 )),
             }),
         }
@@ -1116,5 +1333,323 @@ mod tests {
             .await
             .expect("next 2");
         assert!(nxt2.output.contains("\"id\": \"d2\""));
+    }
+
+    #[tokio::test]
+    async fn parallel_batch_returns_only_ready_dag_steps_and_respects_max_workers() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let policy = Arc::new(SecurityPolicy {
+            workspace_dir: dir.path().to_path_buf(),
+            ..SecurityPolicy::default()
+        });
+        let tool = TaskPlanTool::new(policy);
+
+        let set_res = tool
+            .execute(json!({
+                "action": "set",
+                "plan_id": "fanout",
+                "goal": "Parallelize independent modules",
+                "steps": [
+                    {
+                        "id": "s1",
+                        "title": "Build module A",
+                        "verification": "module A compiles",
+                        "verify_cmd": "cargo check --lib"
+                    },
+                    {
+                        "id": "s2",
+                        "title": "Build module B",
+                        "verification": "module B tests pass",
+                        "verify_cmd": "cargo test --lib mod_b"
+                    },
+                    {
+                        "id": "s3",
+                        "title": "Build module C"
+                    },
+                    {
+                        "id": "s4",
+                        "title": "Integrate A and B",
+                        "depends_on": ["s1", "s2"]
+                    }
+                ]
+            }))
+            .await
+            .expect("test: set fanout");
+        assert!(set_res.success, "{:?}", set_res.error);
+
+        let batch = tool
+            .execute(json!({
+                "action": "parallel_batch",
+                "plan_id": "fanout",
+                "max_workers": 2
+            }))
+            .await
+            .expect("test: parallel_batch");
+        assert!(batch.success, "{:?}", batch.error);
+
+        let payload: Value = serde_json::from_str(&batch.output).expect("test: parse parallel_batch output");
+        assert_eq!(payload.get("ready_count"), Some(&json!(3)));
+        assert_eq!(payload.get("selected_count"), Some(&json!(2)));
+        assert_eq!(payload.get("recommended_tool"), Some(&json!("sessions_spawn")));
+        assert_eq!(payload.get("ready_step_ids"), Some(&json!(["s1", "s2", "s3"])));
+        assert_eq!(payload.get("selected_step_ids"), Some(&json!(["s1", "s2"])));
+
+        let spawn_args = payload
+            .get("spawn_batch_arguments")
+            .expect("test: spawn_batch_arguments");
+        assert_eq!(spawn_args.get("action"), Some(&json!("spawn_batch")));
+        assert_eq!(spawn_args.get("mode"), Some(&json!("process")));
+        let tasks = spawn_args
+            .get("tasks")
+            .and_then(Value::as_array)
+            .expect("test: tasks array");
+        assert_eq!(tasks.len(), 2);
+
+        let task0 = tasks
+            .first()
+            .and_then(|item| item.get("task"))
+            .and_then(Value::as_str)
+            .expect("test: task 0 prompt");
+        assert!(task0.contains("s1"));
+        assert!(task0.contains("Build module A"));
+        assert!(task0.contains("module A compiles"));
+        assert!(task0.contains("cargo check --lib"));
+        assert!(task0.contains("task_plan(plan_id=\"worker-s1\")"));
+        assert!(!task0.contains("Integrate A and B"));
+
+        let task1 = tasks
+            .get(1)
+            .and_then(|item| item.get("task"))
+            .and_then(Value::as_str)
+            .expect("test: task 1 prompt");
+        assert!(task1.contains("s2"));
+        assert!(task1.contains("task_plan(plan_id=\"worker-s2\")"));
+
+        // Ensure dependent step s4 is excluded until s1 and s2 finish.
+        assert!(!batch.output.contains("Integrate A and B"));
+    }
+
+    #[tokio::test]
+    async fn task_plan_promote_to_xin_and_sync_from_xin_roundtrip() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let ws = dir.path().join("workspace");
+        fs::create_dir_all(&ws).expect("test: create workspace");
+        let policy = Arc::new(SecurityPolicy {
+            workspace_dir: ws.clone(),
+            ..SecurityPolicy::default()
+        });
+        let tool = TaskPlanTool::new(policy);
+
+        let set_res = tool
+            .execute(json!({
+                "action": "set",
+                "plan_id": "durable",
+                "goal": "Persist across restarts",
+                "steps": [
+                    {"id": "p1", "title": "First durable step", "verify_cmd": "cargo check"},
+                    {"id": "p2", "title": "Second durable step", "depends_on": ["p1"]}
+                ]
+            }))
+            .await
+            .expect("test: set durable");
+        assert!(set_res.success);
+
+        let promoted = tool
+            .execute(json!({"action": "promote_to_xin", "plan_id": "durable"}))
+            .await
+            .expect("test: promote_to_xin");
+        assert!(promoted.success, "{:?}", promoted.error);
+        let prom_val: Value = serde_json::from_str(&promoted.output).expect("test: parse promote");
+        assert_eq!(prom_val.get("created_new_goal"), Some(&json!(true)));
+        assert_eq!(prom_val.get("created_steps"), Some(&json!(2)));
+        let xin_p1 = prom_val
+            .get("step_id_map")
+            .and_then(|map| map.get("p1"))
+            .and_then(Value::as_str)
+            .expect("test: xin step id for p1");
+
+        // Mark p1 completed directly in xin store and sync back via tool.
+        let cfg = crate::xin::plan_bridge::config_for_workspace(&ws);
+        crate::xin::store::complete_step(&cfg, xin_p1, "p1 verified ok").expect("test: complete p1");
+
+        let synced = tool
+            .execute(json!({"action": "sync_from_xin", "plan_id": "durable"}))
+            .await
+            .expect("test: sync_from_xin");
+        assert!(synced.success, "{:?}", synced.error);
+        let sync_val: Value = serde_json::from_str(&synced.output).expect("test: parse sync");
+        assert_eq!(sync_val.get("done"), Some(&json!(1)));
+        assert_eq!(sync_val.get("remaining"), Some(&json!(1)));
+        assert_eq!(sync_val.get("ready_step_ids"), Some(&json!(["p2"])));
+    }
+
+    #[tokio::test]
+    async fn depends_on_rejects_over_limit_without_silent_truncation() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let policy = Arc::new(SecurityPolicy {
+            workspace_dir: dir.path().to_path_buf(),
+            ..SecurityPolicy::default()
+        });
+        let tool = TaskPlanTool::new(policy);
+
+        // Seed an existing valid plan that must remain untouched when rejected sets run.
+        let seed = tool
+            .execute(json!({
+                "action": "set",
+                "plan_id": "dep-limit",
+                "goal": "Original valid goal",
+                "steps": [{"id": "s1", "title": "Original step"}]
+            }))
+            .await
+            .expect("test: seed plan");
+        assert!(seed.success);
+
+        // (a) 17 deps where the 17th is unknown -> must be rejected and preserve existing plan.
+        let mut steps_unknown_17: Vec<Value> = (1..=16)
+            .map(|i| json!({"id": format!("p{i}"), "title": format!("Prereq {i}")}))
+            .collect();
+        let mut deps_unknown_17: Vec<String> = (1..=16).map(|i| format!("p{i}")).collect();
+        deps_unknown_17.push("missing_17th".to_owned());
+        steps_unknown_17.push(json!({
+            "id": "sink",
+            "title": "Sink step",
+            "depends_on": deps_unknown_17
+        }));
+
+        let res_unknown = tool
+            .execute(json!({
+                "action": "set",
+                "plan_id": "dep-limit",
+                "goal": "Should not overwrite",
+                "steps": steps_unknown_17
+            }))
+            .await
+            .expect("test: set 17 deps unknown");
+        assert!(!res_unknown.success);
+        assert!(
+            res_unknown
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("maximum is 16"))
+        );
+
+        let after_unknown = tool
+            .execute(json!({"action": "get", "plan_id": "dep-limit"}))
+            .await
+            .expect("test: get after unknown");
+        let parsed_after: ActiveTaskPlan = serde_json::from_str(&after_unknown.output).expect("test: parse plan");
+        assert_eq!(parsed_after.goal, "Original valid goal");
+
+        // (b) 17 valid deps -> must be rejected explicitly (no silent truncation, no premature ready).
+        let mut steps_valid_17: Vec<Value> = (1..=17)
+            .map(|i| json!({"id": format!("p{i}"), "title": format!("Prereq {i}")}))
+            .collect();
+        let deps_valid_17: Vec<String> = (1..=17).map(|i| format!("p{i}")).collect();
+        steps_valid_17.push(json!({
+            "id": "sink",
+            "title": "Sink step",
+            "depends_on": deps_valid_17
+        }));
+
+        let res_valid = tool
+            .execute(json!({
+                "action": "set",
+                "plan_id": "dep-limit",
+                "goal": "Should also reject 17 valid deps",
+                "steps": steps_valid_17
+            }))
+            .await
+            .expect("test: set 17 valid deps");
+        assert!(!res_valid.success);
+        assert!(
+            res_valid
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("declares 17 depends_on entries (maximum is 16)"))
+        );
+
+        let after_valid = tool
+            .execute(json!({"action": "get", "plan_id": "dep-limit"}))
+            .await
+            .expect("test: get after valid 17");
+        let parsed_after_valid: ActiveTaskPlan =
+            serde_json::from_str(&after_valid.output).expect("test: parse plan after valid 17");
+        assert_eq!(parsed_after_valid.goal, "Original valid goal");
+    }
+
+    #[tokio::test]
+    async fn verify_cmd_rejects_whitespace_only_and_clears_on_exact_empty_string() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let policy = Arc::new(SecurityPolicy {
+            workspace_dir: dir.path().to_path_buf(),
+            ..SecurityPolicy::default()
+        });
+        let tool = TaskPlanTool::new(policy);
+
+        let seeded = tool
+            .execute(json!({
+                "action": "set",
+                "plan_id": "ws-cmd",
+                "goal": "Preserve verify_cmd on whitespace-only input",
+                "steps": [{"id": "s1", "title": "Check build", "verify_cmd": "cargo check --lib"}]
+            }))
+            .await
+            .expect("test: seed ws-cmd");
+        assert!(seeded.success);
+
+        for ws_only in ["\t\n", "   ", "\n"] {
+            let bad_set = tool
+                .execute(json!({
+                    "action": "set",
+                    "plan_id": "ws-cmd-new",
+                    "goal": "Reject whitespace-only verify_cmd",
+                    "steps": [{"id": "s1", "title": "Check", "verify_cmd": ws_only}]
+                }))
+                .await
+                .expect("test: bad_set whitespace");
+            assert!(!bad_set.success, "expected set rejection for {ws_only:?}");
+            assert!(!dir.path().join("self/plans/plan_ws-cmd-new.json").exists());
+
+            let bad_upd = tool
+                .execute(json!({
+                    "action": "update",
+                    "plan_id": "ws-cmd",
+                    "step_id": "s1",
+                    "verify_cmd": ws_only
+                }))
+                .await
+                .expect("test: bad_upd whitespace");
+            assert!(!bad_upd.success, "expected update rejection for {ws_only:?}");
+        }
+
+        // Prior verify_cmd must remain intact after rejected updates.
+        let got_before = tool
+            .execute(json!({"action": "get", "plan_id": "ws-cmd"}))
+            .await
+            .expect("test: get before clear");
+        let parsed_before: ActiveTaskPlan = serde_json::from_str(&got_before.output).expect("test: parse before clear");
+        assert_eq!(
+            parsed_before.steps.first().and_then(|s| s.verify_cmd.as_deref()),
+            Some("cargo check --lib")
+        );
+
+        // Exact empty string "" explicitly clears verify_cmd to None.
+        let cleared = tool
+            .execute(json!({
+                "action": "update",
+                "plan_id": "ws-cmd",
+                "step_id": "s1",
+                "verify_cmd": ""
+            }))
+            .await
+            .expect("test: clear verify_cmd");
+        assert!(cleared.success, "{:?}", cleared.error);
+
+        let got_after = tool
+            .execute(json!({"action": "get", "plan_id": "ws-cmd"}))
+            .await
+            .expect("test: get after clear");
+        let parsed_after: ActiveTaskPlan = serde_json::from_str(&got_after.output).expect("test: parse after clear");
+        assert_eq!(parsed_after.steps.first().and_then(|s| s.verify_cmd.as_deref()), None);
     }
 }
