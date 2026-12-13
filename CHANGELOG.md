@@ -4,6 +4,23 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.20] - 2026-12-13
+
+### Added
+
+- **Ramflux Group Peer Roster & Reply Mentions (`PRX-58` / `cas-pin/f63c577c56cd`, `src/channels/ramflux/`)**:
+  - Negotiated `bridge_group_roster_v1` and `bridge_reply_mentions_v1` capabilities during `bridge.hello` with reset on reconnect/clear.
+  - Added paginated `group.peers` client (`src/channels/ramflux/roster.rs`, `limit` clamped `1..=32`, short 60 s bounded cache, `-32602` permanent non-retry vs `-32603` retryable, defensive `display_name` sanitization as untrusted data-only context, invalidated on member join/leave and erasure).
+  - Wired optional `mentions` on group `reply.text` with per-turn cumulative 8-mention cap across chunks (omitted on DM or when capability absent), non-terminal `-32602` single retry without `mentions` so turns never hang open, and group `reply.surface` suppression falling back to `reply.text`.
+
+### Fixed
+
+- **R19 Edge-Case Convergence (`R19-PLAN-N1`, `R19-GATE-N2`, `R19-DIAG-N3..N5`, `R19-AGING-N6..N7`)**:
+  - `src/tools/task_plan.rs`: Explicitly reject `set` plans with `> 32` steps without truncating or modifying any existing plan; aligned `parallel_batch.max_workers` description with schema bounds (`1..=8`).
+  - `scripts/ci/installer_contract_gate.sh`: Strip single- and double-quoted shell string literals before checking for post-command `--mount=` flags, eliminating false positives on quoted strings while preserving all negative controls.
+  - `src/tools/build_diagnostics.rs`: Seek and read the trailing `2 MiB` window on oversized log files with explicit `input_truncated`, `input_window` (`full`/`tail`), `input_bytes_total`, and `input_bytes_read` fields; added Go `vet:` prefix recognition and pytest traceback+summary failure deduplication.
+  - `src/agent/turn_engine/mid_turn_aging.rs`: Preserved trailing non-ref error snippets alongside verbatim `[document_ingest_ref]` blocks and kept native `tool_call_id` JSON envelopes valid when `content` is a non-string JSON value.
+
 ## [0.9.19] - 2026-12-13
 
 ### Added
