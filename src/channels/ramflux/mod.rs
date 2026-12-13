@@ -1297,7 +1297,7 @@ impl Channel for RamfluxChannel {
                             &message.message_id,
                             message.attachments.clone(),
                         );
-                        (self.routed(message.to_channel_message()), message.reservation.clone())
+                        (self.routed(message.to_channel_message()), message.reservation)
                     }
                     RichInbound::ContextPost(message) => {
                         let channel_message = self.routed(message.to_channel_message());
@@ -1354,7 +1354,7 @@ impl Channel for RamfluxChannel {
                                 continue;
                             }
                         };
-                        (self.routed(admitted.to_channel_message()), admitted.reservation.clone())
+                        (self.routed(admitted.to_channel_message()), admitted.reservation)
                     }
                     RichInbound::TaskEvent(event) => {
                         self.inner.project_task_event(&event);

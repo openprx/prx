@@ -120,7 +120,7 @@ impl SkillsLifecycleService {
                         && verified.receipt_digest == *digest
                         && verified.outcome.is_pass()
                     {
-                        splits.insert(verified.receipt.split, verified.receipt.proposal_evaluation.clone());
+                        splits.insert(verified.receipt.split, verified.receipt.proposal_evaluation);
                         matched = true;
                     }
                 }

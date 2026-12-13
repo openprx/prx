@@ -791,8 +791,7 @@ async fn respond_or_block_forever(is_ping: bool) -> anyhow::Result<String> {
     }
     // A turn that never finishes and is never timed out — exactly the shape
     // that used to hold a dispatch permit forever.
-    let never: std::convert::Infallible = std::future::pending().await;
-    match never {}
+    std::future::pending().await
 }
 
 struct StuckUnlessPingProvider;

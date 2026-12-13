@@ -715,10 +715,7 @@ impl SignalChannel {
             );
         }
 
-        if !active_event_data.is_empty() && !self.dispatch_sse_json(&active_event_data, tx).await {
-            return false;
-        }
-        true
+        active_event_data.is_empty() || self.dispatch_sse_json(&active_event_data, tx).await
     }
 
     async fn dispatch_sse_json(&self, raw_json: &str, tx: &mpsc::Sender<ChannelMessage>) -> bool {

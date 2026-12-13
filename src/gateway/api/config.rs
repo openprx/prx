@@ -464,7 +464,7 @@ fn merge_json(target: &mut Value, source: &Value, path: &mut Vec<secret_paths::P
                     key.clone()
                 };
                 let entry = target_map.entry(key.clone()).or_insert(Value::Null);
-                path.push(secret_paths::PathElem::Key(key.clone()));
+                path.push(secret_paths::PathElem::Key(key));
                 merge_json(entry, source_val, path);
                 path.pop();
             }

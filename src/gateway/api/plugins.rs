@@ -20,9 +20,37 @@ use serde_json::{Value, json};
 use super::super::AppState;
 use crate::security::policy::ResourceRiskLevel;
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug)]
 pub(super) struct EmptyBody {}
+
+impl<'de> serde::Deserialize<'de> for EmptyBody {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct EmptyBodyVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for EmptyBodyVisitor {
+            type Value = EmptyBody;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("an empty JSON object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                if let Some(key) = map.next_key::<String>()? {
+                    return Err(serde::de::Error::unknown_field(&key, &[]));
+                }
+                Ok(EmptyBody {})
+            }
+        }
+
+        deserializer.deserialize_struct("EmptyBody", &[], EmptyBodyVisitor)
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

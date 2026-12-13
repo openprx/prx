@@ -331,10 +331,7 @@ fn run_pty_attach(session: &crate::chat::sessions::pty::PtyShellSession) -> PtyE
                 // Forward to the session writer. If the writer is gone the child
                 // has exited / been reaped — treat as child exit (stop the loop)
                 // rather than erroring, so detach stays clean.
-                if session.write_input(byte).is_err() {
-                    return Ok(true);
-                }
-                Ok(false)
+                Ok(session.write_input(byte).is_err())
             }
         }
     });

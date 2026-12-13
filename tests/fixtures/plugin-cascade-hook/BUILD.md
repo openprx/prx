@@ -8,7 +8,7 @@ existing recursion-depth error, then stores that error in KV under
 
 Toolchain (must match the committed `plugin.wasm`):
 
-- rustc 1.99.0 (`rustc --version`)
+- rustc 1.100.1 (`rustc --version`)
 - cargo-component 0.21.1, installed locked:
   `cargo install cargo-component --version 0.21.1 --locked`
 - rustup target `wasm32-wasip1` (cargo-component 0.21.1 emits wasip1)

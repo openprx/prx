@@ -449,7 +449,7 @@ impl CapabilityCatalog {
         let mut raw_names = BTreeSet::new();
         for tool in registry {
             for spec in tool.specs() {
-                if !raw_names.insert(spec.name.clone()) {
+                if !raw_names.insert(spec.name) {
                     return Err(CatalogError::Duplicate);
                 }
             }
@@ -539,7 +539,7 @@ impl CapabilityCatalog {
             let name = format!("hook_{}_{}", hook.event, hook.action);
             let mut entry = entry_from_spec(
                 ToolSpec {
-                    name: name.clone(),
+                    name,
                     description: "Registered lifecycle observer".to_string(),
                     parameters: json!({"type":"object","properties":{}}),
                 },

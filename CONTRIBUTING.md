@@ -4,7 +4,7 @@ Thank you for helping improve OpenPRX (`github.com/openprx/prx`). Please read th
 
 ## Toolchain & Local Inner Loop
 
-OpenPRX pins its Rust toolchain in `rust-toolchain.toml` (`1.99.0`, Rust 2024 edition) and uses `--locked` dependencies.
+OpenPRX pins its Rust toolchain in `rust-toolchain.toml` (`1.100.1`, Rust 2024 edition) and uses `--locked` dependencies.
 
 ~~~sh
 git clone https://github.com/openprx/prx.git

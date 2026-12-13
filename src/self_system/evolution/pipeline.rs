@@ -550,7 +550,7 @@ impl EvolutionPipeline {
                     pending.push(BackfillResultRecord {
                         experiment_id: parsed.experiment_id.clone(),
                         layer: parsed.layer.clone(),
-                        original_timestamp: parsed.timestamp.clone(),
+                        original_timestamp: parsed.timestamp,
                         result,
                         backfilled_at: now.to_rfc3339(),
                     });

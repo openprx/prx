@@ -16,7 +16,7 @@ on: # callable workflow entrypoint
       toolchain: # rustc channel or version
         description: "Pinned Rust version synchronized with rust-toolchain.toml."
         required: false # optional override
-        default: "1.99.0" # synchronized MSRV / channel
+        default: "1.100.1" # synchronized MSRV / channel
         type: string # rustup identifier
       components: # extra rustup components
         description: "Comma-separated rustup components (e.g. clippy, rustfmt)."

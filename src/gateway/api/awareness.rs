@@ -701,7 +701,7 @@ pub(super) fn sync_baseline_instance_state(hub: &AwarenessHub, state: &AppState)
         let entity_id = format!("provider:{sanitized_key}");
         let existing = hub.provider_snapshot(&entity_id);
         let prov_snap = ProviderStateSnapshot {
-            provider: sanitized_key.clone(),
+            provider: sanitized_key,
             model: existing
                 .as_ref()
                 .filter(|prev| !prev.model.is_empty() && prev.model != "unknown")

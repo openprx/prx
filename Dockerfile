@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Multi-stage OpenPRX v0.9.6 container build (`dev` Debian runtime and `release` distroless image).
 
-FROM rust:1.99.0-slim@sha256:24e632c09342c20abf8312cf4f61430a911c01ed3a5e4c02b87292b1c39c5273 AS builder
+FROM rust:1.100.1-slim@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS builder
 
 WORKDIR /build/openprx
 

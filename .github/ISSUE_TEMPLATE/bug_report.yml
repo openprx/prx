@@ -77,7 +77,7 @@ body: # form fields
     id: environment # environment field id
     attributes: # env details
       label: Environment (prx version / commit SHA, rustc, OS & arch)
-      placeholder: "prx v0.9.6 (commit), rustc 1.99.0, macOS 15 arm64 / Ubuntu 24.04 x86_64"
+      placeholder: "prx v0.9.6 (commit), rustc 1.100.1, macOS 15 arm64 / Ubuntu 24.04 x86_64"
     validations: { required: true }
 
   - type: checkboxes # pre-submission confirmations

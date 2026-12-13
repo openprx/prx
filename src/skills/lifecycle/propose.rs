@@ -460,7 +460,7 @@ impl SkillLifecycleStore {
                     support.excluded.describe()
                 )));
             }
-            let refreshed = self.refresh_pattern(&pattern, support.ids.clone())?;
+            let refreshed = self.refresh_pattern(&pattern, support.ids)?;
             if refreshed.pattern_id == pattern.pattern_id {
                 let (support, counter) = self.proposal_pattern_evidence(&pattern, skill, baseline)?;
                 return Ok((pattern, support, counter));

@@ -13,10 +13,7 @@ pub(super) fn mouse_capture_disabled_by_env(value: Option<&str>) -> bool {
 
 #[cfg(feature = "terminal-tui")]
 pub(super) fn mouse_capture_enabled_by_env(disable_value: Option<&str>) -> bool {
-    if mouse_capture_disabled_by_env(disable_value) {
-        return false;
-    }
-    true
+    !mouse_capture_disabled_by_env(disable_value)
 }
 
 // ── P3-2 / alt-screen Phase 0: TerminalGuard RAII + panic restore ────────────

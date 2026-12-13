@@ -1,7 +1,7 @@
 # Install PRX
 
 This page tracks the installer contract in this tree: Cargo.toml `0.9.0`
-and `rust-version = 1.99.0`. The binary installer downloads the latest GitHub
+and `rust-version = 1.100.1`. The binary installer downloads the latest GitHub
 Release (v0.8.167); there is no v0.9.0 tag.
 
 ## Linux and macOS
@@ -96,7 +96,7 @@ Windows equivalents:
 
 ## Source Build
 
-The repository pins Rust 1.99.0. A source install requires Rust 1.99.0 or newer,
+The repository pins Rust 1.100.1. A source install requires Rust 1.100.1 or newer,
 Cargo, Git, a C/C++ build toolchain, and platform development libraries.
 
 From a checkout:

@@ -94,7 +94,7 @@ jobs:
               with: { fetch-depth: 0 }
             - name: Install Rust toolchain with Clippy
               uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
-              with: { toolchain: 1.99.0, components: clippy }
+              with: { toolchain: 1.100.1, components: clippy }
             - if: needs.changes.outputs.heavy_timeout == '45'
               uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
               with:
@@ -216,7 +216,7 @@ jobs:
               with: { fetch-depth: 0 }
             - name: Install Rust toolchain with rustfmt and Clippy
               uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
-              with: { toolchain: 1.99.0, components: "rustfmt, clippy" }
+              with: { toolchain: 1.100.1, components: "rustfmt, clippy" }
             - if: needs.changes.outputs.heavy_timeout == '45'
               uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
               with:
@@ -277,7 +277,7 @@ jobs:
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
             - name: Install pinned Rust toolchain
               uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
-              with: { toolchain: 1.99.0 }
+              with: { toolchain: 1.100.1 }
             # 252 source scanners that need no crate code: built on their own,
             # optimized (4 s build, 26 s run; 10 minutes and over 60 s per probe
             # when built unoptimized with the crate). `retired_feature` needs the
@@ -348,7 +348,7 @@ jobs:
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
             - name: Install pinned Rust toolchain
               uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
-              with: { toolchain: 1.99.0 }
+              with: { toolchain: 1.100.1 }
             - if: needs.changes.outputs.heavy_timeout == '45'
               uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
               with:
@@ -471,7 +471,7 @@ jobs:
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
             - name: Install pinned Rust toolchain
               uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
-              with: { toolchain: 1.99.0 }
+              with: { toolchain: 1.100.1 }
             - name: Install cargo-nextest
               run: |
                 set -euo pipefail
@@ -579,7 +579,7 @@ jobs:
               with: { fetch-depth: 0 }
             - name: Install pinned Rust toolchain
               uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
-              with: { toolchain: 1.99.0 }
+              with: { toolchain: 1.100.1 }
             - if: needs.changes.outputs.heavy_timeout == '45'
               uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
               with:
@@ -624,7 +624,7 @@ jobs:
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
             - name: Install pinned Rust toolchain
               uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
-              with: { toolchain: 1.99.0 }
+              with: { toolchain: 1.100.1 }
             - if: needs.changes.outputs.heavy_timeout == '45'
               uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
               with:
@@ -680,7 +680,7 @@ jobs:
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
             - name: Install pinned Rust toolchain
               uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
-              with: { toolchain: 1.99.0 }
+              with: { toolchain: 1.100.1 }
             - uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
             - name: Disk space before smoke build
               run: df -h / /tmp
@@ -812,7 +812,7 @@ jobs:
               uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # checkout v4
             - name: Install Windows MSVC Rust toolchain
               uses: dtolnay/rust-toolchain@631a55b12751854ce901bb631d5902ceb48146f7 # rust-toolchain
-              with: { toolchain: 1.99.0, targets: x86_64-pc-windows-msvc }
+              with: { toolchain: 1.100.1, targets: x86_64-pc-windows-msvc }
             - name: Install system dependencies
               run: choco install protoc --yes
             - name: Restore Windows Cargo cache

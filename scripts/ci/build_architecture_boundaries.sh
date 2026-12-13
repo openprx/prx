@@ -28,11 +28,17 @@ edition = "2021"
 [dependencies]
 parking_lot = "=$version"
 EOF
-: >"$work/deps/src/lib.rs"
+echo "pub use parking_lot;" >"$work/deps/src/lib.rs"
 (cd "$work/deps" && cargo build --release --quiet --target-dir "$work/target")
 
-rlib="$(ls "$work"/target/release/deps/libparking_lot-*.rlib | head -1)"
+rlib="$(find "$work/target/release" -name 'libparking_lot-*.rlib' | head -n 1)"
+test -n "$rlib"
+dep_args=()
+while IFS= read -r dep_dir; do
+    dep_args+=(-L "dependency=$dep_dir")
+done < <(find "$work/target/release" -name '*.rlib' -exec dirname {} \; | sort -u)
+
 CARGO_MANIFEST_DIR="$root" rustc --edition 2024 --test --cfg arch_standalone --check-cfg "cfg(arch_standalone)" -C opt-level=3 \
     -A unexpected_cfgs -C debug-assertions=on -C overflow-checks=on \
-    -L "dependency=$work/target/release/deps" --extern "parking_lot=$rlib" \
+    "${dep_args[@]}" --extern "parking_lot=$rlib" \
     "$root/tests/architecture_boundaries/main.rs" -o "$output"

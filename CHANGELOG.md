@@ -4,6 +4,11 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+### Changed
+
+- **Rust Toolchain & MSRV Synchronization (`1.100.1`)**:
+  - Updated pinned Rust toolchain, MSRV (`Cargo.toml`), Docker builder image (`rust:1.100.1-slim` pinned by OCI digest), GitHub Actions workflows, `install.sh`, CI contract gates, and contributor/bootstrap documentation from `1.99.0` to `1.100.1`.
+
 ## [0.9.14] - 2026-12-13
 
 ### Added
