@@ -581,7 +581,7 @@ impl Tool for TaskPlanTool {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 8,
-                    "description": "Optional maximum parallel worker tasks for action='parallel_batch' (default: 4, clamped to 1..=8)"
+                    "description": "Optional maximum parallel worker tasks for action='parallel_batch' (default: 4, range: 1..=8; out-of-range values are rejected by schema)"
                 },
                 "goal": {
                     "type": "string",
@@ -790,8 +790,18 @@ impl Tool for TaskPlanTool {
                         error: Some("'steps' array must contain at least one step".into()),
                     });
                 }
-                let mut steps = Vec::with_capacity(raw_steps.len().min(MAX_PLAN_STEPS));
-                for (idx, item) in raw_steps.iter().take(MAX_PLAN_STEPS).enumerate() {
+                if raw_steps.len() > MAX_PLAN_STEPS {
+                    return Ok(ToolResult {
+                        success: false,
+                        output: String::new(),
+                        error: Some(format!(
+                            "plan declares {} steps (maximum is {MAX_PLAN_STEPS})",
+                            raw_steps.len()
+                        )),
+                    });
+                }
+                let mut steps = Vec::with_capacity(raw_steps.len());
+                for (idx, item) in raw_steps.iter().enumerate() {
                     let id = item
                         .get("id")
                         .and_then(Value::as_str)
@@ -1651,5 +1661,73 @@ mod tests {
             .expect("test: get after clear");
         let parsed_after: ActiveTaskPlan = serde_json::from_str(&got_after.output).expect("test: parse after clear");
         assert_eq!(parsed_after.steps.first().and_then(|s| s.verify_cmd.as_deref()), None);
+    }
+
+    #[tokio::test]
+    async fn set_rejects_over_max_steps_without_touching_existing_plan_and_accepts_exact_limit() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let policy = Arc::new(SecurityPolicy {
+            workspace_dir: dir.path().to_path_buf(),
+            ..SecurityPolicy::default()
+        });
+        let tool = TaskPlanTool::new(policy);
+
+        // Seed an existing plan and capture its exact bytes on disk.
+        let seeded = tool
+            .execute(json!({
+                "action": "set",
+                "plan_id": "step-cap",
+                "goal": "Existing valid plan",
+                "steps": [{"id": "orig", "title": "Keep untouched"}]
+            }))
+            .await
+            .expect("test: seed step-cap");
+        assert!(seeded.success, "{:?}", seeded.error);
+
+        let plan_file = dir.path().join("self/plans/plan_step-cap.json");
+        let before_bytes = fs::read(&plan_file).expect("test: read seeded plan bytes");
+
+        // 33 steps must fail explicitly and leave the existing plan file untouched byte-for-byte.
+        let steps_33: Vec<Value> = (1..=33)
+            .map(|i| json!({"id": format!("s{i}"), "title": format!("Step {i}")}))
+            .collect();
+        let rejected = tool
+            .execute(json!({
+                "action": "set",
+                "plan_id": "step-cap",
+                "goal": "Too many steps",
+                "steps": steps_33
+            }))
+            .await
+            .expect("test: set 33 steps");
+        assert!(!rejected.success);
+        assert!(
+            rejected
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("plan declares 33 steps (maximum is 32)")),
+            "unexpected error: {:?}",
+            rejected.error
+        );
+        let after_bytes = fs::read(&plan_file).expect("test: read plan bytes after rejection");
+        assert_eq!(after_bytes, before_bytes);
+
+        // Exactly 32 steps must be accepted and persisted completely.
+        let steps_32: Vec<Value> = (1..=32)
+            .map(|i| json!({"id": format!("s{i}"), "title": format!("Step {i}")}))
+            .collect();
+        let accepted = tool
+            .execute(json!({
+                "action": "set",
+                "plan_id": "step-cap",
+                "goal": "Exactly max steps",
+                "steps": steps_32
+            }))
+            .await
+            .expect("test: set 32 steps");
+        assert!(accepted.success, "{:?}", accepted.error);
+        let parsed: ActiveTaskPlan = serde_json::from_str(&accepted.output).expect("test: parse 32-step plan");
+        assert_eq!(parsed.steps.len(), 32);
+        assert_eq!(parsed.steps.last().map(|s| s.id.as_str()), Some("s32"));
     }
 }

@@ -67,10 +67,12 @@ fn utf8_suffix(text: &str, max_bytes: usize) -> &str {
 }
 
 /// Extract all verbatim `[document_ingest_ref]...[/document_ingest_ref]` blocks
-/// together with the byte offset of the first block.
-fn extract_document_ingest_refs(text: &str) -> Option<(usize, String)> {
+/// together with the byte offset of the first block and the end offset of the
+/// last block.
+fn extract_document_ingest_refs(text: &str) -> Option<(usize, usize, String)> {
     let mut cursor = 0usize;
     let mut first_start: Option<usize> = None;
+    let mut last_end = 0usize;
     let mut blocks: Vec<&str> = Vec::new();
 
     while let Some(slice) = text.get(cursor..) {
@@ -90,20 +92,36 @@ fn extract_document_ingest_refs(text: &str) -> Option<(usize, String)> {
             if first_start.is_none() {
                 first_start = Some(open_pos);
             }
+            last_end = end_pos;
             blocks.push(block);
         }
         cursor = end_pos;
     }
 
-    first_start.map(|start| (start, blocks.join("\n")))
+    first_start.map(|start| (start, last_end, blocks.join("\n")))
 }
 
 fn fold_tool_output(text: &str) -> String {
-    if let Some((first_ref_start, refs_block)) = extract_document_ingest_refs(text) {
+    if let Some((first_ref_start, last_ref_end, refs_block)) = extract_document_ingest_refs(text) {
         let head = utf8_prefix(text, HEAD_BYTES.min(first_ref_start));
-        let omitted = text.len().saturating_sub(head.len().saturating_add(refs_block.len()));
+        let trailing_after_refs = text.get(last_ref_end..).unwrap_or("");
+        let trailing_tail = if trailing_after_refs.trim().is_empty() {
+            ""
+        } else {
+            utf8_suffix(trailing_after_refs, TAIL_BYTES)
+        };
+        let preserved = head
+            .len()
+            .saturating_add(refs_block.len())
+            .saturating_add(trailing_tail.len());
+        let omitted = text.len().saturating_sub(preserved);
+        if trailing_tail.is_empty() {
+            return format!(
+                "{head}\n... [aged_tool_output: omitted {omitted} bytes from earlier round; re-read or use document_get_chunk if needed] ...\n{refs_block}"
+            );
+        }
         return format!(
-            "{head}\n... [aged_tool_output: omitted {omitted} bytes from earlier round; re-read or use document_get_chunk if needed] ...\n{refs_block}"
+            "{head}\n... [aged_tool_output: omitted {omitted} bytes from earlier round; re-read or use document_get_chunk if needed] ...\n{refs_block}\n{trailing_tail}"
         );
     }
 
@@ -149,17 +167,27 @@ pub(super) fn age_stale_tool_results(history: &mut [ChatMessage]) -> usize {
             && let Ok(mut parsed) = serde_json::from_str::<Value>(&msg.content)
             && let Some(obj) = parsed.as_object_mut()
             && obj.get("tool_call_id").and_then(Value::as_str).is_some()
-            && let Some(raw_content) = obj.get("content").and_then(Value::as_str)
         {
-            if raw_content.len() <= FOLD_THRESHOLD_BYTES || is_already_aged(raw_content) {
-                continue;
-            }
-            let folded = fold_tool_output(raw_content);
-            if folded.len() < raw_content.len() {
-                obj.insert("content".to_owned(), Value::String(folded));
-                if let Ok(serialized) = serde_json::to_string(&parsed) {
-                    msg.content = serialized;
-                    aged_count = aged_count.saturating_add(1);
+            if let Some(content_val) = obj.get("content") {
+                let raw_content = match content_val.as_str() {
+                    Some(s) => s.to_owned(),
+                    None => {
+                        let Ok(serialized) = serde_json::to_string(content_val) else {
+                            continue;
+                        };
+                        serialized
+                    }
+                };
+                if raw_content.len() <= FOLD_THRESHOLD_BYTES || is_already_aged(&raw_content) {
+                    continue;
+                }
+                let folded = fold_tool_output(&raw_content);
+                if folded.len() < raw_content.len() {
+                    obj.insert("content".to_owned(), Value::String(folded));
+                    if let Ok(serialized) = serde_json::to_string(&parsed) {
+                        msg.content = serialized;
+                        aged_count = aged_count.saturating_add(1);
+                    }
                 }
             }
             continue;
@@ -295,5 +323,96 @@ mod tests {
         assert!(content.contains("[aged_tool_output: omitted "));
         assert!(content.starts_with("🦀"));
         assert!(content.ends_with("€"));
+    }
+
+    #[test]
+    fn preserves_document_ingest_ref_and_trailing_error_trace() {
+        let doc_ref = "[document_ingest_ref]\ndocument_id: doc_xyz\nchunks: 7\n[/document_ingest_ref]";
+        let trailing_error = "ERROR: panic at src/engine.rs:142 — unexpected EOF";
+        let body = format!(
+            "HEADER_LOG\n{}\n{doc_ref}\n{}\n🦀{trailing_error}",
+            "verbose build line\n".repeat(2_000),
+            "post-ref diagnostic padding\n".repeat(400),
+        );
+        let mut history = vec![
+            ChatMessage::system("sys"),
+            native_tool_msg("call_doc_err", &body),
+            ChatMessage::assistant("1"),
+            ChatMessage::user("2"),
+            ChatMessage::assistant("3"),
+            ChatMessage::user("4"),
+            ChatMessage::assistant("5"),
+            ChatMessage::user("6"),
+        ];
+
+        assert_eq!(age_stale_tool_results(&mut history), 1);
+        let parsed: Value = serde_json::from_str(&history[1].content).expect("valid native tool json");
+        assert_eq!(parsed["tool_call_id"], "call_doc_err");
+        let content = parsed["content"].as_str().expect("string content");
+        assert!(content.contains("[aged_tool_output: omitted "));
+        assert!(content.contains(doc_ref), "verbatim doc_ref must be preserved");
+        assert!(
+            content.contains(trailing_error),
+            "trailing error after doc_ref must be preserved: {content}"
+        );
+        assert!(content.ends_with(trailing_error));
+    }
+
+    #[test]
+    fn ages_native_tool_non_string_json_content_preserving_envelope() {
+        let items: Vec<Value> = (0..1_200)
+            .map(|i| serde_json::json!({"id": i, "status": "ok", "detail": "payload_entry_record"}))
+            .collect();
+        let envelope_array = ChatMessage::tool(
+            serde_json::json!({
+                "tool_call_id": "call_arr_1",
+                "name": "structured_query",
+                "content": items,
+            })
+            .to_string(),
+        );
+        let envelope_object = ChatMessage::tool(
+            serde_json::json!({
+                "tool_call_id": "call_obj_2",
+                "is_error": true,
+                "content": {
+                    "summary": "failure",
+                    "trace": "x".repeat(20_000),
+                    "tail_marker": "END_TRACE_TOKEN",
+                },
+            })
+            .to_string(),
+        );
+        let mut history = vec![
+            ChatMessage::system("sys"),
+            envelope_array,
+            envelope_object,
+            ChatMessage::assistant("1"),
+            ChatMessage::user("2"),
+            ChatMessage::assistant("3"),
+            ChatMessage::user("4"),
+            ChatMessage::assistant("5"),
+            ChatMessage::user("6"),
+        ];
+
+        assert_eq!(age_stale_tool_results(&mut history), 2);
+
+        let parsed_arr: Value = serde_json::from_str(&history[1].content).expect("array envelope stays valid json");
+        assert_eq!(parsed_arr["tool_call_id"], "call_arr_1");
+        assert_eq!(parsed_arr["name"], "structured_query");
+        let arr_content = parsed_arr["content"].as_str().expect("aged string content");
+        assert!(arr_content.contains("[aged_tool_output: omitted "));
+        assert!(arr_content.len() < 1_024);
+
+        let parsed_obj: Value = serde_json::from_str(&history[2].content).expect("object envelope stays valid json");
+        assert_eq!(parsed_obj["tool_call_id"], "call_obj_2");
+        assert_eq!(parsed_obj["is_error"], true);
+        let obj_content = parsed_obj["content"].as_str().expect("aged string content");
+        assert!(obj_content.contains("[aged_tool_output: omitted "));
+        assert!(obj_content.contains("END_TRACE_TOKEN"));
+        assert!(obj_content.len() < 1_024);
+
+        // Idempotent on second pass.
+        assert_eq!(age_stale_tool_results(&mut history), 0);
     }
 }

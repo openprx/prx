@@ -35,12 +35,50 @@ fi
 
 # Ensure Dockerfile BuildKit --mount flags always precede shell commands on RUN instructions
 # (case-insensitive, optional leading whitespace, catching both continuation-line and same-line forms,
-# and honoring Dockerfile comment lines inside backslash-continued RUN instructions).
+# honoring Dockerfile comment lines inside backslash-continued RUN instructions, and stripping
+# single/double-quoted shell string literals before checking for unquoted --mount= tokens).
 check_dockerfile_mounts() {
     awk '
+        function strip_quoted(s,    k, len, ch, next_ch, out) {
+            out = ""
+            len = length(s)
+            for (k = 1; k <= len; k++) {
+                ch = substr(s, k, 1)
+                if (in_sq) {
+                    if (ch == "\047") {
+                        in_sq = 0
+                        out = out ch
+                    }
+                } else if (in_dq) {
+                    if (ch == "\\") {
+                        k++
+                    } else if (ch == "\"") {
+                        in_dq = 0
+                        out = out ch
+                    }
+                } else {
+                    if (ch == "\047") {
+                        in_sq = 1
+                        out = out ch
+                    } else if (ch == "\"") {
+                        in_dq = 1
+                        out = out ch
+                    } else if (ch == "\\" && k < len) {
+                        next_ch = substr(s, k + 1, 1)
+                        out = out ch next_ch
+                        k++
+                    } else {
+                        out = out ch
+                    }
+                }
+            }
+            return out
+        }
         /^[[:space:]]*[Rr][Uu][Nn][[:space:]]/ {
             in_run = 1
             seen_cmd = 0
+            in_sq = 0
+            in_dq = 0
             line = $0
             sub(/^[[:space:]]*[Rr][Uu][Nn][[:space:]]+/, "", line)
         }
@@ -52,6 +90,7 @@ check_dockerfile_mounts() {
         }
         in_run {
             gsub(/\\[[:space:]]*$/, "", line)
+            line = strip_quoted(line)
             n = split(line, toks, /[[:space:]]+/)
             for (i = 1; i <= n; i++) {
                 tok = toks[i]
@@ -72,6 +111,8 @@ check_dockerfile_mounts() {
             }
             if ($0 !~ /\\[[:space:]]*$/) {
                 in_run = 0
+                in_sq = 0
+                in_dq = 0
             }
         }
     ' "$1"
@@ -130,6 +171,13 @@ RUN --mount=type=cache,target=/tmp/cache \
 EOF
 check_dockerfile_mounts "$temp_dir/Dockerfile.good-comment-continuation" \
     || fail "Dockerfile mount checker rejected valid comment-interleaved RUN --mount"
+
+cat >"$temp_dir/Dockerfile.good-quoted-mount-literal" <<'EOF'
+FROM rust:1.100.1-slim
+RUN printf '%s\n' '--mount=type=cache,target=/tmp/cache' "arg --mount=type=bind" "escaped \" --mount=type=secret"
+EOF
+check_dockerfile_mounts "$temp_dir/Dockerfile.good-quoted-mount-literal" \
+    || fail "Dockerfile mount checker rejected quoted --mount string literal"
 
 fixture_dir="$temp_dir/fixtures"
 mock_bin="$temp_dir/mock-bin"

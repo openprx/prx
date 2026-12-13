@@ -10,9 +10,10 @@ use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
+use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
 
 const DEFAULT_MAX_ITEMS: usize = 50;
 const MIN_MAX_ITEMS: usize = 1;
@@ -385,8 +386,68 @@ fn is_python_exception_line(trimmed: &str) -> bool {
         || head == "StopIteration"
 }
 
+fn normalize_pytest_file(path: &str) -> &str {
+    let trimmed = path.trim();
+    trimmed.strip_prefix("./").unwrap_or(trimmed)
+}
+
+fn python_exception_type(msg: &str) -> Option<&str> {
+    let trimmed = msg.trim();
+    let head = trimmed.split_once(':').map_or(trimmed, |(name, _)| name).trim();
+    if !head.is_empty() && !head.contains(' ') && is_python_exception_line(head) {
+        Some(head)
+    } else {
+        None
+    }
+}
+
+fn pytest_func_matches_test_name(func_name: &str, test_name: &str) -> bool {
+    let leaf = test_name.rsplit("::").next().unwrap_or(test_name);
+    let base = leaf.split('[').next().unwrap_or(leaf);
+    base == func_name
+}
+
+fn pytest_detail_matches(tb_msg: &str, summary_detail: &str) -> bool {
+    let tb = tb_msg.trim();
+    let sum = summary_detail.trim();
+    if tb == sum || tb.starts_with(sum) || sum.starts_with(tb) {
+        return true;
+    }
+    match (python_exception_type(tb), python_exception_type(sum)) {
+        (Some(tb_ty), Some(sum_ty)) => tb_ty == sum_ty,
+        _ => false,
+    }
+}
+
+fn merge_pytest_summary_message(tb_msg: &str, test_name: Option<&str>, summary_detail: Option<&str>) -> String {
+    let best_detail = match summary_detail.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(detail) if detail.len() > tb_msg.trim().len() => detail,
+        _ => tb_msg.trim(),
+    };
+    test_name.map(str::trim).filter(|s| !s.is_empty()).map_or_else(
+        || best_detail.to_owned(),
+        |test| {
+            let prefix = format!("{test}: ");
+            if best_detail.starts_with(&prefix) {
+                best_detail.to_owned()
+            } else {
+                format!("{test}: {best_detail}")
+            }
+        },
+    )
+}
+
+struct PytestEntry {
+    item: DiagnosticItem,
+    is_summary: bool,
+    test_name: Option<String>,
+    detail: Option<String>,
+    func_name: Option<String>,
+    merged: bool,
+}
+
 fn parse_pytest(cleaned: &str) -> Vec<DiagnosticItem> {
-    let mut items = Vec::new();
+    let mut entries: Vec<PytestEntry> = Vec::new();
     let mut pending_frame: Option<(String, u32, Option<String>)> = None;
 
     for line in cleaned.lines() {
@@ -404,20 +465,28 @@ fn parse_pytest(cleaned: &str) -> Vec<DiagnosticItem> {
                 .split_once("::")
                 .map_or((node_id, None), |(f, t)| (f.trim(), Some(t.trim())));
             if !file.is_empty() && (test_name.is_some() || file.ends_with(".py")) {
-                let message = match (test_name, detail) {
-                    (Some(t), Some(m)) if !m.is_empty() => format!("{t}: {m}"),
-                    (Some(t), _) => format!("test failed: {t}"),
-                    (None, Some(m)) if !m.is_empty() => m.to_owned(),
-                    (None, _) => "test failed".to_owned(),
+                let detail_non_empty = detail.filter(|m| !m.is_empty());
+                let message = match (test_name, detail_non_empty) {
+                    (Some(t), Some(m)) => format!("{t}: {m}"),
+                    (Some(t), None) => format!("test failed: {t}"),
+                    (None, Some(m)) => m.to_owned(),
+                    (None, None) => "test failed".to_owned(),
                 };
-                items.push(DiagnosticItem {
-                    file: file.to_owned(),
-                    line: None,
-                    col: None,
-                    severity: "error".to_owned(),
-                    code: None,
-                    message,
-                    tool: "pytest",
+                entries.push(PytestEntry {
+                    item: DiagnosticItem {
+                        file: file.to_owned(),
+                        line: None,
+                        col: None,
+                        severity: "error".to_owned(),
+                        code: None,
+                        message,
+                        tool: "pytest",
+                    },
+                    is_summary: true,
+                    test_name: test_name.map(str::to_owned),
+                    detail: detail_non_empty.map(str::to_owned),
+                    func_name: None,
+                    merged: false,
                 });
             }
             continue;
@@ -440,20 +509,27 @@ fn parse_pytest(cleaned: &str) -> Vec<DiagnosticItem> {
 
         // Attach exception message to innermost traceback frame.
         if pending_frame.is_some() && is_python_exception_line(trimmed) {
-            if let Some((file, line_no, _func)) = pending_frame.take() {
+            if let Some((file, line_no, func)) = pending_frame.take() {
                 let msg = trimmed
                     .strip_prefix("E   ")
                     .or_else(|| trimmed.strip_prefix("E\t"))
                     .unwrap_or(trimmed)
                     .trim();
-                items.push(DiagnosticItem {
-                    file,
-                    line: Some(line_no),
-                    col: None,
-                    severity: "error".to_owned(),
-                    code: None,
-                    message: msg.to_owned(),
-                    tool: "pytest",
+                entries.push(PytestEntry {
+                    item: DiagnosticItem {
+                        file,
+                        line: Some(line_no),
+                        col: None,
+                        severity: "error".to_owned(),
+                        code: None,
+                        message: msg.to_owned(),
+                        tool: "pytest",
+                    },
+                    is_summary: false,
+                    test_name: None,
+                    detail: None,
+                    func_name: func,
+                    merged: false,
                 });
             }
             continue;
@@ -470,14 +546,21 @@ fn parse_pytest(cleaned: &str) -> Vec<DiagnosticItem> {
             {
                 let rest_trimmed = rest.trim();
                 if is_python_exception_line(rest_trimmed) {
-                    items.push(DiagnosticItem {
-                        file: file_part.to_owned(),
-                        line: Some(line_no),
-                        col: None,
-                        severity: "error".to_owned(),
-                        code: None,
-                        message: rest_trimmed.to_owned(),
-                        tool: "pytest",
+                    entries.push(PytestEntry {
+                        item: DiagnosticItem {
+                            file: file_part.to_owned(),
+                            line: Some(line_no),
+                            col: None,
+                            severity: "error".to_owned(),
+                            code: None,
+                            message: rest_trimmed.to_owned(),
+                            tool: "pytest",
+                        },
+                        is_summary: false,
+                        test_name: None,
+                        detail: None,
+                        func_name: None,
+                        merged: false,
                     });
                 }
             }
@@ -485,19 +568,100 @@ fn parse_pytest(cleaned: &str) -> Vec<DiagnosticItem> {
     }
 
     if let Some((file, line_no, func)) = pending_frame {
-        let message = func.map_or_else(|| "traceback frame".to_owned(), |f| format!("traceback in {f}"));
-        items.push(DiagnosticItem {
-            file,
-            line: Some(line_no),
-            col: None,
-            severity: "error".to_owned(),
-            code: None,
-            message,
-            tool: "pytest",
+        let message = func
+            .as_deref()
+            .map_or_else(|| "traceback frame".to_owned(), |f| format!("traceback in {f}"));
+        entries.push(PytestEntry {
+            item: DiagnosticItem {
+                file,
+                line: Some(line_no),
+                col: None,
+                severity: "error".to_owned(),
+                code: None,
+                message,
+                tool: "pytest",
+            },
+            is_summary: false,
+            test_name: None,
+            detail: None,
+            func_name: func,
+            merged: false,
         });
     }
 
-    items
+    // Merge pytest summary lines into matching same-file traceback entries so
+    // a single failure is not double-counted while preserving line + test name.
+    let entry_count = entries.len();
+    for idx in 0..entry_count {
+        let Some(is_summary) = entries.get(idx).map(|e| e.is_summary) else {
+            continue;
+        };
+        if !is_summary {
+            continue;
+        }
+        let Some((sum_file, sum_test_name, sum_detail)) = entries
+            .get(idx)
+            .map(|e| (e.item.file.clone(), e.test_name.clone(), e.detail.clone()))
+        else {
+            continue;
+        };
+        let norm_sum_file = normalize_pytest_file(&sum_file);
+
+        let mut target_idx = entries.iter().position(|e| {
+            !e.is_summary
+                && !e.merged
+                && e.item.line.is_some()
+                && normalize_pytest_file(&e.item.file) == norm_sum_file
+                && e.func_name
+                    .as_deref()
+                    .zip(sum_test_name.as_deref())
+                    .is_some_and(|(func, test)| pytest_func_matches_test_name(func, test))
+                && sum_detail
+                    .as_deref()
+                    .is_none_or(|detail| pytest_detail_matches(&e.item.message, detail))
+        });
+
+        if target_idx.is_none()
+            && let Some(detail) = sum_detail.as_deref()
+        {
+            target_idx = entries.iter().position(|e| {
+                !e.is_summary
+                    && !e.merged
+                    && e.item.line.is_some()
+                    && normalize_pytest_file(&e.item.file) == norm_sum_file
+                    && pytest_detail_matches(&e.item.message, detail)
+            });
+        }
+
+        if target_idx.is_none() && sum_detail.is_none() {
+            target_idx = entries.iter().position(|e| {
+                !e.is_summary
+                    && !e.merged
+                    && e.item.line.is_some()
+                    && normalize_pytest_file(&e.item.file) == norm_sum_file
+            });
+        }
+
+        if let Some(tb_idx) = target_idx {
+            if let Some(tb_entry) = entries.get_mut(tb_idx) {
+                tb_entry.item.message = merge_pytest_summary_message(
+                    &tb_entry.item.message,
+                    sum_test_name.as_deref(),
+                    sum_detail.as_deref(),
+                );
+                tb_entry.merged = true;
+            }
+            if let Some(sum_entry) = entries.get_mut(idx) {
+                sum_entry.merged = true;
+            }
+        }
+    }
+
+    entries
+        .into_iter()
+        .filter(|e| !(e.is_summary && e.merged))
+        .map(|e| e.item)
+        .collect()
 }
 
 fn parse_go(cleaned: &str) -> Vec<DiagnosticItem> {
@@ -520,16 +684,20 @@ fn parse_go(cleaned: &str) -> Vec<DiagnosticItem> {
             continue;
         }
 
-        // Go compiler / vet / test diagnostic: `path.go:line:col: msg` or `path.go:line: msg`
-        if let Some(go_idx) = trimmed.find(".go:") {
+        // Go compiler / vet / test diagnostic: `[vet: ]path.go:line:col: msg` or `[vet: ]path.go:line: msg`
+        let candidate = trimmed
+            .strip_prefix("vet:")
+            .filter(|rest| rest.starts_with(char::is_whitespace))
+            .map_or(trimmed, str::trim_start);
+        if let Some(go_idx) = candidate.find(".go:") {
             let file_end = go_idx.saturating_add(3);
-            let Some(file_part) = trimmed.get(..file_end) else {
+            let Some(file_part) = candidate.get(..file_end) else {
                 continue;
             };
             if file_part.is_empty() || file_part.contains(' ') {
                 continue;
             }
-            let Some(after_go) = trimmed.get(file_end.saturating_add(1)..) else {
+            let Some(after_go) = candidate.get(file_end.saturating_add(1)..) else {
                 continue;
             };
             if let Some((line_s, rest)) = after_go.split_once(':')
@@ -633,7 +801,7 @@ impl Tool for BuildDiagnosticsTool {
                 },
                 "path": {
                     "type": "string",
-                    "description": "Relative file path inside the workspace to read a build or test log (up to 2 MiB) when 'text' is omitted"
+                    "description": "Relative file path inside the workspace to read a build or test log (reads trailing 2 MiB window for larger files) when 'text' is omitted"
                 },
                 "format": {
                     "type": "string",
@@ -674,65 +842,97 @@ impl Tool for BuildDiagnosticsTool {
             .map_or(DEFAULT_MAX_ITEMS, |n| n.clamp(MIN_MAX_ITEMS, HARD_MAX_ITEMS));
         let include_warnings = args.get("include_warnings").and_then(Value::as_bool).unwrap_or(false);
 
-        let raw_input = if let Some(text) = args.get("text").and_then(Value::as_str) {
-            text.to_owned()
-        } else if let Some(rel_path) = args
-            .get("path")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if !self.security.is_path_allowed(rel_path) {
-                return Ok(ToolResult::failed(format!(
-                    "Path not allowed by security policy: {rel_path}"
-                )));
-            }
-            let root = self.working_root();
-            let candidate = Path::new(rel_path);
-            let target = if candidate.is_absolute() {
-                candidate.to_path_buf()
+        let (raw_input, input_truncated, input_bytes_total, input_bytes_read, input_window) =
+            if let Some(text) = args.get("text").and_then(Value::as_str) {
+                let len = text.len();
+                (
+                    text.to_owned(),
+                    false,
+                    u64::try_from(len).unwrap_or(u64::MAX),
+                    len,
+                    "full",
+                )
+            } else if let Some(rel_path) = args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if !self.security.is_path_allowed(rel_path) {
+                    return Ok(ToolResult::failed(format!(
+                        "Path not allowed by security policy: {rel_path}"
+                    )));
+                }
+                let root = self.working_root();
+                let candidate = Path::new(rel_path);
+                let target = if candidate.is_absolute() {
+                    candidate.to_path_buf()
+                } else {
+                    root.join(candidate)
+                };
+                let resolved = match tokio::fs::canonicalize(&target).await {
+                    Ok(p) => p,
+                    Err(err) => {
+                        return Ok(ToolResult::failed(format!(
+                            "Failed to resolve path '{rel_path}': {err}"
+                        )));
+                    }
+                };
+                if !self.security.is_resolved_path_allowed(&resolved) {
+                    return Ok(ToolResult::failed(format!(
+                        "Resolved path not allowed by security policy: {}",
+                        resolved.display()
+                    )));
+                }
+                let meta = match tokio::fs::metadata(&resolved).await {
+                    Ok(m) => m,
+                    Err(err) => {
+                        return Ok(ToolResult::failed(format!(
+                            "Failed to inspect path '{rel_path}': {err}"
+                        )));
+                    }
+                };
+                if !meta.is_file() {
+                    return Ok(ToolResult::failed(format!("Path is not a regular file: {rel_path}")));
+                }
+                let total_bytes = meta.len();
+                let mut file = match tokio::fs::File::open(&resolved).await {
+                    Ok(f) => f,
+                    Err(err) => {
+                        return Ok(ToolResult::failed(format!("Failed to open '{rel_path}': {err}")));
+                    }
+                };
+                if total_bytes > MAX_LOG_BYTES {
+                    let seek_offset = total_bytes.saturating_sub(MAX_LOG_BYTES);
+                    if let Err(err) = file.seek(SeekFrom::Start(seek_offset)).await {
+                        return Ok(ToolResult::failed(format!("Failed to seek '{rel_path}': {err}")));
+                    }
+                    let mut buf = Vec::new();
+                    if let Err(err) = file.take(MAX_LOG_BYTES).read_to_end(&mut buf).await {
+                        return Ok(ToolResult::failed(format!("Failed to read '{rel_path}': {err}")));
+                    }
+                    let tail_bytes = buf.iter().position(|&b| b == b'\n').map_or_else(
+                        || {
+                            let utf8_start = buf.iter().position(|&b| (b & 0xC0) != 0x80).unwrap_or(buf.len());
+                            buf.get(utf8_start..).unwrap_or(&[])
+                        },
+                        |nl_pos| buf.get(nl_pos.saturating_add(1)..).unwrap_or(&[]),
+                    );
+                    let text = String::from_utf8_lossy(tail_bytes).into_owned();
+                    (text, true, total_bytes, tail_bytes.len(), "tail")
+                } else {
+                    let mut buf = Vec::new();
+                    if let Err(err) = file.take(MAX_LOG_BYTES).read_to_end(&mut buf).await {
+                        return Ok(ToolResult::failed(format!("Failed to read '{rel_path}': {err}")));
+                    }
+                    let bytes_read = buf.len();
+                    let bytes_total = total_bytes.max(u64::try_from(bytes_read).unwrap_or(u64::MAX));
+                    let text = String::from_utf8_lossy(&buf).into_owned();
+                    (text, false, bytes_total, bytes_read, "full")
+                }
             } else {
-                root.join(candidate)
+                return Ok(ToolResult::failed("Either 'text' or 'path' parameter is required"));
             };
-            let resolved = match tokio::fs::canonicalize(&target).await {
-                Ok(p) => p,
-                Err(err) => {
-                    return Ok(ToolResult::failed(format!(
-                        "Failed to resolve path '{rel_path}': {err}"
-                    )));
-                }
-            };
-            if !self.security.is_resolved_path_allowed(&resolved) {
-                return Ok(ToolResult::failed(format!(
-                    "Resolved path not allowed by security policy: {}",
-                    resolved.display()
-                )));
-            }
-            let meta = match tokio::fs::metadata(&resolved).await {
-                Ok(m) => m,
-                Err(err) => {
-                    return Ok(ToolResult::failed(format!(
-                        "Failed to inspect path '{rel_path}': {err}"
-                    )));
-                }
-            };
-            if !meta.is_file() {
-                return Ok(ToolResult::failed(format!("Path is not a regular file: {rel_path}")));
-            }
-            let file = match tokio::fs::File::open(&resolved).await {
-                Ok(f) => f,
-                Err(err) => {
-                    return Ok(ToolResult::failed(format!("Failed to open '{rel_path}': {err}")));
-                }
-            };
-            let mut buf = Vec::new();
-            if let Err(err) = file.take(MAX_LOG_BYTES).read_to_end(&mut buf).await {
-                return Ok(ToolResult::failed(format!("Failed to read '{rel_path}': {err}")));
-            }
-            String::from_utf8_lossy(&buf).into_owned()
-        } else {
-            return Ok(ToolResult::failed("Either 'text' or 'path' parameter is required"));
-        };
 
         let (parsed, detected_format) = parse_diagnostics(&raw_input, format);
         let deduped = deduplicate_preserving_order(parsed);
@@ -771,6 +971,10 @@ impl Tool for BuildDiagnosticsTool {
             "errors": error_count,
             "warnings": warning_count,
             "truncated": truncated,
+            "input_truncated": input_truncated,
+            "input_bytes_total": input_bytes_total,
+            "input_bytes_read": input_bytes_read,
+            "input_window": input_window,
             "diagnostics": filtered,
         });
 
@@ -902,6 +1106,121 @@ pkg/server.go:88:2: undefined: missingFn
         let parsed: Value = serde_json::from_str(&res.output).expect("json");
         assert_eq!(parsed["errors"], 3);
         assert_eq!(parsed["truncated"], true);
+        assert_eq!(parsed["input_truncated"], false);
+        assert_eq!(parsed["input_window"], "full");
         assert_eq!(parsed["diagnostics"].as_array().expect("array").len(), 2);
+    }
+
+    #[tokio::test]
+    async fn reads_trailing_window_of_oversized_log_file_and_reports_input_truncation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log_path = dir.path().join("huge_build.log");
+        let filler_line = "   Compiling prx-crate v0.1.0 (🦀 verbose log padding line)\n";
+        let repeat_count = (2_200_000 / filler_line.len()) + 1;
+        let mut content = String::with_capacity(repeat_count * filler_line.len() + 256);
+        for _ in 0..repeat_count {
+            content.push_str(filler_line);
+        }
+        content.push_str("error[E0308]: mismatched types at tail\n  --> src/tail_err.rs:77:12\n");
+        std::fs::write(&log_path, &content).expect("write huge log");
+
+        let tool = make_tool(dir.path());
+        let res = tool
+            .execute(json!({"path": "huge_build.log", "format": "rustc"}))
+            .await
+            .expect("execute");
+        assert!(res.success, "{:?}", res.error);
+
+        let parsed: Value = serde_json::from_str(&res.output).expect("json");
+        assert_eq!(parsed["input_truncated"], true);
+        assert_eq!(parsed["input_window"], "tail");
+        assert!(
+            parsed["input_bytes_total"].as_u64().expect("total u64") > 2_097_152,
+            "expected input_bytes_total > 2 MiB, got {}",
+            parsed["input_bytes_total"]
+        );
+        let bytes_read = parsed["input_bytes_read"].as_u64().expect("read u64");
+        assert!(bytes_read > 0 && bytes_read <= 2_097_152);
+        assert_eq!(parsed["truncated"], false);
+        assert_eq!(parsed["errors"], 1);
+        let diags = parsed["diagnostics"].as_array().expect("diagnostics array");
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0]["file"], "src/tail_err.rs");
+        assert_eq!(diags[0]["line"], 77);
+        assert_eq!(diags[0]["col"], 12);
+        assert_eq!(diags[0]["code"], "E0308");
+    }
+
+    #[tokio::test]
+    async fn parses_go_vet_prefixed_diagnostics_under_go_and_auto() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tool = make_tool(dir.path());
+        let log = "vet: ./pkg/foo.go:12:5: unreachable code\n";
+
+        for fmt in ["go", "auto"] {
+            let res = tool
+                .execute(json!({"text": log, "format": fmt}))
+                .await
+                .expect("execute");
+            assert!(res.success, "{:?}", res.error);
+            let parsed: Value = serde_json::from_str(&res.output).expect("json");
+            assert_eq!(parsed["errors"], 1, "format={fmt}");
+            let diags = parsed["diagnostics"].as_array().expect("diagnostics array");
+            assert_eq!(diags.len(), 1, "format={fmt}");
+            assert_eq!(diags[0]["tool"], "go");
+            assert_eq!(diags[0]["file"], "./pkg/foo.go");
+            assert_eq!(diags[0]["line"], 12);
+            assert_eq!(diags[0]["col"], 5);
+            assert_eq!(diags[0]["message"], "unreachable code");
+        }
+    }
+
+    #[tokio::test]
+    async fn deduplicates_pytest_traceback_and_summary_for_same_failure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let tool = make_tool(dir.path());
+        let log = "\
+=================================== FAILURES ===================================
+__________________________________ test_calc ___________________________________
+tests/test_app.py:42: AssertionError: assert 2 + 2 == 5
+=========================== short test summary info ============================
+FAILED tests/test_app.py::test_calc - AssertionError: assert 2 + 2 == 5
+";
+
+        let res = tool
+            .execute(json!({"text": log, "format": "pytest"}))
+            .await
+            .expect("execute");
+        assert!(res.success, "{:?}", res.error);
+        let parsed: Value = serde_json::from_str(&res.output).expect("json");
+        assert_eq!(parsed["errors"], 1, "expected merged single error: {parsed}");
+        let diags = parsed["diagnostics"].as_array().expect("diagnostics array");
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0]["file"], "tests/test_app.py");
+        assert_eq!(diags[0]["line"], 42);
+        let msg = diags[0]["message"].as_str().expect("message str");
+        assert!(msg.contains("test_calc"), "expected test name in message: {msg}");
+        assert!(msg.contains("AssertionError"), "expected error in message: {msg}");
+
+        // Also verify standard File "..." traceback + short-detail summary merges cleanly.
+        let native_tb_log = "\
+  File \"tests/test_app.py\", line 42, in test_calc
+    assert add(2, 2) == 5
+E   AssertionError: assert 4 == 5
+FAILED tests/test_app.py::test_calc - AssertionError
+";
+        let res2 = tool
+            .execute(json!({"text": native_tb_log, "format": "auto"}))
+            .await
+            .expect("execute native tb");
+        assert!(res2.success, "{:?}", res2.error);
+        let parsed2: Value = serde_json::from_str(&res2.output).expect("json");
+        assert_eq!(parsed2["errors"], 1, "expected merged single error: {parsed2}");
+        let diags2 = parsed2["diagnostics"].as_array().expect("diagnostics array");
+        assert_eq!(diags2[0]["file"], "tests/test_app.py");
+        assert_eq!(diags2[0]["line"], 42);
+        let msg2 = diags2[0]["message"].as_str().expect("message str");
+        assert!(msg2.contains("test_calc"), "expected test name: {msg2}");
+        assert!(msg2.contains("assert 4 == 5"), "expected rich detail preserved: {msg2}");
     }
 }
