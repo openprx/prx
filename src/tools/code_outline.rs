@@ -66,7 +66,8 @@ pub struct CodeOutlineTool {
 }
 
 impl CodeOutlineTool {
-    pub fn new(security: Arc<SecurityPolicy>) -> Self {
+    #[must_use]
+    pub const fn new(security: Arc<SecurityPolicy>) -> Self {
         Self {
             security,
             working_root: None,

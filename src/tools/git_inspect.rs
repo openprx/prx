@@ -29,7 +29,8 @@ pub struct GitInspectTool {
 }
 
 impl GitInspectTool {
-    pub fn new(security: Arc<SecurityPolicy>) -> Self {
+    #[must_use]
+    pub const fn new(security: Arc<SecurityPolicy>) -> Self {
         Self {
             security,
             working_root: None,
@@ -216,7 +217,9 @@ impl Tool for GitInspectTool {
             .and_then(|n| usize::try_from(n).ok())
             .map_or(DEFAULT_LOG_LIMIT, |n| n.clamp(1, HARD_LOG_LIMIT));
 
-        let mut git_args: Vec<String> = Vec::new();
+        // Always pass --no-optional-locks so read-only queries (especially `status`)
+        // never refresh or rewrite `.git/index` or create `.git/index.lock`.
+        let mut git_args: Vec<String> = vec!["--no-optional-locks".to_owned()];
         match action {
             "status" => {
                 git_args.extend(["status".to_owned(), "--short".to_owned(), "--branch".to_owned()]);
@@ -233,6 +236,9 @@ impl Tool for GitInspectTool {
                 if let Some(r) = rev {
                     git_args.push(r);
                 }
+                // Always separate revision arguments from pathspecs so a file named
+                // like a ref (e.g. `HEAD`) never triggers git ambiguity errors.
+                git_args.push("--".to_owned());
             }
             "log" => {
                 git_args.extend([
@@ -245,6 +251,7 @@ impl Tool for GitInspectTool {
                 if let Some(r) = rev {
                     git_args.push(r);
                 }
+                git_args.push("--".to_owned());
             }
             "show" => {
                 git_args.push("show".to_owned());
@@ -253,6 +260,7 @@ impl Tool for GitInspectTool {
                     git_args.push("--stat".to_owned());
                 }
                 git_args.push(rev.unwrap_or_else(|| "HEAD".to_owned()));
+                git_args.push("--".to_owned());
             }
             "branch" => {
                 git_args.extend([
@@ -276,7 +284,9 @@ impl Tool for GitInspectTool {
         if let Some(path) = path_filter
             && action != "branch"
         {
-            git_args.push("--".to_owned());
+            if action == "status" {
+                git_args.push("--".to_owned());
+            }
             git_args.push(path);
         }
 
@@ -365,5 +375,27 @@ mod tests {
             .await
             .expect("injected");
         assert!(!injected.success);
+
+        // R16-GIT-N1: status must never refresh or mutate .git/index.
+        let index_path = dir.path().join(".git/index");
+        let index_before = std::fs::read(&index_path).expect("read index before");
+        // Touch hello.txt to make index stat-stale, then run git_inspect status.
+        std::fs::write(dir.path().join("hello.txt"), "line1\n").expect("restore content");
+        let st_ro = tool.execute(json!({"action": "status"})).await.expect("status ro");
+        assert!(st_ro.success, "{:?}", st_ro.error);
+        let index_after = std::fs::read(&index_path).expect("read index after");
+        assert_eq!(
+            index_before, index_after,
+            "git_inspect status must not mutate .git/index"
+        );
+
+        // R16-GIT-N2: default show must stay unambiguous even when a file named `HEAD` exists.
+        std::fs::write(dir.path().join("HEAD"), "not a ref\n").expect("write HEAD file");
+        let show_default = tool
+            .execute(json!({"action": "show", "stat": true}))
+            .await
+            .expect("show");
+        assert!(show_default.success, "{:?}", show_default.error);
+        assert!(show_default.output.contains("initial commit"));
     }
 }

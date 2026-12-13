@@ -177,11 +177,16 @@ async fn root_pwd(override_root: bool) -> anyhow::Result<()> {
     ))
     .await?;
     config.runtime.workdir = override_root.then(|| workdir.clone());
-    let executable = std::env::current_exe()?
-        .parent()
-        .and_then(|path| path.parent())
-        .context("test: cargo target directory")?
-        .join(format!("prx{}", std::env::consts::EXE_SUFFIX));
+    let exe_name = format!("prx{}", std::env::consts::EXE_SUFFIX);
+    let current_exe = std::env::current_exe()?;
+    let executable = current_exe
+        .ancestors()
+        .skip(1)
+        .find_map(|dir| {
+            let candidate = dir.join(&exe_name);
+            candidate.is_file().then_some(candidate)
+        })
+        .context("test: build companion binary with --test shell_parity_cli")?;
     const MAX_BINARY_BYTES: u64 = 1024 * 1024 * 1024;
     let mut binary = std::fs::File::open(&executable)
         .context("test: build companion binary with --test shell_parity_cli")?

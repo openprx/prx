@@ -4,6 +4,27 @@ Chronological record of user-visible enhancements, architectural changes, and se
 
 ## [Unreleased]
 
+## [0.9.17] - 2026-12-13
+
+### Added
+
+- **1-Turn Autonomous `file_edit` Mismatch Recovery (`src/tools/file_edit.rs`)**:
+  - When `old_string` fails to match verbatim, `file_edit` now computes the closest normalized-whitespace line window and returns an actionable `L<start>-L<end>` + `file_read(start_line, end_line, with_line_numbers=true)` hint instead of forcing full-file re-reads.
+- **Automatic Subagent `task_plan` Isolation (`R16-QA-ISO-01`, `src/tools/task_plan.rs`, `src/session_worker/runner/run.rs`)**:
+  - Added `TaskPlanTool::with_default_plan_id` and wired spawned session workers to default to `worker-<run_id>` so background/QA subagents never overwrite the parent workspace's `active_plan.json` when omitting `plan_id`.
+
+### Fixed
+
+- **Strict Read-Only & Unambiguous `git_inspect` (`R16-GIT-N1`, `R16-GIT-N2`, `src/tools/git_inspect.rs`)**:
+  - Passed `--no-optional-locks` to every `git_inspect` invocation so `status` never refreshes or mutates `.git/index`.
+  - Appended `--` after the revision on `show`, `diff`, and `log` even without a path filter so repositories containing a file named `HEAD` never fail with `ambiguous argument 'HEAD'`.
+- **Command-Fidelity `task_plan` `verify_cmd` (`R16-PLAN-N3`, `src/tools/task_plan.rs`)**:
+  - Preserved internal whitespace and newlines verbatim in `verify_cmd` via dedicated `validate_verify_cmd` validation (supporting both `set` and `update`).
+- **Dockerfile Same-Line `--mount` Gate (`R16-OBS-GATE-01`, `scripts/ci/installer_contract_gate.sh`)**:
+  - Upgraded the Dockerfile `RUN` mount checker to tokenize every word on `RUN` lines (catching same-line `RUN cmd && --mount=...`) and added an inline negative-control fixture.
+- **Rust `1.100.1` Cargo Layout & Full CI Convergence**:
+  - Updated `doctor` `is_cargo_build_dir` and `shell_parity_working_root` binary lookup to handle Cargo `1.100.1`'s `target/<profile>/build/<pkg>/<hash>/out/` artifact layout, and synced `default_tools_contract_names_descriptions_and_schemas` (`10` core tools) and `for_child_fingerprint_encoding_is_unchanged`.
+
 ## [0.9.16] - 2026-12-13
 
 ### Added

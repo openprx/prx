@@ -702,6 +702,25 @@ async fn run_owned_manifest(
         *reader = source_reader;
     }
 
+    // R16-QA-ISO-01: Isolate each spawned worker's default `task_plan` file so
+    // background/QA subagents never clobber the parent session's `active_plan.json`
+    // when calling `task_plan` without an explicit `plan_id`.
+    if let Some(plan_slot) = full_tools.iter_mut().find(|tool| tool.name() == "task_plan") {
+        let sanitized: String = manifest
+            .run_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            .take(36)
+            .collect();
+        let worker_plan_id = if sanitized.is_empty() {
+            "worker".to_owned()
+        } else {
+            format!("worker-{sanitized}")
+        };
+        *plan_slot =
+            Box::new(crate::tools::TaskPlanTool::new(Arc::clone(&security)).with_default_plan_id(Some(worker_plan_id)));
+    }
+
     // Recreate the same orchestration surfaces that owning entrypoints append
     // after the base factory. Without this block process workers silently lose
     // sessions_spawn and its shared-registry siblings even with wildcard tool

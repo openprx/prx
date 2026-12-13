@@ -312,6 +312,22 @@ fn sanitize_text(raw: &str, max_chars: usize) -> String {
         .collect()
 }
 
+/// Validate and preserve a `verify_cmd` command string without collapsing
+/// internal whitespace or significant newlines.
+fn validate_verify_cmd(raw: &str) -> Result<Option<String>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_TEXT_CHARS {
+        bail!("verify_cmd exceeds maximum length of {MAX_TEXT_CHARS} characters");
+    }
+    if trimmed.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
+        bail!("verify_cmd contains unsupported control characters");
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
 fn parse_status(raw: &str) -> Result<PlanStepStatus> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "pending" => Ok(PlanStepStatus::Pending),
@@ -339,12 +355,25 @@ fn parse_string_list(val: Option<&Value>, cap: usize) -> Vec<String> {
 /// First-class autonomous task decomposition & checkpoint tool.
 pub struct TaskPlanTool {
     policy: Arc<SecurityPolicy>,
+    /// Optional default plan identifier used when `args["plan_id"]` is omitted.
+    /// Spawned workers set this to an isolated worker slug so they never clobber
+    /// the parent session's `active_plan.json`.
+    default_plan_id: Option<String>,
 }
 
 impl TaskPlanTool {
     #[must_use]
     pub const fn new(policy: Arc<SecurityPolicy>) -> Self {
-        Self { policy }
+        Self {
+            policy,
+            default_plan_id: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_default_plan_id(mut self, plan_id: Option<String>) -> Self {
+        self.default_plan_id = plan_id;
+        self
     }
 
     fn workspace_dir(&self) -> PathBuf {
@@ -457,7 +486,13 @@ impl Tool for TaskPlanTool {
             });
         }
 
-        let (plan_id, plan_path) = match resolve_plan_path(&ws, args.get("plan_id").and_then(Value::as_str)) {
+        let requested_plan_id = args
+            .get("plan_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(self.default_plan_id.as_deref());
+        let (plan_id, plan_path) = match resolve_plan_path(&ws, requested_plan_id) {
             Ok(resolved) => resolved,
             Err(err) => {
                 return Ok(ToolResult {
@@ -567,11 +602,19 @@ impl Tool for TaskPlanTool {
                         .and_then(Value::as_str)
                         .map(|s| sanitize_text(s, MAX_TEXT_CHARS))
                         .filter(|s| !s.is_empty());
-                    let verify_cmd = item
-                        .get("verify_cmd")
-                        .and_then(Value::as_str)
-                        .map(|s| sanitize_text(s, MAX_TEXT_CHARS))
-                        .filter(|s| !s.is_empty());
+                    let verify_cmd = match item.get("verify_cmd").and_then(Value::as_str) {
+                        Some(raw_cmd) => match validate_verify_cmd(raw_cmd) {
+                            Ok(valid) => valid,
+                            Err(err) => {
+                                return Ok(ToolResult {
+                                    success: false,
+                                    output: String::new(),
+                                    error: Some(err.to_string()),
+                                });
+                            }
+                        },
+                        None => None,
+                    };
                     let notes = item
                         .get("notes")
                         .and_then(Value::as_str)
@@ -631,6 +674,18 @@ impl Tool for TaskPlanTool {
                 if let Some(raw_st) = args.get("status").and_then(Value::as_str) {
                     match parse_status(raw_st) {
                         Ok(parsed) => step.status = parsed,
+                        Err(err) => {
+                            return Ok(ToolResult {
+                                success: false,
+                                output: String::new(),
+                                error: Some(err.to_string()),
+                            });
+                        }
+                    }
+                }
+                if let Some(raw_cmd) = args.get("verify_cmd").and_then(Value::as_str) {
+                    match validate_verify_cmd(raw_cmd) {
+                        Ok(valid) => step.verify_cmd = valid,
                         Err(err) => {
                             return Ok(ToolResult {
                                 success: false,
@@ -796,5 +851,50 @@ mod tests {
             .await
             .expect("bad");
         assert!(!bad.success);
+
+        // R16-PLAN-N3: verify_cmd must preserve internal whitespace & newlines verbatim.
+        let exact_cmd = "printf 'a   b\\n' | grep 'a   b'\necho   multi   space";
+        let set_ws = tool
+            .execute(json!({
+                "action": "set",
+                "plan_id": "ws-fidelity",
+                "goal": "Preserve command whitespace",
+                "steps": [{"id": "w1", "title": "Check spacing", "verify_cmd": exact_cmd}]
+            }))
+            .await
+            .expect("set ws-fidelity");
+        assert!(set_ws.success, "{:?}", set_ws.error);
+        let got_ws = tool
+            .execute(json!({"action": "get", "plan_id": "ws-fidelity"}))
+            .await
+            .expect("get ws-fidelity");
+        assert!(got_ws.success);
+        let parsed: ActiveTaskPlan = serde_json::from_str(&got_ws.output).expect("parse ws-fidelity");
+        assert_eq!(
+            parsed.steps.first().and_then(|s| s.verify_cmd.as_deref()),
+            Some(exact_cmd)
+        );
+
+        // R16-QA-ISO-01: worker default_plan_id never overwrites active_plan.json.
+        let worker_tool = TaskPlanTool::new(Arc::new(SecurityPolicy {
+            autonomy: crate::security::AutonomyLevel::Full,
+            workspace_dir: dir.path().to_path_buf(),
+            ..SecurityPolicy::default()
+        }))
+        .with_default_plan_id(Some("worker-run123".to_owned()));
+        let worker_set = worker_tool
+            .execute(json!({
+                "action": "set",
+                "goal": "Isolated worker goal",
+                "steps": [{"id": "x1", "title": "Run isolated task"}]
+            }))
+            .await
+            .expect("worker set");
+        assert!(worker_set.success);
+        let active_after = load_active_plan(dir.path())
+            .expect("load active")
+            .expect("still active");
+        assert_eq!(active_after.goal, "Main lane goal");
+        assert!(dir.path().join("self/plans/plan_worker-run123.json").is_file());
     }
 }

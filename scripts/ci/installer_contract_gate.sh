@@ -33,25 +33,48 @@ if grep -q "prx onboard" "$repo_root/install.ps1"; then
     fail "install.ps1 references removed 'prx onboard' subcommand"
 fi
 
-# Ensure Dockerfile BuildKit --mount flags always precede shell commands on RUN instructions.
-awk '
-    /^RUN[[:space:]]/ { in_run = 1; seen_cmd = 0; line = substr($0, 5) }
-    in_run && !/^RUN[[:space:]]/ { line = $0 }
-    in_run {
-        gsub(/^[[:space:]]+/, "", line)
-        if (line ~ /^--mount=/) {
-            if (seen_cmd) {
-                print "Dockerfile line " NR ": --mount appears after shell command" > "/dev/stderr"
-                exit 1
+# Ensure Dockerfile BuildKit --mount flags always precede shell commands on RUN instructions
+# (catching both continuation-line and same-line `RUN cmd && --mount=...` forms).
+check_dockerfile_mounts() {
+    awk '
+        /^RUN[[:space:]]/ { in_run = 1; seen_cmd = 0; line = substr($0, 5) }
+        in_run && !/^RUN[[:space:]]/ { line = $0 }
+        in_run {
+            gsub(/\\[[:space:]]*$/, "", line)
+            n = split(line, toks, /[[:space:]]+/)
+            for (i = 1; i <= n; i++) {
+                tok = toks[i]
+                if (tok == "" || tok ~ /^#/) {
+                    if (tok ~ /^#/) break
+                    continue
+                }
+                if (tok ~ /^--mount=/) {
+                    if (seen_cmd) {
+                        print "Dockerfile line " NR ": --mount appears after shell command" > "/dev/stderr"
+                        exit 1
+                    }
+                } else if (tok ~ /^--[a-z]+=/ && !seen_cmd) {
+                    # Valid RUN instruction flag before shell command (e.g., --network=none, --security=insecure)
+                } else {
+                    seen_cmd = 1
+                }
             }
-        } else if (line != "" && line !~ /^#/) {
-            seen_cmd = 1
+            if ($0 !~ /\\[[:space:]]*$/) {
+                in_run = 0
+            }
         }
-        if ($0 !~ /\\[[:space:]]*$/) {
-            in_run = 0
-        }
-    }
-' "$repo_root/Dockerfile" || fail "Dockerfile --mount placement invalid"
+    ' "$1"
+}
+check_dockerfile_mounts "$repo_root/Dockerfile" || fail "Dockerfile --mount placement invalid"
+
+# Negative control for R16-OBS-GATE-01: same-line `RUN cmd && --mount=...` must be rejected.
+cat >"$temp_dir/Dockerfile.bad-inline" <<'EOF'
+FROM rust:1.100.1-slim
+RUN mkdir -p out && --mount=type=cache,target=/tmp/cache echo bad
+EOF
+if check_dockerfile_mounts "$temp_dir/Dockerfile.bad-inline" 2>/dev/null; then
+    fail "Dockerfile mount checker failed to reject same-line --mount after shell command"
+fi
 
 fixture_dir="$temp_dir/fixtures"
 mock_bin="$temp_dir/mock-bin"

@@ -964,6 +964,16 @@ fn canonical_or_owned(path: &Path) -> PathBuf {
 fn is_cargo_build_dir(path: &Path) -> bool {
     let profile_dir = if path.file_name().is_some_and(|name| name == "deps") {
         path.parent().unwrap_or(path)
+    } else if path.file_name().is_some_and(|name| name == "out") {
+        // Cargo 1.100+ places build/test artifacts under
+        // `…/target/<profile>/build/<pkg>/<hash>/out`.
+        path.ancestors()
+            .find(|ancestor| {
+                ancestor
+                    .file_name()
+                    .is_some_and(|name| name == "debug" || name == "release")
+            })
+            .unwrap_or(path)
     } else {
         path
     };
@@ -973,8 +983,8 @@ fn is_cargo_build_dir(path: &Path) -> bool {
     {
         return false;
     }
-    // `deps` is a Cargo artifact directory even when a copied layout no
-    // longer has its siblings. A profile directory itself needs layout proof.
+    // `deps` and `build/<pkg>/<hash>/out` are Cargo artifact directories even
+    // when copied without siblings. A profile directory itself needs layout proof.
     path != profile_dir
         || ["deps", "build", ".fingerprint"]
             .iter()

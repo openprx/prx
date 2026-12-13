@@ -1082,10 +1082,21 @@ mod tests {
     #[unit_test]
     fn default_tools_contract_names_descriptions_and_schemas() {
         let core_tools = default_tools(Arc::from(SecurityPolicy::default()));
-        assert_eq!(core_tools.len(), 5, "default core registry carries 5 tools");
+        assert_eq!(core_tools.len(), 10, "default core registry carries 10 tools");
 
         let registered: HashSet<&str> = core_tools.iter().map(|entry| entry.name()).collect();
-        for expected_name in ["capability_search", "shell", "file_read", "file_write", "file_edit"] {
+        for expected_name in [
+            "capability_search",
+            "shell",
+            "file_read",
+            "file_write",
+            "file_edit",
+            "code_search",
+            "code_outline",
+            "find_files",
+            "git_inspect",
+            "task_plan",
+        ] {
             assert!(
                 registered.contains(expected_name),
                 "missing default tool `{expected_name}`"

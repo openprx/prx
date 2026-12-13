@@ -257,9 +257,10 @@ impl FileEditTool {
                                 String::new()
                             };
                             if occurrences == 0 {
+                                let hint = closest_match_hint(&working, old_owned.as_str());
                                 return Err(format!(
                                     "{prefix}old_string not found in {path_label}; the file was not modified. \
-                                     Ensure it matches the file content exactly (including whitespace)."
+                                     Ensure it matches the file content exactly (including whitespace).{hint}"
                                 ));
                             }
                             if !*replace_all && occurrences > 1 {
@@ -352,6 +353,64 @@ impl FileEditTool {
             }),
         }
     }
+}
+
+/// Compute a concise closest-match line-window hint when `old_string` fails to match verbatim.
+///
+/// Helps autonomous coding loops recover in one turn via targeted `file_read(start_line, end_line)`
+/// instead of re-reading entire files blindly.
+fn closest_match_hint(file_content: &str, needle: &str) -> String {
+    let normalize = |line: &str| -> String { line.split_whitespace().collect::<Vec<_>>().join(" ") };
+    let needle_lines: Vec<String> = needle.lines().map(normalize).filter(|s| !s.is_empty()).collect();
+    if needle_lines.is_empty() {
+        return String::new();
+    }
+    let file_lines: Vec<&str> = file_content.lines().collect();
+    if file_lines.is_empty() {
+        return String::new();
+    }
+    let file_norm: Vec<String> = file_lines.iter().map(|line| normalize(line)).collect();
+    let window = needle_lines.len().min(file_norm.len());
+    let mut best_start = 0usize;
+    let mut best_score = 0usize;
+    let max_start = file_norm.len().saturating_sub(window);
+    for start in 0..=max_start {
+        let mut score = 0usize;
+        for (offset, target) in needle_lines.iter().enumerate() {
+            if let Some(candidate) = file_norm.get(start.saturating_add(offset)) {
+                if candidate == target {
+                    score = score.saturating_add(4);
+                } else if !candidate.is_empty()
+                    && (candidate.contains(target.as_str()) || target.contains(candidate.as_str()))
+                {
+                    score = score.saturating_add(2);
+                }
+            }
+        }
+        if score > best_score {
+            best_score = score;
+            best_start = start;
+        }
+    }
+    if best_score < 2 {
+        return String::new();
+    }
+    let start_line = best_start.saturating_add(1);
+    let end_line = best_start.saturating_add(window).min(file_lines.len());
+    let read_start = start_line.saturating_sub(2).max(1);
+    let read_end = end_line.saturating_add(2).min(file_lines.len());
+    let snippet: String = file_lines
+        .get(best_start..end_line)
+        .unwrap_or(&[])
+        .iter()
+        .take(4)
+        .enumerate()
+        .map(|(i, line)| format!("  L{}: {line}", start_line.saturating_add(i)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "\nClosest match near lines L{start_line}-L{end_line} (inspect with file_read start_line={read_start}, end_line={read_end}, with_line_numbers=true):\n{snippet}"
+    )
 }
 
 #[async_trait]
@@ -857,5 +916,13 @@ mod tests {
         assert!(diff.contains("-old"));
         assert!(diff.contains("+new"));
         assert!(diff.contains(" three"));
+    }
+
+    #[test]
+    fn closest_match_hint_locates_whitespace_shifted_lines() {
+        let content = "fn alpha() {}\nfn compute_tax(price: i64) -> i64 {\n    price / 10\n}\nfn omega() {}\n";
+        let hint = closest_match_hint(content, "fn compute_tax(price: i64) -> i64 {\n  price / 10\n}");
+        assert!(hint.contains("L2-L4"), "expected L2-L4 hint, got: {hint}");
+        assert!(hint.contains("file_read start_line=1, end_line=5"));
     }
 }
