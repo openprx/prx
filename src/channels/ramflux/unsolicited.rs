@@ -186,7 +186,6 @@ impl RamfluxChannel {
             anyhow::ensure!(outcome.is_started(), "{}", outcome.reason());
             return Ok(());
         };
-        let reply_target = self.inner.reply_target_for(&message.recipient);
         super::outbound::send_reply(
             &self.inner,
             &RichReply::Text(TextReply {
@@ -194,7 +193,7 @@ impl RamfluxChannel {
                 turn_id,
                 text: message.content.clone(),
                 is_final: true,
-                reply_target,
+                reply_target: None,
             }),
         )
         .await

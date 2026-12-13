@@ -49,11 +49,7 @@ pub async fn send_reply(inner: &Inner, reply: &RichReply) -> anyhow::Result<()> 
                 inner.note_final_output(&text.conversation_id, &text.turn_id, false);
                 super::awareness::on_outbound_reply_submitted(inner, &text.turn_id, text.text.len());
             }
-            let mut text = text.clone();
-            if text.reply_target.is_none() {
-                text.reply_target = inner.reply_target_for(&text.conversation_id);
-            }
-            send_text(inner, &text).await
+            send_text(inner, text).await
         }
         RichReply::Typing(typing) => send_typing(&inner.rpc, typing).await,
         RichReply::Status(status) => {
@@ -575,12 +571,27 @@ async fn send_text(inner: &Inner, text: &TextReply) -> anyhow::Result<()> {
         );
     }
 
+    let expected_message_id = inner.turn_message_id(&text.turn_id);
+    let sanitized_reply_target = match (text.reply_target.as_deref(), expected_message_id.as_deref()) {
+        (Some(target), Some(expected)) if target != expected => {
+            tracing::warn!(
+                account = %inner_account_hash(inner),
+                conversation_id = %text.conversation_id,
+                turn_id = %text.turn_id,
+                "ramflux outbound reply.text dropped mismatched reply target"
+            );
+            None
+        }
+        (Some(target), _) if !target.trim().is_empty() => Some(target),
+        _ => None,
+    };
+
     let params = ReplyTextParams {
         conversation_id: &text.conversation_id,
         turn_id: &text.turn_id,
         text: &text.text,
         is_final: text.is_final,
-        reply_target: text.reply_target.as_deref(),
+        reply_target: sanitized_reply_target,
         mentions: mentions.clone(),
     };
     let value = serde_json::to_value(&params)?;
@@ -605,7 +616,7 @@ async fn send_text(inner: &Inner, text: &TextReply) -> anyhow::Result<()> {
                 turn_id: &text.turn_id,
                 text: &text.text,
                 is_final: text.is_final,
-                reply_target: text.reply_target.as_deref(),
+                reply_target: sanitized_reply_target,
                 mentions: Vec::new(),
             };
             request(&inner.rpc, protocol::METHOD_REPLY_TEXT, &retry_params).await

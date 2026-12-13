@@ -633,9 +633,6 @@ fn admit(
     let sender_principal = message.sender.principal_id.clone();
     let text_bytes = message.text.len();
     let rich = rich_message(message, reservation);
-    if let Some(target) = rich.reply_target.clone() {
-        inner.remember_reply_target(&rich.conversation_id, &target);
-    }
     let objects: Vec<String> = rich.attachments.iter().map(|item| item.object_id.clone()).collect();
     inner.track_message(
         &rich.message_id,

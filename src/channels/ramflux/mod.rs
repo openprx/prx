@@ -178,7 +178,6 @@ pub(crate) struct Inner {
     derived_messages: Mutex<HashMap<MessageKey, String>>,
     deleting: Mutex<std::collections::HashSet<(String, String, String)>>,
     conversations: Mutex<HashMap<String, super::rich::Chat>>,
-    reply_targets: Mutex<HashMap<String, String>>,
     attached_memory: Mutex<Option<Arc<dyn crate::memory::Memory>>>,
     histories: Mutex<Option<super::ConversationHistoryMap>>,
     history_sessions: Mutex<HashMap<String, std::collections::HashSet<String>>>,
@@ -332,16 +331,8 @@ impl Inner {
             .remove(&MessageKey::new(conversation_id, message_id))
     }
 
-    fn remember_reply_target(&self, conversation_id: &str, target: &str) {
-        if !target.is_empty() {
-            self.reply_targets
-                .lock()
-                .insert(conversation_id.to_string(), target.to_string());
-        }
-    }
-
-    fn reply_target_for(&self, conversation_id: &str) -> Option<String> {
-        self.reply_targets.lock().get(conversation_id).cloned()
+    fn turn_message_id(&self, turn_id: &str) -> Option<String> {
+        self.slot_turns.lock().get(turn_id).map(|tm| tm.key.message.clone())
     }
 
     fn bind_turn(&self, conversation_id: &str, turn_id: &str, token: CancellationToken) {

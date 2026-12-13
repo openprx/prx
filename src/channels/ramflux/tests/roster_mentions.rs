@@ -915,3 +915,207 @@ async fn group_reply_surface_falls_back_to_reply_text_while_dm_surface_stays_int
 
     host.channel.shutdown();
 }
+
+/// Regression for JOINT-BOT-GROUP-01 (PRX-58):
+/// 1) Turn 1 without inbound `reply_to` -> outbound `reply.text` omits `reply_to`.
+/// 2) Turn 2 with inbound `reply_to` pointing to a parent post -> outbound `reply.text`
+///    must NEVER echo the inbound parent post ID (omits `reply_to`, or only allows current
+///    turn's own `message_id`).
+/// 3) Turn 3 without inbound `reply_to` -> zero cross-turn sticky leakage from Turn 2.
+/// 4) Explicit mismatched `TextReply.reply_target` is dropped when bound to a turn message.
+#[tokio::test]
+async fn group_reply_text_never_echoes_inbound_parent_or_leaks_across_turns() {
+    let mut host = Host::connect(config_at(std::path::Path::new("/tmp/unused.sock"))).await;
+    hello_with_caps(
+        &mut host,
+        &["bridge", CAP_BRIDGE_GROUP_ROSTER_V1, CAP_BRIDGE_REPLY_MENTIONS_V1],
+    )
+    .await;
+
+    let conv = "group:joint-bot";
+
+    // Helper to send a group inbound message with optional inbound reply_to.
+    async fn send_group_msg(
+        host: &mut Host,
+        rpc_id: u64,
+        conv: &str,
+        msg_id: &str,
+        turn_id: &str,
+        parent_ref: Option<&str>,
+    ) {
+        let mut params = json!({
+            "conversation_id": conv,
+            "message_id": msg_id,
+            "turn_id": turn_id,
+            "sender": {
+                "principal_id": "p-bot-a",
+                "device_id": "dev-bot-a",
+                "display_name": "Bot A",
+                "kind": "human",
+                "trust": "verified",
+                "is_self": false
+            },
+            "chat": {
+                "conversation_id": conv,
+                "kind": "group",
+                "title": "Joint Group",
+                "member_count": 3,
+                "mentioned": true
+            },
+            "text": format!("hello {msg_id}"),
+            "timestamp_ms": 1_700_000_000_000_u64 + rpc_id
+        });
+        if let Some(parent) = parent_ref {
+            params["reply_to"] = json!(parent);
+        }
+        host.send(&json!({
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "method": protocol::METHOD_INBOUND_MESSAGE,
+            "params": params,
+        }))
+        .await;
+        let ack = host.recv().await;
+        assert_eq!(ack["id"], rpc_id);
+        assert!(ack.get("error").is_none(), "inbound ack failed: {ack}");
+    }
+
+    // Helper to read the next reply.text frame, answering any automatic group.peers prefetch.
+    async fn recv_reply_text(host: &mut Host) -> Value {
+        loop {
+            let frame = host.recv().await;
+            if frame["method"] == METHOD_GROUP_PEERS {
+                host.send(&json!({
+                    "jsonrpc": "2.0",
+                    "id": frame["id"],
+                    "result": { "peers": [] }
+                }))
+                .await;
+                continue;
+            }
+            return frame;
+        }
+    }
+
+    // Turn 1: inbound without reply_to
+    send_group_msg(&mut host, 10, conv, "msg-1", "m.msg-1", None).await;
+    host.channel.bind_turn(conv, "m.msg-1", CancellationToken::new());
+    let ch1 = host.channel.clone();
+    let t1 = tokio::spawn(async move {
+        ch1.send_rich(&RichReply::Text(TextReply {
+            conversation_id: conv.to_owned(),
+            turn_id: "m.msg-1".to_owned(),
+            text: "reply 1".to_owned(),
+            is_final: true,
+            reply_target: None,
+        }))
+        .await
+    });
+    let frame1 = recv_reply_text(&mut host).await;
+    assert_eq!(frame1["method"], protocol::METHOD_REPLY_TEXT);
+    assert!(
+        frame1["params"].get("reply_to").is_none(),
+        "Turn 1 must omit wire reply target; frame={frame1}"
+    );
+    host.send(&json!({"jsonrpc": "2.0", "id": frame1["id"], "result": {"ok": true}}))
+        .await;
+    t1.await.expect("test: join t1").expect("test: send t1");
+
+    // Turn 2: inbound WITH parent reply_to = "parent-post-xyz"
+    send_group_msg(&mut host, 11, conv, "msg-2", "m.msg-2", Some("parent-post-xyz")).await;
+    host.channel.bind_turn(conv, "m.msg-2", CancellationToken::new());
+    let ch2 = host.channel.clone();
+    let t2 = tokio::spawn(async move {
+        ch2.send_rich(&RichReply::Text(TextReply {
+            conversation_id: conv.to_owned(),
+            turn_id: "m.msg-2".to_owned(),
+            text: "reply 2".to_owned(),
+            is_final: true,
+            reply_target: None,
+        }))
+        .await
+    });
+    let frame2 = recv_reply_text(&mut host).await;
+    assert_eq!(frame2["method"], protocol::METHOD_REPLY_TEXT);
+    assert!(
+        frame2["params"].get("reply_to").is_none(),
+        "Turn 2 must NOT echo inbound parent; frame={frame2}"
+    );
+    host.send(&json!({"jsonrpc": "2.0", "id": frame2["id"], "result": {"ok": true}}))
+        .await;
+    t2.await.expect("test: join t2").expect("test: send t2");
+
+    // Turn 3: inbound WITHOUT reply_to -> must NOT leak Turn 2's "parent-post-xyz"
+    send_group_msg(&mut host, 12, conv, "msg-3", "m.msg-3", None).await;
+    host.channel.bind_turn(conv, "m.msg-3", CancellationToken::new());
+    let ch3 = host.channel.clone();
+    let t3 = tokio::spawn(async move {
+        ch3.send_rich(&RichReply::Text(TextReply {
+            conversation_id: conv.to_owned(),
+            turn_id: "m.msg-3".to_owned(),
+            text: "reply 3".to_owned(),
+            is_final: true,
+            reply_target: None,
+        }))
+        .await
+    });
+    let frame3 = recv_reply_text(&mut host).await;
+    assert_eq!(frame3["method"], protocol::METHOD_REPLY_TEXT);
+    assert!(
+        frame3["params"].get("reply_to").is_none(),
+        "Turn 3 must NOT leak sticky reply_to from Turn 2: {frame3}"
+    );
+    host.send(&json!({"jsonrpc": "2.0", "id": frame3["id"], "result": {"ok": true}}))
+        .await;
+    t3.await.expect("test: join t3").expect("test: send t3");
+
+    // Defense-in-depth: explicit mismatched reply_target on a slot-bound turn is dropped.
+    host.channel.inner.slot_turns.lock().insert(
+        "m.msg-3".to_owned(),
+        crate::channels::ramflux::TurnMessage {
+            key: crate::channels::ramflux::MessageKey::new(conv, "msg-3"),
+            source: String::new(),
+        },
+    );
+    let ch4 = host.channel.clone();
+    let t4 = tokio::spawn(async move {
+        ch4.send_rich(&RichReply::Text(TextReply {
+            conversation_id: conv.to_owned(),
+            turn_id: "m.msg-3".to_owned(),
+            text: "reply 4 mismatched".to_owned(),
+            is_final: false,
+            reply_target: Some("parent-post-xyz".to_owned()),
+        }))
+        .await
+    });
+    let frame4 = recv_reply_text(&mut host).await;
+    assert_eq!(frame4["method"], protocol::METHOD_REPLY_TEXT);
+    assert!(
+        frame4["params"].get("reply_to").is_none(),
+        "Mismatched explicit reply_target must be stripped: {frame4}"
+    );
+    host.send(&json!({"jsonrpc": "2.0", "id": frame4["id"], "result": {"ok": true}}))
+        .await;
+    t4.await.expect("test: join t4").expect("test: send t4");
+
+    // Matching explicit reply_target (equal to turn.message "msg-3") is preserved.
+    let ch5 = host.channel.clone();
+    let t5 = tokio::spawn(async move {
+        ch5.send_rich(&RichReply::Text(TextReply {
+            conversation_id: conv.to_owned(),
+            turn_id: "m.msg-3".to_owned(),
+            text: "reply 5 exact".to_owned(),
+            is_final: false,
+            reply_target: Some("msg-3".to_owned()),
+        }))
+        .await
+    });
+    let frame5 = recv_reply_text(&mut host).await;
+    assert_eq!(frame5["method"], protocol::METHOD_REPLY_TEXT);
+    assert_eq!(frame5["params"]["reply_to"], "msg-3");
+    host.send(&json!({"jsonrpc": "2.0", "id": frame5["id"], "result": {"ok": true}}))
+        .await;
+    t5.await.expect("test: join t5").expect("test: send t5");
+
+    host.channel.shutdown();
+}

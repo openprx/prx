@@ -355,7 +355,6 @@ pub(super) fn build(
         derived_messages: Mutex::new(HashMap::new()),
         deleting: Mutex::new(std::collections::HashSet::new()),
         conversations: Mutex::new(HashMap::new()),
-        reply_targets: Mutex::new(HashMap::new()),
         attached_memory: Mutex::new(None),
         histories: Mutex::new(None),
         history_sessions: Mutex::new(HashMap::new()),
