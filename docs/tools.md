@@ -73,7 +73,7 @@ seen by its next turn without a restart.
 | Category | Tools |
 |----------|-------|
 | **Capability discovery** | `capability_search` (tool-capable turns with eligible deferred features) |
-| **Shell & Files** | `shell`, `file_read`, `file_write`, `file_edit`, `code_search`, `code_outline`, `find_files`, `git_inspect` |
+| **Shell & Files** | `shell`, `file_read`, `file_write`, `file_edit`, `code_search`, `code_outline`, `find_files`, `git_inspect`, `build_diagnostics` |
 | **Autonomous Planning** | `task_plan` |
 | **Web** | `web_search_tool`, `web_fetch`, `http_request` |
 | **Memory & Documents** | `memory_store`, `memory_recall`, `memory_search`, `memory_get`, `project_coord`, `transcript_history_lookup`, `transcript_search`, `memory_forget`, `memory_reindex`, `chat_profile_update`, `document_search`, `document_get_chunk`, `document_ingest`, `document_sync` |
@@ -97,6 +97,7 @@ seen by its next turn without a restart.
 - **`code_outline`** (read-only, parallel-safe): Pure-Rust structural symbol extractor (functions, structs, enums, traits, impls, classes, interfaces, modules) with exact 1-based line numbers across Rust, TypeScript/JavaScript, Python, Go, and C-style files, automatically skipping `.git`, `target`, and `node_modules`.
 - **`find_files`** (read-only, parallel-safe): Pure-Rust recursive path discovery with `pattern` (glob or substring), `max_depth`, `include_dirs`, and `max_results`, automatically skipping `.git`, `target`, and `node_modules`.
 - **`git_inspect`** (read-only, parallel-safe): Hardened read-only Git inspection (`status`, `diff`, `log`, `show`, `branch`) built on `git_launch` (stripped environment, neutralized repository hooks, bounded 32 KiB output, timeout + kill-on-drop, safe `--` path filtering).
+- **`build_diagnostics`** (read-only, parallel-safe): Pure-Rust compiler and test diagnostic parser (`cargo_json`, `rustc`, `tsc`, `pytest`, `go`, or `auto`) that extracts deduplicated structured `file`/`line`/`col`/`severity`/`code`/`message` entries from raw `text` or a bounded workspace log `path` (up to 2 MiB), with `max_items` (`1..=200`, default `50`) and `include_warnings` (default `false`).
 - **`file_read`** (read-only, parallel-safe): Supports optional 1-based inclusive line slicing (`start_line`, `end_line`) and `with_line_numbers: true` so large source files can be inspected surgically without truncating or exhausting context.
 - **`file_edit`**: Supports either a single replacement (`old_string` + `new_string`) or an atomic all-or-nothing batch (`edits: [{old_string, new_string, replace_all?}]`) validated and written through atomic compare-and-swap.
 - **`task_plan`**: Persists explicit structured multi-step engineering plans under `<workspace>/self/plans/` (`action: "set" | "update" | "get" | "clear" | "list"`, optional `plan_id` for isolated concurrent worker/session plans, optional `verify_cmd` per step). The default `active` plan (`active_plan.json`) is re-injected into the runtime prompt and across durable context compaction checkpoints, and active unfinished non-blocked steps are checked before ending a turn prematurely.

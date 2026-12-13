@@ -16,6 +16,35 @@ use crate::agent::turn_contracts::{ToolLoopCancelled, ToolLoopEvent, emit_tool_l
 
 use super::state::{TextReply, TurnInputs, TurnState};
 
+/// Maximum number of autonomous continuation / verification-evidence nudges per turn.
+const MAX_PLAN_CONTINUATION_NUDGES: u8 = 2;
+
+/// Return `(step_id, verify_cmd)` pairs for `Done` steps in `plan` whose
+/// non-empty `verify_cmd` has not yet succeeded via `shell` in this turn.
+fn missing_done_verify_commands(
+    plan: &crate::tools::task_plan::ActiveTaskPlan,
+    executed_shell_commands: &[(String, bool)],
+) -> Vec<(String, String)> {
+    if plan
+        .steps
+        .iter()
+        .any(|step| step.status == crate::tools::task_plan::PlanStepStatus::Blocked)
+    {
+        return Vec::new();
+    }
+    plan.steps
+        .iter()
+        .filter(|step| step.status == crate::tools::task_plan::PlanStepStatus::Done)
+        .filter_map(|step| {
+            let cmd = step.verify_cmd.as_deref().map(str::trim).filter(|c| !c.is_empty())?;
+            let matched = executed_shell_commands
+                .iter()
+                .any(|(executed, ok)| *ok && (executed == cmd || executed.contains(cmd)));
+            (!matched).then(|| (step.id.clone(), cmd.to_owned()))
+        })
+        .collect()
+}
+
 /// The terminal text branch of one round: the corrective retries and the
 /// guards that may send the round back, then the accepted reply, which is
 /// stored in the history. The outbound middleware pass runs on it once.
@@ -116,32 +145,51 @@ pub(super) async fn finish_text_reply(
             anyhow::bail!("model returned a tool-summary-only response after one corrective retry");
         }
     }
-    // Anti-premature-stop continuation guard for long-running autonomous plans:
-    // when this turn actively maintained a `task_plan` that still has unfinished
-    // non-blocked steps, nudge the model (bounded to 2 nudges per turn) to keep
-    // executing with tools instead of stopping halfway.
-    if state.used_task_plan_tool && state.plan_continuation_nudges < 2 && !turn.chat_mode.intercepts_writes() {
+    // Anti-premature-stop & verification-evidence continuation guard for
+    // long-running autonomous plans: shares `MAX_PLAN_CONTINUATION_NUDGES` (2)
+    // per turn so it can never loop indefinitely.
+    if state.used_task_plan_tool
+        && state.plan_continuation_nudges < MAX_PLAN_CONTINUATION_NUDGES
+        && !turn.chat_mode.intercepts_writes()
+    {
         let ws = &turn.service.security().workspace_dir;
-        if let Some(summary) = crate::tools::task_plan::active_plan_unfinished_summary(ws)
-            && !summary.has_blocked
-        {
-            state.plan_continuation_nudges = state.plan_continuation_nudges.saturating_add(1);
-            let checkpoint = crate::tools::task_plan::render_active_plan_checkpoint(ws, 1600)
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            state.inject_plan_continuation_instruction = Some(format!(
-                "Autonomous continuation checkpoint: your active `task_plan` still has {} unfinished step(s) \
-                 ({}/{} done; next: `{}` — {}). Do not stop partway; continue executing the next step with tools \
-                 until every step is verified `done` (or explicitly marked `blocked` with root cause).\n\n{}",
-                summary.remaining_count,
-                summary.done_count,
-                summary.total_count,
-                summary.next_step_id,
-                summary.next_step_title,
-                checkpoint
-            ));
-            return Ok(TextReply::Retry);
+        if let Some(summary) = crate::tools::task_plan::active_plan_unfinished_summary(ws) {
+            if !summary.has_blocked {
+                state.plan_continuation_nudges = state.plan_continuation_nudges.saturating_add(1);
+                let checkpoint = crate::tools::task_plan::render_active_plan_checkpoint(ws, 1600)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                state.inject_plan_continuation_instruction = Some(format!(
+                    "Autonomous continuation checkpoint: your active `task_plan` still has {} unfinished step(s) \
+                     ({}/{} done; next: `{}` — {}). Do not stop partway; continue executing the next step with tools \
+                     until every step is verified `done` (or explicitly marked `blocked` with root cause).\n\n{}",
+                    summary.remaining_count,
+                    summary.done_count,
+                    summary.total_count,
+                    summary.next_step_id,
+                    summary.next_step_title,
+                    checkpoint
+                ));
+                return Ok(TextReply::Retry);
+            }
+        } else if let Ok(Some(plan)) = crate::tools::task_plan::load_active_plan(ws) {
+            let missing = missing_done_verify_commands(&plan, &state.executed_shell_commands);
+            if !missing.is_empty() {
+                state.plan_continuation_nudges = state.plan_continuation_nudges.saturating_add(1);
+                let missing_lines = missing
+                    .iter()
+                    .map(|(id, cmd)| format!("- `{id}`: `{cmd}`"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                state.inject_plan_continuation_instruction = Some(format!(
+                    "Verification evidence checkpoint: your active `task_plan` marks step(s) `done`, \
+                     but the following `verify_cmd` command(s) have not succeeded via `shell` in this turn:\n\
+                     {missing_lines}\n\n\
+                     Run each missing verification command via `shell` and confirm it succeeds before concluding."
+                ));
+                return Ok(TextReply::Retry);
+            }
         }
     }
     // One outbound middleware pass per accepted, delivered turn. Every
@@ -206,4 +254,56 @@ pub(super) async fn finish_text_reply(
     }
     history.push(ChatMessage::assistant(display_text.clone()));
     Ok(TextReply::Deliver(display_text))
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::indexing_slicing, clippy::unwrap_used)]
+mod tests {
+    use super::missing_done_verify_commands;
+    use crate::tools::task_plan::{ActiveTaskPlan, PlanStep, PlanStepStatus};
+    use chrono::Utc;
+
+    fn plan_with_steps(steps: Vec<PlanStep>) -> ActiveTaskPlan {
+        ActiveTaskPlan {
+            schema_version: 1,
+            goal: "ship stage a".to_owned(),
+            steps,
+            touched_files: Vec::new(),
+            open_risks: Vec::new(),
+            last_verification: None,
+            updated_at: Utc::now(),
+        }
+    }
+
+    fn done_step(id: &str, verify_cmd: Option<&str>) -> PlanStep {
+        PlanStep {
+            id: id.to_owned(),
+            title: format!("step {id}"),
+            status: PlanStepStatus::Done,
+            depends_on: Vec::new(),
+            verification: None,
+            verify_cmd: verify_cmd.map(str::to_owned),
+            notes: None,
+        }
+    }
+
+    #[test]
+    fn missing_done_verify_commands_matches_exact_and_substring_successes_only() {
+        let plan = plan_with_steps(vec![
+            done_step("s1", Some("cargo fmt --check")),
+            done_step("s2", Some("cargo test --lib foo")),
+            done_step("s3", Some("cargo clippy")),
+            done_step("s4", None),
+        ]);
+        let executed = vec![
+            ("cargo fmt --check".to_owned(), true),
+            (
+                "RUSTUP_TOOLCHAIN=stable cargo test --lib foo -- --nocapture".to_owned(),
+                true,
+            ),
+            ("cargo clippy".to_owned(), false),
+        ];
+        let missing = missing_done_verify_commands(&plan, &executed);
+        assert_eq!(missing, vec![("s3".to_owned(), "cargo clippy".to_owned())]);
+    }
 }

@@ -21,6 +21,7 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
     "code_outline",
     "find_files",
     "git_inspect",
+    "build_diagnostics",
     "memory_recall",
     "memory_search",
     "memory_get",

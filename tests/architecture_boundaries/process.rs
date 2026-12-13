@@ -659,6 +659,10 @@ pub(super) fn native_working_root_selection_sites_are_explicit() {
             "src/tools/git_inspect.rs::with_workdir::.working_root=1",
             "src/tools/git_inspect.rs::working_root::effective_root=1",
             "src/tools/git_inspect.rs::working_root::.working_root=1",
+            "src/tools/build_diagnostics.rs::execute::.working_root=1",
+            "src/tools/build_diagnostics.rs::with_workdir::.working_root=1",
+            "src/tools/build_diagnostics.rs::working_root::effective_root=1",
+            "src/tools/build_diagnostics.rs::working_root::.working_root=1",
             // reply_attach resolves its path exactly as file_read does.
             "src/tools/reply_attach.rs::with_workdir::.working_root=1",
             "src/tools/reply_attach.rs::working_root::effective_root=1",

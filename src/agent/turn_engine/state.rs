@@ -124,6 +124,9 @@ pub(super) struct TurnState {
     /// One-shot corrective/checkpoint aside injected on the next provider round
     /// (keeps system prompt prefix cache intact).
     pub(super) inject_plan_continuation_instruction: Option<String>,
+    /// Bounded log of `(trimmed_command, succeeded)` executed via `shell` in this turn,
+    /// used to verify `task_plan` `verify_cmd` execution evidence before concluding.
+    pub(super) executed_shell_commands: Vec<(String, bool)>,
     /// Memoized rendered prompt sections and fingerprint of the tool snapshot.
     pub(super) tool_snapshot_render_cache: crate::agent::turn_context::ToolSnapshotRenderCache,
     pub(super) request_tool_surface_cache: crate::agent::turn_context::RequestToolSurfaceCache,
@@ -156,9 +159,25 @@ impl TurnState {
             used_task_plan_tool: false,
             plan_continuation_nudges: 0,
             inject_plan_continuation_instruction: None,
+            executed_shell_commands: Vec::new(),
             tool_snapshot_render_cache: crate::agent::turn_context::ToolSnapshotRenderCache::default(),
             request_tool_surface_cache,
         }
+    }
+
+    /// Record one executed `shell` command and its success flag, keeping at most
+    /// 64 most-recent entries for `task_plan` `verify_cmd` evidence checks.
+    pub(super) fn record_shell_command(&mut self, command: &str, succeeded: bool) {
+        const MAX_EXECUTED_SHELL_COMMANDS: usize = 64;
+        let trimmed = command.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.executed_shell_commands.len() >= MAX_EXECUTED_SHELL_COMMANDS && !self.executed_shell_commands.is_empty()
+        {
+            self.executed_shell_commands.remove(0);
+        }
+        self.executed_shell_commands.push((trimmed.to_owned(), succeeded));
     }
 
     /// The trace a returning turn hands back: the cross-turn fallback flag and

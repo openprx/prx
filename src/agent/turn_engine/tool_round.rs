@@ -394,6 +394,12 @@ pub(super) async fn run_tools(
     );
     for (index, (call, outcome)) in tool_calls.iter().zip(individual_results.iter()).enumerate() {
         let success = outcome.succeeded();
+        if call.name == "shell"
+            && outcome.executed
+            && let Some(cmd) = call.arguments.get("command").and_then(serde_json::Value::as_str)
+        {
+            state.record_shell_command(cmd, success);
+        }
         let result = &outcome.content;
         let replaced = effective_texts
             .get(index)
@@ -620,6 +626,7 @@ pub(super) async fn run_tools(
         }
     }
     executed.commit(result_messages);
+    let _ = super::mid_turn_aging::age_stale_tool_results(history);
 
     // P1-4: the reduction after the tool results, against the same reserved
     // window and the same estimate the preflight uses: the schemas and the

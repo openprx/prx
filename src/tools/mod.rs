@@ -10,6 +10,7 @@ pub mod a2ui;
 pub mod agents_list;
 pub mod atomic_file_cas;
 pub mod browser_takeover;
+pub mod build_diagnostics;
 pub(crate) mod capability;
 pub(crate) mod chat_assignment;
 pub mod chat_profile_update;
@@ -86,6 +87,7 @@ pub use self::browser_takeover::{
     BROWSER_REQUEST_TAKEOVER_TOOL_NAME, BROWSER_SESSION_STATUS_TOOL_NAME, BrowserRequestTakeoverTool,
     BrowserSessionStatusTool,
 };
+pub use self::build_diagnostics::BuildDiagnosticsTool;
 pub use self::chat_profile_update::ChatProfileUpdateTool;
 pub use self::code_outline::CodeOutlineTool;
 pub use self::code_search::CodeSearchTool;
@@ -160,6 +162,7 @@ pub const STATIC_PUBLIC_TOOL_NAMES: &[&str] = &[
     "code_outline",
     "find_files",
     "git_inspect",
+    "build_diagnostics",
     "task_plan",
     "web_search_tool",
     "web_fetch",
@@ -423,7 +426,7 @@ pub fn default_tools(policy_handle: SecurityRef) -> BoxedToolList {
 #[must_use]
 pub fn default_tools_with_runtime(policy: SecurityRef, rt: RuntimeRef) -> BoxedToolList {
     let root_dir = crate::security::path_policy::effective_root(None, &policy).to_path_buf();
-    let core_array: [Box<dyn Tool>; 10] = [
+    let core_array: [Box<dyn Tool>; 11] = [
         Box::new(capability::search_tool::CapabilitySearchTool),
         Box::new(ShellTool::new(rt, root_dir).with_path_policy(Arc::clone(&policy))),
         Box::new(FileReadTool::new(Arc::clone(&policy), false)),
@@ -433,6 +436,7 @@ pub fn default_tools_with_runtime(policy: SecurityRef, rt: RuntimeRef) -> BoxedT
         Box::new(CodeOutlineTool::new(Arc::clone(&policy))),
         Box::new(FindFilesTool::new(Arc::clone(&policy))),
         Box::new(GitInspectTool::new(Arc::clone(&policy))),
+        Box::new(BuildDiagnosticsTool::new(Arc::clone(&policy))),
         Box::new(TaskPlanTool::new(policy)),
     ];
     BoxedToolList::from(core_array)
@@ -587,6 +591,7 @@ pub fn all_tools_with_runtime_ext_and_extensions(
         Arc::new(CodeOutlineTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root.clone()))),
         Arc::new(FindFilesTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root.clone()))),
         Arc::new(GitInspectTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root.clone()))),
+        Arc::new(BuildDiagnosticsTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root.clone()))),
         Arc::new(TaskPlanTool::new(Arc::clone(policy_handle))),
         Arc::new(ReplyAttachTool::new(Arc::clone(policy_handle)).with_workdir(Some(working_root))),
         Arc::new(ProxyConfigTool::new(live_cfg.clone(), Arc::clone(policy_handle))),
@@ -876,7 +881,7 @@ mod tests {
 
     #[unit_test]
     fn static_public_tool_inventory_is_complete_unique_and_documented() {
-        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 68);
+        assert_eq!(STATIC_PUBLIC_TOOL_NAMES.len(), 69);
         let unique = STATIC_PUBLIC_TOOL_NAMES.iter().copied().collect::<HashSet<_>>();
         assert_eq!(unique.len(), STATIC_PUBLIC_TOOL_NAMES.len());
 
@@ -1082,7 +1087,7 @@ mod tests {
     #[unit_test]
     fn default_tools_contract_names_descriptions_and_schemas() {
         let core_tools = default_tools(Arc::from(SecurityPolicy::default()));
-        assert_eq!(core_tools.len(), 10, "default core registry carries 10 tools");
+        assert_eq!(core_tools.len(), 11, "default core registry carries 11 tools");
 
         let registered: HashSet<&str> = core_tools.iter().map(|entry| entry.name()).collect();
         for expected_name in [
@@ -1095,6 +1100,7 @@ mod tests {
             "code_outline",
             "find_files",
             "git_inspect",
+            "build_diagnostics",
             "task_plan",
         ] {
             assert!(

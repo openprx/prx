@@ -17,6 +17,7 @@ pub(crate) fn plan_intercepts_tool(name: &str) -> bool {
             | "code_outline"
             | "find_files"
             | "git_inspect"
+            | "build_diagnostics"
             | "task_plan"
             | "grep"
             | "web_search"
