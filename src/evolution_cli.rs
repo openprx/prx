@@ -136,6 +136,51 @@ pub async fn handle_command(command: EvolutionCommands, as_json: bool, config: &
             .await
         }
         EvolutionCommands::Replays { limit } => handle_replays(as_json, config, limit),
+        EvolutionCommands::S8Loop {
+            repo,
+            title,
+            goal,
+            verify_cmd,
+            max_rounds,
+            diff_files,
+            use_model,
+        } => {
+            let mut candidate_diffs = Vec::with_capacity(diff_files.len());
+            for path in &diff_files {
+                let raw =
+                    std::fs::read_to_string(path).with_context(|| format!("failed reading --diff-file `{path}`"))?;
+                candidate_diffs.push(raw);
+            }
+            let request = crate::self_system::evolution::S8SandboxLoopRequest {
+                repo_root: PathBuf::from(repo),
+                title,
+                goal,
+                verify_cmd,
+                max_rounds,
+                candidate_diffs,
+                use_model,
+            };
+            handle_s8_loop(as_json, config, &request).await
+        }
+        EvolutionCommands::Distill {
+            task,
+            failure,
+            resolution,
+            domain,
+            tags,
+        } => {
+            let request = crate::self_system::evolution::DistillOutcomeRequest {
+                task_summary: task,
+                failure_trace: failure,
+                resolution_summary: resolution,
+                domain,
+                tags,
+            };
+            handle_distill(as_json, config, &request)
+        }
+        EvolutionCommands::BenchmarkGate { suite, baseline_report } => {
+            handle_benchmark_gate(as_json, config, &suite, baseline_report.as_deref())
+        }
     }
 }
 
@@ -1096,6 +1141,100 @@ fn handle_replays(as_json: bool, config: &Config, limit: usize) -> Result<()> {
             item.turns_total,
             item.diverged_tool_calls
         );
+    }
+    Ok(())
+}
+
+async fn handle_s8_loop(
+    as_json: bool,
+    config: &Config,
+    request: &crate::self_system::evolution::S8SandboxLoopRequest,
+) -> Result<()> {
+    let report = crate::self_system::evolution::run_s8_sandbox_loop(config, request).await?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    println!("S8 Isolated-Worktree Sandbox Loop");
+    println!("=================================");
+    println!("run_id              : {}", report.run_id);
+    println!("verified            : {}", bool_flag(report.verified));
+    println!("rounds_used         : {}", report.rounds_used);
+    println!(
+        "proposal_id         : {}",
+        report.proposal_id.as_deref().unwrap_or("(none)")
+    );
+    println!("live_repo_untouched : {}", bool_flag(report.live_repo_untouched));
+    println!("negatives_recorded  : {}", report.negative_entries_recorded);
+    for round in &report.rounds {
+        println!(
+            "  round {} | applied={} | exit={:?} | verify_passed={} | sha={}",
+            round.round,
+            bool_flag(round.applied_cleanly),
+            round.verify_exit_code,
+            bool_flag(round.verify_passed),
+            round.diff_sha256.chars().take(12).collect::<String>()
+        );
+    }
+    Ok(())
+}
+
+fn handle_distill(
+    as_json: bool,
+    config: &Config,
+    request: &crate::self_system::evolution::DistillOutcomeRequest,
+) -> Result<()> {
+    let report = crate::self_system::evolution::distill_turn_outcome(&config.workspace_dir, request)?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    println!("Distilled Turn Outcome");
+    println!("======================");
+    println!("lesson_id   : {}", report.lesson_id.as_deref().unwrap_or("(none)"));
+    println!("negative_id : {}", report.negative_id.as_deref().unwrap_or("(none)"));
+    println!("redacted    : {}", bool_flag(report.redacted));
+    Ok(())
+}
+
+fn handle_benchmark_gate(
+    as_json: bool,
+    config: &Config,
+    suite_path: &str,
+    baseline_report_path: Option<&str>,
+) -> Result<()> {
+    let suite = crate::self_system::evolution::load_benchmark_suite(Path::new(suite_path))?;
+    let baseline = baseline_report_path
+        .map(|p| crate::self_system::evolution::load_baseline_results(Path::new(p)))
+        .transpose()?;
+    let report = crate::self_system::evolution::run_benchmark_gate(&config.workspace_dir, &suite, baseline.as_deref())?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    println!("Quantitative Holdout Benchmark Gate");
+    println!("===================================");
+    println!("suite_id            : {}", report.suite_id);
+    println!("gate_passed         : {}", bool_flag(report.gate_passed));
+    println!(
+        "baseline_passed     : {}/{} ({:.1}%)",
+        report.baseline_passed,
+        report.total_cases,
+        report.baseline_pass_rate * 100.0
+    );
+    println!(
+        "candidate_passed    : {}/{} ({:.1}%)",
+        report.candidate_passed,
+        report.total_cases,
+        report.candidate_pass_rate * 100.0
+    );
+    println!("delta_pass_rate     : {:+.1}%", report.delta_pass_rate * 100.0);
+    println!("duration_ms         : {}", report.total_duration_ms);
+    if !report.improved_cases.is_empty() {
+        println!("improved_cases      : {}", report.improved_cases.join(", "));
+    }
+    if !report.regressed_cases.is_empty() {
+        println!("regressed_cases     : {}", report.regressed_cases.join(", "));
     }
     Ok(())
 }

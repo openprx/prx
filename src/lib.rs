@@ -974,6 +974,59 @@ mod cli_subcommands {
             #[clap(long, default_value_t = 20)]
             limit: usize,
         },
+        /// Run a closed-loop S8 multi-round isolated-worktree sandbox verification loop
+        #[clap(name = "s8-loop")]
+        S8Loop {
+            /// Repository root directory (live repository is never modified)
+            #[clap(long)]
+            repo: Text,
+            /// Concise title for the change and staged S8 proposal
+            #[clap(long)]
+            title: Text,
+            /// Engineering goal describing what the change must achieve
+            #[clap(long)]
+            goal: Text,
+            /// Verification shell command executed inside the isolated worktree each round
+            #[clap(long)]
+            verify_cmd: Text,
+            /// Maximum refinement rounds (clamped to 1..=5; defaults to 3)
+            #[clap(long, default_value_t = 3)]
+            max_rounds: usize,
+            /// Path to a candidate unified diff file (repeatable; tried in round order)
+            #[clap(long = "diff-file")]
+            diff_files: Vec<Text>,
+            /// Synthesize/refine diffs via the configured EvolutionModel when diffs are omitted or fail
+            #[clap(long)]
+            use_model: bool,
+        },
+        /// Distill a turn failure or correction into Unified Operational Lessons and Negative-Result Ledger
+        Distill {
+            /// Summary of the task or turn context
+            #[clap(long)]
+            task: Text,
+            /// Optional failure trace to record in the negative-result ledger
+            #[clap(long)]
+            failure: Option<Text>,
+            /// Optional resolution guidance to distill into an operational lesson
+            #[clap(long)]
+            resolution: Option<Text>,
+            /// Scope / domain tag (defaults to `global`)
+            #[clap(long, default_value = "global")]
+            domain: Text,
+            /// Additional tags (repeatable)
+            #[clap(long = "tag")]
+            tags: Vec<Text>,
+        },
+        /// Run a quantitative holdout benchmark suite and enforce a non-regression gate
+        #[clap(name = "benchmark-gate")]
+        BenchmarkGate {
+            /// Path to the benchmark suite manifest JSON file
+            #[clap(long)]
+            suite: Text,
+            /// Optional path to a baseline benchmark report JSON (or boolean array) to compare against
+            #[clap(long)]
+            baseline_report: Option<Text>,
+        },
     }
 
     /// Subcommands for `prx evolution lessons`.

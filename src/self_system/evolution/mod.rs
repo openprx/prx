@@ -1,6 +1,7 @@
 //! Evolution subsystem record/storage/config/trace primitives.
 
 pub mod analyzer;
+pub mod auto_distill;
 pub mod calibration;
 pub mod code_proposals;
 pub mod commit;
@@ -19,12 +20,17 @@ pub mod proposal;
 pub mod record;
 pub mod replay;
 pub mod rollback;
+pub mod s8_sandbox_loop;
 pub mod safety_utils;
 pub mod scheduler;
 pub mod storage;
 pub mod trace;
 
 pub use analyzer::{AnalyzerDataSource, CandidatePriority, EvolutionAnalyzer, EvolutionCandidate, TrendAnalysis};
+pub use auto_distill::{
+    BenchmarkCase, BenchmarkGateReport, BenchmarkSuiteManifest, DistillOutcomeReport, DistillOutcomeRequest,
+    benchmarks_dir, distill_turn_outcome, load_baseline_results, load_benchmark_suite, run_benchmark_gate,
+};
 pub use calibration::{L1CalibrationOutcome, collect_causal_telemetry_samples, run_l1_causal_calibration};
 pub use code_proposals::{
     CodeProposalRecord, CodeProposalRequest, CodeProposalStatus, CodeProposalVerification, create_code_proposal,
@@ -66,6 +72,9 @@ pub use replay::{
     run_offline_transcript_replay,
 };
 pub use rollback::{CircuitBreaker, CircuitBreakerState, RollbackManager};
+pub use s8_sandbox_loop::{
+    S8RoundOutcome, S8SandboxLoopReport, S8SandboxLoopRequest, run_s8_sandbox_loop, s8_runs_dir,
+};
 pub use scheduler::EvolutionScheduler;
 pub use storage::{AsyncJsonlWriter, JsonlRetentionPolicy, JsonlStoragePaths};
 pub use trace::{TraceContext, current_trace, with_trace};
