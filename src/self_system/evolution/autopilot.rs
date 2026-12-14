@@ -16,6 +16,7 @@
 //! compact JSONL summary to `<workspace>/self/evolution/autopilot_history.jsonl`
 //! (`0600`).
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -26,11 +27,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::auto_distill::{
-    BenchmarkGateReport, BenchmarkSuiteManifest, benchmarks_dir, load_baseline_results, load_benchmark_suite,
-    run_benchmark_gate,
+    BenchmarkBaselineSnapshot, BenchmarkCase, BenchmarkGateReport, BenchmarkSuiteManifest, benchmark_case_digest,
+    benchmark_suite_digest, benchmarks_dir, load_baseline_results, load_benchmark_suite, run_benchmark_gate,
 };
 use super::negative_ledger::list_negative_results;
-use super::s8_sandbox_loop::{S8SandboxLoopReport, S8SandboxLoopRequest, run_s8_sandbox_loop};
+use super::s8_sandbox_loop::{S8SandboxLoopReport, S8SandboxLoopRequest, S8VerificationMode, run_s8_sandbox_loop};
 use crate::config::Config;
 use crate::security::redaction::redact_secrets;
 
@@ -113,14 +114,15 @@ pub async fn run_autopilot_tick(
 
     // 2. Resolve holdout benchmark suite and run quantitative gate if configured.
     let resolved_suite_path = resolve_suite_path(workspace_dir, req.suite_path.as_deref());
+    let optional_holdout_suite = load_optional_holdout_suite(workspace_dir);
     let benchmark_outcome = if let Some(ref suite_path) = resolved_suite_path {
         let suite = load_benchmark_suite(suite_path)?;
         let baseline = if let Some(ref base_path) = req.baseline_report_path {
             Some(load_baseline_results(base_path)?)
         } else {
-            find_latest_baseline_results(workspace_dir, &suite.suite_id, suite.cases.len())
+            find_latest_baseline_results(workspace_dir, &suite)
         };
-        let gate_report = run_benchmark_gate(workspace_dir, &suite, baseline.as_deref())?;
+        let gate_report = run_benchmark_gate(workspace_dir, &suite, baseline.as_ref())?;
         Some((suite, gate_report))
     } else {
         None
@@ -141,10 +143,12 @@ pub async fn run_autopilot_tick(
         let mut status = "regression_detected".to_string();
         let failed_ids = failing_case_ids(suite, bench);
         notes.push(format!(
-            "benchmark suite `{}` failed gate ({}/{} passed; failing: {})",
+            "benchmark suite `{}` failed gate ({}/{} passed; baseline_status={}; classification={}; failing: {})",
             bench.suite_id,
             bench.candidate_passed,
             bench.total_cases,
+            bench.baseline_status,
+            bench.outcome_classification,
             if failed_ids.is_empty() {
                 "none".to_string()
             } else {
@@ -152,19 +156,50 @@ pub async fn run_autopilot_tick(
             }
         ));
 
-        if req.use_model
+        if bench.outcome_classification == "invalid_suite" {
+            notes.push("invalid benchmark suite rejected; skipping S8".to_string());
+        } else if failed_ids.is_empty()
+            && matches!(
+                bench.baseline_status.as_str(),
+                "mismatched_requires_parent_rerun" | "legacy_array_rejected"
+            )
+        {
+            notes.push(format!(
+                "baseline rejected ({}); parent re-evaluation required before S8 promotion",
+                bench.baseline_status
+            ));
+        } else if req.use_model
             && let Some(repo_root) = valid_repo
         {
-            let s8_req = build_regression_s8_request(repo_root, suite, bench, &failed_ids, clamped_rounds);
+            let s8_req = build_regression_s8_request(
+                repo_root,
+                suite,
+                optional_holdout_suite.as_ref(),
+                bench,
+                &failed_ids,
+                clamped_rounds,
+            );
             let mut loop_cfg = config.clone();
             loop_cfg.workspace_dir = workspace_dir.to_path_buf();
             match run_s8_sandbox_loop(&loop_cfg, &s8_req).await {
                 Ok(report) => {
-                    if report.verified {
-                        status = "proposal_staged".to_string();
+                    let promotable = report.verification_evidence.as_ref().is_some_and(|ev| ev.promotable);
+                    if promotable {
+                        status = "proposal_promotable".to_string();
                         notes.push(format!(
-                            "S8 sandbox loop verified in {} round(s); proposal {:?}",
+                            "S8 sandbox loop passed full regression and holdout in {} round(s); promotable proposal {:?}",
                             report.rounds_used, report.proposal_id
+                        ));
+                    } else if report.proposal_id.is_some() {
+                        status = "proposal_draft_staged".to_string();
+                        let reasons = report
+                            .verification_evidence
+                            .as_ref()
+                            .map(|ev| ev.promotion_block_reasons.join(", "))
+                            .unwrap_or_default();
+                        notes.push(format!(
+                            "S8 sandbox loop staged non-promotable draft in {} round(s); proposal {:?} (blocked: {})",
+                            report.rounds_used, report.proposal_id, reasons
                         ));
                     } else {
                         notes.push(format!(
@@ -201,17 +236,26 @@ pub async fn run_autopilot_tick(
             max_rounds: clamped_rounds,
             candidate_diffs: Vec::new(),
             use_model: true,
+            verification_mode: S8VerificationMode::FastCheck,
+            ..S8SandboxLoopRequest::default()
         };
         let mut loop_cfg = config.clone();
         loop_cfg.workspace_dir = workspace_dir.to_path_buf();
         match run_s8_sandbox_loop(&loop_cfg, &s8_req).await {
             Ok(report) => {
-                let next_status = if report.verified {
+                let promotable = report.verification_evidence.as_ref().is_some_and(|ev| ev.promotable);
+                let next_status = if promotable {
                     notes.push(format!(
-                        "S8 sandbox loop verified in {} round(s); proposal {:?}",
+                        "S8 sandbox loop passed full verification in {} round(s); promotable proposal {:?}",
                         report.rounds_used, report.proposal_id
                     ));
-                    "proposal_staged".to_string()
+                    "proposal_promotable".to_string()
+                } else if report.proposal_id.is_some() {
+                    notes.push(format!(
+                        "S8 sandbox loop staged fast-check draft in {} round(s); proposal {:?} (not promotable)",
+                        report.rounds_used, report.proposal_id
+                    ));
+                    "proposal_draft_staged".to_string()
                 } else {
                     notes.push(format!(
                         "S8 sandbox loop did not verify within {} round(s)",
@@ -296,12 +340,33 @@ fn resolve_suite_path(workspace_dir: &Path, explicit: Option<&Path>) -> Option<P
     default_suite.is_file().then_some(default_suite)
 }
 
-fn find_latest_baseline_results(workspace_dir: &Path, suite_id: &str, expected_len: usize) -> Option<Vec<bool>> {
+fn load_optional_holdout_suite(workspace_dir: &Path) -> Option<BenchmarkSuiteManifest> {
+    let holdout_path = benchmarks_dir(workspace_dir).join("holdout_suite.json");
+    if !holdout_path.is_file() {
+        return None;
+    }
+    load_benchmark_suite(&holdout_path).ok()
+}
+
+fn find_latest_baseline_results(
+    workspace_dir: &Path,
+    suite: &BenchmarkSuiteManifest,
+) -> Option<BenchmarkBaselineSnapshot> {
     let bench_root = benchmarks_dir(workspace_dir);
     if !bench_root.is_dir() {
         return None;
     }
-    let prefix = format!("{}-", sanitize_filename_stem(suite_id));
+    let expected_suite_digest = benchmark_suite_digest(suite);
+    let expected_case_digests: BTreeMap<&str, String> = suite
+        .cases
+        .iter()
+        .map(|case| (case.id.as_str(), benchmark_case_digest(case)))
+        .collect();
+    if expected_case_digests.is_empty() || expected_case_digests.len() != suite.cases.len() {
+        return None;
+    }
+
+    let prefix = format!("{}-", sanitize_filename_stem(&suite.suite_id));
     let mut candidates: Vec<(String, PathBuf)> = fs::read_dir(&bench_root)
         .ok()?
         .filter_map(|entry| {
@@ -320,58 +385,73 @@ fn find_latest_baseline_results(workspace_dir: &Path, suite_id: &str, expected_l
 
     candidates.sort_by(|a, b| b.0.cmp(&a.0));
     // Pin automatic baselines strictly to previously accepted (`gate_passed == true`)
-    // reports so a regressed snapshot never rolls forward and masks ongoing regressions.
+    // keyed reports whose suite_digest and per-case (case_id, case_digest) match exactly.
+    // Never reuse legacy positional Vec<bool> arrays.
     for (_, path) in candidates {
         let Ok(raw) = fs::read_to_string(&path) else {
             continue;
         };
-        if let Ok(report) = serde_json::from_str::<BenchmarkGateReport>(&raw) {
-            if report.gate_passed && report.case_results.len() == expected_len {
-                return Some(report.case_results);
-            }
+        let Ok(report) = serde_json::from_str::<BenchmarkGateReport>(&raw) else {
+            continue;
+        };
+        if !report.gate_passed
+            || report.case_outcomes.is_empty()
+            || report.suite_digest != expected_suite_digest
+            || report.case_outcomes.len() != expected_case_digests.len()
+        {
             continue;
         }
-        if let Ok(results) = serde_json::from_str::<Vec<bool>>(&raw)
-            && results.len() == expected_len
-        {
-            return Some(results);
+        let all_match = expected_case_digests.iter().all(|(case_id, expected_digest)| {
+            report
+                .case_outcomes
+                .get(*case_id)
+                .is_some_and(|out| out.case_id == *case_id && out.case_digest == *expected_digest)
+        });
+        if all_match {
+            return Some(report.to_baseline_snapshot());
         }
     }
     None
 }
 
 fn failing_case_ids(suite: &BenchmarkSuiteManifest, report: &BenchmarkGateReport) -> Vec<String> {
-    if !report.regressed_cases.is_empty() {
-        return report.regressed_cases.clone();
+    let mut failed = Vec::new();
+    for case in &suite.cases {
+        let is_failed = report
+            .case_outcomes
+            .get(&case.id)
+            .map(|outcome| !outcome.passed)
+            .unwrap_or_else(|| report.regressed_cases.contains(&case.id));
+        if is_failed && !failed.contains(&case.id) {
+            failed.push(case.id.clone());
+        }
     }
-    suite
-        .cases
-        .iter()
-        .zip(report.case_results.iter())
-        .filter(|(_, ok)| !**ok)
-        .map(|(case, _)| case.id.clone())
-        .collect()
+    for reg in &report.regressed_cases {
+        if !failed.contains(reg) {
+            failed.push(reg.clone());
+        }
+    }
+    failed
 }
 
 fn build_regression_s8_request(
     repo_root: &Path,
     suite: &BenchmarkSuiteManifest,
+    holdout_suite: Option<&BenchmarkSuiteManifest>,
     bench: &BenchmarkGateReport,
     failed_ids: &[String],
     max_rounds: usize,
 ) -> S8SandboxLoopRequest {
-    let verify_cmd = suite
+    let failure_cases: Vec<BenchmarkCase> = suite
         .cases
         .iter()
-        .find(|case| failed_ids.contains(&case.id) && !case.command.trim().is_empty())
+        .filter(|case| failed_ids.contains(&case.id))
+        .cloned()
+        .collect();
+    let verify_cmd = failure_cases
+        .first()
         .map(|case| case.command.clone())
-        .unwrap_or_else(|| {
-            if repo_root.join("Cargo.toml").is_file() {
-                "cargo check --locked --all-targets".to_string()
-            } else {
-                "git diff --check".to_string()
-            }
-        });
+        .unwrap_or_default();
     S8SandboxLoopRequest {
         repo_root: repo_root.to_path_buf(),
         title: format!("Autopilot regression fix for {}", bench.suite_id),
@@ -384,6 +464,12 @@ fn build_regression_s8_request(
         max_rounds,
         candidate_diffs: Vec::new(),
         use_model: true,
+        verification_mode: S8VerificationMode::SuiteVerification,
+        failure_cases,
+        suite_manifest: Some(suite.clone()),
+        holdout_suite_manifest: holdout_suite.cloned(),
+        suite_digest_sha256: Some(benchmark_suite_digest(suite)),
+        artifact_path: None,
     }
 }
 
@@ -581,11 +667,14 @@ mod tests {
         );
         assert!(recurring_report.recurring_failures[0].contains("[REDACTED]"));
 
-        // 2. Install `default_suite.json` where both cases pass -> benchmark_passed.
+        // 2. Install immutable `default_suite.json` checking a workspace fixture file where both cases pass.
         let bench_root = benchmarks_dir(dir.path());
         fs::create_dir_all(&bench_root).expect("test: create benchmarks dir");
+        let fixture_file = dir.path().join("case_b_state.txt");
+        fs::write(&fixture_file, "ok-b\n").expect("test: write initial fixture");
+
         let default_suite_path = bench_root.join("default_suite.json");
-        let passing_suite = BenchmarkSuiteManifest {
+        let immutable_suite = BenchmarkSuiteManifest {
             suite_id: "autopilot-holdout".to_string(),
             cases: vec![
                 BenchmarkCase {
@@ -594,19 +683,21 @@ mod tests {
                     workdir: None,
                     command: "printf 'ok-a'".to_string(),
                     expected_substring: Some("ok-a".to_string()),
+                    timeout_secs: Some(10),
                 },
                 BenchmarkCase {
                     id: "case-b".to_string(),
-                    description: "second check".to_string(),
-                    workdir: None,
-                    command: "printf 'ok-b'".to_string(),
+                    description: "second check reading fixture".to_string(),
+                    workdir: Some(dir.path().to_path_buf()),
+                    command: "cat case_b_state.txt".to_string(),
                     expected_substring: Some("ok-b".to_string()),
+                    timeout_secs: Some(10),
                 },
             ],
         };
         fs::write(
             &default_suite_path,
-            serde_json::to_vec_pretty(&passing_suite).expect("test: serialize passing suite"),
+            serde_json::to_vec_pretty(&immutable_suite).expect("test: serialize suite"),
         )
         .expect("test: write default_suite.json");
 
@@ -619,26 +710,9 @@ mod tests {
         assert_eq!(pass_bench.candidate_passed, 2);
         assert_eq!(pass_bench.case_results, vec![true, true]);
 
-        // 3. Mutate `default_suite.json` so `case-b` fails; autopilot automatically locates
-        //    the prior baseline report (`[true, true]`) and flags `regression_detected`.
-        let regressed_suite = BenchmarkSuiteManifest {
-            suite_id: "autopilot-holdout".to_string(),
-            cases: vec![
-                passing_suite.cases[0].clone(),
-                BenchmarkCase {
-                    id: "case-b".to_string(),
-                    description: "regressed check".to_string(),
-                    workdir: None,
-                    command: "exit 1".to_string(),
-                    expected_substring: None,
-                },
-            ],
-        };
-        fs::write(
-            &default_suite_path,
-            serde_json::to_vec_pretty(&regressed_suite).expect("test: serialize regressed suite"),
-        )
-        .expect("test: overwrite default_suite.json");
+        // 3. Regress the target artifact while keeping `default_suite.json` immutable; autopilot
+        //    locates the identity-matched prior baseline report and flags `regression_detected`.
+        fs::write(&fixture_file, "broken\n").expect("test: regress fixture");
 
         let regressed_report = run_autopilot_tick(&config, dir.path(), &AutopilotTickRequest::default())
             .await
@@ -648,10 +722,11 @@ mod tests {
             .benchmark_report
             .expect("test: regressed benchmark report present");
         assert!(!reg_bench.gate_passed);
+        assert_eq!(reg_bench.baseline_status, "matched");
         assert_eq!(reg_bench.regressed_cases, vec!["case-b"]);
 
         // 4. A consecutive tick while still regressed MUST keep reporting `regression_detected`
-        //    against the accepted passing baseline `[true, true]` (never absorbing the failed 1/2 snapshot).
+        //    against the accepted passing baseline (never absorbing the failed 1/2 snapshot).
         let still_regressed = run_autopilot_tick(&config, dir.path(), &AutopilotTickRequest::default())
             .await
             .expect("test: consecutive regression tick");
@@ -663,11 +738,61 @@ mod tests {
             .benchmark_report
             .expect("test: consecutive regressed benchmark report");
         assert!(!still_bench.gate_passed);
+        assert_eq!(still_bench.baseline_status, "matched");
         assert_eq!(still_bench.regressed_cases, vec!["case-b"]);
 
         // History file recorded all 4 ticks.
         let history_raw = fs::read_to_string(autopilot_history_path(dir.path())).expect("test: read history");
         let line_count = history_raw.lines().filter(|l| !l.trim().is_empty()).count();
         assert_eq!(line_count, 4);
+    }
+
+    #[test]
+    fn build_regression_s8_request_passes_all_failing_cases_and_suite_manifest() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let suite = BenchmarkSuiteManifest {
+            suite_id: "multi-fail-suite".to_string(),
+            cases: vec![
+                BenchmarkCase {
+                    id: "case-a".to_string(),
+                    description: "wrong stdout".to_string(),
+                    workdir: None,
+                    command: "printf 'WRONG'".to_string(),
+                    expected_substring: Some("RIGHT".to_string()),
+                    timeout_secs: Some(5),
+                },
+                BenchmarkCase {
+                    id: "case-b".to_string(),
+                    description: "exit 1".to_string(),
+                    workdir: None,
+                    command: "exit 1".to_string(),
+                    expected_substring: None,
+                    timeout_secs: Some(5),
+                },
+                BenchmarkCase {
+                    id: "case-c".to_string(),
+                    description: "passing".to_string(),
+                    workdir: None,
+                    command: "printf 'OK'".to_string(),
+                    expected_substring: Some("OK".to_string()),
+                    timeout_secs: Some(5),
+                },
+            ],
+        };
+        let bench = run_benchmark_gate(dir.path(), &suite, None).expect("test: run gate");
+        let failed = failing_case_ids(&suite, &bench);
+        assert_eq!(failed, vec!["case-a", "case-b"]);
+
+        let req = build_regression_s8_request(dir.path(), &suite, None, &bench, &failed, 3);
+        assert_eq!(req.verification_mode, S8VerificationMode::SuiteVerification);
+        assert_eq!(req.failure_cases.len(), 2);
+        assert_eq!(req.failure_cases[0].id, "case-a");
+        assert_eq!(req.failure_cases[0].expected_substring.as_deref(), Some("RIGHT"));
+        assert_eq!(req.failure_cases[1].id, "case-b");
+        assert_eq!(req.suite_manifest.as_ref(), Some(&suite));
+        assert_eq!(
+            req.suite_digest_sha256.as_deref(),
+            Some(benchmark_suite_digest(&suite).as_str())
+        );
     }
 }

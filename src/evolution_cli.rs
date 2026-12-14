@@ -159,6 +159,7 @@ pub async fn handle_command(command: EvolutionCommands, as_json: bool, config: &
                 max_rounds,
                 candidate_diffs,
                 use_model,
+                ..Default::default()
             };
             handle_s8_loop(as_json, config, &request).await
         }
@@ -1226,7 +1227,7 @@ fn handle_benchmark_gate(
     let baseline = baseline_report_path
         .map(|p| crate::self_system::evolution::load_baseline_results(Path::new(p)))
         .transpose()?;
-    let report = crate::self_system::evolution::run_benchmark_gate(&config.workspace_dir, &suite, baseline.as_deref())?;
+    let report = crate::self_system::evolution::run_benchmark_gate(&config.workspace_dir, &suite, baseline.as_ref())?;
     if as_json {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
