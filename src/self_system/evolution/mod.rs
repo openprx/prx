@@ -52,9 +52,9 @@ pub use cycle_types::{
 };
 pub use engine::{CycleResult, EngineCycleInput, EvolutionEngine, FileChange, PendingChange, run_engine_cycle};
 pub use j2_export::{
-    J2ExportIssue, J2ExportOptions, J2ExportReport, J2TrajectoryCandidate, PRX_TRAJECTORY_SCHEMA_V1,
-    PrxTrajectoryManifest, PrxTrajectoryMessage, PrxTrajectorySample, PrxTrajectoryToolCall, export_j2_trajectories,
-    validate_j2_messages, verify_j2_export_bundle,
+    J2DiagnosticSample, J2ExportIssue, J2ExportOptions, J2ExportReport, J2TrajectoryCandidate,
+    PRX_TRAJECTORY_SCHEMA_V1, PrxTrajectoryManifest, PrxTrajectoryMessage, PrxTrajectorySample, PrxTrajectoryToolCall,
+    export_j2_trajectories, validate_j2_messages, verify_j2_export_bundle,
 };
 pub use ledger_source::LedgerAnalyzerDataSource;
 pub use lessons::{
