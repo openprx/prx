@@ -368,11 +368,12 @@ async fn t31_driver_network_timeout_retries_with_backoff_then_succeeds() {
         .expect("Q42 fixture cleanup");
 }
 
-/// A network error after any model output is not safe to retry: replaying
-/// the request would duplicate streamed text/reasoning and could rebuild a
-/// partial tool call with different arguments.
+/// A transient network error after reasoning-only output (before any visible
+/// text has been relayed or any tool has executed) is safe to retry: the
+/// interrupted reasoning buffer is truncated back to the round boundary so the
+/// retried attempt produces a clean reply with zero duplicated reasoning.
 #[tokio::test]
-async fn driver_does_not_retry_network_error_after_reasoning_output() {
+async fn driver_retries_transient_network_error_after_reasoning_without_duplication() {
     use crate::providers::traits::{
         ChatMessage as PMsg, ChatRequest, ChatResponse, ProviderCapabilities, StreamChunk, StreamError, StreamOptions,
         StreamResult,
@@ -381,12 +382,143 @@ async fn driver_does_not_retry_network_error_after_reasoning_output() {
     use futures::stream::{self, BoxStream, StreamExt};
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
-    struct PartialThenErrorProvider {
+    struct PartialReasoningThenRecoverProvider {
         calls: Arc<AtomicUsize>,
     }
 
     #[async_trait]
-    impl Provider for PartialThenErrorProvider {
+    impl Provider for PartialReasoningThenRecoverProvider {
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        async fn chat_with_system(&self, _: Option<&str>, _: &str, _: &str, _: f64) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+
+        async fn chat(&self, _: ChatRequest<'_>, _: &str, _: f64) -> anyhow::Result<ChatResponse> {
+            Ok(ChatResponse {
+                text: None,
+                tool_calls: Vec::new(),
+                reasoning_content: None,
+            })
+        }
+
+        fn supports_streaming(&self) -> bool {
+            true
+        }
+
+        fn stream_chat_with_history(
+            &self,
+            _: &[PMsg],
+            _: &str,
+            _: f64,
+            _: StreamOptions,
+        ) -> BoxStream<'static, StreamResult<StreamChunk>> {
+            let attempt = self.calls.fetch_add(1, AtomicOrdering::SeqCst);
+            if attempt == 0 {
+                stream::iter(vec![
+                    Ok(StreamChunk::reasoning_delta("partial reasoning")),
+                    Err(StreamError::Io(std::io::Error::other("stream interrupted"))),
+                ])
+                .boxed()
+            } else {
+                stream::iter(vec![
+                    Ok(StreamChunk::reasoning_delta("clean reasoning")),
+                    Ok(StreamChunk::delta("clean answer")),
+                    Ok(StreamChunk::final_chunk()),
+                ])
+                .boxed()
+            }
+        }
+
+        async fn warmup(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let memory: Arc<dyn Memory> = Arc::new(NoneMemory::new());
+    let shutdown = CancellationToken::new();
+    let (mut deps, mut action_rx, _hooks, _temp) = build_deps(memory, shutdown);
+    deps.provider = Arc::new(PartialReasoningThenRecoverProvider {
+        calls: Arc::clone(&calls),
+    });
+    let (binding, fixture_cleanup) = admit_owned_start_turn_fixture(
+        &deps,
+        "draft-partial-reasoning-retry",
+        "stream the fixture reply",
+        false,
+    )
+    .await
+    .expect("Q42 genuine admission prerequisite");
+    let executor = EffectExecutor::new_with_deps(deps);
+    executor
+        .execute(Effect::StartTurn {
+            provider_turn_task_id: None,
+            draft_id: "draft-partial-reasoning-retry".into(),
+            history: Vec::new(),
+            compaction_guard_history: None,
+            compaction_config: None,
+            cancel: CancellationToken::new(),
+            chat_mode: crate::agent::turn_contracts::ChatMode::Edit,
+            turn_spawn_ctx: None,
+            turn_message_send_ctx: None,
+            routing_input: None,
+            turn_binding: Some(binding),
+        })
+        .await;
+
+    let mut retry_attempts = 0_u32;
+    let completed = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            match action_rx.recv().await {
+                Some(Action::StreamRetryAttempt { attempt, .. }) => retry_attempts = retry_attempts.max(attempt),
+                Some(Action::StreamCompleted {
+                    final_text, reasoning, ..
+                }) => break (final_text, reasoning),
+                Some(Action::StreamFailed { err, .. }) => panic!("expected clean retry recovery, got failure: {err}"),
+                Some(_) => {}
+                None => panic!("action channel closed before StreamCompleted"),
+            }
+        }
+    })
+    .await
+    .expect("guarded reasoning retry must complete promptly");
+
+    assert_eq!(
+        calls.load(AtomicOrdering::SeqCst),
+        2,
+        "interrupted reasoning-only stream must retry once and recover"
+    );
+    assert_eq!(retry_attempts, 1, "must record one retry attempt");
+    assert_eq!(completed.0, "clean answer");
+    assert_eq!(
+        completed.1, "clean reasoning",
+        "partial reasoning from the interrupted attempt must be discarded before retry"
+    );
+    finish_owned_start_turn_fixture(fixture_cleanup).await;
+}
+
+/// An unguarded stream that has already relayed visible text to the caller
+/// must not be replayed after a mid-stream network error, because replaying
+/// would duplicate already-displayed assistant text.
+#[tokio::test]
+async fn driver_does_not_retry_network_error_after_relayed_text_output() {
+    use crate::providers::traits::{
+        ChatMessage as PMsg, ChatRequest, ChatResponse, ProviderCapabilities, StreamChunk, StreamError, StreamOptions,
+        StreamResult,
+    };
+    use async_trait::async_trait;
+    use futures::stream::{self, BoxStream, StreamExt};
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    struct PartialTextThenErrorProvider {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Provider for PartialTextThenErrorProvider {
         fn capabilities(&self) -> ProviderCapabilities {
             ProviderCapabilities::default()
         }
@@ -416,7 +548,7 @@ async fn driver_does_not_retry_network_error_after_reasoning_output() {
         ) -> BoxStream<'static, StreamResult<StreamChunk>> {
             self.calls.fetch_add(1, AtomicOrdering::SeqCst);
             stream::iter(vec![
-                Ok(StreamChunk::reasoning_delta("partial reasoning")),
+                Ok(StreamChunk::delta("already visible text")),
                 Err(StreamError::Io(std::io::Error::other("stream interrupted"))),
             ])
             .boxed()
@@ -431,18 +563,18 @@ async fn driver_does_not_retry_network_error_after_reasoning_output() {
     let memory: Arc<dyn Memory> = Arc::new(NoneMemory::new());
     let shutdown = CancellationToken::new();
     let (mut deps, mut action_rx, _hooks, _temp) = build_deps(memory, shutdown);
-    deps.provider = Arc::new(PartialThenErrorProvider {
+    deps.provider = Arc::new(PartialTextThenErrorProvider {
         calls: Arc::clone(&calls),
     });
     let (binding, fixture_cleanup) =
-        admit_owned_start_turn_fixture(&deps, "draft-partial-network-error", "stream the fixture reply", false)
+        admit_owned_start_turn_fixture(&deps, "draft-partial-text-error", "stream the fixture reply", false)
             .await
             .expect("Q42 genuine admission prerequisite");
     let executor = EffectExecutor::new_with_deps(deps);
     executor
         .execute(Effect::StartTurn {
             provider_turn_task_id: None,
-            draft_id: "draft-partial-network-error".into(),
+            draft_id: "draft-partial-text-error".into(),
             history: Vec::new(),
             compaction_guard_history: None,
             compaction_config: None,
@@ -467,15 +599,15 @@ async fn driver_does_not_retry_network_error_after_reasoning_output() {
         }
     })
     .await
-    .expect("partial stream must fail promptly");
+    .expect("partial text stream must fail promptly");
 
     assert_eq!(
         calls.load(AtomicOrdering::SeqCst),
         1,
-        "partial response must not be replayed"
+        "already-relayed visible text must not be replayed"
     );
-    assert_eq!(retry_attempts, 0, "partial response must not enter the retry loop");
-    assert!(!failed.1, "a partial response cannot be retried safely");
+    assert_eq!(retry_attempts, 0, "relayed text must not enter the retry loop");
+    assert!(!failed.1, "relayed partial text cannot be retried safely");
     assert!(failed.0.contains("after model output"), "err={}", failed.0);
     finish_owned_start_turn_fixture(fixture_cleanup).await;
 }

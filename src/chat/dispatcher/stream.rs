@@ -72,6 +72,13 @@ impl ReasoningProgressBatcher {
         }
         Some(std::mem::take(&mut self.pending))
     }
+
+    /// Drop any un-flushed reasoning deltas from an interrupted provider round
+    /// before its retry starts so partial reasoning is not duplicated.
+    pub(super) fn clear(&mut self) {
+        self.pending.clear();
+        self.last_emit_ms = None;
+    }
 }
 
 struct ReduxToolLoopEventSink {
@@ -86,6 +93,11 @@ struct ReduxToolLoopEventSink {
     /// truth replayed in the terminal action. The reducer only ever receives
     /// deltas for its live counter, never a second full copy.
     reasoning: Arc<ParkingMutex<String>>,
+    /// Byte length of `reasoning` committed by earlier completed rounds in this
+    /// turn. When a streaming round retries after a transient network drop,
+    /// `reasoning` is truncated back to this offset so prior rounds survive
+    /// while the interrupted round's partial reasoning is discarded cleanly.
+    round_reasoning_base: ParkingMutex<usize>,
     /// Shared with the driver so the tail of the last throttle window is still
     /// published when the loop returns.
     reasoning_progress: Arc<ParkingMutex<ReasoningProgressBatcher>>,
@@ -95,11 +107,14 @@ struct ReduxToolLoopEventSink {
 impl crate::agent::turn_contracts::ToolLoopEventSink for ReduxToolLoopEventSink {
     async fn emit(&self, event: crate::agent::turn_contracts::ToolLoopEvent) -> anyhow::Result<()> {
         let action = match event {
-            crate::agent::turn_contracts::ToolLoopEvent::TextDelta(delta) => Action::StreamChunkReceived {
-                draft_id: self.draft_id.clone(),
-                delta,
-                version: self.version.fetch_add(1, Ordering::Relaxed).saturating_add(1),
-            },
+            crate::agent::turn_contracts::ToolLoopEvent::TextDelta(delta) => {
+                *self.round_reasoning_base.lock() = self.reasoning.lock().len();
+                Action::StreamChunkReceived {
+                    draft_id: self.draft_id.clone(),
+                    delta,
+                    version: self.version.fetch_add(1, Ordering::Relaxed).saturating_add(1),
+                }
+            }
             crate::agent::turn_contracts::ToolLoopEvent::ReasoningDelta(delta) => {
                 self.reasoning.lock().push_str(&delta);
                 let now_ms = chrono::Utc::now().timestamp_millis();
@@ -117,14 +132,19 @@ impl crate::agent::turn_contracts::ToolLoopEventSink for ReduxToolLoopEventSink 
                 class,
                 wait_ms,
                 wait,
-            } => Action::StreamRetryAttempt {
-                attempt,
-                class,
-                wait_ms,
-                retry_at: wait
-                    .map(|wait| wait.retry_at)
-                    .or_else(|| wait_ms.and_then(crate::chat::action::ProviderWaitCountdown::end_of_wait_from_now)),
-            },
+            } => {
+                let base = *self.round_reasoning_base.lock();
+                self.reasoning.lock().truncate(base);
+                self.reasoning_progress.lock().clear();
+                Action::StreamRetryAttempt {
+                    attempt,
+                    class,
+                    wait_ms,
+                    retry_at: wait
+                        .map(|wait| wait.retry_at)
+                        .or_else(|| wait_ms.and_then(crate::chat::action::ProviderWaitCountdown::end_of_wait_from_now)),
+                }
+            }
             crate::agent::turn_contracts::ToolLoopEvent::ContextCompactionPatch {
                 patch,
                 source_history,
@@ -221,13 +241,16 @@ impl crate::agent::turn_contracts::ToolLoopEventSink for ReduxToolLoopEventSink 
                 tool_call_id,
                 name,
                 args,
-            } => Action::ToolStarted {
-                task_id: self.provider_turn_task_id,
-                sequence: None,
-                tool_call_id: Some(tool_call_id),
-                name,
-                args,
-            },
+            } => {
+                *self.round_reasoning_base.lock() = self.reasoning.lock().len();
+                Action::ToolStarted {
+                    task_id: self.provider_turn_task_id,
+                    sequence: None,
+                    tool_call_id: Some(tool_call_id),
+                    name,
+                    args,
+                }
+            }
             crate::agent::turn_contracts::ToolLoopEvent::ToolFinished {
                 tool_call_id,
                 name,
@@ -559,6 +582,7 @@ pub(super) async fn drive_start_turn_stream(
         action_tx: action_tx.clone(),
         version: Arc::clone(&stream_version),
         reasoning: Arc::clone(&reasoning),
+        round_reasoning_base: ParkingMutex::new(0),
         reasoning_progress: Arc::clone(&reasoning_progress),
     });
     let runtime_adapter = crate::agent::turn_contracts::ToolLoopRuntimeAdapter {

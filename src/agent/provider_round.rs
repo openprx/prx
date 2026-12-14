@@ -67,16 +67,16 @@ fn streaming_error_is_network_timeout(
         StreamError::Http(http_error) => {
             if http_error.is_timeout() {
                 Some(ProviderRetryClass::Timeout)
-            } else if http_error.is_connect() {
+            } else if http_error.is_connect()
+                || (http_error.status().is_none() && (http_error.is_body() || http_error.is_decode()))
+            {
                 Some(ProviderRetryClass::Connection)
             } else {
                 None
             }
         }
-        StreamError::Json(_)
-        | StreamError::InvalidSse(_)
-        | StreamError::Provider(_)
-        | StreamError::RateLimited { .. } => None,
+        StreamError::InvalidSse(_) => Some(ProviderRetryClass::Connection),
+        StreamError::Json(_) | StreamError::Provider(_) | StreamError::RateLimited { .. } => None,
     }
 }
 
@@ -192,6 +192,7 @@ pub(super) async fn run_streaming_provider_turn(
         let mut served_member: Option<String> = None;
         let mut stream_response_id: Option<String> = None;
         let mut emitted_model_output = false;
+        let mut relayed_visible_text = false;
 
         let stream_result: Result<()> = loop {
             let next = if let Some(token) = cancellation {
@@ -244,6 +245,7 @@ pub(super) async fn run_streaming_provider_turn(
                     if !delta.is_empty() {
                         text.push_str(&delta);
                         if relay_text {
+                            relayed_visible_text = true;
                             emit_tool_loop_event(adapter, ToolLoopEvent::TextDelta(delta)).await?;
                         }
                     }
@@ -313,7 +315,7 @@ pub(super) async fn run_streaming_provider_turn(
                 let Some(stream_error) = error.downcast_ref::<crate::providers::traits::StreamError>() else {
                     return Err(error);
                 };
-                if emitted_model_output {
+                if relayed_visible_text {
                     return Err(StreamingProviderFailure {
                         message: format!(
                             "stream interrupted after model output; refusing unsafe request replay: {stream_error}"
@@ -323,10 +325,20 @@ pub(super) async fn run_streaming_provider_turn(
                     }
                     .into());
                 }
-                if streaming_error_is_context_overflow(stream_error) {
+                if !emitted_model_output && streaming_error_is_context_overflow(stream_error) {
                     return Err(anyhow::anyhow!(stream_error.to_string()));
                 }
                 let Some(retry_class) = streaming_error_is_network_timeout(stream_error) else {
+                    if emitted_model_output {
+                        return Err(StreamingProviderFailure {
+                            message: format!(
+                                "stream interrupted after model output; refusing unsafe request replay: {stream_error}"
+                            ),
+                            retryable: false,
+                            after_model_output: true,
+                        }
+                        .into());
+                    }
                     return Err(StreamingProviderFailure {
                         message: stream_error.to_string(),
                         retryable: matches!(
@@ -344,9 +356,16 @@ pub(super) async fn run_streaming_provider_turn(
                     return Err(StreamingProviderFailure {
                         message: format!("network retries exhausted ({SHARED_STREAM_NETWORK_RETRIES}): {stream_error}"),
                         retryable: false,
-                        after_model_output: false,
+                        after_model_output: emitted_model_output,
                     }
                     .into());
+                }
+                if emitted_model_output {
+                    tracing::warn!(
+                        attempt = network_attempt,
+                        partial_output = emitted_model_output,
+                        "guarded streaming round interrupted by transient network error; discarding partial output and retrying"
+                    );
                 }
                 crate::agent::idle::beat(crate::agent::idle::ProgressKind::ProviderRetry);
                 let backoff_ms =
@@ -374,5 +393,199 @@ pub(super) async fn run_streaming_provider_turn(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::traits::{
+        ChatRequest, ChatResponse, ProviderCapabilities, StreamChunk, StreamError, StreamOptions, StreamResult,
+        ToolCallChunk,
+    };
+    use async_trait::async_trait;
+    use futures::stream::{self, BoxStream, StreamExt};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn test_adapter() -> ToolLoopRuntimeAdapter {
+        let (_, tool_execution_context) =
+            crate::agent::execution_policy::agent_tool_execution_context(None, "cli", None);
+        ToolLoopRuntimeAdapter {
+            live_frames: None,
+            guarded_delivery: true,
+            provider_trace: None,
+            events: None,
+            stream_provider: true,
+            tool_execution_service: None,
+            tool_execution_context,
+            allowed_tool_names: None,
+        }
+    }
+
+    struct ScriptedStreamProvider {
+        calls: Arc<AtomicUsize>,
+        factory: Box<dyn Fn(usize) -> Vec<StreamResult<StreamChunk>> + Send + Sync>,
+    }
+
+    #[async_trait]
+    impl Provider for ScriptedStreamProvider {
+        fn capabilities(&self) -> ProviderCapabilities {
+            ProviderCapabilities::default()
+        }
+
+        async fn chat_with_system(&self, _: Option<&str>, _: &str, _: &str, _: f64) -> anyhow::Result<String> {
+            Ok(String::new())
+        }
+
+        async fn chat(&self, _: ChatRequest<'_>, _: &str, _: f64) -> anyhow::Result<ChatResponse> {
+            Ok(ChatResponse {
+                text: None,
+                tool_calls: Vec::new(),
+                reasoning_content: None,
+            })
+        }
+
+        fn supports_streaming(&self) -> bool {
+            true
+        }
+
+        fn stream_chat_with_history(
+            &self,
+            _: &[ChatMessage],
+            _: &str,
+            _: f64,
+            _: StreamOptions,
+        ) -> BoxStream<'static, StreamResult<StreamChunk>> {
+            let attempt = self.calls.fetch_add(1, Ordering::SeqCst);
+            stream::iter((self.factory)(attempt)).boxed()
+        }
+    }
+
+    #[tokio::test]
+    async fn guarded_stream_retries_after_partial_text_tool_call_and_reasoning_on_transient_errors() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = ScriptedStreamProvider {
+            calls: Arc::clone(&calls),
+            factory: Box::new(|attempt| match attempt {
+                0 => vec![
+                    Ok(StreamChunk::reasoning_delta("stale thinking")),
+                    Ok(StreamChunk::delta("stale text")),
+                    Ok(StreamChunk::tool_call_chunk(vec![ToolCallChunk::new(
+                        "call_stale",
+                        "shell",
+                        r#"{"command":"echo stale"}"#,
+                        0,
+                    )])),
+                    Err(StreamError::Io(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "no data for 120 s",
+                    ))),
+                ],
+                1 => vec![
+                    Ok(StreamChunk::delta("truncated sse")),
+                    Err(StreamError::InvalidSse("unexpected EOF in SSE frame".to_string())),
+                ],
+                _ => vec![
+                    Ok(StreamChunk::reasoning_delta("fresh thinking")),
+                    Ok(StreamChunk::delta("fresh text")),
+                    Ok(StreamChunk::tool_call_chunk(vec![ToolCallChunk::new(
+                        "call_fresh",
+                        "shell",
+                        r#"{"command":"echo ok"}"#,
+                        0,
+                    )])),
+                    Ok(StreamChunk::final_chunk()),
+                ],
+            }),
+        };
+
+        let adapter = test_adapter();
+        let trace = run_streaming_provider_turn(
+            &provider,
+            &[ChatMessage::user("hello")],
+            None,
+            "custom",
+            "qwen3.7-plus",
+            0.0,
+            None,
+            &adapter,
+            false,
+        )
+        .await
+        .expect("guarded stream must recover cleanly after transient interruptions");
+
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(trace.response.text.as_deref(), Some("fresh text"));
+        assert_eq!(trace.response.reasoning_content.as_deref(), Some("fresh thinking"));
+        assert_eq!(trace.response.tool_calls.len(), 1);
+        assert_eq!(trace.response.tool_calls[0].id, "call_fresh");
+    }
+
+    #[tokio::test]
+    async fn unguarded_stream_refuses_replay_after_relayed_text_delta() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = ScriptedStreamProvider {
+            calls: Arc::clone(&calls),
+            factory: Box::new(|_| {
+                vec![
+                    Ok(StreamChunk::delta("already shown")),
+                    Err(StreamError::Io(std::io::Error::other("socket reset"))),
+                ]
+            }),
+        };
+
+        let adapter = test_adapter();
+        let err = run_streaming_provider_turn(
+            &provider,
+            &[ChatMessage::user("hello")],
+            None,
+            "custom",
+            "qwen3.7-plus",
+            0.0,
+            None,
+            &adapter,
+            true,
+        )
+        .await
+        .expect_err("unguarded stream must refuse replay once text was relayed");
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(is_stream_failure_after_model_output(&err));
+        assert!(!tool_loop_error_is_retryable(&err));
+        assert!(err.to_string().contains("after model output"));
+    }
+
+    #[tokio::test]
+    async fn guarded_stream_does_not_retry_non_network_provider_error_after_output() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = ScriptedStreamProvider {
+            calls: Arc::clone(&calls),
+            factory: Box::new(|_| {
+                vec![
+                    Ok(StreamChunk::delta("partial")),
+                    Err(StreamError::Provider("maximum context length exceeded".to_string())),
+                ]
+            }),
+        };
+
+        let adapter = test_adapter();
+        let err = run_streaming_provider_turn(
+            &provider,
+            &[ChatMessage::user("hello")],
+            None,
+            "custom",
+            "qwen3.7-plus",
+            0.0,
+            None,
+            &adapter,
+            false,
+        )
+        .await
+        .expect_err("non-network provider error after output must fail fast");
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(is_stream_failure_after_model_output(&err));
+        assert!(!tool_loop_error_is_retryable(&err));
     }
 }

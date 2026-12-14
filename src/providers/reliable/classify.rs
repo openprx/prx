@@ -91,7 +91,7 @@ pub(super) fn is_non_retryable_provider_response_parse_error(msg_lower: &str) ->
         "kind=payload_too_large",
     ];
     const RETRYABLE_PARSE_ERROR_KINDS: [&str; 1] = ["kind=body_read_failed"];
-    const TRANSIENT_BODY_READ_HINTS: [&str; 9] = [
+    const TRANSIENT_BODY_READ_HINTS: [&str; 11] = [
         "connection reset",
         "connection aborted",
         "connection closed",
@@ -101,6 +101,8 @@ pub(super) fn is_non_retryable_provider_response_parse_error(msg_lower: &str) ->
         "temporary failure",
         "timed out",
         "timeout",
+        "error decoding response body",
+        "unexpected eof",
     ];
 
     if NON_RETRYABLE_PARSE_ERROR_KINDS
@@ -439,5 +441,23 @@ pub(super) fn stream_error_is_overload(err: &super::super::traits::StreamError, 
             names_overload(&message.to_lowercase())
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_non_retryable_provider_response_parse_error;
+
+    #[test]
+    fn transient_body_decode_and_eof_errors_remain_retryable() {
+        assert!(!is_non_retryable_provider_response_parse_error(
+            "http error: error decoding response body"
+        ));
+        assert!(!is_non_retryable_provider_response_parse_error(
+            "unexpected eof while reading chunk"
+        ));
+        assert!(is_non_retryable_provider_response_parse_error(
+            "kind=malformed_json invalid token"
+        ));
     }
 }
