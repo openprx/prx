@@ -190,6 +190,7 @@ pub async fn handle_command(command: EvolutionCommands, as_json: bool, config: &
             baseline_report,
             max_rounds,
             use_model,
+            auto_rollback_strategy,
         } => {
             let request = crate::self_system::evolution::AutopilotTickRequest {
                 repo_root: repo.map(PathBuf::from),
@@ -198,8 +199,14 @@ pub async fn handle_command(command: EvolutionCommands, as_json: bool, config: &
                 max_s8_rounds: max_rounds,
                 use_model,
                 recurring_failure_threshold: 2,
+                auto_rollback_strategy_on_regression: auto_rollback_strategy,
             };
             handle_autopilot_tick(as_json, config, &request).await
+        }
+        EvolutionCommands::StrategyStatus => handle_strategy_status(as_json, config),
+        EvolutionCommands::StrategyActivate { version_id } => handle_strategy_activate(as_json, config, &version_id),
+        EvolutionCommands::StrategyRollback { reason, run_id } => {
+            handle_strategy_rollback(as_json, config, &reason, run_id.as_deref())
         }
     }
 }
@@ -1274,6 +1281,15 @@ async fn handle_autopilot_tick(
     println!("tick_id             : {}", report.tick_id);
     println!("timestamp           : {}", report.timestamp);
     println!("status              : {}", report.status);
+    println!(
+        "active_strategy     : {} ({})",
+        report.active_strategy_version.as_deref().unwrap_or("(disabled)"),
+        report
+            .active_strategy_digest
+            .as_deref()
+            .map(|d| d.chars().take(12).collect::<String>())
+            .unwrap_or_else(|| "none".to_string())
+    );
     println!("recurring_failures  : {}", report.recurring_failures.len());
     for item in &report.recurring_failures {
         println!("  - {item}");
@@ -1303,6 +1319,108 @@ async fn handle_autopilot_tick(
     for note in &report.notes {
         println!("note                : {note}");
     }
+    Ok(())
+}
+
+fn handle_strategy_status(as_json: bool, config: &Config) -> Result<()> {
+    let snapshot = crate::self_system::evolution::autopilot::strategy_status_snapshot(&config.workspace_dir)?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&snapshot)?);
+        return Ok(());
+    }
+    println!("Strategy Version Status");
+    println!("=======================");
+    println!("component           : {}", snapshot.component.as_str());
+    println!("initialized         : {}", bool_flag(snapshot.initialized));
+    println!("enabled             : {}", bool_flag(snapshot.enabled));
+    println!(
+        "active_version      : {}",
+        snapshot.active_version_id.as_deref().unwrap_or("(none)")
+    );
+    println!(
+        "previous_active     : {}",
+        snapshot.previous_active_version_id.as_deref().unwrap_or("(none)")
+    );
+    if let Some(ref receipt) = snapshot.last_load_receipt {
+        println!(
+            "last_load_receipt   : version={} enabled={} pid={} run={} digest={} loaded_at={}",
+            receipt.loaded_version_id,
+            bool_flag(receipt.enabled),
+            receipt.process_pid,
+            receipt.run_id,
+            receipt.strategy_digest_sha256.chars().take(12).collect::<String>(),
+            receipt.loaded_at
+        );
+    } else {
+        println!("last_load_receipt   : (none)");
+    }
+    println!();
+    println!("Generations ({})", snapshot.versions.len());
+    println!("-----------");
+    if snapshot.versions.is_empty() {
+        println!("(no strategy generations registered)");
+    } else {
+        for ver in &snapshot.versions {
+            println!(
+                "- {} | status={} | parent={} | run={} | sha={}",
+                ver.version_id,
+                ver.status.as_str(),
+                ver.parent_version_id.as_deref().unwrap_or("(root)"),
+                ver.run_id,
+                ver.strategy_digest_sha256.chars().take(12).collect::<String>()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn handle_strategy_activate(as_json: bool, config: &Config, version_id: &str) -> Result<()> {
+    let record = crate::self_system::evolution::autopilot::activate_strategy_version(
+        &config.workspace_dir,
+        version_id,
+        Utc::now(),
+    )?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&record)?);
+        return Ok(());
+    }
+    println!("Activated Strategy Generation");
+    println!("=============================");
+    println!("version_id          : {}", record.version_id);
+    println!(
+        "parent_version_id   : {}",
+        record.parent_version_id.as_deref().unwrap_or("(root)")
+    );
+    println!("status              : {}", record.status.as_str());
+    println!("digest              : {}", record.strategy_digest_sha256);
+    Ok(())
+}
+
+fn handle_strategy_rollback(as_json: bool, config: &Config, reason: &str, run_id: Option<&str>) -> Result<()> {
+    let resolved_run_id = run_id.map_or_else(
+        || format!("cli-rb-{}", uuid::Uuid::new_v4().simple()),
+        ToString::to_string,
+    );
+    let outcome = crate::self_system::evolution::autopilot::rollback_strategy_version(
+        &config.workspace_dir,
+        reason,
+        &resolved_run_id,
+    )?;
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        return Ok(());
+    }
+    println!("Rolled Back Strategy Generation");
+    println!("===============================");
+    println!("rolled_back         : {}", outcome.rolled_back_version_id);
+    println!(
+        "restored_version    : {}",
+        outcome.restored_version_id.as_deref().unwrap_or("(disabled)")
+    );
+    println!("enabled             : {}", bool_flag(outcome.enabled));
+    println!("reason              : {}", outcome.reason);
+    println!("receipt_version     : {}", outcome.receipt.loaded_version_id);
+    println!("receipt_digest      : {}", outcome.receipt.strategy_digest_sha256);
     Ok(())
 }
 
@@ -1596,5 +1714,98 @@ mod tests {
         assert!(rows.iter().any(|row| row.layer == EvolutionLayer::Memory));
         assert!(rows.iter().any(|row| row.layer == EvolutionLayer::Policy));
         handle_history(true, &config, 10).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn strategy_cli_commands_status_activate_and_rollback_work_end_to_end() {
+        use crate::self_system::evolution::autopilot::{
+            RepairStrategyConfig, StrategyApprovalRecord, StrategyGenerationRecord, approve_strategy_version,
+            read_strategy_load_receipt, read_strategy_registry, stage_strategy_version,
+        };
+
+        let tmp = TempDir::new().expect("test: tempdir");
+        let mut config = Config::default();
+        config.workspace_dir = tmp.path().to_path_buf();
+
+        // Status on fresh workspace succeeds read-only without initializing state.
+        handle_command(EvolutionCommands::StrategyStatus, true, &config)
+            .await
+            .expect("test: strategy-status uninitialized");
+        assert!(
+            read_strategy_registry(&config.workspace_dir)
+                .expect("test: read registry")
+                .is_none(),
+            "strategy-status must stay read-only"
+        );
+
+        // Stage + approve G1, then activate via CLI subcommand.
+        let mut g1_rules = RepairStrategyConfig::default();
+        g1_rules.max_focus_items = 2;
+        let g1 =
+            StrategyGenerationRecord::new("G1", Some("G0".to_string()), "cli-stage", g1_rules).expect("test: build G1");
+        let g1_digest = g1.strategy_digest_sha256.clone();
+        stage_strategy_version(&config.workspace_dir, g1).expect("test: stage G1");
+        let now = Utc::now();
+        approve_strategy_version(
+            &config.workspace_dir,
+            "G1",
+            StrategyApprovalRecord {
+                approval_id: "cli-appr-1".to_string(),
+                approved_by: "cli-owner".to_string(),
+                approved_at: (now - ChronoDuration::minutes(1)).to_rfc3339(),
+                expires_at: (now + ChronoDuration::hours(1)).to_rfc3339(),
+                approved_digest_sha256: g1_digest,
+            },
+        )
+        .expect("test: approve G1");
+
+        handle_command(
+            EvolutionCommands::StrategyActivate {
+                version_id: "G1".to_string(),
+            },
+            true,
+            &config,
+        )
+        .await
+        .expect("test: strategy-activate G1");
+        let reg = read_strategy_registry(&config.workspace_dir)
+            .expect("test: read reg")
+            .expect("test: reg exists");
+        assert_eq!(reg.active_version_id.as_deref(), Some("G1"));
+
+        // Duplicate CLI activate is rejected.
+        assert!(
+            handle_command(
+                EvolutionCommands::StrategyActivate {
+                    version_id: "G1".to_string(),
+                },
+                false,
+                &config,
+            )
+            .await
+            .is_err()
+        );
+
+        // Rollback via CLI subcommand restores G0 and writes matching load receipt.
+        handle_command(
+            EvolutionCommands::StrategyRollback {
+                reason: "cli regression check".to_string(),
+                run_id: Some("cli-rb-test".to_string()),
+            },
+            false,
+            &config,
+        )
+        .await
+        .expect("test: strategy-rollback");
+        let receipt = read_strategy_load_receipt(&config.workspace_dir)
+            .expect("test: read receipt")
+            .expect("test: receipt exists");
+        assert!(receipt.enabled);
+        assert_eq!(receipt.loaded_version_id, "G0");
+        assert_eq!(receipt.run_id, "cli-rb-test");
+
+        handle_command(EvolutionCommands::StrategyStatus, false, &config)
+            .await
+            .expect("test: strategy-status after rollback");
     }
 }

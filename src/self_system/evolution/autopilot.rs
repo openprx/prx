@@ -35,6 +35,18 @@ use super::s8_sandbox_loop::{S8SandboxLoopReport, S8SandboxLoopRequest, S8Verifi
 use crate::config::Config;
 use crate::security::redaction::redact_secrets;
 
+#[path = "autopilot_strategy.rs"]
+mod strategy;
+
+pub use strategy::{
+    LoadedStrategy, RepairStrategyConfig, StrategyApprovalRecord, StrategyAuditEvent, StrategyGenerationRecord,
+    StrategyLoadReceipt, StrategyPilotComponent, StrategyRollbackOutcome, StrategyStatusSnapshot,
+    StrategyVersionRegistry, StrategyVersionStatus, StrategyVersionSummary, activate_strategy_version,
+    approve_strategy_version, load_active_strategy_with_receipt, read_strategy_load_receipt, read_strategy_registry,
+    rollback_strategy_version, stage_strategy_version, strategy_load_receipt_path, strategy_status_snapshot,
+    strategy_versions_path,
+};
+
 const MAX_RECURRING_FAILURES: usize = 5;
 const MAX_SUMMARY_CHARS: usize = 240;
 const MIN_RECURRING_THRESHOLD: u32 = 2;
@@ -56,6 +68,8 @@ pub struct AutopilotTickRequest {
     pub max_s8_rounds: usize,
     pub use_model: bool,
     pub recurring_failure_threshold: u32,
+    #[serde(default)]
+    pub auto_rollback_strategy_on_regression: bool,
 }
 
 impl Default for AutopilotTickRequest {
@@ -67,6 +81,7 @@ impl Default for AutopilotTickRequest {
             max_s8_rounds: DEFAULT_MAX_S8_ROUNDS,
             use_model: false,
             recurring_failure_threshold: MIN_RECURRING_THRESHOLD,
+            auto_rollback_strategy_on_regression: false,
         }
     }
 }
@@ -80,6 +95,10 @@ pub struct AutopilotTickReport {
     pub recurring_failures: Vec<String>,
     pub benchmark_report: Option<BenchmarkGateReport>,
     pub s8_report: Option<S8SandboxLoopReport>,
+    #[serde(default)]
+    pub active_strategy_version: Option<String>,
+    #[serde(default)]
+    pub active_strategy_digest: Option<String>,
     pub notes: Vec<String>,
 }
 
@@ -108,9 +127,39 @@ pub async fn run_autopilot_tick(
     let timestamp = Utc::now().to_rfc3339();
     let mut notes = Vec::new();
 
+    // 0. Load active repair-strategy selector generation and persist its load receipt
+    //    (read-only on any live git repository).
+    let loaded_strategy = load_active_strategy_with_receipt(workspace_dir, &tick_id)?;
+    let (mut active_strategy_version, mut active_strategy_digest, active_strategy_rules) =
+        if loaded_strategy.receipt.enabled {
+            (
+                Some(loaded_strategy.receipt.loaded_version_id.clone()),
+                Some(loaded_strategy.receipt.strategy_digest_sha256.clone()),
+                loaded_strategy.rules,
+            )
+        } else {
+            notes.push("strategy selector is disabled; running without strategy overrides".to_string());
+            (None, None, None)
+        };
+
     // 1. Scan Negative-Result Ledger for recurring failure patterns.
     let threshold = u64::from(req.recurring_failure_threshold.max(MIN_RECURRING_THRESHOLD));
     let recurring_failures = collect_recurring_failures(workspace_dir, threshold)?;
+    if let (Some(rules), Some(version_id)) = (active_strategy_rules.as_ref(), active_strategy_version.as_deref())
+        && !recurring_failures.is_empty()
+    {
+        let categories: Vec<String> = recurring_failures
+            .iter()
+            .map(|summary| rules.classify_failure(summary))
+            .collect();
+        let focus = rules.rank_repair_focus(&categories);
+        let top_hint = rules.diagnostic_hints().first().map_or("none", String::as_str);
+        notes.push(format!(
+            "strategy `{version_id}` classified {} recurring failure(s); repair focus=[{}], top_hint={top_hint}",
+            recurring_failures.len(),
+            focus.join(", ")
+        ));
+    }
 
     // 2. Resolve holdout benchmark suite and run quantitative gate if configured.
     let resolved_suite_path = resolve_suite_path(workspace_dir, req.suite_path.as_deref());
@@ -155,6 +204,36 @@ pub async fn run_autopilot_tick(
                 failed_ids.join(", ")
             }
         ));
+
+        if active_strategy_version.as_deref().is_some_and(|v| v != "G0") {
+            if req.auto_rollback_strategy_on_regression {
+                match maybe_rollback_strategy_on_regression(workspace_dir, bench, &tick_id) {
+                    Ok(Some(outcome)) => {
+                        active_strategy_version = outcome.restored_version_id.clone();
+                        active_strategy_digest =
+                            outcome.enabled.then(|| outcome.receipt.strategy_digest_sha256.clone());
+                        notes.push(format!(
+                            "auto-rolled back strategy `{}` -> `{}` after benchmark regression in suite `{}`",
+                            outcome.rolled_back_version_id,
+                            outcome.restored_version_id.as_deref().unwrap_or("disabled"),
+                            bench.suite_id
+                        ));
+                        status = "regression_rolled_back".to_string();
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        notes.push(format!(
+                            "strategy auto-rollback failed: {}",
+                            truncate_clean(&redact_secrets(&format!("{err:#}")), MAX_SUMMARY_CHARS)
+                        ));
+                    }
+                }
+            } else if let Some(ref version_id) = active_strategy_version {
+                notes.push(format!(
+                    "non-baseline strategy `{version_id}` active during benchmark regression; run `prx evolution strategy-rollback` or tick with `--auto-rollback-strategy` to restore previous version"
+                ));
+            }
+        }
 
         if bench.outcome_classification == "invalid_suite" {
             notes.push("invalid benchmark suite rejected; skipping S8".to_string());
@@ -294,12 +373,47 @@ pub async fn run_autopilot_tick(
         recurring_failures,
         benchmark_report: benchmark_outcome.map(|(_, bench)| bench),
         s8_report,
+        active_strategy_version,
+        active_strategy_digest,
         notes,
     };
 
     // 4. Persist report atomically and append JSONL history entry.
     persist_autopilot_report(workspace_dir, &report)?;
     Ok(report)
+}
+
+/// Opt-in helper that rolls back a non-`G0` active strategy generation when a
+/// benchmark gate fails (`bench.gate_passed == false`).
+pub fn maybe_rollback_strategy_on_regression(
+    workspace_dir: &Path,
+    bench: &BenchmarkGateReport,
+    run_id: &str,
+) -> Result<Option<StrategyRollbackOutcome>> {
+    if bench.gate_passed {
+        return Ok(None);
+    }
+    let Some(registry) = read_strategy_registry(workspace_dir)? else {
+        return Ok(None);
+    };
+    let Some(active_id) = registry.active_version_id.as_deref() else {
+        return Ok(None);
+    };
+    if !registry.enabled || active_id == "G0" {
+        return Ok(None);
+    }
+    let reason = format!(
+        "benchmark regression in suite `{}` ({}/{} passed; regressed: {})",
+        bench.suite_id,
+        bench.candidate_passed,
+        bench.total_cases,
+        if bench.regressed_cases.is_empty() {
+            "none".to_string()
+        } else {
+            bench.regressed_cases.join(", ")
+        }
+    );
+    rollback_strategy_version(workspace_dir, &reason, run_id).map(Some)
 }
 
 fn collect_recurring_failures(workspace_dir: &Path, threshold: u64) -> Result<Vec<String>> {
@@ -793,6 +907,517 @@ mod tests {
         assert_eq!(
             req.suite_digest_sha256.as_deref(),
             Some(benchmark_suite_digest(&suite).as_str())
+        );
+    }
+
+    fn candidate_g1_rules() -> RepairStrategyConfig {
+        let mut weights = BTreeMap::new();
+        weights.insert("test_regression".to_string(), 150);
+        weights.insert("compilation".to_string(), 120);
+        weights.insert("timeout".to_string(), 80);
+        weights.insert("tool_error".to_string(), 60);
+        weights.insert("config_drift".to_string(), 40);
+        RepairStrategyConfig {
+            classification_weights: weights,
+            diagnostic_hint_priority: vec![
+                "negative_ledger_pattern".to_string(),
+                "failing_case_stderr".to_string(),
+                "recent_diff_hunk".to_string(),
+            ],
+            retry_focus_order: vec![
+                "test_regression".to_string(),
+                "compilation".to_string(),
+                "timeout".to_string(),
+            ],
+            max_focus_items: 2,
+            prefer_minimal_patch: true,
+        }
+    }
+
+    fn make_approval(
+        id: &str,
+        digest: &str,
+        approved_at: chrono::DateTime<Utc>,
+        expires_at: chrono::DateTime<Utc>,
+    ) -> StrategyApprovalRecord {
+        StrategyApprovalRecord {
+            approval_id: id.to_string(),
+            approved_by: "owner-verifier".to_string(),
+            approved_at: approved_at.to_rfc3339(),
+            expires_at: expires_at.to_rfc3339(),
+            approved_digest_sha256: digest.to_string(),
+        }
+    }
+
+    #[test]
+    fn prx09_before_approval_g0_stays_unchanged_and_active_after_g1_staged() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+
+        let g0_loaded = load_active_strategy_with_receipt(dir.path(), "boot-run-0").expect("test: load G0");
+        assert!(g0_loaded.receipt.enabled);
+        assert_eq!(g0_loaded.receipt.loaded_version_id, "G0");
+        assert_eq!(g0_loaded.receipt.parent_version_id, None);
+        let g0_digest = g0_loaded.receipt.strategy_digest_sha256.clone();
+        let g0_rules = g0_loaded.rules.clone().expect("test: G0 rules present");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let evolve_dir = dir.path().join("self").join("evolve");
+            let dir_mode = fs::metadata(&evolve_dir)
+                .expect("test: evolve dir meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            let reg_mode = fs::metadata(strategy_versions_path(dir.path()))
+                .expect("test: reg meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            let rcpt_mode = fs::metadata(strategy_load_receipt_path(dir.path()))
+                .expect("test: receipt meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700, "self/evolve must be 0700");
+            assert_eq!(reg_mode, 0o600, "strategy_versions.json must be 0600");
+            assert_eq!(rcpt_mode, 0o600, "strategy_load_receipt.json must be 0600");
+        }
+
+        let g1_rules = candidate_g1_rules();
+        let g1_record = StrategyGenerationRecord::new("G1", Some("G0".to_string()), "stage-run-1", g1_rules)
+            .expect("test: build G1");
+        assert_ne!(g1_record.strategy_digest_sha256, g0_digest);
+
+        let staged = stage_strategy_version(dir.path(), g1_record).expect("test: stage G1");
+        assert_eq!(staged.status, StrategyVersionStatus::Staged);
+        assert_eq!(staged.parent_version_id.as_deref(), Some("G0"));
+
+        // Activation before approval MUST be rejected; G0 stays active and untouched.
+        let unapproved_err =
+            activate_strategy_version(dir.path(), "G1", Utc::now()).expect_err("unapproved G1 must not activate");
+        assert!(unapproved_err.to_string().contains("must be approved"));
+
+        let reg = read_strategy_registry(dir.path())
+            .expect("test: read registry")
+            .expect("test: registry exists");
+        assert_eq!(reg.active_version_id.as_deref(), Some("G0"));
+        assert_eq!(reg.versions["G0"].status, StrategyVersionStatus::Active);
+        assert_eq!(reg.versions["G1"].status, StrategyVersionStatus::Staged);
+
+        let loaded_after_stage = load_active_strategy_with_receipt(dir.path(), "check-run-1").expect("test: reload G0");
+        assert_eq!(loaded_after_stage.receipt.loaded_version_id, "G0");
+        assert_eq!(loaded_after_stage.receipt.strategy_digest_sha256, g0_digest);
+        assert_eq!(loaded_after_stage.rules, Some(g0_rules));
+    }
+
+    #[tokio::test]
+    async fn prx09_approved_and_activated_g1_produces_matching_load_receipt_in_fresh_load() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let mut config = Config::default();
+        config.workspace_dir = dir.path().to_path_buf();
+
+        let g1_rules = candidate_g1_rules();
+        let g1_record = StrategyGenerationRecord::new("G1", Some("G0".to_string()), "stage-g1", g1_rules.clone())
+            .expect("test: build G1");
+        let g1_digest = g1_record.strategy_digest_sha256.clone();
+
+        // Staging G1 with parent=G0 on a fresh workspace bootstraps G0 as active without switching to G1.
+        stage_strategy_version(dir.path(), g1_record).expect("test: stage G1");
+
+        let now = Utc::now();
+        let approval = make_approval(
+            "appr-g1-001",
+            &g1_digest,
+            now - chrono::Duration::minutes(5),
+            now + chrono::Duration::hours(2),
+        );
+        let approved = approve_strategy_version(dir.path(), "G1", approval).expect("test: approve G1");
+        assert_eq!(approved.status, StrategyVersionStatus::Approved);
+
+        // Approval alone must NOT flip active away from G0.
+        let before_activate = read_strategy_registry(dir.path())
+            .expect("test: read registry")
+            .expect("test: registry present");
+        assert_eq!(before_activate.active_version_id.as_deref(), Some("G0"));
+
+        // Activate G1 within approval window.
+        let activated = activate_strategy_version(dir.path(), "G1", now).expect("test: activate G1");
+        assert_eq!(activated.status, StrategyVersionStatus::Active);
+
+        // Fresh load simulating a new process proves G1 and its exact digest were loaded.
+        let fresh_load = load_active_strategy_with_receipt(dir.path(), "next-gen-proc-1").expect("test: fresh load G1");
+        assert!(fresh_load.receipt.enabled);
+        assert_eq!(fresh_load.receipt.loaded_version_id, "G1");
+        assert_eq!(fresh_load.receipt.parent_version_id.as_deref(), Some("G0"));
+        assert_eq!(fresh_load.receipt.strategy_digest_sha256, g1_digest);
+        assert_eq!(fresh_load.receipt.run_id, "next-gen-proc-1");
+        assert_eq!(fresh_load.receipt.process_pid, std::process::id());
+        assert_eq!(fresh_load.rules, Some(g1_rules));
+
+        // Persisted receipt file matches verbatim.
+        let persisted_receipt = read_strategy_load_receipt(dir.path())
+            .expect("test: read receipt")
+            .expect("test: receipt file present");
+        assert_eq!(persisted_receipt, fresh_load.receipt);
+
+        // Autopilot tick records G1 + digest in report and updates receipt with its tick_id.
+        let tick = run_autopilot_tick(&config, dir.path(), &AutopilotTickRequest::default())
+            .await
+            .expect("test: tick under G1");
+        assert_eq!(tick.active_strategy_version.as_deref(), Some("G1"));
+        assert_eq!(tick.active_strategy_digest.as_deref(), Some(g1_digest.as_str()));
+
+        let post_tick_receipt = read_strategy_load_receipt(dir.path())
+            .expect("test: read post-tick receipt")
+            .expect("test: post-tick receipt present");
+        assert_eq!(post_tick_receipt.loaded_version_id, "G1");
+        assert_eq!(post_tick_receipt.strategy_digest_sha256, g1_digest);
+        assert_eq!(post_tick_receipt.run_id, tick.tick_id);
+    }
+
+    #[tokio::test]
+    async fn prx09_regression_triggers_rollback_and_next_tick_proves_g0_restored() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let mut config = Config::default();
+        config.workspace_dir = dir.path().to_path_buf();
+
+        // 1. Seed immutable passing holdout benchmark suite under G0 baseline.
+        let bench_root = benchmarks_dir(dir.path());
+        fs::create_dir_all(&bench_root).expect("test: create benchmarks dir");
+        let fixture_file = dir.path().join("target_state.txt");
+        fs::write(&fixture_file, "healthy\n").expect("test: write healthy fixture");
+
+        let suite = BenchmarkSuiteManifest {
+            suite_id: "strategy-rollback-suite".to_string(),
+            cases: vec![BenchmarkCase {
+                id: "case-health".to_string(),
+                description: "checks healthy fixture".to_string(),
+                workdir: Some(dir.path().to_path_buf()),
+                command: "cat target_state.txt".to_string(),
+                expected_substring: Some("healthy".to_string()),
+                timeout_secs: Some(10),
+            }],
+        };
+        fs::write(
+            bench_root.join("default_suite.json"),
+            serde_json::to_vec_pretty(&suite).expect("test: serialize suite"),
+        )
+        .expect("test: write default_suite.json");
+
+        let g0_tick = run_autopilot_tick(&config, dir.path(), &AutopilotTickRequest::default())
+            .await
+            .expect("test: baseline G0 tick");
+        assert_eq!(g0_tick.status, "benchmark_passed");
+        assert_eq!(g0_tick.active_strategy_version.as_deref(), Some("G0"));
+        let g0_digest = g0_tick.active_strategy_digest.clone().expect("test: G0 digest");
+
+        // 2. Stage, approve, and activate G1.
+        let g1_rec = StrategyGenerationRecord::new("G1", Some("G0".to_string()), "stage-g1", candidate_g1_rules())
+            .expect("test: build G1");
+        let g1_digest = g1_rec.strategy_digest_sha256.clone();
+        stage_strategy_version(dir.path(), g1_rec).expect("test: stage G1");
+        let now = Utc::now();
+        approve_strategy_version(
+            dir.path(),
+            "G1",
+            make_approval(
+                "appr-g1-rb",
+                &g1_digest,
+                now - chrono::Duration::minutes(1),
+                now + chrono::Duration::hours(1),
+            ),
+        )
+        .expect("test: approve G1");
+        activate_strategy_version(dir.path(), "G1", now).expect("test: activate G1");
+
+        // 3. Inject benchmark regression. Default patrol tick does NOT auto-rollback, only audits.
+        fs::write(&fixture_file, "regressed\n").expect("test: regress fixture");
+        let patrol_tick = run_autopilot_tick(&config, dir.path(), &AutopilotTickRequest::default())
+            .await
+            .expect("test: default patrol regression tick");
+        assert_eq!(patrol_tick.status, "regression_detected");
+        assert_eq!(patrol_tick.active_strategy_version.as_deref(), Some("G1"));
+        assert!(
+            patrol_tick
+                .notes
+                .iter()
+                .any(|n| n.contains("non-baseline strategy `G1` active during benchmark regression"))
+        );
+
+        // 4. Opt-in rollback tick rolls back G1 -> G0.
+        let rollback_req = AutopilotTickRequest {
+            auto_rollback_strategy_on_regression: true,
+            ..AutopilotTickRequest::default()
+        };
+        let rb_tick = run_autopilot_tick(&config, dir.path(), &rollback_req)
+            .await
+            .expect("test: opt-in rollback tick");
+        assert_eq!(rb_tick.status, "regression_rolled_back");
+        assert_eq!(rb_tick.active_strategy_version.as_deref(), Some("G0"));
+        assert_eq!(rb_tick.active_strategy_digest.as_deref(), Some(g0_digest.as_str()));
+
+        let reg = read_strategy_registry(dir.path())
+            .expect("test: read registry")
+            .expect("test: registry present");
+        assert_eq!(reg.active_version_id.as_deref(), Some("G0"));
+        assert_eq!(reg.versions["G0"].status, StrategyVersionStatus::Active);
+        assert_eq!(reg.versions["G1"].status, StrategyVersionStatus::RolledBack);
+        assert!(
+            reg.audit_log
+                .iter()
+                .any(|ev| ev.action == "rollback" && ev.version_id == "G0")
+        );
+
+        // 5. Next tick / fresh load confirms G0 is restored with matching G0 load receipt.
+        let next_tick = run_autopilot_tick(&config, dir.path(), &AutopilotTickRequest::default())
+            .await
+            .expect("test: post-rollback tick");
+        assert_eq!(next_tick.active_strategy_version.as_deref(), Some("G0"));
+        assert_eq!(next_tick.active_strategy_digest.as_deref(), Some(g0_digest.as_str()));
+
+        let receipt = read_strategy_load_receipt(dir.path())
+            .expect("test: read receipt")
+            .expect("test: receipt present");
+        assert!(receipt.enabled);
+        assert_eq!(receipt.loaded_version_id, "G0");
+        assert_eq!(receipt.strategy_digest_sha256, g0_digest);
+        assert_eq!(receipt.run_id, next_tick.tick_id);
+    }
+
+    #[tokio::test]
+    async fn prx09_first_release_without_prior_version_rolls_back_to_disabled() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let mut config = Config::default();
+        config.workspace_dir = dir.path().to_path_buf();
+
+        // First-release strategy with parent_version_id == None on a brand-new workspace.
+        let v1_rec = StrategyGenerationRecord::new("V1", None, "first-release-run", candidate_g1_rules())
+            .expect("test: build V1");
+        let v1_digest = v1_rec.strategy_digest_sha256.clone();
+        stage_strategy_version(dir.path(), v1_rec).expect("test: stage V1");
+
+        let now = Utc::now();
+        approve_strategy_version(
+            dir.path(),
+            "V1",
+            make_approval(
+                "appr-v1",
+                &v1_digest,
+                now - chrono::Duration::minutes(1),
+                now + chrono::Duration::hours(1),
+            ),
+        )
+        .expect("test: approve V1");
+        activate_strategy_version(dir.path(), "V1", now).expect("test: activate V1");
+
+        let loaded_v1 = load_active_strategy_with_receipt(dir.path(), "load-v1").expect("test: load V1");
+        assert!(loaded_v1.receipt.enabled);
+        assert_eq!(loaded_v1.receipt.loaded_version_id, "V1");
+        assert_eq!(loaded_v1.receipt.parent_version_id, None);
+
+        // Rollback with no prior version must cleanly disable the component instead of crashing.
+        let outcome = rollback_strategy_version(dir.path(), "first release regression detected", "rb-v1")
+            .expect("test: rollback");
+        assert_eq!(outcome.rolled_back_version_id, "V1");
+        assert_eq!(outcome.restored_version_id, None);
+        assert!(!outcome.enabled);
+        assert!(!outcome.receipt.enabled);
+        assert_eq!(outcome.receipt.loaded_version_id, "disabled");
+
+        let reg = read_strategy_registry(dir.path())
+            .expect("test: read registry")
+            .expect("test: registry exists");
+        assert!(!reg.enabled);
+        assert_eq!(reg.active_version_id, None);
+        assert_eq!(reg.versions["V1"].status, StrategyVersionStatus::Disabled);
+
+        // Subsequent fresh load and autopilot tick stay cleanly disabled (never silently re-enabling).
+        let after_load = load_active_strategy_with_receipt(dir.path(), "load-after-disable").expect("test: reload");
+        assert!(!after_load.receipt.enabled);
+        assert_eq!(after_load.rules, None);
+
+        let tick = run_autopilot_tick(&config, dir.path(), &AutopilotTickRequest::default())
+            .await
+            .expect("test: disabled autopilot tick");
+        assert_eq!(tick.active_strategy_version, None);
+        assert_eq!(tick.active_strategy_digest, None);
+        assert!(tick.notes.iter().any(|n| n.contains("disabled")));
+    }
+
+    #[test]
+    fn prx09_expired_approval_is_rejected_and_g0_stays_untouched() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+
+        let g1_rec = StrategyGenerationRecord::new("G1", Some("G0".to_string()), "stage-exp", candidate_g1_rules())
+            .expect("test: build G1");
+        let g1_digest = g1_rec.strategy_digest_sha256.clone();
+        stage_strategy_version(dir.path(), g1_rec).expect("test: stage G1");
+
+        let now = Utc::now();
+        let expired_approval = make_approval(
+            "appr-expired",
+            &g1_digest,
+            now - chrono::Duration::hours(3),
+            now - chrono::Duration::hours(1),
+        );
+        approve_strategy_version(dir.path(), "G1", expired_approval).expect("test: record approval");
+
+        let reg_before = read_strategy_registry(dir.path())
+            .expect("test: read before")
+            .expect("test: registry present");
+        let err = activate_strategy_version(dir.path(), "G1", now)
+            .expect_err("expired approval must be rejected on activation");
+        assert!(err.to_string().contains("expired"));
+
+        let reg_after = read_strategy_registry(dir.path())
+            .expect("test: read after")
+            .expect("test: registry present");
+        assert_eq!(
+            reg_after, reg_before,
+            "expired activation attempt must not mutate registry"
+        );
+        assert_eq!(reg_after.active_version_id.as_deref(), Some("G0"));
+
+        let loaded = load_active_strategy_with_receipt(dir.path(), "verify-g0").expect("test: load G0");
+        assert_eq!(loaded.receipt.loaded_version_id, "G0");
+        assert_eq!(loaded.rules, Some(RepairStrategyConfig::default()));
+    }
+
+    #[test]
+    fn prx09_duplicate_activation_of_active_g1_rejected_without_corrupting_lineage() {
+        let dir = tempfile::tempdir().expect("test: tempdir");
+
+        let g1_rec = StrategyGenerationRecord::new("G1", Some("G0".to_string()), "stage-dup", candidate_g1_rules())
+            .expect("test: build G1");
+        let g1_digest = g1_rec.strategy_digest_sha256.clone();
+        stage_strategy_version(dir.path(), g1_rec).expect("test: stage G1");
+
+        let now = Utc::now();
+        approve_strategy_version(
+            dir.path(),
+            "G1",
+            make_approval(
+                "appr-dup",
+                &g1_digest,
+                now - chrono::Duration::minutes(1),
+                now + chrono::Duration::hours(1),
+            ),
+        )
+        .expect("test: approve G1");
+        activate_strategy_version(dir.path(), "G1", now).expect("test: first activation succeeds");
+
+        let reg_before = read_strategy_registry(dir.path())
+            .expect("test: read before")
+            .expect("test: registry present");
+        assert_eq!(reg_before.active_version_id.as_deref(), Some("G1"));
+        assert_eq!(reg_before.previous_active_version_id.as_deref(), Some("G0"));
+
+        let dup_err = activate_strategy_version(dir.path(), "G1", now)
+            .expect_err("duplicate activation of active G1 must be rejected");
+        assert!(dup_err.to_string().contains("already active"));
+
+        let reg_after = read_strategy_registry(dir.path())
+            .expect("test: read after")
+            .expect("test: registry present");
+        assert_eq!(
+            reg_after, reg_before,
+            "duplicate activation must not corrupt previous_active_version_id or duplicate audit history"
+        );
+    }
+
+    #[tokio::test]
+    async fn prx09_default_patrol_tick_with_active_strategy_never_mutates_live_git_repo() {
+        use std::process::Command;
+
+        let dir = tempfile::tempdir().expect("test: tempdir");
+        let repo_dir = dir.path().join("live_repo");
+        let ws_dir = dir.path().join("workspace");
+        fs::create_dir_all(&repo_dir).expect("test: create repo dir");
+        fs::create_dir_all(&ws_dir).expect("test: create ws dir");
+
+        let run_git = |args: &[&str]| -> String {
+            let output = Command::new("git")
+                .args(args)
+                .current_dir(&repo_dir)
+                .output()
+                .expect("test: run git");
+            assert!(
+                output.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+
+        run_git(&["init", "-q"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test User"]);
+        let tracked = repo_dir.join("tracked.txt");
+        fs::write(&tracked, "immutable live content\n").expect("test: write tracked");
+        run_git(&["add", "tracked.txt"]);
+        run_git(&["commit", "-q", "-m", "initial commit"]);
+
+        let head_before = run_git(&["rev-parse", "HEAD"]);
+        let status_before = run_git(&["status", "--porcelain"]);
+        assert!(status_before.is_empty());
+
+        // Activate G1 and seed recurring failure so the strategy classifier actively runs.
+        let g1_rec = StrategyGenerationRecord::new("G1", Some("G0".to_string()), "stage-patrol", candidate_g1_rules())
+            .expect("test: build G1");
+        let g1_digest = g1_rec.strategy_digest_sha256.clone();
+        stage_strategy_version(&ws_dir, g1_rec).expect("test: stage G1");
+        let now = Utc::now();
+        approve_strategy_version(
+            &ws_dir,
+            "G1",
+            make_approval(
+                "appr-patrol",
+                &g1_digest,
+                now - chrono::Duration::minutes(1),
+                now + chrono::Duration::hours(1),
+            ),
+        )
+        .expect("test: approve G1");
+        activate_strategy_version(&ws_dir, "G1", now).expect("test: activate G1");
+
+        let neg = RecordNegativeResultInput {
+            domain: NegativeDomain::L2Skill,
+            subject: "cargo:build".to_string(),
+            hypothesis: "retry test run".to_string(),
+            outcome_kind: NegativeOutcomeKind::Rejected,
+            reason: "test failed: benchmark regression in case-1".to_string(),
+        };
+        record_negative_result(&ws_dir, &neg).expect("test: neg 1");
+        record_negative_result(&ws_dir, &neg).expect("test: neg 2");
+
+        let mut config = Config::default();
+        config.workspace_dir = ws_dir.clone();
+        let req = AutopilotTickRequest {
+            repo_root: Some(repo_dir.clone()),
+            ..AutopilotTickRequest::default()
+        };
+        let report = run_autopilot_tick(&config, &ws_dir, &req)
+            .await
+            .expect("test: patrol tick");
+        assert_eq!(report.active_strategy_version.as_deref(), Some("G1"));
+        assert_eq!(report.active_strategy_digest.as_deref(), Some(g1_digest.as_str()));
+        assert!(
+            report
+                .notes
+                .iter()
+                .any(|n| n.contains("strategy `G1` classified") && n.contains("test_regression")),
+            "expected G1 selector classification note, got: {:?}",
+            report.notes
+        );
+
+        // Live git repository MUST remain byte-for-byte untouched.
+        assert_eq!(run_git(&["rev-parse", "HEAD"]), head_before);
+        assert!(run_git(&["status", "--porcelain"]).is_empty());
+        assert_eq!(
+            fs::read_to_string(&tracked).expect("test: read tracked"),
+            "immutable live content\n"
         );
     }
 }
