@@ -271,10 +271,11 @@ pub(super) async fn finish_text_reply(
         .as_deref()
         .filter(|msg| !msg.trim().is_empty())
         .unwrap_or(fallback_user_message);
-    let _ = super::auto_distill_hook::maybe_distill_turn_outcome(
+    let _ = super::auto_distill_hook::maybe_distill_turn_from_history(
         &turn.service.security().workspace_dir,
         user_message,
         state,
+        history,
     );
     Ok(TextReply::Deliver(display_text))
 }
